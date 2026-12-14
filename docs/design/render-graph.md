@@ -1675,6 +1675,11 @@ déjà inscrites. Aucun `unsafe`, aucune demande.
 Un essai dit « en attente » d'un lot de `gpu.md` tourne sur le backend de référence dès son lot, et
 sur Metal dès que le lot nommé est fusionné.
 
+*(Amendement 1, brouillon, point 53.)* Toutes les mesures de cette table et du §8 qui citent
+`bench/graphe-rendu` (C-5, le pic et la borne basse, l'ordre, le réservoir, la résolution qui glisse)
+sont **transférées au lot `graphe-banc`**, avec le banc, ses fichiers et son critère ; `graphe-L1`
+n'en écrit aucune.
+
 **Exemple exécutable** : `examples/p2-fenetre` (brief de P2) passe par le graphe au lot `graphe-sortie` :
 la mire est une passe de copie déclarée ; la commande `render_graph.graph.get` la montre ; sans fenêtre,
 l'exemple tourne hors écran.
@@ -1803,7 +1808,9 @@ ses essais, au §12.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| `graphe-L1` | **Le socle, ce que la vue 3D demande** : le module `render_graph` (manifeste avec `kind = "module"` et `requires = ["gpu"]`, installation, point de service, file des contributions) ; la déclaration (§3.6 : jetons et `UseToken`, étages de lecture, historiques sans partage de leurs trous, importations fixes, variables et versionnées, importation perdue, exportations de textures et de tampons, blocs de l'image, pipelines déclarés, ancres, `full_write`) ; la compilation (§3.8 étapes 1 à 6 et 8 à 12 : dépendances par plages, élimination dite, groupes de saut, ordre `memory` et `declared` avec ancres, vies, placement du plus petit trou dans le réservoir par appareil ou par image en vol, règle de première utilisation, coupures par API en `precise` et `coarse`, plan d'enregistrement, graphe de l'ordonnanceur) ; la table de politique (sa structure, `policy.list`, `policy.set`, ses lignes « non mesuré ») ; la clé de forme, la compilation en fond, la capacité d'étendue et la marge de reprojection (§3.9) ; les trois nœuds (§3.5) et l'ordre des nœuds de la carte avec les crochets ; empreintes, versions, deux passages de saut, bandes gardées et leur chute au changement de forme ou de réservoir, sorties gardées, unités d'une passe longue (§3.13) ; jeton retiré rendu neutre ; la validation à la compilation et le rejeu strict (§3.14) ; les mesures par passe et les compteurs (§3.15) ; les commandes `status`, `output.list`, `graph.get`, `graph.check`, `pass.list`, `pass.get`, `pass.enable`, `pass.disable`, `resource.list`, `resource.get`, `memory.get`, `stats.read`, `timing.read`, `memory.trim`, `policy.list`, `policy.set` ; ses réglages (§9) ; ses codes et événements ; `bench/graphe-rendu` | `crates/t3dd_render_graph/**` (sauf les fichiers neufs des autres lots, nommés à leur ligne), `bench/graphe-rendu/**`, `docs/manual/render-graph.md`, la ligne de `t3dd_render_graph` dans `tools/crates.tsv` et `docs/architecture/crates.md` | `gpu-porte-image`, `frame-etages-en-marche`, `presentation-L1` (fusionnés). Essais « en attente » (§12) tant que ne sont pas fusionnés : le contrôle des accès déclarés de `gpu.md` (sa frontière, `metal-pont-L2`, et `gpu-L5`) ; `metal-L2` (bandes gardées en tampons indirects, dessins, portées de temps sous Metal) ; `gpu-L6` (états des pipelines, compteur de C-3) ; `gpu-L7` (horodatages) | tous ses essais du §12 verts sur le backend de référence, et sur Metal sauf ceux « en attente » ; `image_graph_allocates_nothing_once_warm` ; `bench/graphe-rendu` écrit et lancé une fois au calme, son résultat versé ; `tools/check.sh` |
+| `graphe-L1` | **Le socle, ce que la vue 3D demande** : le module `render_graph` (manifeste avec `kind = "module"` et `requires = ["gpu"]`, installation, point de service, file des contributions) ; la déclaration (§3.6 : jetons et `UseToken`, étages de lecture, historiques sans partage de leurs trous, importations fixes, variables et versionnées, importation perdue, exportations de textures et de tampons, blocs de l'image, pipelines déclarés, ancres, `full_write`) ; la compilation (§3.8 étapes 1 à 6 et 8 à 12 : dépendances par plages, élimination dite, groupes de saut, ordre `memory` et `declared` avec ancres, vies, placement du plus petit trou dans le réservoir par appareil ou par image en vol, règle de première utilisation, coupures par API en `precise` et `coarse`, plan d'enregistrement, graphe de l'ordonnanceur) ; la table de politique (sa structure, `policy.list`, `policy.set`, ses lignes « non mesuré ») ; la clé de forme, la compilation en fond, la capacité d'étendue et la marge de reprojection (§3.9) ; les trois nœuds (§3.5) et l'ordre des nœuds de la carte avec les crochets ; empreintes, versions, deux passages de saut, bandes gardées et leur chute au changement de forme ou de réservoir, sorties gardées, unités d'une passe longue (§3.13) ; jeton retiré rendu neutre ; la validation à la compilation et le rejeu strict (§3.14) ; les mesures par passe et les compteurs (§3.15) ; les commandes `status`, `output.list`, `graph.get`, `graph.check`, `pass.list`, `pass.get`, `pass.enable`, `pass.disable`, `resource.list`, `resource.get`, `memory.get`, `stats.read`, `timing.read`, `memory.trim`, `policy.list`, `policy.set` ; ses réglages (§9) ; ses codes et événements ; *(amendement 1, brouillon : la compilation en fond va à `graphe-compilation-de-fond`, point 11 ; le banc à `graphe-banc`, point 53)* | `crates/t3dd_render_graph/**` (sauf les fichiers neufs des autres lots, nommés à leur ligne), `docs/manual/render-graph.md`, la ligne de `t3dd_render_graph` dans `tools/crates.tsv` et `docs/architecture/crates.md` | `gpu-porte-image`, `frame-etages-en-marche`, `presentation-L1` (fusionnés). Essais « en attente » (§12) tant que ne sont pas fusionnés : le contrôle des accès déclarés de `gpu.md` (sa frontière, `metal-pont-L2`, et `gpu-L5`) ; `metal-L2` (bandes gardées en tampons indirects, dessins, portées de temps sous Metal) ; `gpu-L6` (états des pipelines, compteur de C-3) ; `gpu-L7` (horodatages) | tous ses essais du §12 verts sur le backend de référence ; *(amendement 1, brouillon, point 51)* sur Metal, ceux qui jouent une image en attente de `metal-pont-dessin` et `metal-dessin`, ceux de la compilation et du plan verts ; `image_graph_allocates_nothing_once_warm` ; `tools/check.sh` |
+| `graphe-compilation-de-fond` *(amendement 1, brouillon, point 11)* | la compilation d'une forme en travail de fond : `spawn_background` avec la copie des déclarations et le compilateur prêté, aux priorités `Interactive` et `Normal` de l'inventaire ; l'annulation par ticket à une contribution nouvelle ; `Cancelled(work)` qui rend le compilateur ; `background_done` qui fait les étapes 1 à 4 du §3.7 ; `Cancelled` ou `Interrupted` qui laissent la forme | les fichiers de `t3dd_render_graph` qui tiennent le point de service (`src/graphs.rs`, `src/module.rs`) et un fichier neuf du travail de compilation ; nommés exactement au départ | `graphe-L1`, `core-travail-de-fond` (fusionnés) | `compilation_never_stalls_the_image` complet (une compilation en fond pendant que les images tournent, son annulation, le compilateur rendu) ; le point 11 de l'amendement 1 fermé |
+| `graphe-banc` *(amendement 1, brouillon, point 53)* | `bench/graphe-rendu` : les scénarios du §12 (C-5 « immobile demandée », pic et borne basse, ordre `declared` contre `memory`, réservoir par appareil contre par image en vol, résolution qui glisse) | `bench/graphe-rendu/**` | `graphe-L1` fusionné ; le « après » de sa mesure de la compilation attend `graphe-compilation-de-fond` | le banc écrit et lancé une fois au calme, son résultat versé ; les seuils du §12 lus |
 | `frame-graphe-remplace` | la demande F1 : `OutputBoard::replace_graph`, son application par le conducteur, son retour arrière, `frame.output_graph_replaced`, le champ de `frame.status` | `crates/t3dd_frame/src/conductor/request.rs`, `src/conductor/output.rs` (la seule fonction d'échange), `crates/t3dd_frame/tests/graph_replaced.rs` (neuf), la section de `docs/manual/frame.md` sur le remplacement ; nommés exactement au départ, après l'amendement F1 de `frame.md` | l'amendement F1 validé ; `frame-etages-en-marche` fusionné | `a_replaced_graph_takes_over_once_its_image_is_home` (faute : graphe échangé image dehors, `task.graph_busy`) ; `replace_allocates_nothing_on_the_image` |
 | `graphe-sortie` | la demande P1 : `present` construit son graphe par `RenderGraphs` (§3.17) ; sa copie de la mire devient une contribution ; ses crochets ; l'adresse du bloc de la caméra par `ImageBlocks` ; la marge de bord dans `OutputDesc` ; `requires = ["gpu", "render_graph"]` ; `examples/p2-fenetre` passe par le graphe ; **la composition reste sur le chemin `compose`**, inchangée | `crates/t3dd_present/src/stage.rs`, `crates/t3dd_present/src/stage_tests.rs`, `crates/t3dd_present/Cargo.toml`, les lignes de `crates/t3dd_present/src/module.rs` qui déposent et remplacent le graphe, `examples/p2-fenetre/src/main.rs` ; nommés exactement au départ, après l'amendement P1 de `presentation.md` | `graphe-L1`, `frame-graphe-remplace` ; l'amendement P1 validé | les essais de `presentation-L1` toujours verts sur le nouveau chemin ; `module_reload_recompiles_in_place` ; `image_nodes_in_gpu_order` avec les crochets réels de `present` (son nœud de verrou réel, s'il n'existe pas encore, est essayé par `presentation-L4`) ; la mire à l'écran, comparée à la capture d'avant (mêmes pixels) |
 | `graphe-tuiles` | chaînes fusionnées, passes à phases, cibles transitoires, `local_read`, budget de tuile (G3), voie `VK_EXT_shader_tile_image`, phase `tile_dispatch` (G4), table de la fusion et `render_graph.fusion.measure`, `fusion.mode` ; scénarios de B-GPU-4 (fusion, longue passe coupée) lus sur une forme compilée | `crates/t3dd_render_graph/src/compile/chains.rs` (neuf), `src/commands/fusion.rs` (neuf), `tests/chains.rs` (neuf) | `graphe-L1` ; G3 et G4 validés ; `metal-L3` (`gpu.md` §14) | `fusion_and_async_coexist` (asynchrone simulé), `chain_respects_the_tile_budget`, `tile_phase_resolves_multisample_in_the_tile`, une chaîne de trois passes à une cible transitoire sur Metal, B-GPU-4 relu sur le graphe |
@@ -1859,7 +1866,10 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
    (a) **G6, l'empreinte d'une ressource**, demandée à `gpu.md` : `GpuDevice::footprint(ResourceDesc)
    -> Result<Footprint, GpuError>`, publique (la lecture existe dans la couche, derrière
    `ObjectBackend::footprint`, sans voie publique) ; la compilation la prend par le trait
-   `FootprintSource`, que le point de service réalisera par elle ; (b) **`import_set`, `reads_set`,
+   `FootprintSource`, que le point de service réalisera par elle. **Tant que G6 n'est pas fait, toute
+   forme qui tient une transitoire (ou une ressource à elle) est refusée par son budget**
+   (`NoFootprints`, `render_graph.memory_over_budget`) : seules les formes faites d'importations
+   passent ; **`graphe-sortie` attend G6**, la vue 3D et la mire passant par des transitoires ; (b) **`import_set`, `reads_set`,
    `DeclaredSet`** attendent le type d'ensemble de textures liées par indice (`BindlessSet`), absent
    de `gpu.md` ; (c) **`accel_read`, `accel_build`, `DeclaredAccel`** attendent une voie de
    déclaration d'une structure d'accélération (le §4 n'a pas de méthode qui rende un
@@ -1884,17 +1894,22 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     forme (`ImageTapesSlot::new(access, form.kept_places())`), parce que le nombre de places gardées
     n'est connu qu'après la compilation (la réponse à G2) et que les bandes gardées d'une forme
     tombent avec elle (§3.7).
-11. **La compilation tourne au point de service du module**, hors de l'image, et non dans une tâche
-    `Deferred` : l'image ne l'attend jamais ; le lot de service, si. **Recherche faite** dans
-    `core.md` et `ordonnanceur.md` validés : `ModuleOpener` (`core.md` amendement 57) n'ouvre que
-    `spawn_fixed` (une tâche à charge fixe de quatre mots, dont la fonction ne peut atteindre l'état
-    du module sans état global), `open_lane` (des tâches à charge fixe, la même limite), des fils
-    dédiés et des minuteries ; `spawn_boxed` et `JobSpawner::spawn_job` (`core.md` amendement 78)
-    restent à la façade et ne sont pas offerts à un module. Aucune voie n'existe : la demande reste.
-    **Demande à `core.md`** : que `ModuleOpener` pose un travail de fond en boîte
-    (`spawn_job(Box<dyn SteppedJob>, JobTraits)`) dont la fin demande le service du module, qui y
-    reprend le résultat. **L'amendement de `core.md` qui l'écrit est en cours** (2026-12-14) ; ce point
-    se ferme avec lui.
+11. **La compilation, sa place aujourd'hui et sa place promise.**
+    (1) **Ce qui est codé** : la compilation tourne au point de service du module, hors de l'image ;
+    c'est un **retrait provisoire du §3.7**, décidé par l'agent qui conduit (DEC-264 : la promesse
+    reste). L'image n'attend jamais cette compilation ; le lot de service, si.
+    (2) **L'entrée de l'inventaire du travail attendu** (`core.md` amendement 86 point 4 (b)) :
+    **`Interactive`**, non bloquante et indivisible, pour une compilation causée par un changement que
+    la personne voit (la taille d'une fenêtre ou d'une vue, une vue ouverte, un niveau de rendu ou un
+    réglage de forme changé par une personne) ; **`Normal`**, en bande `Deferred`, pour tout le reste
+    (les variantes préparées d'avance, une forme qu'aucune image ne montre).
+    (3) **Ce qui attend `core-travail-de-fond`** (`core.md` amendement 86 et `ordonnanceur.md`
+    amendement 70, validés sur `develop`) : la compilation posée par `spawn_background`, avec une copie
+    des déclarations et le compilateur prêté ; une contribution nouvelle pendant une compilation annule
+    l'ancienne par son ticket, et `Cancelled(work)` rend le compilateur prêté ; `background_done` fait
+    les étapes 1 à 4 du §3.7 ; `Cancelled` ou `Interrupted` laissent la forme en place, la compilation
+    se reposant à la contribution ou au réglage suivant (D16).
+    (4) **Le lot qui ferme ce point : `graphe-compilation-de-fond`**, inscrit au §14.
 12. **Les régions de l'anneau d'envoi des images** sont ouvertes par le point de service du module
     (`GpuDevice::begin_upload_region`, « au point de service seulement ») pour chaque appareil dont
     une forme porte des blocs de l'image ; la tranche des blocs est prise par le plan de chaque image
@@ -1986,21 +2001,28 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
 27. **La coupure d'alias** est posée, en portée `device`, à la première passe de toute transitoire
     placée : ses octets sont ceux des images en vol d'avant et ceux des autres sorties ; en portée
     `image`, à celle d'une transitoire dont une autre de l'image partage les octets, et, à la première
-    image de chaque case d'une forme qui reprend les tas de la forme d'avant, à toute transitoire placée
-    (point 15). Elle nomme l'unique ancien occupant quand il n'y en a qu'un, fini avant dans
-    l'image et tenant **tous** ses octets ; sinon aucun (« tout ce qui précède »). Le rejeu strict
+    image de chaque région, **pour chaque passe**, d'une forme qui reprend les tas de la forme d'avant,
+    à toute transitoire placée (point 15 : la reprise se tient par passe et par région). **En portée
+    `device`, elle ne nomme aucun occupant** (« tout ce qui précède ») : d'autres images et d'autres
+    sorties ont tenu les mêmes octets (`aliased_transients_share_ranges_on_every_backend`). En portée
+    `image`, elle nomme l'unique ancien occupant quand il n'y en a qu'un, fini avant dans l'image et
+    tenant **tous** ses octets ; sinon aucun. Le rejeu strict
     refuse une transitoire placée sans sa coupure. Un `Discard` d'entrée ne se pose que sur une texture.
-28. **Une passe qui touche une importation variable et un historique** a pour places le plus petit
-    commun multiple de leurs cases ; l'image `n` prend la place `n mod places` et chaque objet son tour
-    `n mod cases` (au lieu du plus grand des deux).
+28. **Une passe qui touche une importation variable et un historique** a pour **cycle** le plus petit
+    commun multiple de leurs cases ; ses places sont ce cycle fois ses tours de région (point 15) :
+    l'image `n` sur la région `r` prend la place `n mod cycle + cycle × (r mod tours)`, et chaque objet
+    son tour `n mod cases` dans le cycle (au lieu du plus grand des deux).
 29. **Les couches d'un historique neuf, et toute texture gardée ou exportée** faite avec sa forme,
     passent une fois, hors de l'image, de l'indéfini à la disposition que leur première image suppose
     (une bande de fond, `submit_background`, au point de service qui les crée), sous Direct3D 12, Vulkan
     et une console ; sous Metal, rien.
 30. **Les objets neutres sont ceux de l'appareil, faits par le module** (`NeutralObjects`) : une texture
-    1 × 1, lue et destination de copie, et un **tampon neutre** de 256 octets (`NEUTRAL_BUFFER_BYTES`, un
-    bloc de constantes tel qu'un shader en lit d'un coup ; au-delà, l'accès robuste de la carte lit
-    zéro), chacun avec sa vue. Leur valeur (zéro) y est mise une fois hors de l'image, par une bande de
+    1 × 1, lue et destination de copie, et un **tampon neutre**, chacun avec sa vue. **La taille du tampon
+    est un réglage déclaré**, `render_graph.neutral.buffer_bytes` (256 octets par défaut, un bloc de
+    constantes tel qu'un shader en lit d'un coup ; de 16 à 65 536 ; arrondie au mot de son
+    remplissage ; prise au rechargement du module) : la couche ne publie ni l'alignement des vues de
+    constantes ni la plus grande plage liée, auxquels la rattacher ; quand `gpu.md` publiera l'une ou
+    l'autre, le défaut s'y rattache. Leur valeur (zéro) y est mise une fois hors de l'image, par une bande de
     fond (la copie d'un texel, le remplissage du tampon), puis la texture passe à la disposition d'une
     lecture ; tant qu'aucune région de fond de l'anneau n'est libre (le premier service de `gpu` les
     ouvre), la bande est retentée à chaque point de service. La couche n'en publie pas. Demande à
@@ -2025,7 +2047,7 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     **`render_graph.policy.measure_on_first_open`** est lu par la mesure de la table de politique, au
     lot `graphe-politiques`. Aucun n'est retiré. `kept.enabled`, `skip_unchanged` et `record.split`
     sont lus par chaque image sans recompiler ; la clé de forme ne tient que ce qui change une forme
-    (contributions, capacité, images en vol, ordre, alias, coupures et portée résolues par la table de
+    (le **contenu** des contributions, point 48, capacité, images en vol, ordre, alias, coupures et portée résolues par la table de
     l'appareil, seuil d'avertissement, limites, portées de temps) : un réglage ou une ligne de la table
     ne recompile que les sorties qu'il touche.
 33. **Les bascules des passes facultatives** sont des atomiques de l'image, gardées par la sortie d'une
@@ -2066,7 +2088,9 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
 42. **Les essais du §12** (critère de fin) :
     - écrits dans ce lot : `compilation_never_stalls_the_image` (la compilation tourne au point de
       service, point 11 : l'essai montre l'ancienne forme qui continue, ses objets tenus, jusqu'à la
-      prise du nouveau graphe), `guard_band_enlarges_the_rendered_extent`,
+      prise du nouveau graphe ; **la preuve est partielle** : il ne montre pas une compilation en
+      fond pendant que l'image tourne, ni son annulation ; **l'essai complet va au lot
+      `graphe-compilation-de-fond`**), `guard_band_enlarges_the_rendered_extent`,
       `recording_spreads_over_participants` (à un et quatre participants, les unités et leurs
       éléments dans l'ordre de soumission, enregistrées dans le désordre),
       `every_setting_combination_compiles_the_strict_replay` (ordre, coupures, alias, portée, sur
@@ -2111,7 +2135,8 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     registre des réglages : **demande R1 à `reglages.md`** — une déclaration « pas encore lu » d'un
     réglage, que `setting.set` rend en avertissement.
 46. **Les empreintes de l'image** prennent le mélangeur unique du socle (`t3dd_base::mix`, la
-    finalisation de SplitMix64, aussi pris par `t3dd_tasks`) ; la clé de forme, le hachage de contenu
+    finalisation de SplitMix64 : Steele, Lea et Flood, *Fast splittable pseudorandom number
+    generators*, OOPSLA 2014, doi:10.1145/2660193.2660195 ; aussi pris par `t3dd_tasks`) ; la clé de forme, le hachage de contenu
     de `t3dd_collections` (§3.7). Un jeton d'une autre sorte donné à `texture`, `buffer` ou `range`
     est compté comme un refus. Une unité et un compte d'unités tiennent seize bits : le nombre
     d'unités d'une passe y est borné à la compilation.
@@ -2142,26 +2167,76 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     importation perdue, qui écrit aussi une transitoire, laisse ses lecteurs lire des octets jamais
     écrits — **la règle à tenir quand le premier appelant arrivera : sauter aussi le groupe de la
     passe** (elle et ce qui lit ses transitoires, comme une passe facultative éteinte).
-48. **La clé de forme** (§3.7) : l'essai d'une sortie (`tried`) garde ses onze mots tels quels, comparés
-    exactement à chaque point de service ; le hachage de contenu n'est calculé que quand ils changent,
-    et `render_graph.output.list` le montre (`shape_key`, en hexadécimal). Rien n'est refait quand rien
-    ne change (`the_shape_key_is_hashed_only_when_its_words_change`).
-49. **Les transitoires qui partagent des octets** (le choix des coupures d'alias en portée `image`) se
-    trouvent par un tri par classe et par adresse, puis un seul balayage qui garde la fin la plus haute
-    de la série en cours (O(T log T) au lieu de comparer chaque paire) : le balayage de Shamos et Hoey
+48. **La clé de forme** (§3.7) : son premier mot est le **contenu des déclarations** des
+    contributions (`content_word`, le hachage de contenu de leurs ressources, importations et cellules
+    de version, passes, usages, drapeaux, pipelines, ancres, blocs de l'image), et non un numéro de
+    dépôt : **une contribution identique déposée de nouveau ne recompile rien et la forme en place garde
+    ses bandes gardées** (D16), et une variante se retrouvera par sa clé (`graphe-variantes`). Le code
+    d'une passe n'est pas du contenu : celui de la forme en place reste ; un auteur qui veut que son
+    code lise autre chose le dit par son empreinte, ou par ses déclarations. Un dépôt prend la place de
+    la contribution d'avant, à son rang : l'ordre, donc le contenu, ne bouge pas
+    (`the_same_contribution_deposited_again_keeps_its_form_and_its_tapes`). L'essai d'une sortie
+    (`tried`) garde ses onze mots tels quels, comparés exactement à chaque point de service ; la clé
+    (le hachage des onze mots) n'est calculée que quand ils changent, et `render_graph.output.list` la
+    montre (`shape_key`, en hexadécimal). Rien n'est refait quand rien ne change
+    (`the_shape_key_is_hashed_only_when_its_words_change`).
+49. **Les transitoires qui partagent des octets** (le choix des coupures d'alias) : en portée
+    `device`, toute transitoire placée, sans liste ni tri ; en portée `image`, un tri par classe et par
+    adresse d'une liste des placements, puis un seul balayage qui garde la fin la plus haute de la
+    série en cours (O(T log T) au lieu de comparer chaque paire) : le balayage de Shamos et Hoey
     (*Geometric intersection problems*, FOCS 1976, doi:10.1109/SFCS.1976.16), ici en une dimension
-    (DEC-313, vérifié le 2026-12-14). La compilation et le rejeu strict appellent le même calcul, le
-    rejeu sans fabriquer de liste des placements (`aliased_ranges_are_found_by_one_sweep`).
-50. **Le mélangeur unique du socle** reste la seule écriture de SplitMix64 dans le moteur : sa
-    finalisation est publique (`t3dd_base::mix::finalize`), et le format de scène y mélange ses
-    identités en éclats, **avec les mêmes bits** (mêmes constantes, mêmes décalages : vérifié par
-    `shards_keep_the_bits_of_the_format`) ; les balayages d'essai de l'horloge, des scripts du monde de
-    l'ECS et des graphes tirés de ce lot y passent aussi. **Exceptions de fichiers hors du lot**, pour
-    cette seule raison : `crates/t3dd_base/src/mix.rs`, `crates/t3dd_scene/src/format/syntax/write.rs`,
-    `crates/t3dd_frame/src/clock/real.rs`, `crates/t3dd_ecs/tests/common/mix.rs` et
-    `crates/t3dd_ecs/tests/l5_architectures/reference.txt` (les empreintes de référence, remises : le
-    monde de l'essai tire ses corps par ce mélangeur). Reste hors du moteur `bench/shared/src/split_mix.rs`,
-    le générateur des bancs, qui ne dépend d'aucune crate du moteur (deux constructions comparées).
+    (DEC-313, vérifié le 2026-12-14). La compilation et le rejeu strict appellent le même calcul ; le
+    rejeu lui donne les placements de la forme sans les recopier d'abord (la liste triée est la seule
+    qu'il fait) (`aliased_ranges_are_found_by_one_sweep`). Sans partage (`alias.mode = off`), chaque
+    transitoire se pose au-dessus du haut courant de sa classe, tenu à mesure, sans relire celles
+    déjà posées.
+50. **Le mélangeur unique du socle** reste la seule écriture de SplitMix64 dans le moteur (Steele, Lea
+    et Flood, *Fast splittable pseudorandom number generators*, OOPSLA 2014,
+    doi:10.1145/2660193.2660195). **`t3dd_base` gagne le module `mix`** : `finalize` (la finalisation
+    seule), `split_mix` (un pas depuis une valeur), `mix_into` (une valeur mêlée à un état) et `next`
+    (le pas suivant d'une suite : l'état avancé de son incrément, puis finalisé). Le format de scène y
+    mélange ses identités en éclats, **avec les mêmes bits** (mêmes constantes, mêmes décalages :
+    vérifié par `shards_keep_the_bits_of_the_format`) ; les tirages d'essai de l'horloge et des
+    graphes tirés de ce lot passent par `next` (la même suite qu'avant, aux mêmes valeurs) ; les
+    scripts du monde de l'ECS par `split_mix`. **Exceptions de fichiers hors du lot**, pour cette seule
+    raison : `crates/t3dd_base/src/mix.rs` (neuf), `crates/t3dd_base/src/lib.rs` (sa ligne `pub mod
+    mix`), `crates/t3dd_tasks/src/graph/run.rs` (le brassage de l'ordre des nœuds prend `split_mix`, sa
+    copie retirée), `crates/t3dd_scene/src/format/syntax/write.rs`, `crates/t3dd_frame/src/clock/real.rs`,
+    `crates/t3dd_ecs/tests/common/mix.rs` et `crates/t3dd_ecs/tests/l5_architectures/reference.txt`
+    (les empreintes de référence, remises une fois : le monde de l'essai tire ses corps par
+    `split_mix`, et non plus par son mélangeur à lui ; `next` ne les touche pas, vérifié). **Note
+    jumelle** : `core.md` amendement 87 (brouillon). Pour les autres designs, une phrase chacun :
+    **`ordonnanceur.md`** — le brassage d'essai de l'ordre des nœuds (`task.shuffle`) tire par
+    `t3dd_base::mix::split_mix`, mêmes bits ; **`scene.md`** — l'éclat d'une identité se calcule par
+    `t3dd_base::mix::finalize`, bits du format inchangés ; **`frame.md`** — rien de son comportement, un
+    tirage d'essai de l'horloge seulement ; **`ecs.md`** — rien de son comportement, le mélangeur des
+    essais de `l5_world` et `l5_architectures` seulement. Reste hors du moteur
+    `bench/shared/src/split_mix.rs`, le générateur des bancs, qui ne dépend d'aucune crate du moteur
+    (deux constructions comparées).
+
+51. **Metal** (critère de fin du §14) : le vrai backend Metal n'exécute pas encore de dessin ni de
+    copie enregistrés par une bande — les lots `metal-pont-dessin` (la frontière qui pose les commandes
+    de rendu) et `metal-dessin` (leur réalisation) ne sont pas fusionnés. **Sont en attente sur Metal**,
+    pour cette raison, tous les essais qui jouent une image sur un appareil : ceux de `nodes_tests`
+    (le plan, l'enregistrement, le rassemblement, les bandes gardées, les unités d'une passe longue,
+    `lock_node_rewrites_the_camera_block_seen_by_every_pass`,
+    `a_lost_import_from_another_process_reads_the_neutral_texture`,
+    `a_refused_tape_loses_one_image_at_most`, `recording_spreads_over_participants`,
+    `image_graph_allocates_nothing_once_warm`) et ceux de `graphs_tests` qui font des objets et jouent
+    des images (`compilation_never_stalls_the_image`, `kept_tapes_do_not_survive_a_new_form`,
+    `undeclared_resource_cannot_be_bound`, les réservoirs par image en vol, les objets neutres), en
+    attente de **`metal-pont-dessin` puis `metal-dessin`**. Les essais de la compilation et du plan
+    (`compile/tests.rs`, `image_tests.rs`), sans appareil, tournent partout. Le critère de fin du §14
+    le dit.
+
+52. **Les réglages dans l'éditeur** : ils sont déclarés et listés par `setting.list` ; ils n'entrent
+    dans la fenêtre des réglages de l'éditeur qu'avec le module dans l'hôte du moteur de l'éditeur :
+    **`graphe-sortie` les y fait entrer** (`crates/t3dd_editor/src/engine_host.rs`, sa liste `MODULES`),
+    avec le module lui-même. Le manuel le dit.
+
+53. **Le banc** `bench/graphe-rendu`, ses fichiers et son critère sont **transférés au lot
+    `graphe-banc`** (§12, §14), qui le mesure avant et après `graphe-compilation-de-fond` (`core.md`
+    amendement 86 point 12 bis). Le point 20 se ferme ainsi.
 
 ## 16. Validation
 

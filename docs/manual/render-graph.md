@@ -101,5 +101,10 @@ A setting that changes the shape of the graphs (`order`, `alias.mode`, `cuts.mod
 others (`kept.enabled`, `skip_unchanged`, `record.split`) are read by the next image, without a
 compilation.
 
-The settings `render_graph.*` are listed with their defaults by `setting.list`, and shown in the
-Settings window of the editor.
+The settings `render_graph.*` are listed with their defaults by `setting.list`. They enter the
+Settings window of the editor once the editor's engine runs the render graph (with the output of
+its windows going through the graph); until then they are changed by `setting.set`.
+
+A contribution deposited again with the same declarations (the same resources, imports and their
+version cells, passes and uses) compiles nothing: the graph in place keeps its recorded commands. Its
+passes keep the code of the first deposit; give a pass a new stamp to make it record again.
