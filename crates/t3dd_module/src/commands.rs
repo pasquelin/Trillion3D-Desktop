@@ -531,6 +531,10 @@ fn module_named(board: &ModuleBoard, place: u32) -> String {
         .map_or_else(String::new, |entry| entry.name.0.to_owned())
 }
 
+/// Fixed (format): the topic of what a module left after its stop, which the journal lines of
+/// the host start with too: the name written once.
+pub(crate) const STOP_LEFT_OVER_TOPIC: &str = "module.stop_left_over";
+
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
 pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName, left: LeftOver) {
     let place = place_word(place);
@@ -1329,7 +1333,7 @@ mod set {
     ///
     /// Its place, the head of the hash of its name, the head of the hash of the kind
     /// (`resources`, `timer`, `thread_outlived_stop`) and the count.
-    #[event_topic(name = "module.stop_left_over")]
+    #[event_topic(name = crate::commands::STOP_LEFT_OVER_TOPIC)]
     pub type StopLeftOver;
 
     /// A module waits, blocked: what it needs to run is missing; the journal says why.

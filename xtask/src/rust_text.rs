@@ -2,8 +2,8 @@
 //! mark of a line comment and of an inner attribute, and the follower of the strings of a text
 //! read character by character.
 
-/// What opens a comment to the end of its line, outside a string.
-pub const LINE_COMMENT: &str = "//";
+/// What opens a comment to the end of its line, outside a string: the check's.
+pub use conformity_check::layout::LINE_COMMENT;
 
 /// What starts an inner attribute, spaces left out: an attribute of the module it starts.
 pub const INNER_ATTRIBUTE: &str = "#![";

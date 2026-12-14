@@ -1035,7 +1035,7 @@ pub(crate) fn check_run(
 /// The conflicts a merge left in a file of the author.
 #[cfg(feature = "author-files")]
 fn conflicts_of(text: &str, file: &str) -> Vec<Finding> {
-    if !file.ends_with(".toml") {
+    if !file.ends_with(crate::AUTHOR_EXTENSION) {
         return Vec::new();
     }
     crate::file::merge_conflicts(text)

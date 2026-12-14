@@ -669,7 +669,7 @@ fn codes_in(source: &str) -> Vec<String> {
             open_braces += braces(line);
             continue;
         }
-        if line.starts_with("//") || line.is_empty() {
+        if t3dd_base::test_support::is_comment_line(line) || line.is_empty() {
             continue;
         }
         if line == "#[cfg(test)]" {

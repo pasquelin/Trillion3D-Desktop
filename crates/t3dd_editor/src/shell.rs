@@ -1283,7 +1283,7 @@ mod tests {
             assert!(
                 !lower
                     .lines()
-                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .filter(|line| !t3dd_base::test_support::is_comment_line(line))
                     .any(|line| line.contains(named)),
                 "the header names {named}"
             );

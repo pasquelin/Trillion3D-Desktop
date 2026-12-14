@@ -46,7 +46,10 @@ pub(crate) fn sweep(list: &mut Vec<Waiting>, now: Nanos, outlived: &mut dyn FnMu
             t3dd_journal::journal!(
                 warn,
                 "module",
-                "module.stop_left_over: the thread {} of the module {} still runs {} ns after its stop was asked",
+                t3dd_base::joined_text!(
+                    crate::commands::STOP_LEFT_OVER_TOPIC,
+                    ": the thread {} of the module {} still runs {} ns after its stop was asked"
+                ),
                 waiting.watch.name(),
                 waiting.module.0,
                 now.saturating_since(waiting.asked_at).0

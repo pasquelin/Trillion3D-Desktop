@@ -1409,8 +1409,8 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
 /// The word of the format of the file at `path` that feeds `layer`, on its row.
 fn format_word(path: &str, layer: crate::source::FileLayer) -> &'static str {
     match crate::commands::files::file_format(path, layer) {
-        Ok(crate::file::SettingsFileFormat::Json) => "json",
-        _ => "toml",
+        Ok(crate::file::SettingsFileFormat::Json) => crate::file::JSON_EXTENSION_NAME,
+        _ => crate::commands::edit::AUTHOR_EXTENSION_NAME,
     }
 }
 

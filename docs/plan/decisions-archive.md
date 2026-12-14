@@ -430,6 +430,16 @@ travail dans OpenCode.
 | **DEC-310** | **Jusqu'à dix agents en même temps, comptés dans chaque session séparément ; P1 d'abord ; la qualité ne baisse jamais. Chaque session mène sa propre mission ; les messages entre sessions servent seulement à informer. Décision du mainteneur le 2026-12-08.** Mots du mainteneur : « tu peux monter jusqu a 8 agents si besoin par contre on doit avancer » ; « c'est comme la limite d'agent est elle sur une session et non en globalité. en gros tu t'occupe de ta mission et l'autre session de la sienne » ; « on fini et on se concentre sur P1 je veux que cela soit fait proprement mais plus rapidmeent, si besoin de monter a 10 agents fais le mais je veux pas de travailler de mauvaise qualité ». Remplace DEC-238 (huit agents) pour le nombre, et les « trois agents » de DEC-285 et DEC-286. | `CLAUDE.md` (Rappels), `docs/agents/README.md` |
 | **DEC-311** | **`unsafe` admis quand il est justifié ; la performance prime. Remplace la réponse à la question 8 de DEC-108 pour la pression mémoire d'Apple. Décision du mainteneur le 2026-12-08.** Mots du mainteneur, à la question de la lecture de la pression mémoire d'Apple : « unsafe peut etre utiliser a condition de le justifier. je l'interdit pas je dis juste que si on peut l'eviter on le fais apres si c'est justifier on peut l'utiliser, je veux de la performance ! optimisation ! on doit etre les meilleurs ». Effet : la réponse « sans aucun `unsafe` » de DEC-108 question 8 (`core.md` §13) est remplacée ; la pression mémoire d'Apple se lit par une source Dispatch dans la crate-frontière `t3dd_apple_pressure_signal`, un seul `unsafe`, dossier dans `core.md` amendement 47 (0 allocation et aucun appel au système par lecture au niveau Normal). La règle générale reste DEC-083 et DEC-086 : chercher d'abord une voie sûre, écrire la recherche, passer par une crate-frontière inscrite par l'agent qui conduit. | `docs/design/core.md` (amendement 47), `tools/frontieres-autorisees.txt` |
 
+## DEC-319 — le second questionnaire du 2026-12-14 (2026-12-14)
+
+Le mainteneur : « fais le now ». Questionnaire de l'agent qui conduit, quatre questions :
+
+1. Perte prévue sur la scène « énorme maillage » de CMP-2 avant P10 (`renderer.md` question 8, écart à DEC-069) : **« Avancer la géométrie massive »** (contre la recommandation) — une partie du travail de P10 (géométrie virtualisée) est avancée pour ne jamais être plus lent qu'Unreal sur cette scène ; la première image 3D peut en arriver plus tard. L'agent qui conduit fait d'abord écrire par un architecte ce qui est avancé et dans quel ordre, puis le fait valider (DEC-233) avant tout code.
+2. Téléchargements de la nuit (Slang 2026.24, `ed25519-compact` 2.6.1, `blake3` 1.8.7) : « Oui, les garder ».
+3. Ctrl-C sous Windows : « Dans son lot, plus tard » (`commandes-arret-serveur`).
+4. Phrases des mires traduites par un agent : « Garder, relire plus tard » — marquées à relire avant une sortie publique.
+
+
 ## Décisions de préparation
 
 Aucune en attente : toutes ont été confirmées ou remplacées par le mainteneur.
@@ -511,4 +521,14 @@ Le mainteneur : « je te laisse la nuit pour gerer tout cela en priorité si tu 
 1. Design du rendu : « Oui, valide-le toi-même » — l'agent qui conduit valide `renderer.md` après trois relectures de conformité, consigne chaque choix dans `docs/plan/ETAT.md`, et le premier lot (la première image 3D) part dans la nuit. Le mainteneur relit le design à son retour et peut changer ce qui ne lui va pas.
 2. Agents : « 5 pour la nuit » — un pour l'éditeur, les autres pour le moteur et les relectures (remplace pour la nuit les trois de l'ordre du 2026-12-04).
 3. Téléchargements : « Oui, si licence permise » — seulement les licences de la liste blanche de `deny.toml`, version épinglée, la raison écrite dans le design ; la liste est montrée au mainteneur à son retour.
+## DEC-318 — le matin du 2026-12-14 (2026-12-14)
+
+Le mainteneur : « fais moi un questionnaire si tu att des reponse de ma part ». Questionnaire de l'agent qui conduit, quatre questions, la recommandation prise partout :
+
+1. Porte de P1 pour les lots du chemin de la première image 3D (`renderer.md` question 10) : « Oui, fusionner » — `graphe-L1`, `frame-graphe-remplace`, `graphe-sortie`, `present-consommateurs`, `gpu-L5`, `gpu-L7` et les lots des shaders se fusionnent dès leur relecture complète, leur conformité et leur contrôle complet, avant la porte de P1, comme la première fenêtre (DEC-258). La porte de P1 elle-même reste au mainteneur.
+2. Tonalité par défaut (`renderer.md` question 12, P-R3) : « Neutre » — la passe finale garde la couleur de l'asset et adoucit seulement les hautes lumières ; le rendu « film » reste un réglage du projet.
+3. `shaders-et-pipelines.md` : « Je délègue » — l'agent qui conduit le valide lui-même après trois relectures de conformité, chaque choix consigné, comme `renderer.md` (DEC-317).
+4. `--open` et `--snapshot` de l'éditeur (`editeur.md` amendement 21) : « Oui, utiles à tous » — elles restent dans l'éditeur livré.
+
+
 

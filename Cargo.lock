@@ -5129,6 +5129,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_process_transport",
+ "t3dd_project",
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_user_folders",

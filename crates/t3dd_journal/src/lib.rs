@@ -31,6 +31,8 @@
 //! # let tick = TickIndex(12);
 //! t3dd_journal::journal!(info, "doc", "loaded {} files in {} ms", 3_u32, 1.5_f64);
 //! t3dd_journal::journal!(warn, "doc", subject = entity, tick = tick, "target lost");
+//! t3dd_base::error_code!(LATE = "doc.late");
+//! t3dd_journal::journal!(warn, "doc", code = LATE, "{} files came late", 2_u32);
 //! ```
 
 mod channels;
@@ -76,14 +78,23 @@ pub use writer::{
 #[doc(hidden)]
 pub use writer::{write_record, write_record_about};
 
-/// What `journal!` writes its values through.
+/// What `journal!` writes its values through, and joins the text of a record with its code by.
 #[doc(hidden)]
-pub use t3dd_base::{EncodeArg, RawHandle, TickIndex};
+pub use t3dd_base::{EncodeArg, RawHandle, TickIndex, joined_text};
+
+/// Fixed (format): what stands between the code of a record and its text, `domain.reason: text`,
+/// the form `journal!(level, channel, code = CODE, "text")` writes at compile time.
+#[doc(hidden)]
+pub const CODE_SEPARATOR: &str = ": ";
 
 /// Writes a record of the journal, from any thread:
 ///
 /// `journal!(level, channel, "text with {} marks", values…)`, or, about an object at a step,
-/// `journal!(level, channel, subject = handle, tick = tick, "text", values…)`.
+/// `journal!(level, channel, subject = handle, tick = tick, "text", values…)`, or, under a
+/// declared error code (a `t3dd_base::ErrorCode` constant), `journal!(level, channel, code =
+/// CODE, "text", values…)`, whose text is `domain.reason: text`, joined at compile time: the same
+/// bytes as written whole, nothing done at the run. The form `code =` does not combine with
+/// `subject =` and `tick =`: a record about an object at a step writes its code in its text.
 ///
 /// The level is `trace`, `debug`, `info`, `warn` (or `warning`) or `error`; the channel a
 /// `&'static str` known at compile time; the text too, written whole or joined from constants
@@ -121,6 +132,14 @@ pub use t3dd_base::{EncodeArg, RawHandle, TickIndex};
 /// ```
 #[macro_export]
 macro_rules! journal {
+    ($level:ident, $channel:expr, code = $code:expr, $format:expr $(, $value:expr)* $(,)?) => {
+        $crate::journal!(
+            $level,
+            $channel,
+            $crate::joined_text!($code.as_str(), $crate::CODE_SEPARATOR, $format)
+            $(, $value)*
+        )
+    };
     ($level:ident, $channel:expr, subject = $subject:expr, tick = $tick:expr, $format:expr $(, $value:expr)* $(,)?) => {{
         let site: &'static $crate::JournalSite =
             $crate::journal_site!($level, $channel, $format $(, $value)*);
