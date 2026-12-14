@@ -1507,10 +1507,42 @@ fn a_consumer_of_a_channel_allocates_nothing_once_warm() {
         trial::play(&mut rig, start, 0..24);
         probe.measure.store(true, Ordering::Release);
         let calls = consumer.calls.load(Ordering::Acquire);
-        trial::play(&mut rig, start, 24..72);
+        trial::play(&mut rig, start, 24..48);
         assert!(
             consumer.calls.load(Ordering::Acquire) > calls,
             "fed while measured"
+        );
+        // The trim of the point of service, then a complete publication (a consumer inscribed in
+        // play asks a resume « never »): the images that follow allocate nothing either.
+        let now = start.saturating_add(NanoDuration(48 * STEP_120));
+        let mut trim = l2_common::TrimOnce {
+            track: Some(TrackId::MAIN),
+        };
+        let back = t3dd_base::test_support::until_within(
+            t3dd_base::test_support::TEST_WAIT_LIMIT,
+            core::time::Duration::ZERO,
+            &mut || {
+                l2_common::cycle_with(&mut rig.conductor, &rig.scheduler, &mut trim, now);
+                trim.track.is_none() && rig.conductor.in_flight() == 0
+            },
+        );
+        assert!(back, "the lot of the trim came back");
+        let redone = channel_entry(&rig).rounds_redone;
+        let watcher = Shape {
+            placements: false,
+            record: false,
+            ..Shape::of("watcher")
+        };
+        let _watcher = inscribe(&mut rig, output, generation, watcher, now);
+        let calls = consumer.calls.load(Ordering::Acquire);
+        trial::play(&mut rig, start, 49..80);
+        assert!(
+            channel_entry(&rig).rounds_redone > redone,
+            "the channel published complete"
+        );
+        assert!(
+            consumer.calls.load(Ordering::Acquire) > calls,
+            "fed after the trim"
         );
         assert_eq!(probe.allocations.load(Ordering::Acquire), 0);
     });

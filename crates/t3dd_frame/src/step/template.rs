@@ -913,10 +913,10 @@ impl Placing<'_, '_> {
             .map_err(|error| errors::of_system(error, system.decl.name))?;
         let exclusive = built.is_exclusive();
         // The systems of publication read the world as the step left it: none of the phase
-        // `publish` changes its structure (`frame.md` amendment 58 point 22).
-        if PhaseName::of_system(system.decl.phase) == Some(PhaseName::Publish)
-            && (exclusive || built.accesses.is_structural())
-        {
+        // `publish` changes its structure during it. An exclusive system writes it at once; a
+        // change deferred by a system of the phase waits for a point of application, none of
+        // which comes in or after `publish` within the step (`frame.md` amendment 58 point 22).
+        if exclusive && PhaseName::of_system(system.decl.phase) == Some(PhaseName::Publish) {
             return Err(errors::structure_in_publish(system.decl.name));
         }
         self.gathered

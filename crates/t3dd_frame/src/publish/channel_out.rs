@@ -282,7 +282,11 @@ impl<T: Copy + Send + Sync + 'static> ChannelWriter for WriterCases<T> {
     }
 
     fn hand_over(&self, channels: &mut SlotChannels, step: VersionRange) -> Handed {
-        let mut lost = self.lost.swap(0, Ordering::Relaxed);
+        // Node 10 is exclusive, the tasks done: a read, and a write only after a loss.
+        let mut lost = self.lost.load(Ordering::Relaxed);
+        if lost > 0 {
+            self.lost.store(0, Ordering::Relaxed);
+        }
         let round = self.round.load(Ordering::Relaxed);
         if !step.contains(WorldVersion(round)) {
             return Handed { values: None, lost };
@@ -582,7 +586,8 @@ fn say_values(sealed: &Sealed, registry: &ChannelRegistry) {
             continue;
         }
         let values = handed.load(Ordering::Relaxed);
-        if values != u64::MAX && said.swap(values, Ordering::Relaxed) != values {
+        if values != u64::MAX && said.load(Ordering::Relaxed) != values {
+            said.store(values, Ordering::Relaxed);
             registry.note_values_last_step(rank, values);
         }
     }
@@ -1234,7 +1239,7 @@ mod tests {
     //! writer hands over at each step, in which order, after which cursor, at what cost; the graph
     //! runs where the allocations are counted.
 
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicU64, Ordering};
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
@@ -1381,14 +1386,20 @@ mod tests {
         write(&mut rows, since, &mut out)
     }
 
-    /// The writer of the bursts.
+    /// The allocations the tasks of `write_bursts` made, its body counted alone.
+    static BURST_TASK_ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+    /// The writer of the bursts, the allocations of its body counted.
     #[system(module = "channel_test", phase = "publish")]
     fn write_bursts(
         mut rows: Query<'_, &Glow, RowsChanged<Glow>>,
         since: PublishSince,
         mut out: ChannelOut<'_, Bursts>,
     ) -> Result<(), EcsError> {
-        write(&mut rows, since, &mut out)
+        let mut written = Ok(());
+        let counted = allocation_counter::measure(|| written = write(&mut rows, since, &mut out));
+        BURST_TASK_ALLOCATIONS.fetch_add(counted.count_total, Ordering::Relaxed);
+        written
     }
 
     /// The step at which `glow_late` changes the glow of the entities of index 1.
@@ -2026,6 +2037,7 @@ mod tests {
         let _ = bench.play::<Bursts>(2, nothing)?;
         let before = account.stats().reserved_bytes;
         let doomed: Vec<EntityHandle> = entities.iter().take(3_000).copied().collect();
+        let before_burst = BURST_TASK_ALLOCATIONS.load(Ordering::Relaxed);
         let room_of_burst = usize::try_from(burst / 2).unwrap_or(usize::MAX);
         let (seen, _) = bench.play::<Bursts>(2, |lot| {
             for &entity in &doomed {
@@ -2037,6 +2049,11 @@ mod tests {
         let gone = step.head.iter().filter(|said| said.kind == GONE).count();
         assert_eq!(gone, doomed.len(), "every removal in the head case");
         assert_eq!(bench.tally::<Bursts>()?.values_lost, 0, "nothing lost");
+        assert_eq!(
+            BURST_TASK_ALLOCATIONS.load(Ordering::Relaxed),
+            before_burst,
+            "nothing allocated in the task: the head case reserved at the plan"
+        );
         // A lot that writes at each step: the buffer of the burst comes back to the head case.
         let rest: BTreeSet<EntityHandle> = entities.iter().skip(doomed.len()).copied().collect();
         let _ = bench.play::<Bursts>(2, |lot| glow(&mut lot.world, &rest, brighter))?;
@@ -2158,7 +2175,17 @@ mod tests {
     /// The error of assembling `system` in a world of the tests with channels.
     fn refused(system: &'static t3dd_ecs::SystemDecl) -> Outcome<t3dd_base::EngineError> {
         let (world, _) = scene(4, 0)?;
-        match StepTemplate::ordinary().assemble(&StepTarget::of(&world), &[core(system)]) {
+        // The family of the writer declared in a family, so that it is built and refused there.
+        let mut families = crate::family::Families::new();
+        crate::test_support::declare_test_family(
+            &mut families,
+            MODULE,
+            t3dd_base::test_support::name_key("channel_test_crowd"),
+            crate::family::FamilyCadence::EveryStep,
+            None,
+        )?;
+        let template = StepTemplate::ordinary().with_families(families);
+        match template.assemble(&StepTarget::of(&world), &[core(system)]) {
             Ok(_) => Err(format!("{} is refused", system.name).into()),
             Err(error) => Ok(error),
         }
@@ -2204,6 +2231,11 @@ mod tests {
             (
                 &WRITES_BEFORE_ITS_QUERY,
                 "write ChannelOut after the query that gives its blocks",
+            ),
+            (&WRITES_IN_A_FAMILY, "declare the system outside a family"),
+            (
+                &WRITES_AND_DESTROYS,
+                "write the structure in another system",
             ),
         ] {
             let error = refused(system)?;
@@ -2524,29 +2556,41 @@ mod tests {
         Ok(())
     }
 
-    /// A system that changes the structure, in the phase `publish`.
+    /// A system that defers changes of the structure, in the phase `publish`: they wait for a point
+    /// of application, none of which comes in or after the phase within the step.
     #[system(module = "channel_test", phase = "publish")]
-    fn destroys_in_publish(rows: Query<'_, &Glow>, _deferred: &mut DeferredWriter<'_>) {
+    fn defers_in_publish(rows: Query<'_, &Glow>, _deferred: &mut DeferredWriter<'_>) {
         let _ = rows;
     }
 
-    /// A system of the phase `publish` that changes the structure is refused at the assembly, with
-    /// what to change (`frame.md` amendment 58 point 22).
+    /// An exclusive system in the phase `publish`: it would change the world at once.
+    #[system(module = "channel_test", exclusive, phase = "publish")]
+    fn exclusive_in_publish(world: &mut World) -> Result<(), EcsError> {
+        let _ = world;
+        Ok(())
+    }
+
+    /// An exclusive system of the phase `publish` is refused at the assembly, with what to change;
+    /// a system that defers its changes of the structure is not (`frame.md` amendment 58 point
+    /// 22).
     #[test]
-    fn a_system_that_changes_the_structure_in_publish_is_refused() -> Outcome {
+    fn an_exclusive_system_in_publish_is_refused() -> Outcome {
         let (world, _) = scene(4, 0)?;
         let refused = StepTemplate::ordinary()
-            .assemble(&StepTarget::of(&world), &[core(&DESTROYS_IN_PUBLISH)]);
+            .assemble(&StepTarget::of(&world), &[core(&EXCLUSIVE_IN_PUBLISH)]);
         let Err(error) = refused else {
-            return Err("a system of publication that changes the structure is refused".into());
+            return Err("an exclusive system of publication is refused".into());
         };
         assert_eq!(error.code, crate::step::codes::STRUCTURE_IN_PUBLISH);
         let text = error.to_string();
-        assert!(text.contains(DESTROYS_IN_PUBLISH.name), "{text}");
+        assert!(text.contains(EXCLUSIVE_IN_PUBLISH.name), "{text}");
         assert!(
             error.message.template().hint.is_some(),
             "it says what to change"
         );
+        let deferred =
+            StepTemplate::ordinary().assemble(&StepTarget::of(&world), &[core(&DEFERS_IN_PUBLISH)]);
+        assert!(deferred.is_ok(), "a change deferred passes");
         Ok(())
     }
 
