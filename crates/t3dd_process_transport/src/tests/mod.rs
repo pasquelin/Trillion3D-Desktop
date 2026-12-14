@@ -2,33 +2,67 @@
 //! registry (`t3dd_command`, options `federation` and `test-support`): the provider is declared by
 //! `provider_declaration`, its answers and its progress read from the registry; the program of the
 //! provider is this test binary, launched again in a role (`roles`). The states awaited are
-//! conditions (a file written, a lock let go by a process that ended), never durations.
+//! conditions (a file written, a lock let go by a process that ended), never durations. The tests
+//! of the one-shot launches (`runs`, option `runs`) take the same roles and the same aids; those of
+//! the search in the path (`path_search`) need no option. Each file of tests carries its option.
 
+#[cfg(feature = "provider")]
 mod bounds;
+#[cfg(feature = "provider")]
 mod calls;
+#[cfg(feature = "provider")]
 mod lines;
+mod path_search;
+#[cfg(feature = "provider")]
 pub(crate) mod probe;
+#[cfg(feature = "provider")]
 mod review;
+#[cfg(any(feature = "provider", feature = "runs"))]
 mod roles;
+#[cfg(all(feature = "runs", any(unix, windows)))]
+pub(crate) mod runs;
+#[cfg(feature = "provider")]
 mod tree;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "provider"))]
 mod wait;
 
+#[cfg(feature = "provider")]
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::fs::{self, File, TryLockError};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+#[cfg(feature = "provider")]
+use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::fs;
+#[cfg(any(feature = "provider", feature = "runs"))]
+use std::fs::{File, TryLockError};
+#[cfg(any(feature = "provider", feature = "runs"))]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(feature = "provider")]
+use std::sync::MutexGuard;
+#[cfg(any(feature = "provider", feature = "runs"))]
+use std::sync::{Arc, Condvar, Mutex};
+#[cfg(any(feature = "provider", feature = "runs"))]
 use std::thread;
-use std::time::{Duration, Instant};
+#[cfg(any(feature = "provider", feature = "runs"))]
+use std::time::Duration;
+#[cfg(any(feature = "provider", feature = "runs"))]
+use std::time::Instant;
 
+#[cfg(any(feature = "provider", feature = "runs"))]
+use t3dd_command::ServiceWaker;
+#[cfg(feature = "provider")]
 use t3dd_command::test_support::{HeldJobs, KeptAnswers, TEST_LISTENER, answered_now};
+#[cfg(feature = "provider")]
 use t3dd_command::{
     AuthorKind, CORE_SET, CallOrigin, CallRequest, CallSource, CommandSettingsValues, Envelope,
-    FEDERATION_SET, Grants, HostFacts, JobId, Registry, RegistryBuilder, ServiceWaker, Status,
+    FEDERATION_SET, Grants, HostFacts, JobId, Registry, RegistryBuilder, Status,
 };
 
-use crate::{CallSettings, LaunchDescription, LaunchSource, locked, provider_declaration};
+#[cfg(any(feature = "provider", feature = "runs"))]
+use crate::locked;
+#[cfg(feature = "provider")]
+use crate::{CallSettings, LaunchDescription, LaunchSource, provider_declaration};
+#[cfg(feature = "provider")]
 use probe::Probe;
 
 // The allocator that counts every allocation of the process (`reading_a_line_allocates_nothing`).
@@ -37,39 +71,51 @@ t3dd_alloc::install_counting_allocator!();
 /// What a test gives back: an error fails it, with its text.
 pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[cfg(any(feature = "provider", feature = "runs"))]
 /// Fixed (test): the longest a test waits for a state before it fails.
 pub(crate) const TEST_WAIT_LIMIT: Duration = Duration::from_secs(60);
 
+#[cfg(any(feature = "provider", feature = "runs"))]
 /// Fixed (test): the pause of a test that looks again at a state of the system.
 pub(crate) const STATE_LOOK: Duration = Duration::from_millis(5);
 
+#[cfg(feature = "provider")]
 /// Fixed (test): how long a test looks whether something that must not happen happens.
 pub(crate) const QUIET_LOOK: Duration = Duration::from_millis(300);
 
+#[cfg(feature = "provider")]
 /// Fixed (test): the domains of the provider of the tests.
 const DEV: &[&str] = &["dev"];
 
+#[cfg(feature = "provider")]
 /// Fixed (test): the arguments of `command.provider.enable` for the provider of the tests.
 const DEV_PROVIDER: &str = r#"{"provider":"dev"}"#;
 
+#[cfg(feature = "provider")]
 /// Fixed (test): the setting of the deadline the provider of the tests names.
 pub(crate) const CALL_WAIT_SETTING: &str = "trial.call_wait_ms";
 
+#[cfg(feature = "provider")]
 /// Fixed (test): the deadline of a call of the tests, long beside any launch.
 const CALL_WAIT: Duration = Duration::from_secs(120);
 
+#[cfg(feature = "provider")]
 /// Fixed (test): the end of the error stream kept by the tests.
 const ERROR_TAIL_BYTES: u32 = 4_096;
 
+#[cfg(feature = "provider")]
 /// Fixed (test): the pause before a frozen child is looked at again, in the tests.
 const STOPPED_LOOK: Duration = Duration::from_millis(10);
 
+#[cfg(feature = "provider")]
 /// Fixed (test): the capacity of the queue of the tests.
 const QUEUE_CAPACITY: NonZeroU32 = not_nil(64);
 
+#[cfg(feature = "provider")]
 /// Fixed (test): the longest event line of the tests.
 const EVENT_LINE_BYTES: NonZeroU32 = not_nil(4_096);
 
+#[cfg(feature = "provider")]
 /// `value`, not nil; the least not nil for 0.
 const fn not_nil(value: u32) -> NonZeroU32 {
     match NonZeroU32::new(value) {
@@ -81,6 +127,7 @@ const fn not_nil(value: u32) -> NonZeroU32 {
 /// The trials made so far by this process: the folder of each.
 static TRIALS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "provider")]
 /// What the provider of a trial says of its launch and of its calls, changed by the test.
 pub(crate) struct TrialLaunch {
     /// The description, or why there is none.
@@ -91,9 +138,11 @@ pub(crate) struct TrialLaunch {
     pub(crate) describes: u64,
 }
 
+#[cfg(feature = "provider")]
 /// The source of the launch of a trial.
 struct TrialSource(Arc<Mutex<TrialLaunch>>);
 
+#[cfg(feature = "provider")]
 impl LaunchSource for TrialSource {
     fn describe(&self) -> Result<LaunchDescription, String> {
         let mut launch = locked(&self.0);
@@ -106,6 +155,7 @@ impl LaunchSource for TrialSource {
     }
 }
 
+#[cfg(any(feature = "provider", feature = "runs"))]
 /// The wake of the service of a trial: a count, and a condition the test waits on.
 #[derive(Default)]
 pub(crate) struct TrialWake {
@@ -113,6 +163,7 @@ pub(crate) struct TrialWake {
     woken: Condvar,
 }
 
+#[cfg(any(feature = "provider", feature = "runs"))]
 impl TrialWake {
     /// One wake more, told to every waiter.
     pub(crate) fn wake(&self) {
@@ -142,9 +193,11 @@ impl TrialWake {
     }
 }
 
+#[cfg(any(feature = "provider", feature = "runs"))]
 /// The wake the registry holds.
 struct WakeOf(Arc<TrialWake>);
 
+#[cfg(any(feature = "provider", feature = "runs"))]
 impl ServiceWaker for WakeOf {
     fn wake(&self) {
         self.0.wake();
@@ -179,6 +232,7 @@ impl Drop for TrialDir {
     }
 }
 
+#[cfg(feature = "provider")]
 /// A trial: a registry with the federation, the provider `dev` served by a transport whose
 /// program is this test binary in the variant of the trial.
 pub(crate) struct Trial {
@@ -198,6 +252,7 @@ pub(crate) struct Trial {
     pub(crate) dir: TrialDir,
 }
 
+#[cfg(feature = "provider")]
 impl Trial {
     /// A trial of the variant `variant` of the provider, on the settings of the commands of the
     /// tests.
@@ -372,10 +427,12 @@ impl Trial {
     }
 }
 
+#[cfg(feature = "provider")]
 /// The sources of the calls made so far by this process, counted down below the number of the
 /// listener of the tests, never among those the registry gives (`take_source_number`, from 1 up).
 static SOURCES: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(feature = "provider")]
 /// A person at a terminal of the machine, every class and `admin` granted, who has seen the
 /// catalogue of today (a source made now), under a number of its own: the invocations of two
 /// calls never meet, and an answer is never taken for another's.
@@ -392,6 +449,7 @@ fn person() -> CallSource {
     )
 }
 
+#[cfg(feature = "provider")]
 /// The description of the launch of the variant `variant` in `dir`: this test binary.
 pub(crate) fn description(variant: &str, dir: &Path) -> Outcome<LaunchDescription> {
     Ok(LaunchDescription {
@@ -403,11 +461,13 @@ pub(crate) fn description(variant: &str, dir: &Path) -> Outcome<LaunchDescriptio
     })
 }
 
+#[cfg(any(feature = "provider", feature = "runs"))]
 /// Whether a process holds the lock `lock`.
 fn holds(lock: &Path) -> bool {
     File::open(lock).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
+#[cfg(any(feature = "provider", feature = "runs"))]
 /// Waits until `holds` says the state `what` came, at most the limit of the tests.
 pub(crate) fn wait_until(what: &str, mut holds: impl FnMut() -> bool) -> Outcome {
     let since = Instant::now();

@@ -1,5 +1,6 @@
-//! The tree of a call under Unix: the child in a group of its own, numbered by the child
-//! (`process_group(0)`), its last signal sent to the group only while the leader is not reaped.
+//! The tree of a call or of a one-shot launch under Unix: the child in a group of its own,
+//! numbered by the child (`process_group(0)`), its signals sent to the group only while the leader
+//! is not reaped.
 
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -7,9 +8,11 @@ use std::process::{Child, Command, ExitStatus};
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
+#[cfg(feature = "provider")]
 use super::Launched;
 
 /// What the waiting thread waits for: the number of the leader alone.
+#[cfg(feature = "provider")]
 pub(crate) type Leader = Pid;
 
 /// What the waiting thread says of the end of the leader: an end, or the refusal of the system
@@ -23,28 +26,38 @@ pub(crate) struct TreeHeld {
     leader: Child,
     /// The status of the leader once reaped: from then on, the group is forgotten.
     reaped: Option<ExitStatus>,
-    /// The steps of the tree, in their order, for the tests.
-    #[cfg(test)]
+    /// The steps of the tree, in their order, for the tests of the transport.
+    #[cfg(all(test, feature = "provider"))]
     pub(crate) probe: Option<std::sync::Arc<crate::tests::probe::Probe>>,
 }
 
 impl TreeHeld {
+    /// Launches `command` in a group of its own, its streams as `command` says.
+    ///
+    /// # Errors
+    ///
+    /// The launch refused by the system (the program missing, a folder that is not one).
+    pub(crate) fn launch_alone(mut command: Command) -> io::Result<Self> {
+        let leader = command.process_group(0).spawn()?;
+        Ok(Self {
+            leader,
+            reaped: None,
+            #[cfg(all(test, feature = "provider"))]
+            probe: None,
+        })
+    }
+
     /// Launches `command` in a group of its own, its error stream in a pipe.
     ///
     /// # Errors
     ///
     /// The launch refused by the system (the program missing), or a child without its pipe,
     /// stopped and reaped then.
-    pub(crate) fn launch(mut command: Command) -> io::Result<Launched> {
-        let mut leader = command.process_group(0).spawn()?;
-        let stderr = leader.stderr.take();
-        let number = Pid::from_child(&leader);
-        let mut tree = Self {
-            leader,
-            reaped: None,
-            #[cfg(test)]
-            probe: None,
-        };
+    #[cfg(feature = "provider")]
+    pub(crate) fn launch(command: Command) -> io::Result<Launched> {
+        let mut tree = Self::launch_alone(command)?;
+        let stderr = tree.leader.stderr.take();
+        let number = tree.leader();
         let Some(stderr) = stderr else {
             tree.last_signal();
             tree.reap(Ok(()))?;
@@ -59,6 +72,11 @@ impl TreeHeld {
         })
     }
 
+    /// The number of the leader, which is the number of its group.
+    pub(crate) fn leader(&self) -> Pid {
+        Pid::from_child(&self.leader)
+    }
+
     /// Sends the last signal to the whole group, while its leader is not reaped: its number, and
     /// so the group's, can aim at no other process. No one left in the group counts for a
     /// success.
@@ -66,13 +84,33 @@ impl TreeHeld {
         if self.reaped.is_some() {
             return;
         }
-        #[cfg(test)]
+        #[cfg(all(test, feature = "provider"))]
         if let Some(probe) = &self.probe {
             probe.step(crate::tests::probe::TreeStep::Signalled);
         }
         // `ESRCH`, no one left in the group, is a success; another refusal stops nothing more,
         // and the reaping that follows ends the number of the leader all the same.
-        let _sent = kill_process_group(Pid::from_child(&self.leader), Signal::KILL);
+        let _sent = self.signal_group(Signal::KILL);
+    }
+
+    /// Sends `signal` to the whole group, while its leader is not reaped: whether it was sent
+    /// (`ESRCH`, no one left in the group, is a success).
+    pub(crate) fn signal_group(&self, signal: Signal) -> bool {
+        if self.reaped.is_some() {
+            return false;
+        }
+        match kill_process_group(self.leader(), signal) {
+            Ok(()) | Err(rustix::io::Errno::SRCH) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// Stops the whole tree by force: the last signal to the group, and to the leader by its own
+    /// number, so that one that left its group does not hold the reaping.
+    #[cfg(feature = "runs")]
+    pub(crate) fn stop_whole(&mut self) {
+        self.last_signal();
+        self.kill_leader();
     }
 
     /// Reaps the leader once ended (`end`, from the waiting thread) and forgets the group: its
@@ -86,7 +124,7 @@ impl TreeHeld {
             Some(status) => status,
             None => {
                 let status = self.leader.wait()?;
-                #[cfg(test)]
+                #[cfg(all(test, feature = "provider"))]
                 if let Some(probe) = &self.probe {
                     probe.step(crate::tests::probe::TreeStep::Reaped);
                 }
@@ -104,6 +142,7 @@ impl TreeHeld {
     /// # Errors
     ///
     /// `reason`, or the refusal of the system to reap.
+    #[cfg(feature = "provider")]
     pub(crate) fn reap_lost(&mut self, reason: io::Error) -> io::Result<ExitStatus> {
         self.kill_leader();
         self.reap(Err(reason))

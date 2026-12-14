@@ -385,13 +385,10 @@ pub fn script_shell(shell: &str, path: Option<&OsStr>) -> Result<PathBuf> {
     }
 }
 
-/// Every file named `file_name` in the folders of `path`, in their order.
-pub(crate) fn programs_on_path(path: &OsStr, file_name: &str) -> Vec<PathBuf> {
-    std::env::split_paths(path)
-        .map(|folder| folder.join(file_name))
-        .filter(|candidate| candidate.is_file())
-        .collect()
-}
+// Every file named `file_name` in the folders of `path`, in their order: the one search of a
+// program in the path of the system, written once in `t3dd_process_transport`
+// (docs/design/core.md, amendment 90, point 11).
+pub(crate) use t3dd_process_transport::programs_on_path;
 
 /// Whether `program` is the `bash` of a folder of [`SUBSYSTEM_LAUNCHER_FOLDERS`]: its name
 /// without its extension and its folder, both compared without case.

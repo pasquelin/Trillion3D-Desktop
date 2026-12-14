@@ -1,0 +1,284 @@
+//! The one-shot launches under Windows (docs/design/core.md, amendment 90, point 8 (f)): one
+//! thread, `tool-runs-wait`, carries a runtime of `tokio` on one thread. It launches each program
+//! in a job of its own (`process-wrap`, its `JobObject` and `KillOnDrop` over `tokio`), nested in
+//! the job of the caller when it has one; it waits for the leader alone, by the `Child` of `tokio`
+//! (the wait of the pool of threads of the system on its handle, no thread of ours, no poll), then
+//! terminates the job, so that a grandchild left by a leader that ended normally is stopped. The
+//! wait of the whole job that `process-wrap` offers is never called: it looks at the job at an
+//! interval. The deadline and the cancel are awaited with the end; the end is kept and the caller
+//! woken.
+
+use core::future::Future;
+use core::pin::Pin;
+use core::task::Poll;
+use std::any::Any;
+use std::io;
+use std::process::{Command, ExitStatus};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, JobObjectChild, KillOnDrop};
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, oneshot};
+
+use super::{RunDeadline, Shared, StopAsk, ToolRunEnd, ToolRunId, launch_refused};
+use crate::locked;
+
+/// Fixed (format): the name of the one thread that waits for every end.
+const WAIT_THREAD: &str = "tool-runs-wait";
+
+/// A launch in flight: the lane that stops it.
+pub(crate) struct Run {
+    /// Sends the stop to the task of the launch; taken by the first stop.
+    stop: Option<oneshot::Sender<()>>,
+}
+
+/// The waiting side under Windows, born at the first launch.
+#[derive(Default)]
+pub(crate) struct Backend {
+    /// The lane to the thread and the thread, once born.
+    born: Mutex<Option<Born>>,
+}
+
+/// What is born at the first launch.
+struct Born {
+    /// The lane of the launches to the thread.
+    requests: mpsc::UnboundedSender<Request>,
+    /// The thread of the runtime.
+    thread: JoinHandle<()>,
+}
+
+/// A launch handed to the thread.
+struct Request {
+    /// Its handle.
+    run: ToolRunId,
+    /// Its command.
+    command: Command,
+    /// Its deadline.
+    deadline: Option<RunDeadline>,
+    /// Its stop, sent by `cancel` or by the destruction, even before it is launched.
+    stopped: oneshot::Receiver<()>,
+}
+
+/// How the wait of a leader ended.
+enum Race {
+    /// The leader ended by itself.
+    Ended(io::Result<ExitStatus>),
+    /// The deadline passed.
+    TimedOut,
+    /// A stop came: `cancel`, or the destruction.
+    Stopped,
+}
+
+impl Backend {
+    /// Hands `command` to the thread, born first; the launch is in the table before it returns,
+    /// so that a cancel that follows reaches it.
+    pub(crate) fn start(
+        &self,
+        shared: &Arc<Shared>,
+        run: ToolRunId,
+        command: Command,
+        deadline: Option<RunDeadline>,
+    ) {
+        let mut born = locked(&self.born);
+        if born.is_none() {
+            match bear(shared) {
+                Ok(new) => *born = Some(new),
+                Err(error) => {
+                    drop(born);
+                    shared.end_now(
+                        run,
+                        ToolRunEnd::NotLaunched {
+                            reason: format!("the wait of the ends was not made: {error}"),
+                        },
+                    );
+                    return;
+                }
+            }
+        }
+        let (stop, stopped) = oneshot::channel();
+        locked(&shared.table).hold(run, Run { stop: Some(stop) });
+        let handed = born.as_ref().map(|born| {
+            born.requests.send(Request {
+                run,
+                command,
+                deadline,
+                stopped,
+            })
+        });
+        drop(born);
+        if !matches!(handed, Some(Ok(()))) {
+            not_launched(shared, run, "the thread of the ends is gone".to_owned());
+        }
+    }
+
+    /// Nothing under Windows: the console gives the event to the child already.
+    pub(crate) fn ask_stop(&self, _shared: &Shared, _run: ToolRunId, _ask: StopAsk) -> bool {
+        false
+    }
+
+    /// Stops the whole job of `run`; its end is `Cancelled`.
+    pub(crate) fn cancel(&self, shared: &Shared, run: ToolRunId) {
+        let stop = locked(&shared.table)
+            .run_mut(run)
+            .and_then(|live| live.stop.take());
+        if let Some(stop) = stop {
+            // A task that ended already has no one to stop.
+            let _sent = stop.send(());
+        }
+    }
+
+    /// Stops every launch in flight, closes the lane, and joins the thread, which waits for the
+    /// end of each task first.
+    pub(crate) fn close(&self, shared: &Shared) {
+        let stops: Vec<oneshot::Sender<()>> = locked(&shared.table)
+            .runs_mut()
+            .filter_map(|(_, live)| live.stop.take())
+            .collect();
+        for stop in stops {
+            let _sent = stop.send(());
+        }
+        let born = locked(&self.born).take();
+        if let Some(Born { requests, thread }) = born {
+            drop(requests);
+            let _joined = thread.join();
+        }
+    }
+}
+
+/// Bears the thread of the runtime.
+fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let (requests, received) = mpsc::unbounded_channel();
+    let shared = Arc::clone(shared);
+    let thread = thread::Builder::new()
+        .name(WAIT_THREAD.to_owned())
+        .spawn(move || serve(&shared, &runtime, received))?;
+    Ok(Born { requests, thread })
+}
+
+/// The life of the thread: launches each request, then, once the lane is closed, waits for the end
+/// of every task.
+fn serve(shared: &Arc<Shared>, runtime: &Runtime, mut received: mpsc::UnboundedReceiver<Request>) {
+    #[cfg(test)]
+    shared.probe.wait_thread_born();
+    runtime.block_on(async {
+        let mut tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+        while let Some(request) = received.recv().await {
+            tasks.retain(|task| !task.is_finished());
+            if let Some(task) = launch(shared, request) {
+                tasks.push(task);
+            }
+        }
+        for task in tasks {
+            // A task that fell has dropped its child: its job closed, its tree stopped.
+            let _ended = task.await;
+        }
+    });
+}
+
+/// Launches `request` in a job of its own, and the task that waits for its end: none when nothing
+/// was launched, its end kept then.
+fn launch(shared: &Arc<Shared>, request: Request) -> Option<tokio::task::JoinHandle<()>> {
+    let Request {
+        run,
+        command,
+        deadline,
+        stopped,
+    } = request;
+    if locked(&shared.table).closing {
+        not_launched(shared, run, "the launches are closing".to_owned());
+        return None;
+    }
+    let program = command.get_program().to_owned();
+    let mut wrapped = CommandWrap::from(tokio::process::Command::from(command));
+    wrapped.wrap(KillOnDrop).wrap(JobObject);
+    let child = match wrapped.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            not_launched(shared, run, launch_refused(&program, &error));
+            return None;
+        }
+    };
+    if !(child.as_ref() as &dyn Any).is::<JobObjectChild>() {
+        // Without a job, nothing runs: dropped, the child is killed (`KillOnDrop`).
+        drop(child);
+        not_launched(
+            shared,
+            run,
+            "the program was launched outside a job object: its tree could not be stopped"
+                .to_owned(),
+        );
+        return None;
+    }
+    let started = Instant::now();
+    let shared = Arc::clone(shared);
+    Some(tokio::spawn(async move {
+        let end = wait_run(child, started, deadline, stopped).await;
+        let mut table = locked(&shared.table);
+        let _taken = table.take_run(run);
+        table.end(run, end);
+        drop(table);
+        shared.wake.wake();
+    }))
+}
+
+/// Ends the launch `run`, held in the table, with `reason`: nothing runs.
+fn not_launched(shared: &Shared, run: ToolRunId, reason: String) {
+    let mut table = locked(&shared.table);
+    let _taken = table.take_run(run);
+    table.end(run, ToolRunEnd::NotLaunched { reason });
+    drop(table);
+    shared.wake.wake();
+}
+
+/// Waits for the leader of `child` alone, its deadline and its stop together; then terminates its
+/// job, even after a normal end; its end.
+async fn wait_run(
+    mut child: Box<dyn ChildWrapper>,
+    started: Instant,
+    deadline: Option<RunDeadline>,
+    mut stopped: oneshot::Receiver<()>,
+) -> ToolRunEnd {
+    let race = {
+        let mut leader = child.inner_mut().wait();
+        let mut sleep = deadline.map(|deadline| Box::pin(tokio::time::sleep(deadline.after)));
+        core::future::poll_fn(|context| {
+            if let Poll::Ready(status) = leader.as_mut().poll(context) {
+                return Poll::Ready(Race::Ended(status));
+            }
+            if Pin::new(&mut stopped).poll(context).is_ready() {
+                return Poll::Ready(Race::Stopped);
+            }
+            if sleep
+                .as_mut()
+                .is_some_and(|sleep| sleep.as_mut().poll(context).is_ready())
+            {
+                return Poll::Ready(Race::TimedOut);
+            }
+            Poll::Pending
+        })
+        .await
+    };
+    // The whole job, the leader and what it left: terminated (`TerminateJobObject`).
+    let _terminated = child.start_kill();
+    let end = match race {
+        Race::Ended(Ok(status)) => ToolRunEnd::Exited { status },
+        Race::Ended(Err(error)) => ToolRunEnd::NotLaunched {
+            reason: format!("the end of the program could not be read: {error}"),
+        },
+        Race::TimedOut => ToolRunEnd::TimedOut {
+            waited_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            setting: deadline.map_or("", |deadline| deadline.setting),
+        },
+        Race::Stopped => ToolRunEnd::Cancelled,
+    };
+    if !matches!(end, ToolRunEnd::Exited { .. }) {
+        // The leader terminated with its job: its end awaited, so that none lives past its end.
+        let _leader_ended = child.inner_mut().wait().await;
+    }
+    end
+}
