@@ -159,6 +159,42 @@ pub struct GraphSettings {
     /// `render_graph.neutral.buffer_bytes`: the bytes of the neutral buffer of a device, made
     /// with its first form.
     pub neutral_buffer_bytes: u64,
+    /// `render_graph.stats.history_images`: the images whose times each form keeps.
+    pub timing_images: u32,
+}
+
+/// What the commands read of one output, off the image.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OutputFacts {
+    /// The device of its gate, by its group.
+    pub device: u32,
+    /// Its contributions.
+    pub contributions: u32,
+    /// The extent its owner asks.
+    pub extent: [u32; t3dd_gpu::EXTENT_AXES],
+    /// The capacity of its form.
+    pub capacity: [u32; t3dd_gpu::EXTENT_AXES],
+    /// The forms made since it opened.
+    pub compiled: u64,
+    /// The compilations refused since it opened.
+    pub refused: u64,
+}
+
+/// What the commands read of the arena of one device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DeviceMemory {
+    /// The device, by its group.
+    pub device: u32,
+    /// The bytes of its heap of each class.
+    pub heap_bytes: [u64; CLASSES],
+    /// Its generation: raised each time it is made anew.
+    pub generation: u64,
+    /// The heaps it replaced, not given back yet.
+    pub stale_heaps: u32,
+    /// The outputs open on it.
+    pub outputs: u32,
+    /// The largest arena a form in place on it asks: its peak.
+    pub forms_bytes: u64,
 }
 
 /// What a point of service did.
@@ -246,6 +282,9 @@ type Heaps = [Option<(HeapId, u64)>; CLASSES];
 /// Fixed (structure): the words of a shape key: the content of the sets, the capacity, the images
 /// in flight, the order, the alias, the cuts, the scope, the warning, the two limits, the timing.
 const SHAPE_WORDS: usize = 11;
+/// Fixed (structure): the counts of the compilations of an output: forms made, compilations
+/// refused.
+const COMPILE_COUNTS: usize = 2;
 /// Fixed (structure): the bytes of one word of a shape key.
 const WORD_BYTES: usize = core::mem::size_of::<u64>();
 
@@ -403,6 +442,8 @@ struct Output {
     oversized_since: Option<u64>,
     /// The passes skipped already said, by the image in place.
     skipped_said: u64,
+    /// The forms made and the compilations refused since it opened.
+    compiles: [u64; COMPILE_COUNTS],
     /// Whether a lost import was said.
     lost_said: bool,
     /// The watch of the uses never bound of each pass of the form in place, by position.
@@ -536,6 +577,48 @@ impl RenderGraphs {
     /// The words of the slot and the generation of `id`, for an event.
     pub fn words(id: RenderOutputId) -> (u64, u64) {
         (u64::from(id.slot), u64::from(id.generation))
+    }
+
+    /// What the commands read of the output `id`; `None` for an output not open.
+    pub fn output_facts(&self, id: RenderOutputId) -> Option<OutputFacts> {
+        let output = self.output(id).ok()?;
+        Some(OutputFacts {
+            device: output.desc.access.group(),
+            contributions: t3dd_base::noise::saturated_u32(output.sets.len()),
+            extent: output.extent.read(),
+            capacity: output.capacity,
+            compiled: output.compiles[0],
+            refused: output.compiles[1],
+        })
+    }
+
+    /// What the commands read of the arena of each device, in the order the devices were met.
+    pub fn device_memory(&self) -> impl Iterator<Item = DeviceMemory> + '_ {
+        self.arenas.iter().map(|arena| {
+            let on_device = || {
+                self.outputs
+                    .iter()
+                    .flatten()
+                    .filter(move |output| output.desc.access.group() == arena.group)
+            };
+            let mut heap_bytes = [0u64; CLASSES];
+            for (bytes, heap) in heap_bytes.iter_mut().zip(arena.heaps.iter()) {
+                *bytes = heap.map_or(0, |(_, held)| held);
+            }
+            DeviceMemory {
+                device: arena.group,
+                heap_bytes,
+                generation: arena.generation,
+                stale_heaps: t3dd_base::noise::saturated_u32(arena.stale.len()),
+                outputs: t3dd_base::noise::saturated_u32(on_device().count()),
+                forms_bytes: on_device()
+                    .filter(|output| output.holds_device_arena())
+                    .filter_map(|output| output.image.as_ref())
+                    .map(|image| image.form().region_arena_bytes())
+                    .max()
+                    .unwrap_or(0),
+            }
+        })
     }
 
     /// Whether an output is open on the device `group`.
@@ -686,6 +769,7 @@ impl RenderGraphs {
             arena_generation: 0,
             oversized_since: None,
             skipped_said: 0,
+            compiles: [0; COMPILE_COUNTS],
             lost_said: false,
             unused: Vec::new(),
             switched_off: Vec::new(),
@@ -1127,6 +1211,9 @@ impl RenderGraphs {
         match made {
             Ok(arena_made) => {
                 report.compiled += 1;
+                if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                    output.compiles[0] += 1;
+                }
                 report.arenas += u32::from(arena_made);
                 let passes = self
                     .outputs
@@ -1143,6 +1230,7 @@ impl RenderGraphs {
                 report.failed += 1;
                 if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
                     output.failed = Some(error);
+                    output.compiles[1] += 1;
                 }
                 self.said.push(Said::Refused { output: id, error });
             }
@@ -1282,6 +1370,7 @@ impl RenderGraphs {
             service: Arc::clone(&self.service),
             switched_off: &output.switched_off,
             timing: self.settings.timing,
+            timing_images: self.settings.timing_images,
             // Its own heaps kept from the form before: each transient takes their bytes over.
             takes_over: scope == ArenaScope::Image && !fresh_own && !heaps.is_empty(),
         });

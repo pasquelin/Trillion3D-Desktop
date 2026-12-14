@@ -138,6 +138,43 @@ pub enum RenderGraphError {
     },
 }
 
+impl RenderGraphError {
+    /// The pass the refusal names, when it names one.
+    pub fn pass(&self) -> Option<NameKey> {
+        match *self {
+            Self::PassWithoutRecord { pass }
+            | Self::WrongResourceKind { pass }
+            | Self::ForeignToken { pass }
+            | Self::ReadBeforeWrite { pass, .. }
+            | Self::ConflictingUses { pass, .. }
+            | Self::Cycle { pass }
+            | Self::UnknownAnchor { pass, .. }
+            | Self::ImportMismatch { pass, .. }
+            | Self::OptionalReachesOutput { pass, .. }
+            | Self::AliasedReadUninitialized { pass, .. }
+            | Self::UndeclaredPipeline { pass }
+            | Self::NotOptional { pass }
+            | Self::RangeOnImport { pass } => Some(pass),
+            _ => None,
+        }
+    }
+
+    /// The resource the refusal names, when it names one.
+    pub fn resource(&self) -> Option<NameKey> {
+        match *self {
+            Self::NotExportable { name } | Self::HistoryLayers { name } => Some(name),
+            Self::ReadBeforeWrite { resource, .. }
+            | Self::ConflictingUses { resource, .. }
+            | Self::ImportMismatch { resource, .. }
+            | Self::ExportNeverWritten { resource }
+            | Self::OptionalReachesOutput { resource, .. }
+            | Self::AliasedReadUninitialized { resource, .. }
+            | Self::AliasWithoutCut { resource } => Some(resource),
+            _ => None,
+        }
+    }
+}
+
 /// What another layer refused, by its own code: the one conversion of a refusal of the card, of
 /// the scheduler or of the interner.
 pub(crate) fn refused(error: impl HasErrorCode) -> RenderGraphError {

@@ -83,18 +83,20 @@ needs any more is given back after `render_graph.memory.release_after_ms`.
 
 | Command | What it does |
 |---------|--------------|
-| `render_graph.status` | the outputs, their refused compilations, what is blocked |
-| `render_graph.output.list` | the outputs: identifier, name, passes, capacity, `shape_key` (what shapes the graph, which changes only when the graph is compiled again) |
-| `render_graph.graph.get` | the compiled form of an output: its passes in order, their uses and cuts |
-| `render_graph.graph.check` | replays the form against the strictest model of the graphics APIs |
-| `render_graph.pass.list`, `render_graph.pass.get` | the passes, and what the last image did with each |
-| `render_graph.pass.enable`, `render_graph.pass.disable` | switches an optional pass and its group |
-| `render_graph.resource.list`, `render_graph.resource.get` | the resources: role, life, place in the arena |
-| `render_graph.memory.get` | the working memory of an output, all of it and for one image in flight (`region_arena_bytes`), its lower bound, its kept resources |
-| `render_graph.memory.trim` | gives back the arenas held past what the forms in place need |
-| `render_graph.stats.read` | the counts of the images of an output, and the passes culled |
-| `render_graph.timing.read` | the times of the passes on the card (once the card's timers are read) |
-| `render_graph.policy.list`, `render_graph.policy.set` | the table of policy of each card (each line `device kind choice how`), and forcing one of its lines, in the words the list writes |
+| `render_graph.status` | each graphics card and its working memory; each output with its `shape_key`, extent, capacity, last refused compilation (its code, pass and resource) and counts; what is blocked, and what it waits for |
+| `render_graph.output.list` | the outputs: identifier, name, graphics card, contributions, passes, capacity, `shape_key` (what shapes the graph, which changes only when the graph is compiled again) |
+| `render_graph.graph.get` | the compiled graph of an output; `detail` says how much: `summary` (its counts and memory, the default), `passes` (its passes in order, their units), `full` (their uses, the synchronizations of each boundary, the resources) |
+| `render_graph.graph.check` | replays the graph against the strictest model of the graphics APIs |
+| `render_graph.pass.list` | the passes: contribution, kind, queue, units, what the last image did with each, the size of its recorded commands |
+| `render_graph.pass.get` | one pass, named by `pass`: its uses, synchronizations, group of skip and stamp |
+| `render_graph.pass.enable`, `render_graph.pass.disable` | switches an optional pass, named by `pass`, and its group |
+| `render_graph.resource.list` | the resources: kind, description, life, place in the working memory, the resources sharing it |
+| `render_graph.resource.get` | one resource, named by `resource`, and the passes that use it |
+| `render_graph.memory.get` | the working memory of each graphics card and of each output, or of one `output`: all of it and for one image in flight (`region_arena_bytes`), its lower bound, its resources by range |
+| `render_graph.memory.trim` | gives back the working memory held past what the graphs in place need |
+| `render_graph.stats.read` | the counts of the images and of the compilations of an output, each named, and the passes culled |
+| `render_graph.timing.read` | the processor time of the plan, the recording and the gathering of each recent image, at most `images`; the times of the passes on the card once the card's timers are read |
+| `render_graph.policy.list`, `render_graph.policy.set` | the table of policy of each graphics card, or of one `device`: each line its kind, choice, how it was decided and its measured gain; forcing one of its lines, in the words the list writes |
 
 A setting that changes the shape of the graphs (`order`, `alias.mode`, `cuts.mode`,
 `arena.scope`, `memory.warn_permille`, `limits.*`, `timing.per_pass`) compiles them again; the

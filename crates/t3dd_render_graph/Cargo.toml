@@ -52,6 +52,8 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 
 [dev-dependencies]
+# The gate of the commands of the tests, its world lent.
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # The reference backend of the card, its device watched on a scheduler of a test machine.
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }

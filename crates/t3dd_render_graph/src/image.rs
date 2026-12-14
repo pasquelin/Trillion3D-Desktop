@@ -146,6 +146,8 @@ pub struct ImagePlan {
     lost: Vec<bool>,
     /// Whether each pass gave a stamp of its own at this image: only such a tape is kept.
     stamped: Vec<bool>,
+    /// The stamp each pass gave at this image.
+    stamps: Vec<u64>,
     /// The units to record at this image, in the order of submission: the plan of the
     /// recording, each packed by `unit_word`.
     units: Vec<u64>,
@@ -166,6 +168,7 @@ impl ImagePlan {
             versions: vec![0; form.resources.len()],
             lost: vec![false; form.resources.len()],
             stamped: vec![false; passes],
+            stamps: vec![0; passes],
             units: Vec::with_capacity(
                 form.passes
                     .iter()
@@ -272,6 +275,14 @@ impl ImagePlan {
         }
     }
 
+    /// The stamp the pass at `position` gave at the last image planned.
+    pub(crate) fn stamp(&self, position: usize) -> u64 {
+        self.stamps
+            .get(position)
+            .copied()
+            .unwrap_or(Stamp::ALWAYS.0)
+    }
+
     /// Whether the pass at `position` gave a stamp of its own at the last image: its tape is
     /// worth keeping.
     pub(crate) fn stamped(&self, position: usize) -> bool {
@@ -326,6 +337,9 @@ impl ImagePlan {
             let stamp = pass.record.stamp(facts);
             if let Some(slot) = self.stamped.get_mut(position) {
                 *slot = stamp != Stamp::ALWAYS;
+            }
+            if let Some(slot) = self.stamps.get_mut(position) {
+                *slot = stamp.0;
             }
             let mut input = if stamp == Stamp::ALWAYS {
                 self.counts.without_stamp += 1;

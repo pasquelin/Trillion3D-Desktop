@@ -126,7 +126,9 @@ mod set {
     };
     use crate::codes::{NOT_OPTIONAL, UNKNOWN_OUTPUT, UNKNOWN_RESOURCE};
     use crate::compile::CutsMode;
+    use crate::compile::graph::ResourceRole;
     use crate::compile::replay::{ReplayFinding, replay};
+    use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin};
     use crate::graphs::PolicyLine;
     use crate::image::PassDecision;
     use crate::module::RenderGraphState;
@@ -142,17 +144,201 @@ mod set {
         pub output: String,
     }
 
-    /// The arguments of the commands that name one pass or one resource of an output.
+    /// How much of a form `render_graph.graph.get` says.
     #[t3dd_command::command_args]
-    #[reflect(name = "render_graph.named_args", default)]
+    #[reflect(name = "render_graph.graph_detail", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub(crate) enum GraphDetail {
+        /// Its counts and its memory.
+        #[default]
+        Summary,
+        /// And its passes in order, their units, their uses.
+        Passes,
+        /// And the cuts of each boundary, its resources, their lives and their places.
+        Full,
+    }
+
+    /// The arguments of `render_graph.graph.get`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "render_graph.graph_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct NamedArgs {
+    pub(crate) struct GraphArgs {
         /// The output.
         #[reflect(length(1..=ID_BYTES))]
         pub output: String,
-        /// The name of the pass or of the resource.
+        /// How much to say; the summary when absent.
+        pub detail: Option<GraphDetail>,
+    }
+
+    /// The arguments of the commands that name one pass of an output.
+    #[t3dd_command::command_args]
+    #[reflect(name = "render_graph.pass_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct PassArgs {
+        /// The output.
+        #[reflect(length(1..=ID_BYTES))]
+        pub output: String,
+        /// The name of the pass.
         #[reflect(length(1..=NAME_BYTES))]
+        pub pass: String,
+    }
+
+    /// The arguments of `render_graph.resource.get`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "render_graph.resource_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ResourceArgs {
+        /// The output.
+        #[reflect(length(1..=ID_BYTES))]
+        pub output: String,
+        /// The name of the resource.
+        #[reflect(length(1..=NAME_BYTES))]
+        pub resource: String,
+    }
+
+    /// The arguments of `render_graph.memory.get`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "render_graph.memory_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct MemoryArgs {
+        /// The output; every output when absent.
+        #[reflect(length(1..=ID_BYTES))]
+        pub output: Option<String>,
+    }
+
+    /// The arguments of `render_graph.timing.read`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "render_graph.timing_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct TimingArgs {
+        /// The output.
+        #[reflect(length(1..=ID_BYTES))]
+        pub output: String,
+        /// The most images, the newest first; every one the ring keeps when absent.
+        #[reflect(range(1..=65_535))]
+        pub images: Option<u32>,
+    }
+
+    /// The arguments of `render_graph.policy.list`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "render_graph.policy_list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct PolicyListArgs {
+        /// The device, by its group; every device of an output when absent.
+        pub device: Option<u32>,
+    }
+
+    /// A path blocked: what it waits for, and why.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.blocked_path", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct BlockedPath {
+        /// What is missing.
+        pub capability: String,
+        /// What it blocks, and until when.
+        pub reason: String,
+    }
+
+    /// The arena of a device, as the state of the module says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.device_status", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct DeviceStatus {
+        /// The device, by its group.
+        pub device: u32,
+        /// The bytes of its arena, every class together.
+        pub arena_bytes: u64,
+        /// The largest arena a form in place on it asks.
+        pub peak_bytes: u64,
+        /// The outputs open on it.
+        pub outputs: u32,
+    }
+
+    /// The counts of the images of an output.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.image_counts", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ImageCountsEntry {
+        /// Images planned.
+        pub images: u64,
+        /// Passes recorded.
+        pub recorded: u64,
+        /// Passes whose kept tape was taken back.
+        pub kept: u64,
+        /// Passes skipped.
+        pub skipped: u64,
+        /// Passes at fault, skipped with their group.
+        pub faults: u64,
+        /// Images lost.
+        pub images_lost: u64,
+        /// Tokens refused.
+        pub tokens_refused: u64,
+        /// Tapes the card refused to keep.
+        pub keep_refused: u64,
+        /// Passes without a stamp of their own, at the last image.
+        pub passes_without_stamp: u64,
+        /// Imports whose producer is gone, at the last image.
+        pub imports_lost: u64,
+        /// Forms made since the output opened.
+        pub compiled: u64,
+        /// Compilations refused since the output opened.
+        pub refused: u64,
+    }
+
+    /// The counts of the output `id` of `state`, its image `image`.
+    fn counts_of(
+        state: &RenderGraphState,
+        id: crate::graphs::RenderOutputId,
+        image: Option<&crate::nodes::OutputImage>,
+    ) -> ImageCountsEntry {
+        let read = |counter: &core::sync::atomic::AtomicU64| {
+            counter.load(core::sync::atomic::Ordering::Relaxed)
+        };
+        let facts = state.graphs.output_facts(id);
+        let mut entry = ImageCountsEntry {
+            compiled: facts.map_or(0, |facts| facts.compiled),
+            refused: facts.map_or(0, |facts| facts.refused),
+            ..ImageCountsEntry::default()
+        };
+        if let Some(image) = image {
+            let counts = &image.counts;
+            entry.images = read(&counts.images);
+            entry.recorded = read(&counts.recorded);
+            entry.kept = read(&counts.kept);
+            entry.skipped = read(&counts.skipped);
+            entry.faults = read(&counts.faults);
+            entry.images_lost = read(&counts.images_lost);
+            entry.tokens_refused = read(&counts.tokens_refused);
+            entry.keep_refused = read(&counts.keep_refused);
+            entry.passes_without_stamp = read(&counts.without_stamp);
+            entry.imports_lost = read(&counts.imports_lost);
+        }
+        entry
+    }
+
+    /// An output, as the state of the module says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.output_status", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct OutputStatus {
+        /// Its identifier.
+        pub id: String,
+        /// Its name.
         pub name: String,
+        /// Its shape key, in hexadecimal; empty before a first compilation.
+        pub shape_key: String,
+        /// The extent its owner asks, width and height.
+        pub extent: Vec<u32>,
+        /// The capacity of its form.
+        pub capacity: Vec<u32>,
+        /// The code of its last compilation refused, while it stands; empty otherwise.
+        pub failed_code: String,
+        /// The pass that refusal names, when it names one.
+        pub failed_pass: String,
+        /// The resource that refusal names, when it names one.
+        pub failed_resource: String,
+        /// The counts of its images.
+        pub counts: ImageCountsEntry,
     }
 
     /// The state of the module.
@@ -160,43 +346,85 @@ mod set {
     #[reflect(name = "render_graph.status_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct StatusResult {
-        /// The outputs open.
-        pub outputs: u32,
-        /// Those whose last compilation was refused, each with its code.
-        pub failed: Vec<String>,
+        /// The arena of each device.
+        pub devices: Vec<DeviceStatus>,
+        /// Each output open.
+        pub outputs: Vec<OutputStatus>,
         /// The passes without a stamp of their own at the last image, every output together.
         pub passes_without_stamp: u64,
-        /// What waits for another design: each a sentence.
-        pub blocked: Vec<String>,
+        /// The paths blocked.
+        pub blocked: Vec<BlockedPath>,
     }
 
-    /// The state of the module: its outputs, their refusals, what is blocked.
+    /// The text of a shape key, in hexadecimal; empty for none.
+    fn key_text(key: Option<u64>) -> String {
+        key.map_or_else(String::new, |key| format!("{key:016x}"))
+    }
+
+    /// The state of the module: its devices, its outputs, what is blocked.
     ///
-    /// Also the passes without a stamp of their own at the last image.
+    /// Per device its arena; per output its shape key, extent, capacity, refusal and counts;
+    /// the passes without a stamp of their own at the last image; the paths blocked.
     #[command(name = "render_graph.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn render_graph_status(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<StatusResult, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
+            let blocked = |capability: &str, reason: &str| BlockedPath {
+                capability: capability.to_owned(),
+                reason: reason.to_owned(),
+            };
             let mut result = StatusResult {
+                devices: state
+                    .graphs
+                    .device_memory()
+                    .map(|device| DeviceStatus {
+                        device: device.device,
+                        arena_bytes: device.heap_bytes.iter().sum(),
+                        peak_bytes: device.forms_bytes,
+                        outputs: device.outputs,
+                    })
+                    .collect(),
                 blocked: vec![
-                    "the footprints of the resources are not read from the card yet: a form with resources of its own is refused by its budget".to_owned(),
-                    "the table of policy is not measured yet: every card takes its unmeasured lines".to_owned(),
+                    blocked(
+                        "gpu.footprint (gpu.md, demand G6)",
+                        "the footprints of the resources are not read from the card yet: a form with resources of its own is refused by its budget",
+                    ),
+                    blocked(
+                        "the measures of the table of policy (lot graphe-politiques)",
+                        "every card takes its unmeasured lines",
+                    ),
+                    blocked(
+                        "the background work of a module (lot graphe-compilation-de-fond)",
+                        "a form compiles at the point of service of the module, never in the background yet",
+                    ),
                 ],
                 ..StatusResult::default()
             };
             for (id, name) in state.graphs.outputs() {
-                result.outputs += 1;
-                if let Some(error) = state.graphs.failure(id) {
-                    result.failed.push(format!("{} {}", name.as_str(), error));
-                }
-                if let Some(image) = state.graphs.image(id) {
-                    result.passes_without_stamp += image
-                        .counts
-                        .without_stamp
-                        .load(core::sync::atomic::Ordering::Relaxed);
-                }
+                let image = state.graphs.image(id);
+                let facts = state.graphs.output_facts(id);
+                let failure = state.graphs.failure(id);
+                let counts = counts_of(state, id, image.as_deref());
+                result.passes_without_stamp += counts.passes_without_stamp;
+                result.outputs.push(OutputStatus {
+                    id: id.to_text(),
+                    name: name.as_str().to_owned(),
+                    shape_key: key_text(state.graphs.shape_key(id)),
+                    extent: facts.map_or_else(Vec::new, |facts| facts.extent.to_vec()),
+                    capacity: facts.map_or_else(Vec::new, |facts| facts.capacity.to_vec()),
+                    failed_code: failure.map_or_else(String::new, |error| {
+                        t3dd_base::HasErrorCode::code(&error).as_str().to_owned()
+                    }),
+                    failed_pass: failure
+                        .and_then(|error| error.pass())
+                        .map_or_else(String::new, |pass| pass.as_str().to_owned()),
+                    failed_resource: failure
+                        .and_then(|error| error.resource())
+                        .map_or_else(String::new, |resource| resource.as_str().to_owned()),
+                    counts,
+                });
             }
             result
         })
@@ -211,12 +439,16 @@ mod set {
         pub id: String,
         /// Its name.
         pub name: String,
+        /// Its device, by its group.
+        pub device: u32,
+        /// Its contributions.
+        pub contributions: u32,
         /// The passes of its form; 0 before one.
         pub passes: u32,
         /// The capacity of its form, width and height.
         pub capacity: Vec<u32>,
-        /// Its shape key, the content hash of what shapes its form, in hexadecimal; empty
-        /// before a first compilation.
+        /// The version of its form: its shape key, the content hash of what shapes it, in
+        /// hexadecimal; empty before a first compilation.
         pub shape_key: String,
     }
 
@@ -229,7 +461,7 @@ mod set {
         pub outputs: Vec<OutputEntry>,
     }
 
-    /// The outputs: identifier, name, passes, capacity, shape key.
+    /// The outputs: identifier, name, device, contributions, passes, capacity, shape key.
     #[command(name = "render_graph.output.list", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn render_graph_output_list(
         _args: &NoArgs,
@@ -241,18 +473,18 @@ mod set {
                 .outputs()
                 .map(|(id, name)| {
                     let image = state.graphs.image(id);
+                    let facts = state.graphs.output_facts(id);
                     OutputEntry {
                         id: id.to_text(),
                         name: name.as_str().to_owned(),
+                        device: facts.map_or(0, |facts| facts.device),
+                        contributions: facts.map_or(0, |facts| facts.contributions),
                         passes: image.as_ref().map_or(0, |image| {
                             t3dd_base::noise::saturated_u32(image.form().passes.len())
                         }),
                         capacity: image
                             .map_or_else(Vec::new, |image| image.form().capacity().to_vec()),
-                        shape_key: state
-                            .graphs
-                            .shape_key(id)
-                            .map_or_else(String::new, |key| format!("{key:016x}")),
+                        shape_key: key_text(state.graphs.shape_key(id)),
                     }
                 })
                 .collect(),
@@ -266,17 +498,33 @@ mod set {
     pub(crate) struct PassEntry {
         /// Its name.
         pub name: String,
+        /// Its contribution.
+        pub contribution: u32,
         /// Its kind, from its uses.
         pub kind: String,
+        /// Its queue: `main` (the asynchronous queue arrives with the lot graphe-politiques).
+        pub queue: String,
+        /// Its fused chain: empty (the chains arrive with the lot graphe-tuiles).
+        pub chain: String,
         /// Its position in the order of submission.
         pub position: u32,
-        /// What the last image did with it.
+        /// The most units it is cut into.
+        pub units: u32,
+        /// What the last image did with it: recorded, kept, or skipped and why.
         pub last: String,
+        /// The words of its tape at its last recording, its units together.
+        pub tape_words: u64,
         /// Its uses, each `resource:layout`, then `:kept` for a use kept even when the
-        /// reflection proves it unused.
+        /// reflection proves it unused; empty in a list.
         pub uses: Vec<String>,
-        /// The cuts at its entry and at its exit.
+        /// The cuts at its entry and at its exit; empty in a list.
         pub cuts: Vec<String>,
+        /// Its group of skip, by the names of its passes; empty in a list.
+        pub group: Vec<String>,
+        /// The stamp it gave at the last image, in hexadecimal; empty in a list or before.
+        pub stamp: String,
+        /// Its times on the card: none until they are read back (`gpu-L7`).
+        pub card_ns: Vec<u64>,
     }
 
     /// The passes of a form.
@@ -288,84 +536,163 @@ mod set {
         pub passes: Vec<PassEntry>,
     }
 
-    /// The passes of the output `output`, those named `only` alone.
+    /// The entry of the pass at `position` of `image`, its details when `detailed`.
+    fn pass_entry(
+        image: &crate::nodes::OutputImage,
+        position: usize,
+        detailed: bool,
+    ) -> Option<PassEntry> {
+        let form = image.form();
+        let pass = form.pass_at(position)?;
+        let mut entry = PassEntry {
+            name: pass.name.as_str().to_owned(),
+            contribution: pass.contribution.0,
+            kind: kind_name(pass.kind).to_owned(),
+            queue: "main".to_owned(),
+            chain: String::new(),
+            position: t3dd_base::noise::saturated_u32(position),
+            units: pass.max_units,
+            last: image
+                .decision(position)
+                .map_or("not_planned", PassDecision::as_str)
+                .to_owned(),
+            tape_words: image.tape_words(position),
+            ..PassEntry::default()
+        };
+        if detailed {
+            entry.uses = form
+                .uses_at(position)
+                .iter()
+                .map(|used| use_text(form, used))
+                .collect();
+            entry.cuts = form
+                .entry_at(position)
+                .iter()
+                .map(|cut| format!("entry {cut:?}"))
+                .chain(
+                    form.exit_at(position)
+                        .iter()
+                        .map(|cut| format!("exit {cut:?}")),
+                )
+                .collect();
+            entry.group = form
+                .group_at(position)
+                .iter()
+                .filter_map(|&member| {
+                    form.pass_at(usize::try_from(member).ok()?)
+                        .map(|member| member.name.as_str().to_owned())
+                })
+                .collect();
+            entry.stamp = image
+                .last_stamp(position)
+                .map_or_else(String::new, |stamp| format!("{stamp:016x}"));
+        }
+        Some(entry)
+    }
+
+    /// The passes of the output `output` of `state`, each with its details when `detailed`.
     fn passes(
         state: &RenderGraphState,
         output: &str,
-        only: Option<&str>,
+        detailed: bool,
     ) -> Result<PassList, CommandError> {
         let id = output_of(state, output)?;
-        // Without a form, no pass: one asked by its name is unknown.
         let Some(image) = state.graphs.image(id) else {
-            return match only {
-                Some(_) => Err(unknown_name()),
-                None => Ok(PassList::default()),
-            };
+            return Ok(PassList::default());
         };
-        let form = image.form();
-        let mut list = PassList::default();
-        for (position, pass) in form.passes.iter().enumerate() {
-            if only.is_some_and(|name| name != pass.name.as_str()) {
-                continue;
-            }
-            let last = image
-                .decision(position)
-                .map_or("not_planned", PassDecision::as_str);
-            list.passes.push(PassEntry {
-                name: pass.name.as_str().to_owned(),
-                kind: kind_name(pass.kind).to_owned(),
-                position: t3dd_base::noise::saturated_u32(position),
-                last: last.to_owned(),
-                uses: form
-                    .uses_at(position)
-                    .iter()
-                    .map(|used| use_text(form, used))
-                    .collect(),
-                cuts: form
-                    .entry_at(position)
-                    .iter()
-                    .map(|cut| format!("entry {cut:?}"))
-                    .chain(
-                        form.exit_at(position)
-                            .iter()
-                            .map(|cut| format!("exit {cut:?}")),
-                    )
-                    .collect(),
-            });
-        }
-        if only.is_some() && list.passes.is_empty() {
-            return Err(unknown_name());
-        }
-        Ok(list)
+        Ok(PassList {
+            passes: (0..image.form().passes.len())
+                .filter_map(|position| pass_entry(&image, position, detailed))
+                .collect(),
+        })
     }
 
-    /// The passes of an output: name, kind, position, what the last image did with each.
+    /// The passes of an output and what the last image did with each.
+    ///
+    /// Each its name, contribution, kind, queue, chain, units, and the words of its tape.
     #[command(name = "render_graph.pass.list", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"))]
     fn render_graph_pass_list(
         args: &OutputArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PassList, CommandError> {
-        ctx.with_module_state::<RenderGraphState, _>(|state| passes(state, &args.output, None))?
+        ctx.with_module_state::<RenderGraphState, _>(|state| passes(state, &args.output, false))?
     }
 
-    /// One pass of an output: its uses and its cuts.
-    #[command(name = "render_graph.pass.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT, UNKNOWN_RESOURCE), example(args = "{\"output\":\"0v1\",\"name\":\"draw\"}"))]
+    /// One pass of an output: its uses, its cuts, its group of skip, its stamp.
+    ///
+    /// Its times on the card come with their reading back (`gpu-L7`).
+    #[command(name = "render_graph.pass.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT, UNKNOWN_RESOURCE), example(args = "{\"output\":\"0v1\",\"pass\":\"draw\"}"))]
     fn render_graph_pass_get(
-        args: &NamedArgs,
+        args: &PassArgs,
         ctx: &ObserveCtx<'_>,
-    ) -> Result<PassList, CommandError> {
+    ) -> Result<PassEntry, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
-            passes(state, &args.output, Some(&args.name))
+            let id = output_of(state, &args.output)?;
+            let image = state.graphs.image(id).ok_or_else(unknown_name)?;
+            let position = image
+                .form()
+                .pass_names()
+                .position(|name| name.as_str() == args.pass)
+                .ok_or_else(unknown_name)?;
+            pass_entry(&image, position, true).ok_or_else(unknown_name)
         })?
     }
 
-    /// The compiled form of an output: its passes in order, their uses and cuts.
-    #[command(name = "render_graph.graph.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"))]
+    /// A compiled form, as `render_graph.graph.get` says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.graph_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct GraphResult {
+        /// Its passes, in the order of submission.
+        pub pass_count: u32,
+        /// Its resources.
+        pub resource_count: u32,
+        /// The passes culled.
+        pub culled: Vec<CulledPass>,
+        /// Its memory.
+        pub memory: OutputMemory,
+        /// Its passes in order, from `passes` on; their cuts from `full` on.
+        pub passes: Vec<PassEntry>,
+        /// Its resources, their lives and their places, with `full`.
+        pub resources: Vec<ResourceEntry>,
+    }
+
+    /// The compiled form of an output, as much as `detail` asks.
+    ///
+    /// Its order, queues, chains, units, the cuts of each boundary, its resources, their lives
+    /// and their places.
+    #[command(name = "render_graph.graph.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"), example(args = "{\"output\":\"0v1\",\"detail\":\"full\"}"))]
     fn render_graph_graph_get(
-        args: &OutputArgs,
+        args: &GraphArgs,
         ctx: &ObserveCtx<'_>,
-    ) -> Result<PassList, CommandError> {
-        ctx.with_module_state::<RenderGraphState, _>(|state| passes(state, &args.output, None))?
+    ) -> Result<GraphResult, CommandError> {
+        ctx.with_module_state::<RenderGraphState, _>(|state| {
+            let id = output_of(state, &args.output)?;
+            let Some(image) = state.graphs.image(id) else {
+                return Ok(GraphResult::default());
+            };
+            let form = image.form();
+            let detail = args.detail.unwrap_or_default();
+            let mut result = GraphResult {
+                pass_count: t3dd_base::noise::saturated_u32(form.passes.len()),
+                resource_count: t3dd_base::noise::saturated_u32(form.resources.len()),
+                culled: culled_of(form),
+                memory: memory_of(id, &image),
+                ..GraphResult::default()
+            };
+            if detail != GraphDetail::Summary {
+                let full = detail == GraphDetail::Full;
+                result.passes = (0..form.passes.len())
+                    .filter_map(|position| pass_entry(&image, position, full))
+                    .collect();
+            }
+            if detail == GraphDetail::Full {
+                result.resources = (0..form.resources.len())
+                    .filter_map(|rank| resource_entry(form, rank, false))
+                    .collect();
+            }
+            Ok(result)
+        })?
     }
 
     /// What the strict replay found.
@@ -397,6 +724,19 @@ mod set {
         })?
     }
 
+    /// A place in an arena: its class of heap, its offset, its bytes.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.place", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Place {
+        /// The class of heap.
+        pub class: u32,
+        /// The offset in the heap of its class.
+        pub offset: u64,
+        /// The bytes.
+        pub bytes: u64,
+    }
+
     /// A resource of a form.
     #[t3dd_command::command_result]
     #[reflect(name = "render_graph.resource_entry", default)]
@@ -404,12 +744,19 @@ mod set {
     pub(crate) struct ResourceEntry {
         /// Its name.
         pub name: String,
-        /// Its role: transient, kept, imported, a layer of a history.
-        pub role: String,
+        /// Its kind: transient, kept, exported, imported, a layer of a history.
+        pub kind: String,
+        /// Its description: its format, extent, levels and layers, or its bytes, or what it
+        /// imports.
+        pub description: String,
         /// Its first and last position, for a transient.
         pub life: Vec<u32>,
-        /// Its class of heap, its offset and its bytes in the arena, for a transient placed.
-        pub placed: Vec<u64>,
+        /// Its place in the arena, for a transient placed.
+        pub place: Option<Place>,
+        /// The transients whose bytes it shares.
+        pub aliases: Vec<String>,
+        /// Its uses, each `pass:layout`; empty in a list.
+        pub uses: Vec<String>,
     }
 
     /// The resources of a form.
@@ -421,71 +768,163 @@ mod set {
         pub resources: Vec<ResourceEntry>,
     }
 
-    /// The resources of the output `output`, the one named `only` alone.
-    fn resources(
-        state: &RenderGraphState,
-        output: &str,
-        only: Option<&str>,
-    ) -> Result<ResourceList, CommandError> {
-        let id = output_of(state, output)?;
-        // Without a form, no resource: one asked by its name is unknown.
-        let Some(image) = state.graphs.image(id) else {
-            return match only {
-                Some(_) => Err(unknown_name()),
-                None => Ok(ResourceList::default()),
-            };
-        };
-        let mut list = ResourceList::default();
-        for resource in &image.form().resources {
-            if only.is_some_and(|name| name != resource.name.as_str()) {
-                continue;
-            }
-            list.resources.push(ResourceEntry {
-                name: resource.name.as_str().to_owned(),
-                role: role_name(resource.role).to_owned(),
-                life: resource.life.map_or_else(Vec::new, |life| life.to_vec()),
-                placed: resource.placed.map_or_else(Vec::new, |placed| {
-                    vec![u64::from(placed.class), placed.offset, placed.bytes]
-                }),
-            });
+    /// The kind of the resource `resource`.
+    fn resource_kind(resource: &crate::compile::form::FormResource) -> &'static str {
+        if resource.role == ResourceRole::Kept && resource.exits {
+            "exported"
+        } else {
+            role_name(resource.role)
         }
-        if only.is_some() && list.resources.is_empty() {
-            return Err(unknown_name());
-        }
-        Ok(list)
     }
 
-    /// The resources of an output: name, role, life, place in the arena.
+    /// The description of the origin `origin`.
+    fn describe(origin: &ResourceOrigin) -> String {
+        let texture = |desc: &crate::declare::DeclaredTextureDesc| {
+            format!(
+                "texture {:?} {:?} mips {} layers {} samples {}",
+                desc.format, desc.extent, desc.mips, desc.layers, desc.samples
+            )
+        };
+        match origin {
+            ResourceOrigin::Texture(desc) => texture(desc),
+            ResourceOrigin::Buffer(desc) => format!("buffer {} bytes", desc.bytes),
+            ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { texture, .. }) => {
+                format!("imported texture {texture}")
+            }
+            ResourceOrigin::ImportedTexture(ImportedTexture::Varying(textures)) => {
+                format!(
+                    "imported texture, one of {} per image in flight",
+                    textures.len()
+                )
+            }
+            ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { buffer, .. }) => {
+                format!("imported buffer {buffer}")
+            }
+            ResourceOrigin::ImportedBuffer(ImportedBuffer::Varying(buffers)) => {
+                format!(
+                    "imported buffer, one of {} per image in flight",
+                    buffers.len()
+                )
+            }
+            ResourceOrigin::HistoryPrevious(desc, layers)
+            | ResourceOrigin::HistoryCurrent(desc, layers) => {
+                format!("history of {layers} layers, {}", texture(desc))
+            }
+        }
+    }
+
+    /// The entry of the resource of rank `rank` of `form`, its uses when `detailed`.
+    fn resource_entry(
+        form: &crate::compile::CompiledRenderGraph,
+        rank: usize,
+        detailed: bool,
+    ) -> Option<ResourceEntry> {
+        let resource = form.resources.get(rank)?;
+        let at = u32::try_from(rank).ok()?;
+        let mut entry = ResourceEntry {
+            name: resource.name.as_str().to_owned(),
+            kind: resource_kind(resource).to_owned(),
+            description: describe(&resource.origin),
+            life: resource.life.map_or_else(Vec::new, |life| life.to_vec()),
+            place: resource.placed.map(|placed| Place {
+                class: u32::from(placed.class),
+                offset: placed.offset,
+                bytes: placed.bytes,
+            }),
+            aliases: resource.placed.map_or_else(Vec::new, |mine| {
+                form.resources
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, entry)| {
+                        *other != rank && entry.placed.is_some_and(|theirs| theirs.overlaps(mine))
+                    })
+                    .map(|(_, entry)| entry.name.as_str().to_owned())
+                    .collect()
+            }),
+            uses: Vec::new(),
+        };
+        if detailed {
+            for (position, pass) in form.passes.iter().enumerate() {
+                for used in form
+                    .uses_at(position)
+                    .iter()
+                    .filter(|used| used.resource == at)
+                {
+                    entry
+                        .uses
+                        .push(format!("{}:{:?}", pass.name.as_str(), used.access.layout));
+                }
+            }
+        }
+        Some(entry)
+    }
+
+    /// The resources of an output: name, kind, description, life, place, aliases.
     #[command(name = "render_graph.resource.list", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"))]
     fn render_graph_resource_list(
         args: &OutputArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ResourceList, CommandError> {
-        ctx.with_module_state::<RenderGraphState, _>(|state| resources(state, &args.output, None))?
-    }
-
-    /// One resource of an output.
-    #[command(name = "render_graph.resource.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT, UNKNOWN_RESOURCE), example(args = "{\"output\":\"0v1\",\"name\":\"scene\"}"))]
-    fn render_graph_resource_get(
-        args: &NamedArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<ResourceList, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
-            resources(state, &args.output, Some(&args.name))
+            let id = output_of(state, &args.output)?;
+            Ok(ResourceList {
+                resources: state.graphs.image(id).map_or_else(Vec::new, |image| {
+                    let form = image.form();
+                    (0..form.resources.len())
+                        .filter_map(|rank| resource_entry(form, rank, false))
+                        .collect()
+                }),
+            })
         })?
     }
 
-    /// The memory of a form.
+    /// One resource of an output and its uses.
+    #[command(name = "render_graph.resource.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT, UNKNOWN_RESOURCE), example(args = "{\"output\":\"0v1\",\"resource\":\"scene\"}"))]
+    fn render_graph_resource_get(
+        args: &ResourceArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ResourceEntry, CommandError> {
+        ctx.with_module_state::<RenderGraphState, _>(|state| {
+            let id = output_of(state, &args.output)?;
+            let image = state.graphs.image(id).ok_or_else(unknown_name)?;
+            let form = image.form();
+            let rank = form
+                .resources
+                .iter()
+                .position(|resource| resource.name.as_str() == args.resource)
+                .ok_or_else(unknown_name)?;
+            resource_entry(form, rank, true).ok_or_else(unknown_name)
+        })?
+    }
+
+    /// A range of an arena and the transient that holds it.
     #[t3dd_command::command_result]
-    #[reflect(name = "render_graph.memory_result", default)]
+    #[reflect(name = "render_graph.arena_range", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct MemoryResult {
+    pub(crate) struct ArenaRange {
+        /// The transient.
+        pub resource: String,
+        /// Its place.
+        pub place: Place,
+        /// Its first and last position.
+        pub life: Vec<u32>,
+    }
+
+    /// The memory of the form of an output.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.output_memory", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct OutputMemory {
+        /// The output.
+        pub output: String,
+        /// The bytes of its arena of one region, by class of heap.
+        pub classes: Vec<u64>,
         /// The bytes of its arenas of transients, one per region of the upload ring for an arena
         /// per image in flight.
         pub arena_bytes: u64,
         /// The bytes of the arena of one region; the whole arena when it is the device's.
         pub region_arena_bytes: u64,
-        /// The sum of the sizes live at its worst pass.
+        /// The sum of the sizes live at its worst pass: the lower bound of its placement.
         pub lower_bound: u64,
         /// The sum of its transients, as if none shared.
         pub transient_sum: u64,
@@ -493,33 +932,133 @@ mod set {
         pub kept_bytes: u64,
         /// Whether it passes `render_graph.memory.warn_permille` of the budget.
         pub warns: bool,
+        /// Its transients by range of the arena.
+        pub ranges: Vec<ArenaRange>,
     }
 
-    /// The memory of the form of an output: its arena and its lower bound.
+    /// The arena of a device.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.device_memory", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct DeviceMemoryEntry {
+        /// The device, by its group.
+        pub device: u32,
+        /// The bytes of its heap of each class.
+        pub classes: Vec<u64>,
+        /// The largest arena a form in place on it asks: its peak.
+        pub peak_bytes: u64,
+        /// Its generation, raised each time it is made anew.
+        pub generation: u64,
+        /// The heaps it replaced, not given back yet.
+        pub stale_heaps: u32,
+    }
+
+    /// The memory of the forms and of the arenas.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.memory_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct MemoryResult {
+        /// The arena of each device; empty when one output is asked.
+        pub devices: Vec<DeviceMemoryEntry>,
+        /// The memory of the form of each output asked.
+        pub outputs: Vec<OutputMemory>,
+    }
+
+    /// The memory of the form of the output `id`, its image `image`.
+    fn memory_of(
+        id: crate::graphs::RenderOutputId,
+        image: &crate::nodes::OutputImage,
+    ) -> OutputMemory {
+        let form = image.form();
+        OutputMemory {
+            output: id.to_text(),
+            classes: form.arena.to_vec(),
+            arena_bytes: form.arena_bytes(),
+            region_arena_bytes: form.region_arena_bytes(),
+            lower_bound: form.lower_bound(),
+            transient_sum: form.transient_sum(),
+            kept_bytes: form.kept_bytes(),
+            warns: form.warns(),
+            ranges: form
+                .resources
+                .iter()
+                .filter_map(|resource| {
+                    let placed = resource.placed?;
+                    Some(ArenaRange {
+                        resource: resource.name.as_str().to_owned(),
+                        place: Place {
+                            class: u32::from(placed.class),
+                            offset: placed.offset,
+                            bytes: placed.bytes,
+                        },
+                        life: resource.life.map_or_else(Vec::new, |life| life.to_vec()),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    /// The memory of the transients, of every output or of one.
     ///
-    /// Also the sum of its transients and the bytes of its kept resources.
-    #[command(name = "render_graph.memory.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"))]
+    /// The arena of each device, its heaps, its peak; the form of each output, its classes, its
+    /// lower bound, its transients by range.
+    #[command(name = "render_graph.memory.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{}"), example(args = "{\"output\":\"0v1\"}"))]
     fn render_graph_memory_get(
-        args: &OutputArgs,
+        args: &MemoryArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<MemoryResult, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
-            let id = output_of(state, &args.output)?;
-            Ok(state
-                .graphs
-                .image(id)
-                .map_or_else(MemoryResult::default, |image| {
-                    let form = image.form();
-                    MemoryResult {
-                        arena_bytes: form.arena_bytes(),
-                        region_arena_bytes: form.region_arena_bytes(),
-                        lower_bound: form.lower_bound(),
-                        transient_sum: form.transient_sum(),
-                        kept_bytes: form.kept_bytes(),
-                        warns: form.warns(),
-                    }
-                }))
+            let asked = args
+                .output
+                .as_deref()
+                .map(|output| output_of(state, output))
+                .transpose()?;
+            let mut result = MemoryResult::default();
+            if asked.is_none() {
+                result.devices = state
+                    .graphs
+                    .device_memory()
+                    .map(|device| DeviceMemoryEntry {
+                        device: device.device,
+                        classes: device.heap_bytes.to_vec(),
+                        peak_bytes: device.forms_bytes,
+                        generation: device.generation,
+                        stale_heaps: device.stale_heaps,
+                    })
+                    .collect();
+            }
+            for (id, _) in state.graphs.outputs() {
+                if asked.is_some_and(|asked| asked != id) {
+                    continue;
+                }
+                if let Some(image) = state.graphs.image(id) {
+                    result.outputs.push(memory_of(id, &image));
+                }
+            }
+            Ok(result)
         })?
+    }
+
+    /// A pass culled and the first resource it writes that nothing reads.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.culled_pass", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct CulledPass {
+        /// The pass.
+        pub pass: String,
+        /// The resource nothing reads; empty when it writes none.
+        pub resource: String,
+    }
+
+    /// The passes culled at the compilation of `form`.
+    fn culled_of(form: &crate::compile::CompiledRenderGraph) -> Vec<CulledPass> {
+        form.culled()
+            .iter()
+            .map(|(pass, unread)| CulledPass {
+                pass: pass.as_str().to_owned(),
+                resource: unread.as_ref().map_or("", NameKey::as_str).to_owned(),
+            })
+            .collect()
     }
 
     /// The counts of an output.
@@ -527,14 +1066,14 @@ mod set {
     #[reflect(name = "render_graph.stats_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct StatsResult {
-        /// Images planned, passes recorded, kept, skipped, faults, images lost, tokens refused,
-        /// tapes the card refused to keep, passes without a stamp, imports lost, in that order.
-        pub counts: Vec<u64>,
-        /// The forms culled at the compilation, each `pass:resource never read`.
-        pub culled: Vec<String>,
+        /// The counts of its images and of its compilations.
+        pub counts: ImageCountsEntry,
+        /// The passes culled at its compilation.
+        pub culled: Vec<CulledPass>,
     }
 
-    /// The counts of the images of an output and what its compilation culled.
+    /// The counts of the images of an output and of its compilations, and what its compilation
+    /// culled.
     #[command(name = "render_graph.stats.read", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"))]
     fn render_graph_stats_read(
         args: &OutputArgs,
@@ -542,67 +1081,76 @@ mod set {
     ) -> Result<StatsResult, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
             let id = output_of(state, &args.output)?;
-            Ok(state
-                .graphs
-                .image(id)
-                .map_or_else(StatsResult::default, |image| {
-                    let counts = &image.counts;
-                    let read = |counter: &core::sync::atomic::AtomicU64| {
-                        counter.load(core::sync::atomic::Ordering::Relaxed)
-                    };
-                    StatsResult {
-                        counts: vec![
-                            read(&counts.images),
-                            read(&counts.recorded),
-                            read(&counts.kept),
-                            read(&counts.skipped),
-                            read(&counts.faults),
-                            read(&counts.images_lost),
-                            read(&counts.tokens_refused),
-                            read(&counts.keep_refused),
-                            read(&counts.without_stamp),
-                            read(&counts.imports_lost),
-                        ],
-                        culled: image
-                            .form()
-                            .culled()
-                            .iter()
-                            .map(|(pass, unread)| {
-                                format!(
-                                    "{}:{}",
-                                    pass.as_str(),
-                                    unread.as_ref().map_or("", NameKey::as_str)
-                                )
-                            })
-                            .collect(),
-                    }
-                }))
+            let image = state.graphs.image(id);
+            Ok(StatsResult {
+                counts: counts_of(state, id, image.as_deref()),
+                culled: image.map_or_else(Vec::new, |image| culled_of(image.form())),
+            })
         })?
     }
 
-    /// The times of the passes of an output.
+    /// The times of the processor of the three nodes of one image.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.image_timing", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ImageTimingEntry {
+        /// The number of the image.
+        pub image: u64,
+        /// The node of the plan, in nanoseconds.
+        pub plan_ns: u64,
+        /// The recording, every unit together, in nanoseconds of the processor.
+        pub record_ns: u64,
+        /// The node of the gathering, in nanoseconds.
+        pub gather_ns: u64,
+    }
+
+    /// The times of an output.
     #[t3dd_command::command_result]
     #[reflect(name = "render_graph.timing_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TimingResult {
+        /// The times of the processor of the three nodes, per image, the newest first, within
+        /// `render_graph.stats.history_ms` of the newest.
+        pub images: Vec<ImageTimingEntry>,
         /// The times of the card per pass, in nanoseconds; empty until the ranges of time of the
         /// card are read back.
         pub card_ns: Vec<u64>,
-        /// Why there are none, when there are none.
-        pub why: String,
+        /// Why there are no times of the card, when there are none.
+        pub card_why: String,
     }
 
-    /// The times of the passes of an output on the card.
-    #[command(name = "render_graph.timing.read", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"))]
+    /// The times of an output: the times of the processor of its three nodes, per image.
+    ///
+    /// The times of the card per pass come with their reading back (`gpu-L7`).
+    #[command(name = "render_graph.timing.read", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"), example(args = "{\"output\":\"0v1\",\"images\":4}"))]
     fn render_graph_timing_read(
-        args: &OutputArgs,
+        args: &TimingArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<TimingResult, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
-            output_of(state, &args.output)?;
+            let id = output_of(state, &args.output)?;
+            let window =
+                t3dd_base::NanoDuration::from_millis(u64::from(state.settings.stats.history_ms)).0;
+            let images = args.images.map_or(usize::MAX, |images| {
+                usize::try_from(images).unwrap_or(usize::MAX)
+            });
+            let mut read = Vec::new();
+            if let Some(image) = state.graphs.image(id) {
+                image.timings(images, window, &mut read);
+            }
             Ok(TimingResult {
+                images: read
+                    .iter()
+                    .map(|timing| ImageTimingEntry {
+                        image: timing.image,
+                        plan_ns: timing.plan_ns,
+                        record_ns: timing.record_ns,
+                        gather_ns: timing.gather_ns,
+                    })
+                    .collect(),
                 card_ns: Vec::new(),
-                why: "the ranges of time of the card are posed, not read back yet".to_owned(),
+                card_why: "the ranges of time of the card are posed, read back with the lot gpu-L7"
+                    .to_owned(),
             })
         })?
     }
@@ -620,19 +1168,19 @@ mod set {
     /// while one runs; said only when its state changed.
     fn switch(
         state: &mut RenderGraphState,
-        args: &NamedArgs,
+        args: &PassArgs,
         off: bool,
     ) -> Result<Switched, CommandError> {
         let id = output_of(state, &args.output)?;
-        let name = key_of(&args.name)?;
+        let name = key_of(&args.pass)?;
         state.graphs.switch(id, name, off).map_err(refusal)?;
         Ok(Switched { off })
     }
 
     /// Switches an optional pass on, its group with it.
-    #[command(name = "render_graph.pass.enable", effect = control, scope = global, errors(UNKNOWN_OUTPUT, UNKNOWN_RESOURCE, NOT_OPTIONAL), example(args = "{\"output\":\"0v1\",\"name\":\"glow\"}"))]
+    #[command(name = "render_graph.pass.enable", effect = control, scope = global, errors(UNKNOWN_OUTPUT, UNKNOWN_RESOURCE, NOT_OPTIONAL), example(args = "{\"output\":\"0v1\",\"pass\":\"glow\"}"))]
     fn render_graph_pass_enable(
-        args: &NamedArgs,
+        args: &PassArgs,
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
@@ -644,7 +1192,7 @@ mod set {
     /// What `render_graph.pass.enable` would do.
     #[plan]
     fn render_graph_pass_enable_plan(
-        args: &NamedArgs,
+        args: &PassArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         switch_plan(
@@ -657,13 +1205,13 @@ mod set {
     /// The plan of a switch of a pass: what the command checks — the output, the pass, that it
     /// is optional — checked the same, `summary` said.
     fn switch_plan(
-        args: &NamedArgs,
+        args: &PassArgs,
         ctx: &ObserveCtx<'_>,
         summary: &str,
     ) -> Result<Plan, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
             let id = output_of(state, &args.output)?;
-            let name = key_of(&args.name)?;
+            let name = key_of(&args.pass)?;
             let image = state.graphs.image(id).ok_or_else(unknown_name)?;
             match image.form().optional_pass(name) {
                 Ok(_) => Ok(()),
@@ -678,9 +1226,9 @@ mod set {
     }
 
     /// Switches an optional pass off, its group with it.
-    #[command(name = "render_graph.pass.disable", effect = control, scope = global, errors(UNKNOWN_OUTPUT, UNKNOWN_RESOURCE, NOT_OPTIONAL), example(args = "{\"output\":\"0v1\",\"name\":\"glow\"}"))]
+    #[command(name = "render_graph.pass.disable", effect = control, scope = global, errors(UNKNOWN_OUTPUT, UNKNOWN_RESOURCE, NOT_OPTIONAL), example(args = "{\"output\":\"0v1\",\"pass\":\"glow\"}"))]
     fn render_graph_pass_disable(
-        args: &NamedArgs,
+        args: &PassArgs,
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
@@ -692,7 +1240,7 @@ mod set {
     /// What `render_graph.pass.disable` would do.
     #[plan]
     fn render_graph_pass_disable_plan(
-        args: &NamedArgs,
+        args: &PassArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         switch_plan(
@@ -702,13 +1250,31 @@ mod set {
         )
     }
 
+    /// A line of a table of policy.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.policy_line", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct PolicyEntry {
+        /// The device, by its group.
+        pub device: u32,
+        /// The kind of the line: `cuts` or `arena`.
+        pub kind: String,
+        /// Its choice, in the words `render_graph.policy.set` reads.
+        pub choice: String,
+        /// How it was decided: `measured`, `forced` or `unmeasured`.
+        pub how: String,
+        /// For a measured line, the gain of its choice, in thousandths (negative: the other
+        /// choice lost by that much).
+        pub gain_permille: Option<i32>,
+    }
+
     /// The tables of policy.
     #[t3dd_command::command_result]
     #[reflect(name = "render_graph.policy_list", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct PolicyList {
-        /// One line per device of an output and per kind: `device kind value how`.
-        pub lines: Vec<String>,
+        /// The lines, device by device.
+        pub lines: Vec<PolicyEntry>,
     }
 
     /// The text of the cuts `mode`, as `render_graph.policy.set` reads it.
@@ -727,12 +1293,34 @@ mod set {
         }
     }
 
-    /// The table of policy of each device.
+    /// The line `kind` of the device `device`, its choice `choice` decided `how`.
+    fn policy_entry(
+        device: u32,
+        kind: &str,
+        choice: &str,
+        how: crate::policy::PolicyChoice,
+    ) -> PolicyEntry {
+        PolicyEntry {
+            device,
+            kind: kind.to_owned(),
+            choice: choice.to_owned(),
+            how: how.as_str().to_owned(),
+            gain_permille: match how {
+                crate::policy::PolicyChoice::Measured { gain_permille } => Some(gain_permille),
+                crate::policy::PolicyChoice::Forced | crate::policy::PolicyChoice::Unmeasured => {
+                    None
+                }
+            },
+        }
+    }
+
+    /// The table of policy of each device, or of the one `device` names.
     ///
-    /// Each line `device kind choice how`, its choice as `render_graph.policy.set` reads it.
-    #[command(name = "render_graph.policy.list", effect = observe, scope = global, idempotent, example(args = "{}"))]
+    /// Each line its kind, its choice in the words `render_graph.policy.set` reads, how it was
+    /// decided, and the gain of a measured one.
+    #[command(name = "render_graph.policy.list", effect = observe, scope = global, idempotent, example(args = "{}"), example(args = "{\"device\":0}"))]
     fn render_graph_policy_list(
-        _args: &NoArgs,
+        args: &PolicyListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PolicyList, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| PolicyList {
@@ -740,19 +1328,12 @@ mod set {
                 .graphs
                 .devices()
                 .into_iter()
+                .filter(|group| args.device.is_none_or(|device| device == *group))
                 .flat_map(|group| {
                     let policy = state.graphs.policy(group);
                     [
-                        format!(
-                            "{group} cuts {} {}",
-                            cuts_text(policy.cuts.0),
-                            policy.cuts.1.as_str()
-                        ),
-                        format!(
-                            "{group} arena {} {}",
-                            scope_text(policy.arena.0),
-                            policy.arena.1.as_str()
-                        ),
+                        policy_entry(group, "cuts", cuts_text(policy.cuts.0), policy.cuts.1),
+                        policy_entry(group, "arena", scope_text(policy.arena.0), policy.arena.1),
                     ]
                 })
                 .collect(),
@@ -769,14 +1350,22 @@ mod set {
         /// `cuts` or `arena`.
         #[reflect(pattern = "^(cuts|arena)$")]
         pub kind: String,
+        /// The pair of passes or the shape of a chain a line of `async` or `fusion` names; none
+        /// for `cuts` and `arena`, which have one line per device.
+        #[reflect(length(1..=NAME_BYTES))]
+        pub key: Option<String>,
         /// `precise` or `coarse` for the cuts, `device` or `image` for the arena, or `measured`
         /// to give the line back to the measure.
         #[reflect(pattern = "^(precise|coarse|device|image|measured)$")]
         pub choice: String,
     }
 
-    /// The line `args` asks; `None` for a choice of the other kind.
+    /// The line `args` asks; `None` for a choice of the other kind, or a key on a kind of one
+    /// line.
     fn line_of(args: &PolicySetArgs) -> Option<PolicyLine> {
+        if args.key.is_some() {
+            return None;
+        }
         Some(match (args.kind.as_str(), args.choice.as_str()) {
             ("cuts", "precise") => PolicyLine::Cuts(Some(CutsMode::Precise)),
             ("cuts", "coarse") => PolicyLine::Cuts(Some(CutsMode::Coarse)),
@@ -788,13 +1377,13 @@ mod set {
         })
     }
 
-    /// The refusal of a choice of the other kind.
+    /// The refusal of a choice of the other kind, or of a key on a kind of one line.
     fn wrong_choice() -> CommandError {
         CommandError::new(
             t3dd_command::codes::INVALID_ARGUMENTS,
             t3dd_base::message!(
-                "the choice is not one of the kind";
-                hint = "precise, coarse or measured for the cuts; device, image or measured for the arena"
+                "the choice is not one of the kind, or the kind has no key";
+                hint = "precise, coarse or measured for the cuts; device, image or measured for the arena; no key for either"
             ),
         )
     }
@@ -809,18 +1398,26 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let line = line_of(args).ok_or_else(wrong_choice)?;
-        ctx.with_module_state::<RenderGraphState, _>(|state| {
+        *result = ctx.with_module_state::<RenderGraphState, _>(|state| {
             state
                 .graphs
                 .force_policy(args.device, line)
-                .map_err(refusal)
+                .map_err(refusal)?;
+            let policy = state.graphs.policy(args.device);
+            Ok::<_, CommandError>(PolicyList {
+                lines: vec![match line {
+                    PolicyLine::Cuts(_) => {
+                        policy_entry(args.device, "cuts", cuts_text(policy.cuts.0), policy.cuts.1)
+                    }
+                    PolicyLine::Arena(_) => policy_entry(
+                        args.device,
+                        "arena",
+                        scope_text(policy.arena.0),
+                        policy.arena.1,
+                    ),
+                }],
+            })
         })??;
-        *result = PolicyList {
-            lines: vec![format!(
-                "{} {} {} forced",
-                args.device, args.kind, args.choice
-            )],
-        };
         Ok(Applied::Done)
     }
 
@@ -930,3 +1527,7 @@ mod set {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod tests;

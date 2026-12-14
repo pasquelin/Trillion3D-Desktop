@@ -32,22 +32,23 @@ impl Hasher for Feed {
 }
 
 impl Feed {
-    /// Writes a tag that tells one alternative from another.
-    fn tag(&mut self, tag: u8) {
-        self.write_u8(tag);
+    /// Writes the name of an alternative, its length first: what tells one from another.
+    fn tag(&mut self, name: &str) {
+        self.write_usize(name.len());
+        self.write(name.as_bytes());
     }
 
     /// Writes a load action: its colour by the bits of each channel.
     fn load(&mut self, load: LoadAction) {
         match load {
-            LoadAction::Load => self.tag(0),
+            LoadAction::Load => self.tag("load"),
             LoadAction::Clear(colour) => {
-                self.tag(1);
+                self.tag("clear");
                 for channel in colour {
                     self.write_u32(channel.to_bits());
                 }
             }
-            LoadAction::DontCare => self.tag(2),
+            LoadAction::DontCare => self.tag("dont_care"),
         }
     }
 
@@ -62,38 +63,38 @@ impl Feed {
         entry.name.hash(self);
         match &entry.origin {
             ResourceOrigin::Texture(desc) => {
-                self.tag(0);
+                self.tag("texture");
                 desc.hash(self);
             }
             ResourceOrigin::Buffer(desc) => {
-                self.tag(1);
+                self.tag("buffer");
                 desc.bytes.hash(self);
             }
             ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { texture, version }) => {
-                self.tag(2);
+                self.tag("imported_texture");
                 texture.hash(self);
                 self.cell(version);
             }
             ResourceOrigin::ImportedTexture(ImportedTexture::Varying(textures)) => {
-                self.tag(3);
+                self.tag("imported_textures");
                 textures.hash(self);
             }
             ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { buffer, version }) => {
-                self.tag(4);
+                self.tag("imported_buffer");
                 buffer.hash(self);
                 self.cell(version);
             }
             ResourceOrigin::ImportedBuffer(ImportedBuffer::Varying(buffers)) => {
-                self.tag(5);
+                self.tag("imported_buffers");
                 buffers.hash(self);
             }
             ResourceOrigin::HistoryPrevious(desc, layers) => {
-                self.tag(6);
+                self.tag("history_previous");
                 desc.hash(self);
                 layers.hash(self);
             }
             ResourceOrigin::HistoryCurrent(desc, layers) => {
-                self.tag(7);
+                self.tag("history_current");
                 desc.hash(self);
                 layers.hash(self);
             }
@@ -107,23 +108,23 @@ impl Feed {
         used.resource.hash(self);
         match used.kind {
             UseKind::Sample(stage) => {
-                self.tag(0);
+                self.tag("sample");
                 stage.hash(self);
             }
             UseKind::StorageRead(stage) => {
-                self.tag(1);
+                self.tag("storage_read");
                 stage.hash(self);
             }
             UseKind::StorageWrite(stage) => {
-                self.tag(2);
+                self.tag("storage_write");
                 stage.hash(self);
             }
             UseKind::StorageReadWrite(stage) => {
-                self.tag(3);
+                self.tag("storage_read_write");
                 stage.hash(self);
             }
             UseKind::Color { load, store } => {
-                self.tag(4);
+                self.tag("color");
                 self.load(load);
                 store.hash(self);
             }
@@ -132,16 +133,16 @@ impl Feed {
                 store,
                 writes,
             } => {
-                self.tag(5);
+                self.tag("depth");
                 self.load(load);
                 store.hash(self);
                 writes.hash(self);
             }
-            UseKind::LocalRead => self.tag(6),
-            UseKind::IndirectArgs => self.tag(7),
-            UseKind::VertexIndex => self.tag(8),
-            UseKind::CopyFrom => self.tag(9),
-            UseKind::CopyTo => self.tag(10),
+            UseKind::LocalRead => self.tag("local_read"),
+            UseKind::IndirectArgs => self.tag("indirect_args"),
+            UseKind::VertexIndex => self.tag("vertex_index"),
+            UseKind::CopyFrom => self.tag("copy_from"),
+            UseKind::CopyTo => self.tag("copy_to"),
         }
         used.range.hash(self);
         used.full_write.hash(self);

@@ -229,13 +229,21 @@ pub struct RenderGraphUnusedSettings {
 #[reflect(name = "render_graph.stats_settings", version = 1, default)]
 #[settings(domain = "render_graph.stats", group = none)]
 pub struct RenderGraphStatsSettings {
-    /// How long the times of the passes are kept. Not read yet: it arrives with the reading back
-    /// of the times of the card.
+    /// How long the times of the images are kept: `render_graph.timing.read` gives none older
+    /// than this behind the newest.
     #[reflect(range(100..=60_000), unit = "ms")]
     #[setting(default = 2_000, machine = none,
               origin = "reasoning: two seconds of times per pass",
               sources = "project, platform, user, session", writer = author)]
     pub history_ms: u32,
+
+    /// The images whose times of the processor each output keeps, a ring made with its form:
+    /// taken by the next form.
+    #[reflect(range(1..=4_096), unit = "count(images)")]
+    #[setting(default = 256, machine = none,
+              origin = "reasoning: two seconds of images at 120 Hz, the window of history_ms at its default",
+              sources = "project, platform, user, session", writer = author)]
+    pub history_images: u32,
 }
 
 /// The settings `render_graph.timing.*`.
@@ -392,6 +400,7 @@ impl RenderGraphSettings {
             ))
             .0,
             neutral_buffer_bytes: u64::from(self.neutral.buffer_bytes),
+            timing_images: self.stats.history_images,
         }
     }
 }

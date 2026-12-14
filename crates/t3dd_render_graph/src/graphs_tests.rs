@@ -57,7 +57,7 @@ impl FootprintSource for Generous {
 }
 
 /// The settings of the tests.
-fn settings() -> GraphSettings {
+pub(crate) fn settings() -> GraphSettings {
     GraphSettings {
         order: OrderMode::Memory,
         alias: true,
@@ -77,11 +77,12 @@ fn settings() -> GraphSettings {
         shrink_after_ns: 1_000,
         release_after_ns: 1_000,
         neutral_buffer_bytes: 256,
+        timing_images: 8,
     }
 }
 
 /// The outputs of the tests, their contributions through a queue of `places`.
-fn graphs(places: usize) -> RenderGraphs {
+pub(crate) fn graphs(places: usize) -> RenderGraphs {
     RenderGraphs::new(
         ModuleName("render_graph"),
         settings(),
@@ -93,7 +94,7 @@ fn graphs(places: usize) -> RenderGraphs {
 }
 
 /// A scene drawn into a transient of the output's extent, copied into the window: two passes.
-fn contribution(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
+pub(crate) fn contribution(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
     let (texture, _) = target(device);
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
     let out = builder.import_texture(
@@ -136,7 +137,7 @@ fn contribution(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
 }
 
 /// An output of `name` of `extent` on `device`.
-fn open(
+pub(crate) fn open(
     graphs: &mut RenderGraphs,
     device: &Arc<GpuDevice>,
     name: &str,
@@ -826,7 +827,7 @@ fn a_setting_compiles_again_only_what_it_changes() {
 }
 
 /// A clear of the window, then an optional glow drawn over it, both stamped `stamp`.
-fn with_glow(device: &GpuDevice, log: &Log, stamp: u64) -> PassSet {
+pub(crate) fn with_glow(device: &GpuDevice, log: &Log, stamp: u64) -> PassSet {
     let (texture, _) = target(device);
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
     let out = builder.import_texture(

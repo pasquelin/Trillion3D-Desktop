@@ -2129,8 +2129,8 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
 44. **`keep_declared`** est tenu par chaque usage et montré par `render_graph.pass.get`
     (`ressource:disposition:kept`) ; son lecteur, le retrait sur preuve de la réflexion, attend la
     réflexion des shaders (point 42).
-45. **Un réglage sans lecteur encore** (`render_graph.stats.history_ms`,
-    `render_graph.policy.measure_on_first_open`) le dit dans sa description (« not read yet: it
+45. **Un réglage sans lecteur encore** (`render_graph.policy.measure_on_first_open` ;
+    `render_graph.stats.history_ms` est lu depuis le point 54) le dit dans sa description (« not read yet: it
     arrives with … ») ; l'avertissement de `setting.set` qu'exige REG-14 n'a pas de voie dans le
     registre des réglages : **demande R1 à `reglages.md`** — une déclaration « pas encore lu » d'un
     réglage, que `setting.set` rend en avertissement.
@@ -2237,6 +2237,36 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
 53. **Le banc** `bench/graphe-rendu`, ses fichiers et son critère sont **transférés au lot
     `graphe-banc`** (§12, §14), qui le mesure avant et après `graphe-compilation-de-fond` (`core.md`
     amendement 86 point 12 bis). Le point 20 se ferme ainsi.
+
+54. **Les commandes du §9 que ce lot écrit**, complétées telles que la table les promet (conformité du
+    2026-12-14, G3) : `status` (par appareil, son réservoir, sa taille et son pic ; par sortie, sa clé de
+    forme, son étendue, sa capacité, son dernier refus avec son code, sa passe et sa ressource, ses
+    compteurs ; les chemins bloqués, chacun ce qui manque et pourquoi) ; `output.list` (appareil,
+    contributions, version de forme par sa clé) ; `graph.get` (`detail?` : `summary`, `passes`,
+    `full`) ; `pass.list` (contribution, nature, file, chaîne, unités, état de la dernière image, mots
+    de sa bande) ; `pass.get` (argument `pass` ; usages, coupures, groupe de saut, empreinte) ;
+    `pass.enable` et `pass.disable` (argument `pass`) ; `resource.list` (sorte, description, vie,
+    place, alias) ; `resource.get` (argument `resource` ; ses usages) ; `memory.get` (`output?` :
+    sans lui, chaque appareil, ses tas par classe, son pic, sa génération, et chaque sortie ; ses
+    ressources par plage) ; `timing.read` (`images?` ; **le temps processeur des trois nœuds par
+    image**, mesuré par nœud au chronomètre de son fil, gardé dans un anneau fait avec la forme,
+    sans allocation à l'image, rendu dans la fenêtre de `render_graph.stats.history_ms`) ;
+    `stats.read` (chaque compte nommé, ceux des compilations avec eux) ; `policy.list` (`device?` ;
+    chaque ligne en champs : sorte, choix, décision, gain mesuré) ; `policy.set` (`key?`, refusé sur
+    `cuts` et `arena`, qui n'ont qu'une ligne). Un essai par commande sur le backend de référence
+    (`commands_tests.rs`). **Le nombre d'images de l'anneau** est un réglage déclaré,
+    `render_graph.stats.history_images` (256), et non la durée divisée par la période de la sortie la
+    plus rapide (§9) : le graphe ne lit aucune période de sortie ; `history_ms` borne ce que rend la
+    lecture. **Reporté par écrit, avec le lot qui le porte** : les temps de la carte par passe
+    (`pass.get`, `timing.read`) — `gpu-L7`, la relecture des horodatages ; la date d'une mesure de la
+    table (`policy.list`) — `graphe-politiques`, qui écrit les mesures ; « la compilation en cours »
+    (`status`) — `graphe-compilation-de-fond`, une compilation n'étant jamais en cours hors du point de
+    service aujourd'hui ; la file et la chaîne (`pass.list`) disent `main` et rien tant que
+    `graphe-politiques` et `graphe-tuiles` ne sont pas là. **Les mots des événements** restent les six
+    mots que la couche des événements émet (`TopicEmitter::emit`) : leur donner des noms change le
+    format des événements de tous les modules, non quelques lignes — reporté à `commandes.md` (une
+    demande : un événement en champs nommés). Un tampon de l'anneau d'envoi demandé par `buffer` pour
+    une copie est refusé et compté, comme un jeton refusé.
 
 ## 16. Validation
 

@@ -289,6 +289,7 @@ impl Rig {
             switched_off: &[],
             timing: true,
             takes_over: false,
+            timing_images: 8,
         });
         let graph = image_graph(
             &scheduler.graph_compiler(),
@@ -446,6 +447,7 @@ fn output_image_of(
         switched_off: &[],
         timing: false,
         takes_over: false,
+        timing_images: 8,
     })
 }
 
@@ -510,7 +512,11 @@ fn open_regions(device: &GpuDevice) {
 /// One image of `image` played node by node on the thread of the test: the plan, each unit
 /// recorded in order, the gathering; the tapes of the units given back to the caller first when
 /// `take` is set.
-fn play(image: &OutputImage, device: &GpuDevice, take: bool) -> Vec<t3dd_gpu::CommandTape> {
+pub(crate) fn play(
+    image: &OutputImage,
+    device: &GpuDevice,
+    take: bool,
+) -> Vec<t3dd_gpu::CommandTape> {
     open_regions(device);
     assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
     let facts = image.facts();
