@@ -113,7 +113,8 @@ const PROJECT_FINGERPRINT: u64 = 0;
 /// Fixed (structure): the reserve of the kept copies of the tooling, under the folder of data of
 /// the person: apart from the reserve of the engine, whose settings `persist.*` the tool does not
 /// declare (docs/design/workspace.md, amendment 45, points 5 and 10).
-const TOOLING_RESERVE: &str = "t3dd/tooling-backup";
+const TOOLING_RESERVE: &str =
+    t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/tooling-backup");
 
 /// Fixed (structure): the memory allowed to the process, from which the registry bounds its
 /// history of undo: the tool keeps no document, hence no history; the registry takes its lower

@@ -45,7 +45,8 @@ use crate::settings::TestShadersSettings;
 
 /// Fixed (structure): the folder of the key of development, under the folder of data of the
 /// person (docs/design/workspace.md, amendment 49, point 3).
-const KEY_FOLDER: &str = "t3dd/dev-shader-key";
+const KEY_FOLDER: &str =
+    t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/dev-shader-key");
 
 /// Fixed (structure): the file of the seed of the key, in [`KEY_FOLDER`].
 const SEED_FILE: &str = "seed";
@@ -398,11 +399,19 @@ fn make_key_folder(folder: &Path) -> Result<()> {
     }
 }
 
-/// The start of the name of what is made beside `path`, marked by `suffix`: the one writing of
-/// that name, which [`beside`] draws and [`sweep_fresh_seeds`] looks for.
+/// The name of `path` marked by `suffix`, `<name>.<suffix>`: the one writing of a name made
+/// beside a path, its lock and what is drawn beside it.
+fn marked_name(path: &Path, suffix: &str) -> OsString {
+    let mut name = path.file_name().unwrap_or(OsStr::new(suffix)).to_owned();
+    name.push(format!(".{suffix}"));
+    name
+}
+
+/// The start of the name of what is made beside `path`, marked by `suffix`, which [`beside`]
+/// draws and [`sweep_fresh_seeds`] looks for.
 fn beside_prefix(path: &Path, suffix: &str) -> OsString {
-    let mut prefix = path.file_name().unwrap_or(OsStr::new(suffix)).to_owned();
-    prefix.push(format!(".{suffix}-"));
+    let mut prefix = marked_name(path, suffix);
+    prefix.push("-");
     prefix
 }
 
@@ -887,12 +896,7 @@ fn sweep_beside_package(folder: &Path) {
 
 /// The file of the lock of the package `folder`, beside it: `<package>.lock`.
 fn lock_path(folder: &Path) -> PathBuf {
-    let mut name = folder
-        .file_name()
-        .unwrap_or(OsStr::new(LOCK_SUFFIX))
-        .to_owned();
-    name.push(format!(".{LOCK_SUFFIX}"));
-    folder.with_file_name(name)
+    folder.with_file_name(marked_name(folder, LOCK_SUFFIX))
 }
 
 /// The lock of the package `folder`, held until the file it gives back goes: a file beside it,
@@ -1561,6 +1565,8 @@ mod tests {
         let mut left = names(folder.path()).unwrap_or_else(|error| panic!("{error}"));
         left.sort();
         let lock = super::lock_path(Path::new("test-shaders"));
+        // The form of the name of the lock, pinned: `<package>.lock`.
+        assert_eq!(lock, Path::new("test-shaders.lock"));
         assert_eq!(left, [std::ffi::OsStr::new("other"), lock.as_os_str()]);
     }
 

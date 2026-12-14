@@ -1346,7 +1346,7 @@ fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -
     let series = r#"{"name": "s", "mode": "cold", "trial": true}"#;
     assert_eq!(
         envelope_status(&*dry_run(&tool, "dev.build_time.run_series", series)?),
-        0
+        exit_status::DONE
     );
     tool.surroundings.is_set = |name| name == bench_runner::POLL.variable;
     refused_for(

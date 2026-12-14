@@ -1026,7 +1026,9 @@ mod tests {
             fingerprint(b"foobar"),
             fingerprint_text(0x8594_4171_f739_67e8)
         );
-        assert!(fingerprint(b"").starts_with(FINGERPRINT_ALGORITHM));
+        // The form of a fingerprint, pinned on a published vector: the algorithm, a colon, sixteen
+        // hexadecimal digits.
+        assert_eq!(fingerprint(b"a"), "fnv1a-64:af63dc4c8601ec8c");
         // The same fingerprint as the benches write, whose FNV-1a is their own.
         let content = b"[build]\njobs = 4\n";
         assert_eq!(
