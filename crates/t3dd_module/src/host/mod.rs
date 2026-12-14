@@ -47,8 +47,10 @@ use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
 pub use board::{ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
 pub(crate) use board::{
-    SwitchFound, admin_refused, authority_name, blocked_refused, list_busy, required_refused,
+    BoardEntry, StateByte, SwitchFound, admin_refused, authority_name, blocked_refused, list_busy,
+    required_refused,
 };
+pub(crate) use serve::drop_caught;
 pub use history::{ChangeCause, ModuleChange, RecordedState};
 pub use recipe::{GraphRecipe, RecipeId};
 pub use serve::{ServeLent, ServeReport};
@@ -62,7 +64,7 @@ use crate::offer::OfferPlace;
 use crate::order::place;
 use crate::output::{LeftOver, StartOutput};
 use crate::prepare::{OfferList, OfferToTake, PrepareInputs};
-use board::{BoardEntry, DeclaredNames, SwitchBoard};
+use board::{BackgroundValues, DeclaredNames, SwitchBoard};
 use prepare_job::{ModuleShelf, Outcomes};
 use reads::FactReads;
 use recipe::RecipePart;
@@ -75,7 +77,7 @@ use waiting::Waiting;
 /// facade: `module.history_records`, `module.install_budget_fraction`,
 /// `engine.module_prepare_warn_ms`, `task.max_dedicated_threads`,
 /// `module.switch_requests_per_module`, `module.switch_outcomes_kept`,
-/// `module.blocked_reasons_kept`.
+/// `module.blocked_reasons_kept`, `module.background_per_module`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ModuleHostValues {
     /// The changes of state the history keeps.
@@ -96,6 +98,10 @@ pub struct ModuleHostValues {
     /// The distinct reasons of a block the table keeps for the life of the process. Read when
     /// the host is born.
     pub blocked_reasons_kept: usize,
+    /// The works of the background a module holds at once, posted and not taken back yet
+    /// (`module.background_per_module`, declared by the facade): the cases of the shelf of a
+    /// module. Read when the host is born.
+    pub background_per_module: u32,
 }
 
 /// Where the settings of the core of the engine are applied when the host has tracks: node S3
@@ -511,11 +517,18 @@ impl ModuleHost {
             outcomes: ring.reader(),
             reasons: ReasonTable::new(values.blocked_reasons_kept),
         };
+        let background = BackgroundValues {
+            per_module: usize::try_from(values.background_per_module)
+                .ok()
+                .and_then(NonZeroUsize::new)
+                .unwrap_or(NonZeroUsize::MIN),
+            clock,
+        };
         let board = Arc::new(ModuleBoard::new(
             directory,
             entries,
             history.reader(),
-            switch,
+            (switch, background),
         ));
         // One place per module present: a module has one preparation at most in flight.
         let capacity = NonZeroUsize::new(modules.len()).unwrap_or(NonZeroUsize::MIN);
@@ -1363,6 +1376,7 @@ mod test_kit {
             switch_requests_per_module: 4,
             switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(63),
             blocked_reasons_kept: 16,
+            background_per_module: 16,
         }
     }
 

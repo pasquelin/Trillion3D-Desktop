@@ -12,6 +12,8 @@
 //! - [`declarations`]: what its step `declare` gives back.
 //! - [`prepare`]: what its step `prepare` reads.
 //! - [`opener`]: what it opens of the scheduler, out of a step, under its own name.
+//! - [`background`]: a work of the background it posts in a box, and takes back at its service
+//!   point.
 //! - [`facts`]: the facts it gives, published through its outbox.
 //! - [`TopicEmitter`]: what emits its own topics, for one life of it.
 //! - [`main_thread`]: the door through which a module gives the main thread its loop.
@@ -29,6 +31,7 @@
 //! - The nodes of the modules in the service lot of the main track, which only a recipe of
 //!   graphs places ([`GraphRecipe::compile`]).
 
+pub mod background;
 pub mod codes;
 pub mod commands;
 pub mod contract;
@@ -52,6 +55,14 @@ pub mod state;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
 
+pub use background::{
+    BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
+    BackgroundWork,
+};
+// What a work of the background declares of itself (`ModuleOpener::spawn_background`), as the
+// scheduler reads it.
+pub use t3dd_command::JobPriority;
+pub use t3dd_tasks::JobTraits;
 pub use contract::{
     BuildMark, ModuleDefinition, PreparedModule, PresentModule, RunningModule, ServiceContext,
 };

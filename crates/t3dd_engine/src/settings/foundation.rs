@@ -46,6 +46,15 @@ pub const DEFAULT_MODULE_HISTORY_RECORDS: u32 = 1024;
 pub const MODULE_HISTORY_LOWEST: u32 = 64;
 /// Setting bound (module.history_records): 2²⁰ records.
 pub const MODULE_HISTORY_HIGHEST: u32 = 1 << 20;
+/// Setting default (module.background_per_module): a module holds few works at once — one
+/// compilation of a shape per output, one building per batch of meshes, one preparation per group
+/// of pipelines —; 16 cover four screens with four works each.
+pub const DEFAULT_BACKGROUND_PER_MODULE: u32 = 16;
+/// Setting bound (module.background_per_module): one work at a time.
+pub const BACKGROUND_PER_MODULE_LOWEST: u32 = 1;
+/// Setting bound (module.background_per_module): past it, a module gathers its pieces in one work
+/// in steps; the common reserve `task.job_slots` bounds the whole.
+pub const BACKGROUND_PER_MODULE_HIGHEST: u32 = 1024;
 /// Setting default (engine.module_prepare_warn_ms): a wait longer than what a person takes as
 /// at once deserves to be explained; a threshold of warning, not a budget.
 pub const DEFAULT_PREPARE_WARN_MS: u32 = 100;
@@ -394,6 +403,16 @@ pub struct ModuleSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the history of the modules is made when the host starts"))]
     pub history_records: u32,
+
+    /// The works of the background a module holds at once, posted and not taken back yet: past
+    /// it, a post is refused `module.background_busy`.
+    #[reflect(range(BACKGROUND_PER_MODULE_LOWEST..=BACKGROUND_PER_MODULE_HIGHEST),
+              unit = "count(works)")]
+    #[setting(default = DEFAULT_BACKGROUND_PER_MODULE, machine = none,
+              origin = "reasoning: a module holds few works at once, one compilation of a shape per output, one building per batch of meshes, one preparation per group of pipelines; 16 cover four screens with four works each, and a module gathers more pieces in one work in steps",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the shelves of the works of the background are made with the host"))]
+    pub background_per_module: u32,
 }
 
 /// The settings `engine.*`: the project, the role, the warning of a slow preparation, the delay
@@ -626,6 +645,7 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
 t3dd_base::named_below! {
     NameSettings::MAX_BYTES_NAME => t3dd_collections::settings::names::NAME_MAX_BYTES,
     JournalSettings::RINGS_MAX_BYTES_NAME => journal::names::JOURNAL_RINGS_MAX_BYTES,
+    ModuleSettings::BACKGROUND_PER_MODULE_NAME => t3dd_module::background::names::BACKGROUND_PER_MODULE,
 }
 
 #[cfg(test)]

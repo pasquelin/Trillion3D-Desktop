@@ -1,0 +1,943 @@
+//! A work of the background a module posts in a box, and takes back at its service point
+//! (`docs/design/core.md` amendment 86): a calculation that owns its data — the compilation of a
+//! shape of the graph of the images, the building of a batch of meshes —, played by the scheduler
+//! off every image and off the service lot, whose end asks the service of its module again.
+//!
+//! The module posts it through its opener (`ModuleOpener::spawn_background`), anywhere out of a
+//! step: at its service point, on one of its threads. The work receives what it was given and the
+//! little of its task it may use (`BackgroundContext`), nothing of the module: not the world, not
+//! its settings, not its state. At its end the work is pushed on the shelf of its module, made once
+//! at its first post, and the service of the module is asked — at rest too: nobody asks a work
+//! whether it ended. Node S3 hands each end to the module (`RunningModule::background_done`)
+//! before its `serve`, the work itself being the result: the module takes it back in its own type
+//! by a comparison of the identity of its type, without a second box and without a copy:
+//!
+//! ```
+//! use t3dd_module::{BackgroundContext, BackgroundEnd, BackgroundStep, BackgroundWork};
+//!
+//! struct Sum {
+//!     values: Vec<u64>,
+//!     total: u64,
+//! }
+//!
+//! impl BackgroundWork for Sum {
+//!     fn step(&mut self, _ctx: &BackgroundContext<'_>) -> BackgroundStep {
+//!         self.total = self.values.iter().sum();
+//!         BackgroundStep::Done
+//!     }
+//! }
+//!
+//! fn total_of(end: BackgroundEnd) -> Option<u64> {
+//!     let BackgroundEnd::Finished(work) = end else {
+//!         return None;
+//!     };
+//!     let work: Box<dyn core::any::Any> = work;
+//!     work.downcast::<Sum>().ok().map(|sum| sum.total)
+//! }
+//! ```
+//!
+//! A work opens nothing (G1): it must be `Sync`, and neither the opener nor the outbox of a module
+//! is — a work played between two runs by a frame worker could otherwise open a lane, which
+//! allocates, or a thread. The compiler refuses a work that holds either
+//! (`a_work_cannot_hold_the_opener`, `a_work_cannot_hold_the_outbox`):
+//!
+//! ```compile_fail,E0277
+//! // A work that holds the opener of its module.
+//! struct Holds {
+//!     opener: t3dd_module::ModuleOpener,
+//! }
+//!
+//! impl t3dd_module::BackgroundWork for Holds {
+//!     fn step(
+//!         &mut self,
+//!         _ctx: &t3dd_module::BackgroundContext<'_>,
+//!     ) -> t3dd_module::BackgroundStep {
+//!         t3dd_module::BackgroundStep::Done
+//!     }
+//! }
+//! ```
+//!
+//! ```compile_fail,E0277
+//! // A work that holds the outbox of the facts of its module.
+//! struct Holds {
+//!     outbox: t3dd_module::FactOutbox,
+//! }
+//!
+//! impl t3dd_module::BackgroundWork for Holds {
+//!     fn step(
+//!         &mut self,
+//!         _ctx: &t3dd_module::BackgroundContext<'_>,
+//!     ) -> t3dd_module::BackgroundStep {
+//!         t3dd_module::BackgroundStep::Done
+//!     }
+//! }
+//! ```
+//!
+//! A shelf: `module.background_per_module` cases, a queue of the free cases and a queue of the
+//! ends, of that capacity both, made at the first post of the module and never again. A case is
+//! taken by the post and given back by the host alone, at node S3, once it took the end of the
+//! case — but for a post the scheduler refused, whose work fell before it held a ticket: the post
+//! gives its case back itself, and no end is owed. The posted and the ended not yet given back
+//! never pass the capacity: the queue of the ends is never full. The lock of a case is never
+//! waited for by node S3, which tries it (`try_lock`): held by a post — an end can come before the
+//! post wrote the handle of its job —, the end goes back to its queue, the flag of service of the
+//! module stays up, and the next lot takes it.
+
+use core::any::Any;
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+
+use t3dd_alloc::TaskScratch;
+use t3dd_base::Nanos;
+use t3dd_collections::BoundedQueue;
+use t3dd_command::JobStep;
+use t3dd_tasks::{JobHandle, JobTraits, SteppedJob, TaskContext};
+
+use crate::host::{BoardEntry, ModuleBoard};
+
+/// The names of the settings this crate cites under their declaration by the facade, which checks
+/// each against it (`t3dd_base::named_below!`).
+pub mod names {
+    /// `module.background_per_module`.
+    pub const BACKGROUND_PER_MODULE: &str = "module.background_per_module";
+}
+
+/// A work of the background of a module (`docs/design/core.md` amendment 86): each step does a
+/// piece and answers `Continue` or `Done`; a work that gives way reads `should_yield` often and
+/// resumes from a cursor in its own data at the next step; a work declared indivisible
+/// (`JobTraits::indivisible`) does everything in one step. It owns what it reads and writes — a
+/// copy, or a value frozen and shared to read by an `Arc` —, never the running state of its
+/// module behind a lock. It is `Sync`, so it never holds the opener nor the outbox of its module:
+/// what it gives back goes through its end alone, which the module takes back in
+/// `RunningModule::background_done`.
+pub trait BackgroundWork: Any + Send + Sync {
+    /// One step.
+    fn step(&mut self, ctx: &BackgroundContext<'_>) -> BackgroundStep;
+
+    /// Its name, which `module.background.list` shows.
+    fn name(&self) -> &'static str {
+        core::any::type_name::<Self>()
+    }
+}
+
+/// What a step of a work of the background answers.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BackgroundStep {
+    /// It goes on at its next step.
+    Continue,
+    /// It ended: its end goes to its module.
+    Done,
+}
+
+/// What a step of a work of the background receives, and nothing else: whether it was
+/// cancelled, whether it should give its worker back, where it says how far it went, and the
+/// arena of its worker.
+pub struct BackgroundContext<'a> {
+    task: &'a TaskContext<'a>,
+    /// The flag of its case, raised by a cancel of its ticket or by the end of its life.
+    cancelled: &'a AtomicBool,
+    /// The entry of its module, and the life that posted it.
+    entry: &'a BoardEntry,
+    instance: u32,
+}
+
+impl<'a> BackgroundContext<'a> {
+    /// Whether the work was cancelled — by the scheduler, by its ticket, or because the life of
+    /// the module that posted it ended —: it answers `Done` soon after, its module receiving
+    /// `BackgroundEnd::Cancelled` with what it holds. A few atomic loads.
+    pub fn is_cancelled(&self) -> bool {
+        self.task.is_cancelled()
+            || self.cancelled.load(Ordering::Acquire)
+            || !self.entry.lives(self.instance)
+    }
+
+    /// Whether the work should give its worker back soon: work of an image waits. An
+    /// indivisible work does not read it.
+    pub fn should_yield(&self) -> bool {
+        self.task.should_yield()
+    }
+
+    /// Says how far the work went (`ratio`, from 0 to 1) and at which stage, as
+    /// `module.background.list` shows it.
+    pub fn publish_progress(&self, ratio: f32, stage: &'static str) {
+        self.task.publish_progress(ratio, stage);
+    }
+
+    /// The arena of the worker, lent for the time of the step: what is allocated there cannot
+    /// outlive it.
+    pub fn scratch(&self) -> &TaskScratch<'a> {
+        self.task.scratch()
+    }
+}
+
+/// A work of the background posted: its case on the shelf of its module and its number of post.
+/// Compared only.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BackgroundTicket {
+    case: u32,
+    sequence: u32,
+}
+
+impl BackgroundTicket {
+    /// The ticket of the post `sequence` in the case `case`.
+    pub(crate) const fn new(case: u32, sequence: u32) -> Self {
+        Self { case, sequence }
+    }
+}
+
+/// The end of a work of the background, as its module receives it at node S3.
+#[derive(Debug)]
+pub struct BackgroundDone {
+    /// The ticket its post gave.
+    pub ticket: BackgroundTicket,
+    /// How it ended.
+    pub end: BackgroundEnd,
+}
+
+/// How a work of the background ended.
+pub enum BackgroundEnd {
+    /// It answered `Done`, never cancelled: the work is its result.
+    Finished(Box<dyn BackgroundWork>),
+    /// Its ticket was cancelled — before its first step, while it ran, or after its last step
+    /// but before its end was taken —, or a step of a work cancelled panicked: the work gives
+    /// back what it holds, possibly half done.
+    Cancelled(Box<dyn BackgroundWork>),
+    /// A step panicked (written to the journal, `task.job_panicked`), or the scheduler let it go
+    /// unplayed as it stopped: the work is dropped.
+    Interrupted,
+}
+
+impl core::fmt::Debug for BackgroundEnd {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Finished(work) => f.debug_tuple("Finished").field(&work.name()).finish(),
+            Self::Cancelled(work) => f.debug_tuple("Cancelled").field(&work.name()).finish(),
+            Self::Interrupted => f.write_str("Interrupted"),
+        }
+    }
+}
+
+/// A flag of the shelf.
+pub(crate) trait KitFlag: Send + Sync {
+    /// A flag holding `value`.
+    fn new(value: bool) -> Self;
+    /// Loads it.
+    fn load(&self, order: Ordering) -> bool;
+    /// Stores it.
+    fn store(&self, value: bool, order: Ordering);
+}
+
+/// A word of the shelf.
+pub(crate) trait KitWord: Send + Sync {
+    /// A word holding `value`.
+    fn new(value: u64) -> Self;
+    /// Adds `value`: the word before.
+    fn fetch_add(&self, value: u64, order: Ordering) -> u64;
+    /// Exchanges `current` for `new`: the word seen.
+    fn compare_exchange(&self, current: u64, new: u64, order: Ordering) -> Result<u64, u64>;
+}
+
+/// The lock of a case.
+pub(crate) trait KitLock<T>: Send + Sync {
+    /// A lock holding `value`.
+    fn new(value: T) -> Self;
+    /// Calls `with` under the lock, waiting for it.
+    fn with<R>(&self, with: impl FnOnce(&mut T) -> R) -> R;
+    /// Calls `with` under the lock when it is free; `None` when it is held: never a wait.
+    fn try_with<R>(&self, with: impl FnOnce(&mut T) -> R) -> Option<R>;
+}
+
+/// A queue of the shelf, bounded.
+pub(crate) trait KitQueue<T>: Send + Sync {
+    /// A queue of `capacity` places.
+    fn with_capacity(capacity: NonZeroUsize) -> Self;
+    /// Pushes `value`; gives it back when full.
+    fn push(&self, value: T) -> Result<(), T>;
+    /// The oldest value.
+    fn pop(&self) -> Option<T>;
+    /// The values it holds now.
+    fn len(&self) -> usize;
+}
+
+/// What a shelf is made of: the atomics, the locks and the queues of the engine, or those of the
+/// model checker (`background_model.rs`), which explores the engine's own protocol.
+pub(crate) trait ShelfKit: Sized + 'static {
+    /// A flag.
+    type Flag: KitFlag;
+    /// A word.
+    type Word: KitWord;
+    /// The lock of a case.
+    type Lock<T: Send>: KitLock<T>;
+    /// A queue.
+    type Queue<T: Send>: KitQueue<T>;
+    /// What names a job in the scheduler.
+    type Job: Copy + Send + Sync + 'static;
+    /// A barrier.
+    fn fence(order: Ordering);
+}
+
+/// The atomics, locks and queues of the engine.
+pub(crate) struct Hardware;
+
+impl KitFlag for AtomicBool {
+    fn new(value: bool) -> Self {
+        Self::new(value)
+    }
+
+    fn load(&self, order: Ordering) -> bool {
+        Self::load(self, order)
+    }
+
+    fn store(&self, value: bool, order: Ordering) {
+        Self::store(self, value, order);
+    }
+}
+
+impl KitWord for AtomicU64 {
+    fn new(value: u64) -> Self {
+        Self::new(value)
+    }
+
+    fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
+        Self::fetch_add(self, value, order)
+    }
+
+    fn compare_exchange(&self, current: u64, new: u64, order: Ordering) -> Result<u64, u64> {
+        Self::compare_exchange(self, current, new, order, Ordering::Relaxed)
+    }
+}
+
+impl<T: Send> KitLock<T> for Mutex<T> {
+    fn new(value: T) -> Self {
+        Self::new(value)
+    }
+
+    fn with<R>(&self, with: impl FnOnce(&mut T) -> R) -> R {
+        with(&mut self.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn try_with<R>(&self, with: impl FnOnce(&mut T) -> R) -> Option<R> {
+        match self.try_lock() {
+            Ok(mut held) => Some(with(&mut held)),
+            // A panic under the lock left a value that stays whole: nothing panics between the
+            // writes of a case.
+            Err(TryLockError::Poisoned(poisoned)) => Some(with(&mut poisoned.into_inner())),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
+impl<T: Send> KitQueue<T> for BoundedQueue<T> {
+    fn with_capacity(capacity: NonZeroUsize) -> Self {
+        Self::new(capacity)
+    }
+
+    fn push(&self, value: T) -> Result<(), T> {
+        Self::push(self, value)
+    }
+
+    fn pop(&self) -> Option<T> {
+        Self::pop(self)
+    }
+
+    fn len(&self) -> usize {
+        Self::len(self)
+    }
+}
+
+impl ShelfKit for Hardware {
+    type Flag = AtomicBool;
+    type Word = AtomicU64;
+    type Lock<T: Send> = Mutex<T>;
+    type Queue<T: Send> = BoundedQueue<T>;
+    type Job = JobHandle;
+
+    fn fence(order: Ordering) {
+        fence(order);
+    }
+}
+
+/// A work posted, as its case holds it under its lock.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Held<J> {
+    /// Its number of post.
+    pub(crate) sequence: u32,
+    /// The life of the module that posted it.
+    pub(crate) instance: u32,
+    /// Its name.
+    pub(crate) name: &'static str,
+    /// What it declared of itself.
+    pub(crate) traits: JobTraits,
+    /// Its job in the scheduler.
+    pub(crate) job: J,
+    /// When it was posted, on the clock of the engine.
+    pub(crate) posted: Nanos,
+}
+
+/// An end pushed on the shelf: its case, its post, its life, and how it ended — `None`: let go,
+/// its life ended, nothing to hand.
+pub(crate) struct Ended {
+    pub(crate) case: u32,
+    pub(crate) sequence: u32,
+    pub(crate) instance: u32,
+    pub(crate) end: Option<BackgroundEnd>,
+}
+
+/// One case of a shelf.
+struct Case<K: ShelfKit> {
+    /// The work it holds, `None` while it is free — or while its post runs.
+    held: K::Lock<Option<Held<K::Job>>>,
+    /// Raised by a cancel of the work it holds, or by the end of its life; lowered by the next
+    /// post, under the lock.
+    cancelled: K::Flag,
+    /// The post that runs on it, its number; `DROPPED_IN_POST` added when its work fell during
+    /// the post, before the post knew whether the scheduler took it; 0 out of a post.
+    posting: K::Word,
+}
+
+/// Fixed (structure): the mark, above the 32 bits of a number of post, of a work that fell while
+/// its post ran.
+const DROPPED_IN_POST: u64 = 1 << u32::BITS;
+
+/// The shelf of the works of the background of one module.
+pub(crate) struct Shelf<K: ShelfKit> {
+    cases: Box<[Case<K>]>,
+    free: K::Queue<u32>,
+    ended: K::Queue<Ended>,
+    /// The next number of post.
+    sequence: K::Word,
+}
+
+impl<K: ShelfKit> core::fmt::Debug for Shelf<K> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (taken, ended) = self.counts();
+        f.debug_struct("Shelf")
+            .field("cases", &self.cases.len())
+            .field("taken", &taken)
+            .field("ended", &ended)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a post was refused.
+#[derive(Debug)]
+pub(crate) enum PostRefused<E> {
+    /// The ticket names no case of the shelf: a defect of the caller.
+    NoCase,
+    /// The scheduler refused the job.
+    Scheduler(E),
+    /// The life ended during the post: the work posted was cancelled.
+    LifeEnded,
+}
+
+/// What a take of an end at node S3 found.
+pub(crate) enum TakenEnd {
+    /// No end waits.
+    Empty,
+    /// The lock of its case is held — a post that has not written its handle yet, a cancel, a
+    /// list —: the end went back to its queue, for the next lot.
+    Retry,
+    /// An end of another life, or let go: its case given back, its end to drop.
+    Dropped(Ended),
+    /// An end of the life that runs: its case given back, the end to hand to the module.
+    Handed(BackgroundDone),
+}
+
+/// What reads the module of a shelf, and asks its service: the board of the engine, or the
+/// state of the model.
+pub(crate) trait ModuleLook {
+    /// Whether the life `instance` lives and the module runs (`On`).
+    fn runs(&self, instance: u32) -> bool;
+    /// Asks the service of the life `instance`: its flag raised, the conductor woken.
+    fn ask_service(&self, instance: u32);
+}
+
+impl<K: ShelfKit> Shelf<K> {
+    /// A shelf of `capacity` cases, each free.
+    pub(crate) fn new(capacity: NonZeroUsize) -> Self {
+        let free = K::Queue::with_capacity(capacity);
+        let count = u32::try_from(capacity.get()).unwrap_or(u32::MAX);
+        for case in 0..count {
+            // Made with the room of every case.
+            let _ = free.push(case);
+        }
+        Self {
+            cases: (0..count)
+                .map(|_| Case {
+                    held: K::Lock::new(None),
+                    cancelled: K::Flag::new(false),
+                    posting: K::Word::new(0),
+                })
+                .collect(),
+            free,
+            ended: K::Queue::with_capacity(capacity),
+            sequence: K::Word::new(0),
+        }
+    }
+
+    /// The case `case`.
+    fn case(&self, case: u32) -> Option<&Case<K>> {
+        self.cases.get(usize::try_from(case).ok()?)
+    }
+
+    /// The next number of post, never 0.
+    fn next_sequence(&self) -> u32 {
+        let drawn = self.sequence.fetch_add(1, Ordering::Relaxed);
+        u32::try_from(drawn % u64::from(u32::MAX)).map_or(1, |number| number + 1)
+    }
+
+    /// Takes a free case for a post, and draws its number: the ticket the job of the work is
+    /// made with, before the lock of its case. `None` when every case is taken
+    /// (`module.background_busy`).
+    pub(crate) fn reserve(&self) -> Option<BackgroundTicket> {
+        let at = self.free.pop()?;
+        Some(BackgroundTicket::new(at, self.next_sequence()))
+    }
+
+    /// Posts the work of `ticket` (`reserve`), of the life `instance`, named `name`, of `traits`,
+    /// at `now`: the lock of its case held while `spawn` hands its job — made before, never an
+    /// allocation under the lock — to the scheduler and its handle is written. Then the life is
+    /// read again (`lives`, after a barrier): ended meanwhile, the post cancels its own work —
+    /// the walk of the end of the life may have passed its case, held — and refuses. A work that
+    /// fell during the post (`fell_in_post`) has its case given back here when the scheduler
+    /// refused it — no ticket given, no end owed —, or its end pushed here, interrupted, when the
+    /// scheduler took it and let it go before the post knew.
+    pub(crate) fn post<E>(
+        &self,
+        ticket: BackgroundTicket,
+        (instance, name, traits, now): (u32, &'static str, JobTraits, Nanos),
+        spawn: impl FnOnce() -> Result<K::Job, E>,
+        (lives, cancel_job): (impl Fn() -> bool, impl FnOnce(K::Job)),
+        look: &impl ModuleLook,
+    ) -> Result<(), PostRefused<E>> {
+        let Some(case) = self.case(ticket.case) else {
+            return Err(PostRefused::NoCase);
+        };
+        let posting = u64::from(ticket.sequence);
+        let (spawned, fell) = case.held.with(|held| {
+            case.cancelled.store(false, Ordering::Release);
+            // Out of a post the word is 0: it holds this post from here.
+            case.posting.fetch_add(posting, Ordering::SeqCst);
+            let spawned = spawn().map(|job| {
+                *held = Some(Held {
+                    sequence: ticket.sequence,
+                    instance,
+                    name,
+                    traits,
+                    job,
+                    posted: now,
+                });
+            });
+            // Out of the post: a work that falls from now on pushes its end itself.
+            let fell = case
+                .posting
+                .compare_exchange(posting, 0, Ordering::SeqCst)
+                .is_err();
+            if fell {
+                // It fell during the post: the word holds the mark, taken out here.
+                let _ = case.posting.compare_exchange(
+                    posting | DROPPED_IN_POST,
+                    0,
+                    Ordering::SeqCst,
+                );
+            }
+            (spawned, fell)
+        });
+        if let Err(error) = spawned {
+            if fell {
+                let _ = self.free.push(ticket.case);
+            }
+            return Err(PostRefused::Scheduler(error));
+        }
+        if fell {
+            let end = lives().then_some(BackgroundEnd::Interrupted);
+            self.push_end(
+                Ended {
+                    case: ticket.case,
+                    sequence: ticket.sequence,
+                    instance,
+                    end,
+                },
+                look,
+            );
+        }
+        K::fence(Ordering::SeqCst);
+        if !lives() {
+            if let Some(job) = self.cancel(ticket, instance) {
+                cancel_job(job);
+            }
+            return Err(PostRefused::LifeEnded);
+        }
+        Ok(())
+    }
+
+    /// Whether the work of `ticket` is still in its post, for a work that falls without its end:
+    /// the mark is written, and the post that runs gives its case back or pushes its end. A
+    /// compare-and-exchange; false once the post ended.
+    pub(crate) fn fell_in_post(&self, ticket: BackgroundTicket) -> bool {
+        let posting = u64::from(ticket.sequence);
+        self.case(ticket.case).is_some_and(|case| {
+            case.posting
+                .compare_exchange(posting, posting | DROPPED_IN_POST, Ordering::SeqCst)
+                .is_ok()
+        })
+    }
+
+    /// Pushes `end`, then — after a barrier — reads the module: its life living and running, its
+    /// service is asked. Facing the publication of `On` (`ends_wait`: the state written, a
+    /// barrier, the queue read), one of the two sees the other: no end waits without a service.
+    pub(crate) fn push_end(&self, end: Ended, look: &impl ModuleLook) {
+        let instance = end.instance;
+        let kept = self.ended.push(end).is_ok();
+        debug_assert!(
+            kept,
+            "the posted and the ended not given back never pass the cases"
+        );
+        K::fence(Ordering::SeqCst);
+        if look.runs(instance) {
+            look.ask_service(instance);
+        }
+    }
+
+    /// Whether an end waits, after a barrier: read by the publication of `On`, once the state
+    /// is written.
+    pub(crate) fn ends_wait(&self) -> bool {
+        K::fence(Ordering::SeqCst);
+        self.ended.len() > 0
+    }
+
+    /// Gives the case `at` back, its lock held: the work it held forgotten, then the case in the
+    /// queue of the free cases. Whether its work was cancelled.
+    fn give_back(&self, at: u32, case: &Case<K>, held: &mut Option<Held<K::Job>>) -> bool {
+        *held = None;
+        let cancelled = case.cancelled.load(Ordering::Acquire);
+        let _ = self.free.push(at);
+        cancelled
+    }
+
+    /// Takes the next end for the module whose living life is `living`, at node S3: its case
+    /// tried (`try_lock`), never waited for. A cancel the case read wins over a `Finished`: a
+    /// ticket cancelled never gives `Finished`.
+    pub(crate) fn take_end(&self, living: u32) -> TakenEnd {
+        let Some(ended) = self.ended.pop() else {
+            return TakenEnd::Empty;
+        };
+        let Some(case) = self.case(ended.case) else {
+            return TakenEnd::Dropped(ended);
+        };
+        let Some(cancelled) = case
+            .held
+            .try_with(|held| self.give_back(ended.case, case, held))
+        else {
+            // The place it just left is still free: the queue takes it back.
+            let back = self.ended.push(ended).is_ok();
+            debug_assert!(back, "an end goes back to the place it left");
+            return TakenEnd::Retry;
+        };
+        if ended.instance != living {
+            return TakenEnd::Dropped(ended);
+        }
+        let ticket = BackgroundTicket::new(ended.case, ended.sequence);
+        let end = match ended.end {
+            None => return TakenEnd::Dropped(ended),
+            Some(BackgroundEnd::Finished(work)) if cancelled => BackgroundEnd::Cancelled(work),
+            Some(end) => end,
+        };
+        TakenEnd::Handed(BackgroundDone { ticket, end })
+    }
+
+    /// Cancels the work of `ticket`, posted by the life `instance`: its flag raised under its
+    /// lock when the case holds that post; the job to cancel in the scheduler, `None` when the
+    /// case holds another post or none — the end handed already.
+    pub(crate) fn cancel(&self, ticket: BackgroundTicket, instance: u32) -> Option<K::Job> {
+        let case = self.case(ticket.case)?;
+        case.held.with(|held| match held {
+            Some(work) if work.sequence == ticket.sequence && work.instance == instance => {
+                case.cancelled.store(true, Ordering::Release);
+                Some(work.job)
+            }
+            _ => None,
+        })
+    }
+
+    /// The end of the life `instance`: each work of that life cancelled — its case tried, a case
+    /// held by a post passed: that post reads the life again and cancels its own work —, then the
+    /// ends waiting taken out, each case tried and given back, each end to `drop_end`; an end
+    /// whose case is held stays for the first pass of the next life, which gives it back without
+    /// a word. Never a wait.
+    pub(crate) fn end_life(
+        &self,
+        instance: u32,
+        mut cancel_job: impl FnMut(K::Job),
+        mut drop_end: impl FnMut(Ended),
+    ) {
+        for case in &*self.cases {
+            let job = case.held.try_with(|held| match held {
+                Some(work) if work.instance == instance => {
+                    case.cancelled.store(true, Ordering::Release);
+                    Some(work.job)
+                }
+                _ => None,
+            });
+            if let Some(Some(job)) = job {
+                cancel_job(job);
+            }
+        }
+        // The ends there now, once each: one put back is not taken again here.
+        for _ in 0..self.ended.len() {
+            let Some(ended) = self.ended.pop() else {
+                break;
+            };
+            let given = self.case(ended.case).and_then(|case| {
+                case.held
+                    .try_with(|held| self.give_back(ended.case, case, held))
+            });
+            if given.is_some() {
+                drop_end(ended);
+            } else {
+                let back = self.ended.push(ended).is_ok();
+                debug_assert!(back, "an end goes back to the place it left");
+            }
+        }
+    }
+
+    /// Takes every end waiting out, each to `drop_end`, its case left taken: once the host is
+    /// gone, nothing is posted again.
+    pub(crate) fn drop_ends(&self, mut drop_end: impl FnMut(Ended)) {
+        while let Some(ended) = self.ended.pop() {
+            drop_end(ended);
+        }
+    }
+
+    /// Each work held, under the lock of its case, a copy each, to `each` with its case.
+    pub(crate) fn each_held(&self, mut each: impl FnMut(u32, &Held<K::Job>, bool)) {
+        for (at, case) in (0..).zip(&*self.cases) {
+            let copy = case
+                .held
+                .with(|held| held.map(|work| (work, case.cancelled.load(Ordering::Acquire))));
+            if let Some((work, cancelled)) = copy {
+                each(at, &work, cancelled);
+            }
+        }
+    }
+
+    /// The cases taken and the ends not taken: two loads.
+    pub(crate) fn counts(&self) -> (u32, u32) {
+        let taken = self.cases.len().saturating_sub(self.free.len());
+        (
+            t3dd_base::noise::saturated_u32(taken),
+            t3dd_base::noise::saturated_u32(self.ended.len()),
+        )
+    }
+}
+
+/// The shelf of a module, in the engine.
+pub(crate) type BackgroundShelf = Shelf<Hardware>;
+
+/// The module at `place` on `board`, as its shelf reads it.
+pub(crate) struct OnBoard<'a> {
+    pub(crate) board: &'a ModuleBoard,
+    pub(crate) place: usize,
+}
+
+impl ModuleLook for OnBoard<'_> {
+    fn runs(&self, instance: u32) -> bool {
+        self.board.entries.get(self.place).is_some_and(|entry| {
+            entry.lives(instance) && entry.byte() == crate::host::StateByte::On
+        })
+    }
+
+    fn ask_service(&self, instance: u32) {
+        self.board.request_service(self.place, instance);
+    }
+}
+
+/// The job that plays a work of the background of a module in the scheduler: the work, the board
+/// of the host, the place of the module, its life, its case and its post. It reads the life
+/// before each step: a life that ended plays nothing more — the work dropped here, caught, an
+/// end let go pushed. Its end goes to the shelf, then the service of its module is asked. Fallen
+/// without its end — a panic of a step, a cancel before its first step, a scheduler that stops
+/// —, it pushes one all the same: a case is always given back.
+pub(crate) struct BackgroundJob {
+    work: Option<Box<dyn BackgroundWork>>,
+    board: Arc<ModuleBoard>,
+    place: usize,
+    instance: u32,
+    ticket: BackgroundTicket,
+    /// Its name, read at the post.
+    name: &'static str,
+    /// Whether its end was pushed.
+    done: bool,
+}
+
+impl BackgroundJob {
+    /// The job of `work`, for the life `instance` of the module at `place` on `board`, in the
+    /// case and post of `ticket`.
+    pub(crate) fn new(
+        work: Box<dyn BackgroundWork>,
+        board: Arc<ModuleBoard>,
+        (place, instance): (usize, u32),
+        ticket: BackgroundTicket,
+    ) -> Self {
+        let name = work.name();
+        Self {
+            work: Some(work),
+            board,
+            place,
+            instance,
+            ticket,
+            name,
+            done: false,
+        }
+    }
+
+    /// The entry of its module and its shelf.
+    fn shelf(&self) -> Option<(&BoardEntry, &BackgroundShelf)> {
+        let entry = self.board.entries.get(self.place)?;
+        Some((entry, entry.background.get()?))
+    }
+
+    /// Pushes its end, `end` (`None`: let go), once.
+    fn push(&mut self, end: Option<BackgroundEnd>) {
+        self.done = true;
+        let Some((_, shelf)) = self.shelf() else {
+            return;
+        };
+        let look = OnBoard {
+            board: &self.board,
+            place: self.place,
+        };
+        shelf.push_end(
+            Ended {
+                case: self.ticket.case,
+                sequence: self.ticket.sequence,
+                instance: self.instance,
+                end,
+            },
+            &look,
+        );
+        // After the barrier of the push: facing the close of the host (the flag raised, a
+        // barrier, the ends dropped), one of the two drops this end.
+        if self.board.background_closed() {
+            self.board.drop_ends(self.place);
+        }
+    }
+
+    /// Drops the work of the module, caught, on the thread that played it: a panic is counted.
+    fn let_go_work(&mut self) {
+        if let Some(work) = self.work.take() {
+            let name = self
+                .board
+                .entries
+                .get(self.place)
+                .map_or(t3dd_base::ModuleName(""), |entry| entry.name);
+            crate::host::drop_caught(&self.board.counts, name, work);
+        }
+    }
+
+    /// Its life ended: the work dropped here, caught, and an end let go pushed, which the host
+    /// takes to give its case back.
+    fn let_go_ended(&mut self) {
+        self.let_go_work();
+        self.push(None);
+    }
+}
+
+impl SteppedJob for BackgroundJob {
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        // The fields borrowed apart: the board read, the work stepped.
+        let stepped = {
+            let Some(entry) = self.board.entries.get(self.place) else {
+                self.done = true;
+                return JobStep::Done;
+            };
+            let Some(cancelled) = entry
+                .background
+                .get()
+                .and_then(|shelf| shelf.case(self.ticket.case))
+                .map(|case| &case.cancelled)
+            else {
+                self.done = true;
+                return JobStep::Done;
+            };
+            if !entry.lives(self.instance) {
+                None
+            } else if let Some(work) = self.work.as_mut() {
+                let context = BackgroundContext {
+                    task: ctx,
+                    cancelled,
+                    entry,
+                    instance: self.instance,
+                };
+                Some(match work.step(&context) {
+                    BackgroundStep::Continue => None,
+                    BackgroundStep::Done => Some(cancelled.load(Ordering::Acquire)),
+                })
+            } else {
+                self.done = true;
+                return JobStep::Done;
+            }
+        };
+        match stepped {
+            // Its life ended: nothing more is played.
+            None => {
+                self.let_go_ended();
+                JobStep::Done
+            }
+            Some(None) => JobStep::Continue,
+            Some(Some(cancelled)) => {
+                let end = self.work.take().map(|work| {
+                    if cancelled {
+                        BackgroundEnd::Cancelled(work)
+                    } else {
+                        BackgroundEnd::Finished(work)
+                    }
+                });
+                self.push(end);
+                JobStep::Done
+            }
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl Drop for BackgroundJob {
+    /// Fallen without its end: during its post, the post gives its case back or pushes its end;
+    /// out of it, its life living, `Cancelled` with its work when its ticket was cancelled,
+    /// `Interrupted` otherwise — the work dropped, caught —; its life ended, the work dropped and
+    /// an end let go.
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let Some((entry, shelf)) = self.shelf() else {
+            return;
+        };
+        if shelf.fell_in_post(self.ticket) {
+            self.done = true;
+            self.let_go_work();
+            return;
+        }
+        if !entry.lives(self.instance) {
+            self.let_go_ended();
+            return;
+        }
+        let cancelled = shelf
+            .case(self.ticket.case)
+            .is_some_and(|case| case.cancelled.load(Ordering::Acquire));
+        if cancelled && let Some(work) = self.work.take() {
+            self.push(Some(BackgroundEnd::Cancelled(work)));
+            return;
+        }
+        self.let_go_work();
+        self.push(Some(BackgroundEnd::Interrupted));
+    }
+}
+
+#[cfg(test)]
+#[path = "host/background_model.rs"]
+mod model;

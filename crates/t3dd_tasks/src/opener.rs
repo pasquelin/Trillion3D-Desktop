@@ -54,6 +54,14 @@ pub struct TaskOpener {
     shared: Weak<Shared>,
 }
 
+impl core::fmt::Debug for TaskOpener {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TaskOpener")
+            .field("scheduler_alive", &(self.shared.strong_count() > 0))
+            .finish()
+    }
+}
+
 impl TaskOpener {
     /// The opener over `shared`.
     pub(crate) fn new(shared: &Arc<Shared>) -> Self {

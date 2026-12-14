@@ -1,5 +1,6 @@
 //! The cases of the tests of the modules.
 
+pub mod background;
 pub mod blocked;
 pub mod cancelled;
 pub mod commands;

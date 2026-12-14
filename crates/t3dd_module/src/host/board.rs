@@ -13,13 +13,15 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroUsize;
+use std::sync::OnceLock;
 
-use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
+use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, Nanos, TrackId};
 use t3dd_collections::{AtomicBitSet, BoundedQueue, NameId, RingReader, WORD_BITS, WordOnes};
 use t3dd_command::{ModuleWait, SourceId};
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::ReloadTarget;
 use t3dd_settings::commands::SettingsService;
+use t3dd_tasks::TaskOpener;
 
 use super::history::{ChangeCause, ModuleChange};
 use super::module_reload::{ReloadFlags, every_target};
@@ -27,9 +29,11 @@ use super::recipe::GraphRecipe;
 use super::switch_outcomes::{
     OutcomeHead, OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
 };
+use super::serve::drop_caught;
 use super::switch_queue::{
     Deposit, HELD_OUTCOME_WORDS, Hardware, PlaceRead, PlaceState, PlaceUse, SwitchQueue,
 };
+use crate::background::{BackgroundShelf, Ended};
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
@@ -159,6 +163,9 @@ pub(crate) struct BoardEntry {
     /// The targets its settings take effect at the reload of, and whether it said each reloaded
     /// (`ModuleOpener::say_reloaded`, `docs/design/core.md` amendment 52).
     pub(crate) reloads: ReloadFlags,
+    /// The shelf of its works of the background (`docs/design/core.md` amendment 86), made at its
+    /// first post and never again: a module that posts none pays an empty cell.
+    pub(crate) background: OnceLock<BackgroundShelf>,
 }
 
 /// What a module waiting blocked misses, as the commands read it.
@@ -201,6 +208,7 @@ impl BoardEntry {
             due: AtomicU64::new(0),
             dues_in_past: AtomicU64::new(0),
             reloads,
+            background: OnceLock::new(),
         }
     }
 
@@ -359,7 +367,12 @@ impl BoardEntry {
     /// Publishes its state, by the host alone: released, so that a reader that sees the state
     /// sees what the host did before. A state other than blocked forgets what it missed, after
     /// the state is written: a reader never sees it blocked by nothing. A state off forgets the
-    /// due of its service too: the board may outlive a host dropped without its stop.
+    /// due of its service too: the board may outlive a host dropped without its stop. A state on
+    /// — whatever its cause: an installation, a stop refused, any later way — looks, after a
+    /// barrier, at the ends of its works of the background, and raises its service when one
+    /// waits: facing a work that ends (its end pushed, a barrier, the state read), one of the two
+    /// sees the other (`docs/design/core.md` amendment 86 point 5 (c)). Every state on is
+    /// published at node S3, whose pass serves the flags raised after it: no wake here.
     pub(crate) fn publish(&self, byte: StateByte) {
         self.state.store(byte.byte(), Ordering::Release);
         if byte != StateByte::Blocked {
@@ -367,6 +380,17 @@ impl BoardEntry {
         }
         if byte == StateByte::Off {
             self.set_due(None);
+        }
+        if byte == StateByte::On {
+            // Before the look at the cell: a shelf made by a post that came meanwhile is seen.
+            fence(Ordering::SeqCst);
+            if self
+                .background
+                .get()
+                .is_some_and(BackgroundShelf::ends_wait)
+            {
+                self.raise_service();
+            }
         }
     }
 
@@ -462,6 +486,17 @@ pub(crate) struct HostCounts {
     /// the high half, and the lots it carried them over, in the low half: one word, written at
     /// each carry (`ModuleBoard::authority_carried`), so that a reader never mixes two carries.
     authority_carried: AtomicU64,
+    /// The works of the background the modules posted (`docs/design/core.md` amendment 86): those
+    /// taken by the scheduler.
+    pub(crate) background_posted: AtomicU64,
+    /// The posts refused: past `module.background_per_module`, or by the scheduler.
+    pub(crate) background_refused: AtomicU64,
+    /// The works whose end node S3 handed as interrupted.
+    pub(crate) background_interrupted: AtomicU64,
+    /// The ends of a life that ended, or let go, whose case was given back without a word.
+    pub(crate) background_dropped: AtomicU64,
+    /// The ends put back for the next lot because the lock of their case was held.
+    pub(crate) background_retried: AtomicU64,
 }
 
 /// Fixed (structure): the bit of the word of sequence of a pair that says it is being written;
@@ -666,6 +701,22 @@ pub struct ModuleBoard {
     closes_new: AtomicBitSet,
     /// Whether a removal was asked since the facade last took them: none, nothing is walked.
     closes_waiting: AtomicBool,
+    /// What the shelves of the works of the background are made with.
+    pub(crate) background: BackgroundValues,
+    /// The opener of the scheduler of the host, given with it: what `module.background.list`
+    /// reads the state of a job by, and `module.background.cancel` cancels it.
+    pub(crate) tasks: OnceLock<TaskOpener>,
+    /// Raised once the host is gone: an end pushed from then on is dropped by its pusher, or by
+    /// the close, whichever sees the other (`ModuleBoard::close_background`).
+    background_closed: AtomicBool,
+}
+
+/// What the shelves of the works of the background of the modules are made with: the cases of a
+/// shelf (`module.background_per_module`) and the clock of the engine, which dates each post.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackgroundValues {
+    pub(crate) per_module: NonZeroUsize,
+    pub(crate) clock: MonotonicClock,
 }
 
 /// What a board is made with besides its modules: the queue of the switches, the reader of the
@@ -683,7 +734,7 @@ impl ModuleBoard {
         directory: &'static [KnownModule],
         entries: Vec<BoardEntry>,
         history: RingReader<ModuleChange>,
-        switch: SwitchBoard,
+        (switch, background): (SwitchBoard, BackgroundValues),
     ) -> Self {
         let reload_targets = every_target(entries.iter().map(|entry| &entry.reloads));
         Self {
@@ -710,6 +761,79 @@ impl ModuleBoard {
             track_closes: AtomicBitSet::with_capacity(TrackId::NUMBERS),
             closes_new: AtomicBitSet::with_capacity(TrackId::NUMBERS),
             closes_waiting: AtomicBool::new(false),
+            background,
+            tasks: OnceLock::new(),
+            background_closed: AtomicBool::new(false),
+        }
+    }
+
+    /// The shelf of the works of the background of the module at `place`, made at its first
+    /// post — out of an image: a post allocates its box already.
+    pub(crate) fn shelf_made(&self, place: usize) -> Option<&BackgroundShelf> {
+        let entry = self.entries.get(place)?;
+        Some(
+            entry
+                .background
+                .get_or_init(|| BackgroundShelf::new(self.background.per_module)),
+        )
+    }
+
+    /// Ends the works of the background of the life `instance` of the module at `place`, after
+    /// its revocation and the emptying of the box of its facts (`docs/design/core.md` amendment
+    /// 86 point 6 (c)): each work of that life cancelled in the scheduler by `opener`, then the
+    /// ends waiting dropped caught, their cases given back. Never a wait: a case whose lock is
+    /// held is passed.
+    pub(crate) fn end_life_works(&self, place: usize, instance: u32, opener: Option<&TaskOpener>) {
+        let Some(entry) = self.entries.get(place) else {
+            return;
+        };
+        let Some(shelf) = entry.background.get() else {
+            return;
+        };
+        shelf.end_life(
+            instance,
+            |job| {
+                if let Some(opener) = opener {
+                    opener.cancel_job(job);
+                }
+            },
+            |ended| self.drop_end(entry.name, ended),
+        );
+    }
+
+    /// Drops an end of the module `name` without handing it, caught, and counts it.
+    pub(crate) fn drop_end(&self, name: ModuleName, ended: Ended) {
+        self.counts
+            .background_dropped
+            .fetch_add(1, Ordering::Relaxed);
+        drop_caught(&self.counts, name, ended);
+    }
+
+    /// Whether the host is gone, after the push of an end: read after the barrier of that push.
+    pub(crate) fn background_closed(&self) -> bool {
+        self.background_closed.load(Ordering::SeqCst)
+    }
+
+    /// The host is gone: no end is handed any more. The flag raised, a barrier, then every end
+    /// waiting on every shelf dropped caught; an end pushed after, its pusher reads the flag
+    /// after its own barrier and drops it (`drop_ends`): what a work holds never stays on the
+    /// board, even a handle that holds the board itself.
+    pub(crate) fn close_background(&self) {
+        self.background_closed.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        for place in 0..self.entries.len() {
+            self.drop_ends(place);
+        }
+    }
+
+    /// Drops every end waiting on the shelf of the module at `place`, caught: once the host is
+    /// gone.
+    pub(crate) fn drop_ends(&self, place: usize) {
+        let Some(entry) = self.entries.get(place) else {
+            return;
+        };
+        if let Some(shelf) = entry.background.get() {
+            shelf.drop_ends(|ended| self.drop_end(entry.name, ended));
         }
     }
 
@@ -2259,7 +2383,7 @@ mod tests {
             outcomes: ring.reader(),
             reasons: super::ReasonTable::new(1),
         };
-        let board = ModuleBoard::new(&[], vec![entry], history.reader(), switch);
+        let board = ModuleBoard::new(&[], vec![entry], history.reader(), (switch, background()));
         let registry = empty_commands()?;
         let capabilities = [
             (
@@ -2339,7 +2463,15 @@ mod tests {
             outcomes: ring.reader(),
             reasons: super::ReasonTable::new(1),
         };
-        ModuleBoard::new(&[], Vec::new(), history.reader(), switch)
+        ModuleBoard::new(&[], Vec::new(), history.reader(), (switch, background()))
+    }
+
+    /// What the shelves of a board of the tests are made with.
+    fn background() -> super::BackgroundValues {
+        super::BackgroundValues {
+            per_module: NonZeroUsize::MIN,
+            clock: t3dd_base::MonotonicClock::start(),
+        }
     }
 
     /// The wakes `board` sent.

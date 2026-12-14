@@ -22,6 +22,9 @@ const HISTORY_RECORDS: usize = 256;
 const INSTALL_BUDGET_FRACTION: f64 = 0.25;
 /// Fixed (structure): past this, the preparation of a module of the tests is said slow.
 const PREPARE_WARN: NanoDuration = NanoDuration(100_000_000);
+/// Fixed (structure): the works of the background a module of a host of the tests holds at once,
+/// the default the facade declares for `module.background_per_module`.
+pub const TEST_BACKGROUND_PER_MODULE: u32 = 16;
 
 /// Fixed (structure): the threads of their own the modules of a host of the tests may take, far
 /// more than a test starts.
@@ -41,6 +44,7 @@ pub fn host_values(max_dedicated_threads: usize) -> ModuleHostValues {
         switch_requests_per_module: declared.switch_requests_per_module,
         switch_outcomes_kept: NonZeroUsize::new(outcomes).unwrap_or(NonZeroUsize::MIN),
         blocked_reasons_kept: usize::try_from(declared.blocked_reasons_kept).unwrap_or(usize::MAX),
+        background_per_module: TEST_BACKGROUND_PER_MODULE,
     }
 }
 
