@@ -282,8 +282,8 @@ pub(crate) const EDGE_NAMES: [(SplitEdge, &str); 2] =
 const VIEWS_ROOM: usize = MOST_PANES * crate::numbers::TWICE_USIZE;
 
 /// Fixed (structure): the tools of the head of a pane, before the button that closes it: launch
-/// again (a test image only), the settings it judges. The button that puts a view in a window of its own comes with
-/// that window (its command, `editor.calibrator.view.move`, is there already:
+/// again (a test image only), the settings it judges. The button that puts a view in a window of
+/// its own comes with that window (its command, `editor.calibrator.view.move`, is there already:
 /// docs/design/editeur.md, amendment 23).
 const PANE_TOOLS: usize = 2;
 
@@ -321,6 +321,15 @@ impl View {
     /// amendment 23, point 10): no program makes an image nothing shows.
     pub(crate) fn plays(&self) -> bool {
         self.subject.plays() && !self.apart
+    }
+
+    /// Where it is: a pane, or a window of its own.
+    pub(crate) fn place(&self) -> Place {
+        if self.apart {
+            Place::Window
+        } else {
+            Place::Pane
+        }
     }
 }
 
@@ -416,8 +425,8 @@ impl CalibratorKept {
     pub(crate) fn open(&mut self, subject: Subject, place: Option<Place>) -> u32 {
         let paned = self.paned_count();
         let apart = place == Some(Place::Window) || paned >= MOST_PANES;
-        if !apart && self.layout.panes() <= paned {
-            self.layout = PaneLayout::holding(paned + 1).unwrap_or(PaneLayout::Four);
+        if !apart {
+            self.hold_one_more(paned);
         }
         let id = self.next;
         self.next = self.next.wrapping_add(1).max(1);
@@ -429,6 +438,14 @@ impl CalibratorKept {
         });
         self.chosen = Some(id);
         id
+    }
+
+    /// The tab passes to the layout that holds a pane past the `paned` views in panes, if it holds
+    /// fewer.
+    fn hold_one_more(&mut self, paned: usize) {
+        if self.layout.panes() <= paned {
+            self.layout = PaneLayout::holding(paned + 1).unwrap_or(PaneLayout::Four);
+        }
     }
 
     /// Closes the view `id`: the views after it in panes move up a pane; the tab keeps its
@@ -474,12 +491,8 @@ impl CalibratorKept {
             return Ok(());
         }
         if !apart {
-            if paned >= MOST_PANES {
-                return Err(CalibratorRefusal::PanesTaken);
-            }
-            if self.layout.panes() <= paned {
-                self.layout = PaneLayout::holding(paned + 1).unwrap_or(PaneLayout::Four);
-            }
+            self.room_for(Some(Place::Pane))?;
+            self.hold_one_more(paned);
             // Back in the next free pane: after the views in panes.
             let mut view = self.views.remove(place);
             view.apart = false;
@@ -952,9 +965,9 @@ fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
     let look = paint.inputs.look;
     paint.ground(bar);
     let paned = kept.paned_count();
-    let segments = PaneLayout::ALL.map(|layout| Segment {
-        words: paint.word(layout_label(layout)),
-        disabled: layout.panes() < paned,
+    let segments = PaneLayout::ALL.map(|layout| {
+        let words = paint.word(layout_label(layout));
+        Segment::new(paint.text, &look, words, layout.panes() < paned)
     });
     let chosen = PaneLayout::ALL
         .iter()
@@ -963,16 +976,16 @@ fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
     let run = Rect::new(
         bar.x + look.gap,
         bar.y + look.gap,
-        Segmented::width(paint.text, &look, &segments),
+        Segmented::width(&look, &segments),
         Segmented::height(&look),
     );
     let mut lit = None;
-    let places = Segmented::places(paint.text, &look, run, &segments);
+    let places = Segmented::places(&look, run, &segments);
     for (index, (place, layout)) in places.zip(PaneLayout::ALL).enumerate() {
         if Segmented::plays(&segments, chosen, index) {
             let hit = Hit::Act(Action::CalibratorLayout(layout));
             paint.note(place, hit);
-            lit = lit.or((paint.ui.look(hit) != crate::ui::Look::Resting).then_some(index));
+            lit = lit.or((paint.ui.hovered == Some(hit)).then_some(index));
         }
     }
     Segmented::draw(
@@ -1024,21 +1037,22 @@ fn paint_view(paint: &mut Paint<'_>, pane: Rect, (id, chosen): (u32, bool)) {
         paint.note(pane, Hit::Act(Action::CalibratorChoose(id)));
     }
     t3dd_controls::widgets::Ground::flat(paint.canvas, head, look.panel);
-    let Some(view) = paint.inputs.calibrator.view(id) else {
+    let Some(subject) = paint.inputs.calibrator.view(id).map(|view| view.subject) else {
         return;
     };
-    let subject = view.subject;
+    let plays = subject.plays();
     // In the order of a head: launch again (a test image only), the settings, then the close.
     let tools: [Tool<'_>; PANE_TOOLS] = [Tool::new(Icon::Reset), Tool::new(Icon::Settings)];
     let hits = [
         Hit::Act(Action::CalibratorRestart(id)),
         Hit::Act(Action::CalibratorSettings(id)),
     ];
-    let from = if subject.plays() { 0 } else { PANE_TOOLS - 1 };
+    // Launch again, the first, only for a program that runs.
+    let from = usize::from(!plays);
     let (tools, hits) = (&tools[from..], &hits[from..]);
     let (lit, _) = paint.head_buttons(head, (tools, hits), Hit::Act(Action::CalibratorClose(id)));
     // The fact that the image does not follow the settings yet (A1.14).
-    let note = if subject.plays() {
+    let note = if plays {
         Label::TestImageFixed.text(paint.language)
     } else {
         ""
@@ -1048,8 +1062,7 @@ fn paint_view(paint: &mut Paint<'_>, pane: Rect, (id, chosen): (u32, bool)) {
     } else {
         Icon::Picture
     };
-    let calibrator = &mut paint.inputs.calibrator;
-    let Some(view) = calibrator.views.iter_mut().find(|shown| shown.id == id) else {
+    let Some(view) = paint.inputs.calibrator.view_mut(id) else {
         return;
     };
     let title = PanelTitle {

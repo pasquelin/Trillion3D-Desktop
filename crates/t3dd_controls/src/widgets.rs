@@ -61,7 +61,7 @@
 //! | `ActionLine` (with `ActionWords`) | a line that acts on what it says: its words, in their ink, wrapped or cut, and its button (an alert under a setting, the note of a setting) | under a setting at `SettingLine::alert_row` or `SettingLine::note`; `event` → `Pressed`; `draw`; `button_at` (where its button lies, no word of the line measured); `parts`, `height` (to lay it out) |
 //! | `PanelHead` (with `PanelTitle`) | the head of a panel: its title (in the accent for the one chosen among its kind, a muted note after it), its tools, the rule, the button that closes | `height`; `buttons` (where its tools and its close lie, which its host notes); `draw` with the one under the pointer; `draw_title` for a title alone |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
-//! | `Segmented` (with `Segment`) | one answer out of a few, side by side in a trough: the one chosen on the accent, one that cannot be played faded (the layouts of a tab) | `width`, `height`; `places` (the host notes each that `plays`: neither the one chosen nor one greyed); `draw` with the one under the pointer |
+//! | `Segmented` (with `Segment`) | one answer out of a few, side by side in a trough: the one chosen on the accent, one that cannot be played faded (the layouts of a tab) | `Segment::new` (measured once); `width`, `height`; `places` (the host notes each that `plays`: neither the one chosen nor one greyed); `draw` with the one under the pointer |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
@@ -1048,6 +1048,8 @@ pub struct Look {
     /// The space inside the trough of a run of segments ([`Segmented`]), around them and between
     /// two.
     pub segment_inset: i64,
+    /// The style of the words of a segment ([`Segmented`]): a row's, as the web writes them.
+    pub segment_style: Style,
     /// The style of the word of a chip.
     pub chip_style: Style,
     /// The style of the keys on the button of a shortcut.
@@ -1309,6 +1311,7 @@ impl Look {
             modified_mark: px(v.modified_mark),
             chip_padding: px(v.chip_padding),
             segment_inset: px(v.segment_inset),
+            segment_style: Style::Row,
             chip_style: Style::Row,
             shortcut_style: Style::Shortcut,
             quiet_hover: crate::canvas::mix(color(v.panel), rgb(0, 0, 0), v.quiet_hover_share),

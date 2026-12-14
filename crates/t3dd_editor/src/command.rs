@@ -2148,8 +2148,8 @@ pub mod commands {
     /// `name` is a test scene of the catalogue, or `test-image` with its `backend` (the reference
     /// when none). It opens in the next free pane of the tab of the calibrator, which passes to
     /// the layout that holds it, or past four panes, or with `place` `window`, in a window of its
-    /// own; asked in a `pane` while the four are taken, it is refused. A test scene the engine does not play yet, or a backend the program of the test image
-    /// does not take, opens a pane that describes it and says why, launching nothing. The tab of
+    /// own; asked in a `pane` while the four are taken, it is refused. A test scene the engine does
+    /// not play yet, or a backend the program of the test image does not take, opens a pane that describes it and says why, launching nothing. The tab of
     /// the calibrator comes in front. Answers the number of the view.
     #[command(name = "editor.calibrator.open", effect = control,
               errors(codes::UNKNOWN_NAME, codes::TOO_FEW_PANES),
@@ -2494,12 +2494,8 @@ pub mod commands {
                     Some(crate::calibrator::ViewState::Failed(why)) => Some(why.clone()),
                     _ => view.subject.greyed().map(|greyed| greyed.words(english)),
                 };
-                let place = if view.apart {
-                    crate::calibrator::Place::Window
-                } else {
-                    crate::calibrator::Place::Pane
-                };
-                let place = crate::calibrator::name_of(&crate::calibrator::PLACE_NAMES, place);
+                let place =
+                    crate::calibrator::name_of(&crate::calibrator::PLACE_NAMES, view.place());
                 ViewStatus {
                     view: view.id,
                     name: view.subject.name().to_owned(),
@@ -3856,7 +3852,7 @@ pub(crate) enum Action {
     CalibratorRestart(u32),
     /// The window of settings opened on what a view of the calibrator judges.
     CalibratorSettings(u32),
-    /// The layout of the calibrator, by its place in `PaneLayout::ALL`.
+    /// The layout of the calibrator.
     CalibratorLayout(t3dd_controls::widgets::PaneLayout),
     /// A boundary of the calibrator at a share of its room.
     CalibratorShare(t3dd_controls::widgets::SplitEdge, f64),

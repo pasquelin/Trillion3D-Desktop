@@ -1,23 +1,38 @@
 //! A run of segments: one answer out of a few, side by side in a trough (the ways of laying out
 //! a tab, the views of one thing). The trough on the panel's ground, edged, its middle corners;
-//! the segments touching inside it, the height of a control, small corners, their words of a
-//! button; the one chosen on the accent, the others clear and muted, in the color of text under
+//! the segments touching inside it, the height of a control, small corners, their words of a row
+//! with the space of a button at each end, each measured once as it is made; the one chosen on the accent, the others clear and muted, in the color of text under
 //! the pointer; one that cannot be played faded. Its host notes each segment that plays as the
 //! piece it plays ([`Segmented::places`], [`Segmented::plays`]) and says which one the pointer is
 //! over: the one chosen and one greyed play nothing.
 
+use super::marks::Words;
 use super::{Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::numbers::TWICE;
-use crate::text::{Cut, Text};
+use crate::text::Text;
 
-/// A segment of a run: its words, and whether it cannot be played now.
+/// A segment of a run: its words, whether it cannot be played now, and its width, measured once
+/// as it is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment<'a> {
     /// Its words.
     pub words: &'a str,
     /// Whether it cannot be played now (faded, playing nothing).
     pub disabled: bool,
+    /// Its width: its words and the space of a button at each end.
+    width: i64,
+}
+
+impl<'a> Segment<'a> {
+    /// A segment of `words`, `disabled` or not, measured with `text` in `look`.
+    pub fn new(text: &Text, look: &Look, words: &'a str, disabled: bool) -> Self {
+        Self {
+            words,
+            disabled,
+            width: TWICE * look.button_padding + text.width(look.segment_style, words),
+        }
+    }
 }
 
 /// A run of segments, one chosen.
@@ -26,10 +41,6 @@ pub struct Segmented;
 /// Where the segments of a run lie, read one by one from the first.
 #[derive(Clone, Copy)]
 pub struct SegmentPlaces<'a> {
-    /// What measures their words.
-    text: &'a Text,
-    /// The look they are measured in.
-    look: &'a Look,
     /// The segments still to place.
     left: &'a [Segment<'a>],
     /// The left of the next one.
@@ -38,6 +49,8 @@ pub struct SegmentPlaces<'a> {
     y: i64,
     /// Their height.
     height: i64,
+    /// The space between two.
+    between: i64,
 }
 
 impl Iterator for SegmentPlaces<'_> {
@@ -45,9 +58,8 @@ impl Iterator for SegmentPlaces<'_> {
 
     fn next(&mut self) -> Option<Rect> {
         let (segment, rest) = self.left.split_first()?;
-        let width = Segmented::segment_width(self.text, self.look, segment.words);
-        let place = Rect::new(self.x, self.y, width, self.height);
-        self.x += width + self.look.segment_inset;
+        let place = Rect::new(self.x, self.y, segment.width, self.height);
+        self.x += segment.width + self.between;
         self.left = rest;
         Some(place)
     }
@@ -59,41 +71,27 @@ impl Segmented {
         look.edge + look.segment_inset
     }
 
-    /// The width of a segment of `words`: its words and the space of a button at each end.
-    fn segment_width(text: &Text, look: &Look, words: &str) -> i64 {
-        TWICE * look.button_padding + text.width(look.button_style, words)
-    }
-
     /// The height of a run: a control and the trough around it.
     pub fn height(look: &Look) -> i64 {
         look.control + TWICE * Self::inset(look)
     }
 
     /// The width of the run of `segments`: each segment, the space between two, the trough.
-    pub fn width(text: &Text, look: &Look, segments: &[Segment<'_>]) -> i64 {
-        let words: i64 = segments
-            .iter()
-            .map(|segment| Self::segment_width(text, look, segment.words))
-            .sum();
+    pub fn width(look: &Look, segments: &[Segment<'_>]) -> i64 {
+        let words: i64 = segments.iter().map(|segment| segment.width).sum();
         let between = i64::try_from(segments.len().saturating_sub(1)).unwrap_or(0);
         words + between * look.segment_inset + TWICE * Self::inset(look)
     }
 
     /// Where the segments of the run at `rect` of `segments` lie, from the first.
-    pub fn places<'a>(
-        text: &'a Text,
-        look: &'a Look,
-        rect: Rect,
-        segments: &'a [Segment<'a>],
-    ) -> SegmentPlaces<'a> {
+    pub fn places<'a>(look: &Look, rect: Rect, segments: &'a [Segment<'a>]) -> SegmentPlaces<'a> {
         let inset = Self::inset(look);
         SegmentPlaces {
-            text,
-            look,
             left: segments,
             x: rect.x + inset,
             y: rect.y + inset,
             height: (rect.h - TWICE * inset).max(0),
+            between: look.segment_inset,
         }
     }
 
@@ -118,10 +116,8 @@ impl Segmented {
             Some(look.panel),
             Some((look.border, look.edge)),
         );
-        let style = look.button_style;
-        for (index, (place, segment)) in Self::places(text, look, rect, segments)
-            .zip(segments)
-            .enumerate()
+        for (index, (place, segment)) in
+            Self::places(look, rect, segments).zip(segments).enumerate()
         {
             let ink = if index == chosen {
                 paint::rounded(
@@ -137,15 +133,13 @@ impl Segmented {
             } else {
                 look.muted
             };
-            let top = text.centred(style, place.y, place.h);
-            text.draw_within(
+            Words::write(
                 canvas,
-                (place.x + look.button_padding, top),
-                style,
-                look.faded(ink, segment.disabled),
+                text,
+                (place.x + look.button_padding, place.y, place.h),
+                (look.segment_style, look.faded(ink, segment.disabled)),
                 segment.words,
                 (place.w - TWICE * look.button_padding).max(0),
-                Cut::End,
             );
         }
     }
@@ -162,8 +156,8 @@ mod tests {
     }
 
     /// Five segments, the last two greyed.
-    fn run() -> [Segment<'static>; 5] {
-        let segment = |words, disabled| Segment { words, disabled };
+    fn run(text: &Text, look: &Look) -> [Segment<'static>; 5] {
+        let segment = |words, disabled| Segment::new(text, look, words, disabled);
         [
             segment("One", false),
             segment("Two side by side", false),
@@ -178,14 +172,14 @@ mod tests {
     #[test]
     fn a_run_of_segments_lays_them_touching_inside_its_trough() {
         let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
-        let segments = run();
-        let width = Segmented::width(&text, &look, &segments);
+        let segments = run(&text, &look);
+        let width = Segmented::width(&look, &segments);
         let rect = Rect::new(10, 20, width, Segmented::height(&look));
         assert_eq!(rect.h, look.control + 2 * (look.edge + look.segment_inset));
         let inset = look.edge + look.segment_inset;
         let mut left = rect.x + inset;
         let mut count = 0;
-        for place in Segmented::places(&text, &look, rect, &segments) {
+        for place in Segmented::places(&look, rect, &segments) {
             assert_eq!(
                 (place.x, place.y, place.h),
                 (left, rect.y + inset, look.control)
@@ -204,7 +198,8 @@ mod tests {
     /// The fault: a greyed segment, or the one chosen, played by a press.
     #[test]
     fn a_greyed_segment_and_the_one_chosen_play_nothing() {
-        let segments = run();
+        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
+        let segments = run(&text, &look);
         let playing: Vec<bool> = (0..segments.len())
             .map(|index| Segmented::plays(&segments, 1, index))
             .collect();
@@ -220,17 +215,17 @@ mod tests {
     #[test]
     fn the_chosen_segment_is_on_the_accent_and_a_greyed_one_is_faded() {
         let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
-        let segments = run();
+        let segments = run(&text, &look);
         let rect = Rect::new(
             0,
             0,
-            Segmented::width(&text, &look, &segments),
+            Segmented::width(&look, &segments),
             Segmented::height(&look),
         );
         let blank = || test_kit::filled_canvas(side(rect.w), side(rect.h), look.chassis);
         let mut canvas = blank();
         Segmented::draw(&mut canvas, (&text, &look), rect, (&segments, 0), None);
-        let places: Vec<Rect> = Segmented::places(&text, &look, rect, &segments).collect();
+        let places: Vec<Rect> = Segmented::places(&look, rect, &segments).collect();
         let x = places[0].x + places[0].w / 2;
         assert_eq!(canvas.pixel(x, places[0].y + 1), Some(look.accent));
         let clear = places[1];
@@ -268,11 +263,11 @@ mod tests {
     #[test]
     fn drawing_a_run_allocates_nothing() {
         let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
-        let segments = run();
+        let segments = run(&text, &look);
         let rect = Rect::new(
             0,
             0,
-            Segmented::width(&text, &look, &segments),
+            Segmented::width(&look, &segments),
             Segmented::height(&look),
         );
         let mut canvas = test_kit::canvas(side(rect.w), side(rect.h));

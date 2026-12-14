@@ -1376,9 +1376,6 @@ struct Running {
     children: Option<crate::child::Children>,
     /// What the calibrator was last shown as: drawn again when what is kept of it moves.
     calibrator_seen: crate::calibrator::CalibratorKept,
-    /// Whether the calibrator was the document in front as the documents were last followed: the
-    /// details, which show its view chosen then, drawn again when it changes.
-    calibrator_in_front: bool,
     /// The question asked, waiting to be shown; then the question open, an alert of the system
     /// attached to the window that asked (its answer read at each turn), which alone takes the
     /// input while it is open; and who asked it.
@@ -3559,18 +3556,17 @@ impl Running {
             self.scroll_seen[crate::session::WELCOME_SCROLL],
             self.inputs.look.control,
         );
+        let calibrator = self.inputs.documents.calibrator_shown();
         if self
             .inputs
             .documents
             .follow(&kept.documents, (recent_folded, offset))
         {
-            let calibrator = self.inputs.documents.calibrator_shown();
             self.layer_stale = true;
             self.woken = true;
             self.sync_front();
             // The details follow the calibrator in front or not, in a window of their own too.
-            if calibrator != self.calibrator_in_front {
-                self.calibrator_in_front = calibrator;
+            if self.inputs.documents.calibrator_shown() != calibrator {
                 self.stale_panel(PanelId::Properties);
             }
         }
@@ -3600,8 +3596,17 @@ impl Running {
         let share = self.inputs.look.panes.1;
         let kept = &self.session.editor.kept().calibrator;
         let mut changed = self.inputs.calibrator.follow(kept, self.language, share);
+        // The details show the test scene of the view chosen, and that alone: drawn again when it
+        // changes, not at each step of a boundary dragged.
+        let mut details = false;
         if *kept != self.calibrator_seen {
-            // The view chosen, the layout, a boundary: the tab and the details show it.
+            // The view chosen, the layout, a boundary: the tab shows it.
+            let subject = |kept: &crate::calibrator::CalibratorKept| {
+                kept.chosen()
+                    .and_then(|id| kept.view(id))
+                    .map(|view| view.subject)
+            };
+            details = subject(kept) != subject(&self.calibrator_seen);
             self.calibrator_seen.clone_from(kept);
             changed = true;
         }
@@ -3653,14 +3658,18 @@ impl Running {
             changed = true;
         }
         if changed {
-            self.stale_calibrator(true);
+            self.stale_calibrator(details);
         }
         self.note_calibrator_states();
     }
 
     /// The calibrator is to be drawn again, and that alone: the document it is shown in, and the
-    /// details of its view chosen when `details`.
+    /// details of its view chosen when `details`. Nothing while it is not in front: brought there,
+    /// it is drawn whole ([`Self::follow_documents`]).
     fn stale_calibrator(&mut self, details: bool) {
+        if !self.inputs.documents.calibrator_shown() {
+            return;
+        }
         self.stale_parts.mark(Part::Document);
         self.woken = true;
         if details {
@@ -8645,7 +8654,6 @@ impl App {
             proxy: self.proxy.clone(),
             children: None,
             calibrator_seen: crate::calibrator::CalibratorKept::new(),
-            calibrator_in_front: false,
             asked: None,
             question: None,
             asker: Asker::Settings,
