@@ -721,16 +721,21 @@ fn pipeline_options(
         FactValue::Text(text) if !text.is_empty() => Some(std::path::PathBuf::from(&**text)),
         _ => None,
     };
-    let program = std::env::current_exe()
-        .ok()
-        .and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| crate::MODULE_NAME.0.to_owned());
-    let cache_folder = cache.folder_under(user_cache, &program);
+    let cache_folder = cache.folder_under(user_cache, program_name);
     PipelineOptions {
         pipeline,
         cache,
         cache_folder,
     }
+}
+
+/// The name of the program running, its folder of cache under the rule: read only when the rule
+/// needs it; the name of the module when the system does not give it.
+fn program_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| crate::MODULE_NAME.0.to_owned())
 }
 
 /// The version of the system the fact `os.version` gives; said in the journal when absent or

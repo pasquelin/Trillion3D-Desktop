@@ -23,7 +23,7 @@ fn test_keys() -> ed25519_compact::KeyPair {
 
 /// The signed table of `artifacts` (their hashes and the names they need), in the form of the
 /// writer.
-pub(crate) fn table_of(artifacts: &[(ContentHash, &[&str])]) -> Vec<u8> {
+fn table_of(artifacts: &[(ContentHash, &[&str])]) -> Vec<u8> {
     let word = |count: usize| u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes();
     let mut table = Vec::new();
     table.extend_from_slice(&TABLE_VERSION.to_le_bytes());
@@ -186,49 +186,31 @@ fn reference_refuses_a_capability_it_lacks() {
     );
 }
 
-/// Fixed (test): the table of two artifacts the writer of the repository writes byte for byte
+/// The table of two artifacts the writer of the repository writes byte for byte
 /// (`shaders-et-pipelines.md` §12, `signed_table_form_is_unchanged`): the version 1, the count 2,
 /// then the hash of 32 bytes `0x11`, one need `mesh_shader`, then the hash of 32 bytes `0x22`,
 /// no need.
-pub(crate) const WRITER_TABLE: [u8; 4
-    + 4
-    + CONTENT_HASH_BYTES
-    + 4
-    + 4
-    + 11
-    + CONTENT_HASH_BYTES
-    + 4] = {
-    let mut table = [0; 4 + 4 + CONTENT_HASH_BYTES + 4 + 4 + 11 + CONTENT_HASH_BYTES + 4];
-    table[0] = 1;
-    table[4] = 2;
-    let mut at = 8;
-    while at < 8 + CONTENT_HASH_BYTES {
-        table[at] = 0x11;
-        at += 1;
-    }
-    table[at] = 1;
-    table[at + 4] = 11;
-    let name = b"mesh_shader";
-    let mut letter = 0;
-    while letter < name.len() {
-        table[at + 8 + letter] = name[letter];
-        letter += 1;
-    }
-    at += 8 + name.len();
-    let end = at + CONTENT_HASH_BYTES;
-    while at < end {
-        table[at] = 0x22;
-        at += 1;
-    }
-    table
-};
+fn writer_table() -> Vec<u8> {
+    [
+        &[1, 0, 0, 0][..],
+        &[2, 0, 0, 0],
+        &[0x11; CONTENT_HASH_BYTES],
+        &[1, 0, 0, 0],
+        &[11, 0, 0, 0],
+        b"mesh_shader",
+        &[0x22; CONTENT_HASH_BYTES],
+        &[0, 0, 0, 0],
+    ]
+    .concat()
+}
 
 /// `reference_reads_the_table_form_of_the_writer` (amendment 67 line 9 (d)): the reference reads
 /// the very bytes the writer's own test fixes, a form changed on one side fails one of the two.
 #[test]
 fn reference_reads_the_table_form_of_the_writer() {
+    let writer = writer_table();
     assert_eq!(
-        read_table(&WRITER_TABLE),
+        read_table(&writer),
         Ok(vec![
             ArtifactSeal {
                 hash: ContentHash([0x11; CONTENT_HASH_BYTES]),
@@ -246,18 +228,15 @@ fn reference_reads_the_table_form_of_the_writer() {
             (ContentHash([0x11; CONTENT_HASH_BYTES]), &["mesh_shader"]),
             (ContentHash([0x22; CONTENT_HASH_BYTES]), &[]),
         ]),
-        WRITER_TABLE
+        writer
     );
     // Cut short, longer, or of another version: refused, never read in part.
     let unsealed = Err(GpuError::ArtifactUnsealed { artifact: None });
-    assert_eq!(
-        read_table(&WRITER_TABLE[..WRITER_TABLE.len() - 1]),
-        unsealed
-    );
-    let mut longer = WRITER_TABLE.to_vec();
+    assert_eq!(read_table(&writer[..writer.len() - 1]), unsealed);
+    let mut longer = writer.clone();
     longer.push(0);
     assert_eq!(read_table(&longer), unsealed);
-    let mut versioned = WRITER_TABLE;
+    let mut versioned = writer;
     versioned[0] = 2;
     assert_eq!(read_table(&versioned), unsealed);
 }
@@ -281,7 +260,7 @@ fn reference_without_key_trusts_nothing() {
         key_of(&upper).is_none(),
         "one text per key: lowercase alone"
     );
-    let mut written = [0_u8; KEY_BYTES * HEX_DIGITS_PER_BYTE];
+    let mut written = [0_u8; KEY_BYTES * t3dd_base::HEX_DIGITS_PER_BYTE];
     t3dd_base::write_hex(test_keys().pk.as_ref(), &mut written);
     let text = core::str::from_utf8(&written).unwrap_or_default();
     assert_eq!(key_of(text), Some(test_keys().pk));

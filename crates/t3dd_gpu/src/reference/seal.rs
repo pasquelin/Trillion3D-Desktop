@@ -17,7 +17,6 @@
 //! (amendment 67 line 9 (d)); the test `reference_reads_the_table_form_of_the_writer` holds it
 //! against the same bytes as the writer's, and one crate of the form is followed by line 13 bis.
 
-use t3dd_base::{HEX_DIGITS_PER_BYTE, hex_digit_value};
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
 use t3dd_gpu_words::{PathId, PathSet};
 
@@ -35,8 +34,8 @@ const WORD_BYTES: usize = size_of::<u32>();
 /// build setting `gpu.shader.trust_key`: two digits a byte.
 const KEY_BYTES: usize = ed25519_compact::PublicKey::BYTES;
 
-/// Fixed (format): the bits of one hexadecimal digit.
-const NIBBLE_BITS: u32 = 4;
+// The key is written as a hash is: the same 32 bytes in 64 lowercase digits.
+const _: () = assert!(KEY_BYTES == CONTENT_HASH_BYTES);
 
 /// The public key every package is verified under (`gpu.shader.trust_key`, a setting of build):
 /// read from the variable when the crate is built, never at run time; absent or empty, no package
@@ -112,16 +111,9 @@ fn read_table(table: &[u8]) -> Result<Box<[ArtifactSeal]>, GpuError> {
 
 /// The public key written in `text`, 64 lowercase hexadecimal digits; none for any other text.
 fn key_of(text: &str) -> Option<ed25519_compact::PublicKey> {
-    let text = text.as_bytes();
-    if text.len() != KEY_BYTES * HEX_DIGITS_PER_BYTE {
-        return None;
-    }
-    let mut key = [0; KEY_BYTES];
-    let (pairs, _) = text.as_chunks::<HEX_DIGITS_PER_BYTE>();
-    for (byte, &[high, low]) in key.iter_mut().zip(pairs) {
-        *byte = (hex_digit_value(high)? << NIBBLE_BITS) | hex_digit_value(low)?;
-    }
-    Some(ed25519_compact::PublicKey::new(key))
+    ContentHash::parse(text)
+        .ok()
+        .map(|key| ed25519_compact::PublicKey::new(key.0))
 }
 
 /// Verifies `table` under the key of the build.

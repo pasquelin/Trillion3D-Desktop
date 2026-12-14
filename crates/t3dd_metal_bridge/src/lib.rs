@@ -124,11 +124,7 @@ pub use memory::{
     BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
     TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
-pub use pipeline::{
-    BlendFactor, BlendOp, BlendState, BlendTerm, ColorTargetState, ComputePipelineDesc,
-    PrimitiveKind, RenderPipelineDesc, ShaderEntry, WRITE_ALPHA, WRITE_BLUE, WRITE_GREEN,
-    WRITE_RED,
-};
+pub use pipeline::{ColorTargetState, ComputePipelineDesc, RenderPipelineDesc, ShaderEntry};
 pub use pool::{
     BackgroundPool, BackgroundPools, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted,
     PoolSizes, PresentReserves, Reservoir,

@@ -8,6 +8,7 @@
 //! a file it names under the folder the device received at its opening. A cache read gives it the
 //! keys it holds.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -21,7 +22,7 @@ use crate::pipeline::cache::{
     CacheLoad, CacheRefusal, cache_file, read_cache, write_cache, written_bytes,
 };
 use crate::pipeline::desc::{PipelineDesc, SealedArtifact};
-use crate::pipeline::key::{DynamicStates, PipelineKey, key_of};
+use crate::pipeline::key::{DynamicStates, key_of};
 use crate::reference::seal::check_artifact;
 use crate::settings::pipeline::GpuPipelineCacheSettings;
 
@@ -29,15 +30,23 @@ use crate::settings::pipeline::GpuPipelineCacheSettings;
 /// is never given back.
 const GENERATION: u32 = 1;
 
+/// What the pipelines of a device of the reference keep, under one lock.
+#[derive(Debug, Default)]
+struct Kept {
+    /// The number of pipelines made: the rank of the next native slot.
+    made: u32,
+    /// The keys its cache holds, each once, in order: read at the opening, from archives, and
+    /// made since.
+    keys: BTreeSet<ContentHash>,
+}
+
 /// The pipelines of a device of the reference.
 #[derive(Debug)]
 pub(crate) struct ReferencePipelines {
     /// The number of its device, which its native slots carry.
     device: u32,
-    /// The keys of the pipelines made, by rank of their native slot.
-    made: Mutex<Vec<PipelineKey>>,
-    /// The keys its cache holds: read at the opening, from archives, and made since.
-    cached: Mutex<Vec<ContentHash>>,
+    /// The pipelines made and the keys its cache holds.
+    kept: Mutex<Kept>,
     /// The folder of its cache, received at the opening; none: no cache.
     folder: Option<PathBuf>,
 }
@@ -47,18 +56,13 @@ impl ReferencePipelines {
     pub(super) fn new(device: u32, folder: Option<PathBuf>) -> Self {
         Self {
             device,
-            made: Mutex::new(Vec::new()),
-            cached: Mutex::new(Vec::new()),
+            kept: Mutex::new(Kept::default()),
             folder,
         }
     }
 
-    fn made(&self) -> MutexGuard<'_, Vec<PipelineKey>> {
-        self.made.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn cached(&self) -> MutexGuard<'_, Vec<ContentHash>> {
-        self.cached.lock().unwrap_or_else(PoisonError::into_inner)
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Makes the pipeline `desc` describes: each artifact compared with its table first.
@@ -71,11 +75,12 @@ impl ReferencePipelines {
             check_artifact(&stage.artifact, capabilities)?;
         }
         let key = key_of(desc, DynamicStates::NONE);
-        let mut made = self.made();
-        let rank = u32::try_from(made.len()).map_err(|_| GpuError::NativeRefused {
+        let mut kept = self.kept();
+        let rank = kept.made;
+        kept.made = rank.checked_add(1).ok_or(GpuError::NativeRefused {
             object: "a pipeline past the ranks of the reference",
         })?;
-        made.push(key);
+        kept.keys.insert(key.0);
         Ok(NativeSlot::new(rank, GENERATION, self.device))
     }
 
@@ -89,24 +94,14 @@ impl ReferencePipelines {
         let keys = keys_of(archive.bytes).ok_or(GpuError::ArtifactUnsealed {
             artifact: Some(archive.index),
         })?;
-        self.hold(keys);
+        self.kept().keys.extend(keys);
         Ok(())
-    }
-
-    /// Holds `keys` in its cache.
-    fn hold(&self, keys: impl Iterator<Item = ContentHash>) {
-        let mut cached = self.cached();
-        cached.extend(keys);
-        cached.sort_unstable();
-        cached.dedup();
     }
 
     /// What its "API" gives as the bytes of its cache: the keys it holds and those it made, each
     /// once, in order.
     pub(crate) fn cache_bytes(&self) -> Vec<u8> {
-        let made: Vec<ContentHash> = self.made().iter().map(|key| key.0).collect();
-        self.hold(made.into_iter());
-        self.cached().iter().flat_map(|key| key.0).collect()
+        self.kept().keys.iter().flat_map(|key| key.0).collect()
     }
 
     /// Reads its cache of `identity` (F27): the file it names under its folder, checked; refused,
@@ -125,7 +120,7 @@ impl ReferencePipelines {
         match read_cache(&cache_file(folder, identity), identity, max_bytes) {
             Ok(content) => match keys_of(&content) {
                 Some(keys) => {
-                    self.hold(keys);
+                    self.kept().keys.extend(keys);
                     CacheLoad::Loaded {
                         bytes: u64::try_from(content.len()).unwrap_or(u64::MAX),
                     }
@@ -150,16 +145,19 @@ impl ReferencePipelines {
                 reason: "no folder of cache: the cache is off",
             });
         };
-        let content = self.cache_bytes();
         let max_bytes = settings.max_bytes_for(written_bytes(folder, identity))?;
-        if u64::try_from(content.len()).unwrap_or(u64::MAX) > max_bytes {
+        // Checked on the count of keys first: refused bytes are never built.
+        let bytes = u64::try_from(self.kept().keys.len().saturating_mul(CONTENT_HASH_BYTES))
+            .unwrap_or(u64::MAX);
+        if bytes > max_bytes {
             return Err(GpuError::SettingOutOfRange {
                 key: GpuPipelineCacheSettings::MAX_BYTES_NAME,
-                value: u64::try_from(content.len()).unwrap_or(u64::MAX),
+                value: bytes,
                 lowest: 0,
                 highest: max_bytes,
             });
         }
+        let content = self.cache_bytes();
         write_cache(folder, identity, &content, settings.keep()?.get()).map_err(|_| {
             GpuError::NativeRefused {
                 object: "the file of the cache of pipelines",

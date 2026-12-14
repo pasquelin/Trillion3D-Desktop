@@ -30,7 +30,10 @@ use objc2_metal::{
     MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState,
 };
-use t3dd_gpu_words::{PUSH_DATA_HIGHEST_U32, WRITE_ALL};
+use t3dd_gpu_words::{
+    BlendFactor, BlendOp, BlendState, PUSH_DATA_HIGHEST_U32, PrimitiveKind, WRITE_ALL, WRITE_ALPHA,
+    WRITE_BLUE, WRITE_GREEN, WRITE_RED,
+};
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -48,11 +51,6 @@ pub struct ShaderEntry<'a> {
     /// The name of the function in its library.
     pub function: &'a str,
 }
-
-pub use t3dd_gpu_words::{
-    BlendFactor, BlendOp, BlendState, BlendTerm, PrimitiveKind, WRITE_ALPHA, WRITE_BLUE,
-    WRITE_GREEN, WRITE_RED,
-};
 
 /// The primitive of Metal of `kind`.
 pub(crate) fn native_primitive(kind: PrimitiveKind) -> MTLPrimitiveType {

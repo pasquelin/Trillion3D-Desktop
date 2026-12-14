@@ -4,8 +4,6 @@
 //! `gpu.pipeline.created_after_load`, said by the module at its service point when its counter
 //! moved.
 
-use core::sync::atomic::{AtomicU64, Ordering};
-
 use t3dd_base::{EngineError, HasErrorCode, NS_PER_MS};
 use t3dd_command::EVENT_PAYLOAD_WORDS;
 use t3dd_module::{PrepareContext, TopicEmitter};
@@ -13,6 +11,7 @@ use t3dd_reflect::Reflected;
 
 use crate::device::GpuDevice;
 use crate::model::handles::PipelineId;
+use crate::pipeline::cache::CacheLoad;
 use crate::pipeline::state::PipelineState;
 use crate::settings::memory::LIST_LIMIT_HIGHEST;
 
@@ -136,13 +135,9 @@ fn millis(ns: u64) -> f64 {
     t3dd_base::noise::real(ns) / t3dd_base::noise::real(NS_PER_MS)
 }
 
-/// The handle of `id`, as the commands write it.
+/// The handle of `id`, as the commands write it: `pipeline:12v3`.
 fn handle_text(id: PipelineId) -> String {
-    let mut text = [0; t3dd_base::RAW_HANDLE_TEXT_BYTES];
-    let written = id.write_text(&mut text);
-    let mut handle = String::from("pipeline:");
-    handle.push_str(core::str::from_utf8(&text[..written]).unwrap_or_default());
-    handle
+    format!("pipeline:{id}")
 }
 
 /// A page of `gpu.pipeline.list` on `device`.
@@ -192,7 +187,7 @@ pub(crate) fn pipeline_status_of(device: &GpuDevice) -> PipelineStatusResult {
         created_after_load: counts.after_load,
         cache: cache.as_str().to_owned(),
         cache_bytes: match cache {
-            crate::pipeline::cache::CacheLoad::Loaded { bytes } => bytes,
+            CacheLoad::Loaded { bytes } => bytes,
             _ => 0,
         },
         pieces: device.carries_pipeline_pieces(),
@@ -205,7 +200,7 @@ pub(crate) fn pipeline_status_of(device: &GpuDevice) -> PipelineStatusResult {
 pub(crate) struct PipelineService {
     created_after_load: TopicEmitter,
     /// The count said last.
-    said: AtomicU64,
+    said: u64,
 }
 
 impl PipelineService {
@@ -217,16 +212,16 @@ impl PipelineService {
     pub(crate) fn new(context: &PrepareContext<'_>) -> Result<Self, EngineError> {
         Ok(Self {
             created_after_load: context.emitter(CREATED_AFTER_LOAD.name)?,
-            said: AtomicU64::new(0),
+            said: 0,
         })
     }
 
     /// Says the count of the pipelines asked after the loading when it moved: once per service
     /// point at most.
-    pub(crate) fn serve(&self, device: &GpuDevice) {
+    pub(crate) fn serve(&mut self, device: &GpuDevice) {
         let counts = device.pipeline_counts();
-        // Relaxed: the module alone reads and writes it, at its service point.
-        if self.said.swap(counts.after_load, Ordering::Relaxed) != counts.after_load {
+        if self.said != counts.after_load {
+            self.said = counts.after_load;
             let mut words = [0; EVENT_PAYLOAD_WORDS];
             words[0] = counts.after_load;
             words[1] = counts.asked;

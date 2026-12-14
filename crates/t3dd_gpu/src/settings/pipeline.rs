@@ -142,16 +142,21 @@ impl GpuPipelineCacheSettings {
     }
 
     /// The folder of the cache under `user_cache`, the folder of cache of the person, for the
-    /// program `program`: the setting, else the rule. `None` without a folder of cache, or when
-    /// the cache is turned off: nothing is read nor written.
-    pub fn folder_under(&self, user_cache: Option<PathBuf>, program: &str) -> Option<PathBuf> {
+    /// program `program` names, asked only when the rule needs it: the setting, else the rule.
+    /// `None` without a folder of cache, or when the cache is turned off: nothing is read nor
+    /// written.
+    pub fn folder_under(
+        &self,
+        user_cache: Option<PathBuf>,
+        program: fn() -> String,
+    ) -> Option<PathBuf> {
         if !self.enable {
             return None;
         }
         let mut folder = user_cache?;
         if self.folder.is_empty() {
             folder.extend(CACHE_FOLDER_RULE);
-            folder.push(program);
+            folder.push(program());
         } else {
             folder.push(&self.folder);
         }
