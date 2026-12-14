@@ -31,7 +31,10 @@
 //! It holds the device and its queues, the shared events and their notifications, buffers,
 //! textures, heaps and placement, views and the table of resources, the residency set, command
 //! pools and batches, the clearing pass and the copies, the upload ring, the readback slots, the
-//! submission, and the presentation layer of a window; under macOS, the place of the three buttons
+//! submission; the seal of the artifacts of shaders, the pipelines of render and of compute made
+//! from them, the states of depth and stencil, the passes of drawing and of compute, their draws
+//! and dispatches, direct and indirect, and the check of the declared accesses of a submission
+//! (amendment 62); and the presentation layer of a window; under macOS, the place of the three buttons
 //! of the system of that window, in a row of its own header (F35), and, in the full screen of the
 //! system, the head of that window held whole: the detached title bar hidden, three buttons made by
 //! AppKit on the row and their signs, the band of the menu bar read (F36).
@@ -50,20 +53,29 @@
     target_os = "visionos"
 ))]
 
+mod access;
+mod argument_table;
 mod autorelease;
 mod budget;
+mod compute;
 mod cut;
+mod depth_stencil;
 mod device;
 mod display;
+mod draw;
 mod encode;
 mod epoch;
 mod event;
 mod full_screen_head;
 mod memory;
+mod pipeline;
 mod pool;
 mod queue;
 mod readback;
 mod residency;
+mod seal;
+#[cfg(test)]
+mod sealed_tests;
 mod surface;
 mod table;
 mod times;
@@ -72,14 +84,25 @@ mod window_buttons;
 
 // The surface of the crate: the functions of the audit it holds (F1 to F36) and the types
 // they take and give; nothing else is public.
+pub use access::{
+    ACCESS_RECORD_BYTES, AccessBits, AccessCheck, AccessCheckReport, AccessEntry, CutEntry,
+    LOGICAL_QUEUES, LastAccess, LogicalQueue, PassEntry, StageBits, SubmitEntry, WaitEntry,
+};
 pub use budget::MemoryBudget;
+pub use compute::{DISPATCH_ARGUMENTS_BYTES, GROUP_AXES};
 pub use cut::{Cut, PassStages};
+pub use depth_stencil::{CompareOp, DepthStencilDesc, FACES, StencilFace, StencilOp};
 pub use device::{
     AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, MISSING_APPLE_FAMILY,
     MISSING_ARGUMENT_BUFFERS, MISSING_SYSTEM_VERSION, OpenOptions, OpenedDevice, adapters,
     kept_at_close, open,
 };
 pub use display::drives_display;
+pub use draw::{
+    BindAddresses, ColorAttachmentDesc, CullFaces, DEPTH_BIAS_VALUES, DRAW_ARGUMENTS_BYTES,
+    DepthAttachmentDesc, DrawCall, FrontWinding, INDIRECT_ARGUMENTS_ALIGNMENT, LoadOp, PushData,
+    RasterState, RenderTargets, SCISSOR_VALUES, StoreOp, VIEWPORT_VALUES,
+};
 #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
 pub use encode::GpuHold;
 pub use encode::{
@@ -96,7 +119,12 @@ pub use full_screen_head::{
 };
 pub use memory::{
     BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
-    TextureDesc, TextureFormat, TextureUsage, ViewDesc,
+    SAMPLER_CASES_LEAST, TextureDesc, TextureFormat, TextureUsage, ViewDesc,
+};
+pub use pipeline::{
+    BlendFactor, BlendOp, BlendState, BlendTerm, ColorTargetState, ComputePipelineDesc,
+    PUSH_DATA_MOST_BYTES, PrimitiveKind, RenderPipelineDesc, ShaderEntry, WRITE_ALPHA, WRITE_BLUE,
+    WRITE_GREEN, WRITE_RED,
 };
 pub use pool::{
     BackgroundPool, BackgroundPools, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted,
@@ -105,6 +133,7 @@ pub use pool::{
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
 pub use residency::{ServiceError, ServicePoint};
+pub use seal::{KNOWN_NEED_NAMES, NeedSet, SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 pub use surface::{
     APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
     FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, LinkUpdate,
@@ -234,7 +263,59 @@ pub enum BridgeError {
     /// buttons a call just made; refused before anything is written
     /// (`gpu.surface.button_row_invalid`, F35 and F36).
     ButtonRowInvalid,
+    /// An access declared to a submission not ordered after the last one of its resource, neither
+    /// by the cut at the border of its pass nor by a wait of the submission (`gpu.cut_missing`,
+    /// §3.9): refused before any native call.
+    CutMissing {
+        /// The index of the pass in the submission.
+        pass: u32,
+        /// The index of the access declared among the accesses of that pass: the access, and its
+        /// resource, are those the caller declared there (the refusal stays small: every result
+        /// of the boundary carries it).
+        access: u32,
+        /// The last access of the resource it is not ordered after.
+        last: LastAccess,
+    },
+    /// A target, or a buffer of indirect arguments, named by a command of a pass whose declaration
+    /// does not hold it with a compatible access (`gpu.access_undeclared`, §3.9 "Ce que l'encodage
+    /// vérifie en plus"): the command is refused, nothing written.
+    AccessUndeclared {
+        /// The resource.
+        resource: NativeSlot,
+    },
+    /// The table of the records of the check of the declared accesses is full: the buffer or the
+    /// texture is not made (`gpu.access_records_full`, §3.9; set by
+    /// `gpu.validate.access_memory_permille`).
+    AccessRecordsFull {
+        /// The records of the table.
+        capacity: u32,
+    },
+    /// Bytes or a table outside their seal: a signature that does not verify under the key of the
+    /// build, a table of another form or naming a capability the boundary does not know, bytes whose
+    /// hash is not the table's, an index past the package (`gpu.artifact_unsealed`, §3.14, P18).
+    ArtifactUnsealed,
+    /// An artifact needs what the device does not carry (`gpu.artifact_needs_unsupported`, §3.14,
+    /// P119): under Metal, absent from the device, nothing being turned on at the opening.
+    ArtifactNeedsUnsupported {
+        /// The index of the artifact in its package.
+        artifact: u32,
+        /// The capabilities missing, by their names ([`NeedSet::names`]).
+        missing: NeedSet,
+    },
+    /// A stencil, or more than one sample per pixel, asked while the boundary makes no format of
+    /// depth and stencil and no texture of several samples
+    /// (`gpu.stencil_or_samples_unsupported`, amendment 65 line 7): the lot
+    /// `metal-gabarit-echantillons` makes them.
+    StencilOrSamplesUnsupported,
 }
+
+/// Fixed (structure): the most bytes a refusal of the boundary takes. Every result of the boundary
+/// carries a `BridgeError`, a value copied, never boxed: its largest case, `CutMissing` (two
+/// indexes and a `LastAccess` of a value of 64 bits, two masks, a queue and a flag, the compiler
+/// packing its fields), sets it; a case larger would be refused here before it costs every call.
+const BRIDGE_ERROR_MOST_BYTES: usize = 40;
+
+const _: () = assert!(size_of::<BridgeError>() <= BRIDGE_ERROR_MOST_BYTES);
 
 impl BridgeError {
     /// The stable code of the refusal; constant, so that the backend, which sees the codes the
@@ -277,6 +358,12 @@ impl BridgeError {
             Self::SurfaceImageStale => "gpu.surface.image_stale",
             Self::TargetTimeWithLink => "gpu.surface.target_time_with_link",
             Self::ButtonRowInvalid => "gpu.surface.button_row_invalid",
+            Self::CutMissing { .. } => "gpu.cut_missing",
+            Self::AccessUndeclared { .. } => "gpu.access_undeclared",
+            Self::AccessRecordsFull { .. } => "gpu.access_records_full",
+            Self::ArtifactUnsealed => "gpu.artifact_unsealed",
+            Self::ArtifactNeedsUnsupported { .. } => "gpu.artifact_needs_unsupported",
+            Self::StencilOrSamplesUnsupported => "gpu.stencil_or_samples_unsupported",
         }
     }
 }
