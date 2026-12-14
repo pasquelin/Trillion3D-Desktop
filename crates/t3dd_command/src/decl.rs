@@ -776,6 +776,29 @@ pub struct TopicDecl {
     pub payload: &'static TypeDesc,
 }
 
+impl TopicDecl {
+    /// A topic written by hand whose payload is the words of an event, `EventWords`, as
+    /// `#[event_topic]` declares one whose alias names no type.
+    pub const fn of_words(name: &'static str, summary: &'static str) -> Self {
+        Self {
+            name,
+            summary,
+            payload: <EventWords as Reflected>::TYPE_DESC,
+        }
+    }
+}
+
+/// The payload of an event, of the foundation or of a module: its words, as the reader of
+/// events gives them (`EVENT_PAYLOAD_WORDS` at most). The topic says what each word means,
+/// or names the command that reads them; one type for every topic, so one schema.
+#[crate::command_result]
+#[reflect(name = "event.words", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventWords {
+    /// The words.
+    pub words: Vec<u64>,
+}
+
 /// The commands and topics of one module, or of the foundation.
 #[derive(Clone, Copy, Debug)]
 pub struct CommandSet {

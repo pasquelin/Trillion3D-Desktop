@@ -4618,13 +4618,15 @@ fn engine_pair((min, max): (f64, f64), whole: bool, unit: &'static str) -> Contr
 /// to reach any value a person reads, few enough for each step to be a move of the pointer.
 const RAIL_STEPS: f64 = 100.0;
 
-/// Fixed (math): the base of a « nice » step, a power of ten (decimal numbers are written in it).
-const NICE_BASE: f64 = 10.0;
+/// The base of a « nice » step, a power of ten: the base of the decimals of a number, the
+/// foundation's.
+const NICE_BASE: f64 = t3dd_controls::numbers::DECIMAL_BASE_F64;
 
 /// Fixed (math): the factors of a « nice » step, each from the geometric middle between it and the
-/// one below (the square roots of 2, 10 and 50), the largest first.
+/// one below (the square roots of 2, 10 and 50), the largest first; the largest is the next rung
+/// of the 1-2-5 sequence, the base itself.
 const NICE_FACTORS: [(f64, f64); 3] = [
-    (7.071_067_811_865_476, 10.0),
+    (7.071_067_811_865_476, NICE_BASE),
     (3.162_277_660_168_379_5, 5.0),
     (std::f64::consts::SQRT_2, 2.0),
 ];

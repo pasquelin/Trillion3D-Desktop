@@ -305,7 +305,7 @@ impl Document {
     /// Gives `slot` the component `value`, of a type of `types`: added, or in place of the one
     /// it has. Its bounds are checked, and, for a type that can hold a reference, its
     /// references read once, before anything changes: a reference deeper than a path can name
-    /// refuses the value (`reflect.path_too_long`), the document as it was, so that every walk
+    /// refuses the value (`ecs.reflect_path_too_long`), the document as it was, so that every walk
     /// of a value a document holds takes it (`walk::each_held_handle`); the identities the
     /// reading met are those the index of who refers to whom counts, without a second walk.
     /// The blocks of the same type kept as they were, and the unknown fields that lay inside

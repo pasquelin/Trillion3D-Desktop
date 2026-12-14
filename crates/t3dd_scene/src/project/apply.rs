@@ -676,10 +676,8 @@ fn applying(filled: Box<FilledProjection>) -> UnderWay {
         t3dd_journal::journal!(
             warn,
             "scene",
-            t3dd_base::joined_text!(
-                codes::REVEAL_DOWNGRADED.as_str(),
-                ": at_once asked for a track that plays: the document is shown group by group"
-            )
+            code = codes::REVEAL_DOWNGRADED,
+            "at_once asked for a track that plays: the document is shown group by group"
         );
     }
     UnderWay::Applying {
@@ -1192,10 +1190,8 @@ fn said_collisions(finished: &ProjectionFinished) {
         t3dd_journal::journal!(
             warn,
             "scene",
-            t3dd_base::joined_text!(
-                codes::IDENTITY_COLLISION.as_str(),
-                ": {} objects of the document {} were not made: the world already holds their identity"
-            ),
+            code = codes::IDENTITY_COLLISION,
+            "{} objects of the document {} were not made: the world already holds their identity",
             finished.identities_refused,
             finished.document.0
         );

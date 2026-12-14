@@ -165,6 +165,14 @@ const TRIAL_STEP: &str = "trial";
 /// Name of the log of the untimed build that adds the probe function.
 const PROBE_STEP: &str = "probe";
 
+/// The extension of a text a measure writes: what a build wrote on its error stream, what a
+/// series said.
+const LOG_EXTENSION: &str = "log";
+
+/// The extension of a JSON file a measure writes: the messages of a build, a result; the one
+/// of the engine's files of JSON.
+const JSON_EXTENSION: &str = t3dd_settings::JSON_EXTENSION_NAME;
+
 /// One of the four measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Measure {
@@ -869,6 +877,7 @@ mod tests {
     use crate::process;
     use crate::provenance;
     use crate::test_support::{self, TemporaryDirectory};
+    use crate::workspace::DEFAULT_BUILD_FOLDER;
 
     /// A path of the fixture, spelled the way the platform spells it.
     fn native(path: &str) -> String {
@@ -1225,7 +1234,7 @@ mod tests {
             Err(Error::NotALeaf { .. })
         ));
         // The refusal comes before anything is created.
-        assert!(!directory.path().join("target").exists());
+        assert!(!directory.path().join(DEFAULT_BUILD_FOLDER).exists());
 
         options.allow_dependents = true;
         let result = measure(&directory, &options)?;
@@ -1426,7 +1435,7 @@ mod tests {
         ];
         let mut watch = Watch::start(&units);
         // The target is emptied: one file goes, the other survives, unchanged.
-        let target = directory.path().join("target");
+        let target = directory.path().join(DEFAULT_BUILD_FOLDER);
         layout::remove_if_present(&target)?;
         watch.rebuilt_since_last_look();
         // The build writes the first file again, and leaves the survivor alone.
@@ -1470,7 +1479,7 @@ mod tests {
             measure(&directory, &options),
             Err(Error::NotADefaultMember { .. })
         ));
-        assert!(!directory.path().join("target").exists());
+        assert!(!directory.path().join(DEFAULT_BUILD_FOLDER).exists());
         Ok(())
     }
 
@@ -1679,7 +1688,7 @@ mod tests {
         // A build directory that holds the measure's own: the measure would delete it, and
         // copy its trees into themselves. Refused before anything is built.
         let mut holding = two_trials(Measure::FreshTree)?;
-        holding.seed = Seed::Clone(directory.path().join("target"));
+        holding.seed = Seed::Clone(directory.path().join(DEFAULT_BUILD_FOLDER));
         assert!(matches!(
             measure(&directory, &holding),
             Err(Error::Usage(message)) if message.contains("directory of the measure")

@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::layout::{Layout, Tree, remove_if_present, text_of};
-use super::{Options, TRIAL_STEP};
+use super::{JSON_EXTENSION, LOG_EXTENSION, Options, TRIAL_STEP};
 use crate::document::Shape;
 use crate::error::{Error, FailureOutput, Result};
 use crate::process;
@@ -130,6 +130,8 @@ pub(crate) struct Artifact<'m> {
     pub(crate) files: Vec<&'m str>,
     /// Whether it is built as a test.
     pub(crate) test: bool,
+    /// The program it is, when it is one.
+    pub(crate) executable: Option<&'m str>,
 }
 
 /// The unit `message` reports; `None` for a message of another reason. A `compiler-artifact`
@@ -149,14 +151,12 @@ pub(crate) fn artifact_of(message: &Value) -> Result<Option<Artifact<'_>>> {
             .get("profile")
             .and_then(|profile| profile.get("test"))
             == Some(&Value::Bool(true)),
+        executable: message.get("executable").and_then(Value::as_str),
     }))
 }
 
 /// Name of the log of the build that lists the units of a measure.
 const PRIMING_STEP: &str = "priming";
-
-/// The extension of what a build wrote on its error stream.
-const LOG_EXTENSION: &str = "log";
 
 /// Runs the builds of a measure.
 pub(super) struct Builder<'a> {
@@ -307,7 +307,7 @@ impl Builder<'_> {
     /// compiler. A build that produced nothing is refused: a measure of it would time
     /// nothing.
     pub(super) fn priming_build(&self) -> Result<(Vec<Unit>, String)> {
-        let (messages_path, messages) = self.log(PRIMING_STEP, "json")?;
+        let (messages_path, messages) = self.log(PRIMING_STEP, JSON_EXTENSION)?;
         let mut command = self.command()?;
         command
             .arg(MESSAGE_FORMAT)
@@ -743,6 +743,7 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
             kinds,
             files,
             test,
+            executable: _,
         }) = artifact_of(&message)?
         else {
             continue;
@@ -1598,8 +1599,11 @@ mod tests {
             for file in crate::math_api::rust_files(&tool.join(folder))? {
                 let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
                 let code = || {
-                    text.lines()
-                        .filter(|line| !line.trim_start().starts_with("//"))
+                    text.lines().filter(|line| {
+                        !line
+                            .trim_start()
+                            .starts_with(crate::rust_text::LINE_COMMENT)
+                    })
                 };
                 if code().any(|line| system_waits.iter().any(|wait| line.contains(wait.as_str()))) {
                     writing_it.push(file.clone());
@@ -1809,7 +1813,7 @@ mod tests {
         };
         let workspace = Workspace::new(
             root.clone(),
-            root.join("target"),
+            root.join(crate::workspace::DEFAULT_BUILD_FOLDER),
             vec![
                 member("core", "core/Cargo.toml"),
                 member("xcore", "x/core/Cargo.toml"),

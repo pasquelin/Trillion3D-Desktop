@@ -420,7 +420,10 @@ pub const DESIGNS: &str = "docs/design";
 pub const CRATES: &str = "crates";
 
 /// The extensions of Rust and Slang, written in lower case: the files that hold code.
-pub const OWN_EXTENSIONS: &[&str] = &["rs", "slang"];
+pub const OWN_EXTENSIONS: &[&str] = &[
+    crate::layout::RUST_EXTENSION,
+    crate::layout::SLANG_EXTENSION,
+];
 
 /// The crate a file under `crates/` belongs to, the folder right under it, with the path of
 /// the file in that folder.

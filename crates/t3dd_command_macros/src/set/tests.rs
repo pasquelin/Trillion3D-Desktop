@@ -260,6 +260,74 @@ fn a_module_declared_elsewhere_is_named_by_its_path() -> Result<(), String> {
 }
 
 #[test]
+fn a_topic_declared_elsewhere_is_named_by_its_path() -> Result<(), String> {
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                /// The demo stepped.
+                #[event_topic(name = crate::STEPPED_TOPIC)]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    // The constant itself, never a copy of its text; checked by the rule of the registry.
+    holds(&code, "name : crate :: STEPPED_TOPIC ,")?;
+    holds(
+        &code,
+        ":: t3dd_command :: grammar :: check_topic_name (crate :: STEPPED_TOPIC) . is_ok ()",
+    )?;
+    holds(
+        &code,
+        "The topic that `crate::STEPPED_TOPIC` names: The demo stepped.",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_named_by_a_path_is_compared_to_the_others_at_compile_time() -> Result<(), String> {
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                /// The demo started.
+                #[event_topic(name = "demo.started")]
+                pub type SimStarted = NoResult;
+
+                /// The demo stepped.
+                #[event_topic(name = crate::STEPPED_TOPIC)]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    holds(
+        &code,
+        ":: t3dd_command :: grammar :: same_text (crate :: STEPPED_TOPIC . as_bytes () , \"demo.started\" . as_bytes ())",
+    )?;
+    holds(
+        &code,
+        "the topics `demo.started` and `crate::STEPPED_TOPIC` have the same name",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_name_neither_text_nor_path_is_refused_by_its_form() -> Result<(), String> {
+    let text = refused(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                /// The demo stepped.
+                #[event_topic(name = 3)]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    holds(&text, "or `name = <path of the constant of its name>`")?;
+    Ok(())
+}
+
+#[test]
 fn a_module_neither_text_nor_path_is_refused_by_its_form() -> Result<(), String> {
     let text = refused(
         quote!(module = 3),
@@ -293,6 +361,83 @@ fn foundation_set_has_no_module() -> Result<(), String> {
     // Without a command, no helper answers a value of another type, and no verb is checked.
     lacks(&code, "__t3dd_types_mismatch")?;
     lacks(&code, "is_verb")?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_without_a_type_carries_the_words_of_an_event() -> Result<(), String> {
+    let code = written(
+        TokenStream::new(),
+        quote! {
+            mod commands {
+                /// A job moved forward.
+                #[event_topic(name = "job.progress")]
+                pub(crate) type JobProgress;
+
+                /// Not a topic: left to the compiler, which refuses it.
+                type Plain;
+            }
+        },
+    )?;
+    holds(&code, "type Plain ;")?;
+    lacks(&code, "type Plain =")?;
+    holds(
+        &code,
+        "# [doc = r\" A job moved forward.\"] pub (crate) type JobProgress = :: t3dd_command :: EventWords ;",
+    )?;
+    holds(
+        &code,
+        "pub (crate) static JOB_PROGRESS : :: t3dd_command :: TopicDecl = :: t3dd_command :: TopicDecl { name : \"job.progress\" , summary : \"A job moved forward.\" , payload : < JobProgress as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , }",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_without_a_type_the_set_cannot_read_is_refused() -> Result<(), String> {
+    let topic = "`#[event_topic]` marks a type alias of the payload of the topic: \
+                 `pub type JobProgress;` for the words of an event, \
+                 `pub type JobProgress = ProgressPayload;` for another type; an alias written \
+                 without its type has no parameter, no bound and no `where`";
+    let posed = "a mark of the set (`#[command]`, `#[plan]`, `#[event_topic]`) is not posed by \
+                 `#[cfg_attr(…)]`";
+    let cases = [
+        (
+            quote! {
+                #[event_topic(name = "job.progress")]
+                pub type JobProgress<T>;
+            },
+            topic,
+        ),
+        (
+            quote! {
+                #[event_topic(name = "job.progress")]
+                pub type JobProgress: Clone;
+            },
+            topic,
+        ),
+        (
+            quote! {
+                #[event_topic(name = "job.progress")]
+                pub type JobProgress where Self: Sized;
+            },
+            topic,
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "demo", event_topic(name = "job.progress"))]
+                pub type JobProgress;
+            },
+            posed,
+        ),
+    ];
+    for (items, text) in cases {
+        let refusals = refused(TokenStream::new(), quote!(mod commands { #items }))?;
+        holds(&refusals, text)?;
+        // Refused, the alias stays without its mark: nothing else fails with it.
+        let code = command_set(TokenStream::new(), quote!(mod commands { #items }))
+            .map_err(|error| error.to_string())?;
+        lacks(&refusals_of(code)?.1, "# [event_topic")?;
+    }
     Ok(())
 }
 

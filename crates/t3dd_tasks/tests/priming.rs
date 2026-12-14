@@ -540,7 +540,7 @@ impl Ends {
     }
 
     /// The words of every end of `topic` told so far.
-    fn told(&mut self, topic: TopicId) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+    fn told(&mut self, topic: TopicId) -> Vec<t3dd_command::EventPayload> {
         payloads(&self.registry, &mut self.sorter, topic)
     }
 

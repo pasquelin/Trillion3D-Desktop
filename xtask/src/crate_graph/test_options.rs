@@ -508,7 +508,7 @@ mod tests {
     fn package(name: &str, features: &[(&str, &[&str])], dependencies: Vec<Dependency>) -> Package {
         Package::of_test(
             name,
-            Path::new("/w").join(name).join("Cargo.toml"),
+            Path::new("/w").join(name).join(crate::workspace::MANIFEST),
             features,
             dependencies,
         )

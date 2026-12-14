@@ -9,6 +9,7 @@
 #[cfg(test)]
 mod answers_tests;
 mod board;
+mod consumers;
 mod declared;
 
 pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
@@ -18,9 +19,14 @@ pub use board::{
     StatusReader, TrackCounts, TrackProgress,
 };
 pub(crate) use board::{TouchedMarks, count_of, word_of};
+pub use consumers::{
+    ChannelList, ChannelListEntry, ConsumerChannelEntry, ConsumerList, ConsumerListEntry,
+    ConsumerStageEntry, WaitingLeaseEntry,
+};
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
-    ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
+    ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
+    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
     OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
     SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
     ViewRunEntry,
