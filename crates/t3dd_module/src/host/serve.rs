@@ -3003,6 +3003,9 @@ impl ModuleHost {
         if !self.board.loading.take_moved() {
             return;
         }
+        // A start of a taker owed for a take of an earlier life that ended: that take asked this
+        // service point.
+        self.board.finish_owed_starts();
         let Some((epoch, open_rank)) = self.board.loading.open() else {
             return;
         };
@@ -3073,11 +3076,16 @@ impl ModuleHost {
     }
 
     /// The window open lasts past its delay: the relay told once, with each module that holds it
-    /// and has not said it done, or said it before a poster of its depot. Allocates its list: at
-    /// that moment only.
+    /// and has not said it done, or said it before a poster of its depot, in two lists the host
+    /// reserved at its birth — nothing allocated here. Before the first window, armed and still
+    /// shut past the same delay: each module asked on that does not run yet said once in the
+    /// journal, with its code (`engine.loading_first_waits`).
     fn say_loading_late(&mut self) {
         self.loading.late_due = None;
         let Some((epoch, open_rank)) = self.board.loading.open() else {
+            if self.loading.first_armed {
+                self.say_first_waits();
+            }
             return;
         };
         // The lists reserved at the birth of the host for every module present: filled here
@@ -3086,7 +3094,12 @@ impl ModuleHost {
         let mut held = core::mem::take(&mut self.loading.held);
         early.clear();
         held.clear();
-        early.extend(self.takers_too_early(open_rank).map(|(taker, _)| taker));
+        // A taker of several depots once: the list never passes the modules present.
+        for (taker, _) in self.takers_too_early(open_rank) {
+            if !early.contains(&taker) {
+                early.push(taker);
+            }
+        }
         held.extend(
             self.board
                 .entries
@@ -3106,6 +3119,24 @@ impl ModuleHost {
         }
         self.loading.early = early;
         self.loading.held = held;
+    }
+
+    /// The first window is still shut past its delay: each module asked on that does not run yet
+    /// — it prepares, waits for its installation or to start, or waits blocked — is named once in
+    /// the journal, with the code `engine.loading_first_waits`. One line per module, nothing
+    /// allocated.
+    fn say_first_waits(&self) {
+        for (place, module) in self.modules.iter().enumerate() {
+            if self.rules.asked(place) && !matches!(module.phase, Phase::On(_)) {
+                t3dd_journal::journal!(
+                    warn,
+                    "module",
+                    "the first window of loading waits for the module {}, asked on and not running yet ({})",
+                    module.present.name.0,
+                    crate::codes::loading::LOADING_FIRST_WAITS.as_str()
+                );
+            }
+        }
     }
 
     /// The life of the module at `place`, just installed, starts taking from each depot it takes

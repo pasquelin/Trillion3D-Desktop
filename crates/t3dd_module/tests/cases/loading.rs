@@ -23,8 +23,8 @@ use t3dd_settings::SettingsRegistry;
 use t3dd_tasks::{Scheduler, WindowKind};
 
 use super::common::{
-    DIRECTORY, KeptOpener, closed, present, rest, said_host, scheduler, serve, switch_and_serve,
-    until, values, world,
+    DIRECTORY, KeptOpener, closed, journal_lines_after, present, rest, said_host, scheduler, serve,
+    switch_and_serve, until, values, world,
 };
 
 /// What a module of the tests that takes part in the window sees and is asked: its opener, its
@@ -84,6 +84,9 @@ struct Part {
     takes_at_service: bool,
     /// Its first preparation says it blocked; prepared again, it runs.
     blocks_first: bool,
+    /// The depots it also posts in, and those it also takes from (never at its service).
+    more_posts: &'static [&'static str],
+    more_takes: &'static [&'static str],
 }
 
 /// Nothing in the window.
@@ -94,6 +97,8 @@ const NOTHING: Part = Part {
     takes: None,
     takes_at_service: false,
     blocks_first: false,
+    more_posts: &[],
+    more_takes: &[],
 };
 
 /// Fixed (structure): what a module of the tests that waits blocked misses.
@@ -112,6 +117,12 @@ impl ModuleDefinition for Loader {
             declared.loading_depot_posts(name);
         }
         if let Some(name) = self.part.takes {
+            declared.loading_depot_takes(name);
+        }
+        for &name in self.part.more_posts {
+            declared.loading_depot_posts(name);
+        }
+        for &name in self.part.more_takes {
             declared.loading_depot_takes(name);
         }
         Ok(declared)
@@ -286,6 +297,10 @@ impl LoadingRelay for Relay {
             .late_held
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = held.to_vec();
+    }
+
+    fn late_after(&self) -> NanoDuration {
+        self.late_after
     }
 
     fn closed(&mut self, epoch: u64, _kind: WindowKind, _lasted: NanoDuration) {
@@ -1420,7 +1435,8 @@ static LATE: Loader = Loader {
 };
 static P_LATE: PresentModule = present("load_late", &[], &LATE);
 
-/// A relay of the tests that only counts the windows said late, allocating nothing.
+/// A relay of the tests that only keeps how many modules the window said late named, allocating
+/// nothing.
 struct CountsLate {
     late: Arc<AtomicU32>,
 }
@@ -1436,9 +1452,14 @@ impl LoadingRelay for CountsLate {
     }
 
     fn late(&mut self, _epoch: u64, held: &[LoadingHeld]) {
-        if held.len() == 1 {
-            self.late.fetch_add(1, Ordering::AcqRel);
-        }
+        self.late.store(
+            u32::try_from(held.len()).unwrap_or(u32::MAX),
+            Ordering::Release,
+        );
+    }
+
+    fn late_after(&self) -> NanoDuration {
+        NanoDuration::from_duration(LATE_AFTER)
     }
 
     fn closed(&mut self, _epoch: u64, _kind: WindowKind, _lasted: NanoDuration) {}
@@ -1479,5 +1500,122 @@ fn a_late_window_is_said_without_allocation() -> Outcome {
     );
     drop(LATE_SEEN.opener.take());
     assert!(bench.end(&mut ctx, &[&LATE_SEEN]));
+    Ok(())
+}
+
+static MANY_TAKER_SEEN: Seen = Seen::new();
+static MANY_TAKER: Loader = Loader {
+    seen: &MANY_TAKER_SEEN,
+    part: Part {
+        holds: true,
+        takes: Some("test.many_one"),
+        more_takes: &["test.many_two", "test.many_three"],
+        ..NOTHING
+    },
+};
+static P_MANY_TAKER: PresentModule = present("load_many_taker", &[], &MANY_TAKER);
+static MANY_POSTER_SEEN: Seen = Seen::new();
+static MANY_POSTER: Loader = Loader {
+    seen: &MANY_POSTER_SEEN,
+    part: Part {
+        holds: true,
+        posts: Some("test.many_one"),
+        more_posts: &["test.many_two", "test.many_three"],
+        ..NOTHING
+    },
+};
+static P_MANY_POSTER: PresentModule = present("load_many_poster", &[], &MANY_POSTER);
+
+/// A taker of three depots that said the window done before its poster is named once when the
+/// window is said late, and the pass that says it allocates nothing: its lists never pass the
+/// modules present (fault planted: the taker listed once per depot, past the room reserved).
+#[test]
+fn a_taker_of_three_depots_is_said_late_once_without_allocation() -> Outcome {
+    let mut bench = Bench::of(&[&P_MANY_TAKER, &P_MANY_POSTER])?;
+    let late = Arc::new(AtomicU32::new(0));
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    assert!(rest(&mut bench.host, &mut ctx));
+    // The taker says the window done; its poster does not.
+    MANY_TAKER_SEEN.ready.store(true, Ordering::Release);
+    bench.host.open_first_loading(Box::new(CountsLate {
+        late: Arc::clone(&late),
+    }));
+    let mut counted = None;
+    assert!(until(|| {
+        let measured = allocation_counter::measure(|| {
+            serve(&mut bench.host, &mut ctx);
+        });
+        if late.load(Ordering::Acquire) > 0 {
+            counted = Some(measured.count_total);
+            true
+        } else {
+            false
+        }
+    }));
+    assert_eq!(
+        counted,
+        Some(0),
+        "the pass that said the window late allocated"
+    );
+    assert_eq!(
+        late.load(Ordering::Acquire),
+        2,
+        "the taker once, and its poster"
+    );
+    drop(MANY_TAKER_SEEN.opener.take());
+    drop(MANY_POSTER_SEEN.opener.take());
+    assert!(bench.end(&mut ctx, &[&MANY_TAKER_SEEN, &MANY_POSTER_SEEN]));
+    Ok(())
+}
+
+static STAYS_BLOCKED_SEEN: Seen = Seen::new();
+static STAYS_BLOCKED: Loader = Loader {
+    seen: &STAYS_BLOCKED_SEEN,
+    part: Part {
+        holds: true,
+        blocks_first: true,
+        ..NOTHING
+    },
+};
+static P_STAYS_BLOCKED: PresentModule = present("load_stays_blocked", &[], &STAYS_BLOCKED);
+
+/// A module asked on that stays blocked keeps the first window shut; past the delay of the relay,
+/// the journal names it once, with its code (fault planted: the delay armed at the opening only;
+/// nothing is said).
+#[test]
+fn a_module_that_keeps_the_first_window_shut_is_said_once() -> Outcome {
+    let mut bench = Bench::of(&[&P_STAYS_BLOCKED])?;
+    let after = t3dd_journal::newest_sequence();
+    let heard = Arc::new(Heard::default());
+    bench.host.open_first_loading(Box::new(Relay {
+        heard: Arc::clone(&heard),
+        late_after: NanoDuration::from_duration(LATE_AFTER),
+    }));
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    let began = Instant::now();
+    while began.elapsed() < LATE_AFTER * 10 {
+        serve(&mut bench.host, &mut ctx);
+    }
+    assert_eq!(
+        bench.host.board().loading_phase(),
+        LoadingPhase::Closed { epoch: 0 }
+    );
+    let text = format!(
+        "the first window of loading waits for the module load_stays_blocked, asked on and not running yet ({})",
+        t3dd_module::codes::loading::LOADING_FIRST_WAITS.as_str()
+    );
+    assert_eq!(journal_lines_after(after, &text)?, 1);
+    drop(STAYS_BLOCKED_SEEN.opener.take());
+    assert!(bench.end(&mut ctx, &[&STAYS_BLOCKED_SEEN]));
     Ok(())
 }

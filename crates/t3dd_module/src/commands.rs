@@ -44,7 +44,8 @@ pub fn board_of(registry: &Registry) -> Result<&ModuleBoard, CommandError> {
         .ok_or_else(|| {
             CommandError::new(
                 t3dd_command::codes::UNAVAILABLE,
-                t3dd_base::message!("this host publishes no board of modules"),
+                t3dd_base::message!("this host publishes no board of modules";
+                    hint = "start the engine with its frame loop"),
             )
         })
 }

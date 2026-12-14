@@ -461,6 +461,10 @@ pub trait LoadingRelay: Send {
     /// The window `epoch` lasts past its delay, held by `held`: said once.
     fn late(&mut self, epoch: u64, held: &[LoadingHeld]);
 
+    /// The delay past which a window is said late, as last read: what the first window, armed
+    /// before it opens, is waited for at most before the modules that keep it shut are named.
+    fn late_after(&self) -> NanoDuration;
+
     /// The window `epoch`, of `kind`, closed after `lasted`.
     fn closed(&mut self, epoch: u64, kind: WindowKind, lasted: NanoDuration);
 }

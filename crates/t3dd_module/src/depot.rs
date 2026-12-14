@@ -2,14 +2,18 @@
 //! declared, where a module posts values another takes at its service point, neither depending on
 //! the other.
 //!
-//! A depot holds a lock-free bounded queue (`BoundedQueue`, several posters, one taker), made at
-//! the start of its taker with `module.loading_depot_slots` places, and kept for its next starts
-//! while that setting does not change; every value carries the life of the taker it was posted
-//! for, and a taker drops a value of an earlier life. A post wakes the taker; a post that finds the
-//! box full gives the value back, raises its flag, then tries once more: facing a take (a pop, then
-//! a look at the flags), one of the two sees the other, so a poster that kept a value is always
-//! woken once room comes back. Nothing allocates on the way of a value but its box, made by the
-//! poster at its service point.
+//! A depot holds lock-free bounded queues (`BoundedQueue`, several posters, one taker), one per
+//! number of places a start of its taker asked (`module.loading_depot_slots`), each made once and
+//! taken again by a later start of the same size: the one in use is the one the last start chose,
+//! which may be an older queue than the last made. Every value carries the life of the taker it
+//! was posted for, and a taker drops a value of an earlier life. A new life of the taker is
+//! published only once no take of an earlier life is under way — a grace period, as a reader of a
+//! shared value is waited for before what it reads changes, here deferred to a later service point
+//! rather than waited for —, so a take never sees a value of a later life, and never destroys one.
+//! A post wakes the taker; a post that finds the box full gives the value back, raises its flag,
+//! then tries once more: facing a take (a pop, then a look at the flags), one of the two sees the
+//! other, so a poster that kept a value is always woken once room comes back. Nothing allocates
+//! on the way of a value but its box, made by the poster at its service point.
 
 use core::any::Any;
 use core::num::NonZeroUsize;
@@ -50,8 +54,8 @@ pub(crate) struct Depot {
     pub(crate) posters: Box<[usize]>,
     /// The life of its taker that takes, 0 for none.
     taker_life: AtomicU32,
-    /// Its queues, one per number of places a start of its taker asked: the last made is the one
-    /// in use, `current`.
+    /// Its queues, one per number of places a start of its taker asked, each made once: the one
+    /// in use is the one the last start chose (`current`), an older one when its size came back.
     queues: boxcar::Vec<BoundedQueue<Posted>>,
     /// The rank of the queue in use, plus one; 0 before the first start of its taker.
     current: AtomicUsize,
@@ -63,6 +67,21 @@ pub(crate) struct Depot {
     full: AtomicU64,
     /// The values of a foreign type its taker refused.
     foreign: AtomicU64,
+    /// The takes under way (`LoadingDepotIntake::take`): a new life of the taker waits for none.
+    takes_in: AtomicU32,
+    /// A start of the taker that waits for the takes under way, as `owed_start` packs it; 0 for
+    /// none.
+    start_owed: AtomicU64,
+}
+
+/// Fixed (format): the bits of the places in the word of a start owed, under the life.
+const OWED_LIFE_SHIFT: u32 = 32;
+
+/// The word of a start owed of the life `instance`, with `slots` places.
+fn owed_start(instance: u32, slots: NonZeroUsize) -> u64 {
+    (u64::from(instance) << OWED_LIFE_SHIFT)
+        | u64::try_from(slots.get())
+            .map_or(u64::from(u32::MAX), |slots| slots.min(u64::from(u32::MAX)))
 }
 
 impl core::fmt::Debug for Depot {
@@ -90,6 +109,8 @@ impl Depot {
             any_full: AtomicBool::new(false),
             full: AtomicU64::new(0),
             foreign: AtomicU64::new(0),
+            takes_in: AtomicU32::new(0),
+            start_owed: AtomicU64::new(0),
         }
     }
 
@@ -104,16 +125,26 @@ impl Depot {
         self.queues.get(current.checked_sub(1)?)
     }
 
-    /// The life `instance` of its taker starts, with `slots` places: a queue made for as many
-    /// places, at an earlier start, is taken again, another made otherwise; every value of an earlier life left is dropped
-    /// through `drop_left`; then the life is published, from which the posters post for it. At the
-    /// start of its taker, by the host: off every image.
+    /// The life `instance` of its taker starts, with `slots` places, at its installation, by the
+    /// host, off every image: whether it started. While a take of an earlier life is under way,
+    /// the start is owed — noted, then the takes read: facing a take that ends (its count lowered,
+    /// then the start owed read), one of the two sees the other — and `finish_owed` makes it at a
+    /// later service point, which the last take asks. Started, a queue made for as many places at
+    /// an earlier start is taken again, another made otherwise; every value of an earlier life left
+    /// is dropped through `drop_left`; then the life is published, from which the posters post for
+    /// it.
     pub(crate) fn start_taker(
         &self,
         instance: u32,
         slots: NonZeroUsize,
         drop_left: &mut dyn FnMut(Box<dyn Any + Send>),
-    ) {
+    ) -> bool {
+        self.start_owed
+            .store(owed_start(instance, slots), Ordering::SeqCst);
+        if self.takes_in.load(Ordering::SeqCst) != 0 {
+            return false;
+        }
+        self.start_owed.store(0, Ordering::SeqCst);
         // A queue of as many places, made for an earlier start, is taken again: a size that comes
         // back never makes another.
         let rank = self
@@ -127,11 +158,37 @@ impl Depot {
         self.current.store(rank.saturating_add(1), Ordering::SeqCst);
         self.drop_every_left(drop_left);
         self.taker_life.store(instance, Ordering::SeqCst);
+        true
+    }
+
+    /// Makes the start owed, when one is and no take is under way any more: whether it started.
+    pub(crate) fn finish_owed(&self, drop_left: &mut dyn FnMut(Box<dyn Any + Send>)) -> bool {
+        let owed = self.start_owed.load(Ordering::SeqCst);
+        let (Ok(instance), Some(slots)) = (
+            u32::try_from(owed >> OWED_LIFE_SHIFT),
+            usize::try_from(owed & u64::from(u32::MAX))
+                .ok()
+                .and_then(NonZeroUsize::new),
+        ) else {
+            return false;
+        };
+        instance != 0 && self.start_taker(instance, slots, drop_left)
+    }
+
+    /// Whether a start of the taker is owed.
+    pub(crate) fn start_is_owed(&self) -> bool {
+        self.start_owed.load(Ordering::SeqCst) != 0
     }
 
     /// The life `instance` of its taker ended: the posters see no taker any more, and the values
-    /// left are dropped through `drop_left`.
+    /// left are dropped through `drop_left`; a start of that life still owed is forgotten.
     pub(crate) fn end_taker(&self, instance: u32, drop_left: &mut dyn FnMut(Box<dyn Any + Send>)) {
+        let owed = self.start_owed.load(Ordering::SeqCst);
+        if owed >> OWED_LIFE_SHIFT == u64::from(instance) {
+            let _forgotten =
+                self.start_owed
+                    .compare_exchange(owed, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
         if self
             .taker_life
             .compare_exchange(instance, 0, Ordering::SeqCst, Ordering::SeqCst)
@@ -151,10 +208,10 @@ impl Depot {
         }
     }
 
-    /// The oldest value posted for the life `instance` of its taker: a value of an earlier life
-    /// is dropped through `drop_left`; a value of a later life — the taker started again while
-    /// this life takes — is put back for it, and nothing is taken: never destroyed by a life it
-    /// was not posted for (lives only grow). `None` when none waits.
+    /// The oldest value posted for the life `instance` of its taker, which takes now: a value of
+    /// an earlier life is dropped through `drop_left`. Called by a take under way that read its
+    /// life published (`LoadingDepotIntake::take`): no later life is published before it ends, so
+    /// no value of a later life is in the queue. `None` when none waits.
     fn pop_for(
         &self,
         instance: u32,
@@ -166,16 +223,7 @@ impl Depot {
             if life == instance {
                 return Some(value);
             }
-            if life < instance {
-                drop_left(value);
-                continue;
-            }
-            // Put back for its life; a queue filled meanwhile drops it, its poster posting it
-            // again at the change of life it reads.
-            if let Err((_, value)) = queue.push((life, value)) {
-                drop_left(value);
-            }
-            return None;
+            drop_left(value);
         }
     }
 
@@ -328,13 +376,21 @@ impl LoadingDepotIntake {
     /// wait, nothing allocated.
     pub fn take(&self) -> Option<Box<dyn Any + Send>> {
         let depot = self.depot()?;
-        if depot.taker_life() != self.instance {
-            return None;
+        // Under way from here: no later life of the taker is published before the count is
+        // lowered (`Depot::start_taker`).
+        depot.takes_in.fetch_add(1, Ordering::SeqCst);
+        let taken = if depot.taker_life() == self.instance {
+            depot.pop_for(self.instance, &mut |value| {
+                drop_caught(&self.board.counts, self.module, value);
+            })
+        } else {
+            None
+        };
+        // The last take of a start owed asks the service point that makes it.
+        if depot.takes_in.fetch_sub(1, Ordering::SeqCst) == 1 && depot.start_is_owed() {
+            self.board.loading_moved();
         }
-        let taken = depot.pop_for(self.instance, &mut |value| {
-            drop_caught(&self.board.counts, self.module, value);
-        });
-        if depot.any_full.load(Ordering::SeqCst) {
+        if taken.is_some() && depot.any_full.load(Ordering::SeqCst) {
             self.wake_full_posters(depot);
         }
         taken
@@ -415,33 +471,52 @@ mod tests {
     fn a_size_that_comes_back_takes_its_queue_again() {
         let depot = depot();
         let mut dropped = |_: Box<dyn Any + Send>| {};
-        depot.start_taker(1, places(16), &mut dropped);
-        depot.start_taker(2, places(32), &mut dropped);
-        depot.start_taker(3, places(16), &mut dropped);
+        assert!(depot.start_taker(1, places(16), &mut dropped));
+        assert!(depot.start_taker(2, places(32), &mut dropped));
+        assert!(depot.start_taker(3, places(16), &mut dropped));
         assert_eq!(depot.queues.count(), 2);
         assert_eq!(depot.queue().map(|queue| queue.capacity()), Some(16));
     }
 
-    /// A value posted for a later life of the taker is never destroyed by an earlier life that
-    /// takes: it is put back, and the later life takes it; a value of an earlier life is dropped
-    /// (fault planted: every value of another life dropped).
+    /// A new life of the taker waits for a take of an earlier life under way — a thread of the
+    /// earlier life kept from its core across the whole restart —: owed until that take ends,
+    /// then made, so that the take never meets a value of the new life (fault planted: the new
+    /// life published at once).
     #[test]
-    fn a_value_of_a_later_life_is_put_back() {
+    fn a_new_life_waits_for_the_takes_under_way() {
         let depot = depot();
         let mut dropped = 0;
-        depot.start_taker(5, places(16), &mut |_| {});
-        let queue = depot.queue();
-        assert!(queue.is_some_and(|queue| queue.push((4, Box::new(1_u64))).is_ok()));
-        assert!(queue.is_some_and(|queue| queue.push((6, Box::new(2_u64))).is_ok()));
-        assert!(depot.pop_for(5, &mut |_| dropped += 1).is_none());
-        assert_eq!(dropped, 1, "the value of the earlier life");
-        let later = depot.pop_for(6, &mut |_| dropped += 1);
+        assert!(depot.start_taker(1, places(16), &mut |_| dropped += 1));
+        depot
+            .takes_in
+            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        depot.end_taker(1, &mut |_| dropped += 1);
+        assert!(!depot.start_taker(2, places(16), &mut |_| dropped += 1));
         assert_eq!(
-            later
-                .and_then(|value| value.downcast::<u64>().ok())
-                .map(|value| *value),
-            Some(2)
+            depot.taker_life(),
+            0,
+            "not published while a take is under way"
         );
-        assert_eq!(dropped, 1);
+        assert!(depot.start_is_owed());
+        assert!(!depot.finish_owed(&mut |_| dropped += 1));
+        depot
+            .takes_in
+            .fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+        assert!(depot.finish_owed(&mut |_| dropped += 1));
+        assert_eq!(depot.taker_life(), 2);
+        assert!(!depot.start_is_owed());
+        assert_eq!(dropped, 0);
+    }
+
+    /// A start owed of a life that ended before it was made is forgotten.
+    #[test]
+    fn an_owed_start_of_an_ended_life_is_forgotten() {
+        let depot = depot();
+        depot
+            .takes_in
+            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        assert!(!depot.start_taker(3, places(16), &mut |_| {}));
+        depot.end_taker(3, &mut |_| {});
+        assert!(!depot.start_is_owed());
     }
 }

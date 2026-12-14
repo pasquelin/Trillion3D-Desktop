@@ -2073,18 +2073,42 @@ impl ModuleBoard {
     /// The life `instance` of the module at `place` starts taking from each depot it takes from,
     /// each with `slots` places: the posters post for it from now on. Each poster is woken: it
     /// reads the new life of its taker at its service, and posts again every value it keeps
-    /// living, even when nothing else asks it. At its installation, by the host.
+    /// living, even when nothing else asks it. A depot a take of an earlier life still takes from
+    /// owes the start, made by `finish_owed_starts` once that take ended. At its installation, by
+    /// the host.
     pub(crate) fn start_taking(&self, place: usize, instance: u32, slots: NonZeroUsize) {
         let name = self.name_at(place);
         for depot in self.depots.iter() {
-            if depot.taker == Some(place) {
-                depot.start_taker(instance, slots, &mut |value| {
+            if depot.taker == Some(place)
+                && depot.start_taker(instance, slots, &mut |value| {
                     drop_caught(&self.counts, name, value);
-                });
-                for &poster in &depot.posters {
-                    self.request_living_service(poster);
-                }
+                })
+            {
+                self.wake_posters(depot);
             }
+        }
+    }
+
+    /// Makes each start of a taker owed whose takes of an earlier life ended, its posters woken:
+    /// at each service point that reads the window. A walk of the depots, nothing allocated.
+    pub(crate) fn finish_owed_starts(&self) {
+        for depot in self.depots.iter() {
+            if !depot.start_is_owed() {
+                continue;
+            }
+            let name = depot
+                .taker
+                .map_or(ModuleName(""), |place| self.name_at(place));
+            if depot.finish_owed(&mut |value| drop_caught(&self.counts, name, value)) {
+                self.wake_posters(depot);
+            }
+        }
+    }
+
+    /// Asks the service of each poster of `depot`.
+    fn wake_posters(&self, depot: &Depot) {
+        for &poster in &depot.posters {
+            self.request_living_service(poster);
         }
     }
 

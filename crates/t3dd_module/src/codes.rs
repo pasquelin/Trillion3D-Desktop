@@ -166,6 +166,10 @@ pub mod loading {
         /// A window of loading is asked open while one is open: the window ends first, when
         /// every hold said it done (`engine.loading.status` names who holds).
         pub LOADING_ALREADY_OPEN = "engine.loading_already_open";
+        /// The first window of loading is still shut past `engine.loading.warn_after_ms`: a
+        /// module asked on does not run yet — it prepares, waits to start, or waits blocked —,
+        /// and keeps it shut until it runs or fails. Said once per module in the journal.
+        pub LOADING_FIRST_WAITS = "engine.loading_first_waits";
     }
 }
 

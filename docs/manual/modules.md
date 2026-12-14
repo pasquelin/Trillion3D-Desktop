@@ -300,9 +300,13 @@ while let Some(value) = intake.take() {
   posters that holds it: a `done` said too early does not count, and the taker is asked for its
   service again when its poster says it. Depots that close a loop — a module that posts in a
   depot it takes from, or modules each posting in a depot the next one takes from — are refused
-  at the start (`module.loading_depot_loop`): the window would never close.
+  at the start (`module.loading_depot_loop`): the window would never close. The refusal reads
+  the declarations alone, so it is careful: it refuses such a loop even between modules that would
+  never hold the window together.
 - **The first window and a module that waits.** A module switched on at the start that waits
-  blocked (a device missing) keeps the first window shut until it runs or fails.
+  blocked (a device missing) keeps the first window shut until it runs or fails. Past
+  `engine.loading.warn_after_ms`, the journal names each such module once
+  (`engine.loading_first_waits`).
 
 `engine.loading.status` says the window — its number, open or closed, since when —, each module
 that holds it with the last window it said done and what it waits for, and each depot with its

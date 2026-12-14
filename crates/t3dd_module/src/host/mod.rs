@@ -363,7 +363,9 @@ impl ModuleHost {
     /// loop (`module.requires_unknown`, `module.requires_cycle`); a `declare` that failed
     /// (`module.step_failed`, the module and its code named); a name declared by two modules
     /// (`module.declared_twice`, both named), or an error code or an offer declared twice by one
-    /// module (`module.declared_twice`); an offer taken twice (`module.offer_taken_twice`).
+    /// module (`module.declared_twice`); an offer taken twice (`module.offer_taken_twice`); two
+    /// takers of one depot of loading (`module.declared_twice`); depots of loading that close a
+    /// loop (`module.loading_depot_loop`, the modules of the loop named).
     pub fn declare(
         present: &[&'static PresentModule],
         directory: &'static [KnownModule],
@@ -619,9 +621,13 @@ impl ModuleHost {
     /// Gives the host the relay of the window of loading, `relay`, and arms the first window: it
     /// opens, of the kind `LoadingScreen`, at the first service point after which every module
     /// asked on runs or failed (`docs/design/core.md` amendment 90 point 2 (a)): a module asked on
-    /// that waits blocked — a device missing — keeps it shut until it runs or fails. The service
-    /// point is asked. By the facade at its start.
+    /// that waits blocked — a device missing — keeps it shut until it runs or fails; past the
+    /// delay of the relay (`LoadingRelay::late_after`), the journal names each such module once
+    /// (`engine.loading_first_waits`). The service point is asked. By the facade at its start.
     pub fn open_first_loading(&mut self, relay: Box<dyn LoadingRelay>) {
+        // Past the delay a window is said late after, the modules asked on that keep the first
+        // window shut are named once in the journal.
+        self.loading.late_due = Some(self.clock.now().saturating_add(relay.late_after()));
         self.loading.relay = Some(relay);
         self.loading.first_armed = true;
         self.board.wake();
