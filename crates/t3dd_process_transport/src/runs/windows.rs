@@ -22,11 +22,8 @@ use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, JobObjectChild, 
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{RunDeadline, Shared, StopAsk, ToolRunEnd, ToolRunId, launch_refused};
+use super::{RunDeadline, Shared, StopAsk, ToolRunEnd, ToolRunId, WAIT_THREAD, launch_refused};
 use crate::locked;
-
-/// Fixed (format): the name of the one thread that waits for every end.
-const WAIT_THREAD: &str = "tool-runs-wait";
 
 /// A launch in flight: the lane that stops it.
 pub(crate) struct Run {
@@ -66,7 +63,7 @@ enum Race {
     /// The leader ended by itself.
     Ended(io::Result<ExitStatus>),
     /// The deadline passed.
-    TimedOut,
+    TimedOut(RunDeadline),
     /// A stop came: `cancel`, or the destruction.
     Stopped,
 }
@@ -87,12 +84,7 @@ impl Backend {
                 Ok(new) => *born = Some(new),
                 Err(error) => {
                     drop(born);
-                    shared.end_now(
-                        run,
-                        ToolRunEnd::NotLaunched {
-                            reason: format!("the wait of the ends was not made: {error}"),
-                        },
-                    );
+                    shared.end_now(run, ToolRunEnd::wait_not_made(&error));
                     return;
                 }
             }
@@ -109,7 +101,7 @@ impl Backend {
         });
         drop(born);
         if !matches!(handed, Some(Ok(()))) {
-            not_launched(shared, run, "the thread of the ends is gone".to_owned());
+            not_launched(shared, run, "the thread of the ends is gone");
         }
     }
 
@@ -190,7 +182,7 @@ fn launch(shared: &Arc<Shared>, request: Request) -> Option<tokio::task::JoinHan
         stopped,
     } = request;
     if locked(&shared.table).closing {
-        not_launched(shared, run, "the launches are closing".to_owned());
+        not_launched(shared, run, "the launches are closing");
         return None;
     }
     let program = command.get_program().to_owned();
@@ -199,7 +191,12 @@ fn launch(shared: &Arc<Shared>, request: Request) -> Option<tokio::task::JoinHan
     let child = match wrapped.spawn() {
         Ok(child) => child,
         Err(error) => {
-            not_launched(shared, run, launch_refused(&program, &error));
+            shared.end_now(
+                run,
+                ToolRunEnd::NotLaunched {
+                    reason: launch_refused(&program, &error),
+                },
+            );
             return None;
         }
     };
@@ -209,8 +206,7 @@ fn launch(shared: &Arc<Shared>, request: Request) -> Option<tokio::task::JoinHan
         not_launched(
             shared,
             run,
-            "the program was launched outside a job object: its tree could not be stopped"
-                .to_owned(),
+            "the program was launched outside a job object: its tree could not be stopped",
         );
         return None;
     }
@@ -218,21 +214,18 @@ fn launch(shared: &Arc<Shared>, request: Request) -> Option<tokio::task::JoinHan
     let shared = Arc::clone(shared);
     Some(tokio::spawn(async move {
         let end = wait_run(child, started, deadline, stopped).await;
-        let mut table = locked(&shared.table);
-        let _taken = table.take_run(run);
-        table.end(run, end);
-        drop(table);
-        shared.wake.wake();
+        shared.end_now(run, end);
     }))
 }
 
 /// Ends the launch `run`, held in the table, with `reason`: nothing runs.
-fn not_launched(shared: &Shared, run: ToolRunId, reason: String) {
-    let mut table = locked(&shared.table);
-    let _taken = table.take_run(run);
-    table.end(run, ToolRunEnd::NotLaunched { reason });
-    drop(table);
-    shared.wake.wake();
+fn not_launched(shared: &Shared, run: ToolRunId, reason: &str) {
+    shared.end_now(
+        run,
+        ToolRunEnd::NotLaunched {
+            reason: reason.to_owned(),
+        },
+    );
 }
 
 /// Waits for the leader of `child` alone, its deadline and its stop together; then terminates its
@@ -245,7 +238,8 @@ async fn wait_run(
 ) -> ToolRunEnd {
     let race = {
         let mut leader = child.inner_mut().wait();
-        let mut sleep = deadline.map(|deadline| Box::pin(tokio::time::sleep(deadline.after)));
+        let mut sleep =
+            deadline.map(|deadline| (Box::pin(tokio::time::sleep(deadline.after)), deadline));
         core::future::poll_fn(|context| {
             if let Poll::Ready(status) = leader.as_mut().poll(context) {
                 return Poll::Ready(Race::Ended(status));
@@ -253,11 +247,10 @@ async fn wait_run(
             if Pin::new(&mut stopped).poll(context).is_ready() {
                 return Poll::Ready(Race::Stopped);
             }
-            if sleep
-                .as_mut()
-                .is_some_and(|sleep| sleep.as_mut().poll(context).is_ready())
+            if let Some((sleep, deadline)) = sleep.as_mut()
+                && sleep.as_mut().poll(context).is_ready()
             {
-                return Poll::Ready(Race::TimedOut);
+                return Poll::Ready(Race::TimedOut(*deadline));
             }
             Poll::Pending
         })
@@ -267,13 +260,8 @@ async fn wait_run(
     let _terminated = child.start_kill();
     let end = match race {
         Race::Ended(Ok(status)) => ToolRunEnd::Exited { status },
-        Race::Ended(Err(error)) => ToolRunEnd::NotLaunched {
-            reason: format!("the end of the program could not be read: {error}"),
-        },
-        Race::TimedOut => ToolRunEnd::TimedOut {
-            waited_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            setting: deadline.map_or("", |deadline| deadline.setting),
-        },
+        Race::Ended(Err(error)) => ToolRunEnd::unreadable(&error),
+        Race::TimedOut(deadline) => ToolRunEnd::timed_out(started.elapsed(), deadline),
         Race::Stopped => ToolRunEnd::Cancelled,
     };
     if !matches!(end, ToolRunEnd::Exited { .. }) {

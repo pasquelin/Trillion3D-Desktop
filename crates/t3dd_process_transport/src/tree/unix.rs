@@ -107,7 +107,6 @@ impl TreeHeld {
 
     /// Stops the whole tree by force: the last signal to the group, and to the leader by its own
     /// number, so that one that left its group does not hold the reaping.
-    #[cfg(feature = "runs")]
     pub(crate) fn stop_whole(&mut self) {
         self.last_signal();
         self.kill_leader();
@@ -160,9 +159,7 @@ impl TreeHeld {
 impl Drop for TreeHeld {
     fn drop(&mut self) {
         if self.reaped.is_none() {
-            self.last_signal();
-            // A leader that left its group would hold the reaping: killed by its own number.
-            self.kill_leader();
+            self.stop_whole();
             // A destruction has no one to tell of a refusal to reap.
             let _reaped = self.reap(Ok(()));
         }

@@ -57,6 +57,9 @@ pub const RUNS_IN_FLIGHT_MOST: u32 = 1_024;
 /// `NotLaunched`, nothing launched. The range of the setting of a deadline reads this bound.
 pub const RUN_DEADLINE_MOST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// Fixed (format): the name of the one thread that waits for every end.
+const WAIT_THREAD: &str = "tool-runs-wait";
+
 /// Fixed (format): the reason of a launch on a system that launches no program (iOS, iPadOS,
 /// tvOS, and the other systems of Apple's phones, watches and headsets).
 const PLATFORM_LAUNCHES_NO_PROGRAM: &str = "platform_launches_no_program";
@@ -158,6 +161,30 @@ pub enum ToolRunRefused {
     },
 }
 
+impl ToolRunEnd {
+    /// The end of a launch stopped at its deadline `deadline`, after it ran `waited`.
+    fn timed_out(waited: Duration, deadline: RunDeadline) -> Self {
+        Self::TimedOut {
+            waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+            setting: deadline.setting,
+        }
+    }
+
+    /// The end of a launch whose leader's end could not be read.
+    fn unreadable(error: &std::io::Error) -> Self {
+        Self::NotLaunched {
+            reason: format!("the end of the program could not be read: {error}"),
+        }
+    }
+
+    /// The end of a launch for which the wait of the ends could not be made.
+    fn wait_not_made(error: &std::io::Error) -> Self {
+        Self::NotLaunched {
+            reason: format!("the wait of the ends was not made: {error}"),
+        }
+    }
+}
+
 impl core::fmt::Display for ToolRunRefused {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -200,8 +227,6 @@ pub(crate) struct Table {
     places: Vec<Place>,
     /// The free places.
     free: Vec<u32>,
-    /// The places reserved or held by a launch.
-    in_flight: u32,
     /// The ends not taken yet.
     ended: Vec<(ToolRunId, ToolRunEnd)>,
     /// The destruction started: the thread stops every tree and ends.
@@ -229,17 +254,17 @@ enum PlaceState {
 impl Table {
     /// A place reserved for a launch, its handle: refused past `max_in_flight`.
     fn reserve(&mut self, max_in_flight: u32) -> Result<ToolRunId, ToolRunRefused> {
-        if self.in_flight >= max_in_flight {
-            return Err(ToolRunRefused::Busy {
-                in_flight: self.in_flight,
-            });
+        // Every place out of the free list is reserved or held by a launch.
+        let in_flight =
+            u32::try_from(self.places.len().saturating_sub(self.free.len())).unwrap_or(u32::MAX);
+        if in_flight >= max_in_flight {
+            return Err(ToolRunRefused::Busy { in_flight });
         }
         let index = match self.free.pop() {
             Some(index) => index,
             None => {
-                let index = u32::try_from(self.places.len()).map_err(|_| ToolRunRefused::Busy {
-                    in_flight: self.in_flight,
-                })?;
+                let index = u32::try_from(self.places.len())
+                    .map_err(|_| ToolRunRefused::Busy { in_flight })?;
                 self.places.push(Place {
                     generation: NonZeroU32::MIN,
                     state: PlaceState::Free,
@@ -250,7 +275,6 @@ impl Table {
         let place = self.place_mut(index);
         place.state = PlaceState::Reserved;
         let generation = place.generation;
-        self.in_flight += 1;
         Ok(ToolRunId::from_raw(RawHandle::new(index, generation)))
     }
 
@@ -321,12 +345,12 @@ impl Table {
             place.state = PlaceState::Free;
             place.generation = place.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
             self.free.push(run.raw().index());
-            self.in_flight = self.in_flight.saturating_sub(1);
         }
         self.ended.push((run, end));
     }
 
     /// Takes the launch `run` out of its place, to end it: `None` when it is no longer in flight.
+    #[cfg(unix)]
     pub(crate) fn take_run(&mut self, run: ToolRunId) -> Option<Run> {
         let place = self.place_of(run)?;
         match core::mem::replace(&mut place.state, PlaceState::Reserved) {
@@ -357,7 +381,6 @@ impl ToolRuns {
                 table: Mutex::new(Table {
                     places: Vec::new(),
                     free: Vec::new(),
-                    in_flight: 0,
                     ended: Vec::new(),
                     closing: false,
                 }),
@@ -438,9 +461,9 @@ fn command_of(launch: ToolLaunch) -> Result<Command, String> {
     }
     let mut command = Command::new(&launch.program);
     command
-        .args(&launch.args)
-        .current_dir(&launch.folder)
-        .envs(launch.env.iter().map(|(name, value)| (name, value)));
+        .args(launch.args)
+        .current_dir(launch.folder)
+        .envs(launch.env);
     match &launch.outputs {
         RunOutputs::Files { stdout, stderr } => {
             let made = |path: &PathBuf| {

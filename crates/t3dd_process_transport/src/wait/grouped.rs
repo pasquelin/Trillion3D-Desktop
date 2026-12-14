@@ -33,9 +33,10 @@ pub(crate) enum EndWay {
 /// What woke the thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Woken {
-    /// Every leader in flight is to be asked (the other Unix systems than Linux).
+    /// Every leader in flight is to be asked (the other Unix systems than Linux, after a byte).
     pub(crate) every: bool,
-    /// Nothing was read: no byte on the pair, no leader ready (a delay that passed).
+    /// Nothing was read: no byte on the pair, no leader ready (a delay that passed); for the tests.
+    #[cfg(test)]
     pub(crate) quiet: bool,
 }
 
@@ -229,8 +230,11 @@ impl EndListener {
                 }
             }
             let nudged = self.drain();
+            #[cfg(not(test))]
+            let _nudged = nudged;
             Ok(Woken {
                 every: false,
+                #[cfg(test)]
                 quiet: !nudged && ready.is_empty(),
             })
         }
@@ -242,9 +246,11 @@ impl EndListener {
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
+            // No byte, no end: a delay that passed asks no leader.
             let nudged = self.drain();
             Ok(Woken {
-                every: signals.way == EndWay::Grouped,
+                every: nudged && signals.way == EndWay::Grouped,
+                #[cfg(test)]
                 quiet: !nudged,
             })
         }
@@ -296,7 +302,7 @@ pub(crate) fn leader_ended(pid: Pid) -> io::Result<bool> {
             WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
         )
     })?;
-    Ok(answer.is_some_and(|status| status.exited() || status.killed() || status.dumped()))
+    Ok(answer.is_some_and(|status| is_end(&status)))
 }
 
 /// Waits for the end of the leader `pid` without reaping it, blocked: the wait of a thread per
@@ -315,7 +321,7 @@ pub(crate) fn wait_end_blocking(pid: Pid) -> io::Result<()> {
                 WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
             )
         })?;
-        if answer.is_some_and(|status| status.exited() || status.killed() || status.dumped()) {
+        if answer.is_some_and(|status| is_end(&status)) {
             return Ok(());
         }
         let _freeze_taken = rustix::io::retry_on_intr(|| {
@@ -325,4 +331,10 @@ pub(crate) fn wait_end_blocking(pid: Pid) -> io::Result<()> {
             )
         });
     }
+}
+
+/// Whether an answer of a wait without reaping is an end: the leader exited, was killed or dumped;
+/// a leader frozen by a signal, which macOS answers too, is not ended.
+fn is_end(status: &rustix::process::WaitIdStatus) -> bool {
+    status.exited() || status.killed() || status.dumped()
 }

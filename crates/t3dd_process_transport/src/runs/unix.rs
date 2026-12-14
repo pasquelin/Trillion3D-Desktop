@@ -15,13 +15,12 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal};
 
-use super::{RunDeadline, Shared, StopAsk, ToolRunEnd, ToolRunId, launch_refused};
+use super::{
+    RunDeadline, Shared, StopAsk, Table, ToolRunEnd, ToolRunId, WAIT_THREAD, launch_refused,
+};
 use crate::locked;
 use crate::tree::TreeHeld;
 use crate::wait::grouped::{self, EndListener, EndSignals, EndWay, Watch};
-
-/// Fixed (format): the name of the one thread that waits for every end.
-const WAIT_THREAD: &str = "tool-runs-wait";
 
 /// Fixed (format): the start of the name of a thread of a launch, followed by its number.
 const RUN_THREAD: &str = "tool-runs-wait-";
@@ -104,12 +103,7 @@ impl Backend {
         let (signals, alone) = match born {
             Ok(born) => born,
             Err(error) => {
-                shared.end_now(
-                    run,
-                    ToolRunEnd::NotLaunched {
-                        reason: format!("the wait of the ends was not made: {error}"),
-                    },
-                );
+                shared.end_now(run, ToolRunEnd::wait_not_made(&error));
                 return;
             }
         };
@@ -306,18 +300,21 @@ fn wait_alone(shared: &Shared, alone: &Alone, signals: &EndSignals) {
 }
 
 /// The life of the thread of every end: waits for an end, a nudge or the nearest deadline; stops
-/// the trees past their deadline; ends each leader ended. At the destruction, stops and reaps
-/// every tree, then joins the threads of a launch.
+/// the trees past their deadline; ends each leader ended, its reaping made outside the lock of the
+/// table. At the destruction, stops and reaps every tree, then joins the threads of a launch.
 fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListener, alone: &Alone) {
     let mut ready = Vec::new();
     let mut ended = Vec::new();
+    let mut finished: Vec<(ToolRunId, Run, io::Result<()>)> = Vec::new();
+    let mut outcomes: Vec<(ToolRunId, ToolRunEnd)> = Vec::new();
+    let mut timeout = None;
     loop {
-        let timeout = nearest_deadline(shared);
         // A refused wait asks every leader again; it never holds a deadline.
         let woken = listener
             .wait(signals, timeout, &mut ready)
             .unwrap_or(grouped::Woken {
                 every: true,
+                #[cfg(test)]
                 quiet: false,
             });
         #[cfg(test)]
@@ -345,11 +342,10 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
                 && at <= now
             {
                 live.tree.stop_whole();
-                live.stopped = Some(ToolRunEnd::TimedOut {
-                    waited_ms: u64::try_from(now.duration_since(live.started).as_millis())
-                        .unwrap_or(u64::MAX),
-                    setting: deadline.setting,
-                });
+                live.stopped = Some(ToolRunEnd::timed_out(
+                    now.duration_since(live.started),
+                    deadline,
+                ));
             }
         }
         ended.clear();
@@ -371,7 +367,6 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
                 }
             }
         }
-        let mut any = false;
         for &run in &ended {
             let Some(live) = table.run_mut(run) else {
                 continue;
@@ -384,12 +379,24 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
                     Err(error) => Err(error),
                 },
             };
+            // Taken out, its place stays reserved until its end is kept.
             if let Some(live) = table.take_run(run) {
-                let outcome = finish(signals, live, end);
-                table.end(run, outcome);
-                any = true;
+                finished.push((run, live, end));
             }
         }
+        let any = !finished.is_empty();
+        if any {
+            // The last signal and the reaping, outside the lock: the caller is never held by them.
+            drop(table);
+            for (run, live, end) in finished.drain(..) {
+                outcomes.push((run, finish(signals, live, end)));
+            }
+            table = locked(&shared.table);
+            for (run, outcome) in outcomes.drain(..) {
+                table.end(run, outcome);
+            }
+        }
+        timeout = nearest_deadline(&mut table);
         drop(table);
         if any {
             shared.wake.wake();
@@ -398,8 +405,7 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
 }
 
 /// The delay until the nearest deadline of a launch not stopped yet: none without one.
-fn nearest_deadline(shared: &Shared) -> Option<Duration> {
-    let mut table = locked(&shared.table);
+fn nearest_deadline(table: &mut Table) -> Option<Duration> {
     let now = Instant::now();
     table
         .runs_mut()
@@ -422,9 +428,7 @@ fn finish(signals: &EndSignals, mut live: Run, end: io::Result<()>) -> ToolRunEn
     match (live.stopped.take(), reaped) {
         (Some(stopped), _) => stopped,
         (None, Ok(status)) => ToolRunEnd::Exited { status },
-        (None, Err(error)) => ToolRunEnd::NotLaunched {
-            reason: format!("the end of the program could not be read: {error}"),
-        },
+        (None, Err(error)) => ToolRunEnd::unreadable(&error),
     }
 }
 
