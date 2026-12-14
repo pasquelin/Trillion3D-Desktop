@@ -134,6 +134,10 @@ t3dd_base::error_codes! {
     pub MAIN_THREAD_GIVEN = "module.main_thread_given";
     /// The main thread no longer waits for a loop: the engine stops.
     pub MAIN_THREAD_GONE = "module.main_thread_gone";
+    /// A work of the background refused: the module holds as many works as
+    /// `module.background_per_module` allows, posted and not taken back yet. Its ends come at its
+    /// next service; or raise the setting. The work is dropped.
+    pub BACKGROUND_BUSY = "module.background_busy";
 }
 
 #[cfg(test)]

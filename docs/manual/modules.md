@@ -17,6 +17,7 @@ A module is a crate that exposes `pub static MODULE`, whose type implements
 | `settings_changed` | at the service point | one of its sets of settings changed |
 | `settings_waiting` | at the service point, after `settings_changed` | a value of one of its settings waits for the reload of one of its resources, or of the module, or waits no more; optional |
 | `facts_changed` | at the service point | a fact it reads changed; a family is told by the pattern declared (`platform.a11y.*`), never by the name of a member |
+| `background_done` | at the service point, before `serve` | a work of the background it posted ended (see « Working in the background »); optional |
 | `serve` | at the service point | its service was asked, by one of its threads or one of its commands, or the instant it gave to be served again has passed (`service_due`) |
 | `trim` | at the service point | gives back what it keeps in reserve |
 | `stop` | at the service point | gives back what it took; it never waits |
@@ -147,6 +148,91 @@ One loop passes the door per engine: a second `give` is refused with
 `module.main_thread_given`, and a `give` once the engine stops with `module.main_thread_gone`.
 No door means the conductor kept the main thread (no window profile, or `window` off at the
 start): your module cannot run its loop in this process.
+
+## Working in the background
+
+A calculation that takes long and owns its data — the compilation of a plan of the images,
+the building of a batch of meshes, the decoding of a file received — does not belong at the
+service point, where it would delay the next image. Post it as a work of the background:
+
+```rust
+use t3dd_module::{BackgroundContext, BackgroundStep, BackgroundWork, JobPriority, JobTraits};
+
+struct Compile {
+    input: Vec<u32>,
+    output: Option<u64>,
+}
+
+impl BackgroundWork for Compile {
+    fn step(&mut self, _ctx: &BackgroundContext<'_>) -> BackgroundStep {
+        self.output = Some(self.input.iter().map(|value| u64::from(*value)).sum());
+        BackgroundStep::Done
+    }
+}
+
+let traits = JobTraits {
+    priority: JobPriority::Normal,
+    blocking: false,
+    indivisible: true,
+};
+let ticket = opener.spawn_background(Box::new(Compile { input, output: None }), traits)?;
+```
+
+The engine plays it on its workers, never during the work of an image on a worker of the image,
+and never in the service point. When it ends, the module is asked for its service — even when
+the engine rests — and `background_done` receives it at the next service point, before `serve`:
+
+```rust
+fn background_done(&mut self, done: BackgroundDone, ctx: &mut ServiceContext<'_>) {
+    if let BackgroundEnd::Finished(work) = done.end {
+        let work: Box<dyn core::any::Any> = work;
+        if let Ok(compiled) = work.downcast::<Compile>() {
+            self.plan = compiled.output;
+        }
+    }
+}
+```
+
+The work is its own result: you take it back in its type, without a copy.
+
+- **What a work receives.** Only what you gave it, and its context: `is_cancelled`,
+  `should_yield`, `publish_progress` and `scratch`. Never the world, the settings, the state of
+  your module, nor its opener or outbox. A work must be `Sync`, so the compiler refuses one that
+  holds the opener or the outbox. Give it a copy of its input, or a value frozen and shared to
+  read by an `Arc`; never the running state of your module behind a lock. It may hold a
+  `ServiceRequester`.
+- **A work in steps or in one piece.** A work that gives way returns `Continue` when
+  `should_yield` says so, and goes on at its next step from where it stopped. A calculation that
+  cannot be cut is declared `indivisible`: it does everything in one step, and the engine plays
+  it only on its workers of service, never on a worker of the image. When the engine runs
+  without workers of service (`task.service_workers = 0`), the thread of the conductor plays
+  it, between two runs of the image only. If the runs overlap without a gap, the step can wait
+  without end: `module.background.list` shows it `queued`, its age growing. A step already
+  begun when a run opens can delay the next image until it ends.
+- **Priority.** `Interactive` when a person waits for its end, `Normal` otherwise, `Background`
+  for a work that may pause when the machine saves energy or heats. `blocking` for a work that
+  reads or writes files.
+- **How it ends.** `Finished(work)`: it answered `Done`. `Cancelled(work)`: you cancelled it
+  (`cancel_background(ticket)`), or `module.background.cancel` did; you get back what it holds,
+  possibly half done, never `Finished`, even if it answered `Done` after the cancel or panicked
+  after it. `Interrupted`: a step panicked, or the engine let it go as it stopped; the work is
+  dropped.
+- **Everything else happens in `background_done`.** Post the next work, open, publish a fact:
+  at the service point, with the opener your running state keeps.
+- **The end of a life.** When your module stops, panics or is switched off, its works are
+  cancelled and their ends dropped; no end of a life is ever handed to the next one. A work
+  already in its step finishes it first: the stop never waits for it.
+- **How many.** A module holds at most `module.background_per_module` works posted and not taken
+  back yet (16 by default). Past it, `spawn_background` is refused with
+  `module.background_busy` and the work is dropped: take the ends at the next service, gather
+  your pieces in one work in steps, or raise the setting.
+
+`module.background.list` lists the works of each module — or of the one named — with their
+ticket, name, priority, age, state (`queued`, `running`, `paused`, or `ended` while the end waits
+for the next service point) and progress. `module.background.cancel` cancels one by its module and
+its ticket (`case`, `sequence`), as the module would. `module.status` counts, for each module,
+the works held and the ends not taken yet, and, for the host, the works posted, refused,
+interrupted, dropped, and the ends handed one service point later because their case was busy.
 
 ## Keeping a handle out of the world
 

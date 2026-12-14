@@ -13,6 +13,14 @@
 //! hold no place of the cap of the blocking tasks, then the blocking ones, which each hold one.
 //! Their takes, the release of a place of that cap, and the sleep of a waited worker follow the
 //! order of point 5 (h) of that amendment, written here once.
+//!
+//! The shelf of the indivisible steps (amendment 70, `core.md` amendment 88) is taken by the
+//! workers of service at any time and never by a frame worker; without a worker of service, by
+//! an attached participant while no run of a frame band is open (`indivisible_open`); by a thread
+//! that waits on the service (`find_serving_service`), which takes every band of the service,
+//! while no run is open, workers of service or not. The reading of the runs and the take are two
+//! steps: a run opened between them finds the step begun, which it may wait for (the open gap of
+//! amendment 39 point 6).
 
 use core::sync::atomic::{Ordering, fence};
 
@@ -108,6 +116,7 @@ impl Seeker {
                     // (c)), at its own class, after the blocking tasks of service.
                     .or_else(|| waited_for_service(shared, Some(Releaser::of(self.occupant))))
                     .or_else(|| self.band(shared, Band::Deferred, false))
+                    .or_else(|| self.shelf_held(shared, Shelf::Indivisible))
                     .or_else(|| self.blocking(shared, Band::Deferred, true))
                     .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
             }
@@ -138,6 +147,21 @@ impl Seeker {
                 if serves_service() {
                     self.band(shared, Band::Service, false)
                         .or_else(|| self.band(shared, Band::Deferred, false))
+                        .or_else(|| {
+                            // The shelf looked at first: almost always empty, it costs one load,
+                            // never the read of the runs nor the barrier of a pop. A thread that
+                            // waits on the service (`capped` off) takes every band of the
+                            // service, workers of service or not, out of a run only.
+                            if shared.globals.is_empty(Shelf::Indivisible) {
+                                return None;
+                            }
+                            let open = if capped {
+                                indivisible_open(shared)
+                            } else {
+                                no_run_open(shared)
+                            };
+                            open.then(|| self.shelf(shared, Shelf::Indivisible)).flatten()
+                        })
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                         // What was posted for the workers of service before they went
                         // (amendment 24 point 11), or what they leave waiting: never left
@@ -224,6 +248,16 @@ impl Seeker {
             band: shelf.band(),
             blocking: false,
         })
+    }
+
+    /// The shelf `shelf`, as `shelf`, looked at first: an empty shelf costs two loads, never the
+    /// barrier of a pop on an empty queue.
+    #[inline]
+    fn shelf_held(&self, shared: &Shared, shelf: Shelf) -> Option<Found> {
+        if shared.globals.is_empty(shelf) {
+            return None;
+        }
+        self.shelf(shared, shelf)
     }
 
     /// A blocking task of `band`; `capped`, when a place of blocking task is free once the
@@ -581,6 +615,41 @@ pub(crate) fn waited_leaves(shared: &Shared, counted_free: bool) {
     }
 }
 
+/// Whether an attached participant takes the shelf of the indivisible steps now: no worker of
+/// service exists — one takes it at any time —, and no run of a frame band is open: the reading
+/// `runs_open == 0` of `between_runs`, without the flag `task.frame_helps_background`, which rules
+/// the frame workers alone (amendment 70 point 1, `core.md` amendment 88 point 1).
+#[inline]
+pub(crate) fn indivisible_open(shared: &Shared) -> bool {
+    shared.family_size(Family::Service) == 0 && no_run_open(shared)
+}
+
+/// Whether no run of a frame band is open: the one reading of `runs_open` an indivisible step is
+/// taken by, outside the workers of service.
+#[inline]
+fn no_run_open(shared: &Shared) -> bool {
+    shared.runs_open.load(Ordering::SeqCst) == 0
+}
+
+/// Whether someone takes the shelf of the indivisible steps now: a worker of service, at any
+/// time, or, without any, an attached participant while no run of a frame band is open
+/// (`indivisible_open`). Read by the post of such a step, after its barrier, and by the sleep.
+#[inline]
+pub(crate) fn indivisible_takeable(shared: &Shared) -> bool {
+    indivisible_takeable_by(
+        shared.family_size(Family::Service),
+        shared.runs_open.load(Ordering::SeqCst),
+    )
+}
+
+/// The rule of `indivisible_takeable` on the two values it reads — the workers of service, the
+/// runs of a frame band open —, written once: the engine reads them on its atomics, the model of
+/// the wakes (`wake_model.rs`) on the checker's.
+#[inline]
+pub(crate) const fn indivisible_takeable_by(service_workers: u32, runs_open: u32) -> bool {
+    service_workers > 0 || runs_open == 0
+}
+
 /// Whether the frame workers take background work now: allowed, and no run of a frame band
 /// open.
 #[inline]
@@ -704,6 +773,11 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             // The shelf of steps, at any time (amendment 21 point 7): the workers of service
             // take it; without them, an attached participant.
             if !shared.globals.is_empty(Shelf::DeferredForFrame) {
+                return only_workers;
+            }
+            // The indivisible steps: the workers of service at any time; without them, an
+            // attached participant while no run is open — the close of the last run wakes it.
+            if !shared.globals.is_empty(Shelf::Indivisible) && indivisible_takeable(shared) {
                 return only_workers;
             }
             let running = shared.running_blocking.load(Ordering::SeqCst);

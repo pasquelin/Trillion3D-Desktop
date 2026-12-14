@@ -133,6 +133,16 @@ pub struct ChannelListEntry {
     /// Whether no consumer takes it: what its module writes is thrown when its slot is free
     /// again.
     pub without_consumer: bool,
+    /// The values it received at the last step handed over that wrote it.
+    pub values_last_step: u64,
+    /// The values its writers lost for want of room, each repaired by a complete publication at
+    /// the next step.
+    pub values_lost: u64,
+    /// The reserves of the cases of its writers, made at their plans.
+    pub cases_grown: u64,
+    /// The times its writers had to run again: a resume that went back, a round never handed
+    /// over, a loss.
+    pub rounds_redone: u64,
 }
 
 /// What `frame.channel.list` answers.
@@ -245,6 +255,7 @@ pub(crate) fn channel_list(board: &OutputBoard) -> ChannelList {
                 .filter(|listed| listed.view.channels.contains(ChannelRank::of(view.rank)))
                 .map(|listed| u32::from(listed.place))
                 .collect();
+            let tally = registry.tally(view.rank);
             ChannelListEntry {
                 rank: u32::from(view.rank),
                 name: view.name.as_str().to_owned(),
@@ -252,8 +263,72 @@ pub(crate) fn channel_list(board: &OutputBoard) -> ChannelList {
                 module: view.module.0.to_owned(),
                 without_consumer: takers.is_empty(),
                 consumers: takers,
+                values_last_step: tally.values_last_step,
+                values_lost: tally.values_lost,
+                cases_grown: tally.cases_grown,
+                rounds_redone: tally.rounds_redone,
             }
         })
         .collect();
     ChannelList { channels }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_alloc::declare_account;
+    use t3dd_base::test_support::name_key;
+
+    use super::channel_list;
+    use crate::conductor::{OutputBoard, WakeHandle};
+    use crate::settings::OutputBoardSettings;
+
+    /// `frame.channel.list` says, for each channel, the values of its last step handed over, the
+    /// values its writers lost, the reserves of their cases and the rounds they ran again.
+    #[test]
+    fn the_channel_list_says_the_values_of_the_last_step() {
+        let board = OutputBoard::new(
+            WakeHandle::of_current_thread(),
+            t3dd_base::MonotonicClock::start(),
+            0,
+            &OutputBoardSettings::default(),
+        );
+        let Ok(account) = declare_account("test.frame.channel_list") else {
+            panic!("an account");
+        };
+        let registry = board.channels();
+        let module = t3dd_base::ModuleName("frame_test");
+        let (Ok(quiet), Ok(busy)) = (
+            registry.declare::<u32>(name_key("quiet"), module, account),
+            registry.declare::<u32>(name_key("busy"), module, account),
+        ) else {
+            panic!("two channels");
+        };
+        let rank = busy.rank().raw();
+        registry.note_values_last_step(rank, 12);
+        registry.note_values_last_step(rank, 7);
+        registry.note_lost(rank, 3);
+        registry.note_grown(rank, 2);
+        registry.note_redone(rank);
+        let list = channel_list(&board);
+        let columns: Vec<(u32, u64, u64, u64, u64)> = list
+            .channels
+            .iter()
+            .map(|entry| {
+                (
+                    entry.rank,
+                    entry.values_last_step,
+                    entry.values_lost,
+                    entry.cases_grown,
+                    entry.rounds_redone,
+                )
+            })
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                (u32::from(quiet.rank().raw()), 0, 0, 0, 0),
+                (u32::from(rank), 7, 3, 2, 1)
+            ]
+        );
+    }
 }
