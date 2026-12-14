@@ -298,8 +298,8 @@ fn copy_link(path: &Path, _target: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TemporaryDirectory;
     use crate::build_time::layout::TARGET_DIRECTORY;
+    use crate::test_support::TemporaryDirectory;
     use crate::workspace::DEFAULT_BUILD_FOLDER;
 
     #[test]

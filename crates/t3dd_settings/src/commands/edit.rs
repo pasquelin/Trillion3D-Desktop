@@ -63,9 +63,8 @@ use crate::commands::session::{
 };
 use crate::decl::Source;
 use crate::file::{
-    AUTHOR_EXTENSION,
-    FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, SettingsText,
-    migrate_player_file, read_settings_text,
+    AUTHOR_EXTENSION, FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat,
+    SettingsText, migrate_player_file, read_settings_text,
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};

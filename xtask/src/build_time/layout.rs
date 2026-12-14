@@ -607,7 +607,9 @@ mod tests {
         assert!(layout.path(&layout.build).is_dir());
         // Git ignores the build directory, and with it everything a measure puts there.
         assert_eq!(
-            directory.read(&format!("{DEFAULT_BUILD_FOLDER}/{DEFAULT_BUILD_SUBDIRECTORY}/.gitignore"))?,
+            directory.read(&format!(
+                "{DEFAULT_BUILD_FOLDER}/{DEFAULT_BUILD_SUBDIRECTORY}/.gitignore"
+            ))?,
             IGNORE_TEXT
         );
         assert!(crate::provenance::tree_changes(directory.path())?.is_empty());
@@ -771,7 +773,10 @@ mod tests {
         assert!(!measure.exists());
 
         // Under the other name, a directory a measure did not create is left alone.
-        directory.write(&format!("{DEFAULT_BUILD_FOLDER}/{DEFAULT_BUILD_SUBDIRECTORY}/cold.deleting/mine"), "");
+        directory.write(
+            &format!("{DEFAULT_BUILD_FOLDER}/{DEFAULT_BUILD_SUBDIRECTORY}/cold.deleting/mine"),
+            "",
+        );
         assert!(matches!(
             layout.claim(),
             Err(Error::ForeignDirectory { .. })

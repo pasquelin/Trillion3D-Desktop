@@ -600,7 +600,11 @@ mod with_files {
         };
         assert_eq!(
             (row.source.as_str(), row.format.as_str(), row.state),
-            ("all_projects", t3dd_settings::AUTHOR_EXTENSION_NAME, FileState::Read)
+            (
+                "all_projects",
+                t3dd_settings::AUTHOR_EXTENSION_NAME,
+                FileState::Read
+            )
         );
         assert!(
             !row.fingerprint.is_empty() && row.errors.is_empty(),

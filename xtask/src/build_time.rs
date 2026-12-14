@@ -872,12 +872,12 @@ mod tests {
     use std::path::MAIN_SEPARATOR_STR;
 
     use super::fixture::{LEAF_SOURCE, fixture, options};
+    use super::layout::TARGET_DIRECTORY;
     use super::*;
     use crate::error::FailureOutput;
     use crate::process;
     use crate::provenance;
     use crate::test_support::{self, TemporaryDirectory};
-    use super::layout::TARGET_DIRECTORY;
     use crate::workspace::DEFAULT_BUILD_FOLDER;
 
     /// Where the measures of the fixture go when no directory is named, from its root.
@@ -1435,7 +1435,12 @@ mod tests {
         directory.write(&format!("{DEFAULT_BUILD_FOLDER}/compiled.rlib"), "one");
         directory.write("elsewhere/survivor.rlib", "one");
         let units = [
-            builder::unit_of_file(directory.path().join(DEFAULT_BUILD_FOLDER).join("compiled.rlib")),
+            builder::unit_of_file(
+                directory
+                    .path()
+                    .join(DEFAULT_BUILD_FOLDER)
+                    .join("compiled.rlib"),
+            ),
             builder::unit_of_file(directory.path().join("elsewhere/survivor.rlib")),
         ];
         let mut watch = Watch::start(&units);
@@ -1444,7 +1449,10 @@ mod tests {
         layout::remove_if_present(&target)?;
         watch.rebuilt_since_last_look();
         // The build writes the first file again, and leaves the survivor alone.
-        directory.write(&format!("{DEFAULT_BUILD_FOLDER}/compiled.rlib"), "one, again");
+        directory.write(
+            &format!("{DEFAULT_BUILD_FOLDER}/compiled.rlib"),
+            "one, again",
+        );
         let rebuilt = watch.rebuilt_since_last_look();
         assert_eq!(rebuilt, [0].into());
         assert!(matches!(
@@ -1510,10 +1518,7 @@ mod tests {
                 other => panic!("expected a failed build, got {other:?}"),
             }
             // The copy and what was built are gone; the logs and the marker stay.
-            let measure_directory = directory
-                .path()
-                .join(MEASURES)
-                .join(kind.name());
+            let measure_directory = directory.path().join(MEASURES).join(kind.name());
             assert!(measure_directory.join("logs").is_dir());
             assert!(!measure_directory.join("workspace").exists());
             assert!(!measure_directory.join(TARGET_DIRECTORY).exists());
@@ -1659,22 +1664,22 @@ mod tests {
         );
         assert_eq!(
             tree("target"),
-            native(&format!("{MEASURES}/fresh-tree/fresh/<n>/{TARGET_DIRECTORY}"))
+            native(&format!(
+                "{MEASURES}/fresh-tree/fresh/<n>/{TARGET_DIRECTORY}"
+            ))
         );
         // The trees of the trials are gone with the directory of the measure.
-        assert!(
-            !directory
-                .path()
-                .join(MEASURES)
-                .join("fresh-tree")
-                .exists()
-        );
+        assert!(!directory.path().join(MEASURES).join("fresh-tree").exists());
 
         // A tree seeded with the build directory of a tree already built.
         let mut cold = options_with_kept(Measure::Cold)?;
         cold.trials = NonZeroUsize::MIN;
         measure(&directory, &cold)?;
-        let built = directory.path().join(MEASURES).join("cold").join(TARGET_DIRECTORY);
+        let built = directory
+            .path()
+            .join(MEASURES)
+            .join("cold")
+            .join(TARGET_DIRECTORY);
         let mut seeded = two_trials(Measure::FreshTree)?;
         seeded.seed = Seed::Clone(built.clone());
         seeded.keep_build_directory = true;
