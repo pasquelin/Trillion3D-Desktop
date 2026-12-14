@@ -70,18 +70,11 @@ const TOPICS_ID: &str = "t3dd:topics";
 /// See [`ARGS_ID`].
 const AFTER_ID: &str = "t3dd:after";
 
-/// Fixed (structure): the exit status of `done` or `unchanged` (§3.12.1).
-pub(crate) const STATUS_DONE: u8 = 0;
-/// Fixed (structure): the exit status of a command that failed.
-pub(crate) const STATUS_FAILED: u8 = 1;
-/// Fixed (structure): the exit status of a command line not understood.
-pub(crate) const STATUS_USAGE: u8 = 2;
-/// Fixed (structure): the exit status of a call refused.
-pub(crate) const STATUS_REFUSED: u8 = 3;
-/// Fixed (structure): the exit status of the link: no host, a link broken, no answer in time.
-pub(crate) const STATUS_LINK: u8 = 4;
-/// Fixed (structure): the exit status of a lot that went on past a failed step.
-pub(crate) const STATUS_PARTIAL: u8 = 5;
+// The exit statuses of the terminal (§3.12.1), those of every program of the engine.
+pub(crate) use t3dd_base::exit_status::{
+    DONE as STATUS_DONE, FAILED as STATUS_FAILED, LINK as STATUS_LINK, PARTIAL as STATUS_PARTIAL,
+    REFUSED as STATUS_REFUSED, USAGE as STATUS_USAGE,
+};
 
 /// Fixed (structure): the words of the terminal that follow the events of topics, and the command
 /// they call again (§3.12.1: `t3dd events follow --topics …`, `event.read` called again with

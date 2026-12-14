@@ -23,6 +23,7 @@ mod args;
 mod build_setting;
 mod choice_table;
 mod error;
+pub mod exit_status;
 mod extension;
 mod field_path;
 mod flags;

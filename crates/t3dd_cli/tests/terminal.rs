@@ -15,13 +15,9 @@ use t3dd_engine::test_support::launch_arguments;
 /// The program built for the tests.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
 
-/// Fixed (test): the exit statuses of the terminal (docs/design/commandes.md §3.12.1): done, a
-/// command line not understood, the link.
-const STATUS_DONE: u8 = 0;
-/// See [`STATUS_DONE`].
-const STATUS_USAGE: u8 = 2;
-/// See [`STATUS_DONE`].
-const STATUS_LINK: u8 = 4;
+// The exit statuses of the terminal (docs/design/commandes.md §3.12.1): done, a command line not
+// understood, the link.
+use t3dd_base::exit_status::{DONE as STATUS_DONE, LINK as STATUS_LINK, USAGE as STATUS_USAGE};
 
 /// Runs `t3dd` in `folder` with `words`, its private folder `folder/run`, `input` on its standard
 /// input.

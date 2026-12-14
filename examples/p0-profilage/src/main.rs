@@ -58,12 +58,9 @@ const CAPTURE_TOOL: &str = "tracy-capture";
 const INSTRUMENTATION_FEATURE: &str = "instrumentation";
 const PROFILING_PROFILE: &str = "profiling";
 
-/// Fixed (standard): the exit status of a run that could not start a worker thread, the
-/// general failure of a program.
-const EXIT_RUN_FAILED: u8 = 1;
-/// Fixed (standard): the exit status of a command line this program does not understand, the
-/// misuse of a command as the shells give it.
-const EXIT_USAGE: u8 = 2;
+// The exit statuses of a run that could not start a worker thread, and of a command line this
+// program does not understand: those of every program of the engine.
+use t3dd_base::exit_status::{FAILED as EXIT_RUN_FAILED, USAGE as EXIT_USAGE};
 
 /// Fixed (format): the width of the column of the options in the list `--help` prints, the
 /// longest option of the column and two spaces.
