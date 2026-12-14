@@ -33,8 +33,11 @@ t3dd launch path/to/p1-simulation
 `launch` asks the scope `admin` (it runs a program you choose); it waits at most
 `cli.call_timeout_ms` for the host to announce itself, looking every `cli.launch_look_ms`. The
 host outlives the tool; while the tool runs, it waits for the end of each host it launched, so
-that none stays behind as a process of the tool's. A host started through another program (`cargo
-run …`) is not recognised yet: launch the program of the host itself.
+that none stays behind as a process of the tool's. The program may be a launcher that starts the
+host in turn (`t3dd launch cargo --args '{"args": ["run", "-p", "p1-simulation"]}'`): on Linux and macOS
+the launched program leads a group of its own, the host is recognised by that group, and a host
+that does not announce itself in time is stopped with the whole group. Under Windows, launch the
+program of the host itself.
 
 A private folder that cannot be read is said at once (`command.io_failed`), never taken for a
 folder without hosts.
@@ -131,7 +134,8 @@ it as a local server. The agent sees the catalogue merged: the commands of the h
 the tool.
 
 A stop signal (Ctrl-C, or `SIGTERM`) closes the tool's gate, cuts the calls it relays, and ends
-the bridge at once, whatever the agent still sends; a host it launched is asked to stop. A signal
+the bridge at once, whatever the agent still sends; a host it launched is asked to stop, and
+stopped with its launcher's group when it does not answer. A signal
 the launcher of the tool ignores (`nohup`) stays ignored.
 
 An agent is read-only by default: `mcp.grants` grants it `observe` only. Every call is judged by

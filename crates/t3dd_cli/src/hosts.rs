@@ -178,13 +178,56 @@ pub(crate) fn not_reached(asked: &str) -> CommandError {
     )
 }
 
-/// A host launched as a child of the tool, and its announcement.
+/// A host launched as a child of the tool, and its announcement. The child is the program
+/// launched, in a group of its own under Unix: the host itself, or a launcher (`cargo run`)
+/// whose child the host is, in the same group.
 #[derive(Debug)]
 pub struct LaunchedHost {
-    /// The process of the host.
+    /// The process launched: the host, or its launcher.
     pub child: Child,
-    /// What it announced.
+    /// What the host announced.
     pub announcement: HostAnnouncement,
+}
+
+impl LaunchedHost {
+    /// Stops the host and whatever launched it: the whole group of the child under Unix, the
+    /// child elsewhere; then waits for the end of the child.
+    pub fn stop(mut self) {
+        stop_tree(&mut self.child);
+    }
+}
+
+/// Stops `child` and its group (Unix: the group the child leads, while the child is not reaped,
+/// so that its number aims at no other process), then reaps it.
+fn stop_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // `ESRCH`, no one left in the group, changes nothing: the child is reaped below.
+        let _sent = rustix::process::kill_process_group(
+            rustix::process::Pid::from_child(child),
+            rustix::process::Signal::KILL,
+        );
+    }
+    let _stopped = child.kill();
+    let _awaited = child.wait();
+}
+
+/// Whether the process `pid` of an announcement is the host `child` launched: the child itself,
+/// or, under Unix, a process of the group the child leads (a host started by a launcher).
+fn launched_by(pid: u32, child: u32) -> bool {
+    if pid == child {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        let group = i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .and_then(|pid| rustix::process::getpgid(Some(pid)).ok());
+        group.is_some_and(|group| u32::try_from(group.as_raw_nonzero().get()).ok() == Some(child))
+    }
+    #[cfg(not(unix))]
+    false
 }
 
 /// The refusal of a program that could not be launched.
@@ -206,8 +249,10 @@ static NOT_ANNOUNCED: MessageTemplate = MessageTemplate::checked(
 /// Launches `program` with `arguments` as a child of the tool, its standard input closed and
 /// its standard output sent to the error stream of the tool (which a server of MCP keeps for its
 /// channel), and waits for its announcement in `dir`, looking every `look` until `wait` has
-/// passed. A host that ends or does not announce itself in time is stopped; a private folder that
-/// cannot be read stops it at once.
+/// passed. Under Unix the child leads a group of its own: a host it launches in turn (`cargo
+/// run …`) is in that group, and is recognised by it. A host that ends or does not announce
+/// itself in time is stopped, with its group; a private folder that cannot be read stops it at
+/// once.
 ///
 /// # Errors
 ///
@@ -228,21 +273,24 @@ pub fn launch_host(
             vec![("program", shown.clone()), ("why", why)],
         )
     };
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(arguments)
         .stdin(Stdio::null())
-        .stdout(Stdio::from(io::stderr()))
+        .stdout(Stdio::from(io::stderr()));
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command
         .spawn()
         .map_err(|error| not_launched(error.to_string()))?;
     let pid = child.id();
     let started = Instant::now();
-    // Stopped and awaited: no host is left behind without an announcement.
-    let stop = |child: &mut Child| {
-        let _stopped = child.kill();
-        let _awaited = child.wait();
-    };
+    // Stopped with its group and awaited: no host is left behind without an announcement.
+    let stop = stop_tree;
     loop {
-        let found = match announced_hosts_where(dir, |_, announcement| announcement.pid == pid) {
+        let found = match announced_hosts_where(dir, |_, announcement| {
+            launched_by(announcement.pid, pid)
+        }) {
             Ok(hosts) => hosts.into_iter().find(|host| host.reachable),
             Err(error) => {
                 stop(&mut child);

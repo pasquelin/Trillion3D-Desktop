@@ -12,7 +12,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
-use std::process::{Child, ExitCode};
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
@@ -993,7 +993,7 @@ fn serve_mcp(
     let cli = locked(&context.cli).clone();
     let settings = locked(&context.mcp).clone();
     let identity = identity_of(&cli, false);
-    let mut launched: Option<(Child, HostAnnouncement)> = None;
+    let mut launched: Option<LaunchedHost> = None;
     let (remote, no_host) = match launch {
         Some((program, arguments)) => {
             let dir = context.private_dir.clone().unwrap_or_default();
@@ -1004,13 +1004,11 @@ fn serve_mcp(
                 cli.call_timeout(),
                 cli.launch_look(),
             ) {
-                Ok(LaunchedHost {
-                    child,
-                    announcement,
-                }) => {
+                Ok(host) => {
                     let remote =
-                        RemoteHost::attach(announcement.clone(), identity, cli.call_timeout()).ok();
-                    launched = Some((child, announcement));
+                        RemoteHost::attach(host.announcement.clone(), identity, cli.call_timeout())
+                            .ok();
+                    launched = Some(host);
                     (remote, None)
                 }
                 Err(refused) => {
@@ -1101,17 +1099,22 @@ fn serve_mcp(
     };
     gate.close();
     host.close();
-    if let Some((mut child, announcement)) = launched {
+    if let Some(host) = launched {
         // The host launched for this client stops with it, asked on a connection of its own (the
-        // tool's were cut); killed when it does not answer.
-        let asked_to_stop =
-            RemoteHost::attach(announcement, identity_of(&cli, false), cli.call_timeout())
-                .and_then(|remote| remote.call(&ClientCall::new(ENGINE_STOP, "{}")))
-                .is_ok();
-        if !asked_to_stop {
-            let _killed = child.kill();
+        // tool's were cut); stopped with its group when it does not answer, and awaited.
+        let asked_to_stop = RemoteHost::attach(
+            host.announcement.clone(),
+            identity_of(&cli, false),
+            cli.call_timeout(),
+        )
+        .and_then(|remote| remote.call(&ClientCall::new(ENGINE_STOP, "{}")))
+        .is_ok();
+        if asked_to_stop {
+            let mut child = host.child;
+            let _ended = child.wait();
+        } else {
+            host.stop();
         }
-        let _ended = child.wait();
     }
     match outcome {
         Ok(()) => STATUS_DONE,

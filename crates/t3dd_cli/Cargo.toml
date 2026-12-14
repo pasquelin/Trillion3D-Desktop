@@ -61,6 +61,10 @@ t3dd_command = { path = "../t3dd_command", features = ["federation", "test-suppo
 # gates and stops the trees of its federated calls before it ends (core.md amendment 74 point 14).
 [target.'cfg(unix)'.dependencies]
 signal-hook = { workspace = true }
+# The group of a host launched through a launcher (`cargo run`): read to recognise the host
+# (`getpgid`), and stopped whole (`kill_process_group`); `t3dd_process_transport` holds the tree
+# of a call and kills it when the call ends, while a host launched outlives the tool.
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

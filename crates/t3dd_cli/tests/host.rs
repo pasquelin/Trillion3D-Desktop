@@ -219,3 +219,48 @@ fn a_read_only_bridge_relays_no_change_through_what_a_call_holds() -> Outcome {
     );
     Ok(())
 }
+
+/// A host started by a launcher — here a shell that runs it as its child, as `cargo run` does —
+/// is recognised by the group of the launcher, and stopped with that group: no process of the
+/// host lives after (B5).
+#[cfg(unix)]
+#[test]
+fn a_host_launched_by_a_launcher_is_found_and_stopped_with_its_group() -> Outcome {
+    let folder = TestFolder::new("cli-host-launcher");
+    let mut words = vec![
+        std::ffi::OsString::from("-c"),
+        // Not the last command of the shell: it runs the host as its child, never in its place.
+        std::ffi::OsString::from(r#""$0" "$@"; exit $?"#),
+        host_program()?.as_os_str().to_owned(),
+    ];
+    words.extend(
+        arguments(folder.path(), &[])?
+            .into_iter()
+            .map(std::ffi::OsString::from),
+    );
+    let dir = folder.path().join("run").join("t3dd");
+    let launched = t3dd_cli::launch_host(
+        Path::new("/bin/sh"),
+        &words,
+        &dir,
+        TEST_WAIT_LIMIT,
+        Duration::from_millis(10),
+    )
+    .map_err(|refused| refused.to_string())?;
+    assert_ne!(
+        launched.announcement.pid,
+        launched.child.id(),
+        "the host is the child of the launcher"
+    );
+    let transport = launched.announcement.transport.clone();
+    assert!(t3dd_link::answers(&transport));
+    launched.stop();
+    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        !t3dd_link::answers(&transport)
+    });
+    assert!(
+        gone,
+        "the host still answers once its launcher's group is stopped"
+    );
+    Ok(())
+}
