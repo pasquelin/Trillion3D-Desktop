@@ -201,8 +201,12 @@ fn fallback_dir(_root: &Path) -> Option<PathBuf> {
 
 /// Makes `dir` in 0700 when it is missing, then checks that it is a folder of the user alone,
 /// in 0700, not a link.
+///
+/// # Errors
+///
+/// The folder cannot be made or read, or it is not the user's alone.
 #[cfg(unix)]
-pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
+pub fn make_private(dir: &Path) -> Result<(), LinkError> {
     use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 
     match fs::DirBuilder::new().mode(PRIVATE_DIR_MODE).create(dir) {
@@ -229,14 +233,22 @@ pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
 
 /// Makes `dir` when it is missing: its protection is that of the profile of the user, which
 /// nothing here reads (§3.9.1).
+///
+/// # Errors
+///
+/// The folder cannot be made.
 #[cfg(not(unix))]
-pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
+pub fn make_private(dir: &Path) -> Result<(), LinkError> {
     fs::create_dir_all(dir).map_err(LinkError::io("making the private folder"))
 }
 
 /// Writes `bytes` in a new file at `path`, readable by the user alone; a file left there by a
 /// process gone with the same number is replaced.
-pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LinkError> {
+///
+/// # Errors
+///
+/// The file cannot be made, written or made to last; a file cut short is removed.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LinkError> {
     remove_if_there(path).map_err(LinkError::io("removing an old file of the host"))?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
