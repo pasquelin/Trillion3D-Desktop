@@ -8571,6 +8571,14 @@ latence de plus. Le statut et le bloc « Validation » ne changent pas.
 
 **État de l'art (DEC-313)** : ce paragraphe renvoie aux sources de `reglages.md` amendement 61, paragraphe « État de l'art » (vérifié sur internet le 2026-12-14 : une assertion de compilation, `static_assertions` 1.1.0 ; la comparaison constante de deux textes, `const-str` 1.1.0) ; rien de propre à la couche GPU n'y ajoute. **Défauts évités** : D14, D16 ; les autres sans objet.
 
+**Amendement 66, « La charge d'un événement, écrite une fois : `EventWords` »** — **à valider (relecture en cours)** (2026-12-14 ; écrit par l'implémenteur de `lot/doublons-43-charge-evenements`, parti de `develop` à `c01245411`, pour la chasse aux doublons (décision du mainteneur : réunir les dix types de la charge d'un événement) ; numéro vérifié libre le 2026-12-14 sur `develop`, sur toutes les branches locales et dans tous les arbres de travail ; jumeau de `commandes.md` amendement 100, qui dit le type commun, la liste des dix copies, l'état de l'art (DEC-313) et le changement des noms vus par MCP, et de `presentation.md` amendement 38 ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur, commande ni dépendance neufs, aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **`GpuEventWords` (`gpu.event_words`) est retiré** (`crates/t3dd_gpu/src/commands/memory.rs`) ; `gpu.memory.pressure_changed`, `gpu.memory.trimmed` et `gpu.epoch_stalled` nomment `t3dd_command::EventWords` (`event.words`), la charge commune de tous les sujets (`commandes.md` amendement 100). Ce que l'amendement 10 (ligne 200) et l'amendement 26 (point 2) disaient du type `GpuEventWords` vaut pour `EventWords` : la disposition des six mots de chaque sujet, que disait sa documentation, est gardée en commentaire à côté des trois sujets | §9 |
+| 2 | **Ce qui change de visible** : le nom du schéma de la charge des trois sujets, `gpu.event_words` → `event.words` ; les mots ne changent pas. **Coût** : aucun | §9 |
+| 3 | **Essai** : `the_topics_of_the_module_enter_the_registry` (`crates/t3dd_gpu/src/module/tests.rs`) attend `event.words` | — |
+
 
 ## 16. Validation
 

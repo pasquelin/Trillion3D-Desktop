@@ -13,7 +13,7 @@ pub(crate) use window::{STATE_RESOURCE, WINDOW_RESOURCES, WindowState};
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+        Applied, CommandError, ControlCtx, EventWords, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
     use super::display::{DisplayEntry, DisplayList};
@@ -441,91 +441,84 @@ mod set {
         })
     }
 
-    /// The words of an event of a window: `{slot, generation, value, 0, 0, 0}`, the value being,
-    /// for `window.resized`, the width high and the height low; for `window.moved`, x high and y
-    /// low; for `window.focus_changed`, `window.occlusion_changed` and
-    /// `window.visibility_changed`, 1 or 0; for `window.display_changed`, the key of the display,
-    /// 0 for none of the list; 0 otherwise. For the events of the displays:
-    /// `{changed, displays now, 0, 0, 0, 0}`.
-    #[t3dd_command::command_result]
-    #[reflect(name = "window.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct WindowEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
+    // The words of the events of a window, payload `EventWords`: `{slot, generation, value, 0,
+    // 0, 0}`, the value being, for `window.resized`, the width high and the height low; for
+    // `window.moved`, x high and y low; for `window.focus_changed`, `window.occlusion_changed` and
+    // `window.visibility_changed`, 1 or 0; for `window.display_changed`, the key of the display, 0
+    // for none of the list; 0 otherwise. For the events of the displays: `{changed, displays now,
+    // 0, 0, 0, 0}`.
 
     /// A window was created by the main thread.
     #[event_topic(name = "window.created")]
-    pub(crate) type Created = WindowEventWords;
+    pub(crate) type Created = EventWords;
 
     /// A window was destroyed, its surface first.
     #[event_topic(name = "window.destroyed")]
-    pub(crate) type Destroyed = WindowEventWords;
+    pub(crate) type Destroyed = EventWords;
 
     /// The size of the inner area of a window changed.
     #[event_topic(name = "window.resized")]
-    pub(crate) type Resized = WindowEventWords;
+    pub(crate) type Resized = EventWords;
 
     /// A window moved.
     #[event_topic(name = "window.moved")]
-    pub(crate) type Moved = WindowEventWords;
+    pub(crate) type Moved = EventWords;
 
     /// A window took or lost the focus.
     #[event_topic(name = "window.focus_changed")]
-    pub(crate) type FocusChanged = WindowEventWords;
+    pub(crate) type FocusChanged = EventWords;
 
     /// A window was hidden from sight, or came back.
     #[event_topic(name = "window.occlusion_changed")]
-    pub(crate) type OcclusionChanged = WindowEventWords;
+    pub(crate) type OcclusionChanged = EventWords;
 
     /// A window was shown or hidden.
     #[event_topic(name = "window.visibility_changed")]
-    pub(crate) type VisibilityChanged = WindowEventWords;
+    pub(crate) type VisibilityChanged = EventWords;
 
     /// How a window takes the screen changed.
     #[event_topic(name = "window.mode_changed")]
-    pub(crate) type ModeChanged = WindowEventWords;
+    pub(crate) type ModeChanged = EventWords;
 
     /// The player asked to close a window; under `window.close_policy = stop`, the engine stops.
     #[event_topic(name = "window.close_requested")]
-    pub(crate) type CloseRequested = WindowEventWords;
+    pub(crate) type CloseRequested = EventWords;
 
     /// Displays appeared.
     #[event_topic(name = "window.display.added")]
-    pub(crate) type DisplayAdded = WindowEventWords;
+    pub(crate) type DisplayAdded = EventWords;
 
     /// Displays went away.
     #[event_topic(name = "window.display.removed")]
-    pub(crate) type DisplayRemoved = WindowEventWords;
+    pub(crate) type DisplayRemoved = EventWords;
 
     /// Displays changed.
     #[event_topic(name = "window.display.changed")]
-    pub(crate) type DisplayChanged = WindowEventWords;
+    pub(crate) type DisplayChanged = EventWords;
 
     /// The display the system gives a window changed.
     ///
     /// Its words carry the key of the new one, 0 for none of the list.
     #[event_topic(name = "window.display_changed")]
-    pub(crate) type WindowDisplayChanged = WindowEventWords;
+    pub(crate) type WindowDisplayChanged = EventWords;
 
     /// The system took the surface of a window back.
     ///
     /// Android in the background: the surface went before the window was given back to the
     /// system; the window is kept.
     #[event_topic(name = "window.surface_revoked")]
-    pub(crate) type SurfaceRevoked = WindowEventWords;
+    pub(crate) type SurfaceRevoked = EventWords;
 
     /// The system gave the surface of a window back: a surface is made again for it.
     #[event_topic(name = "window.surface_restored")]
-    pub(crate) type SurfaceRestored = WindowEventWords;
+    pub(crate) type SurfaceRestored = EventWords;
 
     /// The surface of a window was slow to go.
     ///
     /// The wait went past `window.surface_release_warn_ms`, and goes on, without a cut. Its words
     /// carry the wait so far, in milliseconds: a fault to correct.
     #[event_topic(name = "window.surface_release_slow")]
-    pub(crate) type SurfaceReleaseSlow = WindowEventWords;
+    pub(crate) type SurfaceReleaseSlow = EventWords;
 
     /// The topics, in the order of the ranks of `crate::facts::Topic`.
     pub(crate) const TOPICS: &[&str] = &[

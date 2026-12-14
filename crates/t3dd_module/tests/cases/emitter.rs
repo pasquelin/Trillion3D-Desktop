@@ -13,9 +13,8 @@ use super::common::{
 };
 use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_command::{
-    CommandSet, EVENT_PAYLOAD_WORDS, InvocationId, Registry, RegistryBuilder, TopicDecl,
+    CommandSet, EVENT_PAYLOAD_WORDS, EventWords, InvocationId, Registry, RegistryBuilder, TopicDecl,
 };
-use t3dd_module::commands::ModuleEventWords;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
     ServiceContext, TopicEmitter, codes,
@@ -26,7 +25,7 @@ use t3dd_reflect::Reflected;
 static PLUGGED: TopicDecl = TopicDecl {
     name: "emits.plugged",
     summary: "A device of the tests was plugged in.",
-    payload: <ModuleEventWords as Reflected>::TYPE_DESC,
+    payload: <EventWords as Reflected>::TYPE_DESC,
 };
 
 /// The sets of commands of the emitting modules: one topic, no command.
@@ -40,7 +39,7 @@ static EMITS_SET: CommandSet = CommandSet {
 static ELSEWHERE_PLUGGED: TopicDecl = TopicDecl {
     name: "elsewhere.plugged",
     summary: "A device of the tests was plugged in elsewhere.",
-    payload: <ModuleEventWords as Reflected>::TYPE_DESC,
+    payload: <EventWords as Reflected>::TYPE_DESC,
 };
 
 /// The set of commands of the other module.

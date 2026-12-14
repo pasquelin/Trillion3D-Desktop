@@ -85,7 +85,7 @@ fn unknown_device() -> CommandError {
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+        Applied, CommandError, ControlCtx, EventWords, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
     use super::inject::{SimulateArgs, SimulateResult};
@@ -278,18 +278,11 @@ mod set {
         })
     }
 
-    /// The words of an event of the domain: for `input.device.added` and
-    /// `input.device.removed`, `{slot, generation, producer, at_ns, lost, 0}`; for
-    /// `input.ring_overflowed`, `{producer, since, total, at_ns, 0, 0}`. A producer is its
-    /// number: 0 the window, 1 GameController, 2 the gamepads, 3 the raw input, 5 + n the
-    /// producer n of the kit of a console.
-    #[t3dd_command::command_result]
-    #[reflect(name = "input.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct InputEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
+    // The words of the events of the domain, payload `EventWords`: for `input.device.added` and
+    // `input.device.removed`, `{slot, generation, producer, at_ns, lost, 0}`; for
+    // `input.ring_overflowed`, `{producer, since, total, at_ns, 0, 0}`. A producer is its number: 0
+    // the window, 1 GameController, 2 the gamepads, 3 the raw input, 5 + n the producer n of the
+    // kit of a console.
 
     /// A device was attached: the boundary handed its attach over, or said it lost.
     ///
@@ -299,7 +292,7 @@ mod set {
     /// fit its ring and the boundary said the attach itself, at its own instant, 0 otherwise;
     /// then 0.
     #[event_topic(name = "input.device.added")]
-    pub(crate) type DeviceAdded = InputEventWords;
+    pub(crate) type DeviceAdded = EventWords;
 
     /// A device left: the boundary confirmed its detach, and its slot is free.
     ///
@@ -307,7 +300,7 @@ mod set {
     /// when its detach record did not fit its ring and the boundary gave the detach back
     /// itself, at its own instant, 0 otherwise; then 0.
     #[event_topic(name = "input.device.removed")]
-    pub(crate) type DeviceRemoved = InputEventWords;
+    pub(crate) type DeviceRemoved = EventWords;
 
     /// Records of a producer did not fit its ring.
     ///
@@ -316,7 +309,7 @@ mod set {
     /// started, and the instant the module told it; `input.status` gives the same count at any
     /// time.
     #[event_topic(name = "input.ring_overflowed")]
-    pub(crate) type RingOverflowed = InputEventWords;
+    pub(crate) type RingOverflowed = EventWords;
 }
 
 #[cfg(test)]

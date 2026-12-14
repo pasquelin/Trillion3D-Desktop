@@ -3864,7 +3864,7 @@ mod objects_served {
                 .topic_decls()
                 .find(|(decl, _)| decl.name == name)
                 .map(|(decl, _)| decl.payload.stable_name);
-            assert_eq!(payload, Some("gpu.event_words"), "{name}");
+            assert_eq!(payload, Some("event.words"), "{name}");
         }
         Ok(())
     }

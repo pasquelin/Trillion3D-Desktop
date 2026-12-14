@@ -1110,7 +1110,7 @@ impl MemoryGroup {
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+        Applied, CommandError, ControlCtx, EventWords, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
     use super::{
@@ -1240,21 +1240,14 @@ mod set {
         })
     }
 
-    /// The words of an event of the domain `gpu`, six, those not said 0: for
-    /// `gpu.memory.pressure_changed`, `{pressure, budget_bytes, bytes, used_read, 0, 0}`, the
-    /// pressure 0 normal, 1 warning, 2 critical, `bytes` the memory in use as the system says
-    /// it when `used_read` is 1, else what the engine took itself; for `gpu.memory.trimmed`,
-    /// `{given_back_bytes, refused_blocks, by_command, 0, 0, 0}`, `by_command` 0 for the trim of
-    /// a critical pressure and 1 for the trims of `gpu.memory.trim`; for `gpu.epoch_stalled`,
-    /// `{epoch, open_batches, open_background, held_ms, kind, 0}`, `kind` 0 for a delay of the
-    /// batches of an image and 1 for a delay of background batches.
-    #[t3dd_command::command_result]
-    #[reflect(name = "gpu.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct GpuEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
+    // The words of the events of the domain `gpu`, payload `EventWords`, six, those not said 0:
+    // for `gpu.memory.pressure_changed`, `{pressure, budget_bytes, bytes, used_read, 0, 0}`, the
+    // pressure 0 normal, 1 warning, 2 critical, `bytes` the memory in use as the system says it
+    // when `used_read` is 1, else what the engine took itself; for `gpu.memory.trimmed`,
+    // `{given_back_bytes, refused_blocks, by_command, 0, 0, 0}`, `by_command` 0 for the trim of a
+    // critical pressure and 1 for the trims of `gpu.memory.trim`; for `gpu.epoch_stalled`,
+    // `{epoch, open_batches, open_background, held_ms, kind, 0}`, `kind` 0 for a delay of the
+    // batches of an image and 1 for a delay of background batches.
 
     /// The pressure of the memory of the device changed.
     ///
@@ -1263,7 +1256,7 @@ mod set {
     /// what classed it — the memory in use as the system says it, or, while it does not, what
     /// the engine took itself; `gpu.memory.status` says the same at any time.
     #[event_topic(name = "gpu.memory.pressure_changed")]
-    pub(crate) type PressureChanged = GpuEventWords;
+    pub(crate) type PressureChanged = EventWords;
 
     /// Empty blocks of the device's own heaps, or the bytes of its grown upload ring, were given
     /// back.
@@ -1277,7 +1270,7 @@ mod set {
     /// event even when no block was given back, and a return the realization refused counts
     /// nothing.
     #[event_topic(name = "gpu.memory.trimmed")]
-    pub(crate) type Trimmed = GpuEventWords;
+    pub(crate) type Trimmed = EventWords;
 
     /// An epoch of the device was held past its delay.
     ///
@@ -1289,7 +1282,7 @@ mod set {
     /// `gpu.epoch.stall_ms` after another while images pass, with or without a destruction
     /// waiting; `gpu.status` says the same under `epochs`.
     #[event_topic(name = "gpu.epoch_stalled")]
-    pub(crate) type EpochStalled = GpuEventWords;
+    pub(crate) type EpochStalled = EventWords;
 
     /// Give back now the empty blocks of the device's own heaps; answers what was given back.
     ///

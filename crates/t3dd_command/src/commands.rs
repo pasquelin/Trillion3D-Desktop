@@ -74,7 +74,7 @@ mod declared {
 
     use crate::codes;
     use crate::context::{ControlCtx, EditCtx, JobCtx, ObserveCtx, PersistCtx};
-    use crate::decl::{Applied, CommandDecl, HandlerResult, JobStep, Plan};
+    use crate::decl::{Applied, CommandDecl, EventWords, HandlerResult, JobStep, Plan};
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
     use crate::history::{OpenDocuments, UndoRequest, selective_blocked, unknown_document};
@@ -2752,77 +2752,67 @@ mod declared {
         Ok(plan)
     }
 
-    /// The payload of an event of the foundation: words, read by the command its topic
-    /// names.
-    #[crate::command_result]
-    #[reflect(name = "event.words_payload", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct WordsPayload {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// A job moved forward: its ratio and its stage.
     #[event_topic(name = "job.progress")]
-    type JobProgress = WordsPayload;
+    type JobProgress = EventWords;
 
     /// A job ended.
     #[event_topic(name = "job.finished")]
-    type JobFinished = WordsPayload;
+    type JobFinished = EventWords;
 
     /// A job paused: it keeps its progress, and runs again at `job.resume`.
     #[event_topic(name = "job.paused")]
-    type JobPaused = WordsPayload;
+    type JobPaused = EventWords;
 
     /// A paused job runs again, from the progress it kept.
     #[event_topic(name = "job.resumed")]
-    type JobResumed = WordsPayload;
+    type JobResumed = EventWords;
 
     /// The history of a document changed.
     #[event_topic(name = "history.changed")]
-    type HistoryChanged = WordsPayload;
+    type HistoryChanged = EventWords;
 
     /// Old steps left under the bound.
     #[event_topic(name = "history.trimmed")]
-    type HistoryTrimmed = WordsPayload;
+    type HistoryTrimmed = EventWords;
 
     /// The catalogue changed: a reload.
     #[event_topic(name = "command.catalog_changed")]
-    type CatalogChanged = WordsPayload;
+    type CatalogChanged = EventWords;
 
     /// A command was applied.
     #[event_topic(name = "command.applied")]
-    type CommandApplied = WordsPayload;
+    type CommandApplied = EventWords;
 
     /// A command waits for a person.
     #[event_topic(name = "confirmation.requested")]
-    type ConfirmationRequested = WordsPayload;
+    type ConfirmationRequested = EventWords;
 
     /// A confirmation was resolved, `{token, outcome}`: only 1 approves; 0 refused, 2 expired.
     ///
     /// Outcome 3: withdrawn by the end or the stop of the replay that made the request.
     #[event_topic(name = "confirmation.resolved")]
-    type ConfirmationResolved = WordsPayload;
+    type ConfirmationResolved = EventWords;
 
     /// A gesture closed, and why.
     #[event_topic(name = "gesture.closed")]
-    type GestureClosed = WordsPayload;
+    type GestureClosed = EventWords;
 
     /// An interrupted write was completed or rolled back.
     #[event_topic(name = "persist.write_resumed")]
-    type WriteResumed = WordsPayload;
+    type WriteResumed = EventWords;
 
     /// A player entered a world.
     #[event_topic(name = "play.player.added")]
-    type PlayerAdded = WordsPayload;
+    type PlayerAdded = EventWords;
 
     /// A player left a world.
     #[event_topic(name = "play.player.removed")]
-    type PlayerRemoved = WordsPayload;
+    type PlayerRemoved = EventWords;
 
     /// Events were lost before they could be read.
     #[event_topic(name = "event.gap")]
-    type EventGap = WordsPayload;
+    type EventGap = EventWords;
 
     /// Export the calls of this source as a script that replays them, or write it to a path.
     #[command(

@@ -12,7 +12,7 @@ pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+        Applied, CommandError, ControlCtx, EventWords, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
     use super::status::{
@@ -182,15 +182,6 @@ mod set {
         })
     }
 
-    /// The words of an event of an output: `{slot, generation, first, second, 0, 0}`.
-    #[t3dd_command::command_result]
-    #[reflect(name = "present.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct OutputEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// An output failed.
     ///
     /// Its words: the window (its slot, its generation), then its cause by number (the rank of
@@ -198,7 +189,7 @@ mod set {
     /// `present.status` says), then the restarts counted, then `present.output.max_restarts`,
     /// then 1 when a restart follows.
     #[event_topic(name = "present.output_failed")]
-    pub(crate) type OutputFailed = OutputEventWords;
+    pub(crate) type OutputFailed = EventWords;
 
     /// An output started again.
     ///
@@ -206,7 +197,7 @@ mod set {
     /// as `present.output_failed` gives it, then the restarts counted, then every restart since
     /// it was made, then 1 for a restart after a failure and 0 for one asked from outside.
     #[event_topic(name = "present.output_restarted")]
-    pub(crate) type OutputRestarted = OutputEventWords;
+    pub(crate) type OutputRestarted = EventWords;
 
     /// The capabilities of an output read again changed.
     ///
@@ -214,7 +205,7 @@ mod set {
     /// then the bits of the headroom of its display now as a 32-bit float, 0 when the display
     /// does not say it.
     #[event_topic(name = "present.hdr_changed")]
-    pub(crate) type HdrChanged = OutputEventWords;
+    pub(crate) type HdrChanged = EventWords;
 
     /// The mode in service of an output changed.
     ///
@@ -223,5 +214,5 @@ mod set {
     /// of the display, 2 no signal of the display, 3 neither a signal nor the mailbox, 4 not
     /// carried by the surface); `present.status` says both by name.
     #[event_topic(name = "present.mode_changed")]
-    pub(crate) type ModeChanged = OutputEventWords;
+    pub(crate) type ModeChanged = EventWords;
 }

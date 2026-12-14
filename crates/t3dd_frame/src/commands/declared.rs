@@ -4,9 +4,9 @@
 
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
-    ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
-    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET,
-    SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameStatus, OUTPUT_ACTIVITY_RELEASED,
+    OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET, SourceEntry, StatusArgs,
+    TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
 
 #[t3dd_command::command_set]
@@ -16,7 +16,7 @@ mod set {
 
     use t3dd_base::TrackId;
     use t3dd_collections::NameId;
-    use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
+    use t3dd_command::{CommandError, ControlCtx, EventWords, NoArgs, ObserveCtx, Plan, published};
 
     use super::super::board::{
         ConductorCycle, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts,
@@ -718,40 +718,33 @@ mod set {
         })
     }
 
-    /// The words of an event of the domain, as the reader of events gives them: for
-    /// `frame.output_activity_released`, `{output, holder, module, holds, cause}`, the holder and
-    /// the module by their number of name, the cause 0 `key_dropped`, 1 `module_stopped`, 2
-    /// `command`, 3 `stage_removed`; for `frame.output_added`, `{output, generation, name}`, the
-    /// name by its number of name; for `frame.output_removed`, `{output, generation, cause}`, the
-    /// cause 0 `lease_dropped`, 1 `conductor_closed`.
-    #[t3dd_command::command_result]
-    #[reflect(name = "frame.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct FrameEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
+    // The words of the events of the domain, payload `EventWords`: for
+    // `frame.output_activity_released`, `{output, holder, module, holds, cause}`, the holder and the
+    // module by their number of name, the cause 0 `key_dropped`, 1 `module_stopped`, 2 `command`, 3
+    // `stage_removed`; for `frame.output_added`, `{output, generation, name}`, the name by its
+    // number of name; for `frame.output_removed`, `{output, generation, cause}`, the cause 0
+    // `lease_dropped`, 1 `conductor_closed`.
 
     /// The holds of a place of activity of an output stage ended at once.
     ///
     /// Its stage, its holder, its module, the holds it had, and why: its key dropped, its module
     /// stopped, a reset by command, or its stage removed.
     #[event_topic(name = "frame.output_activity_released")]
-    pub type OutputActivityReleased = FrameEventWords;
+    pub type OutputActivityReleased = EventWords;
 
     /// An output stage was added, before the loop or at the request of a module.
     ///
     /// Its place, the generation of its place, and its name: a place left by a stage that was
     /// removed is taken again with a generation one higher.
     #[event_topic(name = "frame.output_added")]
-    pub type OutputAdded = FrameEventWords;
+    pub type OutputAdded = EventWords;
 
     /// An output stage was removed, once its image was home.
     ///
     /// Its place, the generation it held, and why: the lease of its module dropped, or the
     /// conductor closed.
     #[event_topic(name = "frame.output_removed")]
-    pub type OutputRemoved = FrameEventWords;
+    pub type OutputRemoved = EventWords;
 
     /// The arguments of `frame.status`.
     #[t3dd_command::command_args]

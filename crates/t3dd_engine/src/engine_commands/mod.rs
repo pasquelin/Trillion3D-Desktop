@@ -307,7 +307,8 @@ mod set {
     use t3dd_alloc::FactOrigin;
     use t3dd_base::{RawHandle, TickIndex};
     use t3dd_command::{
-        CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, codes as command_codes, published,
+        CommandError, ControlCtx, EventWords, NoArgs, ObserveCtx, Plan, codes as command_codes,
+        published,
     };
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
@@ -318,12 +319,11 @@ mod set {
 
     use super::codes::CodeTable;
     use super::forms::{
-        EngineEventWords, EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry,
-        ErrorListArgs, ErrorListResult, JournalChannelEntry, JournalChannelList,
-        JournalClearResult, JournalLine, JournalReadArgs, JournalReadResult, MemoryFactEntry,
-        MemoryInfoResult, MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList,
-        MemoryTagListArgs, NameEntry, NameGetArgs, NameGetResult, NameStatusResult,
-        ProfilingStatusResult,
+        EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry, ErrorListArgs,
+        ErrorListResult, JournalChannelEntry, JournalChannelList, JournalClearResult, JournalLine,
+        JournalReadArgs, JournalReadResult, MemoryFactEntry, MemoryInfoResult,
+        MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList, MemoryTagListArgs,
+        NameEntry, NameGetArgs, NameGetResult, NameStatusResult, ProfilingStatusResult,
     };
     use super::{FoundationFacts, MULTIPLAYER_OPTIONS, StopAsk, composition, role_name};
 
@@ -869,7 +869,7 @@ mod set {
     /// 1 service), its place, the origin of the panic and the head of the hash of its message;
     /// then 0. The journal says it in clear, at the level `error`.
     #[event_topic(name = "engine.stopped_on_panic")]
-    pub type StoppedOnPanic = EngineEventWords;
+    pub type StoppedOnPanic = EventWords;
 }
 
 #[cfg(test)]

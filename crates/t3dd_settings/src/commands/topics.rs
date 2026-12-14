@@ -5,7 +5,7 @@
 //! its key in the registry, a file as the first bytes of the hash of its content; the client
 //! reads the rest by a command (`setting.get`, `setting.file.list`, `setting.fact.list`).
 
-use t3dd_command::{EVENT_PAYLOAD_WORDS, TopicDecl};
+use t3dd_command::{EVENT_PAYLOAD_WORDS, EventWords, TopicDecl};
 use t3dd_reflect::Reflected;
 
 use t3dd_base::TrackId;
@@ -19,18 +19,9 @@ use crate::registry::types::{Cause, SettingChanged};
 use crate::source::FileLayer;
 use crate::value::SettingValue;
 
-/// The words of an event of the domain, as the reader of events gives them; each topic says
-/// what they mean (`SettingChangedEvent::from_words` for `setting.changed`).
-#[t3dd_command::command_result]
-#[reflect(name = "setting.event_words", default)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SettingEventWords {
-    /// The words.
-    pub words: Vec<u64>,
-}
-
-/// The payload of every topic of the domain.
-const PAYLOAD: &t3dd_reflect::TypeDesc = <SettingEventWords as Reflected>::TYPE_DESC;
+/// The payload of every topic of the domain: its words, as the reader of events gives them;
+/// each topic says what they mean (`SettingChangedEvent::from_words` for `setting.changed`).
+const PAYLOAD: &t3dd_reflect::TypeDesc = <EventWords as Reflected>::TYPE_DESC;
 
 /// A setting changed its effective value: `{name, target?, source, cause, version,
 /// invocation, old?, new?}`, the former and the new value only for a scalar.

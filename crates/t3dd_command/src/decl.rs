@@ -776,6 +776,17 @@ pub struct TopicDecl {
     pub payload: &'static TypeDesc,
 }
 
+/// The payload of an event, of the foundation or of a module: its words, as the reader of
+/// events gives them (`EVENT_PAYLOAD_WORDS` at most). The topic says what each word means,
+/// or names the command that reads them; one type for every topic, so one schema.
+#[crate::command_result]
+#[reflect(name = "event.words", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventWords {
+    /// The words.
+    pub words: Vec<u64>,
+}
+
 /// The commands and topics of one module, or of the foundation.
 #[derive(Clone, Copy, Debug)]
 pub struct CommandSet {

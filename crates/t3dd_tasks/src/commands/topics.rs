@@ -32,20 +32,12 @@ use crate::graph::SuspendedSystem;
 use crate::participant::{Scheduler, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
 
-/// The words of an event of the domain, as the reader of events gives them: for
-/// `task.system_resumed`, `{slot, generation, node, name, module}`, the name and the module by
-/// the first eight bytes of the hash of their text; for `task.throttled` and
-/// `task.unthrottled`, `{ratio, age_ns, factor, level_ratio, main_thread}`, each real by its
-/// bits, 0 when absent, `main_thread` 0 unknown, 1 says no, 2 says yes.
-#[t3dd_command::command_result]
-#[reflect(name = "task.event_words", default)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct TaskEventWords {
-    /// The words.
-    pub words: Vec<u64>,
-}
-
-/// The words of one event.
+/// The words of one event, as the reader of events gives them in the payload `EventWords` of
+/// every topic of the domain: for `task.system_resumed`, `{slot, generation, node, name,
+/// module}`, the name and the module by the first eight bytes of the hash of their text; for
+/// `task.throttled` and `task.unthrottled`, `{ratio, age_ns, factor, level_ratio,
+/// main_thread}`, each real by its bits, 0 when absent, `main_thread` 0 unknown, 1 says no, 2
+/// says yes.
 type Words = [u64; EVENT_PAYLOAD_WORDS];
 
 /// The words of `task.system_resumed` for `system`.
