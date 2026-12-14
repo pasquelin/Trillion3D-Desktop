@@ -214,14 +214,18 @@ fn clock_settings_take_effect_as_declared() {
         let rate = Rate::whole(120);
         // At the next boundary of each track: the speed, the bounds of a variable step.
         let cases: [(&str, SettingValue, bool); 3] = [
-            ("frame.time_scale", SettingValue::Float(2.0), false),
             (
-                "frame.sim.variable.min_step_fraction",
+                FrameTimeSettings::TIME_SCALE_NAME,
+                SettingValue::Float(2.0),
+                false,
+            ),
+            (
+                FrameVariableStepSettings::MIN_STEP_FRACTION_NAME,
                 SettingValue::Unsigned(8),
                 true,
             ),
             (
-                "frame.sim.variable.max_step_ticks",
+                FrameVariableStepSettings::MAX_STEP_TICKS_NAME,
                 SettingValue::Unsigned(3),
                 true,
             ),
@@ -232,8 +236,8 @@ fn clock_settings_take_effect_as_declared() {
             served(&mut rig, &[main], start, 0..4);
             let clock = rig.home_lot(other).boundary.clock_settings();
             let taken = match name {
-                "frame.time_scale" => speed(&rig, other) == value.as_float(),
-                "frame.sim.variable.min_step_fraction" => {
+                FrameTimeSettings::TIME_SCALE_NAME => speed(&rig, other) == value.as_float(),
+                FrameVariableStepSettings::MIN_STEP_FRACTION_NAME => {
                     Some(u64::from(clock.min_step_fraction.get())) == value.as_unsigned()
                 }
                 _ => clock.max_step_ticks.map(u64::from) == value.as_unsigned(),
@@ -245,32 +249,32 @@ fn clock_settings_take_effect_as_declared() {
         // catching up, the steps pending, the steps per image.
         let reloaded: [(&str, u64, TrackClockSettings); 6] = [
             (
-                "frame.sim.catchup_span_ms",
+                FrameSimSettings::CATCHUP_SPAN_MS_NAME,
                 200,
                 clock_with(|clock| clock.catchup_span_ms = 200),
             ),
             (
-                "frame.sim.max_ticks_per_job",
+                FrameSimSettings::MAX_TICKS_PER_JOB_NAME,
                 4,
                 clock_with(|clock| clock.max_ticks_per_job = Some(4)),
             ),
             (
-                "frame.sim.max_backlog_ticks",
+                FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
                 30,
                 clock_with(|clock| clock.max_backlog_ticks = Some(30)),
             ),
             (
-                "frame.sim.backlog_lots",
+                FrameSimSettings::BACKLOG_LOTS_NAME,
                 4,
                 clock_with(|clock| clock.backlog_lots = 4),
             ),
             (
-                "frame.pipeline.max_pending_ticks",
+                FramePipelineSettings::MAX_PENDING_TICKS_NAME,
                 5,
                 clock_with(|clock| clock.max_pending_ticks = Some(5)),
             ),
             (
-                "frame.lockstep.substeps",
+                FrameLockstepSettings::SUBSTEPS_NAME,
                 3,
                 clock_with(|clock| clock.lockstep_substeps = Some(3)),
             ),
@@ -287,7 +291,7 @@ fn clock_settings_take_effect_as_declared() {
                 Some(wanted_limits),
                 "{name}"
             );
-            if name == "frame.lockstep.substeps" {
+            if name == FrameLockstepSettings::SUBSTEPS_NAME {
                 assert_eq!(sim.map(|sim| sim.clock.lockstep_substeps()), Some(3));
             }
             // Its own lot of service reloaded it, and the value runs.
@@ -297,7 +301,11 @@ fn clock_settings_take_effect_as_declared() {
                 Some(SettingValue::Unsigned(value)),
                 "{name}"
             );
-            assert_eq!(rig.conductor.status().clock_reloads_refused, 0, "{name}");
+            assert_eq!(
+                rig.conductor.status().events.clock_reloads_refused,
+                0,
+                "{name}"
+            );
         }
     });
 }
@@ -307,7 +315,7 @@ fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
     within(|| {
         // The steps per image of the second track set to 3 for it, where every track reads
         // `auto` (2 steps of 1/120 s per image of 1/60 s).
-        let name = "frame.lockstep.substeps";
+        let name = FrameLockstepSettings::SUBSTEPS_NAME;
         let (mut rig, main, other) = written(name, SettingValue::Unsigned(3), true);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
@@ -367,7 +375,7 @@ fn master_moved_with_a_reload_waiting() {
                 let index = service.registry().decl_index();
                 let entry = project_write(
                     index,
-                    "frame.sim.max_backlog_ticks",
+                    FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
                     SettingValue::Unsigned(30),
                     1,
                 );
@@ -386,7 +394,7 @@ fn master_moved_with_a_reload_waiting() {
         // The track paused paces nothing: the master follows its cadence, and the conductor rests.
         let at = rig.conductor.time();
         rig.settle(at);
-        assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
+        assert_eq!(rig.conductor.status().events.clock_reloads_refused, 1);
         // The main output, 30 images a second, becomes the phase master.
         image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
         assert_eq!(substeps_of(&rig, track), Some(4));
@@ -448,7 +456,7 @@ fn master_moved_with_steps_out() {
 fn slot_settings_wait_for_the_ring_reload() {
     within(|| {
         let (mut rig, main, other) = written(
-            "frame.pipeline.max_pending_ticks",
+            FramePipelineSettings::MAX_PENDING_TICKS_NAME,
             SettingValue::Unsigned(5),
             true,
         );
@@ -468,7 +476,7 @@ fn slot_settings_wait_for_the_ring_reload() {
         assert_ne!(before, Some(5));
         assert_eq!(pending(&rig, other), Some(5));
         assert!(service_lots(&rig, other) > served_before);
-        assert_eq!(rig.conductor.status().clock_reloads_refused, 0);
+        assert_eq!(rig.conductor.status().events.clock_reloads_refused, 0);
     });
 }
 
@@ -502,10 +510,13 @@ fn reloads_allocate_nothing(
             service.registry().decl_index(),
             &[
                 (
-                    "frame.pipeline.max_pending_ticks",
+                    FramePipelineSettings::MAX_PENDING_TICKS_NAME,
                     SettingValue::Unsigned(pending),
                 ),
-                ("frame.lockstep.substeps", SettingValue::Unsigned(substeps)),
+                (
+                    FrameLockstepSettings::SUBSTEPS_NAME,
+                    SettingValue::Unsigned(substeps),
+                ),
             ],
             round + 1,
         );
@@ -523,7 +534,7 @@ fn reloads_allocate_nothing(
             let held = limits(rig, track).map(|limits| u64::from(limits.max_pending_ticks));
             assert_eq!(held, Some(pending), "reload {round}");
             assert_eq!(
-                running(rig, track, "frame.lockstep.substeps"),
+                running(rig, track, FrameLockstepSettings::SUBSTEPS_NAME),
                 Some(SettingValue::Unsigned(substeps)),
                 "reload {round}"
             );
@@ -599,7 +610,7 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
 #[test]
 fn a_reload_said_leaves_with_the_first_main_lot_launched_after_a_refusal() {
     within(|| {
-        let name = "frame.pipeline.max_pending_ticks";
+        let name = FramePipelineSettings::MAX_PENDING_TICKS_NAME;
         let hold = Arc::new(AtomicBool::new(false));
         let (mut rig, main, other) = two_tracks_with(
             &SETS,
@@ -675,7 +686,7 @@ fn a_reload_said_leaves_with_the_first_main_lot_launched_after_a_refusal() {
 #[test]
 fn a_reload_is_running_once_the_ring_is_in_place() {
     within(|| {
-        let name = "frame.pipeline.max_pending_ticks";
+        let name = FramePipelineSettings::MAX_PENDING_TICKS_NAME;
         let (mut rig, main, other) = written(name, SettingValue::Unsigned(5), true);
         let start = rig.conductor.time();
         let five = Some(SettingValue::Unsigned(5));
@@ -769,9 +780,12 @@ fn stage_added_while_a_ring_reload_waits() {
         &SETS,
         |service| {
             let values = [
-                ("frame.sim.max_backlog_ticks", SettingValue::Unsigned(30)),
                 (
-                    "frame.pipeline.max_pending_ticks",
+                    FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
+                    SettingValue::Unsigned(30),
+                ),
+                (
+                    FramePipelineSettings::MAX_PENDING_TICKS_NAME,
                     SettingValue::Unsigned(5),
                 ),
             ];
@@ -791,7 +805,7 @@ fn stage_added_while_a_ring_reload_waits() {
     let at = rig.conductor.time();
     rig.settle(at);
     assert_eq!(
-        rig.conductor.status().clock_reloads_refused,
+        rig.conductor.status().events.clock_reloads_refused,
         1,
         "the reload waits"
     );
@@ -824,7 +838,12 @@ fn stage_added_while_a_ring_reload_is_out() {
     let served_before = service_lots(&rig, track);
     {
         let _held = Lift::holding(&hold);
-        write_project(&mut rig, "frame.pipeline.max_pending_ticks", 5, 1);
+        write_project(
+            &mut rig,
+            FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+            5,
+            1,
+        );
         // The lot of service of the main track reads the value that waits; the lot of service of
         // the track leaves with the reload, held before node S6 reserves its ring.
         serve_main(&mut rig, main, at);
@@ -942,7 +961,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
     let start = rig.conductor.time();
     play(&mut rig, start, 0..2);
     let before = limits(&rig, other);
-    let clock_reloads = |rig: &Rig| rig.conductor.status().clock_reloads;
+    let clock_reloads = |rig: &Rig| rig.conductor.status().events.clock_reloads;
     let reloaded_before = clock_reloads(&rig);
     let at = start.saturating_add(NanoDuration(2 * STEP_120));
     {
@@ -969,7 +988,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
     let reloads = service_lots(&rig, other) - home;
     let first = limits(&rig, other);
     served(&mut rig, &[main, other], start, 3..8);
-    let running = running(&mut rig, other, "frame.sim.backlog_lots")
+    let running = running(&mut rig, other, FrameSimSettings::BACKLOG_LOTS_NAME)
         .and_then(|value| value.as_unsigned())
         .unwrap_or(0);
     Written {
@@ -1028,9 +1047,6 @@ fn with_lots(lots: u32) -> CatchupLimits {
     clock_with(|clock| clock.backlog_lots = lots).catchup_limits(Rate::whole(120))
 }
 
-/// The setting the tests of a reload said while the main lot is out write, for the second track.
-const BACKLOG_LOTS: &str = "frame.sim.backlog_lots";
-
 /// A facade whose entries of the settings service go with the next lot of service of the main
 /// track, behind what the conductor says reloaded; a facade with nothing to serve otherwise.
 struct EntriesFacade {
@@ -1058,11 +1074,12 @@ impl ServiceSource for EntriesFacade {
     }
 }
 
-/// The file of the project `made` holding `value` for `BACKLOG_LOTS`, as `service` reads it.
+/// The file of the project `made` holding `value` for `frame.sim.backlog_lots`, as `service`
+/// reads it.
 fn backlog_lots_file(service: &SettingsService, value: u64, made: u64) -> SettingsEntry {
     project_write(
         service.registry().decl_index(),
-        BACKLOG_LOTS,
+        FrameSimSettings::BACKLOG_LOTS_NAME,
         SettingValue::Unsigned(value),
         made,
     )
@@ -1093,10 +1110,10 @@ struct SaidWhileOut<'a> {
 }
 
 /// A rig of two tracks served, whose lots of service wait while their holds are set: 4 is
-/// written to `BACKLOG_LOTS` of the second track, whose lot of service leaves with its reload,
-/// held; `before_out` is given the settings service at home, and the lot of service of the main
-/// track that reads what it pushed leaves, held; the reload of 4 comes back, said reloaded while
-/// that lot is out.
+/// written to `frame.sim.backlog_lots` of the second track, whose lot of service leaves with its
+/// reload, held; `before_out` is given the settings service at home, and the lot of service of the
+/// main track that reads what it pushed leaves, held; the reload of 4 comes back, said reloaded
+/// while that lot is out.
 fn reload_said_while_the_main_lot_is_out(
     holds: &ServiceHolds,
     before_out: impl FnOnce(&mut SettingsService),
@@ -1122,7 +1139,7 @@ fn reload_said_while_the_main_lot_is_out(
     let at = said.at;
     let rig = &mut said.rig;
     play(rig, start, 0..2);
-    write_project(rig, BACKLOG_LOTS, 4, 1);
+    write_project(rig, FrameSimSettings::BACKLOG_LOTS_NAME, 4, 1);
     let track_lots = service_lots(rig, track);
     said.track_held = Some(Lift::holding(&holds.track));
     serve_main(rig, main, at);
@@ -1165,15 +1182,21 @@ fn six_waits_for_its_reload(mut said: SaidWhileOut<'_>, facade: &mut EntriesFaca
     wait_for("one more lot of the main track, or 6 in force", || {
         cycle_with(&mut rig.conductor, &rig.scheduler, facade, at);
         (service_lots(rig, main) > main_lots && !rig.conductor.in_flight_of(main))
-            || running(rig, track, BACKLOG_LOTS) == six
+            || running(rig, track, FrameSimSettings::BACKLOG_LOTS_NAME) == six
     });
     assert!(facade.entries.is_empty(), "the facade gave its entries");
     assert_eq!(limits(rig, track), Some(with_lots(4)));
-    assert_ne!(running(rig, track, BACKLOG_LOTS), six);
+    assert_ne!(
+        running(rig, track, FrameSimSettings::BACKLOG_LOTS_NAME),
+        six
+    );
     said.track_held = None;
     served(rig, &[main, track], start, 3..8);
     assert_eq!(limits(rig, track), Some(with_lots(6)));
-    assert_eq!(running(rig, track, BACKLOG_LOTS), six);
+    assert_eq!(
+        running(rig, track, FrameSimSettings::BACKLOG_LOTS_NAME),
+        six
+    );
 }
 
 #[test]
@@ -1238,7 +1261,7 @@ fn a_value_told_again_unchanged_keeps_its_reloaded() {
         serve_main(rig, main, at);
         assert_eq!(limits(rig, track), Some(with_lots(4)));
         assert_eq!(
-            running(rig, track, BACKLOG_LOTS),
+            running(rig, track, FrameSimSettings::BACKLOG_LOTS_NAME),
             Some(SettingValue::Unsigned(4))
         );
         assert_eq!(service_lots(rig, track), track_lots);
@@ -1249,7 +1272,7 @@ fn a_value_told_again_unchanged_keeps_its_reloaded() {
 fn a_refused_reload_waits_for_the_next_lot_of_service() {
     // Alone: the refusal it counts in the journal is written by other tests of a waiting reload.
     within_alone(|| {
-        let name = "frame.sim.max_backlog_ticks";
+        let name = FrameSimSettings::MAX_BACKLOG_TICKS_NAME;
         let wanted: u32 = 30;
         let open = Arc::new(AtomicBool::new(false));
         let (mut rig, main, track) = two_tracks_with(
@@ -1281,7 +1304,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         let at = rig.conductor.time();
         rig.settle(at);
         // Refused: the world, the clock and the ring as they were; counted and said.
-        assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
+        assert_eq!(rig.conductor.status().events.clock_reloads_refused, 1);
         assert_eq!(limits(&rig, track), limits_before);
         assert_eq!(backlog(&mut rig), backlog_before);
         assert_eq!(slots(&rig), slots_before);
@@ -1292,7 +1315,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         rig.settle(at);
         assert!(limits(&rig, track).is_some_and(|limits| limits.max_backlog_ticks == wanted));
         assert_eq!(backlog(&mut rig), wanted);
-        assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
+        assert_eq!(rig.conductor.status().events.clock_reloads_refused, 1);
     });
 }
 
@@ -1306,7 +1329,7 @@ fn a_clock_setting_change_wakes_the_track_first() {
                 let index = service.registry().decl_index();
                 let entry = project_write(
                     index,
-                    "frame.sim.backlog_lots",
+                    FrameSimSettings::BACKLOG_LOTS_NAME,
                     SettingValue::Unsigned(4),
                     1,
                 );

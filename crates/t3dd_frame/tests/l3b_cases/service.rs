@@ -264,11 +264,17 @@ fn setting_due_opens_the_pass_on_time() {
         let (mut rig, main, other) = two_tracks_of(
             &sets,
             |service| {
-                for name in ["setting.fact_settle_ms", "setting.user_save_delay_ms"] {
+                for name in [
+                    t3dd_settings::RegistrySettings::FACT_SETTLE_MS_NAME,
+                    FileSettings::USER_SAVE_DELAY_MS_NAME,
+                ] {
                     let entry = named_session_write(name, SettingValue::Unsigned(1));
                     assert!(service.push(entry).is_ok());
                 }
-                let cores = FactSet::new().with("cpu.available_total", FactValue::Unsigned(4));
+                let cores = FactSet::new().with(
+                    t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL,
+                    FactValue::Unsigned(4),
+                );
                 assert!(service.push(SettingsEntry::Facts(cores)).is_ok());
             },
             None,
@@ -279,7 +285,10 @@ fn setting_due_opens_the_pass_on_time() {
         }
         serve_now(&mut rig, main);
         // A fact that gives cores back settles: its lot of service leaves when it is posed.
-        let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
+        let more = FactSet::new().with(
+            t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL,
+            FactValue::Unsigned(8),
+        );
         assert!(
             super::home_settings::home_settings(&mut rig)
                 .push(SettingsEntry::Facts(more))
@@ -430,7 +439,7 @@ fn service_respects_budget() {
             // Written in the file of the project, its only source.
             let index = service.registry().decl_index();
             let value = SettingValue::Unsigned(8);
-            let entry = project_write(index, "frame.service.budget_fraction", value, 1);
+            let entry = project_write(index, FrameServiceSettings::BUDGET_FRACTION_NAME, value, 1);
             assert!(service.push(entry).is_ok());
         };
         serve_settings(&mut rig, &registry, &[(main, "main")], &sets, prepare, None);
@@ -439,7 +448,11 @@ fn service_respects_budget() {
                 .main_service_load()
                 .map(|load| load.budget.duration.0)
         };
-        let overran = |rig: &mut Rig| rig.conductor.main_service_load().map(|load| load.overran);
+        let overran = |rig: &mut Rig| {
+            rig.conductor
+                .main_service_load()
+                .map(|load| load.counts.overran)
+        };
         let start = rig.conductor.time();
         // The first lot reads the declared default: a quarter of the nominal step; it makes the
         // version, which the main track applies at its next step.
@@ -468,7 +481,7 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
             let index = service.registry().decl_index();
             let entry = project_write(
                 index,
-                "frame.service.budget_fraction",
+                FrameServiceSettings::BUDGET_FRACTION_NAME,
                 SettingValue::Unsigned(value),
                 made,
             );
@@ -478,7 +491,7 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
         let read = |rig: &mut Rig| {
             rig.conductor
                 .main_service_load()
-                .map(|load| (load.budget_reads, load.budget.duration.0))
+                .map(|load| (load.counts.budget_reads, load.budget.duration.0))
         };
         let start = rig.conductor.time();
         // The first lot reads the budget: the declared default; its version goes to the main
@@ -685,7 +698,7 @@ const NOTED_LOW_MEMORY: u64 = 1 << 20;
 pub struct NotedSettings {
     /// A rule on the memory.
     #[reflect(range(0..=64), unit = "none")]
-    #[setting(default = derived(base_of_memory, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(base_of_memory, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, session",
               writer = author)]
     pub base: u32,
@@ -699,10 +712,12 @@ pub struct NotedSettings {
 /// The base of `trial.noted`: past its top under `NOTED_LOW_MEMORY`, none otherwise.
 fn base_of_memory(view: &FactView<'_>) -> SettingValue {
     let top = u64::from(NotedSettings::TOP_DEFAULT);
-    SettingValue::Unsigned(match view.unsigned("memory.allowed_bytes") {
-        Some(bytes) if bytes < NOTED_LOW_MEMORY => top + 1,
-        _ => 0,
-    })
+    SettingValue::Unsigned(
+        match view.unsigned(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES) {
+            Some(bytes) if bytes < NOTED_LOW_MEMORY => top + 1,
+            _ => 0,
+        },
+    )
 }
 
 /// The check of `trial.noted`: the base under the top.
@@ -731,7 +746,7 @@ fn a_note_is_written_once_per_series() {
             &sets,
             |service| {
                 let little = FactSet::new().with(
-                    "memory.allowed_bytes",
+                    t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES,
                     FactValue::Unsigned(NOTED_LOW_MEMORY / 2),
                 );
                 assert!(service.push(SettingsEntry::Facts(little)).is_ok());

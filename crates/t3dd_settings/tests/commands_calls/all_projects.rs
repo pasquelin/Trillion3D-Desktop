@@ -665,19 +665,22 @@ mod with_files {
             let message = refused_with(
                 &mut host,
                 "setting.set",
-                &json!({"name": "setting.all_projects_file", "value": text}).to_string(),
+                &json!({"name": t3dd_settings::commands::FileSettings::ALL_PROJECTS_FILE_NAME, "value": text}).to_string(),
                 codes::WRONG_TYPE,
             )?;
             assert!(message.contains("pattern"), "{text}: {message}");
         }
         assert_eq!(
-            value(&mut host, "setting.all_projects_file")?,
+            value(
+                &mut host,
+                t3dd_settings::commands::FileSettings::ALL_PROJECTS_FILE_NAME
+            )?,
             "\"t3dd/all-projects.toml\""
         );
         for text in ["t3dd/other.toml", ""] {
             let set = host.run(
                 "setting.set",
-                &json!({"name": "setting.all_projects_file", "value": text}).to_string(),
+                &json!({"name": t3dd_settings::commands::FileSettings::ALL_PROJECTS_FILE_NAME, "value": text}).to_string(),
             );
             assert_eq!(set.error_code(), None, "{text}: {set:?}");
         }

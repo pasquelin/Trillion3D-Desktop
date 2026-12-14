@@ -228,7 +228,13 @@ fn not_attached(error: InputError) -> EngineError {
     let message = if error == InputError::DeviceTableFull {
         t3dd_base::message!(
             "the preparation of the module input could not attach the injected devices: the table of the devices has no slot for them";
-            hint = "give input.devices.max and input.inject.devices values within their bounds"
+            hint = t3dd_base::joined_text!(
+                "give ",
+                InputDevicesSettings::MAX_NAME,
+                " and ",
+                InputInjectSettings::DEVICES_NAME,
+                " values within their bounds"
+            )
         )
     } else {
         t3dd_base::message!(

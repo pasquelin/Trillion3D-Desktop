@@ -5,6 +5,7 @@
 use crate::common::{SCHEMA, changed_lines, index, platform, project};
 use t3dd_base::Rate;
 use t3dd_base::test_support::name_key;
+use t3dd_settings::fact_names;
 use t3dd_settings::file::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
     schema_directive,
@@ -198,7 +199,7 @@ fn edit_keeps_the_form_of_limits_and_conditions() {
             max: Some(SettingValue::Unsigned(2048)),
         },
         FileEdit::SetCondition {
-            fact: Box::from("os"),
+            fact: Box::from(fact_names::OS),
             test: ConditionTest::Equals(FactValue::Text(Box::from("linux"))),
         },
         FileEdit::SetLimit {
@@ -268,14 +269,14 @@ fn author_file_written_is_toml_1_0() {
             max: Some(SettingValue::Unsigned(4096)),
         },
         FileEdit::SetCondition {
-            fact: Box::from("memory.allowed_bytes"),
+            fact: Box::from(fact_names::MEMORY_ALLOWED_BYTES),
             test: ConditionTest::Within {
                 min: None,
                 max: Some(17_179_869_184.0),
             },
         },
         FileEdit::SetCondition {
-            fact: Box::from("os"),
+            fact: Box::from(fact_names::OS),
             test: ConditionTest::Equals(FactValue::Text(Box::from("macos"))),
         },
         // A key outside ASCII, which TOML 1.0 never leaves bare; no dot, which alone would
@@ -625,17 +626,17 @@ fn every_edit_settles_its_conflicts() {
         ),
         (
             "match",
-            "os",
+            fact_names::OS,
             FileEdit::SetCondition {
-                fact: Box::from("os"),
+                fact: Box::from(fact_names::OS),
                 test: ConditionTest::Equals(FactValue::Text(Box::from("linux"))),
             },
         ),
         (
             "match",
-            "os",
+            fact_names::OS,
             FileEdit::RemoveCondition {
-                fact: Box::from("os"),
+                fact: Box::from(fact_names::OS),
             },
         ),
         (
@@ -724,7 +725,7 @@ fn floats_that_are_not_finite_are_written_by_hand() {
     let edited = edit_settings_file(
         "format = \"t3dd.settings.v1\"\n",
         &[FileEdit::SetCondition {
-            fact: Box::from("memory.allowed_bytes"),
+            fact: Box::from(fact_names::MEMORY_ALLOWED_BYTES),
             test: ConditionTest::Within {
                 min: Some(f64::NEG_INFINITY),
                 max: Some(f64::INFINITY),

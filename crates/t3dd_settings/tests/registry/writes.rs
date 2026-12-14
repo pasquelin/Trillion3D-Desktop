@@ -356,7 +356,7 @@ fn source_not_allowed_and_build_time() {
     assert!(matches!(
         write(
             &mut registry,
-            "setting.author_files",
+            t3dd_settings::RegistrySettings::AUTHOR_FILES_NAME,
             SettingValue::Bool(false)
         ),
         Err(Refusal::BuildTime)
@@ -571,7 +571,7 @@ fn registry_settings_apply_to_the_registry() {
     assert!(
         write(
             &mut registry,
-            "setting.suggestions",
+            t3dd_settings::RegistrySettings::SUGGESTIONS_NAME,
             SettingValue::Unsigned(0)
         )
         .is_ok()

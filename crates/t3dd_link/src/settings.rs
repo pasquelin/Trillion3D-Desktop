@@ -236,7 +236,7 @@ fn list_bits(values: &[SettingValue], first: u32) -> u64 {
 }
 
 /// `link.socket_buffer_bytes`, as a refusal of the check of the set names it.
-const SOCKET_BUFFER_SETTING: &[&str] = &["link.socket_buffer_bytes"];
+const SOCKET_BUFFER_SETTING: &[&str] = &[LinkSettings::SOCKET_BUFFER_BYTES_NAME];
 
 /// Why a size of buffer between 1 byte and the least is refused.
 const SOCKET_BUFFER_HOLE: &str =
@@ -271,7 +271,7 @@ pub struct LinkSettings {
     /// The private folder of the socket, the announcement and the token; empty: the fallback
     /// of the system (§3.9.1).
     #[reflect(length(0..=PATH_BYTES_MOST))]
-    #[setting(default = derived(socket_dir, reads = ["os.user_runtime_dir"]),
+    #[setting(default = derived(socket_dir, reads = [USER_RUNTIME_DIR]),
               origin = "fact: os.user_runtime_dir: a folder of the user alone, for the time of a session",
               sources = "user", writer = author,
               takes_effect = reload(module, reason = "the socket, the announcement and the token are made in it when the module starts"))]

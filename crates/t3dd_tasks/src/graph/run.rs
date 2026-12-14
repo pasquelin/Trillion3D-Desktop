@@ -2632,7 +2632,7 @@ mod tests {
         let Some(node) = nodes.into_iter().find(|node| node.name == name) else {
             panic!("no node `{name}`");
         };
-        (node.runs, node.skips)
+        (node.activity.runs, node.activity.skips)
     }
 
     /// A node of one block that takes the input of its run away, so that the exclusive node
@@ -2709,7 +2709,7 @@ mod tests {
             panic!("no node `whole`");
         };
         assert_eq!(
-            (whole.last_run_ns, whole.total_ns),
+            (whole.activity.last_run_ns, whole.activity.total_ns),
             (Some(0), None),
             "a node that found its input taken keeps no time"
         );

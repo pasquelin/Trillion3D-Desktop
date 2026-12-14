@@ -378,7 +378,7 @@ static P_WOKEN: PresentModule = PresentModule {
 };
 
 /// The fact the needy module needs: one the engine knows.
-const NEEDED_FACT: &str = "os";
+const NEEDED_FACT: &str = t3dd_settings::fact_names::OS;
 
 /// The invocation that asks the needy module on.
 const NEEDY_INVOCATION: u64 = 331;

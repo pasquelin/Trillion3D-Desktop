@@ -124,9 +124,9 @@ impl ExclusiveTask for ServiceHookNode {
         };
         let pause = self.clock.now().0.saturating_sub(started.0);
         match &result {
-            Ok(_) => load.swaps = load.swaps.saturating_add(1),
+            Ok(_) => load.counts.swaps = load.counts.swaps.saturating_add(1),
             Err(error) => {
-                load.swaps_failed = load.swaps_failed.saturating_add(1);
+                load.counts.swaps_failed = load.counts.swaps_failed.saturating_add(1);
                 t3dd_journal::journal!(
                     warn,
                     "frame",
@@ -145,7 +145,7 @@ impl ExclusiveTask for ServiceHookNode {
         let pause_over = pause > pause_cap;
         let snapshot_over = snapshot > snapshot_cap;
         if pause_over || snapshot_over {
-            load.swaps_overran = load.swaps_overran.saturating_add(1);
+            load.counts.swaps_overran = load.counts.swaps_overran.saturating_add(1);
         }
         if pause_over {
             t3dd_journal::journal!(

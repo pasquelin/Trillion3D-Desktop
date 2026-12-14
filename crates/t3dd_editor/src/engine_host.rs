@@ -333,9 +333,9 @@ impl Drop for HostEnd {
 /// Fixed (structure): the facts that name the folders of the person (configuration, data, cache):
 /// what the self-test and the tests give their host, so that it never reads nor writes the person's.
 pub(crate) const PERSON_FOLDER_FACTS: [&str; 3] = [
-    "os.user_config_dir",
-    "os.user_data_dir",
-    "os.user_cache_dir",
+    t3dd_settings::fact_names::USER_CONFIG_DIR,
+    t3dd_settings::fact_names::USER_DATA_DIR,
+    t3dd_settings::fact_names::USER_CACHE_DIR,
 ];
 
 /// The facts of the launch that give the folders of the person as `folders` (in the order of
@@ -453,8 +453,9 @@ impl HostStart {
                 }
                 return Err(Absent {
                     why: format!(
-                        "the host of the engine did not start within {} ms (editor.engine_host.start_wait_ms)",
-                        wait.as_millis()
+                        "the host of the engine did not start within {} ms ({setting})",
+                        wait.as_millis(),
+                        setting = crate::settings::EngineHostSettings::START_WAIT_MS_NAME
                     ),
                     end,
                 });
@@ -1063,7 +1064,7 @@ mod tests {
             Ok(joined) => joined,
             Err(why) => panic!("the host starts: {why}"),
         };
-        let name = "editor.key_turn";
+        let name = crate::settings::EditorSettings::KEY_TURN_NAME;
         let CallTicket::Queued(asked) = link.call(
             "setting.user.set",
             &serde_json::json!({"name": name, "value": "0.5"}).to_string(),
@@ -1167,8 +1168,10 @@ mod tests {
         let mut turn = host_turn();
         let folder = turn.alone();
         for font in ["2024", "a \"quoted\" font", "true"] {
-            let given =
-                crate::engine_settings::host_words(&[("editor.font.path", font.to_owned())]);
+            let given = crate::engine_settings::host_words(&[(
+                crate::settings::FontSettings::PATH_NAME,
+                font.to_owned(),
+            )]);
             let (link, served) = match folder.start(&given) {
                 Ok(joined) => joined,
                 Err(why) => panic!("{font}: the host starts: {why}"),

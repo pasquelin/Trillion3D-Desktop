@@ -566,7 +566,7 @@ fn machine_check_keeps_keyed_defaults() -> Outcome {
         "setting.get",
         &json!({
             "names": [FAST, SLOW],
-            "facts": [{"name": "cpu.allowed_units", "value": "16"}],
+            "facts": [{"name": t3dd_settings::fact_names::CPU_ALLOWED_UNITS, "value": "16"}],
         })
         .to_string(),
     );

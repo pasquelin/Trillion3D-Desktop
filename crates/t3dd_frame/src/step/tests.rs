@@ -419,7 +419,7 @@ impl Versions {
         };
         self.write(
             track,
-            "frame.family.quota_weight",
+            FrameFamilySettings::QUOTA_WEIGHT_NAME,
             SettingValue::Float(weight),
         )
     }

@@ -11,7 +11,7 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crossbeam_queue::ArrayQueue;
-use t3dd_gpu::{GpuError, GrowthRefusal};
+use t3dd_gpu::{GpuError, GpuPoolSettings, GrowthRefusal};
 use t3dd_metal_bridge as bridge;
 
 use crate::device::refusal;
@@ -277,7 +277,7 @@ impl ImageCases {
                         bridge::BridgeError::TableFull => GpuError::TableFull {
                             table: "reserves of image",
                             capacity: places,
-                            setting: "gpu.pools.max_per_queue",
+                            setting: GpuPoolSettings::MAX_PER_QUEUE_NAME,
                         },
                         other => refusal(other),
                     },

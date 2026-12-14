@@ -100,9 +100,9 @@ fn main_rig() -> (Rig, TrackId, t3dd_ecs::WorldId, TestSettings) {
 
 /// The swaps of the main service, and those past a cap.
 fn swaps(rig: &mut Rig) -> (u64, u64) {
-    rig.conductor
-        .main_service_load()
-        .map_or((0, 0), |load| (load.swaps, load.swaps_overran))
+    rig.conductor.main_service_load().map_or((0, 0), |load| {
+        (load.counts.swaps, load.counts.swaps_overran)
+    })
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn reload_caps_read_at_each_swap() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(10_000),
         );
         let start = rig.conductor.time();
@@ -161,7 +161,7 @@ fn reload_caps_read_at_each_swap() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(1),
         );
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
@@ -190,7 +190,7 @@ fn snapshot_over_its_cap_is_told() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.snapshot_max_permille",
+            FrameReloadSettings::SNAPSHOT_MAX_PERMILLE_NAME,
             SettingValue::Unsigned(100),
         );
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
@@ -280,7 +280,11 @@ fn swap_counted_only_when_code_swapped() {
 /// The swaps made, failed and past a cap.
 fn counts(rig: &mut Rig) -> (u64, u64, u64) {
     rig.conductor.main_service_load().map_or((0, 0, 0), |load| {
-        (load.swaps, load.swaps_failed, load.swaps_overran)
+        (
+            load.counts.swaps,
+            load.counts.swaps_failed,
+            load.counts.swaps_overran,
+        )
     })
 }
 
@@ -298,7 +302,7 @@ fn failed_swap_compared_with_its_caps() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(1),
         );
         let start = rig.conductor.time();
@@ -330,7 +334,7 @@ fn swap_pause_leaves_out_the_work_of_the_lot_before_it() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(HELD_STEPS),
         );
         let start = rig.conductor.time();

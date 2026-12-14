@@ -341,7 +341,7 @@ fn registry() -> TrialSettings {
 /// Writes `threads` threads to the publication, in the session.
 fn write_threads(registry: &mut TrialSettings, threads: u64) -> Outcome<SettingsVersion> {
     registry
-        .write("frame.publish.threads", threads)
+        .write(FramePublishSettings::THREADS_NAME, threads)
         .map_err(|replies| format!("a version of the threads: {replies}").into())
 }
 
@@ -351,7 +351,7 @@ fn write_tolerance(registry: &mut TrialSettings, tolerance: f64) -> Outcome<Sett
         .apply_with(|index, made| {
             commands::project_write(
                 index,
-                "ecs.spatial.shear_tolerance",
+                EcsSpatialSettings::SHEAR_TOLERANCE_NAME,
                 SettingValue::Float(tolerance),
                 made,
             )
@@ -363,7 +363,7 @@ fn write_tolerance(registry: &mut TrialSettings, tolerance: f64) -> Outcome<Sett
 fn born_with_threads(threads: u64) -> Outcome<PublishedCopies> {
     let mut registry = registry();
     // No version when the value is already the default.
-    let _ = registry.write("frame.publish.threads", threads);
+    let _ = registry.write(FramePublishSettings::THREADS_NAME, threads);
     Ok(registry.track_born(TrackId::MAIN, "publish_world"))
 }
 

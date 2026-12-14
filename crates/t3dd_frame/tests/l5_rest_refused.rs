@@ -130,7 +130,7 @@ fn a_refused_rest_drain_wakes_the_loop() {
         wait_for("a place let go", || ENDED.load(Ordering::Acquire) == 1);
         drain_everything(Instant::now(), TEST_WAIT_LIMIT);
         let refused_before = drains_refused();
-        let deadlines_before = rig.conductor.status().wakes_at_deadline;
+        let deadlines_before = rig.conductor.status().tally.wakes_at_deadline;
         let phase = Arc::new(AtomicU8::new(0));
         let seen = Arc::clone(&phase);
         rig.run_until(TEST_WAIT_LIMIT, move || {
@@ -180,7 +180,7 @@ fn a_refused_rest_drain_wakes_the_loop() {
         );
         // Out of its rest by the refusal, never by a deadline: it had none.
         assert_eq!(
-            rig.conductor.status().wakes_at_deadline,
+            rig.conductor.status().tally.wakes_at_deadline,
             deadlines_before,
             "the loop woke at a deadline"
         );

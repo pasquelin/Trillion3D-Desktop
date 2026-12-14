@@ -536,11 +536,7 @@ pub(crate) fn import_run(
 /// The entries refused from the error of a file, into `out`: the setting it names (an entry the
 /// registry refused names its setting; another error names none), its code, its place; then one
 /// per further fault of the same sort, at its own place.
-pub(crate) fn push_refused_entries(
-    index: &DeclIndex,
-    error: &FileError,
-    out: &mut Vec<RefusedEntry>,
-) {
+pub fn push_refused_entries(index: &DeclIndex, error: &FileError, out: &mut Vec<RefusedEntry>) {
     let name = error
         .key
         .map_or_else(String::new, |key| String::from(index.name(key)));

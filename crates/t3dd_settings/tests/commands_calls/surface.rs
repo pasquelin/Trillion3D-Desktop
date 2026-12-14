@@ -1031,7 +1031,7 @@ fn describe_reads_the_schema_of_each_setting() -> Outcome {
         "calls.count",
         "calls.title",
         "calls.tier",
-        "setting.list_page_size",
+        t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME,
     ] {
         let envelope = host.run("setting.describe", &format!(r#"{{"name":"{name}"}}"#));
         assert_eq!(envelope.status, Status::Done, "{envelope:?}");

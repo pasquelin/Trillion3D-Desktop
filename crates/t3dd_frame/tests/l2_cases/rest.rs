@@ -1149,7 +1149,7 @@ fn dated_request_wakes_a_resting_conductor() {
             "the time given to the stage"
         );
         assert!(
-            rig.conductor.status().system_image_wakes >= 1,
+            rig.conductor.status().events.system_image_wakes >= 1,
             "the request woke the loop"
         );
         assert_eq!(told.count(), 0, "nothing drawn before its time");

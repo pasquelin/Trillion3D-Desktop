@@ -247,7 +247,7 @@ impl ReferenceReadback {
             return Err(GpuError::TableFull {
                 table: "readback rings",
                 capacity: t3dd_base::noise::saturated_u32(self.places.len()),
-                setting: "gpu.readback.max_rings",
+                setting: crate::GpuReadbackSettings::MAX_RINGS_NAME,
             });
         };
         let (account, name) = account_and_name(READBACK_ACCOUNT)?;

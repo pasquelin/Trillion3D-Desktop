@@ -125,7 +125,8 @@ pub trait Reflected: Reflect + Sized {
 
     /// The starting value, unboxed: what a list or an optional value creates its item
     /// with. By default, the boxed `TypeDesc::default_value`; a derived type gives its
-    /// `Default` directly.
+    /// `Default` directly. A value whenever the descriptor shows a starting value: a type that
+    /// overrides it keeps to that.
     fn starting() -> Option<Self> {
         let boxed: Box<dyn Any> = (Self::TYPE_DESC.default_value?)();
         boxed.downcast::<Self>().ok().map(|value| *value)

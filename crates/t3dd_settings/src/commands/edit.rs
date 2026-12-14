@@ -413,7 +413,7 @@ pub(crate) fn path_fits(text: &str) -> Result<(), CommandError> {
 
 /// Refuses `text` when it is no path of the project (`project_path_refusal`), with the bound
 /// of its length when it is too long.
-pub(crate) fn project_path_fits(text: &str) -> Result<(), CommandError> {
+pub fn project_path_fits(text: &str) -> Result<(), CommandError> {
     path_fits(text)?;
     match project_path_refusal(text) {
         Some(reason) => Err(failure(
@@ -1041,15 +1041,29 @@ pub(crate) fn apply(
         ctx.site().warn(code);
     }
     if !refused.is_empty() {
-        return Err(failure(
-            codes::WRITTEN_NOT_APPLIED,
-            format!(
-                "{}: written in the file, then refused by the registry, whose state changed meanwhile; the line stays, read as refused; backup.restore gives the former file back",
-                refused.join(", ")
-            ),
-        ));
+        return Err(written_not_applied(&refused));
     }
     Ok(Some(work))
+}
+
+/// The refusal of a write whose values, `refused` by name, are in the file but refused by the
+/// registry once read back (`setting.written_not_applied`): what the host answers, and a tool
+/// that reads its file back (`docs/design/reglages.md`, amendment 54). A name refused by several
+/// entries is said once, in the order of its first refusal.
+pub fn written_not_applied(refused: &[String]) -> CommandError {
+    let mut seen = HashSet::with_capacity(refused.len());
+    let named: Vec<&str> = refused
+        .iter()
+        .map(String::as_str)
+        .filter(|name| seen.insert(*name))
+        .collect();
+    failure(
+        codes::WRITTEN_NOT_APPLIED,
+        format!(
+            "{}: written in the file, then refused by the registry, whose state changed meanwhile; the line stays, read as refused; backup.restore gives the former file back",
+            named.join(", ")
+        ),
+    )
 }
 
 /// The sources of the work swapped in the pass; the names of the settings written and refused,

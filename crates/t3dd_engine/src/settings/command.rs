@@ -5,10 +5,11 @@
 //! construction of the registry and at each change.
 
 use std::path::PathBuf;
-use t3dd_settings::fact_names::USER_DATA_DIR;
+use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, USER_DATA_DIR};
 
 use t3dd_command::settings::bounds as b;
 use t3dd_command::settings::defaults as d;
+use t3dd_command::settings::names as n;
 use t3dd_command::settings::{
     PATH_SETTING_MAX_BYTES, PersistSync, SearchSettings, Stemming, field_weights_refusal,
     history_total_bytes_rule, source_subscriptions_rule,
@@ -60,7 +61,7 @@ fn checkpoint_dir(view: &FactView<'_>) -> SettingValue {
 fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
     let permille = whole_32(
         view,
-        "history.total_memory_permille",
+        HistorySettings::TOTAL_MEMORY_PERMILLE_NAME,
         d::HISTORY_TOTAL_MEMORY_PERMILLE,
     );
     SettingValue::Unsigned(history_total_bytes_rule(allowed_of(view), permille))
@@ -68,17 +69,22 @@ fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `job.max_running`: the calls a track takes at once.
 fn max_running(view: &FactView<'_>) -> SettingValue {
-    let capacity = whole(view, "command.inbound_capacity").unwrap_or(u64::from(d::JOB_MAX_RUNNING));
+    let capacity = whole(view, CommandSettings::INBOUND_CAPACITY_NAME)
+        .unwrap_or(u64::from(d::JOB_MAX_RUNNING));
     SettingValue::Unsigned(capacity)
 }
 
 /// `event.max_source_subscriptions`: `event.max_subscriptions` divided by
 /// `event.source_subscriptions_divisor`, at least one.
 fn max_source_subscriptions(view: &FactView<'_>) -> SettingValue {
-    let topic = whole_32(view, "event.max_subscriptions", d::EVENT_MAX_SUBSCRIPTIONS);
+    let topic = whole_32(
+        view,
+        EventSettings::MAX_SUBSCRIPTIONS_NAME,
+        d::EVENT_MAX_SUBSCRIPTIONS,
+    );
     let divisor = whole_32(
         view,
-        "event.source_subscriptions_divisor",
+        EventSettings::SOURCE_SUBSCRIPTIONS_DIVISOR_NAME,
         d::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR,
     );
     SettingValue::Unsigned(u64::from(source_subscriptions_rule(topic, divisor)))
@@ -214,7 +220,10 @@ fn command_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             CommandSettings::LIST_LIMIT_MAX.field,
         ),
         CombinationError {
-            settings: &["command.list_limit", "command.list_limit_max"],
+            settings: &[
+                CommandSettings::LIST_LIMIT_NAME,
+                CommandSettings::LIST_LIMIT_MAX_NAME,
+            ],
             reason: "the page of a list is at most its greatest page",
         },
     )
@@ -292,7 +301,7 @@ fn search_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         .is_some_and(|text| parse_synonyms(text).is_err())
     {
         return Err(CombinationError {
-            settings: &["command.search.synonyms"],
+            settings: &[CommandSearchSettings::SYNONYMS_NAME],
             reason: "the table of synonyms holds a line that is not two words and a tab between, or too many lines",
         });
     }
@@ -301,7 +310,7 @@ fn search_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         && field_weights_refusal(&weights_of(&search.field_weights)).is_some()
     {
         return Err(CombinationError {
-            settings: &["command.search.field_weights"],
+            settings: &[CommandSearchSettings::FIELD_WEIGHTS_NAME],
             reason: "a weight of the search is out of its range, or none is above zero",
         });
     }
@@ -474,14 +483,14 @@ pub struct JobSettings {
 
     /// The jobs running or paused at once.
     #[reflect(range(b::JOB_MAX_RUNNING_LEAST..=b::JOB_MAX_RUNNING_MOST), unit = "count(jobs)")]
-    #[setting(default = derived(max_running, reads = ["command.inbound_capacity"]),
+    #[setting(default = derived(max_running, reads = [CommandSettings::INBOUND_CAPACITY_NAME]),
               origin = "reasoning: as many jobs as an entry point may ask at once",
               sources = "project, session", writer = author)]
     pub max_running: u32,
 
     /// The folder of the checkpoints of the jobs.
     #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
-    #[setting(default = derived(checkpoint_dir, reads = ["os.user_data_dir"]),
+    #[setting(default = derived(checkpoint_dir, reads = [USER_DATA_DIR]),
               origin = "fact: os.user_data_dir: a folder of data, never a cache, so that a checkpoint outlives a cleaner",
               sources = "project, user, session", writer = author, admin)]
     pub checkpoint_dir: String,
@@ -526,7 +535,7 @@ pub struct EventSettings {
     #[reflect(range(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
               unit = "count(subscriptions)")]
     #[setting(default = derived(max_source_subscriptions,
-                                reads = ["event.max_subscriptions", "event.source_subscriptions_divisor"]),
+                                reads = [EventSettings::MAX_SUBSCRIPTIONS_NAME, EventSettings::SOURCE_SUBSCRIPTIONS_DIVISOR_NAME]),
               origin = "reasoning: a reader follows a few topics; event.max_subscriptions divided by event.source_subscriptions_divisor, at least one, so that the other connections keep places; at most event.max_subscriptions, checked by event.*; at equality, one connection alone may take every place of a topic",
               sources = "project", writer = author)]
     pub max_source_subscriptions: u32,
@@ -577,7 +586,10 @@ fn event_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             EventSettings::READ_LIMIT_MAX.field,
         ),
         CombinationError {
-            settings: &["event.read_limit", "event.read_limit_max"],
+            settings: &[
+                EventSettings::READ_LIMIT_NAME,
+                EventSettings::READ_LIMIT_MAX_NAME,
+            ],
             reason: "the events of a read are at most its greatest read",
         },
     )?;
@@ -588,7 +600,10 @@ fn event_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             EventSettings::MAX_SUBSCRIPTIONS.field,
         ),
         CombinationError {
-            settings: &["event.max_source_subscriptions", "event.max_subscriptions"],
+            settings: &[
+                EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME,
+                EventSettings::MAX_SUBSCRIPTIONS_NAME,
+            ],
             reason: "the subscriptions of a connection are at most those of a topic; below them, \
                      the other connections keep places",
         },
@@ -701,7 +716,7 @@ pub struct HistorySettings {
     /// trimmed only past it.
     #[reflect(range(b::HISTORY_MAX_TOTAL_BYTES_LEAST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(history_total_bytes,
-                                reads = ["memory.allowed_bytes", "history.total_memory_permille"]),
+                                reads = [MEMORY_ALLOWED_BYTES, HistorySettings::TOTAL_MEMORY_PERMILLE_NAME]),
               origin = "fact: memory.allowed_bytes: the history never takes the place of the world on a small machine",
               sources = "project, platform, user", writer = author)]
     pub max_total_bytes: u64,
@@ -735,7 +750,7 @@ pub struct PersistSettings {
 
     /// The folder of the kept copies.
     #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
-    #[setting(default = derived(backup_dir, reads = ["os.user_data_dir"]),
+    #[setting(default = derived(backup_dir, reads = [USER_DATA_DIR]),
               origin = "fact: os.user_data_dir: a folder of data, never a cache",
               sources = "user", writer = author, admin)]
     pub backup_dir: String,
@@ -898,6 +913,77 @@ impl CommandCoreSettings {
             },
         }
     }
+}
+
+/// Checks at compile time that each name `t3dd_command` gives a setting declared here is the
+/// name of its declaration: a renaming on one side alone does not compile, and the failure names
+/// the pair that differs.
+macro_rules! named_below {
+    ($($declared:expr => $below:expr),+ $(,)?) => {
+        $(
+            const _: () = assert!(
+                t3dd_base::same_text($declared.as_bytes(), $below.as_bytes()),
+                concat!(stringify!($declared), " differs from ", stringify!($below)),
+            );
+        )+
+    };
+}
+
+// The names `t3dd_command` gives the settings declared here that it names (its refusals of a
+// value out of range) or that crates below the facade read (`job.max_running`), each beside the
+// name of its declaration.
+named_below! {
+    CommandSettings::BATCH_MAX_STEPS_NAME => n::COMMAND_BATCH_MAX_STEPS,
+    CommandSettings::INBOUND_CAPACITY_NAME => n::COMMAND_INBOUND_CAPACITY,
+    CommandSettings::LIST_LIMIT_NAME => n::COMMAND_LIST_LIMIT,
+    CommandSettings::LIST_LIMIT_MAX_NAME => n::COMMAND_LIST_LIMIT_MAX,
+    CommandLocalSettings::ANSWERS_CAPACITY_NAME => n::COMMAND_LOCAL_ANSWERS_CAPACITY,
+    CommandLocalSettings::ENVELOPE_RESERVE_NAME => n::COMMAND_LOCAL_ENVELOPE_RESERVE,
+    CommandLocalSettings::SOURCES_MAX_NAME => n::COMMAND_LOCAL_SOURCES_MAX,
+    CommandSettings::MAX_WAITING_CALLS_NAME => n::COMMAND_MAX_WAITING_CALLS,
+    CommandSettings::OUTBOUND_CAPACITY_NAME => n::COMMAND_OUTBOUND_CAPACITY,
+    CommandSettings::REQUEST_KEYS_BYTES_NAME => n::COMMAND_REQUEST_KEYS_BYTES,
+    CommandSettings::REQUEST_KEYS_KEPT_NAME => n::COMMAND_REQUEST_KEYS_KEPT,
+    CommandSearchSettings::BM25_B_NAME => n::COMMAND_SEARCH_BM25_B,
+    CommandSearchSettings::BM25_K1_NAME => n::COMMAND_SEARCH_BM25_K1,
+    CommandSearchSettings::FIELD_WEIGHTS_NAME => n::COMMAND_SEARCH_FIELD_WEIGHTS,
+    CommandSearchSettings::SHORT_WORD_LETTERS_NAME => n::COMMAND_SEARCH_SHORT_WORD_LETTERS,
+    CommandSearchSettings::STOP_WORDS_NAME => n::COMMAND_SEARCH_STOP_WORDS,
+    CommandSearchSettings::SYNONYMS_NAME => n::COMMAND_SEARCH_SYNONYMS,
+    CommandSettings::STOP_WAIT_MAX_MS_NAME => n::COMMAND_STOP_WAIT_MAX_MS,
+    CommandSettings::SUGGESTIONS_NAME => n::COMMAND_SUGGESTIONS,
+    ConfirmationSettings::MAX_PENDING_NAME => n::CONFIRMATION_MAX_PENDING,
+    ConfirmationSettings::TTL_MS_NAME => n::CONFIRMATION_TTL_MS,
+    EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME => n::EVENT_MAX_SOURCE_SUBSCRIPTIONS,
+    EventSettings::MAX_SUBSCRIPTIONS_NAME => n::EVENT_MAX_SUBSCRIPTIONS,
+    EventSettings::READ_LIMIT_NAME => n::EVENT_READ_LIMIT,
+    EventSettings::READ_LIMIT_MAX_NAME => n::EVENT_READ_LIMIT_MAX,
+    EventSettings::READ_WAIT_MAX_MS_NAME => n::EVENT_READ_WAIT_MAX_MS,
+    EventSettings::RING_CAPACITY_NAME => n::EVENT_RING_CAPACITY,
+    EventSettings::SORT_INTERVAL_US_NAME => n::EVENT_SORT_INTERVAL_US,
+    GestureSettings::MAX_DURATION_MS_NAME => n::GESTURE_MAX_DURATION_MS,
+    GestureSettings::MAX_OPEN_NAME => n::GESTURE_MAX_OPEN,
+    HistorySettings::MAX_BYTES_NAME => n::HISTORY_MAX_BYTES,
+    HistorySettings::MAX_STEPS_NAME => n::HISTORY_MAX_STEPS,
+    HistorySettings::MAX_TOTAL_BYTES_NAME => n::HISTORY_MAX_TOTAL_BYTES,
+    JobSettings::CHECKPOINT_DIR_NAME => n::JOB_CHECKPOINT_DIR,
+    JobSettings::CHECKPOINT_KEPT_NAME => n::JOB_CHECKPOINT_KEPT,
+    JobSettings::FINISHED_KEPT_NAME => n::JOB_FINISHED_KEPT,
+    JobSettings::MAX_RUNNING_NAME => n::JOB_MAX_RUNNING,
+    JobSettings::WAIT_MAX_MS_NAME => n::JOB_WAIT_MAX_MS,
+    PersistSettings::BACKUP_DIR_NAME => n::PERSIST_BACKUP_DIR,
+    PersistSettings::BACKUPS_KEPT_NAME => n::PERSIST_BACKUPS_KEPT,
+    PersistSettings::LOCK_ATTEMPTS_NAME => n::PERSIST_LOCK_ATTEMPTS,
+    SessionSettings::ARGS_LOG_BYTES_NAME => n::SESSION_ARGS_LOG_BYTES,
+    SessionSettings::CALLS_CAPACITY_NAME => n::SESSION_CALLS_CAPACITY,
+    SessionSettings::CALLS_FILE_NAME => n::SESSION_CALLS_FILE,
+}
+
+// The settings of the providers, declared under the option `federation` only.
+#[cfg(feature = "federation")]
+named_below! {
+    CommandProviderSettings::COMMANDS_MAX_NAME => n::COMMAND_PROVIDER_COMMANDS_MAX,
+    CommandProviderSettings::READ_BYTES_MAX_NAME => n::COMMAND_PROVIDER_READ_BYTES_MAX,
 }
 
 #[cfg(test)]

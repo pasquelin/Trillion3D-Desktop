@@ -142,7 +142,11 @@ fn service_at_rest_allocates_nothing() -> Outcome {
     assert!(load.route.is_empty());
     assert_eq!(load.due.0, None);
     assert_eq!(
-        (load.swaps, load.swaps_failed, load.swaps_overran),
+        (
+            load.counts.swaps,
+            load.counts.swaps_failed,
+            load.counts.swaps_overran
+        ),
         (0, 0, 0)
     );
     assert_eq!(lot.plan.first, TickIndex(0));
@@ -171,7 +175,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
             .and_then(|load| load.settings.as_deref_mut())
             .ok_or("the settings service")?;
         let entry = named_session_write(
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(u64::from(round % 2 + 1)),
         );
         if service.push(entry).is_err() {
@@ -216,7 +220,7 @@ fn user_settings_given_back_in_p1() -> Outcome {
     let profile = user_profile("player");
     let _copies = registry.user_born(profile, None);
     let service = test_settings_service(registry);
-    let setting = "setting.user.follow_platform";
+    let setting = UserSettings::FOLLOW_PLATFORM_NAME;
     let address = format!("{setting}@user:{profile}");
     // Before each lot: a write of the profile waits, the value of the round before turned.
     let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
@@ -317,7 +321,7 @@ fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
         let service = load.settings.as_deref_mut().ok_or("the settings service")?;
         let entry = project_write(
             service.registry().decl_index(),
-            "frame.pipeline.max_pending_ticks",
+            FramePipelineSettings::MAX_PENDING_TICKS_NAME,
             SettingValue::Unsigned(5),
             1,
         );
@@ -446,7 +450,7 @@ fn a_trim_keeps_the_last_need() -> Outcome {
             let service = load.settings.as_deref_mut().ok_or("the settings service")?;
             let entry = project_write(
                 service.registry().decl_index(),
-                "frame.pipeline.trim_keep_permille",
+                FramePipelineSettings::TRIM_KEEP_PERMILLE_NAME,
                 SettingValue::Unsigned(0),
                 1,
             );

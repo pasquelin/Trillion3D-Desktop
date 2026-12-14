@@ -503,7 +503,7 @@ fn a_stage_removed_leaves_once_its_image_is_home() {
         );
         let hold = key.hold();
         assert!(!hold.holds(), "the key of a stage gone holds nothing");
-        assert_eq!(rig.conductor.status().stages_removed, 1);
+        assert_eq!(rig.conductor.status().events.stages_removed, 1);
     });
 }
 
@@ -558,7 +558,10 @@ fn a_dropped_lease_removes_its_stage() {
         turn(&mut rig);
         assert_eq!(rig.conductor.stage_count(), 0);
         let status = rig.conductor.status();
-        assert_eq!((status.stages_added, status.stages_removed), (3, 3));
+        assert_eq!(
+            (status.events.stages_added, status.events.stages_removed),
+            (3, 3)
+        );
     });
 }
 
@@ -586,12 +589,12 @@ fn a_lease_dropped_while_waiting_adds_nothing() {
         let start = rig.conductor.time();
         rig.settle(start);
         assert_eq!(rig.conductor.stage_count(), 0, "nothing added");
-        assert_eq!(rig.conductor.status().stages_added, 0);
+        assert_eq!(rig.conductor.status().events.stages_added, 0);
         let conductor = status(&registry).conductor;
         assert_eq!(
             (
-                conductor.stage_requests_cancelled,
-                conductor.stage_requests_in_flight
+                conductor.tallies.stage_requests_cancelled,
+                conductor.tallies.stage_requests_in_flight
             ),
             (1, 0),
             "cancelled, its case given back"
@@ -635,7 +638,7 @@ fn a_lease_dropped_while_its_stage_is_added_never_leaks_it() {
                 started.elapsed() < TEST_WAIT_LIMIT,
                 "not every path of the race seen within the bound: removed at the first cycle {removed_first}, at the second {removed_second}, cancelled {cancelled}"
             );
-            let before = rig.conductor.status().stages_removed;
+            let before = rig.conductor.status().events.stages_removed;
             let leases: Vec<StageLease> = (0..bound)
                 .map(|_| deposit(&board, quiet(&rig.scheduler, "window")))
                 .collect();
@@ -652,19 +655,19 @@ fn a_lease_dropped_while_its_stage_is_added_never_leaks_it() {
                 meet(&arrived, 2);
                 rig.cycle(Nanos(start + round * MS));
             });
-            let removed = rig.conductor.status().stages_removed;
+            let removed = rig.conductor.status().events.stages_removed;
             // The drops applied, wherever they fell.
             rig.cycle(Nanos(start + round * MS + MS / 2));
-            let after = rig.conductor.status().stages_removed;
+            let after = rig.conductor.status().events.stages_removed;
             removed_first += removed - before;
             removed_second += after - removed;
-            cancelled = status(&registry).conductor.stage_requests_cancelled;
+            cancelled = status(&registry).conductor.tallies.stage_requests_cancelled;
             round += 1;
         }
         assert_eq!(rig.conductor.stage_count(), 0, "no stage left");
         let status = rig.conductor.status();
         assert_eq!(
-            status.stages_added, status.stages_removed,
+            status.events.stages_added, status.events.stages_removed,
             "each stage added was removed"
         );
         // Every case free: the bound of requests in flight taken whole.
@@ -717,7 +720,10 @@ fn a_lease_dropped_unread_after_a_refusal_gives_its_case_back() {
         );
         // Each refusal counted: the two the conductor answered, and the one given back at once.
         rig.settle(Nanos(start.0 + 3 * MS));
-        assert_eq!(status(&registry).conductor.stage_requests_refused, 3);
+        assert_eq!(
+            status(&registry).conductor.tallies.stage_requests_refused,
+            3
+        );
     });
 }
 
@@ -764,9 +770,9 @@ fn a_full_board_gives_the_request_back() {
         let conductor = status(&registry).conductor;
         assert_eq!(
             (
-                conductor.stage_requests_refused,
-                conductor.stage_requests_in_flight,
-                conductor.stage_requests_max
+                conductor.tallies.stage_requests_refused,
+                conductor.tallies.stage_requests_in_flight,
+                conductor.tallies.stage_requests_max
             ),
             (1, 1, 1),
             "refused, counted; the first in flight"
@@ -888,7 +894,7 @@ fn a_closed_conductor_refuses_what_waits() {
         let (output, generation) = added(&mut held);
         let mut waiting = deposit(&board, quiet(&rig.scheduler, "waiting"));
         let (status, scheduler) = close(rig);
-        assert_eq!(status.stages_removed, 1, "the stage held left");
+        assert_eq!(status.events.stages_removed, 1, "the stage held left");
         assert_eq!(
             waiting.state(),
             StageState::Refused(codes::CONDUCTOR_CLOSED)
@@ -1293,25 +1299,29 @@ fn frame_status_says_the_stages() {
         };
         let leaving = entry(grouped_at);
         assert_eq!(
-            (leaving.generation, leaving.leaving, leaving.group),
+            (
+                leaving.place.generation,
+                leaving.place.leaving,
+                leaving.place.group
+            ),
             (0, true, Some(9))
         );
         let kept = entry(plain_at);
-        assert_eq!((kept.leaving, kept.group), (false, None));
-        assert_eq!(read.conductor.stages_added, 2);
+        assert_eq!((kept.place.leaving, kept.place.group), (false, None));
+        assert_eq!(read.conductor.tallies.events.stages_added, 2);
         assert_eq!(
-            read.conductor.stage_requests_in_flight, 0,
+            read.conductor.tallies.stage_requests_in_flight, 0,
             "both answers read"
         );
         assert_eq!(
-            read.conductor.stage_requests_max,
+            read.conductor.tallies.stage_requests_max,
             OutputBoardSettings::default().stage_requests_max
         );
         drop(shots_held);
         rig.settle(Nanos(start.0 + 2 * MS));
         let read = status(&registry);
         assert_eq!(read.outputs.len(), 1, "a stage gone is said no more");
-        assert_eq!(read.conductor.stages_removed, 1);
+        assert_eq!(read.conductor.tallies.events.stages_removed, 1);
     });
 }
 
@@ -1595,7 +1605,7 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
                     .tracks
                     .iter()
                     .find(|entry| entry.track == u32::from(track.to_raw()))
-                    .map(|entry| (entry.in_flight, entry.step_lots))
+                    .map(|entry| (entry.counts.in_flight, entry.counts.step_lots))
             };
             std::thread::spawn(move || {
                 // The loop below stops as this thread ends, done or not: a wait that fails

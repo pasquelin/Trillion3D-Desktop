@@ -8,7 +8,7 @@
 //! `FileLimits::default()`, which the readers of the files take when no registry is there,
 //! reads the defaults of `setting.file_max_depth` and `setting.file_max_bytes` from here.
 
-use t3dd_base::{HostProfile, ModuleName};
+use t3dd_base::HostProfile;
 use t3dd_command::{StoragePath, StorageRoot};
 use t3dd_reflect::Reflect;
 
@@ -19,12 +19,8 @@ use crate::decl::{CombinationError, SettingDecl, SettingSetDecl, SettingSetValue
 use crate::fact::FactView;
 use crate::fact_names::USER_CONFIG_DIR;
 use crate::file::{FileLimits, PLAYER_FILE_NAME};
-use crate::registry::{SettingsBuilder, SettingsError};
+use crate::registry::{SETTING_MODULE, SettingsBuilder, SettingsError};
 use crate::value::SettingValue;
-
-/// The module that declares the settings of the registry and of its files: the foundation's
-/// domain `setting`, as `SettingsBuilder::new` declares the registry's own set.
-pub const SETTING_MODULE: ModuleName = ModuleName("setting");
 
 /// Fixed (format): the folder, in the storage of the user, that holds one file of settings per
 /// project for a host of development (`setting.dev_user_dir`): the tool's own folder; the files
@@ -35,6 +31,16 @@ pub const DEV_USER_FOLDER: &str = "t3dd/projects";
 /// all the projects on this computer (shown « Global », `setting.all_projects_file`), beside the
 /// folder of the files of the user per project (`docs/design/reglages.md`, amendment 26).
 pub const ALL_PROJECTS_FILE_NAME: &str = "t3dd/all-projects.toml";
+
+/// Setting default (setting.schema_directive): an author's file the engine makes names its schema
+/// on its first line; read by the declaration and by a tool whose registry does not declare
+/// `setting.*` (`docs/design/reglages.md`, amendment 54).
+pub const SCHEMA_DIRECTIVE_DEFAULT: bool = true;
+
+/// Setting default (setting.schema_path): the schema an author's file names, relative to the
+/// project; read by the declaration and by a tool whose registry does not declare `setting.*`
+/// (`docs/design/reglages.md`, amendment 54).
+pub const SCHEMA_PATH_DEFAULT: &str = ".t3dd/schema/settings.schema.json";
 
 /// The path of the file for all the projects that `text`, the value of
 /// `setting.all_projects_file`, names under the root `user`, whatever the profile of the host:
@@ -122,7 +128,7 @@ pub struct FileSettings {
     /// Whether an author's file (TOML) the engine writes names its schema on its first line,
     /// so that any TOML editor colours, completes and checks it. The player's file, in JSON,
     /// has no such line.
-    #[setting(default = true, machine = none,
+    #[setting(default = SCHEMA_DIRECTIVE_DEFAULT, machine = none,
               origin = "reasoning: one line of comment gives the schema to any editor of TOML",
               sources = "project", writer = author)]
     pub schema_directive: bool,
@@ -130,7 +136,7 @@ pub struct FileSettings {
     /// The folder, in the user's storage, that holds one user file per project for a
     /// development host, never inside the project. Empty when the system has no configuration
     /// folder.
-    #[setting(default = derived(dev_user_dir_rule, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(dev_user_dir_rule, reads = [USER_CONFIG_DIR]),
               origin = "fact: os.user_config_dir: outside the project, one file per project",
               sources = "session", writer = author, admin,
               takes_effect = reload(resource("settings_files"),
@@ -146,7 +152,7 @@ pub struct FileSettings {
     #[reflect(
         pattern = "^(?:(?:(?:[^./\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}][^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*|\\.[^./\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}][^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*|\\.\\.[^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]+)/)*[^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*\\.toml)?$"
     )]
-    #[setting(default = derived(all_projects_file_rule, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(all_projects_file_rule, reads = [USER_CONFIG_DIR]),
               origin = "fact: os.user_config_dir: outside every project, one file for all the \
                         projects of the person",
               sources = "session", writer = author, admin,
@@ -156,7 +162,7 @@ pub struct FileSettings {
 
     /// The player's file, in JSON, a path in the user's storage. Empty when the system has no
     /// configuration folder: nothing of the player is then written.
-    #[setting(default = derived(user_file_rule, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(user_file_rule, reads = [USER_CONFIG_DIR]),
               origin = "standard: the folder of configuration of the user each system defines \
                         (Application Support on macOS, the known folder APPDATA on Windows, \
                         XDG_CONFIG_HOME of the XDG Base Directory specification on Linux)",
@@ -247,7 +253,7 @@ pub struct FileSettings {
     /// `.` nor `..`, its greatest length counted in bytes too, since its text is written after
     /// `#:schema` at the head of every new file of the author.
     #[reflect(length(1..=PATH_CHARS))]
-    #[setting(default = String::from(".t3dd/schema/settings.schema.json"), machine = none,
+    #[setting(default = String::from(SCHEMA_PATH_DEFAULT), machine = none,
               origin = "reasoning: one schema for every file of the author, kept in the folder \
                         the engine keeps in the project, apart from the files it describes",
               sources = "project, session", writer = author, admin)]
@@ -262,7 +268,7 @@ fn file_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError
     let path = set.read(FileSettings::SCHEMA_PATH.field);
     match path.as_text().and_then(project_path_refusal) {
         Some(reason) => Err(CombinationError {
-            settings: &["setting.schema_path"],
+            settings: &[FileSettings::SCHEMA_PATH_NAME],
             reason,
         }),
         None => Ok(()),

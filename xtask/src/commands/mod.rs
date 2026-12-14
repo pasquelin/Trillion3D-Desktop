@@ -29,8 +29,11 @@ mod conformity;
 mod crate_graph;
 mod events;
 mod features;
+#[cfg(test)]
+mod flattened_tests;
 mod hardcoded;
 mod math;
+mod settings;
 mod settings_coverage;
 mod shipped_build;
 mod skeleton;
@@ -42,6 +45,7 @@ use std::env;
 use std::io::Write;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::Value;
@@ -49,14 +53,17 @@ use t3dd_base::{BuiltDetail, HostKind, HostProfile, MessageTemplate, SessionSeed
 use t3dd_command::grammar::{
     ARG_OPTION, ARGS_OPTION, CALL_ENTRY, CATALOG_ENTRY, DRY_RUN_OPTION, TOOL_ALIAS,
 };
+use t3dd_command::persist::{PendingNames, StorageLock};
 use t3dd_command::{
     AuthorKind, BackgroundRunner, CallOrigin, CallRequest, CallSource, CallTicket, Capabilities,
     CommandError, CommandSet, CommandSettingsValues, Envelope, Grants, HostFacts, JobPoll, JobTask,
-    RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status, codes,
+    NativeFiles, RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status,
+    StorageBackend, StorageError, StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart,
+    StorageTicket, StorageWake, codes,
 };
 
 use crate::error::{Answer, EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error};
-use crate::process::Surroundings;
+use crate::process::{RepositoryRoot, Surroundings};
 
 /// The entry point that writes the help.
 pub const HELP_ENTRY: &str = "help";
@@ -80,6 +87,7 @@ pub static SETS: &[&CommandSet] = &[
     &features::commands::SET,
     &hardcoded::commands::SET,
     &math::commands::SET,
+    &settings::commands::SET,
     &settings_coverage::commands::SET,
     &shipped_build::commands::SET,
     &skeleton::commands::SET,
@@ -95,8 +103,14 @@ const SESSION_SEED: u64 = 0;
 const STEPS_PER_SECOND: u32 = 1;
 
 /// Fixed (structure): the fingerprint of the project a checkpoint belongs to: the tool writes
-/// no checkpoint (its storage is in memory), so it resumes none.
+/// no checkpoint (its jobs end in the call, and its storage has no root of checkpoints), so it
+/// resumes none.
 const PROJECT_FINGERPRINT: u64 = 0;
+
+/// Fixed (structure): the reserve of the kept copies of the tooling, under the folder of data of
+/// the person: apart from the reserve of the engine, whose settings `persist.*` the tool does not
+/// declare (docs/design/workspace.md, amendment 45, points 5 and 10).
+const TOOLING_RESERVE: &str = "t3dd/tooling-backup";
 
 /// Fixed (structure): the memory allowed to the process, from which the registry bounds its
 /// history of undo: the tool keeps no document, hence no history; the registry takes its lower
@@ -161,6 +175,119 @@ impl Drop for Unseat {
     }
 }
 
+/// The native storage of the engine for the tool, its roots made at the first operation of a
+/// command: the repository (the root `project`) is read then, never by a start that runs no
+/// command of the repository (the catalogue, the help); the reserve of the tooling is the root
+/// `backup`. A root the surroundings do not give refuses its paths.
+struct ToolFiles {
+    /// The root of the repository, read at the first operation.
+    repository: RepositoryRoot,
+    /// The reserve of the tooling, under the folder of data.
+    reserve: Option<PathBuf>,
+    /// The storage with its roots, made at the first operation.
+    native: OnceLock<NativeFiles>,
+    /// The storage without a root: what answers the registry when it looks at the root of the
+    /// checkpoints (at its freeze, their lock and those left), which the tool never keeps.
+    unplaced: NativeFiles,
+}
+
+impl ToolFiles {
+    /// The storage with its roots, made once: a root of the repository that cannot be read is
+    /// none, its paths refused; the commands say why before they reach the storage.
+    fn native(&self) -> &NativeFiles {
+        self.native.get_or_init(|| {
+            let roots = self
+                .repository
+                .read()
+                .ok()
+                .flatten()
+                .map(|repository| (StorageRoot::Project, repository))
+                .into_iter()
+                .chain(
+                    self.reserve
+                        .clone()
+                        .map(|reserve| (StorageRoot::Backup, reserve)),
+                )
+                .collect();
+            NativeFiles::new(roots)
+        })
+    }
+
+    /// The storage that answers for `root`: the one without a root for the checkpoints, which
+    /// the tool never keeps (the repository is not read for them); the one with its roots else.
+    fn files_of(&self, root: StorageRoot) -> &NativeFiles {
+        if root == StorageRoot::Checkpoint {
+            &self.unplaced
+        } else {
+            self.native()
+        }
+    }
+}
+
+/// The root `op` works in: that of its path, of the first of its two paths, or the one it names.
+fn root_of(op: &StorageOp<'_>) -> StorageRoot {
+    match op {
+        StorageOp::Read(path)
+        | StorageOp::Exists(path)
+        | StorageOp::Remove(path)
+        | StorageOp::List(path)
+        | StorageOp::ListFolders(path)
+        | StorageOp::RemoveFolder(path)
+        | StorageOp::SyncFolder(path)
+        | StorageOp::ReadAtMost { path, .. }
+        | StorageOp::Write { path, .. }
+        | StorageOp::Rename { from: path, .. }
+        | StorageOp::LinkOrCopy { from: path, .. } => path.root,
+        StorageOp::RootExists(root) => *root,
+    }
+}
+
+impl StorageBackend for ToolFiles {
+    fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+        self.files_of(root_of(&op)).begin(op, wake)
+    }
+
+    fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
+        self.native.get().and_then(|native| native.take(ticket))
+    }
+
+    fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
+        if let Some(native) = self.native.get() {
+            native.woken(out);
+        }
+    }
+
+    fn answers_at_once(&self) -> bool {
+        // The same kind of storage, with or without its roots.
+        self.unplaced.answers_at_once()
+    }
+
+    fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+        self.files_of(path.root).try_lock(path)
+    }
+
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<StorageLock>, StorageError> {
+        self.files_of(path.root).write_locked(path, bytes, sync)
+    }
+
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        attempts: u32,
+    ) -> Result<StorageLock, StorageError> {
+        self.files_of(path.root).create_locked(path, attempts)
+    }
+
+    fn pending_names(&self) -> Option<&PendingNames> {
+        self.native().pending_names()
+    }
+}
+
 /// The registry of the tool.
 pub struct Tool {
     /// The registry: the commands of [`SETS`].
@@ -172,13 +299,35 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// The registry of the tool.
+    /// The registry of the tool, on the surroundings of the process.
     pub fn new() -> Result<Self, RegistrationError> {
-        let settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
+        Self::with_surroundings(Surroundings::of_the_process())
+    }
+
+    /// The registry of the tool on `surroundings`: those of the process, or those a test gives.
+    /// Its storage is the native one of the engine, with two roots: `project`, the repository,
+    /// and `backup`, the reserve of the tooling under the folder of data; a root the
+    /// surroundings do not give refuses its paths. Of the settings `persist.*`, the tool poses
+    /// the folder of its reserve and keeps the defaults of the engine for the others; it writes
+    /// no checkpoint (docs/design/workspace.md, amendment 45, points 5 and 10).
+    pub fn with_surroundings(surroundings: Surroundings) -> Result<Self, RegistrationError> {
+        let reserve = surroundings
+            .data_folder
+            .as_ref()
+            .map(|folder| folder.join(TOOLING_RESERVE));
+        let mut settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
+        settings.persist_backup_dir.clone_from(&reserve);
+        let files = ToolFiles {
+            repository: surroundings.repository.clone(),
+            reserve,
+            native: OnceLock::new(),
+            unplaced: NativeFiles::new(Vec::new()),
+        };
         let mut builder = RegistryBuilder::new(&[], &settings, HOST);
         for set in SETS {
             builder.add_set(set)?;
         }
+        builder.with_storage(Box::new(files));
         let registry = builder.freeze()?;
         let (sender, jobs) = mpsc::channel();
         // A registry just frozen has no runner yet: this one is always installed.
@@ -186,7 +335,7 @@ impl Tool {
         Ok(Self {
             registry,
             jobs,
-            surroundings: Surroundings::of_the_process(),
+            surroundings,
         })
     }
 
@@ -304,6 +453,16 @@ static REFUSED: MessageTemplate = MessageTemplate::checked(
 /// The name of the detail that carries the reason of a refusal.
 const REASON_DETAIL: &str = "reason";
 
+/// A refusal of `code` whose text the tool built, `reason` in the details.
+pub fn refusal(code: t3dd_base::ErrorCode, what: String, reason: &str) -> CommandError {
+    CommandError::built(
+        code,
+        &REFUSED,
+        what,
+        vec![(REASON_DETAIL, BuiltDetail::Text(reason.to_owned()))],
+    )
+}
+
 /// An error of `code` whose text the tool built.
 fn built(code: t3dd_base::ErrorCode, text: String) -> CommandError {
     CommandError::built(code, &BUILT, text, Vec::new())
@@ -314,12 +473,7 @@ fn built(code: t3dd_base::ErrorCode, text: String) -> CommandError {
 pub fn command_error(error: &Error, failed: t3dd_base::ErrorCode) -> CommandError {
     match error.answer() {
         Answer::Invalid => built(codes::INVALID_ARGUMENTS, error.to_string()),
-        Answer::Refused { reason } => CommandError::built(
-            codes::UNAVAILABLE,
-            &REFUSED,
-            error.to_string(),
-            vec![(REASON_DETAIL, BuiltDetail::Text(reason.to_owned()))],
-        ),
+        Answer::Refused { reason } => refusal(codes::UNAVAILABLE, error.to_string(), reason),
         Answer::Failed => built(failed, error.to_string()),
     }
 }

@@ -18,6 +18,7 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{Author, AuthorId, AuthorKind, CallOrigin, InvocationId, SourceId};
 use crate::play::PlayBindings;
 use crate::registry::Registry;
+use crate::settings::names;
 
 /// The bit of the scope `admin`: the commands that touch the piloting itself.
 const ADMIN_BIT: u16 = 1 << 8;
@@ -1670,7 +1671,7 @@ impl crate::Registry {
             std::thread::yield_now();
         }
         let most = u64::try_from(self.local_places.len()).unwrap_or(u64::MAX);
-        let setting = "command.local.sources_max";
+        let setting = names::COMMAND_LOCAL_SOURCES_MAX;
         Err(crate::error::CommandError::built(
             codes::LIMIT_EXCEEDED,
             &crate::error::BUILT,

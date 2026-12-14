@@ -372,7 +372,7 @@ mod tests {
     fn an_admin_caller_needs_no_catalogue() {
         let commands = commands(false);
         let marked = SetArgs {
-            name: String::from("setting.user_file"),
+            name: String::from(crate::commands::FileSettings::USER_FILE_NAME),
             value: String::from("\"elsewhere.json\""),
         };
         let every_class = Grants::NONE.grant_all();
@@ -389,7 +389,7 @@ mod tests {
         let commands = commands(true);
         let agent = Grants::NONE.grant_all();
         let by_name = SetArgs {
-            name: String::from("setting.user_file"),
+            name: String::from(crate::commands::FileSettings::USER_FILE_NAME),
             value: String::from("\"elsewhere.json\""),
         };
         let by_prefix = NamesArgs {
@@ -401,7 +401,7 @@ mod tests {
             ..NamesArgs::default()
         };
         let fact = FactClearArgs {
-            names: vec![String::from("os.user_config_dir")],
+            names: vec![String::from(crate::fact_names::USER_CONFIG_DIR)],
         };
         let mut answers = [Ok(false), Ok(false), Ok(false), Ok(false)];
         let counted = allocation_counter::measure(|| {

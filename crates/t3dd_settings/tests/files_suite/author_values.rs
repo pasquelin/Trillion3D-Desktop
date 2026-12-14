@@ -221,3 +221,30 @@ fn an_absent_platform_file_is_refused_and_a_project_file_is_made() {
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.distance\" = 80.5\n"
     );
 }
+
+/// The faults of the reading of a file that its freeze says are counted as a swap counts them:
+/// those of the preparation of its source with them, the setting given twice under its name and
+/// under a former one; what a tool reads back to tell them from the entries the registry
+/// refused (`docs/design/workspace.md`, amendment 45, point 3 (4)).
+#[test]
+fn the_freeze_counts_the_faults_of_the_reading_as_a_swap_counts_them() {
+    let twice = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n\"shadow.cascade_count\" = 5\n";
+    let mut builder = crate::common::builder();
+    builder.add_source_file(crate::common::project(twice, &index()));
+    let report = match builder.freeze() {
+        Ok((_, report)) => report,
+        Err(error) => panic!("the registry freezes: {error}"),
+    };
+    let read = report
+        .read_errors
+        .iter()
+        .find(|(path, _)| &**path == PROJECT_FILE)
+        .map_or(0, |(_, read)| *read);
+    assert!(
+        report.file_errors[..read]
+            .iter()
+            .any(|(_, _, error)| &*error.message == "the setting is given twice"),
+        "{:?}",
+        report.file_errors
+    );
+}

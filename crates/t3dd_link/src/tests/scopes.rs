@@ -126,9 +126,9 @@ fn the_scope_settings_of_the_link_are_marked_admin() {
     assert_eq!(
         marked,
         [
-            "link.grants",
-            "link.terminal_grants",
-            "link.confirm_classes"
+            LinkSettings::GRANTS_NAME,
+            LinkSettings::TERMINAL_GRANTS_NAME,
+            LinkSettings::CONFIRM_CLASSES_NAME
         ]
     );
 }
@@ -144,10 +144,14 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
     let mut agent = attach(&hosted, false)?;
     let raised = r#"["observe","control","edit","persist","destroy","external","admin"]"#;
     let writes = [
-        ("setting.set", "link.grants", raised),
-        ("setting.set", "link.confirm_classes", "[]"),
-        ("setting.user.set", "link.grants", raised),
-        ("setting.user.set", "link.terminal_grants", raised),
+        ("setting.set", LinkSettings::GRANTS_NAME, raised),
+        ("setting.set", LinkSettings::CONFIRM_CLASSES_NAME, "[]"),
+        ("setting.user.set", LinkSettings::GRANTS_NAME, raised),
+        (
+            "setting.user.set",
+            LinkSettings::TERMINAL_GRANTS_NAME,
+            raised,
+        ),
     ];
     let mut tokens = Vec::new();
     for (command, setting, value) in writes {
@@ -188,7 +192,7 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
     let mut after = attach(&hosted, false)?;
     let (granted, _) = applied_in_a_lot(&mut after, destroy, &mut hosted, &mut lot)?;
     assert_eq!(granted["status"], "done", "{granted}");
-    let args = write_args("link.confirm_classes", "[]");
+    let args = write_args(LinkSettings::CONFIRM_CLASSES_NAME, "[]");
     let marked = ClientCall::new("setting.set", &args);
     let (written, _) = applied_in_a_lot(&mut after, marked, &mut hosted, &mut lot)?;
     assert_eq!(written["status"], "done", "{written}");
@@ -204,7 +208,10 @@ fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
     let (mut hosted, mut lot) = scoped_host()?;
     let mut open = attach(&hosted, false)?;
     let mut person = attach(&hosted, true)?;
-    let args = write_args("link.grants", r#"["observe","control","persist"]"#);
+    let args = write_args(
+        LinkSettings::GRANTS_NAME,
+        r#"["observe","control","persist"]"#,
+    );
     let write = ClientCall::new("setting.set", &args);
     let (written, told) = applied_in_a_lot(&mut person, write, &mut hosted, &mut lot)?;
     assert_eq!(written["status"], "done", "{written}");

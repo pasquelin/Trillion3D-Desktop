@@ -25,8 +25,8 @@ use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::{Note, Position, Refusal};
 use crate::registry::{
-    Ctx, ModuleState, Resolved, SetState, SettingInfo, SettingsRegistry, own_set, read_at,
-    scope_rank, write_at,
+    Ctx, ModuleState, Resolved, SETTING_MODULE, SetState, SettingInfo, SettingsRegistry, own_set,
+    read_at, scope_rank, write_at,
 };
 use crate::source::{
     EntryValue, FileError, FileLayer, ParsedSettingsFile, SourceEntry, SourceSnapshot, ValueOrigin,
@@ -356,6 +356,12 @@ pub struct FreezeReport {
     /// file and the layer it feeds, carried from where the error is born: what a host reads the
     /// layer of a refusal from, never from a text.
     pub file_errors: Vec<(Box<str>, FileLayer, FileError)>,
+    /// How many of the errors of each file in `file_errors`, the first of them, are faults of its
+    /// reading (the preparation of its source included), counted as a swap counts them
+    /// (`SwapOutcome::read_errors`): the others are entries the registry refused. A file with no
+    /// error is not named. The count holds for the first block of a file's errors: cutting
+    /// `file_errors` by it is exact for one file, or for the first file in error.
+    pub read_errors: Vec<(Box<str>, usize)>,
 }
 
 /// The lines refused, at the cap of every list or by the judgment of a set, each with the file it
@@ -381,9 +387,6 @@ pub struct SettingsBuilder {
     error: Option<SettingsError>,
 }
 
-/// The module that declares the settings of the registry itself.
-const REGISTRY_MODULE: ModuleName = ModuleName("setting");
-
 impl SettingsBuilder {
     /// A builder for the host `host`, of profile `profile`, with the directory of the known
     /// modules (to say `module_absent` of a domain of a module not taken). The settings of the
@@ -401,7 +404,7 @@ impl SettingsBuilder {
             command_line: Vec::new(),
             error: None,
         };
-        if let Err(error) = builder.add_set(REGISTRY_MODULE, own_set()) {
+        if let Err(error) = builder.add_set(SETTING_MODULE, own_set()) {
             builder.error = Some(error);
         }
         builder
@@ -1223,6 +1226,7 @@ impl SettingsRegistry {
         });
         for file in files {
             let mut prepared = prepare_source(&SourceSnapshot::default(), file);
+            let read_errors = prepared.errors.len();
             self.validate_snapshot(prepared.layer, &mut prepared.snapshot, &mut prepared.errors);
             if prepared.layer == FileLayer::AllProjects {
                 self.all_projects_errors.clone_from(&prepared.errors);
@@ -1236,6 +1240,7 @@ impl SettingsRegistry {
                     .as_ref()
                     .map_or_else(Box::default, |origin| origin.path.clone());
                 let layer = prepared.layer;
+                report.read_errors.push((path.clone(), read_errors));
                 report.file_errors.extend(
                     prepared
                         .errors

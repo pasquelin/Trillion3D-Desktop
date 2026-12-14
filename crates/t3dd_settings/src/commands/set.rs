@@ -99,6 +99,7 @@ pub mod commands {
     use crate::commands::answer::{
         catalog, failure, no_service, read_service, search as published_search,
     };
+    use crate::commands::catalog::schema_answer;
     use crate::commands::edit::{AuthorTarget, AuthorWrite, author_plan};
     use crate::commands::forms::{
         CheckResult, Cleared, CoverageResult, Description, DiffArgs, DiffResult, ExportArgs,
@@ -109,9 +110,9 @@ pub mod commands {
         PathArgs, PendingResult, PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformList,
         PlatformSetArgs, ProfileArgs, ProfileClearArgs, ProfileDiffArgs, ProfileList,
         ProfileListArgs, ProfileRow, ProfileWriteArgs, ProjectSetArgs, ProvenanceResult, SaveArgs,
-        SaveTarget, SchemaArgs, SchemaFormat, SchemaGenerateArgs, SchemaResult, SchemaWritten,
-        SearchArgs, SearchResult, SelectorList, SetArgs, UserArgs, UserCreateArgs, UserCreated,
-        UserList, UserSaved, Written,
+        SaveTarget, SchemaArgs, SchemaGenerateArgs, SchemaResult, SchemaWritten, SearchArgs,
+        SearchResult, SelectorList, SetArgs, UserArgs, UserCreateArgs, UserCreated, UserList,
+        UserSaved, Written,
     };
     use crate::commands::service::SettingsService;
     use crate::commands::session::{MarkedChange, many_writes, names_text, one_write};
@@ -175,9 +176,10 @@ pub mod commands {
     }
 
     /// A name and its address.
-    const READ: &[&ErrorCode] = read_codes![];
+    pub const READ_ERRORS: &[&ErrorCode] = read_codes![];
     /// A list of the settings, which may keep those of the file for all the projects alone.
-    const LIST: &[&ErrorCode] = codes_of![codes::ALL_PROJECTS_ABSENT, codes::AUTHOR_FILES_ABSENT];
+    pub const LIST_ERRORS: &[&ErrorCode] =
+        codes_of![codes::ALL_PROJECTS_ABSENT, codes::AUTHOR_FILES_ABSENT];
     /// A name of a profile and of its selector.
     const READ_PROFILE: &[&ErrorCode] = read_codes![codes::PROFILE_UNKNOWN];
     /// A write of a value.
@@ -185,7 +187,7 @@ pub mod commands {
     /// A file read.
     const READS_FILE: &[&ErrorCode] = with_file_codes![codes_of; codes::WRONG_TYPE];
     /// A file written.
-    const WRITES_FILE: &[&ErrorCode] = with_file_codes![
+    pub const FILE_WRITE_ERRORS: &[&ErrorCode] = with_file_codes![
         codes_of;
         codes::WRONG_TYPE,
         t3dd_command::codes::WRITE_TORN
@@ -221,7 +223,7 @@ pub mod commands {
     const USER_REMOVE: &[&ErrorCode] =
         codes_of![codes::UNKNOWN_USER, t3dd_command::codes::WRITE_TORN];
     /// A write of a file of the author.
-    const AUTHOR: &[&ErrorCode] = author_codes![];
+    pub const AUTHOR_ERRORS: &[&ErrorCode] = author_codes![];
     /// A write of a platform file and of the order of the platforms.
     const AUTHOR_PLATFORM: &[&ErrorCode] = author_codes![
         codes::PLATFORM_UNKNOWN,
@@ -326,19 +328,7 @@ pub mod commands {
               example(args = r#"{"format":"index"}"#),
               example(args = r#"{"format":"full","fingerprint_only":true}"#))]
     fn get_schema(args: &SchemaArgs, ctx: &ObserveCtx<'_>) -> Result<SchemaResult, CommandError> {
-        let schema = catalog(ctx.registry())?.schema();
-        let bytes = match args.format {
-            SchemaFormat::Index => &schema.index,
-            SchemaFormat::Full => &schema.full,
-        };
-        Ok(SchemaResult {
-            fingerprint: schema.fingerprint.to_string(),
-            schema: if args.fingerprint_only {
-                String::new()
-            } else {
-                String::from_utf8_lossy(bytes).into_owned()
-            },
-        })
+        Ok(schema_answer(catalog(ctx.registry())?, args))
     }
 
     /// Report the settings whose declaration is incomplete, and the defaults still to measure.
@@ -383,7 +373,7 @@ pub mod commands {
     #[command(name = "setting.schema.generate", effect = persist, phase = background,
               scope = global, priority = background,
               prepared_at_boundary = schema_generate_prepare, example(args = "{}"),
-              errors = WRITES_FILE)]
+              errors = FILE_WRITE_ERRORS)]
     fn schema_generate(
         _args: &SchemaGenerateArgs,
         result: &mut SchemaWritten,
@@ -429,7 +419,7 @@ pub mod commands {
     /// a reload. `next` is the cursor of the next page.
     #[command(name = "setting.list", effect = observe, scope = global,
               example(args = "{}"), example(args = r#"{"prefix":"setting.","limit":20}"#),
-              errors = LIST)]
+              errors = LIST_ERRORS)]
     fn list(args: &ListArgs, ctx: &ObserveCtx<'_>) -> Result<ListResult, CommandError> {
         let order = published_search(ctx.registry())?.name_order();
         read_service(ctx, |service| {
@@ -445,7 +435,7 @@ pub mod commands {
     /// Describe a setting: its declaration, its default and why, its limits on this device.
     #[command(name = "setting.describe", effect = observe, scope = global,
               example(args = r#"{"name":"setting.list_page_size"}"#),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn describe(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Description, CommandError> {
         let (search, catalog) = (published_search(ctx.registry())?, catalog(ctx.registry())?);
         read_service(ctx, |service| {
@@ -484,7 +474,7 @@ pub mod commands {
     /// Give the full provenance of a setting: every source that has a value, the one that wins.
     #[command(name = "setting.source.list", effect = observe, scope = global,
               example(args = r#"{"name":"setting.list_page_size"}"#),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn source_list(
         args: &NameArgs,
         ctx: &ObserveCtx<'_>,
@@ -520,7 +510,7 @@ pub mod commands {
     /// List the profiles, their files and their parents.
     #[command(name = "setting.profile.list", effect = observe, scope = global,
               example(args = "{}"),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn profile_list(
         args: &ProfileListArgs,
         ctx: &ObserveCtx<'_>,
@@ -607,7 +597,7 @@ pub mod commands {
     /// Two worlds of one fingerprint play the same game (DEC-136).
     #[command(name = "setting.get_fingerprint", effect = observe, scope = global,
               example(args = "{}"),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn get_fingerprint(
         args: &FingerprintArgs,
         ctx: &ObserveCtx<'_>,
@@ -694,7 +684,7 @@ pub mod commands {
     #[command(name = "setting.clear", effect = control, scope = global,
               checked_by = session_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
         let said;
@@ -825,7 +815,7 @@ pub mod commands {
     #[command(name = "setting.user.clear", effect = persist, scope = global,
               prepared_at_boundary = user_clear_prepare, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn user_clear(_args: &NamesArgs, _ctx: &mut PersistCtx<'_>) -> Result<Cleared, CommandError> {
         Err(answered_at_preparation())
     }
@@ -1008,7 +998,7 @@ pub mod commands {
               prepared_at_boundary = project_clear_prepare,
               applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
-              errors = AUTHOR)]
+              errors = AUTHOR_ERRORS)]
     fn project_clear(
         _args: &NamesArgs,
         result: &mut FileWritten,
@@ -1854,7 +1844,7 @@ pub mod commands {
               prepared_at_boundary = export_prepare, checked_by = export_check,
               example(args = "{}"),
               example(args = r#"{"path":"project:exports/settings.json","include":"explicit"}"#),
-              errors = WRITES_FILE)]
+              errors = FILE_WRITE_ERRORS)]
     fn export(
         args: &ExportArgs,
         result: &mut ExportResult,
@@ -1945,7 +1935,7 @@ pub mod commands {
               scope = global, priority = interactive,
               prepared_at_boundary = file_merge_prepare, checked_by = file_merge_check,
               example(args = r#"{"base":"project:a.base.toml","ours":"project:a.toml","theirs":"project:a.theirs.toml"}"#),
-              errors = WRITES_FILE)]
+              errors = FILE_WRITE_ERRORS)]
     fn file_merge(
         _args: &MergeArgs,
         result: &mut MergeResult,

@@ -51,7 +51,7 @@ fn a_greeting_longer_than_its_bound_is_refused() -> Outcome {
     assert!(matches!(
         wire::read_to_client(&read_raw(&mut raw)?)?,
         ToClient::Refused { code, message, .. }
-            if code == "command.limit_exceeded" && message.contains("link.greeting_max_bytes")
+            if code == "command.limit_exceeded" && message.contains(LinkSettings::GREETING_MAX_BYTES_NAME)
     ));
     assert!(ended(&mut raw)?);
     // A greeting under the bound is taken.
