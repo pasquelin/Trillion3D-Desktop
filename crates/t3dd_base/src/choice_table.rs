@@ -12,8 +12,12 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// setting, a reflected value or a word). With the word `byte` after them (`read byte`, or
 /// `byte` alone for a type whose byte is never read back), it writes `byte`, the rank as a byte,
 /// and with `read` `from_byte`, the variant of a byte: the one conversion of a rank to the byte
-/// an atomic or a packed word holds, and back. What is stored of a choice is its rank, written
-/// by `rank` (or `byte`) and read back by `from_rank` (or `from_byte`): one numbering, never the
+/// an atomic or a packed word holds, and back. With the word `word` (`read word`, `read byte
+/// word`, or `word` alone), it writes `word`, the rank as a number of 32 bits, and with `read`
+/// `from_word`, the variant of such a number: the same passage for a choice held in a word of 32
+/// bits (an atomic, a word of a tape of commands). What is stored of a choice is its rank, written
+/// by `rank` (or `byte`, `word`) and read back by `from_rank` (or `from_byte`, `from_word`): one
+/// numbering, never the
 /// number of a variant on one side and its place in a table on the other. `pub(crate)` before the type keeps the table
 /// inside its crate, for a type nothing outside it reads by its rank. `#[derive(SettingChoice)]`
 /// gives a choice of a crate that sees the settings the same table when it is asked for it, by
@@ -63,6 +67,23 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// assert_eq!(Side::Right.byte(), 1);
 /// assert_eq!(Side::from_byte(Side::Left.byte()), Some(Side::Left));
 /// assert_eq!(Side::from_byte(2), None);
+/// ```
+///
+/// With its word of 32 bits:
+///
+/// ```
+/// #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// pub enum Side {
+///     /// Left.
+///     Left,
+///     /// Right.
+///     Right,
+/// }
+/// t3dd_base::define_choice_table!(Side { Left, Right } read word);
+/// assert_eq!(Side::Right.word(), 1);
+/// assert_eq!(Side::from_word(Side::Left.word()), Some(Side::Left));
+/// assert_eq!(Side::from_word(2), None);
+/// assert_eq!(Side::from_word(u32::MAX), None);
 /// ```
 ///
 /// A variant left out stops the compilation:
@@ -283,6 +304,37 @@ macro_rules! define_choice_table {
         $crate::define_choice_table!(@words [$($vis)+] $ty [read]);
         $crate::define_choice_table!(@words [$($vis)+] $ty [byte]);
         $crate::define_choice_table!(@from_byte [$($vis)+] $ty);
+    };
+    (@words [$($vis:tt)+] $ty:ident [word]) => {
+        impl $ty {
+            /// Its rank as a number of 32 bits, what an atomic or a word of 32 bits holds it as:
+            /// never a lost bit, a table holding at most `CHOICE_RANKS` variants.
+            $($vis)+ const fn word(self) -> u32 {
+                self.rank() as u32
+            }
+        }
+    };
+    (@words [$($vis:tt)+] $ty:ident [read word]) => {
+        $crate::define_choice_table!(@words [$($vis)+] $ty [read]);
+        $crate::define_choice_table!(@words [$($vis)+] $ty [word]);
+        $crate::define_choice_table!(@from_word [$($vis)+] $ty);
+    };
+    (@words [$($vis:tt)+] $ty:ident [read byte word]) => {
+        $crate::define_choice_table!(@words [$($vis)+] $ty [read byte]);
+        $crate::define_choice_table!(@words [$($vis)+] $ty [word]);
+        $crate::define_choice_table!(@from_word [$($vis)+] $ty);
+    };
+    (@from_word [$($vis:tt)+] $ty:ident) => {
+        impl $ty {
+            /// The choice of the number `word`, as `word` gives it; `None` past the last.
+            $($vis)+ const fn from_word(word: u32) -> ::core::option::Option<Self> {
+                if word < Self::ALL.len() as u32 {
+                    Self::from_rank(word as usize)
+                } else {
+                    ::core::option::Option::None
+                }
+            }
+        }
     };
     (@from_byte [$($vis:tt)+] $ty:ident) => {
         impl $ty {
