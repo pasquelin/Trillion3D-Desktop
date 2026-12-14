@@ -151,8 +151,8 @@ pub struct OutputImage {
     /// with its cuts of alias on heaps a form before used: set for a form placed in the heaps
     /// of its output's form before, cleared by the gathering of the image that submits it.
     taking_over: Box<[AtomicBool]>,
-    /// Whether a case of `taking_over` is still set: what spares the gathering its loop.
-    takes_over: AtomicBool,
+    /// The cases of `taking_over` still set: what spares the gathering its loop once none is.
+    takes_over: AtomicU32,
     /// The label of the range of time of the card of each pass, by position: none when
     /// `render_graph.timing.per_pass` is off.
     labels: Box<[Option<TimingLabel>]>,
@@ -292,9 +292,12 @@ impl OutputImage {
                 .map(|(at, used)| (at, used.resource))
                 .collect(),
             recorded_once: (0..passes).map(|_| AtomicBool::new(false)).collect(),
-            takes_over: AtomicBool::new(
-                taking_over.iter().any(|flag| flag.load(Ordering::Relaxed)),
-            ),
+            takes_over: AtomicU32::new(t3dd_base::noise::saturated_u32(
+                taking_over
+                    .iter()
+                    .filter(|flag| flag.load(Ordering::Relaxed))
+                    .count(),
+            )),
             taking_over,
             labels: parts
                 .form
@@ -898,7 +901,7 @@ impl OutputImage {
         if lost {
             return self.lose();
         }
-        if self.takes_over.load(Ordering::Relaxed) {
+        if self.takes_over.load(Ordering::Relaxed) > 0 {
             self.took_over(state, &facts);
         }
         ExclusiveOutcome::Continue
@@ -907,12 +910,23 @@ impl OutputImage {
     /// Whether the pass `pass` at `position` takes, at the image `facts`, the heaps of the form
     /// before over: its case has not run yet.
     fn taking_over_at(&self, pass: &FormPass, position: usize, facts: &ImageFacts) -> bool {
-        self.takes_over.load(Ordering::Relaxed)
+        self.takes_over.load(Ordering::Relaxed) > 0
             && self
-                .bound
-                .case(position, ImagePlan::case_of(pass, facts))
-                .and_then(|case| self.taking_over.get(case.rank))
+                .taking_over_flag(pass, position, facts)
                 .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    /// The flag of `taking_over` of the case the pass `pass` at `position` takes at the image
+    /// `facts`.
+    fn taking_over_flag(
+        &self,
+        pass: &FormPass,
+        position: usize,
+        facts: &ImageFacts,
+    ) -> Option<&AtomicBool> {
+        self.bound
+            .case(position, ImagePlan::case_of(pass, facts))
+            .and_then(|case| self.taking_over.get(case.rank))
     }
 
     /// Clears the cases that took the heaps of the form before over at the image `facts`, now
@@ -921,20 +935,14 @@ impl OutputImage {
         for (position, pass) in self.form.passes.iter().enumerate() {
             let submitted = state.plan.decision(position) == Some(PassDecision::Record)
                 && !state.broken.get(position).copied().unwrap_or(true);
-            if let Some(flag) = self
-                .bound
-                .case(position, ImagePlan::case_of(pass, facts))
-                .and_then(|case| self.taking_over.get(case.rank))
-                .filter(|_| submitted)
+            if submitted
+                && self
+                    .taking_over_flag(pass, position, facts)
+                    .is_some_and(|flag| flag.swap(false, Ordering::Relaxed))
             {
-                flag.store(false, Ordering::Relaxed);
+                self.takes_over.fetch_sub(1, Ordering::Relaxed);
             }
         }
-        let left = self
-            .taking_over
-            .iter()
-            .any(|flag| flag.load(Ordering::Relaxed));
-        self.takes_over.store(left, Ordering::Relaxed);
     }
 }
 

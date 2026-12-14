@@ -1209,7 +1209,7 @@ impl RenderGraphs {
         };
         let form = compile(&output.sets, &input, footprints)?;
         let own = output.heaps.clone();
-        let cases = usize::try_from(form.arena_cases()).unwrap_or(1);
+        let cases = usize::try_from(form.arena_cases).unwrap_or(1);
         let account = self.account;
         // The heaps the form is placed in: the arena of the device, or one arena per region of the
         // upload ring for the output, each grown only when the form needs more than it holds.

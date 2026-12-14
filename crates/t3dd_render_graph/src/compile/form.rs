@@ -431,12 +431,6 @@ impl CompiledRenderGraph {
             .saturating_mul(u64::from(self.arena_cases))
     }
 
-    /// The arenas of its transients: one per region of the upload ring for an arena per image
-    /// in flight, else one.
-    pub(crate) fn arena_cases(&self) -> u32 {
-        self.arena_cases
-    }
-
     /// The sum of the sizes live at its worst pass: no placement of its order goes under it;
     /// another order may (the bench compares).
     pub fn lower_bound(&self) -> u64 {

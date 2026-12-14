@@ -256,19 +256,14 @@ pub(crate) fn aliased(
     slots: impl ExactSizeIterator<Item = Option<Placed>>,
     scope: ArenaScope,
 ) -> Vec<bool> {
+    if scope == ArenaScope::Device {
+        return slots.map(|slot| slot.is_some()).collect();
+    }
     let mut marks = vec![false; slots.len()];
     let mut placed: Vec<(Placed, usize)> = slots
         .enumerate()
         .filter_map(|(resource, slot)| slot.map(|at| (at, resource)))
         .collect();
-    if scope == ArenaScope::Device {
-        for &(_, resource) in &placed {
-            if let Some(mark) = marks.get_mut(resource) {
-                *mark = true;
-            }
-        }
-        return marks;
-    }
     placed.sort_unstable_by_key(|&(at, resource)| (at.class, at.offset, resource));
     // The range of the run so far that ends the highest: its end, its resource, its class.
     let mut highest: Option<(u8, u64, usize)> = None;

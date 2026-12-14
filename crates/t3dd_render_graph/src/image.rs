@@ -336,14 +336,10 @@ impl ImagePlan {
             let uses = form.uses_at(position);
             // The loss of an import enters the inputs of every pass that touches it, read or
             // written: no kept tape is taken back across it. A write to it skips the pass.
+            // Nothing to look for when no import is lost, the usual case.
             let mut writes_lost = false;
-            for used in uses {
-                let lost = self
-                    .lost
-                    .get(usize::try_from(used.resource).unwrap_or(usize::MAX))
-                    .copied()
-                    .unwrap_or(false);
-                if lost {
+            if self.counts.imports_lost > 0 {
+                for used in uses.iter().filter(|used| self.lost(used.resource)) {
                     input = mix(input, LOST);
                     writes_lost |= used.access.writes;
                 }
