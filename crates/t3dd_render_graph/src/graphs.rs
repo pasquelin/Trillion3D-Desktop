@@ -374,9 +374,13 @@ struct Output {
     sets: Vec<PassSet>,
     /// Raised at each change of its contributions.
     version: u64,
-    /// The shape key and the generation of the arena last tried, made or refused: neither is
-    /// tried again until one of them changes.
-    tried: Option<(u64, u64)>,
+    /// The words of the shape and the generation of the arena last tried, made or refused:
+    /// neither is tried again until one of them changes. The words themselves, compared exactly:
+    /// no hash computed at a point of service where nothing changed.
+    tried: Option<([u64; SHAPE_WORDS], u64)>,
+    /// The shape key of the words last tried (§3.7): their content hash, computed only when they
+    /// change; `None` before a first try.
+    shape_key: Option<u64>,
     capacity: [u32; t3dd_gpu::EXTENT_AXES],
     image: Option<Arc<OutputImage>>,
     made: Made,
@@ -446,6 +450,10 @@ pub struct RenderGraphs {
     now_ns: u64,
     /// The participants of the machine, read at the opening: the most units of a long pass.
     max_units: u32,
+    /// The shape keys computed since the opening: what proves none is computed where nothing
+    /// changed.
+    #[cfg(test)]
+    pub(crate) shape_hashes: u32,
 }
 
 impl core::fmt::Debug for RenderGraphs {
@@ -497,6 +505,8 @@ impl RenderGraphs {
             said: Vec::new(),
             now_ns: 0,
             max_units: t3dd_base::processing_units_seen().unwrap_or(1),
+            #[cfg(test)]
+            shape_hashes: 0,
         }
     }
 
@@ -660,6 +670,7 @@ impl RenderGraphs {
             sets: Vec::new(),
             version: 0,
             tried: None,
+            shape_key: None,
             image: None,
             made: Made::default(),
             retiring: Made::default(),
@@ -731,6 +742,12 @@ impl RenderGraphs {
     /// The image state of the output `id`: its form, its counts.
     pub fn image(&self, id: RenderOutputId) -> Option<Arc<OutputImage>> {
         self.output(id).ok()?.image.clone()
+    }
+
+    /// The shape key of the output `id` (§3.7), the content hash of the words of the shape last
+    /// tried; `None` before a first try.
+    pub fn shape_key(&self, id: RenderOutputId) -> Option<u64> {
+        self.output(id).ok()?.shape_key
     }
 
     /// The refusal of the last compilation of the output `id`, while it stands.
@@ -1012,17 +1029,17 @@ impl RenderGraphs {
         )
     }
 
-    /// The shape key of `output` for a capacity `capacity`, its cuts and its scope: what changes
-    /// a form, and nothing else.
-    fn key(
+    /// The words of the shape of `output` for a capacity `capacity`, its cuts and its scope: what
+    /// changes a form, and nothing else.
+    fn shape_words(
         &self,
         output: &Output,
         capacity: [u32; t3dd_gpu::EXTENT_AXES],
         cuts: CutsMode,
         scope: ArenaScope,
-    ) -> u64 {
+    ) -> [u64; SHAPE_WORDS] {
         let settings = &self.settings;
-        let words: [u64; SHAPE_WORDS] = [
+        [
             output.version,
             crate::output::pack(capacity),
             u64::from(output.desc.images_in_flight),
@@ -1034,14 +1051,7 @@ impl RenderGraphs {
             u64::from(settings.limit_passes),
             u64::from(settings.limit_resources),
             u64::from(settings.timing),
-        ];
-        // The content hash of the foundation (§3.7), over the words laid out once on the stack:
-        // one call of the hash at each point of service.
-        let mut bytes = [0_u8; SHAPE_WORDS * WORD_BYTES];
-        for (chunk, word) in bytes.as_chunks_mut::<WORD_BYTES>().0.iter_mut().zip(words) {
-            *chunk = word.to_le_bytes();
-        }
-        t3dd_collections::ContentHash::of(&bytes).head_word()
+        ]
     }
 
     /// The generation of the arena of the device `group`.
@@ -1073,7 +1083,7 @@ impl RenderGraphs {
             wanted
         };
         let (cuts, scope) = self.resolved(output);
-        let key = self.key(output, capacity, cuts, scope);
+        let words = self.shape_words(output, capacity, cuts, scope);
         // An output whose transients are in the arena of its device is bound again when the
         // arena changes; one of its own heaps, or without transients, is not.
         let group = output.desc.access.group();
@@ -1089,7 +1099,7 @@ impl RenderGraphs {
             return;
         };
         // Nothing to make, or what was tried already.
-        if output.tried == Some((key, generation))
+        if output.tried == Some((words, generation))
             || output.sets.is_empty() && output.image.is_none()
         {
             return;
@@ -1126,7 +1136,15 @@ impl RenderGraphs {
             } else {
                 generation
             };
-            output.tried = Some((key, generation));
+            // The shape key, only when its words changed.
+            if output.tried.is_none_or(|(tried, _)| tried != words) {
+                output.shape_key = Some(shape_key(&words));
+                #[cfg(test)]
+                {
+                    self.shape_hashes += 1;
+                }
+            }
+            output.tried = Some((words, generation));
         }
     }
 
@@ -1615,6 +1633,16 @@ fn grown_cases(
         }
     }
     Ok(Some(made))
+}
+
+/// The shape key of the words `words` (§3.7): the content hash of the foundation, over the words
+/// laid out once on the stack, one call of the hash.
+fn shape_key(words: &[u64; SHAPE_WORDS]) -> u64 {
+    let mut bytes = [0_u8; SHAPE_WORDS * WORD_BYTES];
+    for (chunk, word) in bytes.as_chunks_mut::<WORD_BYTES>().0.iter_mut().zip(words) {
+        *chunk = word.to_le_bytes();
+    }
+    t3dd_collections::ContentHash::of(&bytes).head_word()
 }
 
 /// Gives back the heaps `heaps` on `device`.

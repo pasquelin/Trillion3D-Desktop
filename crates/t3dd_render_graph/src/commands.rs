@@ -215,6 +215,9 @@ mod set {
         pub passes: u32,
         /// The capacity of its form, width and height.
         pub capacity: Vec<u32>,
+        /// Its shape key, the content hash of what shapes its form, in hexadecimal; empty
+        /// before a first compilation.
+        pub shape_key: String,
     }
 
     /// The outputs.
@@ -226,7 +229,7 @@ mod set {
         pub outputs: Vec<OutputEntry>,
     }
 
-    /// The outputs: identifier, name, passes, capacity.
+    /// The outputs: identifier, name, passes, capacity, shape key.
     #[command(name = "render_graph.output.list", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn render_graph_output_list(
         _args: &NoArgs,
@@ -246,6 +249,10 @@ mod set {
                         }),
                         capacity: image
                             .map_or_else(Vec::new, |image| image.form().capacity().to_vec()),
+                        shape_key: state
+                            .graphs
+                            .shape_key(id)
+                            .map_or_else(String::new, |key| format!("{key:016x}")),
                     }
                 })
                 .collect(),

@@ -1447,7 +1447,7 @@ fn undeclared_resource_cannot_be_bound() {
 /// when the reflection proves it unused is shown so by the commands. Fault seen failing: a use
 /// never bound removed from the form on the observation alone; `keep_declared` read by nothing.
 #[test]
-fn declared_unused_is_reported_and_dropped() {
+fn declared_unused_is_reported_not_removed() {
     let (scheduler, device) = reference();
     let log: Log = Arc::default();
     let mut graphs = graphs(4);
@@ -1768,4 +1768,39 @@ fn the_heaps_of_every_case_are_given_back() {
         0,
         "every case given back at the closing"
     );
+}
+
+/// The shape key is the content hash of the words of the shape, computed once per change of
+/// them: a point of service where nothing changed compares the words and hashes nothing. Fault
+/// seen failing: the content hash computed at every point of service of every output, and
+/// compared in place of the words.
+#[test]
+fn the_shape_key_is_hashed_only_when_its_words_change() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.shape_key(id), None, "nothing tried yet");
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(graphs.shape_hashes, 1);
+    let key = graphs.shape_key(id);
+    assert!(key.is_some());
+    for at in 1..4 {
+        assert_eq!(graphs.serve(&compiler, at).compiled, 0);
+    }
+    assert_eq!(graphs.shape_hashes, 1, "nothing changed, nothing hashed");
+    assert_eq!(graphs.shape_key(id), key);
+    let mut changed = settings();
+    changed.order = OrderMode::Declared;
+    graphs.apply_settings(changed);
+    assert_eq!(graphs.serve(&compiler, 10).compiled, 1);
+    assert_eq!(graphs.shape_hashes, 2, "hashed once for the change");
+    assert_ne!(graphs.shape_key(id), key);
 }
