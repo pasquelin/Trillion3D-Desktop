@@ -861,6 +861,7 @@ setting memory.trim.on_pressure
 setting memory.trim.scope_on_pressure
 setting memory.unread_total_bytes
 setting module.*.initial_state
+setting module.background_per_module
 setting module.blocked_reasons_kept
 setting module.history_records
 setting module.install_budget_fraction

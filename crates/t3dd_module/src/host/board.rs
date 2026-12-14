@@ -13,23 +13,27 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroUsize;
+use std::sync::OnceLock;
 
-use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
+use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, Nanos, TrackId};
 use t3dd_collections::{AtomicBitSet, BoundedQueue, NameId, RingReader, WORD_BITS, WordOnes};
 use t3dd_command::{ModuleWait, SourceId};
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::ReloadTarget;
 use t3dd_settings::commands::SettingsService;
+use t3dd_tasks::TaskOpener;
 
 use super::history::{ChangeCause, ModuleChange};
 use super::module_reload::{ReloadFlags, every_target};
 use super::recipe::GraphRecipe;
+use super::serve::drop_caught;
 use super::switch_outcomes::{
     OutcomeHead, OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
 };
 use super::switch_queue::{
     Deposit, HELD_OUTCOME_WORDS, Hardware, PlaceRead, PlaceState, PlaceUse, SwitchQueue,
 };
+use crate::background::{BackgroundShelf, BackgroundTicket, Ended, look_at_ends_on};
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
@@ -140,6 +144,12 @@ pub(crate) struct BoardEntry {
     /// and at the end of a life and the beginning of the next, so that no life is served for
     /// the one before.
     service: AtomicBool,
+    /// Whether ends of its works of the background wait to be taken: raised by a work that
+    /// ended (`ModuleBoard::request_ends`) or by the publication of its state on; cleared by node
+    /// S3 just before it takes them, and at the end of a life and the beginning of the next. Apart
+    /// from its service: node S3 calls its `serve` after its ends only when one was handed or its
+    /// service was asked (`docs/design/core.md` amendment 88 point 8).
+    ends: AtomicBool,
     /// What it misses while it waits blocked, a pair kept without a lock: the number of the
     /// interned name of the capability, plus one — 0 for none, or for a name the table of
     /// names refused —, and the head of the hash of that name, which its preparation computed.
@@ -159,6 +169,9 @@ pub(crate) struct BoardEntry {
     /// The targets its settings take effect at the reload of, and whether it said each reloaded
     /// (`ModuleOpener::say_reloaded`, `docs/design/core.md` amendment 52).
     pub(crate) reloads: ReloadFlags,
+    /// The shelf of its works of the background (`docs/design/core.md` amendment 86), made at its
+    /// first post and never again: a module that posts none pays an empty cell.
+    pub(crate) background: OnceLock<BackgroundShelf>,
 }
 
 /// What a module waiting blocked misses, as the commands read it.
@@ -196,11 +209,13 @@ impl BoardEntry {
             mark: AtomicU64::new(0),
             alive: AtomicU32::new(0),
             service: AtomicBool::new(false),
+            ends: AtomicBool::new(false),
             blocked: SequencedPair::new(),
             last_cause: AtomicU8::new(0),
             due: AtomicU64::new(0),
             dues_in_past: AtomicU64::new(0),
             reloads,
+            background: OnceLock::new(),
         }
     }
 
@@ -317,6 +332,16 @@ impl BoardEntry {
         self.service.store(true, Ordering::Release);
     }
 
+    /// Whether ends of its works of the background were said to wait: one atomic load.
+    pub(crate) fn ends_asked(&self) -> bool {
+        self.ends.load(Ordering::Acquire)
+    }
+
+    /// Takes the flag of its ends: whether it was up.
+    pub(crate) fn take_ends_asked(&self) -> bool {
+        self.ends.swap(false, Ordering::AcqRel)
+    }
+
     /// The number of its living life, 0 for none: one atomic load.
     pub(crate) fn living(&self) -> u32 {
         self.alive.load(Ordering::Acquire)
@@ -331,6 +356,7 @@ impl BoardEntry {
     /// starts down: a request of the life before, which crossed its end, serves nothing here.
     pub(crate) fn begin_life(&self, instance: u32) {
         self.service.store(false, Ordering::Release);
+        self.ends.store(false, Ordering::Release);
         self.reloads.clear();
         self.alive.store(instance, Ordering::Release);
     }
@@ -346,6 +372,7 @@ impl BoardEntry {
         self.alive.store(0, Ordering::Release);
         fence(Ordering::SeqCst);
         self.service.store(false, Ordering::Release);
+        self.ends.store(false, Ordering::Release);
         self.reloads.clear();
         self.clear_blocked();
         self.facts.empty();
@@ -359,7 +386,12 @@ impl BoardEntry {
     /// Publishes its state, by the host alone: released, so that a reader that sees the state
     /// sees what the host did before. A state other than blocked forgets what it missed, after
     /// the state is written: a reader never sees it blocked by nothing. A state off forgets the
-    /// due of its service too: the board may outlive a host dropped without its stop.
+    /// due of its service too: the board may outlive a host dropped without its stop. A state on
+    /// — whatever its cause: an installation, a stop refused, any later way — looks, after a
+    /// barrier, at the ends of its works of the background, and raises the flag of its ends when
+    /// one waits: facing a work that ends (its end pushed, a barrier, the state read), one of the two
+    /// sees the other (`docs/design/core.md` amendment 86 point 5 (c)). Every state on is
+    /// published at node S3, whose pass serves the flags raised after it: no wake here.
     pub(crate) fn publish(&self, byte: StateByte) {
         self.state.store(byte.byte(), Ordering::Release);
         if byte != StateByte::Blocked {
@@ -367,6 +399,12 @@ impl BoardEntry {
         }
         if byte == StateByte::Off {
             self.set_due(None);
+        }
+        if byte == StateByte::On {
+            look_at_ends_on(
+                || self.background.get(),
+                || self.ends.store(true, Ordering::Release),
+            );
         }
     }
 
@@ -462,6 +500,18 @@ pub(crate) struct HostCounts {
     /// the high half, and the lots it carried them over, in the low half: one word, written at
     /// each carry (`ModuleBoard::authority_carried`), so that a reader never mixes two carries.
     authority_carried: AtomicU64,
+    /// The works of the background the modules posted (`docs/design/core.md` amendment 86): those
+    /// taken by the scheduler.
+    pub(crate) background_posted: AtomicU64,
+    /// The posts refused: past `module.background_per_module`, by the scheduler, or by a life
+    /// that ended.
+    pub(crate) background_refused: AtomicU64,
+    /// The works whose end node S3 handed as interrupted.
+    pub(crate) background_interrupted: AtomicU64,
+    /// The ends of a life that ended, or let go, whose case was given back without a word.
+    pub(crate) background_dropped: AtomicU64,
+    /// The ends put back for the next lot because the lock of their case was held.
+    pub(crate) background_retried: AtomicU64,
 }
 
 /// Fixed (structure): the bit of the word of sequence of a pair that says it is being written;
@@ -666,6 +716,22 @@ pub struct ModuleBoard {
     closes_new: AtomicBitSet,
     /// Whether a removal was asked since the facade last took them: none, nothing is walked.
     closes_waiting: AtomicBool,
+    /// What the shelves of the works of the background are made with.
+    pub(crate) background: BackgroundValues,
+    /// The opener of the scheduler of the host, given with it: what `module.background.list`
+    /// reads the state of a job by, and `module.background.cancel` cancels it.
+    pub(crate) tasks: OnceLock<TaskOpener>,
+    /// Raised once the host is gone: an end pushed from then on is dropped by its pusher, or by
+    /// the close, whichever sees the other (`ModuleBoard::close_background`).
+    background_closed: AtomicBool,
+}
+
+/// What the shelves of the works of the background of the modules are made with: the cases of a
+/// shelf (`module.background_per_module`) and the clock of the engine, which dates each post.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackgroundValues {
+    pub(crate) per_module: NonZeroUsize,
+    pub(crate) clock: MonotonicClock,
 }
 
 /// What a board is made with besides its modules: the queue of the switches, the reader of the
@@ -683,7 +749,7 @@ impl ModuleBoard {
         directory: &'static [KnownModule],
         entries: Vec<BoardEntry>,
         history: RingReader<ModuleChange>,
-        switch: SwitchBoard,
+        (switch, background): (SwitchBoard, BackgroundValues),
     ) -> Self {
         let reload_targets = every_target(entries.iter().map(|entry| &entry.reloads));
         Self {
@@ -710,6 +776,112 @@ impl ModuleBoard {
             track_closes: AtomicBitSet::with_capacity(TrackId::NUMBERS),
             closes_new: AtomicBitSet::with_capacity(TrackId::NUMBERS),
             closes_waiting: AtomicBool::new(false),
+            background,
+            tasks: OnceLock::new(),
+            background_closed: AtomicBool::new(false),
+        }
+    }
+
+    /// The shelf of the works of the background of the module at `place`, made at its first
+    /// post — out of an image: a post allocates its box already.
+    pub(crate) fn shelf_made(&self, place: usize) -> Option<&BackgroundShelf> {
+        let entry = self.entries.get(place)?;
+        Some(
+            entry
+                .background
+                .get_or_init(|| BackgroundShelf::new(self.background.per_module)),
+        )
+    }
+
+    /// The name of the module at `place`; empty for a place no module holds.
+    pub(crate) fn name_at(&self, place: usize) -> ModuleName {
+        self.entries
+            .get(place)
+            .map_or(ModuleName(""), |entry| entry.name)
+    }
+
+    /// The entry of the module at `place` and its shelf, once it posted: two loads.
+    pub(crate) fn shelf(&self, place: usize) -> Option<(&BoardEntry, &BackgroundShelf)> {
+        let entry = self.entries.get(place)?;
+        Some((entry, entry.background.get()?))
+    }
+
+    /// Cancels the work of the background of `ticket`, posted by the life `instance` of the
+    /// module at `place`: its flag raised under the lock of its case, then its job cancelled in
+    /// the scheduler by `opener`. Whether the ticket was still held — false once its end was
+    /// handed, or for a ticket of another life.
+    pub(crate) fn cancel_background(
+        &self,
+        place: usize,
+        ticket: BackgroundTicket,
+        instance: u32,
+        opener: Option<&TaskOpener>,
+    ) -> bool {
+        let Some(job) = self
+            .shelf(place)
+            .and_then(|(_, shelf)| shelf.cancel(ticket, instance))
+        else {
+            return false;
+        };
+        if let Some(opener) = opener {
+            opener.cancel_job(job);
+        }
+        true
+    }
+
+    /// Ends the works of the background of every life of the module at `place` but its living
+    /// one, after the revocation of the life that ended and the emptying of the box of its facts
+    /// (`docs/design/core.md` amendment 86 point 6 (c)): each work of such a life cancelled in the
+    /// scheduler by `opener`, then their ends waiting dropped caught, their cases given back.
+    /// Never a wait: a case a list or a cancel holds is left — whether one was: the host tries
+    /// again at its next pass, which covers every life left at once.
+    pub(crate) fn end_life_works(&self, place: usize, opener: Option<&TaskOpener>) -> bool {
+        let Some((entry, shelf)) = self.shelf(place) else {
+            return false;
+        };
+        shelf.end_lives(
+            entry.living(),
+            |job| {
+                if let Some(opener) = opener {
+                    opener.cancel_job(job);
+                }
+            },
+            |ended| self.drop_end(entry.name, ended),
+        )
+    }
+
+    /// Drops an end of the module `name` without handing it, caught, and counts it.
+    pub(crate) fn drop_end(&self, name: ModuleName, ended: Ended) {
+        self.counts
+            .background_dropped
+            .fetch_add(1, Ordering::Relaxed);
+        drop_caught(&self.counts, name, ended);
+    }
+
+    /// Whether the host is gone, after the push of an end: read after the barrier of that push.
+    pub(crate) fn background_closed(&self) -> bool {
+        self.background_closed.load(Ordering::SeqCst)
+    }
+
+    /// The host is gone: no end is handed any more. The flag raised, then each work still held
+    /// cancelled — its flag raised, its job cancelled in the scheduler —, so that a work running
+    /// ends soon after rather than run on; then, after a barrier, every end waiting on every
+    /// shelf dropped caught; an end pushed after, its pusher reads the flag after its own barrier
+    /// and drops it (`BackgroundShelf::push_end_unless_closed`): what a work holds never stays on
+    /// the board, even a handle that holds the board itself. The module is handed none of these
+    /// ends: no `background_done` after its host is gone (`core.md` amendment 88 point 5).
+    pub(crate) fn close_background(&self) {
+        self.background_closed.store(true, Ordering::SeqCst);
+        let tasks = self.tasks.get();
+        for place in 0..self.entries.len() {
+            if let Some((entry, shelf)) = self.shelf(place) {
+                shelf.cancel_all(|job| {
+                    if let Some(tasks) = tasks {
+                        tasks.cancel_job(job);
+                    }
+                });
+                shelf.drop_ends_after_close(|ended| self.drop_end(entry.name, ended));
+            }
         }
     }
 
@@ -1013,6 +1185,20 @@ impl ModuleBoard {
     /// that ended. One atomic load (the life), one atomic store (the flag of the module), one
     /// atomic or (the flag of work), and a wake of the conductor only when the word was empty.
     pub(crate) fn request_service(&self, place: usize, instance: u32) {
+        self.request_flags(place, instance, (true, false));
+    }
+
+    /// Says that ends of the works of the background of the life `instance` of the module at
+    /// `place` wait: its flag of ends raised and the conductor woken, as a request of service does
+    /// (`request_service`); nothing for a life that ended.
+    pub(crate) fn request_ends(&self, place: usize, instance: u32) {
+        self.request_flags(place, instance, (false, true));
+    }
+
+    /// Raises, for the life `instance` of the module at `place`, its flag of service
+    /// (`service`) and its flag of ends (`ends`), then wakes the conductor once; nothing for a
+    /// life that ended.
+    pub(crate) fn request_flags(&self, place: usize, instance: u32, (service, ends): (bool, bool)) {
         let Some(entry) = self.entries.get(place) else {
             return;
         };
@@ -1020,8 +1206,13 @@ impl ModuleBoard {
             return;
         }
         // Released by the or of the word of demand that follows, which node S3 acquires
-        // before it takes the flag.
-        entry.service.store(true, Ordering::Release);
+        // before it takes the flags.
+        if service {
+            entry.service.store(true, Ordering::Release);
+        }
+        if ends {
+            entry.ends.store(true, Ordering::Release);
+        }
         self.wake();
     }
 
@@ -2259,7 +2450,7 @@ mod tests {
             outcomes: ring.reader(),
             reasons: super::ReasonTable::new(1),
         };
-        let board = ModuleBoard::new(&[], vec![entry], history.reader(), switch);
+        let board = ModuleBoard::new(&[], vec![entry], history.reader(), (switch, background()));
         let registry = empty_commands()?;
         let capabilities = [
             (
@@ -2339,7 +2530,15 @@ mod tests {
             outcomes: ring.reader(),
             reasons: super::ReasonTable::new(1),
         };
-        ModuleBoard::new(&[], Vec::new(), history.reader(), switch)
+        ModuleBoard::new(&[], Vec::new(), history.reader(), (switch, background()))
+    }
+
+    /// What the shelves of a board of the tests are made with.
+    fn background() -> super::BackgroundValues {
+        super::BackgroundValues {
+            per_module: NonZeroUsize::MIN,
+            clock: t3dd_base::MonotonicClock::start(),
+        }
     }
 
     /// The wakes `board` sent.

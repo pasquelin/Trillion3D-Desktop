@@ -2072,6 +2072,7 @@ checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "dispatch2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
@@ -3656,10 +3657,12 @@ version = "0.0.0"
 dependencies = [
  "allocation-counter",
  "arc-swap",
+ "blake3",
  "block2 0.6.2",
  "crossbeam-queue",
  "crossbeam-utils",
  "dispatch2",
+ "ed25519-compact",
  "libtest-mimic",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3670,6 +3673,7 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "raw-window-handle",
  "t3dd_alloc",
+ "t3dd_base",
  "t3dd_collections",
  "t3dd_math",
  "t3dd_platform",

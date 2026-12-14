@@ -35,6 +35,21 @@ impl<T> FrameBuffer<T> {
         self.values.push(value);
     }
 
+    /// Appends `value` only within the room held, never growing: one comparison; the value is
+    /// given back when the buffer is full. What a writer whose room was reserved before calls.
+    ///
+    /// # Errors
+    ///
+    /// The value itself, when the buffer holds as many values as its capacity.
+    #[inline]
+    pub fn push_within_capacity(&mut self, value: T) -> Result<(), T> {
+        if self.values.len() == self.values.capacity() {
+            return Err(value);
+        }
+        self.values.push(value);
+        Ok(())
+    }
+
     /// The cold path of `push`: one more value than ever before.
     #[cold]
     #[inline(never)]
@@ -152,6 +167,21 @@ mod tests {
         );
         drop(buffer);
         assert_eq!(account.stats().reserved_bytes, 0);
+        Ok(())
+    }
+
+    /// Within its room a value is taken; past it, it comes back and nothing grows.
+    #[test]
+    fn a_push_within_capacity_never_grows() -> Result<(), AccountsFull> {
+        let account = declare_account("test.frame_buffer.within")?;
+        let mut buffer = FrameBuffer::new(account, 2);
+        let room = buffer.capacity();
+        for value in 0..room {
+            assert_eq!(buffer.push_within_capacity(value), Ok(()));
+        }
+        assert_eq!(buffer.push_within_capacity(room), Err(room));
+        assert_eq!(buffer.capacity(), room);
+        assert_eq!(buffer.len(), room);
         Ok(())
     }
 
