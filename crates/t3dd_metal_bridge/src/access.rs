@@ -91,8 +91,8 @@ pub struct AccessEntry {
 pub struct LastAccess {
     /// The logical queue of its pass.
     pub queue: LogicalQueue,
-    /// The value its submission signaled; `u64::MAX` for an access of the very submission being
-    /// judged, whose value is not known yet (no wait reaches it).
+    /// The value its submission signaled; `PENDING` (`u64::MAX`) for an access of the very
+    /// submission being judged, whose value is not known yet (no wait reaches it).
     pub value: u64,
     /// Its stages: of the writer, or the stages read on that queue since it.
     pub stages: StageBits,
@@ -658,13 +658,14 @@ impl BridgeDevice {
                 if permille == 0 || permille > PERMILLE {
                     return Err(BridgeError::InvalidDescription);
                 }
+                let queues = queues.map(|queue| queue.index());
                 for queue in queues {
-                    self.timelines().queue(queue.index())?;
+                    self.timelines().queue(queue)?;
                 }
                 let resources = u64::try_from(self.object_counts().resources()).unwrap_or(u64::MAX);
                 home.reserve_table(
                     record_capacity(self.memory_budget().budget_bytes, permille, resources),
-                    queues.map(|queue| queue.index()),
+                    queues,
                 )
             }
         }
@@ -678,9 +679,10 @@ impl BridgeDevice {
     /// without a native wait of the submission at that value or later, on the native queue of its
     /// logical queue. A resource of another device (`gpu.wrong_device`), a slot not of the live
     /// generation of its rank (`gpu.stale_handle`), what is neither a buffer nor a texture
-    /// (`gpu.usage_mismatch`). Each pass in its order: every access judged against the state of
-    /// its resource before the pass, then written, reads before writes, so that two accesses of
-    /// one resource in one pass are both judged against what came before it; an access not
+    /// (`gpu.usage_mismatch`). Each pass in its order, resource by resource at its first access in
+    /// the pass: every access of it judged against its state before the pass, then the pass's use
+    /// of it written once, so that two accesses of one resource in one pass are both judged
+    /// against what came before it; an access not
     /// ordered after the last one by the cut at the border of its pass or by a wait of the
     /// submission is refused (`gpu.cut_missing`: the pass, the index of the access declared, and
     /// the last access). A buffer or a texture without a record (made by the boundary, the image
@@ -1660,25 +1662,14 @@ mod tests {
                 ..write_only
             };
             let writes = [write(buffer)];
+            let first = [both];
             for (cut, accepted) in [(write_only, false), (both, true)] {
                 let cuts = [cut];
-                let passes = [pass(0, &read_write, &[]), pass(0, &writes, &cuts)];
+                // The first pass after the writes before it: a cut that orders them.
+                let passes = [pass(0, &read_write, &first), pass(0, &writes, &cuts)];
                 let declared = SubmitEntry {
                     passes: &passes,
                     waits: &[],
-                };
-                // The first pass after the writes before it: a cut that orders them.
-                let first = [both];
-                let passes = [
-                    PassEntry {
-                        cuts: &first,
-                        ..passes[0]
-                    },
-                    passes[1],
-                ];
-                let declared = SubmitEntry {
-                    passes: &passes,
-                    ..declared
                 };
                 let judged = checked.submit(0, &declared, &[]);
                 assert_eq!(judged.is_ok(), accepted, "{api:?}: {cut:?}: {judged:?}");
