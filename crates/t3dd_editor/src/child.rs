@@ -245,11 +245,11 @@ impl Children {
 
     /// Launches the program of the test image on `backend` for the launch `launch` of the view
     /// `view`, a failure quoting at most `said_bytes` of the end of what it said
-    /// (`editor.calibrator.said_bytes`, as it stands at this launch), its image to be scaled for a pane of the size of `pane` (as laid last, or as
-    /// [`Self::set_room`] says by then) with `look`; a program of the view still running is
-    /// stopped first. Returns at once: the program is spawned, and its image read, on a thread of
-    /// their own; a program that could not start comes back as what came, with why. Why the
-    /// thread could not start, if it could not.
+    /// (`editor.calibrator.said_bytes`, as it stands at this launch), its image to be scaled for
+    /// a pane of the size of `pane` (as laid last, or as [`Self::set_room`] says by then) with
+    /// `look`; a program of the view still running is stopped first. Returns at once: the program
+    /// is spawned, and its image read, on a thread of their own; a program that could not start
+    /// comes back as what came, with why. Why the thread could not start, if it could not.
     pub(crate) fn launch(
         &mut self,
         (view, launch): (u32, u32),
