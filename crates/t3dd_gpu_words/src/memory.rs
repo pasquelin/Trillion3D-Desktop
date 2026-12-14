@@ -149,35 +149,27 @@ impl TextureFormat {
         largest
     };
 
-    /// The least common multiple of `bytes` and of the bytes of a texel of every format: an
-    /// offset that is a multiple of it suits a copy of `bytes`' alignment and a copy from a
-    /// buffer to a texture of any format. No power of two is assumed; `bytes` is not zero. It is
-    /// `bytes` itself when the texel of every format divides `bytes`. `None` when it passes 64
-    /// bits.
-    const fn texel_multiple(bytes: u64) -> Option<u64> {
+    /// The least common multiple of `bytes` and of the bytes of a texel of every format, as the
+    /// count of 32 bits an alignment is told in: an offset that is a multiple of it suits a copy of
+    /// `bytes`' alignment and a copy from a buffer to a texture of any format. No power of two is
+    /// assumed; `bytes` is not zero. It is `bytes` itself when the texel of every format divides
+    /// `bytes`. For a constant: a multiple past 64 bits, or past 32, stops the compilation, never
+    /// a product wrapped in silence.
+    pub const fn texel_alignment(bytes: u64) -> u32 {
         let mut multiple = bytes;
         let mut index = 0;
         while index < Self::ALL.len() {
             multiple = match least_common_multiple(multiple, Self::ALL[index].texel_bytes()) {
                 Some(next) => next,
-                None => return None,
+                None => panic!("a texel alignment fits 64 bits"),
             };
             index += 1;
         }
-        Some(multiple)
-    }
-
-    /// [`TextureFormat::texel_multiple`] of `bytes` as the count of 32 bits an alignment is told
-    /// in, for a constant: an alignment past 64 or 32 bits stops the compilation.
-    pub const fn texel_alignment(bytes: u64) -> u32 {
-        let Some(alignment) = Self::texel_multiple(bytes) else {
-            panic!("a texel alignment fits 64 bits");
-        };
         assert!(
-            alignment <= u32::MAX as u64,
+            multiple <= u32::MAX as u64,
             "a texel alignment fits 32 bits"
         );
-        alignment as u32
+        multiple as u32
     }
 
     /// The bytes of one texel.
@@ -229,13 +221,23 @@ mod tests {
     use super::{BufferUsage, MemoryKind, TextureFormat, TextureUsage};
 
     #[test]
-    fn the_texel_multiple_suits_every_format() {
-        assert_eq!(TextureFormat::texel_multiple(12), Some(48));
-        assert_eq!(TextureFormat::texel_multiple(3), Some(48));
-        assert_eq!(TextureFormat::texel_multiple(16), Some(16));
-        assert_eq!(TextureFormat::texel_multiple(u64::MAX), None);
+    fn the_texel_alignment_suits_every_format() {
         assert_eq!(TextureFormat::texel_alignment(12), 48);
+        assert_eq!(TextureFormat::texel_alignment(3), 48);
+        assert_eq!(TextureFormat::texel_alignment(16), 16);
         assert_eq!(TextureFormat::LARGEST_TEXEL, 16);
+    }
+
+    #[test]
+    #[should_panic(expected = "a texel alignment fits 64 bits")]
+    fn a_texel_alignment_past_64_bits_stops() {
+        let _ = TextureFormat::texel_alignment(u64::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "a texel alignment fits 32 bits")]
+    fn a_texel_alignment_past_32_bits_stops() {
+        let _ = TextureFormat::texel_alignment(u64::from(u32::MAX) + 1);
     }
 
     #[test]

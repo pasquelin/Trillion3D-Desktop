@@ -255,4 +255,80 @@ mod tests {
             );
         }
     }
+
+    /// The texts of the codes, written out here a second time on purpose: a code is a stable
+    /// promise (a person, a script, the export read it), and the checks elsewhere compare a code
+    /// with the very constant it gives, which a slip of a letter would pass.
+    #[test]
+    fn the_texts_of_the_codes_stay_as_promised() {
+        let texts = |codes: &[&t3dd_base::ErrorCode]| -> Vec<&'static str> {
+            codes.iter().map(|code| code.as_str()).collect()
+        };
+        let layer = [
+            "gpu.adapter_below_floor",
+            "gpu.adapter_not_found",
+            "gpu.no_usable_adapter",
+            "gpu.path_blocked",
+            "gpu.native_refused",
+            "gpu.table_full",
+            "gpu.not_resident_yet",
+            "gpu.stale_handle",
+            "gpu.already_retiring",
+            "gpu.use_after_destroy",
+            "gpu.out_of_bounds",
+            "gpu.invalid_description",
+            "gpu.usage_mismatch",
+            "gpu.case_taken",
+            "gpu.upload_full",
+            "gpu.region_submitted",
+            "gpu.retire_full",
+            "gpu.backend_absent",
+            "gpu.name_refused",
+            "gpu.account_refused",
+            "gpu.processor_memory_refused",
+            "gpu.setting_out_of_range",
+            "gpu.tape_full",
+            "gpu.queue_busy",
+            "gpu.wrong_device",
+            "gpu.readback_full",
+            "gpu.readback_in_use",
+            "gpu.readback_not_requested",
+            "gpu.readback_abandoned",
+            "gpu.kept_tape_writes_readback",
+            "gpu.pool_exhausted",
+            "gpu.kept_tape_names_upload_ring",
+            "gpu.wait_in_frame",
+            "gpu.background_in_frame",
+            "gpu.wait_timed_out",
+            "gpu.unknown_queue",
+            "gpu.wait_not_submitted",
+            "gpu.upload_region_busy",
+            "gpu.not_main_thread",
+            "gpu.surface.window_unavailable",
+            "gpu.surface.window_kind_unsupported",
+            "gpu.surface.copy_unsupported",
+            "gpu.surface.image_stale",
+            "gpu.surface.target_time_with_link",
+            "gpu.surface.link_ended",
+            "gpu.surface.link_out_of_bounds",
+            "gpu.device_unwatched",
+        ];
+        assert_eq!(texts(ALL), layer);
+        let bridge = [
+            "gpu.device_opens_exhausted",
+            "gpu.readback_unavailable",
+            "gpu.view_not_allowed",
+            "gpu.pool_busy",
+            "gpu.not_watch_thread",
+            "gpu.pool_mismatch",
+            "gpu.surface.button_row_invalid",
+            "gpu.cut_missing",
+            "gpu.access_undeclared",
+            "gpu.access_records_full",
+            "gpu.artifact_unsealed",
+            "gpu.artifact_needs_unsupported",
+            "gpu.stencil_or_samples_unsupported",
+        ];
+        assert_eq!(texts(BRIDGE_CODES.codes), bridge);
+    }
 }
