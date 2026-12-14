@@ -1750,6 +1750,90 @@ impl Samples {
     }
 }
 
+/// A family of test scenes, one per phenomenon (docs/design/mires.md §3.2), in the order of the
+/// contract: the heading the debug menu and the list of the calibrator rank them under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SceneFamily {
+    Optimisation,
+    Motion,
+    Ghosting,
+    DirectLight,
+    IndirectLight,
+    Reflections,
+    Shadows,
+    ObjectDetail,
+    WorldDetail,
+    Flicker,
+    Transparency,
+}
+
+// The families, in the order of the contract.
+t3dd_base::define_choice_table!(pub(crate) SceneFamily {
+    Optimisation,
+    Motion,
+    Ghosting,
+    DirectLight,
+    IndirectLight,
+    Reflections,
+    Shadows,
+    ObjectDetail,
+    WorldDetail,
+    Flicker,
+    Transparency
+} read);
+
+/// A test scene of the catalogue, as the calibrator shows it before the engine lists them
+/// (docs/design/mires.md, amendment 1, A1.3, time 0: a table of example drawn from §3.5 and §3.7;
+/// `test_scenes.list` takes its place at time 3): its stable name, its family, its two sentences
+/// (in English, as the contract writes them), what it measures, the lots it waits for before it
+/// plays, the domains of settings of the systems it judges (`concerns`, A1.5), and whether it
+/// times what the screen shows (never in a pane, A1.2 C).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SceneSample {
+    pub(crate) name: &'static str,
+    pub(crate) family: SceneFamily,
+    pub(crate) shows: &'static str,
+    pub(crate) right: &'static str,
+    pub(crate) measures: &'static str,
+    pub(crate) waits_for: &'static str,
+    pub(crate) concerns: &'static [&'static str],
+    pub(crate) timed: bool,
+}
+
+/// Fixed (structure): data of example: the count of the test scenes of the catalogue.
+pub(crate) const SCENE_COUNT: usize = 24;
+
+/// Fixed (structure): data of example: the test scenes of the catalogue, by family in the order
+/// of the contract, then in the order of their tables (docs/design/mires.md §3.5, §3.7). None
+/// plays yet: each waits for the lots named.
+#[rustfmt::skip]
+pub(crate) static SCENES: [SceneSample; SCENE_COUNT] = [
+    SceneSample { name: "idle-core", family: SceneFamily::Optimisation, shows: "A world of the ECS that nothing moves: the engine must do nothing. It does not cover the window nor the graphics card.", right: "No step played, no wake-up past one a second, no allocation.", measures: "steps played and slept, wake-ups of the conductor, tasks launched, allocations", waits_for: "mires-L1a", concerns: &["task", "frame", "ecs"], timed: false },
+    SceneSample { name: "scale-core", family: SceneFamily::Optimisation, shows: "Worlds of growing size where a few entities move: the work follows what moves. It does not time anything.", right: "The rows received and published stay those of the smallest world, at any count of workers.", measures: "rows received and published, tasks launched, allocations, per step", waits_for: "mires-L1a", concerns: &["ecs", "frame", "task"], timed: false },
+    SceneSample { name: "idle-host", family: SceneFamily::Optimisation, shows: "The whole host, its window open on the test image, nothing moving. It does not judge the image itself.", right: "Without a redraw, no submission, no presentation, no wake-up.", measures: "images, submissions, presentations, wake-ups of the threads", waits_for: "mires-L5", concerns: &["gpu", "present", "window"], timed: true },
+    SceneSample { name: "cadence-under-load", family: SceneFamily::Optimisation, shows: "A bar crosses the full screen at a constant speed under a load of the processor and of the card. It does not measure the latency.", right: "Every image shown at its time: a steady step, none missed.", measures: "the time each image is shown, images missed, time of the card per image", waits_for: "mires-L6", concerns: &["present", "frame", "gpu"], timed: true },
+    SceneSample { name: "latency", family: SceneFamily::Optimisation, shows: "A panorama turned by the mouse: from the hand to the screen. It does not judge the steadiness.", right: "The median within one and a half periods, the slowest within two and a half.", measures: "the latency the engine measures, part by part", waits_for: "mires-L7", concerns: &["present", "input", "frame"], timed: true },
+    SceneSample { name: "scale-render", family: SceneFamily::Optimisation, shows: "From one object to a million instances, an empty view, many lights: the work follows what is seen. It does not judge the shading.", right: "Nothing drawn twice at rest, nothing on an empty view, work bounded by what is seen.", measures: "groups, vertices, indirect arguments read again, objects kept, per pass", waits_for: "renderer.md (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "editor-cadence", family: SceneFamily::Optimisation, shows: "The editor in full screen, its 3D view turning, its panels open, under load. It does not judge the engine alone.", right: "A steady step under load, nothing at rest.", measures: "the time each image is shown, and what the interface costs per image", waits_for: "editeur-cadence (P3b)", concerns: &["editor", "controls"], timed: true },
+    SceneSample { name: "motion-reprojection", family: SceneFamily::Motion, shows: "A coloured body crosses a room from under a pixel to more than itself per image. It does not judge the shadows.", right: "No trail behind the body, the uncovered ground back at once.", measures: "the trail against the twin, the memory of an uncovering, the delay of a pose", waits_for: "upscaling.md (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-resolve", family: SceneFamily::Ghosting, shows: "A body with a signature glides then stops in a room without colour. Only the judged pass keeps a history.", right: "No signature left where the body was.", measures: "the trail against the twin, at several caps of the rate", waits_for: "upscaling.md (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-contact-shadow", family: SceneFamily::Ghosting, shows: "A body glides then stops, its contact shadow judged alone. It does not judge the other shadows.", right: "No dark trail where the body was.", measures: "the trail against the twin", waits_for: "ombres.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-indirect", family: SceneFamily::Ghosting, shows: "A tint carried by a body onto the floor around it, the body gone. It does not judge the direct light.", right: "The tint gone with the body.", measures: "the trail against the fresh world, where the truth is smooth", waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-shadow-cache", family: SceneFamily::Ghosting, shows: "A shadow kept in a cache, its caster moved away. It does not judge the shape of the shadow.", right: "The shadow gone with its caster.", measures: "the trail against the fresh world", waits_for: "ombres.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-reflection", family: SceneFamily::Ghosting, shows: "A reflection of a body that moved away. It does not judge the sharpness of the reflection.", right: "The reflection gone with the body.", measures: "the trail against the fresh world", waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-fog", family: SceneFamily::Ghosting, shows: "A ray in the fog cut by a body that moved away. It does not judge the density of the fog.", right: "The ray whole again once the body left.", measures: "the trail against the fresh world", waits_for: "ciel-et-atmosphere.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "ghost-street", family: SceneFamily::Ghosting, shows: "A car of blocks drives down a sunny street, half in a shadow, by a light wall. Nothing is isolated.", right: "No pass leaves a trail, all together.", measures: "the trails of every pass together", waits_for: "image-finale.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "direct-light", family: SceneFamily::DirectLight, shows: "A dark room of lights from tiny to huge, and the oven: spheres from mirror to matte in a box of glowing walls.", right: "The sphere vanishes into its wall; no energy lost or made.", measures: "the FLIP distance against the hand value and the reference mode, the energy", waits_for: "eclairage.md (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "indirect-light", family: SceneFamily::IndirectLight, shows: "A white room with a red wall and a green one, sealed rooms, a corridor of two bounces. It does not judge the direct light.", right: "The tint of the hand value, no leak into the dark room.", measures: "the tint of a pixel, the leak, the delay of a tint, the noise", waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "reflections", family: SceneFamily::Reflections, shows: "A closed hall: what leaves the screen, what hides behind a pillar, metal strips from smooth to rough.", right: "A reflection present when its object is off the screen.", measures: "the FLIP distance against the path tracer, the reflections off the screen", waits_for: "lumiere-indirecte.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "shadows", family: SceneFamily::Shadows, shows: "A courtyard under a low sun: wires, fences, thin stems, contacts, moving bodies on a still floor.", right: "No hole, no dash, nothing redrawn on the still floor.", measures: "the FLIP distance on a mask, holes and dashes, pages redrawn", waits_for: "ombres.md (P3c)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "object-detail", family: SceneFamily::ObjectDetail, shows: "An avenue of the same objects from two metres to five kilometres, and a level frozen seen up close.", right: "No hole, no back and forth on a still camera; the frozen level looks coarse.", measures: "the jump of a level, holes, thin things covered, back and forth", waits_for: "renderer.md (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "texture-detail", family: SceneFamily::ObjectDetail, shows: "Very fine textures seen up close then far, a camera that rushes. It does not judge the geometry.", right: "No page blurred long, nothing flickering at rest.", measures: "blurred pages after a view arrives, sweeps, flicker of the level chosen", waits_for: "texturing-virtuel.md (P10)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "world-detail", family: SceneFamily::WorldDetail, shows: "A district of several kilometres, each cell of a strong colour, a fast drive across it.", right: "No hole at a switch, no freeze during the drive.", measures: "the jump at a switch, cells late, the first whole image", waits_for: "monde.md (P6)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "fine-detail-flicker", family: SceneFamily::Flicker, shows: "A wall of test cards finer than a pixel, a slow pan, a cut of the camera.", right: "Nothing flickers on a still view; no false ring.", measures: "the share that flickers, false rings against the reference mode", waits_for: "upscaling.md (P3)", concerns: &["gpu"], timed: false },
+    SceneSample { name: "transparency", family: SceneFamily::Transparency, shows: "Stacks of panes, crossing surfaces, frosted glass, coloured shadows.", right: "The right order at each pixel.", measures: "the FLIP distance against the reference mode, the order per pixel", waits_for: "image-finale.md (P3c)", concerns: &["gpu"], timed: false },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

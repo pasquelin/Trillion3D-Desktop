@@ -132,6 +132,13 @@ fn named_page(domain: &str, category: Option<&str>) -> Option<PageId> {
         .map(|page| page.id)
 }
 
+/// The page that ranges the settings of the domain `domain` of the engine (the first word of their
+/// names): the page a test scene of the calibrator opens on the settings it judges
+/// (docs/design/mires.md, amendment 1, A1.2 G); the fallback page for a domain no page names.
+pub(crate) fn domain_page(domain: &str) -> PageId {
+    named_page(domain, None).unwrap_or(FALLBACK)
+}
+
 /// Fixed (structure): the pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [

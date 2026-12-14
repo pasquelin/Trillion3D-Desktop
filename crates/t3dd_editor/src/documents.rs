@@ -8,11 +8,13 @@
 //! The documents are those of example of the project (`sample_data::DOCUMENTS`): the engine opens
 //! no file yet.
 
+use crate::calibrator::CALIBRATOR_DOCUMENT;
 use crate::labels::{self, Label, Language};
 use crate::sample_data::{DOCUMENT_COUNT, DOCUMENTS, NEW_KINDS};
 use crate::theme;
 use crate::ui::{Hit, LibraryPlace, LibraryView, Paint, Rect};
 use t3dd_controls::canvas::Canvas;
+use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
     self, EmptyState, Event, Look, PanelHead, Surface, Tab, TabIntent, TabStrip, TileLay, TileSpec,
@@ -21,6 +23,10 @@ use t3dd_controls::widgets::{
 
 /// Fixed (structure): the place of the scene the view shows among the documents of example.
 pub(crate) const SCENE: usize = 0;
+
+/// Fixed (structure): the tabs the band holds at most: every document of the project, and the
+/// calibrator of the test scenes ([`CALIBRATOR_DOCUMENT`]).
+const TAB_COUNT: usize = DOCUMENT_COUNT + 1;
 
 /// What the documents ask of the editor after an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +59,7 @@ impl DocumentsKept {
     /// The scene open and chosen, as at the start; the documents of example opened last in their
     /// order, the scene first. Its room made once: nothing is allocated after.
     pub(crate) fn new() -> Self {
-        let mut open = Vec::with_capacity(DOCUMENT_COUNT);
+        let mut open = Vec::with_capacity(TAB_COUNT);
         open.push(SCENE);
         Self {
             open,
@@ -73,9 +79,10 @@ impl DocumentsKept {
     }
 
     /// Opens the document of place `document` in [`DOCUMENTS`], or chooses its tab if it is open:
-    /// it becomes the most recent. Whether it is a document of the project.
+    /// it becomes the most recent. Past them, [`CALIBRATOR_DOCUMENT`] opens the tab of the
+    /// calibrator, never among the recent documents. Whether it is one of them.
     pub(crate) fn open_document(&mut self, document: usize) -> bool {
-        if document >= DOCUMENT_COUNT {
+        if document > CALIBRATOR_DOCUMENT {
             return false;
         }
         match self.open.iter().position(|open| *open == document) {
@@ -84,6 +91,9 @@ impl DocumentsKept {
                 self.open.push(document);
                 self.chosen = self.open.len() - 1;
             }
+        }
+        if document == CALIBRATOR_DOCUMENT {
+            return true;
         }
         match self.recent.iter().position(|one| *one == document) {
             Some(rank) => self.recent[..=rank].rotate_right(1),
@@ -139,6 +149,8 @@ pub(crate) struct Documents {
     /// Whether the scene was edited and not saved, as its band was last drawn: its tab wears the
     /// mark, and the band is laid with it until it is drawn again.
     scene_unsaved: bool,
+    /// The language the band was last painted in: the tab of the calibrator is named in it.
+    tab_language: Language,
 }
 
 impl Documents {
@@ -150,6 +162,7 @@ impl Documents {
             hints: (std::array::from_fn(|_| String::new()), None),
             start: LibraryView::scenes(),
             scene_unsaved: false,
+            tab_language: Language::English,
         }
     }
 
@@ -210,6 +223,11 @@ impl Documents {
         self.shown() == Some(SCENE)
     }
 
+    /// Whether the calibrator of the test scenes is the document shown.
+    pub(crate) fn calibrator_shown(&self) -> bool {
+        self.shown() == Some(CALIBRATOR_DOCUMENT)
+    }
+
     /// What the pointer looks like over `point` of the band of the tabs at `band`, as the band
     /// says.
     pub(crate) fn cursor_at(
@@ -248,18 +266,27 @@ impl Documents {
         moved
     }
 
-    /// The tabs of the documents open, the first `count` of them. No allocation.
-    fn tabs(&self) -> ([Tab<'static>; DOCUMENT_COUNT], usize) {
+    /// The tabs of the documents open, the first `count` of them; the tab of the calibrator named
+    /// in the language its words were last written in. No allocation.
+    fn tabs(&self) -> ([Tab<'static>; TAB_COUNT], usize) {
         let mut tabs = [Tab {
             label: "",
             icon: None,
             unsaved: false,
             closable: true,
-        }; DOCUMENT_COUNT];
+        }; TAB_COUNT];
+        let language = self.tab_language;
         for (tab, document) in tabs.iter_mut().zip(&self.kept.open) {
-            let (kind, name) = DOCUMENTS[*document];
-            tab.label = name;
-            tab.icon = Some(NEW_KINDS[kind].icon);
+            match DOCUMENTS.get(*document) {
+                Some((kind, name)) => {
+                    tab.label = name;
+                    tab.icon = Some(NEW_KINDS[*kind].icon);
+                }
+                None => {
+                    tab.label = Label::CalibratorTitle.text(language);
+                    tab.icon = Some(Icon::Gauge);
+                }
+            }
             tab.unsaved = *document == SCENE && self.scene_unsaved;
         }
         (tabs, self.kept.open.len())
@@ -385,10 +412,15 @@ pub(crate) fn tabs_band(document: Rect, view: Rect) -> Rect {
 
 /// Paints the documents at `document`, the view at `view` under their band (§4.8): the panel,
 /// the band of the tabs, the editor of the document chosen when it is not the scene (the view is
-/// the caller's); the welcome at `document` whole when none is open. The tab of the scene wears
-/// the mark of a document not saved when `scene_unsaved`.
-pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene_unsaved: bool) {
+/// the caller's; the calibrator as `calibrator` stands); the welcome at `document` whole when none
+/// is open. The tab of the scene wears the mark of a document not saved when `scene_unsaved`.
+pub(crate) fn paint(
+    paint: &mut Paint<'_>,
+    (document, view): (Rect, Rect),
+    (scene_unsaved, calibrator): (bool, &crate::calibrator::CalibratorKept),
+) {
     paint.inputs.documents.scene_unsaved = scene_unsaved;
+    paint.inputs.documents.tab_language = paint.language;
     let band = tabs_band(document, view);
     // Under the scene, the view lies over its room: the card of the whole document is painted
     // within the band alone, its corners those of the document, and nothing of the room of the
@@ -423,6 +455,10 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
     let Some(shown) = documents.shown() else {
         return;
     };
+    if shown == CALIBRATOR_DOCUMENT {
+        crate::calibrator::paint(paint, view, calibrator);
+        return;
+    }
     let icon = NEW_KINDS[DOCUMENTS[shown].0].icon;
     let words = paint.word(Label::EditorLater);
     paint.note_inert(view);
@@ -489,7 +525,6 @@ pub(crate) fn held(recent: &[usize]) -> ([usize; DOCUMENT_COUNT], usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use t3dd_controls::icons::Icon;
     use t3dd_controls::widgets::test_kit::canvas as sized_canvas;
 
     /// Paints the documents of `inputs` at 2 pixels a point in a centre of 1 000 by 700 points.
@@ -516,7 +551,8 @@ mod tests {
             ui,
             inputs,
         };
-        paint(&mut painter, (document, view), false);
+        let calibrator = crate::calibrator::CalibratorKept::new();
+        paint(&mut painter, (document, view), (false, &calibrator));
     }
 
     /// The fault: under the scene, the card of the document filled the whole room of the view, in
@@ -589,7 +625,8 @@ mod tests {
                 inputs,
             };
             let centre = Rect::new(100, 100, 2000, 1400);
-            paint(&mut painter, (centre, centre), unsaved);
+            let calibrator = crate::calibrator::CalibratorKept::new();
+            paint(&mut painter, (centre, centre), (unsaved, &calibrator));
             let (tabs, count) = inputs.documents.tabs();
             assert_eq!(count, 2);
             let marks = [tabs[0].unsaved, tabs[1].unsaved];
@@ -1044,7 +1081,8 @@ mod tests {
         assert!(documents.scene_shown());
         documents.close(0);
         assert_eq!((documents.count(), documents.shown()), (0, None));
-        documents.open_document(DOCUMENT_COUNT);
+        // Past the documents of the project and the calibrator, nothing opens.
+        documents.open_document(CALIBRATOR_DOCUMENT + 1);
         assert_eq!(documents.count(), 0);
     }
 }

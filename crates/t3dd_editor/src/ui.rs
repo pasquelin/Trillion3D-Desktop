@@ -90,6 +90,10 @@ pub(crate) enum Hit {
     Tools(crate::view_tools::Bar),
     /// The band of the tabs of the documents.
     Tabs,
+    /// The list of the test scenes in a free pane of the calibrator.
+    CalibratorList,
+    /// A gutter between the panes of the calibrator: a drag moves its boundary.
+    CalibratorSplit,
     /// The head of the recent documents of the welcome, over their tiles: a click folds them.
     RecentFold,
     /// The button of the card of the recent document picked in the welcome: it opens it again.
@@ -489,6 +493,8 @@ pub(crate) struct Inputs {
     pub(crate) collections: Vec<String>,
     /// The documents of the centre: their tabs, the one shown, the welcome.
     pub(crate) documents: crate::documents::Documents,
+    /// What the window shows of the calibrator of the test scenes: its split, its list, its views.
+    pub(crate) calibrator: crate::calibrator::CalibratorShown,
     /// The flyouts of the faces of the status bar, by their places.
     pub(crate) status: [widgets::StatusFlyout; STATUS_FACES],
 }
@@ -644,6 +650,7 @@ impl Inputs {
             files_list: widgets::ScrolledTree::default(),
             collections: Vec::new(),
             documents: crate::documents::Documents::new(),
+            calibrator: crate::calibrator::CalibratorShown::new(),
             status: [widgets::StatusFlyout::default(); STATUS_FACES],
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],

@@ -325,6 +325,9 @@ pub(crate) struct Editor {
     /// applied the call of the one before ([`Self::note_project_read`]). Noted by the window alone,
     /// never by a command.
     pub(crate) project_read: Vec<String>,
+    /// What the program of each view of the calibrator does, as the window last heard it: noted
+    /// by the window alone, read by `editor.calibrator.status`.
+    pub(crate) calibrator_states: Vec<(u32, crate::calibrator::ViewState)>,
     /// How many times what is kept was written (a command, a world carried over): none, nothing
     /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
     /// compares this count, never what is kept ([`Self::kept_version`]).
@@ -385,6 +388,8 @@ pub(crate) struct Kept {
     pub(crate) log_topics: u32,
     /// The documents open, the one in front, those opened last.
     pub(crate) documents: crate::documents::DocumentsKept,
+    /// The views of the calibrator of the test scenes, its layout, the view chosen.
+    pub(crate) calibrator: crate::calibrator::CalibratorKept,
     /// The sections folded of each panel, and of the welcome.
     pub(crate) folds: crate::panels::Folds,
     /// What the lists of the bar over the view keep.
@@ -564,6 +569,7 @@ impl Editor {
                 log_levels: 0,
                 log_topics: 0,
                 documents: crate::documents::DocumentsKept::new(),
+                calibrator: crate::calibrator::CalibratorKept::new(),
                 folds: crate::panels::Folds::OPENING,
                 view_tools: crate::view_tools::ViewChoices::default(),
                 files_grid: false,
@@ -589,6 +595,7 @@ impl Editor {
             log_cleared: false,
             scroll_ends: [f32::INFINITY; SCROLL_PLACES],
             project_read: Vec::new(),
+            calibrator_states: Vec::new(),
             version: 0,
         }
     }
@@ -602,6 +609,14 @@ impl Editor {
     /// a [`crate::command::Writ`].
     pub(crate) fn kept_mut(&mut self, _writ: crate::command::Writ) -> &mut Kept {
         self.write()
+    }
+
+    /// What the program of the view `id` of the calibrator does, as the window last noted it.
+    pub(crate) fn calibrator_state(&self, id: u32) -> Option<&crate::calibrator::ViewState> {
+        self.calibrator_states
+            .iter()
+            .find(|(view, _)| *view == id)
+            .map(|(_, state)| state)
     }
 
     /// What is kept, to write, the write counted: **the one way** every write after the opening

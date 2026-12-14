@@ -365,6 +365,89 @@ pub(crate) enum Label {
     MenuTools,
     MenuBuild,
     MenuHelp,
+    // The calibrator of the test scenes (docs/design/mires.md, amendment 1).
+    /// The submenu of the tools of debugging and of the test scenes, under Tools.
+    MenuDebug,
+    /// The tab of the calibrator of the test scenes, and its row of Tools › Debug.
+    CalibratorTitle,
+    /// The heading of the test images in Tools › Debug.
+    TestImages,
+    /// A row of a test image: `{}` its backend.
+    TestImageOf,
+    /// The reference backend, on the processor, as a row names it.
+    BackendReference,
+    /// Direct3D 12, as a row of a test image names it: the name of the interface, the same in every language.
+    BackendD3d12,
+    /// The row of Tools › Debug that closes every test scene open.
+    CloseAllScenes,
+    /// A family of test scenes.
+    FamilyOptimisation,
+    /// A family of test scenes.
+    FamilyMotion,
+    /// A family of test scenes: trails an image leaves.
+    FamilyGhosting,
+    /// A family of test scenes.
+    FamilyDirectLight,
+    /// A family of test scenes.
+    FamilyIndirectLight,
+    /// A family of test scenes.
+    FamilyReflections,
+    /// A family of test scenes.
+    FamilyShadows,
+    /// A family of test scenes: the levels of detail of the objects.
+    FamilyObjectDetail,
+    /// A family of test scenes: the levels of detail of the world.
+    FamilyWorldDetail,
+    /// A family of test scenes.
+    FamilyFlicker,
+    /// A family of test scenes.
+    FamilyTransparency,
+    /// Why a test scene is greyed: `{}` what it waits for.
+    SceneWaitsFor,
+    /// Why the row of a test image is greyed: `{}` its backend, which the program of the test image does not take.
+    BackendNotHeld,
+    /// The title of the column of the names of the test scenes.
+    ColumnTestScene,
+    /// The title of the column of the families of the test scenes.
+    ColumnFamily,
+    /// The title of the column of what a test scene waits for.
+    ColumnWaitsFor,
+    /// The sentence over the list of the test scenes, in a free pane of the calibrator.
+    CalibratorPick,
+    /// A free pane of the calibrator, the list shown in another.
+    PaneFree,
+    /// What a pane says of its test scene: its name, its family, its two sentences, what it measures, what it waits for, each `{}` in that order.
+    DescribeScene,
+    /// What the pane of a test scene that times what the screen shows says: never in a pane.
+    PlayedInWindow,
+    /// The button of a pane that opens the window of settings on the settings of the systems its test scene judges.
+    SettingsItJudges,
+    /// The pane of a test image while its program makes it.
+    TestImageRunning,
+    /// The pane of a test image whose program failed: `{}` why. The editor goes on.
+    TestImageFailed,
+    /// What the head of the pane of a test image says: it does not follow the settings yet.
+    TestImageFixed,
+    /// A layout of the calibrator: one pane.
+    LayoutOne,
+    /// A layout of the calibrator: two panes side by side.
+    LayoutAcross,
+    /// A layout of the calibrator: two panes one over the other.
+    LayoutDown,
+    /// A layout of the calibrator: three panes.
+    LayoutThree,
+    /// A layout of the calibrator: four panes.
+    LayoutFour,
+    /// The section of the details of the test scene chosen in the calibrator.
+    SectionTestScene,
+    /// A line of the details of a test scene: what it shows.
+    FieldShows,
+    /// A line of the details of a test scene: what the right image is.
+    FieldRight,
+    /// A line of the details of a test scene: what it measures.
+    FieldMeasures,
+    /// A line of the details of a test scene: the domains of settings of the systems it judges.
+    FieldConcerns,
     // The rows of the menus, as the editor of the style names them.
     MenuAbout,
     /// The version of the program in « About », its number in place of `{}`.
@@ -792,6 +875,10 @@ pub(crate) enum Label {
     RefusedUnknownName,
     RefusedFull,
     RefusedNotRead,
+    /// Why a command of the calibrator is refused: no view has that number.
+    RefusedNoView,
+    /// Why a layout of the calibrator is refused: it holds fewer panes than the views in panes, or its four panes are taken.
+    RefusedTooFewPanes,
     RefusedSettingUnknown,
     RefusedKeys,
     // The rename of an entity in the tree of the scene (`scene.rename`).
@@ -1710,6 +1797,47 @@ impl Label {
             L::MenuEntity => ["Acteur", "Actor", "Akteur", "Actor", "एक्टर", "Aktor", "Attore", "アクター", "액터", "Ator", "Актор", "Aktör", "Tác nhân", "角色", "ممثل"],
             L::MenuWindow => ["Fenêtre", "Window", "Fenster", "Ventana", "विंडो", "Jendela", "Finestra", "ウインドウ", "창", "Janela", "Окно", "Pencere", "Cửa sổ", "窗口", "نافذة"],
             L::MenuTools => ["Outils", "Tools", "Werkzeuge", "Herramientas", "उपकरण", "Alat", "Strumenti", "ツール", "도구", "Ferramentas", "Инструменты", "Araçlar", "Công cụ", "工具", "أدوات"],
+            L::MenuDebug => ["Débogage", "Debug", "Debugging", "Depuración", "डीबग", "Debug", "Debug", "デバッグ", "디버그", "Depuração", "Отладка", "Hata ayıklama", "Gỡ lỗi", "调试", "تصحيح الأخطاء"],
+            L::CalibratorTitle => ["Calibreur de mires", "Test scene calibrator", "Testszenen-Kalibrator", "Calibrador de escenas de prueba", "टेस्ट सीन कैलिब्रेटर", "Kalibrator adegan uji", "Calibratore delle scene di prova", "テストシーン キャリブレーター", "테스트 씬 보정기", "Calibrador de cenas de teste", "Калибратор тестовых сцен", "Test sahnesi kalibratörü", "Bộ hiệu chỉnh cảnh thử", "测试场景校准器", "معايِر مشاهد الاختبار"],
+            L::TestImages => ["Images d’essai", "Test images", "Testbilder", "Imágenes de prueba", "टेस्ट इमेज", "Gambar uji", "Immagini di prova", "テスト画像", "테스트 이미지", "Imagens de teste", "Тестовые изображения", "Test görüntüleri", "Ảnh thử", "测试图像", "صور الاختبار"],
+            L::TestImageOf => ["Image d’essai — {}", "Test image — {}", "Testbild — {}", "Imagen de prueba — {}", "टेस्ट इमेज — {}", "Gambar uji — {}", "Immagine di prova — {}", "テスト画像 — {}", "테스트 이미지 — {}", "Imagem de teste — {}", "Тестовое изображение — {}", "Test görüntüsü — {}", "Ảnh thử — {}", "测试图像 — {}", "صورة الاختبار — {}"],
+            L::BackendReference => ["référence", "reference", "Referenz", "referencia", "संदर्भ", "referensi", "riferimento", "リファレンス", "레퍼런스", "referência", "эталон", "referans", "tham chiếu", "参考", "المرجع"],
+            L::BackendD3d12 => ["Direct3D 12"; LANGUAGE_COUNT],
+            L::CloseAllScenes => ["Fermer toutes les mires", "Close all test scenes", "Alle Testszenen schließen", "Cerrar todas las escenas de prueba", "सभी टेस्ट सीन बंद करें", "Tutup semua adegan uji", "Chiudi tutte le scene di prova", "すべてのテストシーンを閉じる", "모든 테스트 씬 닫기", "Fechar todas as cenas de teste", "Закрыть все тестовые сцены", "Tüm test sahnelerini kapat", "Đóng mọi cảnh thử", "关闭所有测试场景", "إغلاق كل مشاهد الاختبار"],
+            L::FamilyOptimisation => ["Optimisation", "Optimisation", "Optimierung", "Optimización", "ऑप्टिमाइज़ेशन", "Optimasi", "Ottimizzazione", "最適化", "최적화", "Otimização", "Оптимизация", "Optimizasyon", "Tối ưu", "优化", "التحسين"],
+            L::FamilyMotion => ["Mouvement", "Motion", "Bewegung", "Movimiento", "गति", "Gerak", "Movimento", "動き", "움직임", "Movimento", "Движение", "Hareket", "Chuyển động", "运动", "الحركة"],
+            L::FamilyGhosting => ["Traînées", "Ghosting", "Nachzieheffekte", "Estelas", "घोस्टिंग", "Bayangan sisa", "Scie", "ゴースト", "잔상", "Rastros", "Шлейфы", "İz bırakma", "Bóng ma", "拖影", "الأثر الشبحي"],
+            L::FamilyDirectLight => ["Lumière directe", "Direct light", "Direktes Licht", "Luz directa", "प्रत्यक्ष प्रकाश", "Cahaya langsung", "Luce diretta", "直接光", "직접광", "Luz direta", "Прямой свет", "Doğrudan ışık", "Ánh sáng trực tiếp", "直接光照", "الإضاءة المباشرة"],
+            L::FamilyIndirectLight => ["Lumière indirecte", "Indirect light", "Indirektes Licht", "Luz indirecta", "अप्रत्यक्ष प्रकाश", "Cahaya tidak langsung", "Luce indiretta", "間接光", "간접광", "Luz indireta", "Непрямой свет", "Dolaylı ışık", "Ánh sáng gián tiếp", "间接光照", "الإضاءة غير المباشرة"],
+            L::FamilyReflections => ["Reflets", "Reflections", "Reflexionen", "Reflejos", "परावर्तन", "Pantulan", "Riflessi", "反射", "반사", "Reflexos", "Отражения", "Yansımalar", "Phản chiếu", "反射", "الانعكاسات"],
+            L::FamilyShadows => ["Ombres", "Shadows", "Schatten", "Sombras", "छायाएँ", "Bayangan", "Ombre", "影", "그림자", "Sombras", "Тени", "Gölgeler", "Bóng đổ", "阴影", "الظلال"],
+            L::FamilyObjectDetail => ["Détail des objets", "Object detail", "Objektdetail", "Detalle de los objetos", "ऑब्जेक्ट का विवरण", "Detail objek", "Dettaglio degli oggetti", "オブジェクトの詳細度", "오브젝트 디테일", "Detalhe dos objetos", "Детализация объектов", "Nesne ayrıntısı", "Chi tiết vật thể", "物体细节", "تفاصيل الأجسام"],
+            L::FamilyWorldDetail => ["Détail du monde", "World detail", "Weltdetail", "Detalle del mundo", "विश्व का विवरण", "Detail dunia", "Dettaglio del mondo", "ワールドの詳細度", "월드 디테일", "Detalhe do mundo", "Детализация мира", "Dünya ayrıntısı", "Chi tiết thế giới", "世界细节", "تفاصيل العالم"],
+            L::FamilyFlicker => ["Scintillement", "Flicker", "Flimmern", "Parpadeo", "झिलमिलाहट", "Kedipan", "Sfarfallio", "ちらつき", "깜빡임", "Cintilação", "Мерцание", "Titreme", "Nhấp nháy", "闪烁", "الوميض"],
+            L::FamilyTransparency => ["Transparence", "Transparency", "Transparenz", "Transparencia", "पारदर्शिता", "Transparansi", "Trasparenza", "透明", "투명도", "Transparência", "Прозрачность", "Saydamlık", "Độ trong suốt", "透明", "الشفافية"],
+            L::SceneWaitsFor => ["attend {}", "waits for {}", "wartet auf {}", "espera {}", "{} की प्रतीक्षा", "menunggu {}", "attende {}", "{} 待ち", "{} 대기 중", "aguarda {}", "ждёт {}", "{} bekleniyor", "chờ {}", "等待 {}", "بانتظار {}"],
+            L::BackendNotHeld => ["le programme de l’image d’essai ne prend pas {}", "the test image program does not take {}", "das Testbild-Programm unterstützt {} nicht", "el programa de la imagen de prueba no admite {}", "टेस्ट इमेज प्रोग्राम {} नहीं लेता", "program gambar uji tidak menerima {}", "il programma dell’immagine di prova non accetta {}", "テスト画像のプログラムは {} に対応していません", "테스트 이미지 프로그램은 {}을(를) 받지 않습니다", "o programa da imagem de teste não aceita {}", "программа тестового изображения не принимает {}", "test görüntüsü programı {} almıyor", "chương trình ảnh thử không nhận {}", "测试图像程序不支持 {}", "برنامج صورة الاختبار لا يقبل {}"],
+            L::ColumnTestScene => ["Mire", "Test scene", "Testszene", "Escena de prueba", "टेस्ट सीन", "Adegan uji", "Scena di prova", "テストシーン", "테스트 씬", "Cena de teste", "Тестовая сцена", "Test sahnesi", "Cảnh thử", "测试场景", "مشهد الاختبار"],
+            L::ColumnFamily => ["Famille", "Family", "Familie", "Familia", "परिवार", "Keluarga", "Famiglia", "ファミリー", "계열", "Família", "Семейство", "Aile", "Họ", "类别", "العائلة"],
+            L::ColumnWaitsFor => ["Attend", "Waits for", "Wartet auf", "Espera", "प्रतीक्षा", "Menunggu", "Attende", "待機対象", "대기 대상", "Aguarda", "Ждёт", "Bekler", "Chờ", "等待", "بانتظار"],
+            L::CalibratorPick => ["Choisissez une mire : elle s’ouvre dans ce volet.", "Choose a test scene: it opens in this pane.", "Wählen Sie eine Testszene: Sie öffnet sich in diesem Bereich.", "Elige una escena de prueba: se abre en este panel.", "एक टेस्ट सीन चुनें: वह इसी पेन में खुलेगा।", "Pilih adegan uji: ia terbuka di panel ini.", "Scegli una scena di prova: si apre in questo riquadro.", "テストシーンを選ぶと、このペインで開きます。", "테스트 씬을 고르면 이 창에서 열립니다.", "Escolha uma cena de teste: ela abre neste painel.", "Выберите тестовую сцену: она откроется в этой области.", "Bir test sahnesi seçin: bu bölmede açılır.", "Chọn một cảnh thử: nó mở trong ô này.", "选择一个测试场景：它会在此窗格中打开。", "اختر مشهد اختبار: يُفتح في هذا الجزء."],
+            L::PaneFree => ["Volet libre : la mire suivante s’y ouvre.", "Free pane: the next test scene opens here.", "Freier Bereich: Die nächste Testszene öffnet sich hier.", "Panel libre: la siguiente escena de prueba se abre aquí.", "खाली पेन: अगला टेस्ट सीन यहाँ खुलेगा।", "Panel kosong: adegan uji berikutnya terbuka di sini.", "Riquadro libero: la prossima scena di prova si apre qui.", "空きペイン：次のテストシーンはここで開きます。", "빈 창: 다음 테스트 씬이 여기서 열립니다.", "Painel livre: a próxima cena de teste abre aqui.", "Свободная область: следующая тестовая сцена откроется здесь.", "Boş bölme: sonraki test sahnesi burada açılır.", "Ô trống: cảnh thử tiếp theo mở ở đây.", "空闲窗格：下一个测试场景会在这里打开。", "جزء فارغ: يُفتح مشهد الاختبار التالي هنا."],
+            L::DescribeScene => ["{} — {}. {} Bonne image : {} Mesure : {}. Arrive avec {}.", "{} — {}. {} Right image: {} Measures: {}. Arrives with {}.", "{} — {}. {} Richtiges Bild: {} Misst: {}. Kommt mit {}.", "{} — {}. {} Imagen correcta: {} Mide: {}. Llega con {}.", "{} — {}. {} सही इमेज: {} मापता है: {}. {} के साथ आएगा।", "{} — {}. {} Gambar yang benar: {} Mengukur: {}. Hadir bersama {}.", "{} — {}. {} Immagine giusta: {} Misura: {}. Arriva con {}.", "{} — {}。{} 正しい画像：{} 計測：{}。{} で利用可能。", "{} — {}. {} 올바른 이미지: {} 측정: {}. {}와 함께 제공.", "{} — {}. {} Imagem certa: {} Mede: {}. Chega com {}.", "{} — {}. {} Верное изображение: {} Измеряет: {}. Появится с {}.", "{} — {}. {} Doğru görüntü: {} Ölçer: {}. {} ile gelir.", "{} — {}. {} Ảnh đúng: {} Đo: {}. Có cùng {}.", "{} — {}。{} 正确图像：{} 测量：{}。随 {} 提供。", "{} — {}. {} الصورة الصحيحة: {} تقيس: {}. تصل مع {}."],
+            L::PlayedInWindow => ["Jouée dans la fenêtre de son programme, en plein écran : elle chronomètre l’écran.", "Played in the window of its own program, in full screen: it times the screen.", "Wird im Fenster ihres eigenen Programms im Vollbild gespielt: Sie misst die Zeit des Bildschirms.", "Se reproduce en la ventana de su propio programa, a pantalla completa: cronometra la pantalla.", "अपने प्रोग्राम की विंडो में, पूर्ण स्क्रीन पर चलता है: यह स्क्रीन का समय मापता है।", "Diputar di jendela programnya sendiri, layar penuh: ia mengukur waktu layar.", "Si gioca nella finestra del proprio programma, a schermo intero: cronometra lo schermo.", "自身のプログラムのウィンドウでフルスクリーン再生されます：画面を計時します。", "자체 프로그램 창에서 전체 화면으로 실행됩니다: 화면의 시간을 잽니다.", "Executada na janela do próprio programa, em tela cheia: ela cronometra a tela.", "Запускается в окне собственной программы во весь экран: она замеряет время экрана.", "Kendi programının penceresinde tam ekran oynatılır: ekranın zamanını ölçer.", "Chạy trong cửa sổ chương trình riêng, toàn màn hình: nó đo thời gian của màn hình.", "在其自身程序的窗口中全屏运行：它为屏幕计时。", "تُشغَّل في نافذة برنامجها الخاص بملء الشاشة: إنها تقيس توقيت الشاشة."],
+            L::SettingsItJudges => ["Réglages qu’elle juge", "Settings it judges", "Geprüfte Einstellungen", "Ajustes que evalúa", "इसके जाँचे गए सेटिंग्स", "Pengaturan yang dinilainya", "Impostazioni che valuta", "評価対象の設定", "평가하는 설정", "Configurações que avalia", "Проверяемые настройки", "Değerlendirdiği ayarlar", "Cài đặt nó đánh giá", "其评判的设置", "الإعدادات التي يقيّمها"],
+            L::TestImageRunning => ["L’image d’essai se fait…", "Making the test image…", "Das Testbild wird erstellt…", "Creando la imagen de prueba…", "टेस्ट इमेज बन रही है…", "Membuat gambar uji…", "Creazione dell’immagine di prova…", "テスト画像を作成中…", "테스트 이미지 만드는 중…", "Criando a imagem de teste…", "Создаётся тестовое изображение…", "Test görüntüsü oluşturuluyor…", "Đang tạo ảnh thử…", "正在生成测试图像…", "جارٍ إنشاء صورة الاختبار…"],
+            L::TestImageFailed => ["L’image d’essai n’a pas pu se faire : {}", "The test image could not be made: {}", "Das Testbild konnte nicht erstellt werden: {}", "No se pudo crear la imagen de prueba: {}", "टेस्ट इमेज नहीं बन सकी: {}", "Gambar uji tidak dapat dibuat: {}", "Impossibile creare l’immagine di prova: {}", "テスト画像を作成できませんでした：{}", "테스트 이미지를 만들 수 없습니다: {}", "Não foi possível criar a imagem de teste: {}", "Не удалось создать тестовое изображение: {}", "Test görüntüsü oluşturulamadı: {}", "Không thể tạo ảnh thử: {}", "无法生成测试图像：{}", "تعذّر إنشاء صورة الاختبار: {}"],
+            L::TestImageFixed => ["ne suit pas encore les réglages", "does not follow the settings yet", "folgt den Einstellungen noch nicht", "aún no sigue los ajustes", "अभी सेटिंग्स का पालन नहीं करता", "belum mengikuti pengaturan", "non segue ancora le impostazioni", "まだ設定に追従しません", "아직 설정을 따르지 않습니다", "ainda não segue as configurações", "пока не следует настройкам", "henüz ayarları izlemiyor", "chưa theo cài đặt", "尚不跟随设置", "لا يتبع الإعدادات بعد"],
+            L::LayoutOne => ["Un volet", "One pane", "Ein Bereich", "Un panel", "एक पेन", "Satu panel", "Un riquadro", "1 ペイン", "창 1개", "Um painel", "Одна область", "Tek bölme", "Một ô", "一个窗格", "جزء واحد"],
+            L::LayoutAcross => ["Deux côte à côte", "Two side by side", "Zwei nebeneinander", "Dos lado a lado", "दो अगल-बगल", "Dua berdampingan", "Due affiancati", "左右に 2 つ", "나란히 2개", "Dois lado a lado", "Две рядом", "Yan yana iki", "Hai ô cạnh nhau", "左右两个", "اثنان جنبًا إلى جنب"],
+            L::LayoutDown => ["Deux l’un sur l’autre", "Two stacked", "Zwei übereinander", "Dos apilados", "दो ऊपर-नीचे", "Dua bertumpuk", "Due sovrapposti", "上下に 2 つ", "위아래 2개", "Dois empilhados", "Две друг над другом", "Üst üste iki", "Hai ô chồng nhau", "上下两个", "اثنان فوق بعضهما"],
+            L::LayoutThree => ["Trois", "Three", "Drei", "Tres", "तीन", "Tiga", "Tre", "3 つ", "3개", "Três", "Три", "Üç", "Ba", "三个", "ثلاثة"],
+            L::LayoutFour => ["Quatre", "Four", "Vier", "Cuatro", "चार", "Empat", "Quattro", "4 つ", "4개", "Quatro", "Четыре", "Dört", "Bốn", "四个", "أربعة"],
+            L::SectionTestScene => ["Mire", "Test scene", "Testszene", "Escena de prueba", "टेस्ट सीन", "Adegan uji", "Scena di prova", "テストシーン", "테스트 씬", "Cena de teste", "Тестовая сцена", "Test sahnesi", "Cảnh thử", "测试场景", "مشهد الاختبار"],
+            L::FieldShows => ["Montre", "Shows", "Zeigt", "Muestra", "दिखाता है", "Menampilkan", "Mostra", "内容", "보여 주는 것", "Mostra", "Показывает", "Gösterir", "Thể hiện", "展示", "تعرض"],
+            L::FieldRight => ["Bonne image", "Right image", "Richtiges Bild", "Imagen correcta", "सही इमेज", "Gambar yang benar", "Immagine giusta", "正しい画像", "올바른 이미지", "Imagem certa", "Верное изображение", "Doğru görüntü", "Ảnh đúng", "正确图像", "الصورة الصحيحة"],
+            L::FieldMeasures => ["Mesure", "Measures", "Misst", "Mide", "मापता है", "Mengukur", "Misura", "計測", "측정", "Mede", "Измеряет", "Ölçer", "Đo", "测量", "تقيس"],
+            L::FieldConcerns => ["Réglages jugés", "Settings judged", "Geprüfte Einstellungen", "Ajustes evaluados", "जाँचे गए सेटिंग्स", "Pengaturan dinilai", "Impostazioni valutate", "評価する設定", "평가하는 설정", "Configurações avaliadas", "Проверяемые настройки", "Değerlendirilen ayarlar", "Cài đặt được đánh giá", "评判的设置", "الإعدادات المُقيَّمة"],
             L::MenuBuild => ["Construire", "Build", "Erstellen", "Compilar", "बिल्ड", "Bangun", "Compila", "ビルド", "빌드", "Compilar", "Сборка", "Derle", "Dựng", "构建", "بناء"],
             L::MenuHelp => ["Aide", "Help", "Hilfe", "Ayuda", "सहायता", "Bantuan", "Aiuto", "ヘルプ", "도움말", "Ajuda", "Справка", "Yardım", "Trợ giúp", "帮助", "مساعدة"],
             L::MenuAbout => [concat!("À propos de ", program_name!()), concat!("About ", program_name!()), concat!("Über ", program_name!()), concat!("Acerca de ", program_name!()), concat!(program_name!(), " के बारे में"), concat!("Tentang ", program_name!()), concat!("Informazioni su ", program_name!()), concat!(program_name!(), "について"), concat!(program_name!(), " 정보"), concat!("Sobre o ", program_name!()), concat!("О ", program_name!()), concat!(program_name!(), " hakkında"), concat!("Giới thiệu về ", program_name!()), concat!("关于 ", program_name!()), concat!("حول ", program_name!())],
@@ -2070,6 +2198,8 @@ impl Label {
             L::RefusedSize => ["refusé : cette taille sort de ses bornes", "refused: this size is out of its bounds", "abgelehnt: diese Größe liegt außerhalb ihrer Grenzen", "rechazado: este tamaño está fuera de sus límites", "अस्वीकृत: यह आकार अपनी सीमाओं से बाहर है", "ditolak: ukuran ini di luar batasnya", "rifiutato: questa dimensione è fuori dai suoi limiti", "拒否：このサイズは範囲外です", "거부: 이 크기는 범위를 벗어남", "recusado: este tamanho está fora dos seus limites", "отказ: этот размер вне допустимых пределов", "reddedildi: bu boyut sınırlarının dışında", "từ chối: kích thước này nằm ngoài giới hạn", "拒绝：此尺寸超出范围", "مرفوض: هذا الحجم خارج حدوده"],
             L::RefusedFull => ["refusé : cette liste est à son maximum", "refused: this list holds its most", "abgelehnt: diese Liste ist voll", "rechazado: esta lista está en su máximo", "अस्वीकृत: यह सूची अपनी अधिकतम सीमा पर है", "ditolak: daftar ini sudah mencapai batasnya", "rifiutato: questo elenco è al suo massimo", "拒否：このリストは上限に達しています", "거부: 이 목록이 최대치에 도달함", "recusado: esta lista está no seu máximo", "отказ: этот список заполнен до предела", "reddedildi: bu liste en fazlasına ulaştı", "từ chối: danh sách này đã đạt tối đa", "拒绝：此列表已达上限", "مرفوض: هذه القائمة بلغت حدها الأقصى"],
             L::RefusedNotRead => ["refusé : ce projet n’a pas été lu par la fenêtre", "refused: the window did not read this project", "abgelehnt: das Fenster hat dieses Projekt nicht gelesen", "rechazado: la ventana no ha leído este proyecto", "अस्वीकृत: विंडो ने यह प्रोजेक्ट नहीं पढ़ा", "ditolak: jendela tidak membaca proyek ini", "rifiutato: la finestra non ha letto questo progetto", "拒否：ウィンドウはこのプロジェクトを読み込んでいません", "거부: 창이 이 프로젝트를 읽지 않음", "recusado: a janela não leu este projeto", "отказ: окно не прочитало этот проект", "reddedildi: pencere bu projeyi okumadı", "từ chối: cửa sổ chưa đọc dự án này", "拒绝：窗口未读取此项目", "مرفوض: لم تقرأ النافذة هذا المشروع"],
+            L::RefusedNoView => ["refusé : aucune vue du calibreur n’a ce numéro", "refused: no view of the calibrator has this number", "abgelehnt: Keine Ansicht des Kalibrators hat diese Nummer", "rechazado: ninguna vista del calibrador tiene este número", "अस्वीकृत: कैलिब्रेटर के किसी व्यू का यह नंबर नहीं है", "ditolak: tidak ada tampilan kalibrator dengan nomor ini", "rifiutato: nessuna vista del calibratore ha questo numero", "拒否：この番号のキャリブレーターのビューはありません", "거부됨: 이 번호의 보정기 뷰가 없습니다", "recusado: nenhuma vista do calibrador tem este número", "отклонено: нет вида калибратора с этим номером", "reddedildi: bu numarada kalibratör görünümü yok", "bị từ chối: không có khung nhìn nào của bộ hiệu chỉnh mang số này", "已拒绝：校准器中没有此编号的视图", "مرفوض: لا يحمل أي عرض في المعايِر هذا الرقم"],
+            L::RefusedTooFewPanes => ["refusé : la disposition a moins de volets que de mires ouvertes dans l’onglet", "refused: the layout holds fewer panes than the test scenes open in the tab", "abgelehnt: Die Aufteilung hat weniger Bereiche als offene Testszenen im Tab", "rechazado: la disposición tiene menos paneles que escenas de prueba abiertas en la pestaña", "अस्वीकृत: लेआउट में टैब में खुले टेस्ट सीन से कम पेन हैं", "ditolak: tata letak memiliki lebih sedikit panel daripada adegan uji yang terbuka di tab", "rifiutato: il layout ha meno riquadri delle scene di prova aperte nella scheda", "拒否：レイアウトのペイン数がタブで開いているテストシーンより少ない", "거부됨: 레이아웃의 창 수가 탭에 열린 테스트 씬보다 적습니다", "recusado: o layout tem menos painéis do que cenas de teste abertas na aba", "отклонено: в раскладке меньше областей, чем открытых тестовых сцен во вкладке", "reddedildi: düzende sekmede açık test sahnelerinden daha az bölme var", "bị từ chối: bố cục có ít ô hơn số cảnh thử đang mở trong thẻ", "已拒绝：布局的窗格少于标签页中打开的测试场景", "مرفوض: يضم التخطيط أجزاء أقل من مشاهد الاختبار المفتوحة في التبويب"],
             L::RefusedUnknownName => ["refusé : aucun élément ne porte ce nom", "refused: nothing has this name", "abgelehnt: nichts hat diesen Namen", "rechazado: nada tiene este nombre", "अस्वीकृत: इस नाम का कुछ नहीं है", "ditolak: tidak ada yang bernama ini", "rifiutato: nulla ha questo nome", "拒否：この名前のものはありません", "거부: 이 이름을 가진 항목이 없음", "recusado: nada tem este nome", "отказ: нет ничего с этим именем", "reddedildi: bu adda bir şey yok", "từ chối: không có mục nào mang tên này", "拒绝：没有此名称的项", "مرفوض: لا شيء يحمل هذا الاسم"],
             L::RefusedFrame => ["refusé : une fenêtre à part demande une place et une taille", "refused: a window of its own needs a place and a size", "abgelehnt: ein eigenes Fenster braucht eine Lage und eine Größe", "rechazado: una ventana propia necesita un lugar y un tamaño", "अस्वीकृत: अलग विंडो को स्थान और आकार चाहिए", "ditolak: jendela tersendiri memerlukan posisi dan ukuran", "rifiutato: una finestra a sé richiede una posizione e una dimensione", "拒否：独立したウィンドウには位置と大きさが必要です", "거부: 별도 창에는 위치와 크기가 필요함", "recusado: uma janela própria precisa de um lugar e de um tamanho", "отказ: отдельному окну нужны место и размер", "reddedildi: ayrı bir pencere bir konum ve bir boyut ister", "từ chối: cửa sổ riêng cần một vị trí và một kích thước", "拒绝：独立窗口需要位置和大小", "مرفوض: النافذة المستقلة تحتاج إلى موضع وحجم"],
             L::RefusedSettingUnknown => ["refusé : ce réglage n'existe pas", "refused: no setting has this name", "abgelehnt: keine Einstellung trägt diesen Namen", "rechazado: ningún ajuste tiene este nombre", "अस्वीकृत: इस नाम की कोई सेटिंग नहीं है", "ditolak: tidak ada pengaturan dengan nama ini", "rifiutato: nessuna impostazione ha questo nome", "拒否：この名前の設定はありません", "거부: 이 이름의 설정이 없음", "recusado: nenhuma configuração tem este nome", "отказ: нет настройки с таким именем", "reddedildi: bu adda bir ayar yok", "từ chối: không có cài đặt nào mang tên này", "拒绝：没有此名称的设置", "مرفوض: لا يوجد إعداد بهذا الاسم"],

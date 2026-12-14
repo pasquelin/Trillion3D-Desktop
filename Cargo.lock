@@ -3289,6 +3289,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "png",
  "raw-window-handle",
  "rfd",
  "rustix 1.1.6",

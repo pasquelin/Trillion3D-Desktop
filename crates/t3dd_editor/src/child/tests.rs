@@ -1,0 +1,414 @@
+//! The tests of the programs of the test images, time 1 and 2 (docs/design/mires.md, amendment 1,
+//! A1.12): each launches a program of its own, a short script that does what the program of the
+//! test image does (writes a PNG file at `--project`/`--file`) or fails as it may, and says the
+//! fault it catches.
+
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
+use t3dd_base::test_support::{TestFolder, until_within};
+use t3dd_controls::canvas::{Pixel, rgb};
+
+/// Fixed (structure): the bound of a wait of a test for a program of a few lines of shell, on a
+/// machine under load: past it, a fault.
+const BOUND: Duration = Duration::from_secs(20);
+
+/// Fixed (structure): the pause between two looks of such a wait.
+const PAUSE: Duration = Duration::from_millis(5);
+
+/// A program of the test written in `folder`, `body` its lines of shell: `$2` is the folder of the
+/// project, `$4` the file, `$6` the backend, as [`Children::launch`] gives them.
+fn script(folder: &Path, name: &str, body: &str) -> PathBuf {
+    let path = folder.join(name);
+    if let Err(error) = std::fs::write(&path, format!("#!/bin/sh\n{body}\n")) {
+        panic!("the program of the test is written: {error}");
+    }
+    if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)) {
+        panic!("the program of the test runs: {error}");
+    }
+    path
+}
+
+/// The launches of `program`, writing under `folder`, whose wakes are counted.
+fn children(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic::AtomicU32>) {
+    let woken = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = Arc::clone(&woken);
+    let setup = ChildSetup {
+        program,
+        folder: folder.join("images"),
+    };
+    let wake = Arc::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    (Children::new(setup, wake), woken)
+}
+
+/// A pane of 300 by 200 pixels, and the look of the editor at one pixel a point.
+fn pane() -> (Look, Rect) {
+    (crate::test_kit::look(1.0), Rect::new(0, 0, 300, 200))
+}
+
+/// What the launches delivered, once one came within [`BOUND`].
+fn delivered(children: &mut Children) -> Vec<Delivered> {
+    let mut came = Vec::new();
+    let arrived = until_within(BOUND, PAUSE, &mut || {
+        children.take(|one| came.push(one));
+        !came.is_empty()
+    });
+    assert!(arrived, "a program delivers within its bound");
+    came
+}
+
+/// A PNG of `width` by `height` whose pixels are all different (red the column, green the row,
+/// blue and alpha fixed), written at `path`: a row shifted or two channels swapped show.
+fn fixture(path: &Path, (width, height): (u32, u32)) -> Vec<u8> {
+    let mut rgba = Vec::new();
+    for row in 0..height {
+        for column in 0..width {
+            let byte = |value: u32| u8::try_from(value % 256).unwrap_or(0);
+            rgba.extend([byte(column * 7 + 1), byte(row * 11 + 3), 200, 255]);
+        }
+    }
+    let file = std::fs::File::create(path).unwrap_or_else(|error| panic!("the fixture: {error}"));
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let written = encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&rgba));
+    if let Err(error) = written {
+        panic!("the fixture is written: {error}");
+    }
+    rgba
+}
+
+/// The fault: the image shown is not the file the program wrote (a row shifted, two channels
+/// swapped). The program writes a PNG; its image comes back to the loop in a pane, and drawn at
+/// its own size it lands pixel for pixel, each the colour of the file.
+#[test]
+fn the_test_image_shown_is_the_file_the_example_wrote() {
+    let folder = TestFolder::new("calibrator-image");
+    let (width, height) = (29, 17);
+    let file = folder.path().join("written.png");
+    let rgba = fixture(&file, (width, height));
+    let body = format!("cp '{}' \"$2/$4\"", file.display());
+    let program = script(folder.path(), "image", &body);
+    let (mut children, woken) = children(program, folder.path());
+    let launched = children.launch((1, 1), BackendChoice::Reference, pane());
+    assert_eq!(launched, Ok(()));
+    let came = delivered(&mut children);
+    assert!(woken.load(Ordering::Relaxed) >= 1, "the loop is woken");
+    let [one] = came.as_slice() else {
+        panic!("one image");
+    };
+    assert!(
+        one.image.is_ok(),
+        "an image: {:?}",
+        one.image.as_ref().err()
+    );
+    assert_eq!((one.view, one.launch), (1, 1));
+    // Drawn at its own size, at the corner of a canvas of its size.
+    let mut shown = ImagePane::new();
+    let decoded = read_image(&file).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(decoded.0, (width, height));
+    assert_eq!(decoded.1, rgba, "the file read as written");
+    if let Err(error) = shown.show(decoded.0, &decoded.1) {
+        panic!("{error}");
+    }
+    let (look, text) = (crate::test_kit::look(1.0), crate::test_kit::text(1.0));
+    let side = (i64::from(width), i64::from(height));
+    let mut canvas = t3dd_controls::widgets::test_kit::canvas(width, height);
+    shown.draw(
+        &mut canvas,
+        (&text, &look),
+        Rect::new(0, 0, side.0, side.1),
+        (t3dd_controls::icons::Icon::Picture, ""),
+    );
+    let pixels = canvas.pixels_of((0, 0, side.0, side.1));
+    // Column by column, as the canvas gives them back.
+    let rows: &[[u8; 4]] = rgba.as_chunks::<4>().0;
+    let expected: Vec<Option<Pixel>> = (0..width)
+        .flat_map(|column| (0..height).map(move |row| (column, row)))
+        .map(|(column, row)| {
+            let pixel = rows[usize::try_from(row * width + column).unwrap_or(0)];
+            Some(rgb(pixel[0], pixel[1], pixel[2]))
+        })
+        .collect();
+    assert_eq!(pixels, expected, "pixel for pixel");
+    // The pane delivered holds that image: drawn the same.
+    let mut delivered = t3dd_controls::widgets::test_kit::canvas(width, height);
+    if let Some(Ok(mut image)) = came.into_iter().next().map(|one| one.image) {
+        image.draw(
+            &mut delivered,
+            (&text, &look),
+            Rect::new(0, 0, side.0, side.1),
+            (t3dd_controls::icons::Icon::Picture, ""),
+        );
+    }
+    assert_eq!(delivered.pixels_of((0, 0, side.0, side.1)), expected);
+}
+
+/// The fault: a program that fails leaving its pane mute, or stopping the editor. Its failure
+/// comes back with the end of what it said; a program that cannot start is refused at once with
+/// the way to build it; the editor goes on launching.
+#[test]
+fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
+    let folder = TestFolder::new("calibrator-fails");
+    let program = script(
+        folder.path(),
+        "fails",
+        "echo 'the device would not open' >&2\nexit 3",
+    );
+    let (mut children, _) = children(program, folder.path());
+    assert_eq!(
+        children.launch((1, 1), BackendChoice::Reference, pane()),
+        Ok(())
+    );
+    let came = delivered(&mut children);
+    let why = came
+        .first()
+        .and_then(|one| one.image.as_ref().err())
+        .cloned()
+        .unwrap_or_default();
+    assert!(why.contains("the device would not open"), "{why}");
+    // The pane says it.
+    let mut shown = CalibratorShownForTest::new();
+    shown.fail(why.clone());
+    assert!(shown.words().contains(&why));
+    // A program that is not there: refused at once, saying how to build it.
+    let missing = ChildSetup {
+        program: folder.path().join("no-such-program"),
+        folder: folder.path().join("images"),
+    };
+    let mut lost = Children::new(missing, Arc::new(|| {}));
+    let refused = lost.launch((2, 1), BackendChoice::Reference, pane());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.contains("cargo build -p p2-image-d-essai")),
+        "{refused:?}"
+    );
+    // The editor goes on: another launch delivers.
+    assert_eq!(
+        children.launch((3, 1), BackendChoice::Reference, pane()),
+        Ok(())
+    );
+    assert_eq!(delivered(&mut children).len(), 1);
+}
+
+/// A pane of the calibrator for a test image, to read what it says of a failure.
+struct CalibratorShownForTest(crate::calibrator::CalibratorShown, u32);
+
+impl CalibratorShownForTest {
+    fn new() -> Self {
+        let mut kept = crate::calibrator::CalibratorKept::new();
+        let view = kept.open(
+            crate::calibrator::Subject::TestImage(BackendChoice::Reference),
+            None,
+        );
+        let mut shown = crate::calibrator::CalibratorShown::new();
+        shown.follow(&kept, crate::labels::Language::English, 0.5);
+        Self(shown, view)
+    }
+
+    fn fail(&mut self, why: String) {
+        if let Some(view) = self.0.view_mut(self.1) {
+            view.set_state(
+                crate::calibrator::ViewState::Failed(why),
+                crate::labels::Language::English,
+            );
+        }
+    }
+
+    fn words(&self) -> &str {
+        self.0.view(self.1).map_or("", |view| view.words())
+    }
+}
+
+/// The fault: a file of a test image left on the disk. The folder of a launch is removed once its
+/// image is read, and once its program is stopped while it runs; the folder of the editor's images
+/// goes with the editor.
+#[test]
+fn closing_the_test_image_removes_its_file() {
+    let folder = TestFolder::new("calibrator-files");
+    let file = folder.path().join("written.png");
+    fixture(&file, (4, 4));
+    let body = format!("cp '{}' \"$2/$4\"\nexec sleep 30", file.display());
+    let program = script(folder.path(), "slow", &body);
+    let (mut children, _) = children(program, folder.path());
+    assert_eq!(
+        children.launch((1, 1), BackendChoice::Reference, pane()),
+        Ok(())
+    );
+    let launch = folder.path().join("images").join("1-1");
+    let written = until_within(BOUND, PAUSE, &mut || launch.join(IMAGE_FILE).exists());
+    assert!(written, "the program wrote its file");
+    children.stop(1);
+    let removed = until_within(BOUND, PAUSE, &mut || !launch.exists());
+    assert!(removed, "the folder of a program stopped is removed");
+    // Read, the file of a launch goes at once.
+    let quick = script(
+        folder.path(),
+        "quick",
+        &format!("cp '{}' \"$2/$4\"", file.display()),
+    );
+    let (mut children, _) = self::children(quick, folder.path());
+    assert_eq!(
+        children.launch((2, 1), BackendChoice::Reference, pane()),
+        Ok(())
+    );
+    delivered(&mut children);
+    assert!(!folder.path().join("images").join("2-1").exists());
+    drop(children);
+    assert!(
+        !folder.path().join("images").exists(),
+        "the folder of the images goes"
+    );
+}
+
+/// Whether the process numbered `pid` is still there (alive, or ended and not reaped).
+fn there(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The fault: a program still running after the editor that launched it closed, or launched with
+/// a window that would keep it running. Each program is launched to make one image and end (no
+/// `--window`); the editor closing stops it, and it is gone.
+#[test]
+fn no_child_outlives_the_editor() {
+    let folder = TestFolder::new("calibrator-outlive");
+    let pid = folder.path().join("pid");
+    let args = folder.path().join("args");
+    let body = format!(
+        "echo \"$@\" > '{}'\necho $$ > '{}'\nexec sleep 30",
+        args.display(),
+        pid.display()
+    );
+    let program = script(folder.path(), "long", &body);
+    let (mut children, _) = children(program, folder.path());
+    assert_eq!(
+        children.launch((1, 1), BackendChoice::Metal, pane()),
+        Ok(())
+    );
+    let started = until_within(BOUND, PAUSE, &mut || pid.exists() && args.exists());
+    assert!(started, "the program started");
+    let pid = std::fs::read_to_string(&pid).unwrap_or_default();
+    let pid = pid.trim();
+    let said = std::fs::read_to_string(&args).unwrap_or_default();
+    assert!(!said.contains("--window"), "one image, no window: {said}");
+    assert!(said.contains("--backend metal"), "{said}");
+    assert!(there(pid), "it runs");
+    drop(children);
+    let gone = until_within(BOUND, PAUSE, &mut || !there(pid));
+    assert!(gone, "the program {pid} is gone with the editor");
+}
+
+/// The fault: the editor waiting on a program (its launch, its stop, the reading of its image on
+/// the loop). Launching a program that takes long and stopping it return long before it would
+/// end; taking an image that came reads no file and decodes nothing on the loop: it allocates
+/// nothing.
+#[test]
+fn the_editor_never_waits_on_a_child() {
+    let folder = TestFolder::new("calibrator-wait");
+    let program = script(folder.path(), "long", "exec sleep 30");
+    let (mut children, _) = children(program, folder.path());
+    let started = std::time::Instant::now();
+    assert_eq!(
+        children.launch((1, 1), BackendChoice::Reference, pane()),
+        Ok(())
+    );
+    children.take(|_| {});
+    children.stop(1);
+    assert!(
+        started.elapsed() < Duration::from_secs(30) / 3,
+        "launched and stopped in {:?}, never waited for its end",
+        started.elapsed()
+    );
+    // A large image decoded and scaled on its thread: the loop only takes the pane.
+    let file = folder.path().join("large.png");
+    fixture(&file, (1600, 1200));
+    let quick = script(
+        folder.path(),
+        "large",
+        &format!("cp '{}' \"$2/$4\"", file.display()),
+    );
+    let (mut children, _) = self::children(quick, folder.path());
+    assert_eq!(
+        children.launch((2, 1), BackendChoice::Reference, pane()),
+        Ok(())
+    );
+    let mut came = None;
+    let arrived = until_within(BOUND, PAUSE, &mut || {
+        let counted = allocation_counter::measure(|| {
+            children.take(|one| came = Some(one));
+        });
+        assert_eq!(counted.count_total, 0, "taking what came allocates nothing");
+        came.is_some()
+    });
+    assert!(arrived, "the image came");
+    assert!(came.is_some_and(|one| one.image.is_ok()));
+}
+
+/// The fault: the test images of two backends opened in one view, or with the same backend. The
+/// reference and Metal each launch their program with their own backend, side by side.
+#[test]
+fn the_reference_and_metal_test_images_open_side_by_side() {
+    let folder = TestFolder::new("calibrator-backends");
+    let said = folder.path().join("said");
+    std::fs::create_dir_all(&said).unwrap_or_else(|error| panic!("{error}"));
+    let body = format!("echo \"$6\" > '{}/'\"$6\"", said.display());
+    let program = script(folder.path(), "backends", &body);
+    let (mut children, _) = children(program, folder.path());
+    let mut kept = crate::calibrator::CalibratorKept::new();
+    let views = [BackendChoice::Reference, BackendChoice::Metal]
+        .map(|backend| kept.open(crate::calibrator::Subject::TestImage(backend), None));
+    assert_eq!(
+        kept.layout(),
+        t3dd_controls::widgets::PaneLayout::SideBySide
+    );
+    for view in kept.views() {
+        let Some(backend) = view.subject.backend() else {
+            panic!("a test image");
+        };
+        assert!(view.plays(), "{backend:?} plays here");
+        assert_eq!(
+            children.launch((view.id, view.launches), backend, pane()),
+            Ok(())
+        );
+    }
+    assert!(views[0] != views[1]);
+    let both = until_within(BOUND, PAUSE, &mut || {
+        said.join("reference").exists() && said.join("metal").exists()
+    });
+    assert!(both, "each program got its own backend");
+}
+
+/// The fault: the row of a backend the program does not take shown active. Vulkan and Direct3D
+/// 12 are greyed, saying the program does not take them; opened, their pane says so and runs
+/// nothing.
+#[test]
+fn a_backend_absent_greys_its_row_with_the_reason() {
+    let kept = crate::calibrator::CalibratorKept::new();
+    let english = crate::labels::Language::English;
+    for backend in crate::calibrator::TEST_IMAGE_BACKENDS {
+        let row = crate::calibrator::MenuRow::TestImage(backend);
+        let held = crate::calibrator::backend_held(backend);
+        assert_eq!(row.enabled(&kept), held, "{backend:?}");
+        if !held {
+            let words = row.words(english);
+            let name = crate::calibrator::backend_words(backend, english);
+            assert!(
+                words.contains(name) && words.contains("does not take"),
+                "{words}"
+            );
+            let subject = crate::calibrator::Subject::TestImage(backend);
+            assert!(subject.described(english).contains("does not take"));
+        }
+    }
+    assert!(!crate::calibrator::backend_held(BackendChoice::Vulkan));
+    assert!(crate::calibrator::backend_held(BackendChoice::Reference));
+}

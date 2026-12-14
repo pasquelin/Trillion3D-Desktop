@@ -680,7 +680,7 @@ fn the_third_guard_fails_on_a_file_it_cannot_read() {
 
 /// The files whose texts are not the words of the window, each with its reason: the guard of the
 /// texts shown reads every other source of the editor.
-const TEXTS_ASIDE: [(&str, &str); 8] = [
+const TEXTS_ASIDE: [(&str, &str); 9] = [
     (
         "settings_target/tests.rs",
         "the tests of where the window keeps a value: the files of settings they write",
@@ -710,6 +710,10 @@ const TEXTS_ASIDE: [(&str, &str); 8] = [
         "the declarations of the settings: their help, the engine's own words",
     ),
     ("guard.rs", "this guard: it names what it looks for"),
+    (
+        "child/tests.rs",
+        "the tests of the programs of the test images: the scripts of shell they write",
+    ),
 ];
 
 /// How a module of tests starts: its code is no text of the window.
