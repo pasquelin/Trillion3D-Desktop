@@ -429,6 +429,9 @@ struct Output {
     /// The content word of its contributions (`content_word`), computed at each deposit: the same
     /// declarations deposited again give the same word, and compile nothing.
     content: u64,
+    /// The content word of the contributions the form in place was compiled from: a deposit takes
+    /// its code into it only when its content is this one.
+    image_content: u64,
     /// The words of the shape and the generation of the arena last tried, made or refused:
     /// neither is tried again until one of them changes. The words themselves, compared exactly:
     /// no hash computed at a point of service where nothing changed.
@@ -772,6 +775,7 @@ impl RenderGraphs {
             hooks,
             sets: Vec::new(),
             content: crate::content::content_word(&[]),
+            image_content: crate::content::content_word(&[]),
             tried: None,
             shape_key: None,
             image: None,
@@ -1223,14 +1227,21 @@ impl RenderGraphs {
             return;
         };
         // What was tried already: nothing to compile; a contribution deposited again with the
-        // same declarations gives its code to the form in place all the same.
-        if output.tried == Some((words, generation)) {
-            if deposited && output.image.is_some() {
+        // same declarations as the form in place gives it its code all the same. A deposit again
+        // of what was refused is tried again: a refusal may have been passing (the card, the
+        // scheduler); its code never goes into the form in place, compiled from other
+        // declarations.
+        let retried = deposited && output.failed.is_some();
+        if output.tried == Some((words, generation)) && !retried {
+            if deposited && output.image.is_some() && output.image_content == output.content {
                 let id = id_at(&self.generations, slot);
                 match self.take_code(slot, compiler) {
                     Ok(taken) => report.codes_taken += u32::from(taken),
                     Err(error) => {
                         report.failed += 1;
+                        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                            output.refused += 1;
+                        }
                         self.said.push(Said::Refused { output: id, error });
                     }
                 }
@@ -1342,8 +1353,11 @@ impl RenderGraphs {
             .get_mut(slot)
             .and_then(Option::as_mut)
             .ok_or(RenderGraphError::UnknownOutput)?;
+        let passes = image.form().passes.len();
         output.image = Some(image);
         output.ready = Some(graph);
+        output.skipped_said = 0;
+        output.unused = vec![UnusedWatch::NotRecorded; passes];
         Ok(true)
     }
 
@@ -1512,6 +1526,8 @@ impl RenderGraphs {
         }
         output.image = Some(image);
         output.ready = Some(graph);
+        output.image_content = output.content;
+        output.skipped_said = 0;
         output.failed = None;
         output.capacity = capacity;
         output.scope = scope;

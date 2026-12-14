@@ -2038,3 +2038,79 @@ fn the_same_contribution_deposited_again_keeps_its_form_and_takes_its_code() {
     );
     assert_eq!(graphs.serve(&compiler, 2).compiled, 1, "another cell");
 }
+
+/// The clear of `same_clear`, its pass reading besides a texture nothing writes: refused at its
+/// compilation (`render_graph.read_before_write`), its code saying `word`.
+fn refused_clear(
+    texture: t3dd_gpu::TextureId,
+    version: &VersionCell,
+    log: &Log,
+    word: &'static str,
+) -> PassSet {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: version.clone(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let ghost = builder.texture(
+        name_key("ghost"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    let mut pass = builder.pass(name_key("clear"));
+    pass.sample(ghost, ReadStage::Fragment, None);
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Says(Arc::clone(log), word)));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// A form A in place, a contribution B refused, then B deposited again with another code: B is
+/// tried again and refused again, and its code never goes into the form of A, compiled from
+/// other declarations; no code is said taken. Fault seen failing: the try of B kept as tried, B
+/// deposited again taken for the declarations of the form in place, its code grafted onto the
+/// passes of A of the same names — an image wrong without a sign.
+#[test]
+fn a_refused_contribution_deposited_again_is_never_grafted_onto_the_form_in_place() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let (texture, _) = target(&device);
+    let version = VersionCell::new();
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log, "a"))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    assert!(
+        sink.deposit(id, refused_clear(texture, &version, &log, "b"))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 1).failed, 1, "B refused");
+    assert!(
+        sink.deposit(id, refused_clear(texture, &version, &log, "c"))
+            .is_ok()
+    );
+    let report = graphs.serve(&compiler, 2);
+    assert_eq!(
+        (report.codes_taken, report.failed),
+        (0, 1),
+        "B tried again and refused again, nothing grafted"
+    );
+    assert!(graphs.take_ready_graph(id).is_none(), "no new graph of A");
+}

@@ -2181,7 +2181,14 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     couvre un changement du code lui-même ; le plus sûr est retenu — la nouvelle image part sans bande
     gardée, chaque passe s'enregistre une fois avec son nouveau code, puis garde sa bande comme avant.
     Un dépôt prend la place de la contribution d'avant, à son rang : l'ordre, donc le contenu, ne bouge
-    pas (`the_same_contribution_deposited_again_keeps_its_form_and_takes_its_code`). L'essai d'une sortie
+    pas (`the_same_contribution_deposited_again_keeps_its_form_and_takes_its_code`). **Le code n'est
+    pris que si le contenu du dépôt est celui dont la forme en place a été compilée** (le mot de
+    contenu de l'image en place, gardé avec elle) : jamais greffé sur une forme d'autres déclarations
+    (`a_refused_contribution_deposited_again_is_never_grafted_onto_the_form_in_place`). **Une sortie en
+    refus qui reçoit de nouveau les mêmes déclarations est réessayée** : son essai est oublié, un refus
+    passager (la carte, l'ordonnanceur) ne reste pas. Les cellules de version sont nommées dans le
+    contenu par un numéro tiré d'un compteur à leur création, jamais par leur adresse, qu'une cellule
+    neuve pourrait reprendre. L'essai d'une sortie
     (`tried`) garde ses onze mots tels quels, comparés exactement à chaque point de service ; la clé
     (le hachage des onze mots) n'est calculée que quand ils changent, et `render_graph.output.list` la
     montre (`shape_key`, en hexadécimal). Rien n'est refait quand rien ne change
@@ -2263,7 +2270,11 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     (`commands_tests.rs`). **Le nombre d'images de l'anneau** est un réglage déclaré,
     `render_graph.stats.history_images` (256), et non la durée divisée par la période de la sortie la
     plus rapide (§9) : le graphe ne lit aucune période de sortie ; `history_ms` borne ce que rend la
-    lecture. **Reporté par écrit, avec le lot qui le porte** : les temps de la carte par passe
+    lecture. Il prend effet au **rechargement du module** (le plus simple : l'anneau est fait avec
+    l'image de chaque forme, jamais sur le chemin d'une image). `status` dit aussi la phrase d'un refus
+    (`failed_message`) ; `graph.get` avec `passes` donne les usages de chaque passe ; `pass.get` ne
+    donne pas d'empreinte pour une passe qui n'en a pas à elle (`Stamp::ALWAYS`) ; `resource.get` écrit
+    ses usages comme `pass.get` (`passe:disposition`, puis `:kept`). **Reporté par écrit, avec le lot qui le porte** : les temps de la carte par passe
     (`pass.get`, `timing.read`) — `gpu-L7`, la relecture des horodatages ; la date d'une mesure de la
     table (`policy.list`) — `graphe-politiques`, qui écrit les mesures ; « la compilation en cours »
     (`status`) — `graphe-compilation-de-fond`, une compilation n'étant jamais en cours hors du point de

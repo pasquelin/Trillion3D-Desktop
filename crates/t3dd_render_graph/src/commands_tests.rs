@@ -140,6 +140,10 @@ fn graph_get_follows_its_detail() {
     );
     assert_eq!(passes.passes.len(), 2);
     assert!(passes.passes.iter().all(|pass| pass.cuts.is_empty()));
+    assert!(
+        passes.passes.iter().all(|pass| !pass.uses.is_empty()),
+        "the uses of each pass, as the detail `passes` says"
+    );
     assert!(passes.resources.is_empty());
     let full: GraphResult = rig.call("render_graph.graph.get", &rig.args(",\"detail\":\"full\""));
     assert!(full.passes.iter().any(|pass| !pass.cuts.is_empty()));

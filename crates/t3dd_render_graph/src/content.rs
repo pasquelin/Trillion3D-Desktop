@@ -52,10 +52,10 @@ impl Feed {
         }
     }
 
-    /// Writes the cell of the version of an import by its identity: the cell its owner publishes
+    /// Writes the cell of the version of an import by its number: the cell its owner publishes
     /// to is part of what is declared.
     fn cell(&mut self, cell: &VersionCell) {
-        self.write_usize(cell.identity());
+        self.write_u64(cell.identity());
     }
 
     /// Writes a resource.

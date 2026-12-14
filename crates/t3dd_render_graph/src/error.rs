@@ -159,6 +159,15 @@ impl RenderGraphError {
         }
     }
 
+    /// The name the refusal names that is neither a pass nor a resource of the form: a name given
+    /// twice, the pass or the block where a bound was met.
+    pub fn name(&self) -> Option<NameKey> {
+        match *self {
+            Self::NameTaken { name } | Self::TooMany { name } => Some(name),
+            _ => None,
+        }
+    }
+
     /// The resource the refusal names, when it names one.
     pub fn resource(&self) -> Option<NameKey> {
         match *self {

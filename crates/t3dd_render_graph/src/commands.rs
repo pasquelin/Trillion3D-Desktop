@@ -82,6 +82,12 @@ pub(crate) fn use_text(
     let name = form
         .resource(used.resource)
         .map_or("", |entry| entry.name.as_str());
+    named_use_text(name, used)
+}
+
+/// The text of the use `used` under `name` (its resource, or its pass): `name:layout`, then
+/// `:kept` for a use kept even when the reflection proves it unused.
+fn named_use_text(name: &str, used: &crate::compile::form::FormUse) -> String {
     let kept = if used.keep_declared { ":kept" } else { "" };
     format!("{name}:{:?}{kept}", used.access.layout)
 }
@@ -121,8 +127,8 @@ mod set {
     use crate::error::RenderGraphError;
 
     use super::{
-        ID_BYTES, NAME_BYTES, key_of, kind_name, output_of, refusal, role_name, unknown_name,
-        use_text,
+        ID_BYTES, NAME_BYTES, key_of, kind_name, named_use_text, output_of, refusal, role_name,
+        unknown_name, use_text,
     };
     use crate::codes::{NOT_OPTIONAL, UNKNOWN_OUTPUT, UNKNOWN_RESOURCE};
     use crate::compile::CutsMode;
@@ -333,8 +339,11 @@ mod set {
         pub failed_code: String,
         /// The pass that refusal names, when it names one.
         pub failed_pass: String,
-        /// The resource that refusal names, when it names one.
+        /// The resource that refusal names, or the name it says given twice or past a bound,
+        /// when it names one.
         pub failed_resource: String,
+        /// The sentence of that refusal, as the module says it; empty otherwise.
+        pub failed_message: String,
         /// The counts of its images.
         pub counts: ImageCountsEntry,
     }
@@ -419,8 +428,9 @@ mod set {
                         .and_then(|error| error.pass())
                         .map_or_else(String::new, |pass| pass.as_str().to_owned()),
                     failed_resource: failure
-                        .and_then(|error| error.resource())
+                        .and_then(|error| error.resource().or_else(|| error.name()))
                         .map_or_else(String::new, |resource| resource.as_str().to_owned()),
+                    failed_message: failure.map_or_else(String::new, |error| error.to_string()),
                     counts,
                 });
             }
@@ -534,11 +544,22 @@ mod set {
         pub passes: Vec<PassEntry>,
     }
 
-    /// The entry of the pass at `position` of `image`, its details when `detailed`.
+    /// How much of a pass its entry says.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum PassDetail {
+        /// Its name, kind, queue, units, what the last image did.
+        List,
+        /// And its uses.
+        Uses,
+        /// And its cuts, its group of skip, its stamp.
+        Full,
+    }
+
+    /// The entry of the pass at `position` of `image`, as much as `detail` says.
     fn pass_entry(
         image: &crate::nodes::OutputImage,
         position: usize,
-        detailed: bool,
+        detail: PassDetail,
     ) -> Option<PassEntry> {
         let form = image.form();
         let pass = form.pass_at(position)?;
@@ -557,12 +578,14 @@ mod set {
             tape_words: image.tape_words(position),
             ..PassEntry::default()
         };
-        if detailed {
+        if detail != PassDetail::List {
             entry.uses = form
                 .uses_at(position)
                 .iter()
                 .map(|used| use_text(form, used))
                 .collect();
+        }
+        if detail == PassDetail::Full {
             entry.cuts = form
                 .entry_at(position)
                 .iter()
@@ -586,10 +609,10 @@ mod set {
         Some(entry)
     }
 
-    /// The passes of `image` in order, each with its details when `detailed`.
-    fn pass_entries(image: &crate::nodes::OutputImage, detailed: bool) -> Vec<PassEntry> {
+    /// The passes of `image` in order, each as much as `detail` says.
+    fn pass_entries(image: &crate::nodes::OutputImage, detail: PassDetail) -> Vec<PassEntry> {
         (0..image.form().passes.len())
-            .filter_map(|position| pass_entry(image, position, detailed))
+            .filter_map(|position| pass_entry(image, position, detail))
             .collect()
     }
 
@@ -607,7 +630,7 @@ mod set {
                 passes: state
                     .graphs
                     .image(id)
-                    .map_or_else(Vec::new, |image| pass_entries(&image, false)),
+                    .map_or_else(Vec::new, |image| pass_entries(&image, PassDetail::List)),
             })
         })?
     }
@@ -628,7 +651,7 @@ mod set {
                 .pass_names()
                 .position(|name| name.as_str() == args.pass)
                 .ok_or_else(unknown_name)?;
-            pass_entry(&image, position, true).ok_or_else(unknown_name)
+            pass_entry(&image, position, PassDetail::Full).ok_or_else(unknown_name)
         })?
     }
 
@@ -675,7 +698,14 @@ mod set {
                 ..GraphResult::default()
             };
             if detail != GraphDetail::Summary {
-                result.passes = pass_entries(&image, detail == GraphDetail::Full);
+                result.passes = pass_entries(
+                    &image,
+                    if detail == GraphDetail::Full {
+                        PassDetail::Full
+                    } else {
+                        PassDetail::Uses
+                    },
+                );
             }
             if detail == GraphDetail::Full {
                 result.resources = resource_entries(form);
@@ -845,9 +875,7 @@ mod set {
                     .iter()
                     .filter(|used| used.resource == at)
                 {
-                    entry
-                        .uses
-                        .push(format!("{}:{:?}", pass.name.as_str(), used.access.layout));
+                    entry.uses.push(named_use_text(pass.name.as_str(), used));
                 }
             }
         }
@@ -1309,8 +1337,15 @@ mod set {
         }
     }
 
+    /// Fixed (structure): the kinds of lines of a table of policy this lot holds, the cuts and the
+    /// arena.
+    const POLICY_KINDS: usize = 2;
+
     /// The two lines of the table of policy `policy` of the device `device`: its cuts, its arena.
-    fn policy_entries(device: u32, policy: &crate::policy::MeasuredPolicy) -> [PolicyEntry; 2] {
+    fn policy_entries(
+        device: u32,
+        policy: &crate::policy::MeasuredPolicy,
+    ) -> [PolicyEntry; POLICY_KINDS] {
         [
             policy_entry(device, "cuts", cuts_text(policy.cuts.0), policy.cuts.1),
             policy_entry(device, "arena", scope_text(policy.arena.0), policy.arena.1),

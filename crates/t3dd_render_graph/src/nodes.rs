@@ -65,11 +65,14 @@ pub struct ImageTiming {
     pub gather_ns: u64,
 }
 
+/// Fixed (structure): the words of the times of one image: its number, its instant, the times
+/// of its three nodes.
+const TIMING_WORDS: usize = 5;
+
 impl FixedRecord for ImageTiming {
-    /// Fixed (structure): its number, its instant, the times of its three nodes.
-    const WORDS: usize = 5;
-    type Words = [u64; 5];
-    const EMPTY_WORDS: Self::Words = [0; 5];
+    const WORDS: usize = TIMING_WORDS;
+    type Words = [u64; TIMING_WORDS];
+    const EMPTY_WORDS: Self::Words = [0; TIMING_WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
         out.copy_from_slice(&[
@@ -82,13 +85,14 @@ impl FixedRecord for ImageTiming {
     }
 
     fn from_words(words: &[u64]) -> Self {
-        let word = |at: usize| words.get(at).copied().unwrap_or(0);
+        let [image, at_ns, plan_ns, record_ns, gather_ns]: [u64; TIMING_WORDS] =
+            core::array::from_fn(|at| words.get(at).copied().unwrap_or(0));
         Self {
-            image: word(0),
-            at_ns: word(1),
-            plan_ns: word(2),
-            record_ns: word(3),
-            gather_ns: word(4),
+            image,
+            at_ns,
+            plan_ns,
+            record_ns,
+            gather_ns,
         }
     }
 }
@@ -571,7 +575,10 @@ impl OutputImage {
         let outcome = self
             .with_state(|state| self.plan_with(state, image))
             .unwrap_or_else(|| self.lose());
-        self.plan_ns.store(watch.elapsed().0, Ordering::Relaxed);
+        // Only an image that runs on has times to keep.
+        if outcome == ExclusiveOutcome::Continue {
+            self.plan_ns.store(watch.elapsed().0, Ordering::Relaxed);
+        }
         outcome
     }
 
@@ -956,12 +963,14 @@ impl OutputImage {
         }
     }
 
-    /// The stamp the pass at `position` gave at the last image planned; `None` before.
+    /// The stamp the pass at `position` gave at the last image planned; `None` before, or for a
+    /// pass without a stamp of its own (`Stamp::ALWAYS`).
     pub fn last_stamp(&self, position: usize) -> Option<u64> {
         self.decision(position)?;
         self.stamps
             .get(position)
             .map(|stamp| stamp.load(Ordering::Relaxed))
+            .filter(|&stamp| stamp != crate::record::Stamp::ALWAYS.0)
     }
 
     /// The words the tape of the pass at `position` held at its last recording, its units

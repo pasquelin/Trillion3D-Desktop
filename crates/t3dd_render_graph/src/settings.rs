@@ -233,16 +233,17 @@ pub struct RenderGraphStatsSettings {
     /// than this behind the newest.
     #[reflect(range(100..=60_000), unit = "ms")]
     #[setting(default = 2_000, machine = none,
-              origin = "reasoning: two seconds of times per pass",
+              origin = "reasoning: two seconds of the times of the processor of the images, what a person reads of a hitch without a trace",
               sources = "project, platform, user, session", writer = author)]
     pub history_ms: u32,
 
-    /// The images whose times of the processor each output keeps, a ring made with its form:
-    /// taken by the next form.
+    /// The images whose times of the processor each output keeps, a ring made with the image of
+    /// its form.
     #[reflect(range(1..=4_096), unit = "count(images)")]
     #[setting(default = 256, machine = none,
               origin = "reasoning: two seconds of images at 120 Hz, the window of history_ms at its default",
-              sources = "project, platform, user, session", writer = author)]
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the ring is made with the image of each form, never on the way of an image"))]
     pub history_images: u32,
 }
 
