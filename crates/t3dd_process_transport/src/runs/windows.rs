@@ -94,6 +94,9 @@ impl Backend {
         let requests = match requests {
             Ok(requests) => requests,
             Err(error) => {
+                // The files closed (with the command) before they are removed: Windows removes
+                // no open file.
+                drop(command);
                 outputs.remove();
                 shared.end_now(run, ToolRunEnd::wait_not_made(&error));
                 return;
@@ -108,7 +111,11 @@ impl Backend {
             outputs,
             stopped,
         }) {
-            unsent.0.outputs.remove();
+            let Request {
+                command, outputs, ..
+            } = unsent.0;
+            drop(command);
+            outputs.remove();
             not_launched(shared, run, "the thread of the ends is gone");
         }
     }
@@ -188,6 +195,7 @@ fn launch(shared: &Arc<Shared>, request: Request, tasks: &mut tokio::task::JoinS
         stopped,
     } = request;
     if locked(&shared.table).closing {
+        drop(command);
         outputs.remove();
         not_launched(shared, run, "the launches are closing");
         return;
@@ -198,6 +206,7 @@ fn launch(shared: &Arc<Shared>, request: Request, tasks: &mut tokio::task::JoinS
     let child = match wrapped.spawn() {
         Ok(child) => child,
         Err(error) => {
+            drop(wrapped);
             outputs.remove();
             shared.end_now(
                 run,
@@ -211,6 +220,7 @@ fn launch(shared: &Arc<Shared>, request: Request, tasks: &mut tokio::task::JoinS
     if !(child.as_ref() as &dyn Any).is::<JobObjectChild>() {
         // Without a job, nothing runs: dropped, the child is killed (`KillOnDrop`).
         drop(child);
+        drop(wrapped);
         outputs.remove();
         not_launched(
             shared,

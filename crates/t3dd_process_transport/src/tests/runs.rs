@@ -34,6 +34,11 @@ const DEADLINE_SETTING: &str = "trial.run_deadline_ms";
 /// launch of a child and of its grandchild.
 const SHORT_DEADLINE: Duration = Duration::from_secs(5);
 
+/// Fixed (test): the deadline of `alone_launch_past_its_deadline_times_out`: the thread of every
+/// end must wake for it, with no other end to wake it.
+#[cfg(unix)]
+const ALONE_DEADLINE: Duration = Duration::from_millis(500);
+
 /// Fixed (test): how long a test looks whether the thread of every end wakes at rest.
 #[cfg(unix)]
 const REST_LOOK: Duration = Duration::from_millis(300);
@@ -406,11 +411,33 @@ fn alone_launches_never_wait_for_each_other() -> Outcome {
     })?;
     // Two launches in a row, one thread asleep: the second is not left behind the first.
     let held = trial.start("hold", "held")?;
+    trial.ready("held")?;
     let quick = trial.start("exit7", "quick")?;
     assert!(exited_with(&trial.end_of(quick)?, SEVEN));
-    assert!(trial.lives("held") || !trial.dir.0.join("held.ready").exists());
+    assert!(trial.lives("held"));
     trial.runs.cancel(held);
     assert_eq!(trial.end_of(held)?, ToolRunEnd::Cancelled);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn alone_launch_past_its_deadline_times_out() -> Outcome {
+    let mut trial = TrialRuns::of(CAPACITY)?;
+    trial.probe().alone.store(true, Ordering::Relaxed);
+    let mut launch = trial.launch("hang", "child");
+    launch.deadline = Some(RunDeadline {
+        after: ALONE_DEADLINE,
+        setting: DEADLINE_SETTING,
+    });
+    let run = trial.runs.start(launch)?;
+    let end = trial.end_of(run)?;
+    assert!(
+        matches!(end, ToolRunEnd::TimedOut { setting, .. } if setting == DEADLINE_SETTING),
+        "{end:?}"
+    );
+    trial.ended("child")?;
+    trial.ended("grandchild")?;
     Ok(())
 }
 

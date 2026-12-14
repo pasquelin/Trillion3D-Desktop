@@ -14,7 +14,7 @@ pub fn programs_on_path(path: &OsStr, file_name: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
     // Each folder is a buffer of its own already: the name pushed on it, kept only when a file.
     for mut candidate in std::env::split_paths(path) {
-        if candidate.as_os_str().is_empty() || candidate.is_relative() {
+        if candidate.is_relative() {
             continue;
         }
         candidate.push(file_name);

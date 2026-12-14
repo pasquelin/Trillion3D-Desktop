@@ -81,6 +81,9 @@ pub(crate) fn event_buffer() -> EventBuffer {
 pub(crate) struct EndSignals {
     /// The write end of the pair, not blocking.
     nudge: UnixStream,
+    /// A nudge is written and not read yet: one byte per round of the thread, however many
+    /// callers nudge.
+    nudge_pending: core::sync::atomic::AtomicBool,
     /// How the ends are seen.
     way: EndWay,
     /// The `epoll` of the descriptors of the leaders and of the pair.
@@ -137,6 +140,7 @@ pub(crate) fn open(
         Ok((
             EndSignals {
                 nudge,
+                nudge_pending: core::sync::atomic::AtomicBool::new(false),
                 way,
                 epoll: epoll_fd,
             },
@@ -161,7 +165,11 @@ pub(crate) fn open(
             EndWay::ThreadPerRun
         };
         Ok((
-            EndSignals { nudge, way },
+            EndSignals {
+                nudge,
+                nudge_pending: core::sync::atomic::AtomicBool::new(false),
+                way,
+            },
             EndListener { read, signal },
             refused,
         ))
@@ -177,7 +185,14 @@ impl EndSignals {
     /// Makes the thread look again at the launches its table names: one byte on the pair. A full
     /// pair wakes it already.
     pub(crate) fn nudge(&self) {
-        let _written = (&self.nudge).write(&[NUDGE_BYTE]);
+        // A nudge not read yet wakes the thread already; it reads the table after it lowers the
+        // mark, so what this caller wrote there before is seen.
+        if !self
+            .nudge_pending
+            .swap(true, core::sync::atomic::Ordering::AcqRel)
+        {
+            let _written = (&self.nudge).write(&[NUDGE_BYTE]);
+        }
     }
 
     /// Watches the end of the leader `pid`, at the place `key`: under Linux, its descriptor put in
@@ -258,7 +273,7 @@ impl EndListener {
                     ready.push(u32::try_from(key).unwrap_or(u32::MAX));
                 }
             }
-            let (_signalled, nudged) = self.drain();
+            let (_signalled, nudged) = self.drain(signals);
             #[cfg(not(test))]
             let _nudged = nudged;
             Ok(Woken {
@@ -277,7 +292,7 @@ impl EndListener {
                 Err(error) => return Err(error.into()),
             }
             // A nudge alone asks the launches the table names; a byte of `SIGCHLD`, every one.
-            let (signalled, nudged) = self.drain();
+            let (signalled, nudged) = self.drain(signals);
             #[cfg(not(test))]
             let _nudged = nudged;
             Ok(Woken {
@@ -297,7 +312,11 @@ impl EndListener {
 
     /// Empties the pair, before the leaders are asked: a `SIGCHLD` that comes after is a byte
     /// more, never lost. Whether a byte of the handler came, and whether a nudge came.
-    fn drain(&mut self) -> (bool, bool) {
+    fn drain(&mut self, signals: &EndSignals) -> (bool, bool) {
+        // Lowered before the bytes are read: a nudge after it writes a byte more, never lost.
+        signals
+            .nudge_pending
+            .store(false, core::sync::atomic::Ordering::Release);
         let mut bytes = [0_u8; DRAIN_BYTES];
         let (mut signalled, mut nudged) = (false, false);
         while let Ok(read) = self.read.read(&mut bytes) {

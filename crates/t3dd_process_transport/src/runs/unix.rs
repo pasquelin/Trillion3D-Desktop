@@ -107,6 +107,8 @@ impl Backend {
         let (signals, alone) = match born {
             Ok(born) => born,
             Err(error) => {
+                // The files closed before they are removed.
+                drop(command);
                 outputs.remove();
                 shared.end_now(run, ToolRunEnd::wait_not_made(&error));
                 return;
@@ -162,12 +164,12 @@ impl Backend {
             EndWay::ThreadPerRun => true,
         };
         if alone_wait {
-            // Its own thread nudges once its end is said.
             hand_alone(shared, &alone, &signals, run, leader);
-        } else {
-            // Written after the launch is named: an end that came before is looked at.
-            signals.nudge();
         }
+        // Written after the launch is named: an end that came before is looked at, and its
+        // deadline joins the delay of the thread of every end, for a launch watched by a thread of
+        // its own too.
+        signals.nudge();
     }
 
     /// Sends `ask` to the whole group of `run`, while its leader is not reaped.
@@ -212,7 +214,9 @@ impl Run {
     /// Whether its leader ended already, asked without reaping it: said by its own thread, or by
     /// the system.
     fn ended_already(&self) -> bool {
-        self.alone_end.is_some() || grouped::leader_ended(self.tree.leader()).unwrap_or(false)
+        // A refused question (`ECHILD` among them) counts for an end: nothing is sent to a number
+        // that may be another's.
+        self.alone_end.is_some() || !matches!(grouped::leader_ended(self.tree.leader()), Ok(false))
     }
 }
 
@@ -368,6 +372,10 @@ struct Rounds {
     listed: Vec<ToolRunId>,
     /// The leaders to ask, without the lock of the table.
     asked: Vec<(ToolRunId, Pid)>,
+    /// The leaders past their deadline, to ask without the lock before their tree is stopped.
+    due: Vec<(ToolRunId, Pid)>,
+    /// The leaders past their deadline still running, to stop.
+    running: Vec<ToolRunId>,
     /// The leaders ended, with what is known of their end.
     ended: Vec<(ToolRunId, io::Result<()>)>,
     /// The launches taken out of the table, to finish without its lock.
@@ -387,6 +395,8 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
         ready: Vec::new(),
         listed: Vec::new(),
         asked: Vec::new(),
+        due: Vec::new(),
+        running: Vec::new(),
         ended: Vec::new(),
         finished: Vec::new(),
         outcomes: Vec::new(),
@@ -406,21 +416,27 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
         shared.probe.wait_round(woken.quiet);
         let mut table = locked(&shared.table);
         if table.closing {
+            drop(table);
+            // The threads of a launch told first: each ends once its leader is reaped.
+            close_alone_begin(alone);
+            let mut table = locked(&shared.table);
             close_every_run(&mut table, signals);
             drop(table);
             drop(listener);
-            close_alone(alone);
+            close_alone_join(alone);
             return;
         }
         let now = Instant::now();
+        rounds.due.clear();
         if next_deadline.is_some_and(|at| at <= now) {
-            stop_past_deadline(&mut table, now);
+            name_the_due(&mut table, now, &mut rounds.due);
         }
         name_the_asked(&mut table, woken, &mut rounds);
-        if !rounds.asked.is_empty() {
+        rounds.running.clear();
+        if !rounds.asked.is_empty() || !rounds.due.is_empty() {
             drop(table);
             // The waits without reaping, outside the lock: only this thread reaps, so each number
-            // stays its leader's.
+            // stays its leader's. A leader past its deadline that ended keeps its own end.
             for &(run, leader) in &rounds.asked {
                 match grouped::leader_ended(leader) {
                     Ok(false) => {}
@@ -428,7 +444,15 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
                     Err(error) => rounds.ended.push((run, Err(error))),
                 }
             }
+            for &(run, leader) in &rounds.due {
+                match grouped::leader_ended(leader) {
+                    Ok(false) => rounds.running.push(run),
+                    Ok(true) => rounds.ended.push((run, Ok(()))),
+                    Err(error) => rounds.ended.push((run, Err(error))),
+                }
+            }
             table = locked(&shared.table);
+            stop_past_deadline(&mut table, now, &rounds.running);
         }
         for (run, end) in rounds.ended.drain(..) {
             // Taken out, its place stays reserved until its end is kept.
@@ -498,14 +522,26 @@ fn name_the_asked(table: &mut Table, woken: grouped::Woken, rounds: &mut Rounds)
     }
 }
 
-/// Stops the tree of each launch past its deadline, not stopped yet and whose leader did not end
-/// already: its end will be `TimedOut`.
-fn stop_past_deadline(table: &mut Table, now: Instant) {
-    for (_, live) in table.runs_mut() {
+/// Names in `due` the leaders of the launches past their deadline at `now`, not stopped yet, to
+/// ask without the lock. A launch whose own thread said its end is in the table's list already.
+fn name_the_due(table: &mut Table, now: Instant, due: &mut Vec<(ToolRunId, Pid)>) {
+    for (run, live) in table.runs_mut() {
         if live.stopped.is_none()
-            && let Some((at, deadline)) = live.deadline
-            && at <= now
-            && !live.ended_already()
+            && live.alone_end.is_none()
+            && live.deadline.is_some_and(|(at, _)| at <= now)
+        {
+            due.push((run, live.tree.leader()));
+        }
+    }
+}
+
+/// Stops the tree of each launch of `running`, past its deadline at `now` with its leader still
+/// running: its end will be `TimedOut`.
+fn stop_past_deadline(table: &mut Table, now: Instant, running: &[ToolRunId]) {
+    for &run in running {
+        if let Some(live) = table.run_mut(run)
+            && live.stopped.is_none()
+            && let Some((_, deadline)) = live.deadline
         {
             live.tree.stop_whole();
             live.stopped = Some(ToolRunEnd::timed_out(
@@ -516,15 +552,23 @@ fn stop_past_deadline(table: &mut Table, now: Instant) {
     }
 }
 
-/// At the destruction: stops every tree, then reaps each.
+/// At the destruction: stops every tree whose leader still runs, then reaps each through
+/// `finish`, with what is known of its end (said by its own thread, or asked now).
 fn close_every_run(table: &mut Table, signals: &EndSignals) {
     for (_, live) in table.runs_mut() {
-        live.tree.stop_whole();
+        if live.alone_end.is_none() {
+            match grouped::leader_ended(live.tree.leader()) {
+                Ok(false) => live.tree.stop_whole(),
+                Ok(true) => live.alone_end = Some(Ok(())),
+                Err(error) => live.alone_end = Some(Err(error)),
+            }
+        }
     }
     let runs: Vec<ToolRunId> = table.runs_mut().map(|(id, _)| id).collect();
     for run in runs {
-        if let Some(live) = table.take_run(run) {
-            finish(signals, live, Ok(()));
+        if let Some(mut live) = table.take_run(run) {
+            let end = live.alone_end.take().unwrap_or(Ok(()));
+            finish(signals, live, end);
         }
     }
 }
@@ -559,15 +603,16 @@ fn finish(signals: &EndSignals, mut live: Run, end: io::Result<()>) -> ToolRunEn
     }
 }
 
-/// Wakes the threads of a launch for the destruction, and joins them: each is woken from its wait
-/// by the reaping of its leader.
-fn close_alone(alone: &Alone) {
-    let threads = {
-        let mut state = locked(&alone.state);
-        state.closing = true;
-        std::mem::take(&mut state.threads)
-    };
+/// Tells the threads of a launch of the destruction, before the trees are reaped: none takes a
+/// leader more.
+fn close_alone_begin(alone: &Alone) {
+    locked(&alone.state).closing = true;
     alone.handed.notify_all();
+}
+
+/// Joins the threads of a launch: each is woken from its wait by the reaping of its leader.
+fn close_alone_join(alone: &Alone) {
+    let threads = std::mem::take(&mut locked(&alone.state).threads);
     for thread in threads {
         let _joined = thread.join();
     }

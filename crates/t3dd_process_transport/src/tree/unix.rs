@@ -41,7 +41,6 @@ enum LeaderState {
     Reaped(ExitStatus),
     /// Reaped by another (the system, for a launcher that ignores `SIGCHLD`): its number may be
     /// another's, nothing is sent to it, nothing waits for it.
-    #[cfg(feature = "runs")]
     ReapedElsewhere,
 }
 
@@ -136,14 +135,21 @@ impl TreeHeld {
         let status = match self.state {
             LeaderState::Reaped(status) => status,
             // Nothing waits for a number that may be another's.
-            #[cfg(feature = "runs")]
             LeaderState::ReapedElsewhere => {
                 return Err(end.err().unwrap_or_else(|| {
                     io::Error::from_raw_os_error(rustix::io::Errno::CHILD.raw_os_error())
                 }));
             }
             LeaderState::Held => {
-                let status = self.leader.wait()?;
+                let status = match self.leader.wait() {
+                    Ok(status) => status,
+                    Err(error) => {
+                        if is_reaped_elsewhere(&error) {
+                            self.state = LeaderState::ReapedElsewhere;
+                        }
+                        return Err(error);
+                    }
+                };
                 #[cfg(all(test, feature = "provider"))]
                 if let Some(probe) = &self.probe {
                     probe.step(crate::tests::probe::TreeStep::Reaped);
@@ -191,13 +197,19 @@ impl TreeHeld {
     /// `error`, or the refusal of the system to reap.
     #[cfg(feature = "runs")]
     pub(crate) fn reap_unread(&mut self, error: io::Error) -> io::Result<ExitStatus> {
-        if error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error()) {
+        if is_reaped_elsewhere(&error) {
             self.state = LeaderState::ReapedElsewhere;
             return Err(error);
         }
         self.stop_whole();
         self.reap(Err(error))
     }
+}
+
+/// Whether `error` says the leader is no longer a child of this process (`ECHILD`): reaped by
+/// another, the system for a launcher that ignores `SIGCHLD` among them.
+fn is_reaped_elsewhere(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())
 }
 
 impl Drop for TreeHeld {
