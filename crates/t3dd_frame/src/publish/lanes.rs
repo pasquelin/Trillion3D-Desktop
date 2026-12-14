@@ -52,7 +52,7 @@ impl Lanes {
     /// under the account of `case`, counted (`grown`): one allocation, off the steady state.
     #[inline]
     pub fn exchange(&mut self, case: &mut FrameBuffer<TransformRecord>) {
-        if self.used == self.lanes.len() {
+        if self.used >= self.lanes.len() {
             self.grow(case);
         }
         if let Some(lane) = self.lanes.get_mut(self.used) {
@@ -64,13 +64,28 @@ impl Lanes {
     /// The cold path of `exchange`: one more lane than ever before, made with the capacity of
     /// `case`, which it gets in the exchange: one allocation, and the case keeps its room, so
     /// that the walk that fills it next never grows it again. The room past the need goes back
-    /// at the trim of the lot of service (`FrameSlot::release_capacity_keeping`, node S5).
+    /// at the trim of the lot of service (`FrameSlot::release_capacity_keeping`, node S5). A
+    /// family whose lanes a consumer took for a shorter vector (`take_family`) while the slot
+    /// goes on gets empty lanes for the steps closed before, which it no longer holds.
     #[cold]
     #[inline(never)]
     fn grow(&mut self, case: &FrameBuffer<TransformRecord>) {
+        while self.lanes.len() < self.used {
+            self.lanes.push(FrameBuffer::new(case.account(), 0));
+            self.grown += 1;
+        }
         self.lanes
             .push(FrameBuffer::new(case.account(), case.capacity()));
         self.grown += 1;
+    }
+
+    /// Exchanges the vector of the lanes against `lanes`, the lanes of a slot before, emptied,
+    /// with their capacity (`frame.md` amendment 55 point 3 (a)): three words moved, whatever the
+    /// count of the lanes, no record copied. `used` and `grown` stay: `used` still says where the
+    /// segments of the steps closed end, until the slot is free again.
+    #[inline]
+    pub(crate) fn take_family(&mut self, lanes: &mut Vec<FrameBuffer<TransformRecord>>) {
+        core::mem::swap(&mut self.lanes, lanes);
     }
 
     /// The lanes made past the highest mark since the slot was made.
@@ -153,6 +168,10 @@ pub struct SlotPublication {
     settings: SlotSettings,
     /// The resume node 1 noted last, with what the slot said before it (`take_back_resume`).
     noted: Option<NotedResume>,
+    /// The consumer key that took the family of the transforms, 0 for none: the mark of the
+    /// family (`frame.md` amendment 55 point 5), set back to 0 when the slot is free again. The
+    /// marks of the channels are in their lanes.
+    transforms_taken_by: u32,
 }
 
 /// A resume node 1 noted in a slot (`SlotPublication::note_resumed`): the resume, the `after`
@@ -277,7 +296,31 @@ impl SlotPublication {
             real: None,
             channels: SlotChannels::new(steps),
             settings: SlotSettings::default(),
+            transforms_taken_by: 0,
         }
+    }
+
+    /// The consumer key that took the family of the transforms of this slot; 0 for none.
+    #[inline]
+    pub(crate) fn transforms_taken_by(&self) -> u32 {
+        self.transforms_taken_by
+    }
+
+    /// Exchanges the vector of the lanes of the transforms against `lanes`, emptied, and notes
+    /// `key` took them (`Lanes::take_family`); a slot whose steps wrote no lane of them keeps
+    /// its vector, only marked. Whether lanes were exchanged.
+    #[inline]
+    pub(crate) fn take_transforms(
+        &mut self,
+        lanes: &mut Vec<FrameBuffer<TransformRecord>>,
+        key: u32,
+    ) -> bool {
+        self.transforms_taken_by = key;
+        if self.transforms.used == 0 {
+            return false;
+        }
+        self.transforms.take_family(lanes);
+        true
     }
 
     /// The lanes of the transforms.
@@ -448,6 +491,7 @@ impl SlotPublication {
         self.through = None;
         self.noted = None;
         self.real = None;
+        self.transforms_taken_by = 0;
         self.channels.restart();
         if !keep_settings {
             self.settings.restart();
@@ -458,7 +502,12 @@ impl SlotPublication {
     /// channel, above what `share` keeps of it; returns the bytes given back. On a free slot, at
     /// the trim of the lot of service (node S5): its lanes stay.
     pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
-        let given = self.transforms.release_capacity_keeping(share)
+        let transforms = if self.transforms_taken_by == 0 {
+            share
+        } else {
+            share.of_room()
+        };
+        let given = self.transforms.release_capacity_keeping(transforms)
             + self.sets.release_capacity_keeping(share)
             + self.channels.release_capacity_keeping(share);
         self.restart(false);
@@ -487,6 +536,20 @@ pub(crate) enum TrimShare {
 }
 
 impl TrimShare {
+    /// The same share, for lanes whose need the slot no longer holds: a consumer took their
+    /// records (`frame.md` amendment 55 point 14) and left lanes of another slot, emptied, with
+    /// their capacity. Their room stands for their need: they keep that share of it.
+    #[inline]
+    pub(crate) fn of_room(self) -> Self {
+        match self {
+            Self::OfNeed { keep_permille } => Self::OfRoom {
+                keep_permille,
+                kept_permille: u32::try_from(t3dd_base::PERMILLE).unwrap_or(u32::MAX),
+            },
+            room => room,
+        }
+    }
+
     /// The values a lane keeps for a need of `held` values and a room of `room`. Rounded up, so
     /// that a share kept above zero never keeps less than it asks.
     pub(crate) fn kept(self, held: usize, room: usize) -> usize {
@@ -516,7 +579,9 @@ fn scaled(count: usize, numerator: u32, denominator: u64) -> usize {
 mod tests {
     use t3dd_alloc::declare_account;
 
-    use super::super::channel::ChannelDecls;
+    use t3dd_base::test_support::name_key;
+
+    use super::super::registry::ChannelRegistry;
     use super::*;
     use crate::step::tests::trim::lanes_account;
 
@@ -530,7 +595,7 @@ mod tests {
         let Ok(account) = declare_account("test.frame.channel_release") else {
             panic!("an account");
         };
-        let Ok(bones) = ChannelDecls::new().declare::<u32>(account) else {
+        let Ok(bones) = ChannelRegistry::new(1).declare::<u32>(name_key("bones"), account) else {
             panic!("a channel");
         };
         let mut publication = SlotPublication::new(2);

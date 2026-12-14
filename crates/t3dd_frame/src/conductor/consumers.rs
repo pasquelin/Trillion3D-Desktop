@@ -1,0 +1,805 @@
+//! The consumers of the slots on the conductor's side (`docs/design/frame.md` amendment 55
+//! points 2, 5, 7 and 9): the queue of the requests of inscription on the board of the outputs,
+//! the lease a module keeps, the places of the consumers and what the commands read of them, the
+//! application of the requests and of the leases dropped between two cycles, the conflicts, and
+//! what the head node of an image feeds each consumer with.
+//!
+//! **Inscribing.** A module deposits its consumer on the board (`OutputBoard::add_consumer`), off
+//! the image, from any thread: a case of answer and a place of the queue of
+//! `frame.consumers.requests_max` requests, taken by compare-exchange, the news raised in the
+//! summary word of the requests; no lock, no allocation. It keeps the lease (`ConsumerLease`).
+//! The conductor applies the request between two cycles, once the input of the stage is home
+//! (never during an image): the conflicts judged, its place taken, its reserve grown by the
+//! margin, a complete publication asked of each track it follows; then the case says `Added` or
+//! `Refused(code)`.
+//!
+//! **Leaving.** The lease dropped raises the bit « leaving » of the place of the consumer, only in
+//! its own generation, and the news: the conductor takes the consumer out of the input of its
+//! stage between two cycles, once its image is home; the consumer falls on the conductor's
+//! thread, waiting for nothing.
+
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use arc_swap::ArcSwapOption;
+use t3dd_alloc::{FrameBuffer, MemoryAccount};
+use t3dd_base::{EngineError, ErrorCode, FrameIndex, NameKey, message};
+
+use super::activity::{LeaseHold, PLACE_HELD, RequestDesk, left, place_generation, raise_leaving};
+use super::output::OutputId;
+use super::request::ImageRequests;
+use crate::interp::DisplayInstant;
+use crate::publish::{
+    ChannelRanks, ChannelRegistry, ConsumerKey, ConsumerTracks, ConsumerWants, FeedEntry,
+    FeedReport, Package, SlotConsumer, SlotFeed, TakenStep, TransformRecord, type_mismatch_of_rank,
+};
+use crate::ring::FrameSlot;
+use crate::settings::FrameConsumerSettings;
+use crate::track::FrameError;
+
+/// Fixed (structure): the segments of the table of the places of the consumers, each twice as
+/// long as the one before, from one: enough for every place a `u16` names.
+const PLACE_SEGMENTS: usize = u16::BITS as usize + 1;
+
+/// A request of a module to inscribe a consumer of the slots of a stage.
+pub(crate) struct ConsumerRequest {
+    /// The stage.
+    pub(crate) stage: OutputId,
+    /// The generation of its place, as the module was given it.
+    pub(crate) generation: u32,
+    /// The consumer.
+    pub(crate) consumer: Box<dyn SlotConsumer>,
+}
+
+/// What the commands read of a consumer: written by the conductor when it is inscribed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ConsumerView {
+    /// Its stage.
+    pub(crate) stage: u16,
+    /// Its module.
+    pub(crate) module: &'static str,
+    /// Its key.
+    pub(crate) key: NameKey,
+    /// The tracks it follows.
+    pub(crate) tracks: ConsumerTracks,
+    /// Whether it takes the lanes of the transforms.
+    pub(crate) placements: bool,
+    /// The channels it takes.
+    pub(crate) channels: ChannelRanks,
+}
+
+/// What a consumer did, as the conductor writes it back after each image of its stage.
+#[derive(Default, Debug)]
+struct ConsumerCounts {
+    images: AtomicU64,
+    steps: AtomicU64,
+    held: AtomicU64,
+    bytes: AtomicU64,
+    lent: AtomicU64,
+}
+
+/// The place of a consumer on the board: its word (generation, held, leaving), what the commands
+/// read of it, and its counts.
+#[derive(Debug, Default)]
+struct ConsumerPlace {
+    life: AtomicU64,
+    view: ArcSwapOption<ConsumerView>,
+    counts: ConsumerCounts,
+}
+
+/// A consumer as `frame.consumer.list` gives it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ConsumerListed {
+    /// Its place.
+    pub(crate) place: u16,
+    /// What it is.
+    pub(crate) view: ConsumerView,
+    /// The images it was fed.
+    pub(crate) images: u64,
+    /// The steps given to it.
+    pub(crate) steps: u64,
+    /// The packages it holds.
+    pub(crate) held: u64,
+    /// The bytes its reserve holds.
+    pub(crate) bytes: u64,
+    /// The images a slot was lent to it, its reserve short.
+    pub(crate) lent: u64,
+}
+
+/// The consumers a board holds: the desk of their requests, their places, and the defaults of
+/// their settings. Shared by the board, the leases and the conductor.
+#[derive(Debug)]
+pub(crate) struct ConsumerDesk {
+    pub(crate) desk: RequestDesk<ConsumerRequest>,
+    requests: Arc<ImageRequests>,
+    places: [OnceLock<Box<[ConsumerPlace]>>; PLACE_SEGMENTS],
+    /// The places made, published after each is.
+    made: AtomicUsize,
+    /// Whether a lease dropped since the conductor last looked.
+    leaving: AtomicBool,
+    /// The settings of the consumers where the copies of a stage say none.
+    pub(crate) settings: FrameConsumerSettings,
+}
+
+impl ConsumerDesk {
+    /// The consumers of a board whose requests are `requests`, under `settings`, its queue
+    /// reserved now for `frame.consumers.requests_max` requests. Off the frame.
+    pub(crate) fn new(requests: Arc<ImageRequests>, settings: FrameConsumerSettings) -> Self {
+        Self {
+            desk: RequestDesk::new(settings.requests_max),
+            requests,
+            places: core::array::from_fn(|_| OnceLock::new()),
+            made: AtomicUsize::new(0),
+            leaving: AtomicBool::new(false),
+            settings,
+        }
+    }
+
+    /// Deposits `request` (`OutputBoard::add_consumer`).
+    pub(crate) fn deposit(&self, request: ConsumerRequest) -> Result<u16, ConsumerRequest> {
+        self.desk.deposit(request, &self.requests)
+    }
+
+    /// The place `place`, when it is made.
+    #[inline]
+    fn place(&self, place: u16) -> Option<&ConsumerPlace> {
+        let at = usize::from(place);
+        if at >= self.made.load(Ordering::Acquire) {
+            return None;
+        }
+        let (segment, at) = t3dd_collections::doubling_segment(at, 1);
+        self.places.get(segment)?.get()?.get(at)
+    }
+
+    /// A free place for a consumer inscribed, held now, and its generation; a new one when none
+    /// is free. `None` when the 65 536 places are held. Off the frame, by the conductor alone.
+    pub(crate) fn take_place(&self, view: ConsumerView) -> Option<(u16, u32)> {
+        let made = self.made.load(Ordering::Acquire);
+        let free = (0..made).find_map(|at| {
+            let raw = u16::try_from(at).ok()?;
+            let place = self.place(raw)?;
+            (place.life.load(Ordering::Acquire) & PLACE_HELD == 0).then_some((raw, place))
+        });
+        let (raw, place) = match free {
+            Some(found) => found,
+            None => {
+                let raw = u16::try_from(made).ok()?;
+                let (segment, _) = t3dd_collections::doubling_segment(made, 1);
+                let cell = self.places.get(segment)?;
+                let length = 1_usize << segment;
+                cell.get_or_init(|| (0..length).map(|_| ConsumerPlace::default()).collect());
+                self.made.store(made + 1, Ordering::Release);
+                (raw, self.place(raw)?)
+            }
+        };
+        place.view.store(Some(Arc::new(view)));
+        for count in [
+            &place.counts.images,
+            &place.counts.steps,
+            &place.counts.held,
+            &place.counts.bytes,
+            &place.counts.lent,
+        ] {
+            count.store(0, Ordering::Relaxed);
+        }
+        let life = place.life.fetch_or(PLACE_HELD, Ordering::AcqRel);
+        Some((raw, place_generation(life)))
+    }
+
+    /// Gives back the place `place`: its generation raised, its bits lowered, so that an old
+    /// lease never touches the consumer that takes it again. Off the frame, by the conductor.
+    pub(crate) fn give_place_back(&self, place: u16) {
+        let Some(held) = self.place(place) else {
+            return;
+        };
+        let generation = place_generation(held.life.load(Ordering::Acquire));
+        held.view.store(None);
+        held.life
+            .store(u64::from(generation.wrapping_add(1)), Ordering::Release);
+    }
+
+    /// Whether the lease of the consumer of `place`, of `generation`, dropped.
+    pub(crate) fn leaving(&self, place: u16, generation: u32) -> bool {
+        self.place(place)
+            .is_some_and(|held| left(&held.life, generation))
+    }
+
+    /// Whether a lease dropped since the last look: read and lowered by the conductor.
+    pub(crate) fn take_leaving(&self) -> bool {
+        self.leaving.load(Ordering::Acquire) && self.leaving.swap(false, Ordering::AcqRel)
+    }
+
+    /// What a lease does when it drops, the consumer of `place` of `generation` added: its bit
+    /// « leaving » raised in its own generation only, and the news told. No lock, no
+    /// allocation, no wait.
+    fn leave(&self, place: u16, generation: u32) {
+        let Some(held) = self.place(place) else {
+            return;
+        };
+        if raise_leaving(&held.life, generation) {
+            self.leaving.store(true, Ordering::Release);
+            self.requests.raise_stage_news();
+        }
+    }
+
+    /// Writes back what the consumer of `place` did: after an image of its stage, on the
+    /// conductor's thread.
+    pub(crate) fn write_counts(&self, place: u16, entry: &ConsumerEntry, bytes: usize) {
+        let Some(held) = self.place(place) else {
+            return;
+        };
+        let counts = &held.counts;
+        counts.images.store(entry.images, Ordering::Relaxed);
+        counts.steps.store(entry.steps, Ordering::Relaxed);
+        counts.held.store(u64::from(entry.held), Ordering::Relaxed);
+        counts
+            .bytes
+            .store(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
+        counts.lent.store(entry.lent, Ordering::Relaxed);
+    }
+
+    /// The consumers held, of the stage `output` alone when given, in the order of their places:
+    /// what `frame.consumer.list` reads. Off the frame.
+    pub(crate) fn list(&self, output: Option<OutputId>) -> Vec<ConsumerListed> {
+        let made = self.made.load(Ordering::Acquire);
+        (0..made)
+            .filter_map(|at| {
+                let raw = u16::try_from(at).ok()?;
+                let place = self.place(raw)?;
+                if place.life.load(Ordering::Acquire) & PLACE_HELD == 0 {
+                    return None;
+                }
+                let view = *place.view.load_full()?;
+                if output.is_some_and(|output| output.to_raw() != view.stage) {
+                    return None;
+                }
+                let counts = &place.counts;
+                Some(ConsumerListed {
+                    place: raw,
+                    view,
+                    images: counts.images.load(Ordering::Relaxed),
+                    steps: counts.steps.load(Ordering::Relaxed),
+                    held: counts.held.load(Ordering::Relaxed),
+                    bytes: counts.bytes.load(Ordering::Relaxed),
+                    lent: counts.lent.load(Ordering::Relaxed),
+                })
+            })
+            .collect()
+    }
+}
+
+/// The answer to a request of inscription, as its lease reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConsumerState {
+    /// The conductor has not applied the request yet.
+    Waiting,
+    /// The consumer is inscribed: it is fed from the next image of its stage.
+    Added,
+    /// The request was refused by this code: the consumer fell on the conductor's thread.
+    Refused(ErrorCode),
+}
+
+/// The lease of a consumer a module inscribed (`OutputBoard::add_consumer`): owned by its module,
+/// neither cloned nor copied. It holds its case of answer until the answer is read (`state`),
+/// then the place of the consumer. Dropped, it takes the consumer out between two cycles: the one
+/// way to remove it, which the stop of a module, its panic and a host dropped without a stop all
+/// take. A drop never fails, never waits, never allocates.
+#[derive(Debug)]
+pub struct ConsumerLease {
+    desk: Arc<ConsumerDesk>,
+    held: LeaseHold,
+}
+
+impl ConsumerLease {
+    /// The lease of the request of the case `case` of `desk`.
+    pub(crate) fn of_case(desk: Arc<ConsumerDesk>, case: u16) -> Self {
+        Self {
+            desk,
+            held: LeaseHold::Case(case),
+        }
+    }
+
+    /// The answer to the request; read final, its case is given back at once.
+    pub fn state(&mut self) -> ConsumerState {
+        match self.desk.desk.read(&mut self.held) {
+            LeaseHold::Case(_) => ConsumerState::Waiting,
+            LeaseHold::Added { .. } => ConsumerState::Added,
+            LeaseHold::Refused(code) => ConsumerState::Refused(code),
+        }
+    }
+}
+
+impl Drop for ConsumerLease {
+    fn drop(&mut self) {
+        if let Some((place, generation)) = self.desk.desk.let_go(self.held) {
+            self.desk.leave(place, generation);
+        }
+    }
+}
+
+/// A consumer in the input of its stage: the consumer, its place and its generation on the
+/// board, the key it takes under, what it wants, and what it was given.
+pub(crate) struct ConsumerEntry {
+    consumer: Box<dyn SlotConsumer>,
+    pub(crate) place: u16,
+    pub(crate) generation: u32,
+    key: u32,
+    tracks: ConsumerTracks,
+    placements: bool,
+    channels: ChannelRanks,
+    images: u64,
+    steps: u64,
+    lent: u64,
+    held: u32,
+    /// Whether its last image lent it a slot, its reserve short: said once, when the image is
+    /// home.
+    pub(crate) short_image: bool,
+}
+
+/// Whether the key `key` took already, in a stage before, what a consumer that wants
+/// `placements` and `channels` takes of `slot`.
+#[inline]
+fn took_before(slot: &FrameSlot, (key, placements, channels): (u32, bool, &ChannelRanks)) -> bool {
+    let publication = slot.publication();
+    (placements && publication.transforms_taken_by() == key)
+        || channels
+            .as_slice()
+            .iter()
+            .any(|rank| publication.channels().taken_by(rank.raw()) == key)
+}
+
+impl ConsumerEntry {
+    /// Feeds the consumer at one image (`ImageInput::feed_consumers`): the slots exchanged into
+    /// packages of its reserve, lent when it is short, given by their steps alone when its key
+    /// took them already; then the call; then the packages into the reserve. No allocation: the
+    /// scratch and the reserve are reserved off the image.
+    pub(crate) fn feed(
+        &mut self,
+        taken: &mut [FrameSlot],
+        scratch: &mut FeedScratch,
+        (image, instant, late): (FrameIndex, DisplayInstant, &LateChannel),
+        report: &mut FeedReport,
+    ) {
+        scratch.entries.clear();
+        scratch.lent_steps.clear();
+        let key = self.key;
+        let wants = (key, self.placements, &self.channels);
+        let reserve = self.consumer.reserve();
+        let mut short = false;
+        let mut steps = 0_u32;
+        for (at, slot) in taken.iter_mut().enumerate() {
+            if !self.tracks.follows(slot.track()) {
+                continue;
+            }
+            let Ok(at) = u16::try_from(at) else {
+                break;
+            };
+            steps = steps.saturating_add(slot.ticks());
+            if took_before(slot, wants) {
+                let from = scratch.lend_steps(slot);
+                scratch.entries.push(FeedEntry::Already {
+                    track: slot.track(),
+                    steps: (from, scratch.lent_end()),
+                });
+                continue;
+            }
+            match reserve.take_empty(slot.capacity()) {
+                Some(mut package) => {
+                    package.take(slot, image, wants);
+                    let place = u16::try_from(scratch.packages.len()).unwrap_or(u16::MAX);
+                    scratch.packages.push(package);
+                    scratch.entries.push(FeedEntry::Held { package: place });
+                    report.slots_taken = report.slots_taken.saturating_add(1);
+                }
+                None => {
+                    let from = scratch.lend_steps(slot);
+                    scratch.entries.push(FeedEntry::Lent {
+                        slot: at,
+                        steps: (from, scratch.lent_end()),
+                    });
+                    short = true;
+                    report.lent = report.lent.saturating_add(1);
+                }
+            }
+        }
+        if short {
+            reserve.note_short();
+            self.lent = self.lent.saturating_add(1);
+        }
+        self.short_image = short;
+        let feed = SlotFeed {
+            image,
+            instant,
+            late: &late.records,
+            late_version: late.version,
+            entries: &scratch.entries,
+            packages: &scratch.packages,
+            slots: taken,
+            lent_steps: &scratch.lent_steps,
+            channels: &self.channels,
+        };
+        self.consumer.receive(&feed);
+        let reserve = self.consumer.reserve();
+        reserve.hold(scratch.packages.drain(..));
+        self.held = reserve.held();
+        self.images = self.images.saturating_add(1);
+        self.steps = self.steps.saturating_add(u64::from(steps));
+        report.consumers = report.consumers.saturating_add(1);
+        report.steps_given = report.steps_given.saturating_add(steps);
+    }
+
+    /// Whether its reserve was found short since it last grew.
+    #[inline]
+    pub(crate) fn short_now(&mut self) -> bool {
+        self.consumer.reserve().short_now()
+    }
+
+    /// Grows its reserve by `more` packages, each holding the index of `steps` steps: at its
+    /// inscription, and at the point of service of its stage after an image found it short. Off
+    /// the image.
+    pub(crate) fn grow(&mut self, more: usize, steps: usize) {
+        self.consumer.reserve().grow(more, steps);
+    }
+
+    /// The bytes its reserve holds.
+    pub(crate) fn bytes(&mut self) -> usize {
+        self.consumer.reserve().bytes()
+    }
+}
+
+/// What the head node of an image hands its consumers, reserved off the image: the packages
+/// taken at this image, how each slot was given, and the steps of the slots lent or taken
+/// already.
+pub(crate) struct FeedScratch {
+    packages: Vec<Package>,
+    entries: Vec<FeedEntry>,
+    lent_steps: Vec<TakenStep>,
+}
+
+impl FeedScratch {
+    /// Room for `slots` slots taken.
+    pub(crate) fn new(slots: usize) -> Self {
+        Self {
+            packages: Vec::with_capacity(slots),
+            entries: Vec::with_capacity(slots),
+            lent_steps: Vec::new(),
+        }
+    }
+
+    /// Room for `slots` slots of `steps` steps each, lent or taken already. Off the image.
+    pub(crate) fn reserve(&mut self, slots: usize, steps: usize) {
+        self.packages
+            .reserve(slots.saturating_sub(self.packages.len()));
+        self.entries
+            .reserve(slots.saturating_sub(self.entries.len()));
+        let room = slots.saturating_mul(steps);
+        self.lent_steps
+            .reserve(room.saturating_sub(self.lent_steps.len()));
+    }
+
+    /// Copies the index of `slot` into the steps lent: where its steps start.
+    #[inline]
+    fn lend_steps(&mut self, slot: &FrameSlot) -> u32 {
+        let from = self.lent_end();
+        TakenStep::copy_index(slot, &mut self.lent_steps);
+        from
+    }
+
+    /// Where the steps lent end.
+    #[inline]
+    fn lent_end(&self) -> u32 {
+        t3dd_base::noise::saturated_u32(self.lent_steps.len())
+    }
+}
+
+/// The channel presented late of an image, and the one of the image before: its version moves
+/// only when a record changes (`frame.md` amendment 55 point 4).
+pub(crate) struct LateChannel {
+    pub(crate) records: FrameBuffer<TransformRecord>,
+    shown: FrameBuffer<TransformRecord>,
+    version: u64,
+    /// The records its reserve holds (`frame.consumers.late_reserve`).
+    reserved: usize,
+    /// The records past the reserve at the last image, said once back.
+    over: u32,
+}
+
+impl LateChannel {
+    /// A channel of `reserved` records, under `account`. Off the image.
+    pub(crate) fn new((account, reserved): (MemoryAccount, usize)) -> Self {
+        Self {
+            records: FrameBuffer::new(account, reserved),
+            shown: FrameBuffer::new(account, reserved),
+            version: 0,
+            reserved,
+            over: 0,
+        }
+    }
+
+    /// At the start of an image: the records of the image before kept to compare, the channel
+    /// empty. No allocation.
+    #[inline]
+    pub(crate) fn restart(&mut self) {
+        core::mem::swap(&mut self.records, &mut self.shown);
+        self.records.recycle();
+        self.over = 0;
+    }
+
+    /// Once the stage filled it: its version moved when a record changed, and the records past
+    /// its reserve counted.
+    #[inline]
+    pub(crate) fn follow(&mut self) {
+        if self.records[..] != self.shown[..] {
+            self.version = self.version.wrapping_add(1);
+        }
+        let past = self.records.len().saturating_sub(self.reserved);
+        self.over = t3dd_base::noise::saturated_u32(past);
+    }
+
+    /// The records past the reserve at the last image.
+    #[inline]
+    pub(crate) fn over(&self) -> u32 {
+        self.over
+    }
+
+    /// Grows the reserve by `more` records, both buffers made again at it, empty: at the point of
+    /// service of its stage after it overflowed, off the image. The version moves, the records of
+    /// the image before being gone from the comparison: one rewrite more of what the consumers
+    /// keep of it, once.
+    pub(crate) fn grow(&mut self, more: usize) {
+        self.reserved = self.reserved.saturating_add(more);
+        let account = self.records.account();
+        self.records = FrameBuffer::new(account, self.reserved);
+        self.shown = FrameBuffer::new(account, self.reserved);
+        self.version = self.version.wrapping_add(1);
+        self.over = 0;
+    }
+}
+
+/// An active consumer, as the conductor judges the conflicts by.
+#[derive(Clone, Copy, Debug)]
+struct Claim {
+    place: u16,
+    key: u32,
+    tracks: ConsumerTracks,
+    placements: bool,
+    channels: ChannelRanks,
+}
+
+/// What the conductor keeps of the consumers inscribed: their claims, the numbers of their keys,
+/// and the requests that wait for the image of their stage to be home.
+#[derive(Default)]
+pub(crate) struct ConsumerHall {
+    claims: Vec<Claim>,
+    /// Each key held, and its number: the mark it leaves in the slots it takes.
+    keys: Vec<(ConsumerKey, u32)>,
+    /// The number of the next key: never 0, never given twice, so that no mark of a key gone is
+    /// ever read as the mark of another.
+    next_key: u32,
+    /// The requests whose stage had its image out.
+    pub(crate) waiting: Vec<(u16, ConsumerRequest)>,
+}
+
+/// What the stage of a request says, as the conductor found it.
+pub(crate) struct StageOfRequest<'a> {
+    /// Its input, home.
+    pub(crate) input: &'a mut super::lot::ImageInput,
+    /// The registry of the channels.
+    pub(crate) registry: &'a ChannelRegistry,
+    /// The index of the steps a package holds.
+    pub(crate) steps: usize,
+    /// The settings of the consumers of the stage.
+    pub(crate) settings: FrameConsumerSettings,
+}
+
+impl ConsumerHall {
+    /// Inscribes the consumer of `request` in the input of its stage: refused by
+    /// `frame.consumers_full` when the stage holds its most consumers or every place is held, by
+    /// `frame.channels_full` when it wants more channels than a consumer takes, by
+    /// `frame.channel_type_mismatch` when the lanes of its reserve are not those of the channels
+    /// it wants, by `frame.consumer_conflict` when another key takes what it takes. Its place and
+    /// its generation, and the tracks it follows; the request comes back with its code. Off the
+    /// image, on the conductor's thread: it allocates (its reserve grows by the margin).
+    pub(crate) fn inscribe(
+        &mut self,
+        desk: &ConsumerDesk,
+        request: ConsumerRequest,
+        stage: StageOfRequest<'_>,
+    ) -> Result<(u16, u32, ConsumerTracks), (ConsumerRequest, FrameError)> {
+        let StageOfRequest {
+            input,
+            registry,
+            steps,
+            settings,
+        } = stage;
+        let mut request = request;
+        let wants = *request.consumer.wants();
+        if input.consumers.len() >= input.consumers.capacity() {
+            return Err((request, consumers_full(input.consumers.capacity())));
+        }
+        let most = usize::try_from(settings.max_channels).unwrap_or(usize::MAX);
+        if wants.channels.as_slice().len() > most {
+            return Err((request, too_many_channels(most)));
+        }
+        if let Some(rank) = request.consumer.reserve().lanes_unlike(registry) {
+            return Err((request, type_mismatch_of_rank(rank)));
+        }
+        if let Some(holder) = self.conflict(&wants) {
+            return Err((request, conflict(holder)));
+        }
+        let key = self.key_of(wants.key);
+        let view = ConsumerView {
+            stage: input.output().to_raw(),
+            module: wants.module.0,
+            key: wants.key.0,
+            tracks: wants.tracks,
+            placements: wants.placements,
+            channels: wants.channels,
+        };
+        let Some((place, generation)) = desk.take_place(view) else {
+            return Err((request, consumers_full(usize::from(u16::MAX) + 1)));
+        };
+        let margin = usize::try_from(settings.reserve_margin_images).unwrap_or(usize::MAX);
+        request.consumer.reserve().grow(margin, steps);
+        input.feed.reserve(input.taken.capacity(), steps);
+        self.claims.push(Claim {
+            place,
+            key,
+            tracks: wants.tracks,
+            placements: wants.placements,
+            channels: wants.channels,
+        });
+        input.consumers.push(ConsumerEntry {
+            consumer: request.consumer,
+            place,
+            generation,
+            key,
+            tracks: wants.tracks,
+            placements: wants.placements,
+            channels: wants.channels,
+            images: 0,
+            steps: 0,
+            lent: 0,
+            held: 0,
+            short_image: false,
+        });
+        Ok((place, generation, wants.tracks))
+    }
+
+    /// The key that holds what `wants` would take, when it is another key's: the same family of
+    /// the transforms on a track in common, or the same channel on a track in common.
+    fn conflict(&self, wants: &ConsumerWants) -> Option<NameKey> {
+        let own = self
+            .keys
+            .iter()
+            .find(|(key, _)| *key == wants.key)
+            .map(|(_, number)| *number);
+        let held = self.claims.iter().find(|claim| {
+            Some(claim.key) != own
+                && claim.tracks.meets(wants.tracks)
+                && ((claim.placements && wants.placements)
+                    || claim
+                        .channels
+                        .as_slice()
+                        .iter()
+                        .any(|rank| wants.channels.as_slice().contains(rank)))
+        })?;
+        self.keys
+            .iter()
+            .find(|(_, number)| *number == held.key)
+            .map(|(key, _)| key.0)
+    }
+
+    /// The number of `key`: the one it holds, or a new one.
+    fn key_of(&mut self, key: ConsumerKey) -> u32 {
+        if let Some((_, number)) = self.keys.iter().find(|(held, _)| *held == key) {
+            return *number;
+        }
+        self.next_key = self.next_key.wrapping_add(1).max(1);
+        self.keys.push((key, self.next_key));
+        self.next_key
+    }
+
+    /// Takes the consumer at `at` out of `input`: its place given back on `desk`, its claim
+    /// forgotten, and its key when no other consumer holds it. The entry, which the conductor
+    /// drops on its thread once it said the removal. Off the image; the order of the others kept.
+    pub(crate) fn take_out(
+        &mut self,
+        desk: &ConsumerDesk,
+        input: &mut super::lot::ImageInput,
+        at: usize,
+    ) -> Option<ConsumerEntry> {
+        if at >= input.consumers.len() {
+            return None;
+        }
+        let entry = input.consumers.remove(at);
+        desk.give_place_back(entry.place);
+        if let Some(claim) = self
+            .claims
+            .iter()
+            .position(|claim| claim.place == entry.place)
+        {
+            let gone = self.claims.remove(claim);
+            if !self.claims.iter().any(|claim| claim.key == gone.key) {
+                self.keys.retain(|(_, number)| *number != gone.key);
+            }
+        }
+        Some(entry)
+    }
+}
+
+/// A count of a setting as a room of a list.
+#[inline]
+pub(crate) fn room(count: u32) -> usize {
+    usize::try_from(count).unwrap_or(usize::MAX)
+}
+
+/// Fixed (format): the account of the channels presented late of the stages.
+pub(crate) const CONSUMERS_ACCOUNT: &str = "frame.consumers";
+
+/// The account of the channels presented late refused (`memory.accounts_full`).
+pub(crate) fn account_refused(code: ErrorCode) -> FrameError {
+    EngineError::new(
+        code,
+        message!("the account of the consumers of the slots could not be declared: {code}", code = code;
+                 hint = "read the accounts of the memory"; hint_command = "memory.status"),
+    )
+}
+
+/// The settings of the consumers of a stage: its copies of the set, when they hold it, else
+/// `defaults`, the board's.
+pub(crate) fn consumer_settings(
+    copies: &t3dd_settings::PublishedCopies,
+    defaults: &FrameConsumerSettings,
+) -> FrameConsumerSettings {
+    copies
+        .get(FrameConsumerSettings::DECL)
+        .and_then(|set| t3dd_reflect::value_as::<FrameConsumerSettings>(set))
+        .map_or_else(|| defaults.clone(), Clone::clone)
+}
+
+/// The stage holds its most consumers.
+fn consumers_full(most: usize) -> FrameError {
+    EngineError::new(
+        crate::publish::codes::CONSUMERS_FULL,
+        message!("the stage holds its {most} consumers: the consumer is refused", most = most;
+                 hint = "raise frame.consumers.max_per_stage, or remove a consumer"; hint_command = "frame.consumer.list"),
+    )
+}
+
+/// The consumer wants more channels than a consumer takes.
+fn too_many_channels(most: usize) -> FrameError {
+    EngineError::new(
+        crate::publish::codes::CHANNELS_FULL,
+        message!("the consumer wants more than the {most} channels a consumer takes: it is refused", most = most;
+                 hint = "raise frame.consumers.max_channels"; hint_command = "frame.channel.list"),
+    )
+}
+
+/// Another key takes what the consumer would take.
+fn conflict(holder: NameKey) -> FrameError {
+    EngineError::new(
+        crate::publish::codes::CONSUMER_CONFLICT,
+        message!("the key {holder} already takes the same lanes or the same channel on a track the consumer follows: it is refused", holder = holder.as_str();
+                 hint = "give it the key of the scene it feeds, or take another channel"; hint_command = "frame.consumer.list"),
+    )
+}
+
+/// Why a module stopped being fed, in the words of `frame.consumer_removed`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ConsumerEnd {
+    /// Its lease dropped.
+    LeaseDropped,
+    /// Its stage was removed.
+    StageRemoved,
+}
+
+impl ConsumerEnd {
+    /// Its rank in the words of the event.
+    pub(crate) const fn rank(self) -> usize {
+        match self {
+            Self::LeaseDropped => 0,
+            Self::StageRemoved => 1,
+        }
+    }
+}

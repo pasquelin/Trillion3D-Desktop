@@ -24,7 +24,7 @@ use t3dd_frame::conductor::{
     ImageRequest, NoServices, OutputBoard, OutputId, OutputRedraw, OutputStage, ParkWaiter,
     TrackGraphs, WakeHandle,
 };
-use t3dd_frame::publish::{ChannelDecls, PublishChannel};
+use t3dd_frame::publish::PublishChannel;
 use t3dd_frame::service::ServiceContext;
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_settings::{PublishTarget, PublishedCopies};
@@ -253,7 +253,16 @@ struct Mover {
 
 impl Mover {
     fn new(moves: bool) -> Arc<Self> {
-        let Ok(channel) = ChannelDecls::new().declare::<u64>(account()) else {
+        let board = OutputBoard::new(
+            WakeHandle::of_current_thread(),
+            t3dd_base::MonotonicClock::start(),
+            0,
+            &OutputBoardSettings::default(),
+        );
+        let Ok(channel) = board
+            .channels()
+            .declare::<u64>(name_key("mover"), account())
+        else {
             panic!("a channel");
         };
         Arc::new(Self {

@@ -16,6 +16,7 @@
 
 mod activity;
 mod config;
+mod consumers;
 mod cycle;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod futex;
@@ -38,6 +39,8 @@ pub use activity::{
 };
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
+pub(crate) use consumers::ConsumerListed;
+pub use consumers::{ConsumerLease, ConsumerState};
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
     OutputDrawing, TrackGraphs, TrackSlots, ViewRunState,

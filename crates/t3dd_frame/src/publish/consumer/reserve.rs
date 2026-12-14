@@ -1,0 +1,421 @@
+//! The reserve of a consumer (`docs/design/frame.md` amendment 55 point 3 (c), (d), point 14):
+//! the empty families of lanes it exchanges against those of the slots, and the packages it
+//! holds, each with the image that took it, until it gives them back.
+//!
+//! The vectors go round, they never multiply: a package taken leaves the slot an empty family of
+//! a package given back before, with its capacity; given back, the lanes of a package are emptied
+//! and kept with their capacity, ready for the next exchange. Every allocation of a consumer is
+//! off the image: at its making (`new`, `add_channel`) and when the conductor grows it, at the
+//! point of service of its stage.
+
+use core::any::TypeId;
+use core::num::NonZeroU32;
+use core::ops::Range;
+
+use t3dd_alloc::{FrameBuffer, MemoryAccount};
+use t3dd_base::{EngineError, FrameIndex, TrackId, message};
+
+use super::{ChannelRanks, ConsumerWants, TakenStep};
+use crate::publish::channel::{KeptLane, PublishChannel};
+use crate::publish::record::TransformRecord;
+use crate::publish::registry::ChannelRegistry;
+use crate::ring::FrameSlot;
+use crate::track::FrameError;
+
+/// Makes an empty lane of the channel of rank `rank`, of values `T`, under `account`, its index
+/// reserved for `steps` steps.
+fn lane_of<T: Copy + Send + 'static>(rank: u16, account: MemoryAccount, steps: usize) -> KeptLane {
+    KeptLane::empty(PublishChannel::<T>::of_rank(rank, account), steps)
+}
+
+/// What makes the empty lanes of one channel a consumer wants, its type erased.
+#[derive(Clone, Copy, Debug)]
+struct LaneMaker {
+    make: fn(u16, MemoryAccount, usize) -> KeptLane,
+    rank: u16,
+    account: MemoryAccount,
+    values: TypeId,
+}
+
+impl LaneMaker {
+    /// An empty lane, its index reserved for `steps` steps.
+    #[inline]
+    fn make(&self, steps: usize) -> KeptLane {
+        (self.make)(self.rank, self.account, steps)
+    }
+}
+
+/// A slot taken by a consumer: the image that took it, its track, the copy of the index of its
+/// steps, the family of the lanes of the transforms and where they end, and the lanes of its
+/// channels, by the place of the channel among those the consumer wants.
+pub(crate) struct Package {
+    image: FrameIndex,
+    track: TrackId,
+    steps: Vec<TakenStep>,
+    transforms: Vec<FrameBuffer<TransformRecord>>,
+    used: u32,
+    lanes: Vec<Option<KeptLane>>,
+    /// By place, whether the lane holds what the slot published (a slot that held no lane of
+    /// the channel gave none).
+    filled: u64,
+}
+
+impl Package {
+    /// An empty package, for `channels` channels, its index reserved for `steps` steps.
+    fn new(makers: &[Option<LaneMaker>], steps: usize) -> Self {
+        Self {
+            image: FrameIndex(0),
+            track: TrackId::MAIN,
+            steps: Vec::with_capacity(steps),
+            transforms: Vec::new(),
+            used: 0,
+            lanes: makers
+                .iter()
+                .map(|maker| maker.map(|maker| maker.make(steps)))
+                .collect(),
+            filled: 0,
+        }
+    }
+
+    /// The track of the slot it took.
+    #[inline]
+    pub(crate) fn track(&self) -> TrackId {
+        self.track
+    }
+
+    /// The steps of the slot it took.
+    #[inline]
+    pub(crate) fn steps(&self) -> &[TakenStep] {
+        &self.steps
+    }
+
+    /// The lanes of the transforms of `segment`, none past those the slot used.
+    #[inline]
+    pub(crate) fn lanes(&self, segment: Range<u32>) -> &[FrameBuffer<TransformRecord>] {
+        let end = segment.end.min(self.used) as usize;
+        let start = (segment.start as usize).min(end);
+        self.transforms.get(start..end).unwrap_or(&[])
+    }
+
+    /// The values of `T` of the channel of place `place` at the step of rank `step`.
+    #[inline]
+    pub(crate) fn channel_of_step<T: Copy + Send + 'static>(
+        &self,
+        place: usize,
+        step: usize,
+    ) -> &[T] {
+        if self.filled & bit(place) == 0 {
+            return &[];
+        }
+        self.lanes
+            .get(place)
+            .and_then(Option::as_ref)
+            .map_or(&[], |lane| lane.of_step::<T>(step))
+    }
+
+    /// Whether it holds the index of `steps` steps in its copy and in each of its lanes.
+    #[inline]
+    fn holds_steps(&self, steps: usize) -> bool {
+        self.steps.capacity() >= steps
+            && self
+                .lanes
+                .iter()
+                .flatten()
+                .all(|lane| lane.holds_steps(steps))
+    }
+
+    /// Room for the index of `steps` steps. Off the image.
+    fn reserve_steps(&mut self, steps: usize) {
+        self.steps.reserve(steps.saturating_sub(self.steps.len()));
+        for lane in self.lanes.iter_mut().flatten() {
+            lane.reserve_steps(steps);
+        }
+    }
+
+    /// Takes what `slot` holds that the consumer wants, for `image`: its index copied, the
+    /// family of the transforms exchanged when `placements`, each channel of `channels`
+    /// exchanged; the slot marks `key` took them. No allocation: the package holds the index of
+    /// the slot, checked before.
+    #[inline]
+    pub(crate) fn take(
+        &mut self,
+        slot: &mut FrameSlot,
+        image: FrameIndex,
+        (key, placements, channels): (u32, bool, &ChannelRanks),
+    ) {
+        self.image = image;
+        self.track = slot.track();
+        TakenStep::copy_index(slot, &mut self.steps);
+        let publication = slot.publication_mut();
+        self.used = publication.transforms().used();
+        if placements {
+            publication.take_transforms(&mut self.transforms, key);
+        }
+        for (place, rank) in channels.as_slice().iter().enumerate() {
+            let Some(lane) = self.lanes.get_mut(place).and_then(Option::as_mut) else {
+                continue;
+            };
+            if publication.channels_mut().take_lane(rank.raw(), lane, key) {
+                self.filled |= bit(place);
+            }
+        }
+    }
+
+    /// Empties it, its lanes kept with their capacity: one emptying of length per lane.
+    #[inline]
+    fn recycle(&mut self) {
+        self.steps.clear();
+        for lane in &mut self.transforms {
+            lane.recycle();
+        }
+        for lane in self.lanes.iter_mut().flatten() {
+            lane.recycle();
+        }
+        self.used = 0;
+        self.filled = 0;
+    }
+
+    /// The bytes its lanes and its index hold.
+    fn bytes(&self) -> usize {
+        let transforms: usize = self
+            .transforms
+            .iter()
+            .map(|lane| lane.capacity().saturating_mul(size_of::<TransformRecord>()))
+            .sum();
+        let channels: usize = self.lanes.iter().flatten().map(KeptLane::bytes).sum();
+        transforms
+            .saturating_add(channels)
+            .saturating_add(self.steps.capacity().saturating_mul(size_of::<TakenStep>()))
+    }
+}
+
+/// The bit of the place `place` in a word of places.
+#[inline]
+fn bit(place: usize) -> u64 {
+    u32::try_from(place)
+        .ok()
+        .and_then(|place| 1_u64.checked_shl(place))
+        .unwrap_or(0)
+}
+
+/// The reserve of a consumer: the empty packages it exchanges against the slots, and the
+/// packages it holds, in the order of their images. Made by its module, off the image; grown by
+/// the conductor, off the image.
+pub struct ConsumerReserve {
+    channels: ChannelRanks,
+    makers: Vec<Option<LaneMaker>>,
+    empty: Vec<Package>,
+    held: Vec<Package>,
+    /// The index of the steps each package holds.
+    steps: usize,
+    /// The images a package of it was lent at, its reserve short.
+    short: u64,
+    /// Whether an image found it short since the conductor last grew it.
+    short_now: bool,
+}
+
+impl core::fmt::Debug for ConsumerReserve {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ConsumerReserve")
+            .field("empty", &self.empty.len())
+            .field("held", &self.held.len())
+            .field("short", &self.short)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConsumerReserve {
+    /// The reserve of a consumer that wants `wants`, whose images stay in flight `images` images
+    /// at most, taking at most `slots_per_image` slots each: that many empty packages, made now,
+    /// without the lanes of its channels, which `add_channel` adds. Off the image.
+    ///
+    /// # Errors
+    ///
+    /// `frame.consumers_full` when the packages asked pass the room of a list.
+    pub fn new(
+        wants: &ConsumerWants,
+        images: NonZeroU32,
+        slots_per_image: NonZeroU32,
+    ) -> Result<Self, FrameError> {
+        let packages = images
+            .checked_mul(slots_per_image)
+            .and_then(|packages| usize::try_from(packages.get()).ok())
+            .ok_or_else(|| reserve_too_large(images, slots_per_image))?;
+        let makers = vec![None; wants.channels.as_slice().len()];
+        let mut empty = Vec::with_capacity(packages);
+        empty.extend((0..packages).map(|_| Package::new(&makers, 0)));
+        Ok(Self {
+            channels: wants.channels,
+            makers,
+            empty,
+            held: Vec::with_capacity(packages),
+            steps: 0,
+            short: 0,
+            short_now: false,
+        })
+    }
+
+    /// Gives every package of the reserve empty lanes of `channel`, one the consumer wants. Off
+    /// the image: each lane is made now.
+    ///
+    /// # Errors
+    ///
+    /// `frame.channels_full` for a channel the consumer does not want (its room is the channels
+    /// it wants); `frame.channel_type_mismatch` for a channel added already with another type.
+    pub fn add_channel<T: Copy + Send + 'static>(
+        &mut self,
+        channel: PublishChannel<T>,
+    ) -> Result<(), FrameError> {
+        let rank = channel.rank();
+        let Some(place) = self.channels.place_of(rank) else {
+            return Err(not_wanted(rank.raw()));
+        };
+        let maker = LaneMaker {
+            make: lane_of::<T>,
+            rank: rank.raw(),
+            account: channel.account(),
+            values: TypeId::of::<T>(),
+        };
+        let Some(held) = self.makers.get_mut(place) else {
+            return Err(not_wanted(rank.raw()));
+        };
+        match held {
+            Some(held) if held.values != maker.values => {
+                return Err(super::super::registry::type_mismatch_of_rank(rank.raw()));
+            }
+            Some(_) => return Ok(()),
+            None => *held = Some(maker),
+        }
+        let steps = self.steps;
+        for package in self.empty.iter_mut().chain(self.held.iter_mut()) {
+            if let Some(lane) = package.lanes.get_mut(place) {
+                *lane = Some(maker.make(steps));
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives back every package of the images up to `image`, included: their lanes emptied and
+    /// kept with their capacity, ready for the next exchange. No allocation. The packages given
+    /// back.
+    pub fn release_through(&mut self, image: FrameIndex) -> u32 {
+        let through = self
+            .held
+            .iter()
+            .position(|package| package.image > image)
+            .unwrap_or(self.held.len());
+        for mut package in self.held.drain(..through) {
+            package.recycle();
+            self.empty.push(package);
+        }
+        t3dd_base::noise::saturated_u32(through)
+    }
+
+    /// The packages held.
+    pub fn held(&self) -> u32 {
+        t3dd_base::noise::saturated_u32(self.held.len())
+    }
+
+    /// The images a slot was lent at, the reserve short.
+    pub fn short(&self) -> u64 {
+        self.short
+    }
+
+    /// An empty package that holds the index of `steps` steps, to take a slot with; `None` when
+    /// none is left, or none holds such an index: the reserve is short, said once per image by
+    /// `note_short`. No allocation.
+    #[inline]
+    pub(crate) fn take_empty(&mut self, steps: usize) -> Option<Package> {
+        if self
+            .empty
+            .last()
+            .is_some_and(|package| package.holds_steps(steps))
+        {
+            return self.empty.pop();
+        }
+        self.steps = self.steps.max(steps);
+        None
+    }
+
+    /// Notes an image that found it short: counted once per image, grown at the next point of
+    /// service of its stage.
+    #[inline]
+    pub(crate) fn note_short(&mut self) {
+        self.short = self.short.saturating_add(1);
+        self.short_now = true;
+    }
+
+    /// Whether an image found it short since it last grew.
+    #[inline]
+    pub(crate) fn short_now(&self) -> bool {
+        self.short_now
+    }
+
+    /// Takes the packages of an image into the packages held, in their order. Within the room of
+    /// the list, which holds every package of the reserve: no allocation.
+    #[inline]
+    pub(crate) fn hold(&mut self, packages: impl Iterator<Item = Package>) {
+        self.held.extend(packages);
+    }
+
+    /// Grows the reserve by `more` packages, and gives each package an index of `steps` steps at
+    /// least: the room of both lists follows, so that moving a package never allocates. Off the
+    /// image: at the inscription of the consumer, and at the point of service of its stage after
+    /// an image found it short.
+    pub(crate) fn grow(&mut self, more: usize, steps: usize) {
+        self.steps = self.steps.max(steps);
+        let total = self.empty.len() + self.held.len() + more;
+        self.empty.reserve(total.saturating_sub(self.empty.len()));
+        self.held.reserve(total.saturating_sub(self.held.len()));
+        for _ in 0..more {
+            self.empty.push(Package::new(&self.makers, self.steps));
+        }
+        let steps = self.steps;
+        for package in self.empty.iter_mut().chain(self.held.iter_mut()) {
+            if !package.holds_steps(steps) {
+                package.reserve_steps(steps);
+            }
+        }
+        self.short_now = false;
+    }
+
+    /// The place among the channels it wants of a channel without lanes in the reserve, or whose
+    /// lanes are not of the type `registry` declares it with: what refuses its inscription.
+    pub(crate) fn lanes_unlike(&self, registry: &ChannelRegistry) -> Option<u16> {
+        self.channels
+            .as_slice()
+            .iter()
+            .zip(&self.makers)
+            .find(|(rank, maker)| {
+                maker.is_none_or(|maker| !registry.declares(rank.raw(), maker.values))
+            })
+            .map(|(rank, _)| rank.raw())
+    }
+
+    /// The bytes its packages hold, held or empty.
+    pub(crate) fn bytes(&self) -> usize {
+        self.empty
+            .iter()
+            .chain(&self.held)
+            .map(Package::bytes)
+            .sum()
+    }
+}
+
+/// A reserve of more packages than a list holds.
+fn reserve_too_large(images: NonZeroU32, slots: NonZeroU32) -> FrameError {
+    EngineError::new(
+        crate::publish::codes::CONSUMERS_FULL,
+        message!("a reserve of {images} images of {slots} slots passes the room of a list", images = images.get(), slots = slots.get();
+                 hint = "say the images the graphics card holds in flight, and the slots an image takes"),
+    )
+}
+
+/// A channel the consumer does not want.
+fn not_wanted(rank: u16) -> FrameError {
+    EngineError::new(
+        super::super::codes::CHANNELS_FULL,
+        message!("the consumer does not want the channel of rank {rank}: its reserve holds the channels it wants, and no other", rank = rank;
+                 hint = "add the channel to what the consumer wants"),
+    )
+}

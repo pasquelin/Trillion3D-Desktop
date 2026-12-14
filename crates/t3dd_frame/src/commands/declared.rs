@@ -4,9 +4,11 @@
 
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
-    ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
-    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET,
-    SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
+    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameEventWords, FrameStatus,
+    LATE_OVERFLOW, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList,
+    OutputEntry, SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
+    ViewRunEntry,
 };
 
 #[t3dd_command::command_set]
@@ -23,6 +25,7 @@ mod set {
         OutputImages, OutputPlace, OutputRecord, SourceTally, StatusReader, TrackCounts,
         TrackProgress, TrackRecord, ViewRecord, count_of,
     };
+    use super::super::consumers::{ChannelList, ConsumerList};
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
     use crate::conductor::codes::{UNKNOWN_ACTIVITY_HOLDER, UNKNOWN_OUTPUT};
@@ -718,12 +721,72 @@ mod set {
         })
     }
 
+    /// The arguments of `frame.consumer.list`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.consumer_list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ConsumerListArgs {
+        /// Only this output stage, by its number; every stage when absent.
+        #[reflect(range(0..=65535))]
+        pub output: Option<u32>,
+    }
+
+    /// Consumers of the slots of each output stage: what each takes and holds.
+    ///
+    /// Per stage, each consumer: its module, its key, the track it follows, whether it takes the
+    /// lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps
+    /// given to it, the packages it holds and the bytes its reserve holds, and the images a slot
+    /// was lent to it, its reserve short. Then the requests of inscription in flight, their
+    /// bound, those refused and those cancelled.
+    #[command(
+        name = "frame.consumer.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(UNKNOWN_OUTPUT),
+        example(args = "{}"),
+    )]
+    fn frame_consumer_list(
+        args: &ConsumerListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ConsumerList, CommandError> {
+        let board = output_board_of(ctx.registry())?;
+        let output = args.output.map(output_of).transpose()?;
+        Ok(super::super::consumers::consumer_list(board, output))
+    }
+
+    /// Channels of publication of the modules: their ranks and who takes them.
+    ///
+    /// Each channel of the registry: its rank, its name, the type of its values, the module that
+    /// declared it, the consumers that take it, and whether none does (what its module writes is
+    /// then thrown when its slot is free again).
+    #[command(
+        name = "frame.channel.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn frame_channel_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ChannelList, CommandError> {
+        let board = output_board_of(ctx.registry())?;
+        Ok(super::super::consumers::channel_list(board))
+    }
+
     /// The words of an event of the domain, as the reader of events gives them: for
     /// `frame.output_activity_released`, `{output, holder, module, holds, cause}`, the holder and
     /// the module by their number of name, the cause 0 `key_dropped`, 1 `module_stopped`, 2
     /// `command`, 3 `stage_removed`; for `frame.output_added`, `{output, generation, name}`, the
     /// name by its number of name; for `frame.output_removed`, `{output, generation, cause}`, the
-    /// cause 0 `lease_dropped`, 1 `conductor_closed`.
+    /// cause 0 `lease_dropped`, 1 `conductor_closed`; for `frame.consumer_added`, `{output,
+    /// consumer, generation}`; for `frame.consumer_removed`, `{output, consumer, generation,
+    /// cause}`, the cause 0 `lease_dropped`, 1 `stage_removed`; for
+    /// `frame.consumer_reserve_short`, `{output, consumer, image}`; for `frame.late_overflow`,
+    /// `{output, image, records}`.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.event_words", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -752,6 +815,34 @@ mod set {
     /// conductor closed.
     #[event_topic(name = "frame.output_removed")]
     pub type OutputRemoved = FrameEventWords;
+
+    /// A consumer of the slots of an output stage was inscribed by its module.
+    ///
+    /// Its stage, its place and the generation of its place: it is fed from the next image of
+    /// its stage, a complete publication on its way from each track it follows.
+    #[event_topic(name = "frame.consumer_added")]
+    pub type ConsumerAdded = FrameEventWords;
+
+    /// A consumer of the slots of an output stage left, between two images.
+    ///
+    /// Its stage, its place, the generation it held, and why: the lease of its module dropped,
+    /// or its stage was removed.
+    #[event_topic(name = "frame.consumer_removed")]
+    pub type ConsumerRemoved = FrameEventWords;
+
+    /// The reserve of a consumer was short at an image: a slot was lent to it.
+    ///
+    /// Its stage, its place and the image; at most one per image and consumer. The slot was lent
+    /// for the call only, and the reserve grows before the next image.
+    #[event_topic(name = "frame.consumer_reserve_short")]
+    pub type ConsumerReserveShort = FrameEventWords;
+
+    /// The channel presented late of an image passed its reserve.
+    ///
+    /// Its stage, the image, and the records past the reserve (`frame.consumers.late_reserve`),
+    /// which grows before the next image.
+    #[event_topic(name = "frame.late_overflow")]
+    pub type LateOverflow = FrameEventWords;
 
     /// The arguments of `frame.status`.
     #[t3dd_command::command_args]

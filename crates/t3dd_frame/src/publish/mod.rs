@@ -18,20 +18,29 @@
 //!   into the slot when their version advanced, and only then.
 
 mod channel;
+mod consumer;
 mod lanes;
 mod node;
 mod record;
+mod registry;
 mod saturation;
 mod sets;
 mod settings_copy;
 
-pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
+pub use channel::{ChannelRank, PublishChannel, SlotChannels};
+pub use consumer::{
+    ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
+    SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
+};
+pub(crate) use consumer::{FeedEntry, Package};
 pub(crate) use lanes::TrimShare;
 pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
 pub(crate) use node::{Publication, PublishCursor, PublishFeed, say_cases_short};
 pub use record::{
     TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,
 };
+pub use registry::ChannelRegistry;
+pub(crate) use registry::type_mismatch_of_rank;
 pub use saturation::copy_saturation_threads;
 pub use sets::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented};
 pub use settings_copy::{CopyRefused, SettingsExtraction, SlotSettings};
@@ -49,5 +58,19 @@ pub mod codes {
         /// A world that publishes holds no copy of `frame.publish`, a fault of its
         /// construction: its first step fails, never published under a value made up.
         pub PUBLISH_SETTINGS_MISSING = "frame.publish_settings_missing";
+        /// Every rank of the registry of the channels is taken (`frame.channels.max`), or a
+        /// consumer wants more channels than `frame.consumers.max_channels`, or a channel its
+        /// reserve has no room for: the declaration, or the inscription, is refused.
+        pub CHANNELS_FULL = "frame.channels_full";
+        /// A channel declared again under its name with another type, or the lanes a consumer
+        /// gives for a channel not of the type it is declared with.
+        pub CHANNEL_TYPE_MISMATCH = "frame.channel_type_mismatch";
+        /// A consumer of another key already takes the same family of lanes on a track it
+        /// follows, or the same channel: its inscription is refused, the key that holds the
+        /// taking named.
+        pub CONSUMER_CONFLICT = "frame.consumer_conflict";
+        /// The stage holds `frame.consumers.max_per_stage` consumers already, or every place of a
+        /// consumer is held: the inscription is refused.
+        pub CONSUMERS_FULL = "frame.consumers_full";
     }
 }

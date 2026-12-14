@@ -1,0 +1,80 @@
+//! The settings of the consumers of the slots and of the channels of the modules
+//! (`docs/design/frame.md` amendment 55 point 9): how many consumers a stage holds, how many
+//! channels one takes, how many requests of inscription wait on the board, the margin of the
+//! reserve of a consumer, the records of the channel presented late, and the ranks of the
+//! channels. Each is reserved off the image, at the moment it takes effect.
+
+use t3dd_reflect::Reflect;
+use t3dd_settings::Settings;
+
+/// Setting bound (frame.consumers.max_channels): the most channels one consumer takes, the
+/// room of the ranks a consumer says it wants, kept in place (`ChannelRanks`).
+pub const CONSUMER_CHANNELS_MOST: u32 = 64;
+
+/// The settings `frame.consumers.*`: the consumers of the slots of each output stage.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.consumer_settings", version = 1, default)]
+#[settings(domain = "frame.consumers", group = none)]
+pub struct FrameConsumerSettings {
+    /// The consumers of the slots one output stage holds: the list is reserved in the input of
+    /// the stage when the stage is added, never grown while it runs. Past it, an inscription is
+    /// refused (`frame.consumers_full`).
+    #[reflect(range(1..=64), unit = "count(consumers)")]
+    #[setting(default = 8, machine = none,
+              origin = "reasoning: the consumers known up to the interface (the render, the lights, the sound, the interface), doubled; the list of a stage is walked at each image, 64 calls at most (frame.md amendment 55 point 9)",
+              scope = output, sources = "project", writer = author,
+              takes_effect = reload(resource("output_consumers"), reason = "the list of the consumers of a stage is reserved when the stage is added"))]
+    pub max_per_stage: u32,
+
+    /// The channels one consumer takes: the ranks it wants are reserved with it, off the image.
+    #[reflect(range(1..=CONSUMER_CHANNELS_MOST), unit = "count(channels)")]
+    #[setting(default = 8, machine = none,
+              origin = "reasoning: the render wants two channels, the others a few; the bound holds the copy of the ends of the steps of each channel taken per slot (frame.md amendment 55 point 9)",
+              scope = output, sources = "project", writer = author,
+              takes_effect = reload(resource("output_consumers"), reason = "the ranks a consumer wants are read when it is inscribed"))]
+    pub max_channels: u32,
+
+    /// The requests of inscription of a consumer in flight on the board: deposited and whose
+    /// answer the module has not read yet. Past it, the consumer comes back whole to its module,
+    /// which asks again at its next point of service.
+    #[reflect(range(1..=256), unit = "count(requests)")]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: the same rule as frame.output.stage_requests_max: a module that starts inscribes a consumer per stage it serves, a handful at once, doubled for the margin; a request past the bound comes back, never lost (frame.md amendment 55 point 9)",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "the queue of the board is reserved with the board, before the conductor runs"))]
+    pub requests_max: u32,
+
+    /// The packages a reserve holds past the images in flight its consumer says, and the step a
+    /// short reserve grows by.
+    #[reflect(range(0..=8), unit = "count(images)")]
+    #[setting(default = 1, machine = none,
+              origin = "reasoning: one image more than the images the graphics card holds in flight; eight more would mean a card so far behind that the latency says it first (frame.md amendment 55 point 9)",
+              scope = output, sources = "project", writer = author,
+              takes_effect = reload(resource("output_consumers"), reason = "a short reserve grows at the next point of service of its stage, off the image"))]
+    pub reserve_margin_images: u32,
+
+    /// The records reserved for the channel an output stage presents late, per image: the player,
+    /// its weapon, the camera, and a margin.
+    #[reflect(range(0..=65536), unit = "count(records)")]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: the entities presented late are few (the player, its weapon, the camera) and a margin; 65 536 records are 4 MiB per stage (frame.md amendment 55 point 9)",
+              scope = output, sources = "project", writer = author,
+              takes_effect = reload(resource("output_consumers"), reason = "the channel is reserved when the stage is added, and grows at the next point of service once overflowed"))]
+    pub late_reserve: u32,
+}
+
+/// The settings `frame.channels.*`: the typed channels the modules publish beside the
+/// transforms.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.channel_settings", version = 1, default)]
+#[settings(domain = "frame.channels", group = none)]
+pub struct FrameChannelSettings {
+    /// The ranks of the registry of the channels: its table is reserved with the board of the
+    /// outputs, read without a lock. Past it, a declaration is refused (`frame.channels_full`).
+    #[reflect(range(1..=1024), unit = "count(channels)")]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: each module of render, lights, animation, sound or interface declares a few channels, two for the render; 64 leave more than ten modules of four channels and a margin; the bound holds in the rank of a channel and bounds its table, a few tens of bytes per rank (frame.md amendment 55 point 9)",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "the registry of the channels is reserved with the board of the outputs, before the conductor runs"))]
+    pub max: u32,
+}
