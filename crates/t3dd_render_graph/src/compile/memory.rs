@@ -17,7 +17,7 @@ use crate::compile::order::Order;
 use crate::compile::{
     BOUNDS, CompileInput, Footprint, FootprintSource, HeapClasses, ResourceShape, rank, to_index,
 };
-use crate::declare::{DeclaredTextureDesc, Extent, ResourceOrigin, UseKind};
+use crate::declare::{DeclaredTextureDesc, Extent, ResourceOrigin};
 use crate::error::RenderGraphError;
 
 /// Fixed (structure): the classes of heaps an API may ask, Direct3D 12 at tier 1 asking three
@@ -70,27 +70,37 @@ pub(crate) fn extent_at(
     }
 }
 
-/// The uses of the card each resource needs, from the uses its passes declare: one pass over
-/// the uses.
+/// The uses of the card each resource needs, from the uses its passes declare, the use it
+/// leaves with, and for a history the uses of both of its layers, which are the same objects
+/// turned from one image to the next: one pass over the uses.
 fn texture_usages(graph: &Graph) -> Vec<TextureUsage> {
-    let mut usages = vec![TextureUsage::NONE; graph.resources.len()];
+    let mut usages: Vec<TextureUsage> = graph
+        .resources
+        .iter()
+        .map(|resource| {
+            resource
+                .leave
+                .map_or(TextureUsage::NONE, crate::declare::Use::texture_usage)
+        })
+        .collect();
     for used in &graph.uses {
-        let Some(usage) = usages.get_mut(to_index(used.resource)) else {
-            continue;
-        };
-        *usage = usage.with(match used.kind {
-            UseKind::Sample(_) | UseKind::StorageRead(_) | UseKind::LocalRead => {
-                TextureUsage::SHADER_READ
+        if let Some(usage) = usages.get_mut(to_index(used.resource)) {
+            *usage = usage.with(used.kind.texture_usage());
+        }
+    }
+    for resource in 0..graph.resources.len() {
+        let resource = rank(resource);
+        if let Some(twin) = graph.twin_of(resource) {
+            let both = [resource, twin]
+                .iter()
+                .filter_map(|&one| usages.get(to_index(one)).copied())
+                .fold(TextureUsage::NONE, TextureUsage::with);
+            for one in [resource, twin] {
+                if let Some(usage) = usages.get_mut(to_index(one)) {
+                    *usage = both;
+                }
             }
-            UseKind::StorageWrite(_) => TextureUsage::SHADER_WRITE,
-            UseKind::StorageReadWrite(_) => {
-                TextureUsage::SHADER_READ.with(TextureUsage::SHADER_WRITE)
-            }
-            UseKind::Color { .. } | UseKind::Depth { .. } => TextureUsage::RENDER_TARGET,
-            UseKind::CopyFrom => TextureUsage::COPY_SOURCE,
-            UseKind::CopyTo => TextureUsage::COPY_DESTINATION,
-            UseKind::IndirectArgs | UseKind::VertexIndex => TextureUsage::NONE,
-        });
+        }
     }
     usages
 }

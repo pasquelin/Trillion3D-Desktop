@@ -3,8 +3,8 @@
 
 use t3dd_base::test_support::name_key;
 use t3dd_gpu::{
-    ApiFamily, Layout, LoadAction, StageMask, StoreAction, SubresourceRange, TextureFormat,
-    TextureId,
+    AccessMask, ApiFamily, Layout, LoadAction, StageMask, StoreAction, SubresourceRange,
+    TextureFormat, TextureId, TextureUsage,
 };
 
 use crate::compile::cuts::FormCut;
@@ -18,6 +18,7 @@ use crate::declare::{
     ImportedTexture, PassKind, PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
+use crate::policy::ArenaScope;
 use crate::record::{PassContext, PassRecord, RecordFault};
 use crate::version::VersionCell;
 
@@ -75,6 +76,7 @@ fn input(api: ApiFamily) -> CompileInput {
         order: OrderMode::Memory,
         cuts: CutsMode::Precise,
         alias: true,
+        arena: ArenaScope::Device,
         capacity: CAPACITY,
         images_in_flight: 2,
         budget_bytes: u64::MAX,
@@ -710,5 +712,401 @@ fn bad_declarations_are_refused_by_their_code() -> Result<(), RenderGraphError> 
         compiled(builder.finish()?, &input(ApiFamily::Metal)),
         Err(RenderGraphError::ExportNeverWritten { .. })
     ));
+    Ok(())
+}
+
+/// Under coarse cuts, the first pass of the image waits for everything before it too: the
+/// arena and the imports are shared with the image before. Fault seen failing: the first pass
+/// of a coarse form left without its cut « everything before everything ».
+#[test]
+fn coarse_first_pass_waits_for_the_image_before() -> Result<(), RenderGraphError> {
+    let form = compiled(
+        chain(ReadStage::Fragment),
+        &CompileInput {
+            cuts: CutsMode::Coarse,
+            ..input(ApiFamily::Vulkan)
+        },
+    )?;
+    assert!(
+        form.entry_at(0).iter().any(|cut| matches!(
+            cut,
+            FormCut::Stages { before, after, .. }
+                if *before == StageMask::ALL && *after == StageMask::ALL
+        )),
+        "{:?}",
+        form.entry_at(0)
+    );
+    Ok(())
+}
+
+/// A texture used on one level of its own levels never gets a cut of layout over an empty
+/// range: the layouts are tracked over the levels and layers it has, never past them. Fault
+/// seen failing: the map of the layouts started over every level, its parts past the texture
+/// turned into cuts of no level.
+#[test]
+fn layout_cuts_never_name_an_empty_range() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+    builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
+    let mut write = builder.pass(name_key("write"));
+    let token = write.storage_write(view, ReadStage::Compute);
+    write.full_write(token.token());
+    write.record(Box::new(Nothing));
+    let mut read = builder.pass(name_key("read"));
+    read.sample(
+        view,
+        ReadStage::Fragment,
+        Some(SubresourceRange::FIRST_LEVEL),
+    );
+    read.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    read.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let empty: Vec<&FormCut> = form
+        .cuts
+        .iter()
+        .filter(|cut| {
+            matches!(cut, FormCut::Layout { range, .. } if range.mips == 0 || range.layers == 0)
+        })
+        .collect();
+    assert!(empty.is_empty(), "{empty:?}");
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// What a pass that keeps its output writes enters each image as its last use left it, never as
+/// a content « undefined » that a layout from nothing would throw away. Fault seen failing: the
+/// output kept read as undefined at the next image, its content lost under Vulkan.
+#[test]
+fn a_kept_output_enters_by_its_last_use() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+    let mut draw = builder.pass(name_key("draw"));
+    draw.color(view, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    draw.keeps_output();
+    draw.record(Box::new(Nothing));
+    copy(&mut builder, "present", view, out);
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let view = form
+        .resources
+        .iter()
+        .find(|resource| resource.name == name_key("view"))
+        .unwrap_or_else(|| panic!("the view is a resource"));
+    assert_eq!(view.leave, Some(Use::CopySource), "its last use, the copy");
+    let undefined = form.entry_at(position(&form, "draw")).iter().any(|cut| {
+        matches!(
+            cut,
+            FormCut::Layout {
+                from: Layout::Undefined,
+                ..
+            }
+        )
+    });
+    assert!(!undefined, "{:?}", form.entry_at(0));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// The uses of the card of a history hold what both of its layers are used for, and those of an
+/// export what it leaves for. Fault seen failing: the layer of the image before sampled from a
+/// texture made for writes alone, an export read outside from a texture not made to be read.
+#[test]
+fn a_texture_is_made_for_its_leave_and_its_twin_layer() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let history = builder.history(name_key("taa"), &whole(TextureFormat::Rgba16Float), 2);
+    let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+    builder.export_texture(view, Use::CopySource)?;
+    let mut resolve = builder.pass(name_key("resolve"));
+    resolve.previous(history, ReadStage::Compute);
+    resolve.current(history);
+    resolve.record(Box::new(Nothing));
+    clear(&mut builder, "draw", view);
+    clear(&mut builder, "show", out);
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let usage_of = |name: &str| {
+        form.resources
+            .iter()
+            .find_map(|resource| match resource.shape {
+                Some(ResourceShape::Texture { usage, .. }) if resource.name == name_key(name) => {
+                    Some(usage)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name} is sized"))
+    };
+    let taa = usage_of("taa");
+    assert!(taa.contains(TextureUsage::SHADER_READ), "{taa:?}");
+    assert!(taa.contains(TextureUsage::SHADER_WRITE), "{taa:?}");
+    let view = usage_of("view");
+    assert!(view.contains(TextureUsage::COPY_SOURCE), "{view:?}");
+    Ok(())
+}
+
+/// A change of layout between two reads waits for the first read, as a write would: the layout
+/// is rewritten under it. The same toward the layout of the presentation. Fault seen failing: a
+/// texture moved from a read by the fragments to the source of a copy while the fragments still
+/// read it.
+#[test]
+fn a_change_of_layout_waits_like_a_write() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
+    let blurred = builder.texture(name_key("blurred"), &whole(TextureFormat::Rgba8Unorm));
+    clear(&mut builder, "draw", scene);
+    let mut blur = builder.pass(name_key("blur"));
+    blur.sample(scene, ReadStage::Fragment, None);
+    blur.color(blurred, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    blur.record(Box::new(Nothing));
+    let mut both = builder.pass(name_key("both"));
+    both.copy_from(DeclaredResource::Texture(scene));
+    both.copy_from(DeclaredResource::Texture(blurred));
+    both.copy_to(DeclaredResource::Texture(out));
+    both.record(Box::new(Nothing));
+    let form = compiled(
+        builder.finish()?,
+        &CompileInput {
+            order: OrderMode::Declared,
+            ..input(ApiFamily::Vulkan)
+        },
+    )?;
+    let waits = form.entry_at(position(&form, "both")).iter().any(
+        |cut| matches!(cut, FormCut::Stages { before, .. } if before.contains(StageMask::FRAGMENT)),
+    );
+    assert!(waits, "{:?}", form.entry_at(position(&form, "both")));
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let shown = builder.import_texture(
+        name_key("shown"),
+        ImportedTexture::Fixed {
+            texture: TextureId::from_raw(t3dd_base::RawHandle::new(2, core::num::NonZeroU32::MIN)),
+            version: VersionCell::new(),
+        },
+        Use::Sampled(ReadStage::Fragment),
+        Use::Present,
+    );
+    let out = output(&mut builder);
+    copy(&mut builder, "present", shown, out);
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let leaves = form.exit_at(0).iter().any(
+        |cut| matches!(cut, FormCut::Stages { before, .. } if before.contains(StageMask::COPY)),
+    );
+    assert!(leaves, "{:?}", form.exit_at(0));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// A transient that takes bytes held before by two others names neither: its cut of alias
+/// waits for everything before. Fault seen failing: the latest of the two named, the bytes of
+/// the other left unordered.
+#[test]
+fn an_alias_over_two_occupants_names_none() -> Result<(), RenderGraphError> {
+    let half = DeclaredTextureDesc {
+        extent: Extent::OutputScaled { permille: 500 },
+        ..whole(TextureFormat::Rgba8Unorm)
+    };
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let one = builder.texture(name_key("one"), &half);
+    let two = builder.texture(name_key("two"), &half);
+    let middle = builder.texture(name_key("middle"), &half);
+    let big = builder.texture(name_key("big"), &whole(TextureFormat::Rgba16Float));
+    let mut make = builder.pass(name_key("make"));
+    make.color(one, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    make.color(two, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    make.record(Box::new(Nothing));
+    let mut join = builder.pass(name_key("join"));
+    join.sample(one, ReadStage::Fragment, None);
+    join.sample(two, ReadStage::Fragment, None);
+    join.color(middle, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    join.record(Box::new(Nothing));
+    let mut grow = builder.pass(name_key("grow"));
+    grow.sample(middle, ReadStage::Fragment, None);
+    grow.color(big, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    grow.record(Box::new(Nothing));
+    copy(&mut builder, "present", big, out);
+    let form = compiled(
+        builder.finish()?,
+        &CompileInput {
+            order: OrderMode::Declared,
+            ..input(ApiFamily::D3d12)
+        },
+    )?;
+    let placed = |name: &str| {
+        form.resources
+            .iter()
+            .find(|resource| resource.name == name_key(name))
+            .and_then(|resource| resource.placed)
+            .unwrap_or_else(|| panic!("{name} is placed"))
+    };
+    assert!(placed("big").overlaps(placed("one")) && placed("big").overlaps(placed("two")));
+    let alias = form
+        .entry_at(position(&form, "grow"))
+        .iter()
+        .find_map(|cut| match cut {
+            FormCut::Alias { before, after } if *after == 4 => Some(*before),
+            _ => None,
+        });
+    assert_eq!(
+        alias,
+        Some(None),
+        "{:?}",
+        form.entry_at(position(&form, "grow"))
+    );
+    Ok(())
+}
+
+/// A resource that leaves the image after a read carries to its exit the writes made before:
+/// the use outside sees them. Fault seen failing: an export written then read leaves with no
+/// access made visible to its reader outside.
+#[test]
+fn a_resource_read_last_leaves_with_its_writes() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+    builder.export_texture(view, Use::CopySource)?;
+    clear(&mut builder, "draw", view);
+    let mut show = builder.pass(name_key("show"));
+    show.sample(view, ReadStage::Fragment, None);
+    show.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    show.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let carried = form
+        .exit_at(position(&form, "show"))
+        .iter()
+        .any(|cut| match cut {
+            FormCut::Stages {
+                before_access,
+                after_access,
+                ..
+            } => {
+                before_access.contains(AccessMask::COLOR_WRITE)
+                    && after_access.contains(AccessMask::COPY_READ)
+            }
+            _ => false,
+        });
+    assert!(carried, "{:?}", form.exit_at(position(&form, "show")));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// With an arena per output, a transient whose bytes no other one shares carries no cut of
+/// alias; one that shares them does. Fault seen failing: a cut of alias posed for every
+/// transient of an arena that no other output reads.
+#[test]
+fn an_arena_of_its_own_aliases_only_what_overlaps() -> Result<(), RenderGraphError> {
+    let image = CompileInput {
+        arena: ArenaScope::Image,
+        alias: false,
+        ..input(ApiFamily::D3d12)
+    };
+    let form = compiled(chain(ReadStage::Fragment), &image)?;
+    assert!(
+        !form
+            .cuts
+            .iter()
+            .any(|cut| matches!(cut, FormCut::Alias { .. })),
+        "nothing shares its bytes"
+    );
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    let shared = compiled(
+        chain(ReadStage::Fragment),
+        &CompileInput {
+            alias: true,
+            ..image
+        },
+    )?;
+    assert!(replay(&shared).is_empty(), "{:?}", replay(&shared));
+    Ok(())
+}
+
+/// The strict replay says each wrong layout once per pass and resource. Fault seen failing: one
+/// finding per use, a pass that samples two levels said twice.
+#[test]
+fn replay_says_a_wrong_layout_once() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let mips = builder.texture(
+        name_key("chain"),
+        &DeclaredTextureDesc {
+            mips: 4,
+            ..whole(TextureFormat::Rgba16Float)
+        },
+    );
+    let out = output(&mut builder);
+    let mut fill = builder.pass(name_key("fill"));
+    let token = fill.storage_write(mips, ReadStage::Compute);
+    fill.full_write(token.token());
+    fill.record(Box::new(Nothing));
+    let mut read = builder.pass(name_key("read"));
+    for level in 0..2 {
+        read.sample(
+            mips,
+            ReadStage::Compute,
+            Some(SubresourceRange {
+                first_mip: level,
+                mips: 1,
+                first_layer: 0,
+                layers: 1,
+            }),
+        );
+    }
+    read.copy_to(DeclaredResource::Texture(out));
+    read.record(Box::new(Nothing));
+    let mut form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    form.cuts
+        .retain(|cut| !matches!(cut, FormCut::Layout { .. }));
+    let findings = replay(&form);
+    let mut seen = Vec::new();
+    for finding in &findings {
+        assert!(!seen.contains(finding), "{findings:?}");
+        seen.push(*finding);
+    }
+    assert!(!findings.is_empty());
+    Ok(())
+}
+
+/// A declaration of concurrent writes that names no pass is refused. Fault seen failing: the
+/// unknown name dropped, the writes ordered without the author knowing.
+#[test]
+fn concurrent_writes_with_an_unknown_pass_are_refused() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let mut first = builder.pass(name_key("first"));
+    first.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    first.concurrent_writes(name_key("nobody"));
+    first.record(Box::new(Nothing));
+    assert!(matches!(
+        compiled(builder.finish()?, &input(ApiFamily::Metal)),
+        Err(RenderGraphError::UnknownAnchor { .. })
+    ));
+    Ok(())
+}
+
+/// A buffer written in part by its first pass gets no discard: no API reads one on a buffer.
+/// Fault seen failing: a discard of a buffer compiled, then dropped at the binding.
+#[test]
+fn a_buffer_is_never_discarded() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let data = builder.buffer(
+        name_key("data"),
+        &crate::declare::DeclaredBufferDesc { bytes: 4_096 },
+    );
+    let mut write = builder.pass(name_key("write"));
+    write.storage_write_buffer(data, ReadStage::Compute);
+    write.record(Box::new(Nothing));
+    let mut read = builder.pass(name_key("read"));
+    read.storage_read_buffer(data, ReadStage::Compute);
+    read.copy_to(DeclaredResource::Texture(out));
+    read.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    assert!(
+        !form
+            .cuts
+            .iter()
+            .any(|cut| matches!(cut, FormCut::Discard { .. })),
+        "{:?}",
+        form.cuts
+    );
     Ok(())
 }

@@ -234,6 +234,7 @@ impl Rig {
                 order: OrderMode::Memory,
                 cuts: CutsMode::Precise,
                 alias: true,
+                arena: crate::policy::ArenaScope::Device,
                 capacity: [SIDE, SIDE],
                 images_in_flight: 1,
                 budget_bytes: u64::MAX,

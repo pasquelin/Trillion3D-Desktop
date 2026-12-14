@@ -493,7 +493,7 @@ impl OutputImage {
         let recorder = match pass.kind {
             PassKind::Render => device.begin_render(
                 &RenderPassDesc {
-                    colors: &case.colors,
+                    colors: case.colors,
                     depth: case.depth,
                     resumes: false,
                     suspends: false,
@@ -509,7 +509,7 @@ impl OutputImage {
             recorder,
             pass: pass.local,
             name: pass.name,
-            bound: &case.bound,
+            bound: case.bound,
             neutral: self.neutral,
             blocks: self.form.blocks_at(position),
             block_base: self.block_base.load(Ordering::Acquire),

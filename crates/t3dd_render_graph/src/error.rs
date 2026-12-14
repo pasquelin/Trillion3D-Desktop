@@ -65,7 +65,7 @@ pub enum RenderGraphError {
         /// A pass of the cycle.
         pass: NameKey,
     },
-    /// An anchor names no pass of the output.
+    /// An anchor, or a declaration of concurrent writes, names no pass of the output.
     UnknownAnchor {
         /// The pass that carries it.
         pass: NameKey,

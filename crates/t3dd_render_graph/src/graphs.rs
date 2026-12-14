@@ -827,11 +827,14 @@ impl RenderGraphs {
         let group = access.group();
         let device = access.enter().ok_or(RenderGraphError::UnknownOutput)?;
         let policy = self.policy(group);
+        let scope =
+            policy.arena_under(self.settings.arena.map_or(ByPolicy::Auto, ByPolicy::Forced));
         let input = CompileInput {
             api: device.capabilities().profile().column,
             order: self.settings.order,
             cuts: policy.cuts_under(self.settings.cuts.map_or(ByPolicy::Auto, ByPolicy::Forced)),
             alias: self.settings.alias,
+            arena: scope,
             capacity,
             images_in_flight: output.desc.images_in_flight,
             budget_bytes: device.capabilities().profile().memory.budget_bytes,
@@ -846,8 +849,6 @@ impl RenderGraphs {
             None => &NoFootprints,
         };
         let form = compile(&output.sets, &input, footprints)?;
-        let scope =
-            policy.arena_under(self.settings.arena.map_or(ByPolicy::Auto, ByPolicy::Forced));
         let arena_made = self.grow_arena(&device, &access, &form, scope)?;
         let arena = self
             .arenas

@@ -12,7 +12,7 @@ use crate::error::RenderGraphError;
 use crate::record::PassRecord;
 
 /// Levels and layers a use touches, as one interval of each: a use of one level of a texture of
-/// twelve costs one interval, never a table of the size of the texture (RDG-F16).
+/// twelve costs one interval, never a table of the size of the texture (§3.8, step 2).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Interval {
     /// The first level and the level past the last.
@@ -27,6 +27,14 @@ impl Interval {
         mips: [0, u32::MAX],
         layers: [0, u32::MAX],
     };
+
+    /// The levels and layers a texture of `mips` levels and `layers` layers has.
+    pub(crate) const fn real(mips: u32, layers: u32) -> Self {
+        Self {
+            mips: [0, mips],
+            layers: [0, layers],
+        }
+    }
 
     /// The interval of `range`; the whole resource for `None`.
     pub(crate) fn of(range: Option<SubresourceRange>) -> Self {
@@ -113,6 +121,10 @@ pub(crate) struct GraphResource {
     pub(crate) enter: Use,
     pub(crate) leave: Option<Use>,
     pub(crate) role: ResourceRole,
+    /// Whether it leaves the graph for a use outside it: an import, an export, a history. What a
+    /// pass keeping its output writes without an export stays in the graph from one image to the
+    /// next: its leave is its last use (`settle_kept`).
+    pub(crate) exits: bool,
 }
 
 /// A use of a pass.
@@ -238,6 +250,7 @@ impl Graph {
                     enter: resource.enter,
                     leave: resource.leave,
                     role,
+                    exits: resource.leave.is_some(),
                 });
             }
             for (local, pass) in set.passes.iter().enumerate() {
@@ -294,11 +307,15 @@ impl Graph {
             }
         }
         for (pass, with) in concurrent {
-            if let Some(found) = graph.pass_named(with) {
-                for (one, other) in [(pass, found), (found, pass)] {
-                    if let Some(entry) = graph.pass_mut(one) {
-                        push_once(&mut entry.concurrent, other);
-                    }
+            let found = graph
+                .pass_named(with)
+                .ok_or(RenderGraphError::UnknownAnchor {
+                    pass: graph.name_of(pass),
+                    anchor: with,
+                })?;
+            for (one, other) in [(pass, found), (found, pass)] {
+                if let Some(entry) = graph.pass_mut(one) {
+                    push_once(&mut entry.concurrent, other);
                 }
             }
         }
@@ -317,6 +334,36 @@ impl Graph {
             }
         }
         Ok(graph)
+    }
+
+    /// Gives each resource kept by a pass that keeps its output, and exported by none, the use
+    /// it leaves each image with: its last use in `order`. It enters the next image as that use
+    /// left it, never as a content undefined that a change of layout would throw away.
+    pub(crate) fn settle_kept(&mut self, order: &[u32]) {
+        for (index, resource) in self.resources.iter_mut().enumerate() {
+            if resource.role != ResourceRole::Kept || resource.leave.is_some() {
+                continue;
+            }
+            let rank = rank(index);
+            let last = order.iter().rev().find_map(|&pass| {
+                let entry = self.passes.get(to_index(pass))?;
+                self.uses
+                    .get(entry.uses.clone())?
+                    .iter()
+                    .rev()
+                    .find(|used| used.resource == rank)
+            });
+            resource.leave = last.map(|used| used.kind.as_use());
+        }
+    }
+
+    /// The twin of the resource `resource`: the layer of this image of a history whose layer of
+    /// the image before it is, declared right after it.
+    pub(crate) fn twin_of(&self, resource: u32) -> Option<u32> {
+        match self.resource(resource)?.origin {
+            ResourceOrigin::HistoryPrevious(..) => Some(resource.saturating_add(1)),
+            _ => None,
+        }
     }
 
     /// The pass named `name`.
@@ -498,7 +545,7 @@ impl Graph {
     }
 
     /// Step 3: the passes whose results reach no root are culled, and said with the first
-    /// resource they write (CL-16: never in silence).
+    /// resource they write: never in silence (§3.8, step 3).
     pub(crate) fn cull(&mut self) {
         let passes = self.passes.len();
         // The writers each pass reads from: the edges `readers` turned around once, rather than

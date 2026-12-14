@@ -111,6 +111,7 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
             order: OrderMode::Declared,
             cuts: CutsMode::Precise,
             alias: true,
+            arena: crate::policy::ArenaScope::Device,
             capacity: [8, 8],
             images_in_flight: 2,
             budget_bytes: u64::MAX,

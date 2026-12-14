@@ -11,7 +11,7 @@ use std::sync::Arc;
 use t3dd_base::NameKey;
 use t3dd_gpu::{
     AccessMask, BufferId, Layout, LoadAction, PipelineId, StageMask, StoreAction, SubresourceRange,
-    TextureFormat, TextureId,
+    TextureFormat, TextureId, TextureUsage,
 };
 
 use crate::error::RenderGraphError;
@@ -246,6 +246,23 @@ impl Use {
     }
 }
 
+impl Use {
+    /// What a texture must be made for to serve the use.
+    pub(crate) const fn texture_usage(self) -> TextureUsage {
+        match self {
+            Self::Sampled(_) | Self::StorageRead(_) => TextureUsage::SHADER_READ,
+            Self::StorageWrite(_) => TextureUsage::SHADER_WRITE,
+            Self::StorageReadWrite(_) => TextureUsage::SHADER_READ.with(TextureUsage::SHADER_WRITE),
+            Self::Color | Self::DepthRead | Self::DepthWrite => TextureUsage::RENDER_TARGET,
+            Self::CopySource => TextureUsage::COPY_SOURCE,
+            Self::CopyDest => TextureUsage::COPY_DESTINATION,
+            Self::IndirectArgs | Self::VertexIndex | Self::Present | Self::Undefined => {
+                TextureUsage::NONE
+            }
+        }
+    }
+}
+
 /// What a use does to its resource, as the compilation reads it: its stages, its accesses, the
 /// layout it needs, whether it reads the content before, whether it writes, and whether its write
 /// covers the whole resource (what initializes a resource after an alias, §3.10).
@@ -373,6 +390,32 @@ impl UseKind {
         }
     }
 
+    /// The use outside the graph that leaves the resource as this use does: its stages, its
+    /// accesses and its layout.
+    pub(crate) const fn as_use(self) -> Use {
+        match self {
+            Self::Sample(stage) => Use::Sampled(stage),
+            Self::StorageRead(stage) => Use::StorageRead(stage),
+            Self::StorageWrite(stage) => Use::StorageWrite(stage),
+            Self::StorageReadWrite(stage) => Use::StorageReadWrite(stage),
+            Self::Color { .. } | Self::LocalRead => Use::Color,
+            Self::Depth { writes: true, .. } => Use::DepthWrite,
+            Self::Depth { writes: false, .. } => Use::DepthRead,
+            Self::IndirectArgs => Use::IndirectArgs,
+            Self::VertexIndex => Use::VertexIndex,
+            Self::CopyFrom => Use::CopySource,
+            Self::CopyTo => Use::CopyDest,
+        }
+    }
+
+    /// What a texture must be made for to serve the use.
+    pub(crate) const fn texture_usage(self) -> TextureUsage {
+        match self {
+            Self::LocalRead => TextureUsage::SHADER_READ,
+            other => other.as_use().texture_usage(),
+        }
+    }
+
     /// Whether the use makes its pass a render pass: a target.
     pub(crate) const fn is_target(self) -> bool {
         matches!(self, Self::Color { .. } | Self::Depth { .. })
@@ -385,7 +428,7 @@ impl UseKind {
 }
 
 /// The kind of a pass, never declared: a render pass when it has a target, a copy when it only
-/// copies, a compute pass otherwise (§3.6, against CL-1).
+/// copies, a compute pass otherwise (§3.6: never declared apart).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PassKind {
     /// It draws into targets.

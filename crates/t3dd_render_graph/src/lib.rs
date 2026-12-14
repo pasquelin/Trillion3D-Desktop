@@ -97,7 +97,7 @@ pub mod codes {
         pub CONFLICTING_USES = "render_graph.conflicting_uses";
         /// The passes and their anchors form a cycle.
         pub CYCLE = "render_graph.cycle";
-        /// An anchor names no pass of the output.
+        /// An anchor, or a declaration of concurrent writes, names no pass of the output.
         pub UNKNOWN_ANCHOR = "render_graph.unknown_anchor";
         /// An import entering without content whose first pass reads it.
         pub IMPORT_MISMATCH = "render_graph.import_mismatch";

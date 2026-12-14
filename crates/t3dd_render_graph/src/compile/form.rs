@@ -12,8 +12,9 @@ use crate::compile::cuts::{Cuts, FormCut};
 use crate::compile::graph::{Graph, Interval, ResourceRole};
 use crate::compile::memory::{CLASSES, Lives, Placed, Placement, Sizes, align_up};
 use crate::compile::order::Order;
-use crate::compile::{BOUNDS, CompileInput, CutsMode, ResourceShape, rank, to_index};
+use crate::compile::{BOUNDS, CompileInput, ResourceShape, rank, to_index};
 use crate::declare::{PassFlags, PassKind, ResourceOrigin, Use, UseAccess, UseKind};
+use crate::policy::ArenaScope;
 use crate::record::PassRecord;
 
 /// A pass of a form, at its position in the order of submission.
@@ -95,6 +96,8 @@ pub(crate) struct FormResource {
     pub(crate) origin: ResourceOrigin,
     pub(crate) enter: Use,
     pub(crate) leave: Option<Use>,
+    /// Whether it leaves the graph for a use outside it.
+    pub(crate) exits: bool,
     pub(crate) placed: Option<Placed>,
     /// Its shape on the card, for a resource the graph makes.
     pub(crate) shape: Option<ResourceShape>,
@@ -105,7 +108,8 @@ pub(crate) struct FormResource {
 /// The compiled form of an output: what every image of it reads, made once.
 pub struct CompiledRenderGraph {
     pub(crate) api: ApiFamily,
-    pub(crate) cuts_mode: CutsMode,
+    /// The scope of the arena its transients are placed in.
+    pub(crate) scope: ArenaScope,
     pub(crate) passes: Vec<FormPass>,
     pub(crate) uses: Vec<FormUse>,
     pub(crate) resources: Vec<FormResource>,
@@ -169,7 +173,7 @@ impl CompiledRenderGraph {
         let position_of = |pass: u32| positions.get(to_index(pass)).copied().flatten();
         let mut form = Self {
             api: input.api,
-            cuts_mode: input.cuts,
+            scope: input.arena,
             passes: Vec::with_capacity(order.len()),
             uses: Vec::new(),
             resources: Vec::with_capacity(graph.resources.len()),
@@ -266,6 +270,7 @@ impl CompiledRenderGraph {
                 origin: resource.origin,
                 enter: resource.enter,
                 leave: resource.leave,
+                exits: resource.exits,
                 placed: placement.slots.get(index).copied().flatten(),
                 shape: sizes.shapes.get(index).copied().flatten(),
                 life: lives.get(index).copied().flatten(),
@@ -292,16 +297,6 @@ impl CompiledRenderGraph {
             })
             .max()
             .unwrap_or(1)
-    }
-
-    /// The API it was compiled for.
-    pub fn api(&self) -> ApiFamily {
-        self.api
-    }
-
-    /// The mode of the cuts it was compiled with.
-    pub fn cuts_mode(&self) -> CutsMode {
-        self.cuts_mode
     }
 
     /// Every pipeline its passes declare: what the pipelines prepare at the loading (§3.6, D6).
