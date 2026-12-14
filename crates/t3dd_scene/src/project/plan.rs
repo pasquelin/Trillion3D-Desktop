@@ -260,10 +260,8 @@ impl ProjectionPlan {
             t3dd_journal::journal!(
                 warn,
                 "scene",
-                t3dd_base::joined_text!(
-                    codes::COMPONENT_NOT_PROJECTED.as_str(),
-                    ": {} components left out of the projection: of a type without a starting value, or of a type of link"
-                ),
+                code = codes::COMPONENT_NOT_PROJECTED,
+                "{} components left out of the projection: of a type without a starting value, or of a type of link",
                 self.excluded
             );
         }

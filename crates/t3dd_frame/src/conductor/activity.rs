@@ -1149,10 +1149,8 @@ impl OutputActivity {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                t3dd_base::joined_text!(
-                    codes::ACTIVITY_HOLDERS_FULL.as_str(),
-                    ": every place of activity of the output stage {} is taken ({}); the module {} draws by its requests"
-                ),
+                code = codes::ACTIVITY_HOLDERS_FULL,
+                "every place of activity of the output stage {} is taken ({}); the module {} draws by its requests",
                 self.stage,
                 activity.places.len(),
                 text_of(self.module)

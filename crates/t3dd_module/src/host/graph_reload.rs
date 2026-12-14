@@ -136,8 +136,8 @@ impl ModuleHost {
             Some(track) => t3dd_journal::journal!(
                 error,
                 "module",
-                "{}: the graph of steps of the world of the track {} was refused ({}); the values that wait for it, and the common values, keep waiting until a wait of that world, or a common value it reads, moves and builds it again",
-                codes::WORLD_GRAPHS_REFUSED.as_str(),
+                code = codes::WORLD_GRAPHS_REFUSED,
+                "the graph of steps of the world of the track {} was refused ({}); the values that wait for it, and the common values, keep waiting until a wait of that world, or a common value it reads, moves and builds it again",
                 track.to_raw(),
                 code.as_str()
             ),
@@ -343,8 +343,8 @@ fn say_not_held(track: TrackId, begins: bool) {
     t3dd_journal::journal!(
         warn,
         "module",
-        "{}: a value of the world of the track {} waits for its graph of steps ({}), which the host of the modules does not hold: it keeps waiting",
-        codes::WORLD_GRAPH_NOT_HELD.as_str(),
+        code = codes::WORLD_GRAPH_NOT_HELD,
+        "a value of the world of the track {} waits for its graph of steps ({}), which the host of the modules does not hold: it keeps waiting",
         track.to_raw(),
         if begins { "begins or changes" } else { "ends" }
     );
