@@ -110,12 +110,9 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
         Shelf::Indivisible => {
             // A worker of service takes it at once; without any, an attached participant takes it
             // between two runs only: woken now when no run is open, by the close of the last run
-            // otherwise. Without a worker of service, the token pushed, a barrier, then the look
-            // at the runs, as the close has between its write and its look; with one, no barrier
-            // here: `notify` has its own.
-            if shared.family_size(Family::Service) == 0 {
-                core::sync::atomic::fence(Ordering::SeqCst);
-            }
+            // otherwise. The token pushed, a barrier, then the look at the runs, as the close has
+            // between its write and its look.
+            core::sync::atomic::fence(Ordering::SeqCst);
             if super::take::indivisible_takeable(shared) {
                 notify(shared, Family::Service, start);
             }
