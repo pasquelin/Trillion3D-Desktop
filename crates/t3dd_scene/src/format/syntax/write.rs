@@ -16,13 +16,6 @@ use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::tree::{ObjectNode, SourceTree, Table, TableKind};
 use crate::format::syntax::value::{NONE, to_u32};
 
-/// Fixed (format): the first constant of the mixing of an identity into its shard, so that a
-/// file never changes shard from one version of the engine to the next.
-const SHARD_MIX_A: u64 = 0xbf58_476d_1ce4_e5b9;
-
-/// Fixed (format): the second constant of the mixing into a shard.
-const SHARD_MIX_B: u64 = 0x94d0_49bb_1331_11eb;
-
 /// Fixed (format): the turn that folds the session part of an identity onto its rank before
 /// the mixing, half the bits of a part.
 const SHARD_FOLD_TURN: u32 = u64::BITS / 2;
@@ -110,13 +103,9 @@ pub fn shard_of(id: StableId, shard_count: u32) -> u32 {
         shard_count.is_power_of_two(),
         "a count of shards is a power of two"
     );
-    // The two halves of the 128 bits, folded.
-    let mut x = id.rank() ^ id.session_part().rotate_left(SHARD_FOLD_TURN);
-    x ^= x >> 30;
-    x = x.wrapping_mul(SHARD_MIX_A);
-    x ^= x >> 27;
-    x = x.wrapping_mul(SHARD_MIX_B);
-    x ^= x >> 31;
+    // The two halves of the 128 bits, folded, then mixed by the finaliser of the one mixer of
+    // the foundation: the bits the format fixed (`shards_keep_the_bits_of_the_format`).
+    let x = t3dd_base::mix::finalize(id.rank() ^ id.session_part().rotate_left(SHARD_FOLD_TURN));
     // A count of zero gives a mask of zero: every object goes to the first shard.
     let mask = u64::from(shard_count.next_power_of_two() - 1);
     u32::try_from(x & mask).unwrap_or_default()
@@ -409,5 +398,27 @@ mod tests {
             .map(|rank| shard_of(StableId::from_parts(7, rank), 16))
             .collect();
         assert_eq!(spread.len(), 16);
+    }
+
+    /// The shard of an identity is fixed by the format: these bits, the same from one version of
+    /// the engine to the next, whatever mixer computes them. Fault seen failing: a change of the
+    /// mixing that moves every object of every document laid out in shards to another file.
+    #[test]
+    fn shards_keep_the_bits_of_the_format() {
+        // Fixed (test): the widest count a mask of 31 bits takes, every bit of the mixing seen.
+        const WIDE: u32 = 1 << 31;
+        for (session, rank, shard) in [
+            (0x1f2c_4a1b_7e3d_5f60, 0x2a, 0x4ce3_cb51),
+            (7, 0, 0x7be1_b32b),
+            (7, 1, 0x2fae_ea3a),
+            (0, 0, 0),
+            (u64::MAX, 0x1234_5678_9abc_def0, 0x225a_beab),
+        ] {
+            assert_eq!(
+                shard_of(StableId::from_parts(session, rank), WIDE),
+                shard,
+                "{session:x} {rank:x}"
+            );
+        }
     }
 }

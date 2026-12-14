@@ -50,6 +50,8 @@ t3dd_module = { path = "../t3dd_module" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings", default-features = false }
 t3dd_tasks = { path = "../t3dd_tasks" }
+# The folder of the engine in the folder of run of the person, where the link announces itself.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
 mio = { workspace = true }
 serde_json = { workspace = true }
 

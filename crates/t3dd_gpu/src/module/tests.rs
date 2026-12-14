@@ -10,9 +10,7 @@ use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
-use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TickIndex, TrackId,
-};
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, MonotonicClock, TickIndex, TrackId};
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
 use t3dd_ecs::test_support::test_world;
@@ -115,7 +113,7 @@ static DIRECTORY: &[KnownModule] = &[];
 /// The entry of the generated list for `module`, under the name `gpu`.
 pub(crate) const fn present(module: &'static GpuModule) -> PresentModule {
     PresentModule::new(
-        ModuleName("gpu"),
+        crate::MODULE_NAME,
         &[],
         HostSet::of(&[HostKind::Game]),
         module,
@@ -321,7 +319,7 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
         assert_eq!(
-            host.board().state_of("gpu"),
+            host.board().state_of(crate::MODULE_NAME.0),
             Some(ModuleState::On),
             "{choice}"
         );
@@ -482,7 +480,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     });
     for _ in 0..5 {
         serve_point(&mut host, &mut ctx);
-        assert_eq!(host.board().state_of("gpu"), blocked);
+        assert_eq!(host.board().state_of(crate::MODULE_NAME.0), blocked);
     }
     assert!(ctx.world.resource::<GpuState>().is_err());
     assert!(given(&host).is_empty());
@@ -494,12 +492,12 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert!(serve_until(&mut host, &mut ctx, |host| {
-        host.board().state_of("gpu") == Some(ModuleState::On)
+        host.board().state_of(crate::MODULE_NAME.0) == Some(ModuleState::On)
     }));
     assert_eq!(ARRIVING_MADE.load(Ordering::Relaxed), 1);
     assert_eq!(ARRIVING_LISTED.load(Ordering::Relaxed), 2);
     assert_eq!(status(ctx.world)?.adapter, "id:1f");
-    assert_eq!(given(&host), ["gpu"]);
+    assert_eq!(given(&host), [crate::MODULE_NAME.0]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -621,7 +619,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(
-        host.board().state_of("gpu"),
+        host.board().state_of(crate::MODULE_NAME.0),
         Some(ModuleState::Blocked {
             capability: ADAPTER_CAPABILITY
         })
@@ -890,7 +888,10 @@ fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
         t3dd_ecs::codes::UNKNOWN_TYPE.as_str()
     );
     assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
-    assert_eq!(host.board().state_of("gpu"), Some(ModuleState::Off));
+    assert_eq!(
+        host.board().state_of(crate::MODULE_NAME.0),
+        Some(ModuleState::Off)
+    );
     assert!(world.resource::<GpuState>().is_err());
     assert!(given(&host).is_empty());
     scheduler.stop();
@@ -1055,7 +1056,7 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(
-        host.board().state_of("gpu"),
+        host.board().state_of(crate::MODULE_NAME.0),
         Some(ModuleState::Blocked {
             capability: "gpu.adapter"
         })
@@ -1114,7 +1115,10 @@ fn gpu_off_costs_nothing() -> Outcome {
     // layer is opened by a backend or its device, so none either), no thread asked of the
     // scheduler, no state in the world, no capability, no fact.
     assert_eq!(counted.count_total, 0);
-    assert_eq!(host.board().state_of("gpu"), Some(ModuleState::Off));
+    assert_eq!(
+        host.board().state_of(crate::MODULE_NAME.0),
+        Some(ModuleState::Off)
+    );
     assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.thread_list().len(), threads);
     assert!(ctx.world.resource::<GpuState>().is_err());
@@ -1134,7 +1138,10 @@ fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     // Installed, not blocked; no backend made, no device; the capability withheld.
-    assert_eq!(host.board().state_of("gpu"), Some(ModuleState::On));
+    assert_eq!(
+        host.board().state_of(crate::MODULE_NAME.0),
+        Some(ModuleState::On)
+    );
     assert_eq!(HEADLESS_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(status(ctx.world)?.state, "off");
     assert!(given(&host).is_empty());
@@ -1590,7 +1597,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     }
     // Switched off at the gate too: the gate lets the five through, and each gives the same
     // text, never the answer of the gate, which knows nothing of a switch-on that failed.
-    registry.set_module_on("gpu", false);
+    registry.set_module_on(crate::MODULE_NAME.0, false);
     for (name, args) in every {
         let refused = gate.answer(ctx.world, CallRequest::json(name, args))?;
         assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
@@ -1678,7 +1685,7 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     assert_eq!(called.error_code(), Some(t3dd_command::codes::MODULE_OFF));
     assert_eq!(refusal_of(&dry), refusal_of(&called));
     // Off at the gate too: the same, the text of the module still.
-    registry.set_module_on("gpu", false);
+    registry.set_module_on(crate::MODULE_NAME.0, false);
     let (gated, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
     assert_eq!(refusal_of(&gated), refusal_of(&called));
     assert_eq!(refusal_of(&dry), refusal_of(&called));
@@ -2044,7 +2051,7 @@ mod objects_served {
             builder.declare_keys(keyed.name, &keyed.keys);
         }
         for set in declared.setting_sets() {
-            builder.add_set(ModuleName("gpu"), set)?;
+            builder.add_set(crate::MODULE_NAME, set)?;
         }
         let (registry, _) = builder.freeze()?;
         Ok(test_settings_service(registry, TEST_SAVES_SOURCE))

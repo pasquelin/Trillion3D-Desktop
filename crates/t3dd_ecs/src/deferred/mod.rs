@@ -74,6 +74,16 @@ pub use reduce::{PairwiseSum, ReduceInOrder, pairwise, pairwise_present};
 pub(crate) use writer::HeldEvents;
 pub use writer::{DeferredWriter, EntityTarget, PendingRange, QueryFilter};
 
+// The names the journal lines of a refused change start with, each said from more than one place.
+
+/// Fixed (format): the name of the line of a value whose reference to an entity lies deeper than
+/// a path to a field can name.
+pub(crate) const VALUE_REFUSED_LINE: &str = "world.value_refused";
+/// Fixed (format): the name of the line of a stable identity already held.
+pub(crate) const IDENTITY_REFUSED_LINE: &str = "world.identity_refused";
+/// Fixed (format): the name of the line of a write of an entity of another machine.
+pub(crate) const AUTHORITY_REFUSED_LINE: &str = "world.authority_refused";
+
 /// The size of the cache of the deferred writer, for the test of its build setting.
 #[cfg(test)]
 pub(crate) use writer::CACHED_TYPES;

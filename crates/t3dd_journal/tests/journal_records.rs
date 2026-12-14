@@ -150,6 +150,34 @@ fn a_record_under_a_code_reads_as_its_text_written_whole() {
     assert_eq!(messages, ["test.came_late: 2 files late"; 2]);
 }
 
+/// The name the test of the form with a line name writes its line under: no declared code.
+const LINE_NAME: &str = "test.came_early";
+
+#[test]
+fn a_record_under_a_line_name_reads_as_its_text_written_whole() {
+    journal!(
+        warn,
+        "test.records.lined",
+        line = LINE_NAME,
+        "{} files early",
+        3_u32
+    );
+    journal!(
+        warn,
+        "test.records.lined",
+        "test.came_early: {} files early",
+        3_u32
+    );
+    settle();
+    let seen = read_channel("test.records.lined");
+    let messages: Vec<&str> = seen
+        .records
+        .iter()
+        .map(|seen| seen.message.as_str())
+        .collect();
+    assert_eq!(messages, ["test.came_early: 3 files early"; 2]);
+}
+
 #[test]
 fn values_are_not_evaluated_when_left_out() {
     static EVALUATED: AtomicU32 = AtomicU32::new(0);

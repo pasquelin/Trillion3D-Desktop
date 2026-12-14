@@ -18,9 +18,10 @@ use crate::{builder, file, file_origin, freeze, key, names, swap_in, value};
 use t3dd_settings::test_support::{interned, session_write};
 
 /// The path of the file for all the projects in the tests.
-const GLOBAL: &str = "user:t3dd/all-projects.toml";
+const GLOBAL: &str =
+    t3dd_base::joined_text!("user:", t3dd_settings::commands::ALL_PROJECTS_FILE_PATH);
 /// The path of the file of the project.
-const PROJECT: &str = "project:settings/project.toml";
+const PROJECT: &str = t3dd_base::joined_text!("project:", t3dd_settings::PROJECT_FILE);
 
 /// The profiles of the shadow budget, in a file of the engine: `low` gives two cascades and a
 /// soft edge.

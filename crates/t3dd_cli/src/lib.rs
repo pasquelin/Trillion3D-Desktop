@@ -34,6 +34,7 @@ mod stop;
 mod terminal;
 
 pub use entry::run;
+pub use http::{tool_announcement_file_name, tool_token_file_name};
 pub use terminal::{cli_tree, leak_catalog};
 
 /// Fixed (format): the channel of the journal of the tool.

@@ -299,6 +299,10 @@ pub(crate) const fn blocked(capability: &'static str) -> GpuError {
 /// each call that may meet them says them itself (`MetalDevice::table_full`,
 /// `MetalDevice::wait_refusal`, the queues of the opening, `MetalDevice::pool_refusal`); the
 /// forms here are what is left without a caller's word, and name no value.
+///
+/// The boundary gives each code as its constant of `t3dd_gpu_words::codes` (`docs/design/gpu.md`
+/// amendment 68): those the layer declares, and those of the boundary alone, declared there once
+/// outside the registry of the layer, each turned here into an error of the layer.
 pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
     use bridge::BridgeError as B;
     match error {
@@ -404,12 +408,11 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::ArtifactUnsealed => GpuError::InvalidDescription {
             reason: "bytes of a shader outside their seal",
         },
-        // The capability named is the first the device lacks, by its name in the table of the
-        // paths (the boundary's names are held equal to it, `bridge_codes.rs`); the set is never
-        // empty when the boundary refuses.
-        B::ArtifactNeedsUnsupported { missing, .. } => match missing.names().next() {
-            Some(capability) => GpuError::PathBlocked {
-                capability,
+        // The capability named is the first the device lacks, by the name of its path (the
+        // boundary names each by its `PathId`); the set is never empty when the boundary refuses.
+        B::ArtifactNeedsUnsupported { missing, .. } => match missing.paths().next() {
+            Some(path) => GpuError::PathBlocked {
+                capability: path.name(),
                 reason: "an artifact needs what the device does not carry",
             },
             None => GpuError::InvalidDescription {

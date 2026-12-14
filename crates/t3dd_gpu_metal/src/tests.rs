@@ -449,15 +449,10 @@ fn readback_slots_start_on_the_texture_copy_step() {
     // The step of the rows of a reading, as the recording computes it from the public limits:
     // the least common multiple of the step of the slices of the upload ring and of the step of
     // the rows of a copy of texels, each one at least.
-    let (upload, rows) = (
-        u64::from(limits.upload_align_bytes.max(1)),
-        u64::from(limits.copy_row_pitch_align_bytes.max(1)),
-    );
-    let (mut divisor, mut rest) = (upload, rows);
-    while rest != 0 {
-        (divisor, rest) = (rest, divisor % rest);
-    }
-    let row = texel.next_multiple_of(upload / divisor * rows);
+    let row = texel.next_multiple_of(t3dd_math::integer::steps_multiple(
+        limits.upload_align_bytes.max(1),
+        limits.copy_row_pitch_align_bytes.max(1),
+    ));
     let ring = card
         .device
         .create_readback_ring(SLOTS as u32, row + texel)

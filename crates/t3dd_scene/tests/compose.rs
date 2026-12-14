@@ -2745,7 +2745,12 @@ fn a_detachment_over_an_object_held_is_refused() -> Outcome {
         Err(codes::DETACH_HELD)
     );
     let text = ComposeError::DetachHeld(tag).to_string();
-    assert!(text.starts_with("scene.detach_held: ") && text.contains("root"));
+    let head = format!(
+        "{}{}",
+        t3dd_scene::compose::codes::DETACH_HELD,
+        t3dd_base::CODE_SEPARATOR
+    );
+    assert!(text.starts_with(&head) && text.contains("root"));
     Ok(())
 }
 

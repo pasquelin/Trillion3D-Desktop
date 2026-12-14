@@ -195,10 +195,12 @@ pub mod defaults {
     ];
     /// Setting default (persist.backup_dir): the folder under the folder of data of the user
     /// that holds the kept copies.
-    pub const BACKUP_SUBDIR: &str = "t3dd/backup";
+    pub const BACKUP_SUBDIR: &str =
+        t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/backup");
     /// Setting default (job.checkpoint_dir): the folder under the folder of data of the user
     /// that holds the checkpoints of jobs.
-    pub const CHECKPOINT_SUBDIR: &str = "t3dd/jobs";
+    pub const CHECKPOINT_SUBDIR: &str =
+        t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/jobs");
 }
 
 /// The names of the settings this crate names, which the facade declares (`t3dd_settings`

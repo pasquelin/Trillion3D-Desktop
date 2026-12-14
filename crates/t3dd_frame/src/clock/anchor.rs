@@ -74,7 +74,7 @@ impl SimStep {
     /// A step of `duration_ns`: a step of the variable mode.
     pub fn of_duration(duration_ns: u64) -> Self {
         // Exact below 2⁵³ ns (104 days), the nearest value above.
-        let seconds_f64 = duration_ns as f64 / NS_PER_SECOND as f64;
+        let seconds_f64 = t3dd_base::seconds_from_nanoseconds(duration_ns);
         Self {
             duration_ns,
             // Narrowed to the nearest single-precision value.

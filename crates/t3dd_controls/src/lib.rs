@@ -25,3 +25,7 @@ mod public_surface_tests;
 
 #[cfg(test)]
 mod module_tests;
+
+/// Fixed (format): the name of the module, as its manifest declares it: the one its sets are
+/// frozen under, and the one the editor puts in force.
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("controls");

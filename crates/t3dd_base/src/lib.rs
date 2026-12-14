@@ -24,13 +24,18 @@ mod args;
 mod build_setting;
 mod choice_table;
 mod error;
+pub mod exit_status;
 mod extension;
 mod field_path;
 mod flags;
+mod fnv;
 mod handle;
 mod id;
+mod integer;
+mod json_file;
 mod label;
 mod message;
+pub mod mix;
 mod module;
 pub mod noise;
 mod panic_text;
@@ -64,17 +69,22 @@ pub use extension::{
     ExtensionApiVersion, ExtensionTrust,
 };
 pub use field_path::{FIELD_PATH_BYTES, FieldPath, FieldPathFull, FieldPathSteps};
+pub use fnv::Fnv;
 pub use handle::{RAW_HANDLE_TEXT_BYTES, RawHandle};
 pub use id::{
     ASSET_ID_TEXT_BYTES, AssetId, DisplayKey, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,
     STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
+pub use integer::{greatest_common_divisor_u32, greatest_common_divisor_u64};
+pub use json_file::{JSON_EXTENSION, JSON_EXTENSION_NAME};
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
     NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_dotted_name,
     is_name_segment, name_distance, same_text,
 };
-pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
+pub use message::{
+    BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
+};
 pub use module::{
     FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
     LoadFingerprint, ModuleName, ShippedOutput,
@@ -92,8 +102,8 @@ pub use time::{
 };
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
 pub use units::{
-    GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE, US_PER_SECOND,
-    processing_units_seen,
+    GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE, US_PER_MS,
+    US_PER_SECOND, nanoseconds_from_seconds, processing_units_seen, seconds_from_nanoseconds,
 };
 pub use wall::{
     TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,

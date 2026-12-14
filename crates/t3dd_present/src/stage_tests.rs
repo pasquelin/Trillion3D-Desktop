@@ -15,8 +15,7 @@ use crate::settings::PresentBaseSettings;
 
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos,
-    Rate, TrackId,
+    HostKind, HostProfile, HostSet, KnownModule, MonotonicClock, NanoDuration, Nanos, Rate, TrackId,
 };
 use t3dd_command::test_support::{Heard, test_registry_builder};
 use t3dd_command::{Capabilities, HostFacts};
@@ -55,8 +54,12 @@ use crate::tests::{
 
 /// The module `gpu` on the reference backend alone.
 static GPU: GpuModule = GpuModule::new(&[], Some(t3dd_gpu::reference::REFERENCE_REALIZATION));
-static PRESENT_GPU: PresentModule =
-    PresentModule::new(ModuleName("gpu"), &[], HostSet::of(&[HostKind::Game]), &GPU);
+static PRESENT_GPU: PresentModule = PresentModule::new(
+    t3dd_gpu::MODULE_NAME,
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &GPU,
+);
 /// The module `gpu` on the reference backend whose adapter the listing says drives the display of
 /// the tests.
 static GPU_OF_THE_DISPLAY: GpuModule = GpuModule::new(
@@ -67,7 +70,7 @@ static GPU_OF_THE_DISPLAY: GpuModule = GpuModule::new(
     }),
 );
 static PRESENT_GPU_OF_THE_DISPLAY: PresentModule = PresentModule::new(
-    ModuleName("gpu"),
+    t3dd_gpu::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game]),
     &GPU_OF_THE_DISPLAY,
@@ -107,8 +110,8 @@ fn drives_the_display_of_the_tests(
     Ok(Box::new(DrivesTheDisplay(inner)))
 }
 static PRESENT_PRESENT: PresentModule = PresentModule::new(
-    ModuleName("present"),
-    &["gpu"],
+    crate::MODULE_NAME,
+    &[t3dd_gpu::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game]),
     &crate::module::MODULE,
 );
@@ -166,7 +169,7 @@ fn present_settings() -> SettingsService {
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Headless);
     for set in crate::module::SETTING_SETS {
         builder
-            .add_set(ModuleName("present"), set)
+            .add_set(crate::MODULE_NAME, set)
             .unwrap_or_else(|error| panic!("the settings: {error}"));
     }
     let (registry, _) = builder
@@ -324,7 +327,7 @@ impl Bench {
             clock,
         };
         test_support::prepare(&mut host, &scheduler, &commands, &given, &|name| {
-            setup.present_on || name.0 != "present"
+            setup.present_on || name != crate::MODULE_NAME
         })
         .unwrap_or_else(|error| panic!("the preparation: {error}"));
         let mut types = types_of(&host);
@@ -772,7 +775,7 @@ impl Bench {
             .host
             .board()
             .request(
-                "present",
+                crate::MODULE_NAME.0,
                 Switch {
                     sense,
                     admin: true,
@@ -781,7 +784,7 @@ impl Bench {
             )
             .unwrap_or_else(|error| panic!("the switch: {error}"));
         assert!(
-            self.until(|bench| bench.host.board().state_of("present") == Some(state)),
+            self.until(|bench| bench.host.board().state_of(crate::MODULE_NAME.0) == Some(state)),
             "present switched"
         );
     }
@@ -823,9 +826,9 @@ fn present_adds_its_stage_through_the_board() {
             .output_of(window)
             .is_some_and(|(stage, _)| stage.is_some())),
         "the stage added: {:?} {} {:?}",
-        bench.host.board().state_of("present"),
+        bench.host.board().state_of(crate::MODULE_NAME.0),
         bench.status(),
-        bench.host.board().state_of("gpu")
+        bench.host.board().state_of(t3dd_gpu::MODULE_NAME.0)
     );
     let presented = bench.presented(window, IMAGES);
     assert!(presented, "its images presented: {}", bench.status());

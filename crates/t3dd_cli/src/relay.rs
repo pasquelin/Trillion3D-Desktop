@@ -210,7 +210,11 @@ static TOO_LONG: MessageTemplate = MessageTemplate::checked(
 
 /// The refusal of a host that refused the call.
 static REFUSED: MessageTemplate = MessageTemplate::checked(
-    "the host refused {command}: {code}: {message}",
+    t3dd_base::joined_text!(
+        "the host refused {command}: {code}",
+        t3dd_base::CODE_SEPARATOR,
+        "{message}"
+    ),
     &["command", "code", "message"],
     None,
     None,

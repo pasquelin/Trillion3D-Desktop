@@ -535,7 +535,10 @@ impl TestPatternRunning {
                     t3dd_journal::journal!(
                         warn,
                         CHANNEL,
-                        "window.create was refused at its boundary: no window is asked nor open (window.status says why)"
+                        t3dd_journal::joined_text!(
+                            CREATE_COMMAND,
+                            " was refused at its boundary: no window is asked nor open (window.status says why)"
+                        )
                     );
                 }
             }
@@ -566,7 +569,7 @@ impl TestPatternRunning {
                             t3dd_journal::journal!(
                                 warn,
                                 CHANNEL,
-                                "window.create was refused: {}",
+                                t3dd_journal::joined_text!(CREATE_COMMAND, " was refused: {}"),
                                 envelope.to_json(&self.commands)
                             );
                         }

@@ -600,7 +600,11 @@ mod with_files {
         };
         assert_eq!(
             (row.source.as_str(), row.format.as_str(), row.state),
-            ("all_projects", "toml", FileState::Read)
+            (
+                "all_projects",
+                t3dd_settings::AUTHOR_EXTENSION_NAME,
+                FileState::Read
+            )
         );
         assert!(
             !row.fingerprint.is_empty() && row.errors.is_empty(),
@@ -655,10 +659,15 @@ mod with_files {
     #[test]
     fn the_all_projects_file_setting_is_a_toml_path_of_the_user() -> Outcome {
         let mut host = host_with(Some(GLOBAL), None);
+        let json_file = format!(
+            "{}/all-projects{}",
+            t3dd_user_folders::ENGINE_USER_FOLDER,
+            t3dd_base::JSON_EXTENSION
+        );
         for text in [
             "/a/b.toml",
             "C:\\a\\b.toml",
-            "t3dd/all-projects.json",
+            json_file.as_str(),
             "a//b.toml",
             "../b.toml",
         ] {
@@ -675,9 +684,14 @@ mod with_files {
                 &mut host,
                 t3dd_settings::commands::FileSettings::ALL_PROJECTS_FILE_NAME
             )?,
-            "\"t3dd/all-projects.toml\""
+            format!("\"{}\"", t3dd_settings::commands::ALL_PROJECTS_FILE_PATH)
         );
-        for text in ["t3dd/other.toml", ""] {
+        let other = format!(
+            "{}/other{}",
+            t3dd_user_folders::ENGINE_USER_FOLDER,
+            t3dd_settings::AUTHOR_EXTENSION
+        );
+        for text in [other.as_str(), ""] {
             let set = host.run(
                 "setting.set",
                 &json!({"name": t3dd_settings::commands::FileSettings::ALL_PROJECTS_FILE_NAME, "value": text}).to_string(),

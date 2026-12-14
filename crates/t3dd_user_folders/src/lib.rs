@@ -13,6 +13,11 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+/// Fixed (format): the folder of the engine in each folder of the person (configuration, run,
+/// cache): the files of settings that belong to no one project, the announcements of the link,
+/// the cache of the terminal.
+pub const ENGINE_USER_FOLDER: &str = "t3dd";
+
 /// The folders of the person, each absent where the system gives none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UserFolders {

@@ -9,18 +9,17 @@
 //! local, outside the project, one per project for a host of development, so that a setting
 //! tried on one project does not leak onto another.
 
+use t3dd_base::JSON_EXTENSION;
 use t3dd_collections::ContentHash;
 use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
 
 use crate::address::UserProfileId;
 use crate::codes;
-use crate::file::{
-    BYTE_ORDER_MARK, FileLimits, JSON_EXTENSION_NAME, LineIndex, SettingsFileError, newer_format_in,
-};
+use crate::file::{BYTE_ORDER_MARK, FileLimits, LineIndex, SettingsFileError, newer_format_in};
 use crate::source::{FileError, FileLayer, FileOrigin, ParsedSettingsFile};
 
 /// The name of the file of the user: JSON (`prep-reglages-formats`, rule 2).
-pub const PLAYER_FILE_NAME: &str = t3dd_base::joined_text!("settings.", JSON_EXTENSION_NAME);
+pub const PLAYER_FILE_NAME: &str = t3dd_base::joined_text!("settings", JSON_EXTENSION);
 
 /// The folder of the files of the user profiles, next to the file of the user.
 pub const USER_PROFILES_FOLDER: &str = "users";
@@ -58,7 +57,7 @@ impl UserFilePlace {
     /// the user.
     pub fn profile_file(&self, profile: UserProfileId) -> Option<StoragePath> {
         let name = format!(
-            "{USER_PROFILES_FOLDER}/{}.{JSON_EXTENSION_NAME}",
+            "{USER_PROFILES_FOLDER}/{}{JSON_EXTENSION}",
             profile.0.as_str()
         );
         self.file.sibling(&name)
