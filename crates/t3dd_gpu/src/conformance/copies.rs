@@ -165,7 +165,10 @@ struct CopiedPair {
 
 /// A texture of the cases of copies of texels: `extent` texels of `COPIED_FORMAT`, a source and
 /// a destination of copies, destroyed when the case ends.
-fn copied_texture(stage: &mut Stage<'_>, extent: [u32; 2]) -> Result<TextureId, CaseFailure> {
+fn copied_texture(
+    stage: &mut Stage<'_>,
+    extent: [u32; EXTENT_AXES],
+) -> Result<TextureId, CaseFailure> {
     stage.texture(
         extent,
         COPIED_FORMAT,
