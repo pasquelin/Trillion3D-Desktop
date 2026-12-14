@@ -334,6 +334,7 @@ pub(crate) fn line_of(event: &MenuEvent) -> Option<&'static Line> {
 }
 
 /// The event the system gives when `row` of the menus is clicked, if the menus hold it.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) fn event_of(row: Row) -> Option<MenuEvent> {
     MENUS.iter().enumerate().find_map(|(menu, (_, lines))| {
         lines.iter().enumerate().find_map(|(place, line)| {

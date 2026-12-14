@@ -376,6 +376,9 @@ impl MenuButton {
     }
 
     /// Where the line `index` of its open menu of `lines` lies in its surface, `size` large.
+    // An aid of the self-test of the editor, behind its feature alone, without the barrier of the
+    // debug assertions: the self-test plays in `--release`, and none but it reads its aids.
+    #[cfg(feature = "self-test")]
     pub fn line_rect(
         &self,
         look: &Look,

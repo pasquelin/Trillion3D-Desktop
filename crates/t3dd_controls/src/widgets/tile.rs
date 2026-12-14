@@ -539,7 +539,7 @@ impl TileCard {
         let gap = look.field_padding;
         // The title and its line, the note if any, the button: a row each.
         let rows = CARD_ROWS + i64::from(!note.is_empty());
-        let side = (rect.h - rows * row - TWICE * gap).clamp(0, rect.w);
+        let side = (rect.h - rows * row - TWICE * gap).clamp(0, rect.w.max(0));
         let picture = Rect::new(rect.centred_x(side), rect.y, side, side);
         super::draw_block(canvas, look, picture, false);
         let (icon, tint) = spec.kind;
