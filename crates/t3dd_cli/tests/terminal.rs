@@ -15,9 +15,8 @@ use t3dd_engine::test_support::launch_arguments;
 /// The program built for the tests.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
 
-// The exit statuses of the terminal (docs/design/commandes.md §3.12.1): done, a command line not
-// understood, the link.
-use t3dd_base::exit_status::{DONE as STATUS_DONE, LINK as STATUS_LINK, USAGE as STATUS_USAGE};
+// The exit statuses of the terminal (docs/design/commandes.md §3.12.1).
+use t3dd_base::exit_status;
 
 /// Runs `t3dd` in `folder` with `words`, its private folder `folder/run`, `input` on its standard
 /// input.
@@ -239,10 +238,10 @@ fn http_disable_through_the_server_itself_ends() -> Outcome {
 fn the_entry_points_read_their_own_options() -> Outcome {
     let folder = TestFolder::new("cli-terminal-entry");
     let help = t3dd(folder.path(), &["mcp", "--help"], b"")?;
-    assert_eq!(status(&help), Some(STATUS_DONE), "{help:?}");
+    assert_eq!(status(&help), Some(exit_status::DONE), "{help:?}");
     assert!(String::from_utf8_lossy(&help.stdout).contains("--launch"));
     let typo = t3dd(folder.path(), &["serve", "--htpp"], b"")?;
-    assert_eq!(status(&typo), Some(STATUS_USAGE), "{typo:?}");
+    assert_eq!(status(&typo), Some(exit_status::USAGE), "{typo:?}");
     Ok(())
 }
 
@@ -252,7 +251,7 @@ fn the_entry_points_read_their_own_options() -> Outcome {
 fn a_call_by_name_of_a_host_without_a_host_says_how_to_reach_one() -> Outcome {
     let folder = TestFolder::new("cli-terminal-no-host-call");
     let output = t3dd(folder.path(), &["call", "frame.step", "--json"], b"")?;
-    assert_eq!(status(&output), Some(STATUS_LINK), "{output:?}");
+    assert_eq!(status(&output), Some(exit_status::LINK), "{output:?}");
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(envelope["error"]["code"], "host.none", "{envelope}");
     Ok(())
@@ -271,7 +270,7 @@ fn status(output: &Output) -> Option<u8> {
 fn the_tool_lists_the_hosts_of_its_private_folder() -> Outcome {
     let folder = TestFolder::new("cli-terminal-hosts");
     let output = t3dd(folder.path(), &["hosts", "--json"], b"")?;
-    assert_eq!(status(&output), Some(STATUS_DONE), "{output:?}");
+    assert_eq!(status(&output), Some(exit_status::DONE), "{output:?}");
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(envelope["status"], "done");
     assert_eq!(envelope["result"]["hosts"], Value::Array(Vec::new()));
@@ -289,7 +288,7 @@ fn the_tool_lists_the_hosts_of_its_private_folder() -> Outcome {
 fn a_command_of_a_host_without_a_host_says_how_to_reach_one() -> Outcome {
     let folder = TestFolder::new("cli-terminal-no-host");
     let output = t3dd(folder.path(), &["frame", "step"], b"")?;
-    assert_eq!(status(&output), Some(STATUS_LINK), "{output:?}");
+    assert_eq!(status(&output), Some(exit_status::LINK), "{output:?}");
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(envelope["error"]["code"], "host.none", "{envelope}");
     assert_eq!(envelope["error"]["hint_command"], "host.list", "{envelope}");
@@ -309,7 +308,7 @@ fn the_bridge_of_mcp_serves_the_tools_commands() -> Outcome {
         "\n"
     );
     let output = t3dd(folder.path(), &["mcp"], input.as_bytes())?;
-    assert_eq!(status(&output), Some(STATUS_DONE), "{output:?}");
+    assert_eq!(status(&output), Some(exit_status::DONE), "{output:?}");
     let answered = String::from_utf8_lossy(&output.stdout);
     let call = answered
         .lines()
@@ -341,7 +340,7 @@ fn parity_terminal_to_catalog() -> Outcome {
         ],
         b"",
     )?;
-    assert_eq!(status(&output), Some(STATUS_DONE), "{output:?}");
+    assert_eq!(status(&output), Some(exit_status::DONE), "{output:?}");
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
     let text = envelope["result"]["catalog"]
         .as_str()
@@ -766,7 +765,7 @@ fn http_rejects_a_connection_past_its_rate() -> Outcome {
         ],
         b"",
     )?;
-    assert_eq!(status(&written), Some(STATUS_DONE), "{written:?}");
+    assert_eq!(status(&written), Some(exit_status::DONE), "{written:?}");
     let server = server(folder.path(), &[])?;
     let one = |close: bool| {
         format!(
@@ -794,7 +793,7 @@ fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
         &["call", "mcp.get_client_config", "--json"],
         b"",
     )?;
-    assert_eq!(status(&output), Some(STATUS_DONE), "{output:?}");
+    assert_eq!(status(&output), Some(exit_status::DONE), "{output:?}");
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
     let runtime = format!(
         "--fact=os.user_runtime_dir={}",

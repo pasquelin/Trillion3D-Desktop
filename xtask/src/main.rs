@@ -56,7 +56,7 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use crate::error::EXIT_USAGE;
+use t3dd_base::exit_status;
 
 fn main() -> ExitCode {
     let mut arguments = Vec::new();
@@ -71,7 +71,7 @@ fn main() -> ExitCode {
                     argument.display()
                 )
                 .is_ok();
-                return ExitCode::from(EXIT_USAGE);
+                return ExitCode::from(exit_status::USAGE);
             }
         }
     }

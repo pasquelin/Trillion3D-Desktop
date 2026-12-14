@@ -19,10 +19,6 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::USER_CACHE_DIR;
 use t3dd_settings::{FactView, SettingChoice, SettingList, SettingSetDecl, SettingValue, Settings};
 
-/// Fixed (format): the folder of the engine under the cache folder of the person, where the tool
-/// keeps the catalogues it read, by their fingerprints.
-const ENGINE_SUBDIR: &str = t3dd_link::ENGINE_SUBDIR;
-
 /// Setting bound (cli.catalog_cache_dir): the cell of a path of `t3dd_command`, in the width of a
 /// length.
 pub(crate) use t3dd_link::PATH_BYTES_MOST;
@@ -103,7 +99,7 @@ pub(crate) enum ColorMode {
 /// `cli.catalog_cache_dir`: `t3dd/` under the cache folder of the person; empty where the system
 /// gives none (the tool then keeps no catalogue on the disk).
 fn catalog_cache_dir(view: &FactView<'_>) -> SettingValue {
-    view.folder_under(USER_CACHE_DIR, ENGINE_SUBDIR)
+    view.folder_under(USER_CACHE_DIR, t3dd_settings::commands::ENGINE_USER_FOLDER)
 }
 
 /// The settings `cli.*`: how the terminal writes an answer and how long it waits for one.

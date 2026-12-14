@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(read(&left).1, "command.needs_confirmation");
         assert_eq!(
             crate::terminal::exit_status(&left),
-            crate::terminal::STATUS_REFUSED
+            t3dd_base::exit_status::REFUSED
         );
         let approved = gate.call_confirmed(&call, &|_| Some(true));
         assert_ne!(

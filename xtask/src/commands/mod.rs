@@ -63,8 +63,9 @@ use t3dd_command::{
     StorageTicket, StorageWake, codes,
 };
 
-use crate::error::{Answer, EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error};
+use crate::error::{Answer, Error};
 use crate::process::{RepositoryRoot, Surroundings};
+use t3dd_base::exit_status;
 
 /// The entry point that writes the help.
 pub const HELP_ENTRY: &str = "help";
@@ -418,10 +419,10 @@ fn call_source() -> CallSource {
 pub fn exit_status(envelope: &Envelope) -> u8 {
     match envelope.status {
         Status::Done | Status::Unchanged => 0,
-        Status::Pending => EXIT_FAILURE,
+        Status::Pending => exit_status::FAILED,
         Status::Failed => match envelope.error_code() {
             Some(code) if code == codes::INVALID_ARGUMENTS || code == codes::UNKNOWN_COMMAND => {
-                EXIT_USAGE
+                exit_status::USAGE
             }
             Some(code)
                 if [
@@ -434,9 +435,9 @@ pub fn exit_status(envelope: &Envelope) -> u8 {
                 ]
                 .contains(&code) =>
             {
-                EXIT_REFUSED
+                exit_status::REFUSED
             }
-            _ => EXIT_FAILURE,
+            _ => exit_status::FAILED,
         },
     }
 }
@@ -638,14 +639,14 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
         Err(message) => {
             // Nothing more can be done if the error stream itself is closed.
             let _written = writeln!(errors, "error: {message}").is_ok();
-            return EXIT_USAGE;
+            return exit_status::USAGE;
         }
     };
     let tool = match Tool::new() {
         Ok(tool) => tool,
         Err(error) => {
             let _written = writeln!(errors, "error: the commands of the tool: {error}").is_ok();
-            return EXIT_FAILURE;
+            return exit_status::FAILED;
         }
     };
     let written = match entry {
@@ -674,7 +675,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                     "error: the result of {name} has no text field `{field}`"
                 )
                 .is_ok();
-                return EXIT_USAGE;
+                return exit_status::USAGE;
             }
             let args = match args {
                 CallArguments::Json(json) => json,
@@ -683,7 +684,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                         Ok(json) => json,
                         Err(message) => {
                             let _written = writeln!(errors, "error: {message}").is_ok();
-                            return EXIT_USAGE;
+                            return exit_status::USAGE;
                         }
                     }
                 }
@@ -694,7 +695,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                 Ok(envelope) => envelope,
                 Err(message) => {
                     let _written = writeln!(errors, "error: {message}").is_ok();
-                    return EXIT_FAILURE;
+                    return exit_status::FAILED;
                 }
             };
             let status = exit_status(&envelope);
@@ -717,7 +718,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                             "error: the result of {name} has no text in `{field}`"
                         )
                         .is_ok();
-                        Ok(EXIT_FAILURE)
+                        Ok(exit_status::FAILED)
                     }
                 },
                 // The script reads text, never an envelope: a failed one goes where a person
@@ -731,7 +732,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
     };
     written.unwrap_or_else(|error| {
         let _written = writeln!(errors, "error: cannot write the answer: {error}").is_ok();
-        EXIT_FAILURE
+        exit_status::FAILED
     })
 }
 
@@ -870,9 +871,13 @@ fn help(registry: &Registry) -> String {
     text.push_str(&format!(
         "\nEach command's arguments are in the catalogue: `cargo {TOOL_ALIAS} {CATALOG_ENTRY}`.\n\
          \n\
-         Exit status: 0 done or unchanged, {EXIT_FAILURE} failed, {EXIT_USAGE} not understood (an \
+         Exit status: {} done or unchanged, {} failed, {} not understood (an \
          unknown command,\n\
-         arguments refused), {EXIT_REFUSED} refused (the reason in `details.reason` of the error).\n"
+         arguments refused), {} refused (the reason in `details.reason` of the error).\n",
+        exit_status::DONE,
+        exit_status::FAILED,
+        exit_status::USAGE,
+        exit_status::REFUSED,
     ));
     text
 }

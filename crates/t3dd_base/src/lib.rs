@@ -74,7 +74,9 @@ pub use label::{
     NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_dotted_name,
     is_name_segment, name_distance, same_text,
 };
-pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
+pub use message::{
+    BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
+};
 pub use module::{
     FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
     LoadFingerprint, ModuleName, ShippedOutput,

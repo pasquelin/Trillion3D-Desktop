@@ -799,7 +799,7 @@ mod tests {
                     assert!(lock.ends_with(LOCK_FILE), "{}", lock.display());
                 }
                 // A refusal (3), its reason at the end of the message.
-                assert_eq!(error.exit_status(), crate::error::EXIT_REFUSED);
+                assert_eq!(error.exit_status(), t3dd_base::exit_status::REFUSED);
                 assert!(
                     error.to_string().ends_with("(build_directory_in_use)"),
                     "{error}"

@@ -13,6 +13,10 @@ use crate::error::ErrorCode;
 use crate::field_path::FieldPath;
 use crate::label::same_text;
 
+/// Fixed (format): what stands between a code and its text, `domain.reason: text`: an error said
+/// as text, a line of the journal under a code.
+pub const CODE_SEPARATOR: &str = ": ";
+
 /// The template of a message: a `static`, made by `message!`. Its text names each value by
 /// a mark `{name}`; the names are its keys in the details of the envelope. Its hint may use
 /// the same marks. The names and the marks are checked against each other at compile time.
@@ -328,7 +332,7 @@ impl EngineError {
 
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: ", self.code)?;
+        write!(f, "{}{CODE_SEPARATOR}", self.code)?;
         self.message.write_text(&NoNames, f)?;
         if !self.field.is_empty() {
             write!(f, " (field {})", self.field)?;

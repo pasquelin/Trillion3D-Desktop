@@ -811,7 +811,7 @@ impl ConfigurationFile {
 
 /// The fingerprint of a content, named after its algorithm.
 pub fn fingerprint(content: &[u8]) -> String {
-    let hash = bench_runner::fnv1a(bench_runner::FNV_OFFSET_BASIS, content);
+    let hash = t3dd_base::Fnv::start().bytes(content).value();
     format!("{FINGERPRINT_ALGORITHM}:{hash:016x}")
 }
 
@@ -1016,6 +1016,16 @@ mod tests {
     fn fingerprints_a_content_with_its_algorithm() {
         assert_eq!(fingerprint(b""), "fnv1a-64:cbf29ce484222325");
         assert_eq!(fingerprint(b"a"), "fnv1a-64:af63dc4c8601ec8c");
+        assert_eq!(fingerprint(b"foobar"), "fnv1a-64:85944171f73967e8");
+        // The same fingerprint as the benches write, whose FNV-1a is their own.
+        let content = b"[build]\njobs = 4\n";
+        assert_eq!(
+            fingerprint(content),
+            format!(
+                "fnv1a-64:{:016x}",
+                bench_runner::fnv1a(bench_runner::FNV_OFFSET_BASIS, content)
+            )
+        );
         assert_ne!(fingerprint(b"jobs = 1"), fingerprint(b"jobs = 2"));
     }
 

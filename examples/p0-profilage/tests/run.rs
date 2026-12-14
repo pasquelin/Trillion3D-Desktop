@@ -18,9 +18,7 @@ use t3dd_profiling::{
 /// The example, built by Cargo for these tests.
 const EXAMPLE: &str = env!("CARGO_BIN_EXE_p0-profilage");
 
-// Exit status of a command line the example does not understand: the one of every program of
-// the engine.
-use t3dd_base::exit_status::USAGE as EXIT_USAGE;
+use t3dd_base::exit_status;
 
 /// A frame duration no run of these tests may wait out: far longer than a process takes
 /// to start and to end on the slowest machine, so that a run which waited it out cannot
@@ -191,7 +189,7 @@ fn a_command_line_that_is_not_understood_is_refused() -> TestResult {
     let _exclusive = one_run_at_a_time();
     let output = run_example(&["--speed", "7"])?;
     let message = String::from_utf8(output.stderr)?;
-    assert_eq!(output.status.code(), Some(i32::from(EXIT_USAGE)));
+    assert_eq!(output.status.code(), Some(i32::from(exit_status::USAGE)));
     assert!(
         output.stdout.is_empty(),
         "no result is printed for a refused command line"

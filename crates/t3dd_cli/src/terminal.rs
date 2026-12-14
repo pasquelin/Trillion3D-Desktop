@@ -9,7 +9,7 @@
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Map, Value};
-use t3dd_base::MessageTemplate;
+use t3dd_base::{MessageTemplate, exit_status};
 use t3dd_command::grammar::NAME_MIN_SEGMENTS;
 use t3dd_command::{
     CALL_BY_NAME, CatalogCommand, CatalogSchema, CommandError, Status, WrittenEnvelope, codes,
@@ -69,12 +69,6 @@ const FILE_ID: &str = "t3dd:file";
 const TOPICS_ID: &str = "t3dd:topics";
 /// See [`ARGS_ID`].
 const AFTER_ID: &str = "t3dd:after";
-
-// The exit statuses of the terminal (§3.12.1), those of every program of the engine.
-pub(crate) use t3dd_base::exit_status::{
-    DONE as STATUS_DONE, FAILED as STATUS_FAILED, LINK as STATUS_LINK, PARTIAL as STATUS_PARTIAL,
-    REFUSED as STATUS_REFUSED, USAGE as STATUS_USAGE,
-};
 
 /// Fixed (structure): the words of the terminal that follow the events of topics, and the command
 /// they call again (§3.12.1: `t3dd events follow --topics …`, `event.read` called again with
@@ -579,17 +573,17 @@ pub(crate) fn exit_status(envelope: &[u8]) -> u8 {
 /// The exit status of the terminal for an envelope already read, `None` when it is not one.
 pub(crate) fn status_of(read: Option<&WrittenEnvelope>) -> u8 {
     let Some(read) = read else {
-        return STATUS_FAILED;
+        return exit_status::FAILED;
     };
     match read.status() {
         Status::Done | Status::Unchanged => {
             if read.result_text(RESULT_STATUS_KEY) == Some(PARTIAL_STATUS) {
-                STATUS_PARTIAL
+                exit_status::PARTIAL
             } else {
-                STATUS_DONE
+                exit_status::DONE
             }
         }
-        Status::Pending => STATUS_DONE,
+        Status::Pending => exit_status::DONE,
         Status::Failed => code_status(read.error_code().unwrap_or_default()),
     }
 }
@@ -612,13 +606,13 @@ pub(crate) fn code_status(code: &str) -> u8 {
         HOST_AMBIGUOUS,
     ];
     if code == codes::UNKNOWN_COMMAND.as_str() || code == codes::INVALID_ARGUMENTS.as_str() {
-        STATUS_USAGE
+        exit_status::USAGE
     } else if refused.iter().any(|known| known.as_str() == code) {
-        STATUS_REFUSED
+        exit_status::REFUSED
     } else if link.iter().any(|known| known.as_str() == code) {
-        STATUS_LINK
+        exit_status::LINK
     } else {
-        STATUS_FAILED
+        exit_status::FAILED
     }
 }
 
