@@ -81,18 +81,13 @@ pub(crate) enum Greyed {
 impl Greyed {
     /// What it says in `language`.
     pub(crate) fn words(self, language: Language) -> String {
-        let mut out = String::new();
         match self {
-            Self::Waits(lots) => {
-                labels::fill(&mut out, Label::SceneWaitsFor.text(language), &[lots])
-            }
-            Self::NotHeld(backend) => labels::fill(
-                &mut out,
+            Self::Waits(lots) => labels::filled(Label::SceneWaitsFor.text(language), &[lots]),
+            Self::NotHeld(backend) => labels::filled(
                 Label::BackendNotHeld.text(language),
                 &[backend_words(backend, language)],
             ),
         }
-        out
     }
 }
 
@@ -146,6 +141,11 @@ impl Subject {
         }
     }
 
+    /// Whether its program runs: a test image whose backend the program takes.
+    pub(crate) fn plays(self) -> bool {
+        matches!(self, Self::TestImage(_)) && self.greyed().is_none()
+    }
+
     /// Whether it times what the screen shows: never in a pane (A1.2 C).
     pub(crate) fn timed(self) -> bool {
         matches!(self, Self::Scene(place) if scene(place).timed)
@@ -174,15 +174,10 @@ impl Subject {
     pub(crate) fn title(self, language: Language) -> String {
         match self {
             Self::Scene(place) => scene(place).name.to_owned(),
-            Self::TestImage(backend) => {
-                let mut out = String::new();
-                labels::fill(
-                    &mut out,
-                    Label::TestImageOf.text(language),
-                    &[backend_words(backend, language)],
-                );
-                out
-            }
+            Self::TestImage(backend) => labels::filled(
+                Label::TestImageOf.text(language),
+                &[backend_words(backend, language)],
+            ),
         }
     }
 
@@ -193,9 +188,7 @@ impl Subject {
         match self {
             Self::Scene(place) => {
                 let scene = scene(place);
-                let mut out = String::new();
-                labels::fill(
-                    &mut out,
+                let mut out = labels::filled(
                     Label::DescribeScene.text(language),
                     &[
                         scene.name,
@@ -212,12 +205,9 @@ impl Subject {
                 }
                 out
             }
-            Self::TestImage(backend) => match self.greyed() {
+            Self::TestImage(_) => match self.greyed() {
                 Some(greyed) => greyed.words(language),
-                None => {
-                    let _ = backend;
-                    Label::TestImageRunning.text(language).to_owned()
-                }
+                None => Label::TestImageRunning.text(language).to_owned(),
             },
         }
     }
@@ -259,24 +249,28 @@ pub(crate) const fn layout_label(layout: PaneLayout) -> Label {
 
 /// Fixed (format): the names `editor.calibrator.layout.set` takes, in the order of
 /// [`PaneLayout::ALL`].
-pub(crate) const LAYOUT_NAMES: [&str; PaneLayout::ALL.len()] =
-    ["one", "two_across", "two_down", "three", "four"];
+pub(crate) const LAYOUT_NAMES: [(PaneLayout, &str); PaneLayout::ALL.len()] = [
+    (PaneLayout::Single, "one"),
+    (PaneLayout::SideBySide, "two_across"),
+    (PaneLayout::Stacked, "two_down"),
+    (PaneLayout::Three, "three"),
+    (PaneLayout::Four, "four"),
+];
 
-/// The name of the layout `layout`.
-pub(crate) fn layout_name(layout: PaneLayout) -> &'static str {
-    PaneLayout::ALL
+/// The one `table` names `name`: a layout, a boundary, a place, by the name a command gives.
+pub(crate) fn named<T: Copy>(table: &[(T, &str)], name: &str) -> Option<T> {
+    table
         .iter()
-        .zip(LAYOUT_NAMES)
-        .find(|(one, _)| **one == layout)
-        .map_or(LAYOUT_NAMES[0], |(_, name)| name)
+        .find(|(_, one)| *one == name)
+        .map(|(value, _)| *value)
 }
 
-/// The layout named `name`.
-pub(crate) fn layout_named(name: &str) -> Option<PaneLayout> {
-    LAYOUT_NAMES
+/// The name `table` gives `value`; none for one it does not name.
+pub(crate) fn name_of<T: PartialEq>(table: &[(T, &'static str)], value: T) -> &'static str {
+    table
         .iter()
-        .position(|one| *one == name)
-        .map(|place| PaneLayout::ALL[place])
+        .find(|(one, _)| *one == value)
+        .map_or("", |(_, name)| name)
 }
 
 /// Fixed (format): the names of the boundaries `editor.calibrator.split.set` takes: between the
@@ -323,7 +317,7 @@ pub(crate) struct View {
 impl View {
     /// Whether its program runs: a test image whose backend the program takes.
     pub(crate) fn plays(&self) -> bool {
-        matches!(self.subject, Subject::TestImage(_)) && self.subject.greyed().is_none()
+        self.subject.plays()
     }
 }
 
@@ -436,12 +430,10 @@ impl CalibratorKept {
         true
     }
 
-    /// Closes every view; whether there was one.
-    pub(crate) fn close_all(&mut self) -> bool {
-        let any = !self.views.is_empty();
+    /// Closes every view.
+    pub(crate) fn close_all(&mut self) {
         self.views.clear();
         self.chosen = None;
-        any
     }
 
     /// Asks the program of the view `id` to start again.
@@ -484,11 +476,17 @@ impl CalibratorKept {
         Ok(())
     }
 
-    /// The layout of the tab; refused for one that holds fewer panes than the views in panes.
-    pub(crate) fn set_layout(&mut self, layout: PaneLayout) -> Result<(), CalibratorRefusal> {
+    /// Refused for a layout that holds fewer panes than the views in panes.
+    pub(crate) fn fits(&self, layout: PaneLayout) -> Result<(), CalibratorRefusal> {
         if layout.panes() < self.paned_count() {
             return Err(CalibratorRefusal::TooFewPanes);
         }
+        Ok(())
+    }
+
+    /// The layout of the tab; refused for one that holds fewer panes than the views in panes.
+    pub(crate) fn set_layout(&mut self, layout: PaneLayout) -> Result<(), CalibratorRefusal> {
+        self.fits(layout)?;
         self.layout = layout;
         Ok(())
     }
@@ -524,8 +522,8 @@ pub(crate) enum MenuRow {
     Calibrator,
     Rule,
     Heading(Label),
-    Scene(usize),
-    TestImage(BackendChoice),
+    /// A test scene, or the test image of a backend.
+    Open(Subject),
     CloseAll,
 }
 
@@ -554,7 +552,7 @@ pub(crate) const MENU: [MenuRow; MENU_ROWS] = {
         let mut place = 0;
         while place < SCENE_COUNT {
             if SCENES[place].family as usize == family {
-                rows[at] = MenuRow::Scene(place);
+                rows[at] = MenuRow::Open(Subject::Scene(place));
                 at += 1;
             }
             place += 1;
@@ -565,7 +563,7 @@ pub(crate) const MENU: [MenuRow; MENU_ROWS] = {
     at += 1;
     let mut backend = 0;
     while backend < TEST_IMAGE_BACKENDS.len() {
-        rows[at] = MenuRow::TestImage(TEST_IMAGE_BACKENDS[backend]);
+        rows[at] = MenuRow::Open(Subject::TestImage(TEST_IMAGE_BACKENDS[backend]));
         at += 1;
         backend += 1;
     }
@@ -590,8 +588,7 @@ impl MenuRow {
             Self::Calibrator => Label::CalibratorTitle.text(language).to_owned(),
             Self::Rule => String::new(),
             Self::Heading(label) => label.text(language).to_owned(),
-            Self::Scene(_) | Self::TestImage(_) => {
-                let subject = self.subject().unwrap_or(Subject::Scene(0));
+            Self::Open(subject) => {
                 let mut out = subject.title(language);
                 if let Some(greyed) = subject.greyed() {
                     out.push_str(" — ");
@@ -603,27 +600,15 @@ impl MenuRow {
         }
     }
 
-    /// What it opens.
-    pub(crate) fn subject(self) -> Option<Subject> {
-        match self {
-            Self::Scene(place) => Some(Subject::Scene(place)),
-            Self::TestImage(backend) => Some(Subject::TestImage(backend)),
-            _ => None,
-        }
-    }
-
     /// The action it plays when clicked; none for a heading, a rule, a greyed row.
     pub(crate) fn action(self) -> Option<Action> {
         match self {
             Self::Calibrator => Some(Action::DocumentOpen(number(CALIBRATOR_DOCUMENT))),
             Self::Rule | Self::Heading(_) => None,
-            Self::Scene(_) | Self::TestImage(_) => {
-                let subject = self.subject()?;
-                subject
-                    .greyed()
-                    .is_none()
-                    .then_some(Action::CalibratorOpen(subject))
-            }
+            Self::Open(subject) => subject
+                .greyed()
+                .is_none()
+                .then_some(Action::CalibratorOpen(subject)),
             Self::CloseAll => Some(Action::CalibratorCloseAll),
         }
     }
@@ -799,11 +784,7 @@ impl ViewShown {
     /// Writes the words of its empty pane in `language`, as its state stands.
     fn write_words(&mut self, language: Language) {
         self.words = match &self.state {
-            ViewState::Failed(why) => {
-                let mut out = String::new();
-                labels::fill(&mut out, Label::TestImageFailed.text(language), &[why]);
-                out
-            }
+            ViewState::Failed(why) => labels::filled(Label::TestImageFailed.text(language), &[why]),
             _ => self.subject.described(language),
         };
     }
@@ -950,13 +931,13 @@ fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
     paint.ground(bar);
     let mut x = bar.x + look.gap;
     let paned = kept.paned_count();
-    for (rank, layout) in PaneLayout::ALL.into_iter().enumerate() {
+    for layout in PaneLayout::ALL {
         let words = paint.word(layout_label(layout));
         let width = Button::width(paint.text, &look, words);
         let button = Rect::new(x, bar.y + look.gap, width, look.control);
         x += width + look.gap;
         let disabled = layout.panes() < paned;
-        let hit = Hit::Act(Action::CalibratorLayout(number(rank)));
+        let hit = Hit::Act(Action::CalibratorLayout(layout));
         let mut state = ButtonState::default();
         if disabled {
             state.set_disabled(true);
@@ -1020,7 +1001,7 @@ fn paint_view(paint: &mut Paint<'_>, pane: Rect, (id, chosen): (u32, bool)) {
     let Some(view) = paint.inputs.calibrator.view(id) else {
         return;
     };
-    let restarts = view.subject.greyed().is_none() && matches!(view.subject, Subject::TestImage(_));
+    let restarts = view.subject.plays();
     let tools: [(Icon, Action, bool); PANE_TOOLS] = [
         (Icon::Close, Action::CalibratorClose(id), true),
         (Icon::Settings, Action::CalibratorSettings(id), true),
@@ -1059,7 +1040,7 @@ fn paint_view(paint: &mut Paint<'_>, pane: Rect, (id, chosen): (u32, bool)) {
         title,
         room,
     );
-    if matches!(subject, Subject::TestImage(_)) && subject.greyed().is_none() {
+    if subject.plays() {
         let note = Label::TestImageFixed.text(paint.language);
         let gap = look.gap;
         t3dd_controls::widgets::Words::write(

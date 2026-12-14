@@ -6,22 +6,24 @@
 //! writes it to a PNG file and ends by itself; it holds no link, so nothing is sent to it while it
 //! runs.
 //!
-//! **The editor never waits on a child** (D3, D13). [`Children::launch`] spawns the program and a
-//! thread of its own, `t3dd-test-image`, and returns: the thread reads the end of the program
-//! (the end of its standard output, without polling), reaps it, reads its file, decodes the PNG,
-//! puts the image in a pane and scales it to the size its pane was last laid at
-//! (`ImagePane::prepare`), then hands the pane to the loop and wakes it. The loop takes what
-//! came ([`Children::take`]) with no wait and no allocation, and moves the pane in.
+//! **The editor never waits on a child** (D3, D13). [`Children::launch`] starts a thread of its
+//! own, `t3dd-test-image`, and returns: the thread makes the folder of the launch, spawns the
+//! program, reads its end (the end of its standard output, without polling), reaps it, reads its
+//! file, decodes the PNG, puts the image in a pane and scales it to the size its pane was last laid
+//! at (`ImagePane::prepare`), then hands the pane to the loop and wakes it; a program that could
+//! not start comes back the same way, with why. The loop takes what came ([`Children::take`]) with
+//! no wait and no allocation, and moves the pane in.
 //!
 //! **Nothing outlives it.** Each launch writes in a folder of its own under a folder of the
 //! editor in the temporary folder of the system, out of the repository; the thread removes it
 //! once the image is read, or once the program is stopped. Closing a view, launching it again or
-//! closing the editor stops its program: killed while it is not reaped (a lock that the stop and
-//! the reaping take in turn: the number of a process reaped, which the system may give again, is
-//! never signalled); the editor does not wait for its end. A program left by an editor that
-//! crashed ends by itself at the end of its one image: it is never launched with a window.
+//! closing the editor stops its program: killed while it is not reaped (a lock that the stop, the
+//! spawn and the reaping take in turn: a program spawned after its stop is killed at once, and the
+//! number of a process reaped, which the system may give again, is never signalled); the editor
+//! does not wait for its end. A program left by an editor that crashed ends by itself at the end
+//! of its one image: it is never launched with a window.
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -49,8 +51,11 @@ const THREAD: &str = "t3dd-test-image";
 /// system, followed by the number of its process: two editors never share one.
 const FOLDER_PREFIX: &str = "t3dd-editor-test-images-";
 
-/// Fixed (format): the channels of a pixel of grey with its alpha, as a PNG file holds it.
-const GREY_ALPHA_CHANNELS: usize = 2;
+/// Fixed (format): the most bytes the compression of a PNG file (deflate) makes of one of its
+/// bytes. An image that says it holds more than its file times this is refused before anything
+/// is allocated for it: a file tampered with or cut never asks the memory for sides it cannot
+/// hold.
+const MOST_INFLATION: usize = 1032;
 
 /// Fixed (structure): the bytes of the end of what a program said that a failure quotes: the
 /// last lines of an error, never a whole journal in a pane.
@@ -83,18 +88,23 @@ pub(crate) struct Delivered {
     pub(crate) image: Result<ImagePane, String>,
 }
 
-/// A program running for a view: its view and its launch, the program until it is reaped (taken
-/// under the lock by the stop, or by the thread to reap it), and whether it is stopped.
+/// What the loop and the thread of a launch share: the program until it is reaped (put under the
+/// lock by the thread once spawned, taken by it to reap it), whether it is stopped, and the size
+/// of the room of its image ([`packed`]), written by the loop, read by the thread without a lock.
+struct Shared {
+    child: Mutex<Option<Child>>,
+    stopped: AtomicBool,
+    room: AtomicU64,
+}
+
+/// A program running for a view: its view and its launch, and what its thread shares.
 struct Run {
     view: u32,
     launch: u32,
-    child: Arc<Mutex<Option<Child>>>,
-    stopped: Arc<AtomicBool>,
-    room: Arc<AtomicU64>,
+    shared: Arc<Shared>,
 }
 
-/// The size of a room, its width and its height, in one word: written by the loop, read by the
-/// thread of a launch without a lock.
+/// The size of a room, its width and its height, in one word.
 fn packed(room: Rect) -> u64 {
     let side = |length: i64| u64::from(u32::try_from(length.max(0)).unwrap_or(u32::MAX));
     (side(room.w) << u32::BITS) | side(room.h)
@@ -107,11 +117,13 @@ fn unpacked(word: u64) -> Rect {
     Rect::new(0, 0, width.cast_signed(), height.cast_signed())
 }
 
-impl Run {
-    /// Stops it: killed if it is not reaped yet; the thread then removes its folder. Never waits.
+impl Shared {
+    /// Stops it: killed if it is spawned and not reaped yet, never spawned if it is not yet; the
+    /// thread then removes its folder. Never waits.
     fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
+        // Under the lock: the thread spawns and puts the program under it, and reads this first.
         let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stopped.store(true, Ordering::Release);
         if let Some(child) = child.as_mut() {
             // A program that ended already is not reaped: killing it does nothing.
             let _ = child.kill();
@@ -148,94 +160,61 @@ impl Children {
             .any(|run| run.view == view && run.launch == launch)
     }
 
-    /// The views that have a program, each once.
-    pub(crate) fn views(&self) -> impl Iterator<Item = u32> + '_ {
-        self.runs.iter().map(|run| run.view)
-    }
-
     /// The image of the view `view` is shown in a room of the size of `room` now: the program of
     /// the view scales its image to it. A word written, no lock, no allocation.
     pub(crate) fn set_room(&self, view: u32, room: Rect) {
         for run in self.runs.iter().filter(|run| run.view == view) {
-            run.room.store(packed(room), Ordering::Relaxed);
+            run.shared.room.store(packed(room), Ordering::Relaxed);
         }
     }
 
     /// Launches the program of the test image on `backend` for the launch `launch` of the view
     /// `view`, its image to be scaled for a pane of the size of `pane` (as laid last, or as
     /// [`Self::set_room`] says by then) with `look`; a program of the view still running is
-    /// stopped first. Returns at once: the program and its image are read on a
-    /// thread of their own. Why it could not start, if it could not.
+    /// stopped first. Returns at once: the program is spawned, and its image read, on a thread of
+    /// their own; a program that could not start comes back as what came, with why. Why the
+    /// thread could not start, if it could not.
     pub(crate) fn launch(
         &mut self,
         (view, launch): (u32, u32),
         backend: BackendChoice,
         (look, pane): (Look, Rect),
     ) -> Result<(), String> {
-        self.stop(view);
-        let folder = self.setup.folder.join(format!("{view}-{launch}"));
-        std::fs::create_dir_all(&folder)
-            .map_err(|error| format!("its folder {}: {error}", folder.display()))?;
-        let said = std::fs::File::create(folder.join(SAID_FILE))
-            .map_err(|error| format!("its journal: {error}"))?;
-        let spawned = Command::new(&self.setup.program)
-            .arg("--project")
-            .arg(&folder)
-            .args(["--file", IMAGE_FILE, "--backend", backend.as_str()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::from(said))
-            .spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(error) => {
-                let _ = std::fs::remove_dir_all(&folder);
-                return Err(format!(
-                    "the program {} did not start ({error}): build it beside the editor, \
-                     cargo build -p {PROGRAM}",
-                    self.setup.program.display()
-                ));
-            }
-        };
-        let output = child.stdout.take();
-        let child = Arc::new(Mutex::new(Some(child)));
-        let stopped = Arc::new(AtomicBool::new(false));
-        let room = Arc::new(AtomicU64::new(packed(pane)));
+        self.stop_where(|run| run == view);
+        let shared = Arc::new(Shared {
+            child: Mutex::new(None),
+            stopped: AtomicBool::new(false),
+            room: AtomicU64::new(packed(pane)),
+        });
         let waited = Waited {
             view,
             launch,
-            child: Arc::clone(&child),
-            stopped: Arc::clone(&stopped),
-            room: Arc::clone(&room),
-            folder,
+            backend,
+            shared: Arc::clone(&shared),
+            program: self.setup.program.clone(),
+            folder: self.setup.folder.join(format!("{view}-{launch}")),
             sent: self.sent.clone(),
             wake: Arc::clone(&self.wake),
         };
-        let thread = std::thread::Builder::new()
+        // The thread is never joined: it ends with its program, the editor never waits for it.
+        std::thread::Builder::new()
             .name(THREAD.to_owned())
-            .spawn(move || waited.run(output, look));
-        let run = Run {
+            .spawn(move || waited.run(look))
+            .map_err(|error| format!("its thread did not start: {error}"))?;
+        self.runs.push(Run {
             view,
             launch,
-            child,
-            stopped,
-            room,
-        };
-        if let Err(error) = thread {
-            run.stop();
-            return Err(format!("its thread did not start: {error}"));
-        }
-        // The thread is never joined: it ends with its program, the editor never waits for it.
-        self.runs.push(run);
+            shared,
+        });
         Ok(())
     }
 
-    /// Stops the program of the view `view`, if one runs: it is killed, its folder removed by its
-    /// thread. Never waits.
-    pub(crate) fn stop(&mut self, view: u32) {
+    /// Stops the program of each view `gone` says, if one runs: it is killed, its folder removed
+    /// by its thread. Never waits, allocates nothing.
+    pub(crate) fn stop_where(&mut self, mut gone: impl FnMut(u32) -> bool) {
         self.runs.retain(|run| {
-            if run.view == view {
-                run.stop();
+            if gone(run.view) {
+                run.shared.stop();
                 false
             } else {
                 true
@@ -260,7 +239,7 @@ impl Drop for Children {
     /// removed (the closing of the editor, not an image).
     fn drop(&mut self) {
         for run in &self.runs {
-            run.stop();
+            run.shared.stop();
         }
         let _ = std::fs::remove_dir_all(&self.setup.folder);
     }
@@ -270,55 +249,30 @@ impl Drop for Children {
 struct Waited {
     view: u32,
     launch: u32,
-    child: Arc<Mutex<Option<Child>>>,
-    stopped: Arc<AtomicBool>,
-    room: Arc<AtomicU64>,
+    backend: BackendChoice,
+    shared: Arc<Shared>,
+    program: PathBuf,
     folder: PathBuf,
     sent: Sender<Delivered>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Waited {
-    /// Waits for the end of the program (the end of its standard output), reaps it, then, unless
-    /// it was stopped, reads its image into a pane scaled with `look` for the room of its view as
-    /// the loop last laid it, and hands it to the loop; its folder is removed in every case.
-    fn run(self, output: Option<std::process::ChildStdout>, look: Look) {
-        // The answer of the program, read to its end: the end of the stream is the end of the
-        // program, waited for without polling.
-        let mut answer = Vec::new();
-        if let Some(mut output) = output {
-            let _ = output.read_to_end(&mut answer);
-        }
-        // Taken under the lock: from now on the stop never signals it, so its number, reaped
-        // below, is never signalled again.
-        let child = self
-            .child
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let status = child.map(|mut child| child.wait());
-        if self.stopped.load(Ordering::Acquire) {
-            let _ = std::fs::remove_dir_all(&self.folder);
-            return;
-        }
-        let image = match status {
-            Some(Ok(status)) if status.success() => read_image(&self.folder.join(IMAGE_FILE))
-                .and_then(|(size, rgba)| {
-                    let mut image = ImagePane::new();
-                    image
-                        .show(size, &rgba)
-                        .map_err(|error| format!("its image: {error}"))?;
-                    image.prepare(&look, unpacked(self.room.load(Ordering::Relaxed)));
-                    Ok(image)
-                }),
-            Some(Ok(status)) => Err(format!(
-                "the program ended with {status}: {}",
-                said_tail(&self.folder.join(SAID_FILE))
-            )),
-            Some(Err(error)) => Err(format!("its end could not be read: {error}")),
-            None => Err("it was stopped".to_owned()),
-        };
+    /// Spawns the program, waits for its end (the end of its standard output), reaps it, then,
+    /// unless it was stopped, reads its image into a pane scaled with `look` for the room of its
+    /// view as the loop last laid it, and hands it to the loop; its folder is removed in every
+    /// case.
+    fn run(self, look: Look) {
+        let image = self.made(look);
         let _ = std::fs::remove_dir_all(&self.folder);
+        let Some(image) = image else {
+            // Stopped: the folder of the editor's images goes too once empty, which a launch
+            // stopped as the editor closed may have made again after the editor removed it.
+            if let Some(images) = self.folder.parent() {
+                let _ = std::fs::remove_dir(images);
+            }
+            return;
+        };
         let delivered = Delivered {
             view: self.view,
             launch: self.launch,
@@ -328,64 +282,145 @@ impl Waited {
             (self.wake)();
         }
     }
+
+    /// The image of the program, or why there is none; none at all when it was stopped.
+    fn made(&self, look: Look) -> Option<Result<ImagePane, String>> {
+        let output = match self.spawned() {
+            Ok(output) => output?,
+            Err(why) => return Some(Err(why)),
+        };
+        // The answer of the program, read to its end and let go: the end of the stream is the end
+        // of the program, waited for without polling.
+        if let Some(mut output) = output {
+            let _ = std::io::copy(&mut output, &mut std::io::sink());
+        }
+        // Taken under the lock: from now on the stop never signals it, so its number, reaped
+        // below, is never signalled again.
+        let child = self
+            .shared
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let status = child.map(|mut child| child.wait());
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(match status {
+            Some(Ok(status)) if status.success() => read_image(&self.folder.join(IMAGE_FILE))
+                .and_then(|(size, rgba)| {
+                    let mut image = ImagePane::new();
+                    image
+                        .show(size, &rgba)
+                        .map_err(|error| format!("its image: {error}"))?;
+                    image.prepare(&look, unpacked(self.shared.room.load(Ordering::Relaxed)));
+                    Ok(image)
+                }),
+            Some(Ok(status)) => Err(format!(
+                "the program ended with {status}: {}",
+                said_tail(&self.folder.join(SAID_FILE))
+            )),
+            Some(Err(error)) => Err(format!("its end could not be read: {error}")),
+            None => Err("it was stopped".to_owned()),
+        })
+    }
+
+    /// Makes the folder of the launch and spawns the program in it, put under the lock unless it
+    /// was stopped by then (killed and reaped at once). Its standard output once it runs; none
+    /// when stopped; why it could not start.
+    fn spawned(&self) -> Result<Option<Option<std::process::ChildStdout>>, String> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let folder = &self.folder;
+        std::fs::create_dir_all(folder)
+            .map_err(|error| format!("its folder {}: {error}", folder.display()))?;
+        let said = std::fs::File::create(folder.join(SAID_FILE))
+            .map_err(|error| format!("its journal: {error}"))?;
+        let mut child = Command::new(&self.program)
+            .arg("--project")
+            .arg(folder)
+            .args(["--file", IMAGE_FILE, "--backend", self.backend.as_str()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(said))
+            .spawn()
+            .map_err(|error| {
+                format!(
+                    "the program {} did not start ({error}): build it beside the editor, \
+                     cargo build -p {PROGRAM}",
+                    self.program.display()
+                )
+            })?;
+        let output = child.stdout.take();
+        let mut held = self
+            .shared
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.shared.stopped.load(Ordering::Acquire) {
+            drop(held);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        *held = Some(child);
+        Ok(Some(output))
+    }
 }
 
 /// The end of what the program said in `path`, at most [`SAID_TAIL`] bytes, cut at a boundary of
-/// a character.
+/// a character: only that end is read.
 fn said_tail(path: &Path) -> String {
-    let said = std::fs::read(path).unwrap_or_default();
+    let mut said = Vec::with_capacity(SAID_TAIL);
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let end = file.seek(SeekFrom::End(0)).unwrap_or(0);
+        let start = end.saturating_sub(SAID_TAIL as u64);
+        if file.seek(SeekFrom::Start(start)).is_ok() {
+            let _ = file.read_to_end(&mut said);
+        }
+    }
     let said = String::from_utf8_lossy(&said);
     let said = said.trim_end();
-    let mut start = said.len().saturating_sub(SAID_TAIL);
-    while !said.is_char_boundary(start) {
-        start += 1;
-    }
-    said[start..].to_owned()
+    // A character cut by the start of the end read shows as a sign of replacement: dropped.
+    said.trim_start_matches(char::REPLACEMENT_CHARACTER)
+        .to_owned()
 }
 
 /// The image of the PNG file at `path`: its width and its height, and its pixels, red, green,
-/// blue, alpha, rows packed top to bottom. Every colour type of the format is read: a palette, a
-/// grey and sixteen bits are made eight-bit colours, an image without alpha opaque.
+/// blue, alpha of eight bits, rows packed top to bottom, as the program of the test image writes
+/// them (`t3dd_gpu`, its file of a texture); any other kind of PNG is refused, and so is one whose
+/// sides ask more than its file can hold ([`MOST_INFLATION`]), before anything is allocated.
 pub(crate) fn read_image(path: &Path) -> Result<((u32, u32), Vec<u8>), String> {
     let file = std::fs::File::open(path)
         .map_err(|error| format!("its file {}: {error}", path.display()))?;
-    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let length = file
+        .metadata()
+        .map_err(|error| format!("its file {}: {error}", path.display()))?
+        .len();
+    let decoder = png::Decoder::new(std::io::BufReader::new(file));
     let mut reader = decoder
         .read_info()
         .map_err(|error| format!("its file is no PNG: {error}"))?;
+    let kind = reader.output_color_type();
+    if kind != (png::ColorType::Rgba, png::BitDepth::Eight) {
+        return Err(format!(
+            "its image is {kind:?}, not red, green, blue and alpha of eight bits"
+        ));
+    }
+    let most = usize::try_from(length)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(MOST_INFLATION);
     let size = reader
         .output_buffer_size()
-        .ok_or_else(|| "its image is too large".to_owned())?;
-    let mut read = vec![0; size];
+        .filter(|size| *size <= most)
+        .ok_or_else(|| "its image says it is larger than its file can hold".to_owned())?;
+    let mut rgba = vec![0; size];
     let frame = reader
-        .next_frame(&mut read)
+        .next_frame(&mut rgba)
         .map_err(|error| format!("its image: {error}"))?;
-    read.truncate(frame.buffer_size());
-    let (width, height) = (frame.width, frame.height);
-    let rgba = match frame.color_type {
-        png::ColorType::Rgba => read,
-        png::ColorType::Rgb => read
-            .as_chunks::<{ crate::numbers::RGB_CHANNELS }>()
-            .0
-            .iter()
-            .flat_map(|[red, green, blue]| [*red, *green, *blue, u8::MAX])
-            .collect(),
-        png::ColorType::GrayscaleAlpha => read
-            .as_chunks::<GREY_ALPHA_CHANNELS>()
-            .0
-            .iter()
-            .flat_map(|[grey, alpha]| [*grey, *grey, *grey, *alpha])
-            .collect(),
-        png::ColorType::Grayscale => read
-            .iter()
-            .flat_map(|grey| [*grey, *grey, *grey, u8::MAX])
-            .collect(),
-        png::ColorType::Indexed => {
-            return Err("its palette was not expanded".to_owned());
-        }
-    };
-    Ok(((width, height), rgba))
+    rgba.truncate(frame.buffer_size());
+    Ok(((frame.width, frame.height), rgba))
 }
 
 #[cfg(test)]

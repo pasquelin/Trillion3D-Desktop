@@ -87,7 +87,7 @@ fn the_debug_menu_lists_every_test_scene_of_the_catalogue_by_family() {
                 heading = Some(label);
                 families.push(label);
             }
-            MenuRow::Scene(place) => {
+            MenuRow::Open(Subject::Scene(place)) => {
                 assert_eq!(
                     heading,
                     Some(family_label(SCENES[place].family)),
@@ -96,7 +96,7 @@ fn the_debug_menu_lists_every_test_scene_of_the_catalogue_by_family() {
                 );
                 seen[place] += 1;
             }
-            MenuRow::TestImage(_) => assert_eq!(heading, Some(Label::TestImages)),
+            MenuRow::Open(Subject::TestImage(_)) => assert_eq!(heading, Some(Label::TestImages)),
             _ => {}
         }
     }
@@ -144,7 +144,7 @@ fn the_debug_menu_lists_every_test_scene_of_the_catalogue_by_family() {
 fn a_test_scene_not_yet_playable_is_greyed_and_says_what_it_waits_for() {
     let kept = CalibratorKept::new();
     for row in MENU {
-        let MenuRow::Scene(place) = row else {
+        let MenuRow::Open(Subject::Scene(place)) = row else {
             continue;
         };
         assert!(!row.enabled(&kept), "{} greyed", SCENES[place].name);
@@ -156,7 +156,7 @@ fn a_test_scene_not_yet_playable_is_greyed_and_says_what_it_waits_for() {
             SCENES[place].waits_for
         );
     }
-    assert!(MenuRow::TestImage(BackendChoice::Reference).enabled(&kept));
+    assert!(MenuRow::Open(Subject::TestImage(BackendChoice::Reference)).enabled(&kept));
     let (mut host, mut session) = opened();
     host.call_json("editor.calibrator.menu.get", "{}");
     host.boundary(&mut session);
@@ -169,7 +169,7 @@ fn a_test_scene_not_yet_playable_is_greyed_and_says_what_it_waits_for() {
         .unwrap_or_default();
     assert_eq!(menu.rows.len(), MENU_ROWS);
     for (row, said) in MENU.iter().zip(&menu.rows) {
-        if let MenuRow::Scene(place) = row {
+        if let MenuRow::Open(Subject::Scene(place)) = row {
             assert!(!said.enabled);
             assert!(
                 said.why
@@ -402,7 +402,7 @@ fn every_row_of_the_debug_menu_plays_a_command() {
         Action::CalibratorChoose(1),
         Action::CalibratorShare(SplitEdge::Across, 0.5),
     ]);
-    actions.extend((0..PaneLayout::ALL.len()).map(|rank| Action::CalibratorLayout(number(rank))));
+    actions.extend(PaneLayout::ALL.map(Action::CalibratorLayout));
     for action in actions {
         let name = action.with_args(false, |name, _| name);
         assert!(host.resolves(name), "{action:?} names {name}");
@@ -518,7 +518,10 @@ fn the_layouts_keep_every_view_and_the_boundaries_are_kept() {
     );
     // Every name of a layout names one back.
     for layout in PaneLayout::ALL {
-        assert_eq!(layout_named(layout_name(layout)), Some(layout));
+        assert_eq!(
+            named(&LAYOUT_NAMES, name_of(&LAYOUT_NAMES, layout)),
+            Some(layout)
+        );
     }
 }
 
@@ -607,4 +610,44 @@ fn showing_a_test_image_allocates_nothing_per_image() {
         Some(t3dd_controls::canvas::rgb(255, 0, 0)),
         "the image is drawn in its pane"
     );
+}
+
+/// The fault: the row of a backend the program does not take shown active. Vulkan and Direct3D
+/// 12 are greyed, saying the program does not take them; opened, their pane says so and runs
+/// nothing.
+#[test]
+fn a_backend_absent_greys_its_row_with_the_reason() {
+    let kept = CalibratorKept::new();
+    let english = Language::English;
+    for backend in TEST_IMAGE_BACKENDS {
+        let row = MenuRow::Open(Subject::TestImage(backend));
+        let held = backend_held(backend);
+        assert_eq!(row.enabled(&kept), held, "{backend:?}");
+        if !held {
+            let words = row.words(english);
+            let name = backend_words(backend, english);
+            assert!(
+                words.contains(name) && words.contains("does not take"),
+                "{words}"
+            );
+            let subject = Subject::TestImage(backend);
+            assert!(subject.described(english).contains("does not take"));
+        }
+    }
+}
+
+/// The fault: a program that fails leaving its pane mute. Its pane says why, in the words the
+/// program gave.
+#[test]
+fn a_test_image_that_failed_says_why_in_its_pane() {
+    let mut kept = CalibratorKept::new();
+    let view = kept.open(Subject::TestImage(BackendChoice::Reference), None);
+    let mut shown = CalibratorShown::new();
+    shown.follow(&kept, Language::English, 0.5);
+    let why = "device-closed";
+    let Some(pane) = shown.view_mut(view) else {
+        panic!("the view is shown");
+    };
+    pane.set_state(ViewState::Failed(why.to_owned()), Language::English);
+    assert!(pane.words().contains(why), "{}", pane.words());
 }

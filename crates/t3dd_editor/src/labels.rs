@@ -209,6 +209,13 @@ fn preferred_by_the_system() -> Option<Language> {
     Language::from_code(String::from_utf8_lossy(&output.stdout).trim())
 }
 
+/// `template`, each `{}` in it replaced by the next of `values`, in a string of its own ([`fill`]).
+pub(crate) fn filled(template: &str, values: &[&str]) -> String {
+    let mut out = String::new();
+    fill(&mut out, template, values);
+    out
+}
+
 /// Writes `template` into `out`, each `{}` in it replaced by the next of `values`. No allocation
 /// once `out` is large enough.
 pub(crate) fn fill(out: &mut String, template: &str, values: &[&str]) {

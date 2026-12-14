@@ -3584,26 +3584,15 @@ impl Running {
     fn follow_calibrator(&mut self) {
         let share = self.inputs.look.panes.1;
         let kept = &self.session.editor.kept().calibrator;
-        if self.inputs.calibrator.follow(kept, self.language, share) {
-            self.layer_stale = true;
-            self.woken = true;
-        }
-        let kept = self.session.editor.kept().calibrator.clone();
-        if kept != self.calibrator_seen {
+        let mut changed = self.inputs.calibrator.follow(kept, self.language, share);
+        if *kept != self.calibrator_seen {
             // The view chosen, the layout, a boundary: the tab and the details show it.
-            self.calibrator_seen.clone_from(&kept);
-            self.layer_stale = true;
-            self.woken = true;
+            self.calibrator_seen.clone_from(kept);
+            changed = true;
         }
         // The programs of the views gone stop; the editor does not wait for them.
         if let Some(children) = self.children.as_mut() {
-            let gone: Vec<u32> = children
-                .views()
-                .filter(|view| kept.view(*view).is_none_or(|kept| !kept.plays()))
-                .collect();
-            for view in gone {
-                children.stop(view);
-            }
+            children.stop_where(|view| kept.view(view).is_none_or(|kept| !kept.plays()));
         }
         for view in kept.views().iter().filter(|view| view.plays()) {
             let Some(backend) = view.subject.backend() else {
@@ -3616,8 +3605,8 @@ impl Running {
             {
                 continue;
             }
-            let proxy = self.proxy.clone();
             let children = self.children.get_or_insert_with(|| {
+                let proxy = self.proxy.clone();
                 crate::child::Children::new(
                     crate::child::ChildSetup::beside_the_editor(),
                     std::sync::Arc::new(move || {
@@ -3636,10 +3625,22 @@ impl Running {
                 shown.image.clear();
                 shown.set_state(state, self.language);
             }
-            self.layer_stale = true;
-            self.woken = true;
+            changed = true;
+        }
+        if changed {
+            self.stale_calibrator(true);
         }
         self.note_calibrator_states();
+    }
+
+    /// The calibrator is to be drawn again, and that alone: the document it is shown in, and the
+    /// details of its view chosen when `details`.
+    fn stale_calibrator(&mut self, details: bool) {
+        self.stale_parts.mark(Part::Document);
+        self.woken = true;
+        if details {
+            self.stale_panel(PanelId::Properties);
+        }
     }
 
     /// The images and the failures of the programs of the test images that came, each shown in
@@ -3671,8 +3672,7 @@ impl Running {
             changed = true;
         });
         if changed {
-            self.layer_stale = true;
-            self.woken = true;
+            self.stale_calibrator(false);
             self.note_calibrator_states();
         }
     }
@@ -3706,8 +3706,7 @@ impl Running {
             self.call(action, Source::Mouse);
         }
         if changed {
-            self.layer_stale = true;
-            self.woken = true;
+            self.stale_calibrator(false);
         }
     }
 
@@ -3723,8 +3722,7 @@ impl Running {
                 self.call(Action::CalibratorShare(edge, share), Source::Mouse);
             }
         }
-        self.layer_stale = true;
-        self.woken = true;
+        self.stale_calibrator(false);
     }
 
     /// Tells the session whether the scene is the document in front, the moment the tabs change:

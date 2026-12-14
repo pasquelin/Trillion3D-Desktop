@@ -149,8 +149,8 @@ fn the_test_image_shown_is_the_file_the_example_wrote() {
 }
 
 /// The fault: a program that fails leaving its pane mute, or stopping the editor. Its failure
-/// comes back with the end of what it said; a program that cannot start is refused at once with
-/// the way to build it; the editor goes on launching.
+/// comes back with the end of what it said; a program that cannot start says the way to build
+/// it; the editor goes on launching.
 #[test]
 fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
     let folder = TestFolder::new("calibrator-fails");
@@ -171,22 +171,24 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
         .cloned()
         .unwrap_or_default();
     assert!(why.contains("the device would not open"), "{why}");
-    // The pane says it.
-    let mut shown = CalibratorShownForTest::new();
-    shown.fail(why.clone());
-    assert!(shown.words().contains(&why));
-    // A program that is not there: refused at once, saying how to build it.
+    // A program that is not there: its pane says how to build it.
     let missing = ChildSetup {
         program: folder.path().join("no-such-program"),
         folder: folder.path().join("images"),
     };
     let mut lost = Children::new(missing, Arc::new(|| {}));
-    let refused = lost.launch((2, 1), BackendChoice::Reference, pane());
+    assert_eq!(
+        lost.launch((2, 1), BackendChoice::Reference, pane()),
+        Ok(())
+    );
+    let refused = delivered(&mut lost)
+        .first()
+        .and_then(|one| one.image.as_ref().err())
+        .cloned()
+        .unwrap_or_default();
     assert!(
-        refused
-            .as_ref()
-            .is_err_and(|why| why.contains("cargo build -p p2-image-d-essai")),
-        "{refused:?}"
+        refused.contains("cargo build -p p2-image-d-essai"),
+        "{refused}"
     );
     // The editor goes on: another launch delivers.
     assert_eq!(
@@ -194,35 +196,6 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
         Ok(())
     );
     assert_eq!(delivered(&mut children).len(), 1);
-}
-
-/// A pane of the calibrator for a test image, to read what it says of a failure.
-struct CalibratorShownForTest(crate::calibrator::CalibratorShown, u32);
-
-impl CalibratorShownForTest {
-    fn new() -> Self {
-        let mut kept = crate::calibrator::CalibratorKept::new();
-        let view = kept.open(
-            crate::calibrator::Subject::TestImage(BackendChoice::Reference),
-            None,
-        );
-        let mut shown = crate::calibrator::CalibratorShown::new();
-        shown.follow(&kept, crate::labels::Language::English, 0.5);
-        Self(shown, view)
-    }
-
-    fn fail(&mut self, why: String) {
-        if let Some(view) = self.0.view_mut(self.1) {
-            view.set_state(
-                crate::calibrator::ViewState::Failed(why),
-                crate::labels::Language::English,
-            );
-        }
-    }
-
-    fn words(&self) -> &str {
-        self.0.view(self.1).map_or("", |view| view.words())
-    }
 }
 
 /// The fault: a file of a test image left on the disk. The folder of a launch is removed once its
@@ -243,7 +216,7 @@ fn closing_the_test_image_removes_its_file() {
     let launch = folder.path().join("images").join("1-1");
     let written = until_within(BOUND, PAUSE, &mut || launch.join(IMAGE_FILE).exists());
     assert!(written, "the program wrote its file");
-    children.stop(1);
+    children.stop_where(|view| view == 1);
     let removed = until_within(BOUND, PAUSE, &mut || !launch.exists());
     assert!(removed, "the folder of a program stopped is removed");
     // Read, the file of a launch goes at once.
@@ -322,7 +295,7 @@ fn the_editor_never_waits_on_a_child() {
         Ok(())
     );
     children.take(|_| {});
-    children.stop(1);
+    children.stop_where(|view| view == 1);
     assert!(
         started.elapsed() < Duration::from_secs(30) / 3,
         "launched and stopped in {:?}, never waited for its end",
@@ -387,28 +360,63 @@ fn the_reference_and_metal_test_images_open_side_by_side() {
     assert!(both, "each program got its own backend");
 }
 
-/// The fault: the row of a backend the program does not take shown active. Vulkan and Direct3D
-/// 12 are greyed, saying the program does not take them; opened, their pane says so and runs
-/// nothing.
+/// The fault: a PNG file cut or tampered with, whose header says sides far larger than the file
+/// holds, making the thread ask the memory for them (and the editor stop when it cannot). It is
+/// refused before anything is allocated for its image, saying why; so is a PNG of another kind
+/// than the program writes.
 #[test]
-fn a_backend_absent_greys_its_row_with_the_reason() {
-    let kept = crate::calibrator::CalibratorKept::new();
-    let english = crate::labels::Language::English;
-    for backend in crate::calibrator::TEST_IMAGE_BACKENDS {
-        let row = crate::calibrator::MenuRow::TestImage(backend);
-        let held = crate::calibrator::backend_held(backend);
-        assert_eq!(row.enabled(&kept), held, "{backend:?}");
-        if !held {
-            let words = row.words(english);
-            let name = crate::calibrator::backend_words(backend, english);
-            assert!(
-                words.contains(name) && words.contains("does not take"),
-                "{words}"
-            );
-            let subject = crate::calibrator::Subject::TestImage(backend);
-            assert!(subject.described(english).contains("does not take"));
+fn a_png_whose_sides_its_file_cannot_hold_is_refused() {
+    let folder = TestFolder::new("calibrator-huge");
+    let path = folder.path().join("huge.png");
+    // A file of one pixel whose header says 60 000 by 60 000: its sides and their check rewritten.
+    fixture(&path, (1, 1));
+    let mut bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("the file: {error}"));
+    let side = 60_000_u32.to_be_bytes();
+    bytes[HEADER_SIDES..HEADER_SIDES + 4].copy_from_slice(&side);
+    bytes[HEADER_SIDES + 4..HEADER_SIDES + 8].copy_from_slice(&side);
+    let check = crc(&bytes[HEADER_KIND..HEADER_CHECK]).to_be_bytes();
+    bytes[HEADER_CHECK..HEADER_CHECK + 4].copy_from_slice(&check);
+    std::fs::write(&path, &bytes).unwrap_or_else(|error| panic!("the file: {error}"));
+    let refused = read_image(&path);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.contains("larger than its file can hold")),
+        "{:?}",
+        refused.map(|(size, _)| size)
+    );
+    // Another kind: grey, which the program never writes.
+    let grey = folder.path().join("grey.png");
+    let file = std::fs::File::create(&grey).unwrap_or_else(|error| panic!("the file: {error}"));
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 2, 2);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let written = encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&[0, 1, 2, 3]));
+    assert!(written.is_ok(), "the grey file is written");
+    let refused = read_image(&grey);
+    assert!(refused.is_err_and(|why| why.contains("not red, green, blue and alpha")));
+}
+
+/// Fixed (format): where the header of a PNG file has its kind (past the eight bytes of the
+/// signature and the four of its length), its sides, and its check, which covers its kind and its
+/// thirteen bytes.
+const HEADER_KIND: usize = 12;
+/// Fixed (format): see [`HEADER_KIND`].
+const HEADER_SIDES: usize = 16;
+/// Fixed (format): see [`HEADER_KIND`].
+const HEADER_CHECK: usize = 29;
+
+/// The check of a chunk of a PNG file over `bytes` (CRC-32, ISO 3309), bit by bit.
+fn crc(bytes: &[u8]) -> u32 {
+    let mut check = u32::MAX;
+    for byte in bytes {
+        check ^= u32::from(*byte);
+        for _ in 0..8 {
+            let low = check & 1;
+            check = (check >> 1) ^ (0xEDB8_8320 & low.wrapping_neg());
         }
     }
-    assert!(!crate::calibrator::backend_held(BackendChoice::Vulkan));
-    assert!(crate::calibrator::backend_held(BackendChoice::Reference));
+    !check
 }

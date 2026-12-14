@@ -2092,16 +2092,7 @@ pub mod commands {
     fn place_of(
         args: &TestSceneOpenArgs,
     ) -> Result<Option<crate::calibrator::Place>, CommandError> {
-        args.place
-            .as_deref()
-            .map(|name| {
-                crate::calibrator::PLACE_NAMES
-                    .iter()
-                    .find(|(_, one)| *one == name)
-                    .map(|(place, _)| *place)
-                    .ok_or_else(|| unknown_name("place", name))
-            })
-            .transpose()
+        args.place.as_deref().map(place_named).transpose()
     }
 
     /// The rows of Tools › Debug.
@@ -2125,10 +2116,10 @@ pub mod commands {
                     MenuRow::Heading(_) => "heading",
                     _ => "row",
                 };
-                let why = row
-                    .subject()
-                    .and_then(crate::calibrator::Subject::greyed)
-                    .map(|greyed| greyed.words(english));
+                let why = match row {
+                    MenuRow::Open(subject) => subject.greyed().map(|greyed| greyed.words(english)),
+                    _ => None,
+                };
                 DebugRow {
                     words: row.words(english),
                     kind: kind.to_owned(),
@@ -2205,16 +2196,8 @@ pub mod commands {
         args: &ViewCloseArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        if !args.all
-            && let Some(session) = observed(ctx)
-            && args
-                .view
-                .is_none_or(|view| session.editor.kept().calibrator.view(view).is_none())
-        {
-            return Err(calibrator_refused(
-                crate::calibrator::CalibratorRefusal::NoView,
-                args.view.unwrap_or_default(),
-            ));
+        if !args.all {
+            view_known(ctx, args.view.unwrap_or_default())?;
         }
         let views = match args.view {
             Some(view) if !args.all => view.to_string(),
@@ -2296,13 +2279,15 @@ pub mod commands {
         )))
     }
 
+    /// The place named `name`.
+    fn place_named(name: &str) -> Result<crate::calibrator::Place, CommandError> {
+        crate::calibrator::named(&crate::calibrator::PLACE_NAMES, name)
+            .ok_or_else(|| unknown_name("place", name))
+    }
+
     /// Whether the place named `name` is a window of its own.
     fn apart_named(name: &str) -> Result<bool, CommandError> {
-        crate::calibrator::PLACE_NAMES
-            .iter()
-            .find(|(_, one)| *one == name)
-            .map(|(place, _)| *place == crate::calibrator::Place::Window)
-            .ok_or_else(|| unknown_name("place", name))
+        Ok(place_named(name)? == crate::calibrator::Place::Window)
     }
 
     /// The window of settings `args` asks for a view: the page of the first domain its test scene
@@ -2343,15 +2328,7 @@ pub mod commands {
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let open = view_settings(session, args)?;
-        let view = settings_view(Some(session), &open)?;
-        let editor = &mut session.editor;
-        editor.settings_front |= editor.kept().settings_open;
-        let kept = editor.kept_mut(writ());
-        kept.settings_open = true;
-        if let Some(view) = view {
-            kept.settings_view = view;
-        }
-        Ok(NoResult::default())
+        open_settings(session, &open)
     }
     #[plan]
     fn calibrator_settings_plan(
@@ -2375,8 +2352,7 @@ pub mod commands {
         args: &CalibratorLayoutArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let layout = crate::calibrator::layout_named(&args.layout)
-            .ok_or_else(|| unknown_name("layout", &args.layout))?;
+        let layout = layout_named(&args.layout)?;
         session(ctx)?
             .editor
             .kept_mut(writ())
@@ -2390,15 +2366,14 @@ pub mod commands {
         args: &CalibratorLayoutArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let layout = crate::calibrator::layout_named(&args.layout)
-            .ok_or_else(|| unknown_name("layout", &args.layout))?;
-        if let Some(session) = observed(ctx)
-            && layout.panes() < session.editor.kept().calibrator.paned_count()
-        {
-            return Err(calibrator_refused(
-                crate::calibrator::CalibratorRefusal::TooFewPanes,
-                0,
-            ));
+        let layout = layout_named(&args.layout)?;
+        if let Some(session) = observed(ctx) {
+            session
+                .editor
+                .kept()
+                .calibrator
+                .fits(layout)
+                .map_err(|refusal| calibrator_refused(refusal, 0))?;
         }
         Ok(plan_of(format!(
             "the calibrator takes the layout {}",
@@ -2436,12 +2411,15 @@ pub mod commands {
         )))
     }
 
+    /// The layout named `name`.
+    fn layout_named(name: &str) -> Result<t3dd_controls::widgets::PaneLayout, CommandError> {
+        crate::calibrator::named(&crate::calibrator::LAYOUT_NAMES, name)
+            .ok_or_else(|| unknown_name("layout", name))
+    }
+
     /// The boundary named `name`.
     fn edge_named(name: &str) -> Result<t3dd_controls::widgets::SplitEdge, CommandError> {
-        crate::calibrator::EDGE_NAMES
-            .iter()
-            .find(|(_, one)| *one == name)
-            .map(|(edge, _)| *edge)
+        crate::calibrator::named(&crate::calibrator::EDGE_NAMES, name)
             .ok_or_else(|| unknown_name("boundary", name))
     }
 
@@ -2488,7 +2466,12 @@ pub mod commands {
                     Some(crate::calibrator::ViewState::Failed(why)) => Some(why.clone()),
                     _ => view.subject.greyed().map(|greyed| greyed.words(english)),
                 };
-                let place = if view.apart { "window" } else { "pane" };
+                let place = if view.apart {
+                    crate::calibrator::Place::Window
+                } else {
+                    crate::calibrator::Place::Pane
+                };
+                let place = crate::calibrator::name_of(&crate::calibrator::PLACE_NAMES, place);
                 ViewStatus {
                     view: view.id,
                     name: view.subject.name().to_owned(),
@@ -2505,7 +2488,8 @@ pub mod commands {
             })
             .collect();
         Ok(CalibratorStatus {
-            layout: crate::calibrator::layout_name(kept.layout()).to_owned(),
+            layout: crate::calibrator::name_of(&crate::calibrator::LAYOUT_NAMES, kept.layout())
+                .to_owned(),
             chosen: kept.chosen(),
             views,
         })
@@ -3292,7 +3276,14 @@ pub mod commands {
         args: &SettingsOpenArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
+        open_settings(session(ctx)?, args)
+    }
+
+    /// Opens the window of settings of `session` as `args` asks.
+    fn open_settings(
+        session: &mut Session,
+        args: &SettingsOpenArgs,
+    ) -> Result<NoResult, CommandError> {
         let view = settings_view(Some(session), args)?;
         let editor = &mut session.editor;
         // Asked again while open, the window comes to the front, unless asked to stay in place
@@ -3832,7 +3823,7 @@ pub(crate) enum Action {
     /// The window of settings opened on what a view of the calibrator judges.
     CalibratorSettings(u32),
     /// The layout of the calibrator, by its place in `PaneLayout::ALL`.
-    CalibratorLayout(u32),
+    CalibratorLayout(t3dd_controls::widgets::PaneLayout),
     /// A boundary of the calibrator at a share of its room.
     CalibratorShare(t3dd_controls::widgets::SplitEdge, f64),
     /// A view of the calibrator chosen.
@@ -4115,24 +4106,17 @@ impl Action {
                 commands::CalibratorSettingsCommand::REF.name,
                 &ViewSettingsArgs { view, own: false },
             ),
-            Self::CalibratorLayout(rank) => visit(
+            Self::CalibratorLayout(layout) => visit(
                 commands::CalibratorLayoutSetCommand::REF.name,
                 &CalibratorLayoutArgs {
-                    layout: usize::try_from(rank)
-                        .ok()
-                        .and_then(|rank| crate::calibrator::LAYOUT_NAMES.get(rank))
-                        .copied()
-                        .unwrap_or_default()
+                    layout: crate::calibrator::name_of(&crate::calibrator::LAYOUT_NAMES, layout)
                         .to_owned(),
                 },
             ),
             Self::CalibratorShare(edge, share) => visit(
                 commands::CalibratorSplitSetCommand::REF.name,
                 &CalibratorSplitArgs {
-                    edge: crate::calibrator::EDGE_NAMES
-                        .iter()
-                        .find(|(one, _)| *one == edge)
-                        .map_or("", |(_, name)| name)
+                    edge: crate::calibrator::name_of(&crate::calibrator::EDGE_NAMES, edge)
                         .to_owned(),
                     share,
                 },
@@ -4291,12 +4275,7 @@ impl Action {
             | Self::CalibratorChoose(_) => Label::CalibratorTitle,
             Self::CalibratorCloseAll => Label::CloseAllScenes,
             Self::CalibratorSettings(_) => Label::SettingsItJudges,
-            Self::CalibratorLayout(rank) => usize::try_from(rank)
-                .ok()
-                .and_then(|rank| t3dd_controls::widgets::PaneLayout::ALL.get(rank))
-                .map_or(Label::CalibratorTitle, |layout| {
-                    crate::calibrator::layout_label(*layout)
-                }),
+            Self::CalibratorLayout(layout) => crate::calibrator::layout_label(layout),
             Self::CalibratorShare(..) => Label::CalibratorTitle,
             Self::Maximize(_) | Self::ToggleMaximize => Label::MenuMaximize,
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
@@ -6455,7 +6434,7 @@ mod tests {
             Action::CalibratorCloseAll,
             Action::CalibratorRestart(1),
             Action::CalibratorSettings(1),
-            Action::CalibratorLayout(1),
+            Action::CalibratorLayout(t3dd_controls::widgets::PaneLayout::SideBySide),
             Action::CalibratorShare(t3dd_controls::widgets::SplitEdge::Down, 0.25),
             Action::CalibratorChoose(1),
         ]
