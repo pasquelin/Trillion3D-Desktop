@@ -300,7 +300,7 @@ pub struct RenderGraphNeutralSettings {
 macro_rules! setting_sets {
     ($($(#[$meta:meta])* $field:ident: $ty:ty,)+) => {
         /// Every set of settings of the module, in the order they are declared.
-        pub(crate) const SETTING_SETS: &[&t3dd_settings::SettingSetDecl] = &[$(<$ty>::DECL),+];
+        pub const SETTING_SETS: &[&t3dd_settings::SettingSetDecl] = &[$(<$ty>::DECL),+];
 
         /// The settings the module holds, one value per set.
         #[derive(Clone, Debug, PartialEq, Default)]
