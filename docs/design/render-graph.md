@@ -1849,7 +1849,7 @@ mainteneur d'inscrire `graphe-L1` au chemin de la vue 3D.
 
 ## 15. Amendements
 
-### Amendement 1 — ce que le premier lot a trouvé en codant (brouillon, à valider, DEC-233)
+### Amendement 1 — ce que le premier lot a trouvé en codant (validé par l'agent qui conduit le 2026-12-14, DEC-233, après deux lectures de conformité et sa relecture des reprises, `a7e832d65`)
 
 Écrit par l'implémenteur de `graphe-L1` le 2026-12-14. Le texte validé ci-dessus est inchangé ;
 chaque point dit l'écart, sa raison et ce que le code fait en attendant la validation.

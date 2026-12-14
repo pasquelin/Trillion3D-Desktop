@@ -7013,8 +7013,7 @@ Le statut et le bloc « Validation » ne changent pas.
 
 Le statut et le bloc « Validation » ne changent pas.
 
-**Amendement 87, « `t3dd_base` gagne le mélangeur unique du moteur, `mix` »** — **brouillon, à
-valider (DEC-233)** (2026-12-14 ; écrit par l'implémenteur de `graphe-L1` sur la branche
+**Amendement 87, « `t3dd_base` gagne le mélangeur unique du moteur, `mix` »** — **validé par l'agent qui conduit le 2026-12-14 (DEC-233), avec l'amendement 1 de `render-graph.md`** (2026-12-14 ; écrit par l'implémenteur de `graphe-L1` sur la branche
 `lot/graphe-L1`, à la demande de la conformité du lot ; **note jumelle** de `render-graph.md`
 amendement 1 point 50 ; **numéro** : 85 et 86 sont tenus (le 85 par `lot/doublons-40-noms-restants`,
 le 86 validé sur `develop`), 87 est le suivant ; l'agent qui conduit le range à la fusion ; aucune
