@@ -2214,6 +2214,7 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 name = "p0-profilage"
 version = "0.0.0"
 dependencies = [
+ "t3dd_base",
  "t3dd_profiling",
 ]
 
@@ -3254,6 +3255,7 @@ dependencies = [
  "t3dd_project_settings",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_user_folders",
  "t3dd_utcp",
  "tokio",
 ]
@@ -3296,6 +3298,7 @@ dependencies = [
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -3618,6 +3621,7 @@ dependencies = [
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -3909,6 +3913,7 @@ dependencies = [
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_settings_macros",
+ "t3dd_user_folders",
  "toml_edit",
  "zmij",
 ]

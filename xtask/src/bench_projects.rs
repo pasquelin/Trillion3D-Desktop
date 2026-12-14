@@ -37,9 +37,9 @@ const MEMBER: &str = "shared";
 /// The folder under `bench/` of the build directories, which holds no project; the results of
 /// the benches (`bench_runner::RESULTS`) hold none either.
 const BUILD_FOLDER: &str = crate::workspace::DEFAULT_BUILD_FOLDER;
-/// Where the builds of the check go, under the target directory of the root.
-pub(crate) const CHECK_TARGET: &str =
-    t3dd_base::joined_text!(crate::workspace::DEFAULT_BUILD_FOLDER, "/bench/check");
+/// Where the builds of the check go, beside those of the benches, under the target directory of
+/// the root.
+pub(crate) const CHECK_TARGET: &str = t3dd_base::joined_text!(bench_runner::BENCH_TARGET, "/check");
 /// The configuration of cargo-deny at the root, whose licences each project is checked with.
 const DENY_CONFIGURATION: &str = "deny.toml";
 
@@ -1123,7 +1123,7 @@ mod tests {
         );
         let elsewhere = format!(
             "`{line}`, then `{}`",
-            line.replace("target/bench", "target/x")
+            line.replace(bench_runner::BENCH_TARGET, &format!("{BUILD_FOLDER}/x"))
         );
         assert!(card_launch_refusal(&elsewhere, "tiny").is_some());
     }

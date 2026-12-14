@@ -58,12 +58,9 @@ const CAPTURE_TOOL: &str = "tracy-capture";
 const INSTRUMENTATION_FEATURE: &str = "instrumentation";
 const PROFILING_PROFILE: &str = "profiling";
 
-/// Fixed (standard): the exit status of a run that could not start a worker thread, the
-/// general failure of a program.
-const EXIT_RUN_FAILED: u8 = 1;
-/// Fixed (standard): the exit status of a command line this program does not understand, the
-/// misuse of a command as the shells give it.
-const EXIT_USAGE: u8 = 2;
+// The exit statuses of a run that could not start a worker thread (`FAILED`), and of a command
+// line this program does not understand (`USAGE`): those of every program of the engine.
+use t3dd_base::exit_status;
 
 /// Fixed (format): the width of the column of the options in the list `--help` prints, the
 /// longest option of the column and two spaces.
@@ -298,8 +295,8 @@ Usage: {PROGRAM} [options]
 Options, where <n> is a whole number:
 {options}  {HELP_OPTION:<OPTION_COLUMN$}print this text
 
-Result: one line of JSON on the standard output. Exit status {EXIT_USAGE} for a command
-line that is not understood, {EXIT_RUN_FAILED} for a run that could not start.
+Result: one line of JSON on the standard output. Exit status {usage} for a command
+line that is not understood, {failed} for a run that could not start.
 
 To see the run in Tracy, build with `--features {INSTRUMENTATION_FEATURE}` and use the
 profiler of Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}). The run listens on:
@@ -318,7 +315,9 @@ must find the run listening. Two steps, in two terminals:
    capture, within those <n> milliseconds:
      {CAPTURE_TOOL} -o <file> -a {TRACY_ADDRESS} -p <port> -f
    If the capture tool gives up, start it again: the run waits until those <n>
-   milliseconds are over."
+   milliseconds are over.",
+        usage = exit_status::USAGE,
+        failed = exit_status::FAILED,
     )
 }
 
@@ -550,7 +549,7 @@ fn main() -> ExitCode {
         }
         Err(error) => {
             eprintln!("{PROGRAM}: {error}");
-            return ExitCode::from(EXIT_USAGE);
+            return ExitCode::from(exit_status::USAGE);
         }
     };
 
@@ -574,7 +573,7 @@ fn main() -> ExitCode {
         }
         Err(error) => {
             eprintln!("{PROGRAM}: {error}");
-            ExitCode::from(EXIT_RUN_FAILED)
+            ExitCode::from(exit_status::FAILED)
         }
     };
     // Every event of the run has been emitted, and the result is out without waiting:

@@ -44,7 +44,8 @@ use crate::process::{self, say};
 pub const BOUNDS: &[&str] = &[t3dd_base::BUILD_VALUE_LEAST, t3dd_base::BUILD_VALUE_MOST];
 
 /// Where the builds of the check go, under the root of the repository.
-pub const BUILD_SETTINGS_TARGET: &str = "target/build-settings";
+pub const BUILD_SETTINGS_TARGET: &str =
+    t3dd_base::joined_text!(crate::workspace::DEFAULT_BUILD_FOLDER, "/build-settings");
 
 /// What starts the line the test harness writes for a test.
 const TEST_LINE_OPENING: &str = "test ";
@@ -985,7 +986,7 @@ mod tests {
                 "--package",
                 "t3dd_reflect",
                 "--target-dir",
-                "/repository/target/build-settings",
+                &format!("/repository/{BUILD_SETTINGS_TARGET}"),
                 "--features=t3dd_reflect/fast",
             ]
         );

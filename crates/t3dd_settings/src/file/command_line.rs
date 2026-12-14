@@ -7,19 +7,18 @@
 
 use core::fmt::Write as _;
 
-use t3dd_base::{ErrorCode, NameKey};
+use t3dd_base::{ErrorCode, JSON_EXTENSION, JSON_EXTENSION_NAME, NameKey};
 use t3dd_reflect::{TextSpan, ValueEvent};
 
 use crate::codes;
-use crate::commands::edit::AUTHOR_EXTENSION_NAME;
 use crate::fact::fact_names::CPU_LEVELS;
 use crate::fact::{CpuLevel, FactValue};
-use crate::file::JSON_EXTENSION_NAME;
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{FLOAT_64_BITS, Plain, json_string, json_value};
 use crate::file::{
-    AUTO, BYTE_ORDER_MARK_TEXT, LineIndex, exact_fact_integer, unknown_name_message,
+    AUTHOR_EXTENSION, AUTHOR_EXTENSION_NAME, AUTO, BYTE_ORDER_MARK_TEXT, LineIndex,
+    exact_fact_integer, unknown_name_message,
 };
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
@@ -116,7 +115,7 @@ pub fn settings_file_format(
             code: codes::FILE_FORMAT_UNKNOWN,
             argument,
             message: format!(
-                "{path}: a file of settings ends in .{AUTHOR_EXTENSION_NAME} or .{JSON_EXTENSION_NAME}"
+                "{path}: a file of settings ends in {AUTHOR_EXTENSION} or {JSON_EXTENSION}"
             )
             .into_boxed_str(),
         }),
@@ -558,7 +557,14 @@ mod tests {
                 Err(error) => {
                     assert_eq!(error.code, codes::FILE_FORMAT_UNKNOWN, "{path}");
                     assert_eq!(error.argument, 3);
-                    assert!(error.message.contains(".toml") && error.message.contains(".json"));
+                    // The end of the message names the two extensions; the path itself may hold
+                    // one (`.json`), so a mere `contains` would prove nothing.
+                    let end = format!("ends in {AUTHOR_EXTENSION} or {JSON_EXTENSION}");
+                    assert!(
+                        error.message.starts_with(path) && error.message.ends_with(&end),
+                        "{}",
+                        error.message
+                    );
                 }
                 Ok(format) => panic!("{path} is refused, not {format:?}"),
             }
