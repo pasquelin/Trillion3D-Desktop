@@ -612,18 +612,22 @@ impl Host {
         // without them has none.
         #[cfg(feature = "author-files")]
         {
-            use t3dd_settings::{FileLayer, PROJECT_FILE};
+            use t3dd_settings::{FileLayer, PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE};
             let mut files: Vec<(FileLayer, &str, &str)> = Vec::new();
             if let Some(text) = start.project {
                 files.push((FileLayer::Project, PROJECT_FILE, text));
             }
             for (relative, text) in start.files {
                 let platform = relative
-                    .strip_prefix("settings/platforms/")
+                    .strip_prefix(PLATFORMS_FOLDER)
+                    .and_then(|rest| rest.strip_prefix('/'))
                     .and_then(|name| name.strip_suffix(".toml"));
                 let layer = match platform {
                     Some(name) => FileLayer::Platform(t3dd_base::NameKey::new(name)?),
-                    None if relative.starts_with("settings/profiles/") => {
+                    None if relative
+                        .strip_prefix(PROFILES_FOLDER)
+                        .is_some_and(|rest| rest.starts_with('/')) =>
+                    {
                         FileLayer::ProjectProfiles
                     }
                     None => panic!("{relative}: neither a platform nor a file of profiles"),

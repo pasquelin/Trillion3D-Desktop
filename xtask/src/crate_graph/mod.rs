@@ -149,7 +149,7 @@ mod tests {
     use super::*;
     use crate::error::Error;
     use crate::test_support::{TemporaryDirectory, commit, package_manifest};
-    use crate::workspace::DependencyKind;
+    use crate::workspace::{DependencyKind, MANIFEST};
 
     /// The test of the work package: the crates of this very workspace keep every rule.
     #[test]
@@ -180,7 +180,7 @@ mod tests {
              ## 10. Stack et dépendances\n\n### 3.6 Modules\n",
         );
         directory.write("docs/regles/04-stack-imposee.md", "# Stack\n");
-        directory.write(".gitignore", "/target/\n");
+        directory.write(t3dd_project::IGNORE_FILE, "/target/\n");
     }
 
     fn no_games() -> Settings {
@@ -202,7 +202,7 @@ mod tests {
             package_manifest(name, &format!("{metadata}{dependencies}"))
         };
         directory.write(
-            "Cargo.toml",
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"tool\"]\n",
         );
         directory.write(
@@ -309,7 +309,7 @@ mod tests {
             directory.write(&format!("crates/{name}/src/lib.rs"), "");
         };
         directory.write(
-            "Cargo.toml",
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
         );
         crate_at(

@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::{CRATES, Found, in_bench_results, in_crate, is_manifest};
-use crate::layout::RUST_EXTENSION;
+use crate::layout::{LINE_COMMENT, RUST_EXTENSION};
 use crate::repository::{File, Repository};
 use crate::rust_source::{self, Unreadable};
 use crate::text::{is_blank_or_comment, numbered_lines};
@@ -29,7 +29,7 @@ pub const BOUNDARY_LIST: &str = "tools/frontieres-autorisees.txt";
 /// What starts a comment line of the list.
 const LIST_COMMENT: &str = "#";
 /// The manifest of the root, which sets the lints of the workspace.
-const ROOT_MANIFEST: &str = "Cargo.toml";
+const ROOT_MANIFEST: &str = crate::layout::MANIFEST;
 /// The folder of the configuration of Cargo, and the names of its file.
 const CARGO_FOLDER: &str = ".cargo";
 const CARGO_CONFIGURATIONS: &[&str] = &["config", "config.toml"];
@@ -230,7 +230,7 @@ fn shared_handles(path: &str, text: &str, found: &mut Found) {
 /// Whether `line`, outside a comment, names a handle of a module and what makes it shareable.
 fn shares_a_handle(line: &str) -> bool {
     let code = line.trim_start();
-    !code.starts_with("//")
+    !code.starts_with(LINE_COMMENT)
         && MODULE_HANDLES.iter().any(|handle| code.contains(handle))
         && SHAREABLE.iter().any(|shareable| code.contains(shareable))
 }

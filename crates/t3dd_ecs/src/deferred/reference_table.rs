@@ -278,7 +278,7 @@ enum Opened<'t> {
 impl ReferenceTable {
     /// The table of every type of `types`: the descriptions they reach and whether each may
     /// hold a reference (`Reached`), then the parts of those that may. Refused
-    /// (`reflect.path_too_long`) when a type holds a reference that no path can name by the
+    /// (`ecs.reflect_path_too_long`) when a type holds a reference that no path can name by the
     /// shape of its types alone, more than `FIELD_PATH_BYTES` bytes away (docs/design/ecs.md
     /// amendment 42 point (g)), said in the journal with its name. Never during a step.
     pub(crate) fn of(types: &FrozenTypes) -> Result<Self, EcsError> {
@@ -295,7 +295,8 @@ impl ReferenceTable {
                 t3dd_journal::journal!(
                     error,
                     crate::CHANNEL,
-                    "reflect.path_too_long: the type {} holds a reference to an entity farther than a path to a field can name (31 bytes of ranks, a field one byte, two past rank 127); the types are not frozen: bring the reference within 31 bytes of a path from the component, fewer structures nested above it",
+                    code = t3dd_reflect::codes::PATH_TOO_LONG,
+                    "the type {} holds a reference to an entity farther than a path to a field can name (31 bytes of ranks, a field one byte, two past rank 127); the types are not frozen: bring the reference within 31 bytes of a path from the component, fewer structures nested above it",
                     top.stable_name
                 );
                 return Err(EcsError::Reflect(ReflectError::PathTooLong));
