@@ -1,5 +1,5 @@
 //! The locks of the standard library taken through poison, written once for every crate
-//! (`docs/design/core.md`, amendment 91).
+//! (`docs/design/core.md`, amendment 94).
 //!
 //! A lock of the standard library is poisoned when a thread panics while it holds it; every
 //! later taking then answers an error that still carries the guard. The engine reads a

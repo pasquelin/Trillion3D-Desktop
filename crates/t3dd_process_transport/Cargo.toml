@@ -28,7 +28,7 @@ default = ["provider"]
 provider = ["dep:t3dd_base", "dep:t3dd_command", "dep:t3dd_journal", "dep:process-wrap", "rustix/event", "rustix/net"]
 
 [dependencies]
-# The one taking of a lock through poison (`t3dd_base::sync`, core.md amendment 91), for the locks of
+# The one taking of a lock through poison (`t3dd_base::sync`, core.md amendment 94), for the locks of
 # the transport, under the option `provider`: the federation of `t3dd_command` takes the crate already.
 t3dd_base = { path = "../t3dd_base", optional = true }
 t3dd_command = { path = "../t3dd_command", features = ["federation"], optional = true }
