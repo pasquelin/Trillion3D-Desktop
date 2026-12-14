@@ -459,7 +459,6 @@ pub struct PickSettings {
     pub marks: SettingList<String>,
 }
 
-#[cfg(feature = "author-files")]
 pub use t3dd_settings::test_support::project_path;
 
 /// The relative path, in the project, of the platform file or the file of profiles `name`:
