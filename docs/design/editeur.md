@@ -2698,7 +2698,7 @@ listés. **Non vérifié** : la page de Godot n'a été lue que par les extraits
 | | |
 |---|---|
 | **Écrit par** | l'implémenteur du lot `calibreur` (nommé `calibreur-apercu` par la consigne ; branche `lot/calibreur-apercu`, partie de `f401b2f8c`, le pas 4b), le 2026-12-14 ; numéro vérifié libre le même jour sur toutes les branches (22 est pris par `lot/doublons-35-choix`) |
-| **Nature** | **brouillon, à valider (DEC-233)** ; amendement de précision du pas 7 (§3.12, §14.2) et de `mires.md` amendement 1 (A1.6, A1.12, A1.14) ; il dit les noms des commandes que la grammaire impose, les fichiers touchés hors de la liste du pas 7, et **trois parts des temps 0 et 1 qui ne sont pas faites** (points 8 à 10) : aucune n'est retirée (DEC-264), chacune attend ce qui est dit ; aucun `unsafe`, aucun réglage neuf ici (l'amendement 24 en ajoute deux de l'apparence, et l'ensemble `editor.calibrator.*` du calibreur, son point 7), une dépendance de plus de la crate (`png`, déjà clé du workspace) ; **l'amendement 24 remplace ce que le point 2 dit du dessin des dispositions et de la tête d'un volet** |
+| **Nature** | **validé par l'agent qui conduit le 2026-12-14 (DEC-233), après deux lectures de conformité et sa relecture des reprises (`5d02ea6ca`)** ; amendement de précision du pas 7 (§3.12, §14.2) et de `mires.md` amendement 1 (A1.6, A1.12, A1.14) ; il dit les noms des commandes que la grammaire impose, les fichiers touchés hors de la liste du pas 7, et **trois parts des temps 0 et 1 qui ne sont pas faites** (points 8 à 10) : aucune n'est retirée (DEC-264), chacune attend ce qui est dit ; aucun `unsafe`, aucun réglage neuf ici (l'amendement 24 en ajoute deux de l'apparence, et l'ensemble `editor.calibrator.*` du calibreur, son point 7), une dépendance de plus de la crate (`png`, déjà clé du workspace) ; **l'amendement 24 remplace ce que le point 2 dit du dessin des dispositions et de la tête d'un volet** |
 
 | # | Ce qui est fixé | Où |
 |:--:|-----------------|----|
@@ -2727,7 +2727,7 @@ listés. **Non vérifié** : la page de Godot n'a été lue que par les extraits
 | | |
 |---|---|
 | **Écrit par** | l'agent de l'éditeur, dans le lot `calibreur-apercu` (branche `lot/calibreur-apercu`, écrit après `04f1e8eb7`, sur la base `f401b2f8c` du lot), le 2026-12-14 ; numéro vérifié libre le même jour sur toutes les branches |
-| **Nature** | **brouillon, à valider (DEC-233)** ; amendement de la règle des composants (§3.2, DEC-265) et de l'amendement 23 (point 2, mis à jour) : le calibreur dessinait à la main la tête de ses volets et la rangée de ses dispositions ; deux composants les dessinent désormais, chacun écrit une fois dans `t3dd_controls` et inscrit dans la table de `widgets.rs` ; **deux réglages neufs** de l'apparence et deux du calibreur (point 7) ; une valeur de plus de `--open` ; aucun `unsafe`, aucune dépendance |
+| **Nature** | **validé par l'agent qui conduit le 2026-12-14 (DEC-233), après deux lectures de conformité et sa relecture des reprises (`5d02ea6ca`)** ; amendement de la règle des composants (§3.2, DEC-265) et de l'amendement 23 (point 2, mis à jour) : le calibreur dessinait à la main la tête de ses volets et la rangée de ses dispositions ; deux composants les dessinent désormais, chacun écrit une fois dans `t3dd_controls` et inscrit dans la table de `widgets.rs` ; **deux réglages neufs** de l'apparence et deux du calibreur (point 7) ; une valeur de plus de `--open` ; aucun `unsafe`, aucune dépendance |
 
 | # | Ce qui est fixé | Où |
 |:--:|-----------------|----|
