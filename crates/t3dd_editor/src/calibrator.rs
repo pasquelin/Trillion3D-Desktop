@@ -871,10 +871,11 @@ impl CalibratorShown {
             changed = true;
         }
         // The views waiting for their window: the line says how many, written when it changes.
-        let apart = kept.views().iter().filter(|view| view.apart);
-        let waiting = apart.fold(None, |held: Option<(u32, usize)>, view| {
-            Some(held.map_or((view.id, 1), |(first, count)| (first, count + 1)))
-        });
+        let waiting = kept
+            .views()
+            .iter()
+            .find(|view| view.apart)
+            .map(|first| (first.id, kept.views().len() - kept.paned_count()));
         if self.waiting != waiting || before.1 != Some(language) {
             self.waiting = waiting;
             self.waiting_words.clear();
@@ -1154,7 +1155,7 @@ fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
         };
         let (button, _) = ActionLine::button_at(paint.text, &look, row, words.action);
         let hit = Hit::Act(Action::CalibratorToPane(first));
-        let over = paint.ui.hovered == Some(hit);
+        let over = paint.ui.look(hit) != crate::ui::Look::Resting;
         ActionLine::lit(over).draw(paint.canvas, (paint.text, &look), row, &words);
         paint.note(button, hit);
     }

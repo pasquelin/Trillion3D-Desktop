@@ -2,11 +2,11 @@
 //! a tab, the views of one thing). The trough on the panel's ground, edged, its middle corners;
 //! the segments touching inside it, the height of a control, small corners, their words of a row
 //! with the space of a button at each end, each measured once as it is made; the one chosen on
-//! the accent, the others clear and muted, in the color of text under the pointer; one that cannot
-//! be played faded, found by neither the pointer nor the keys. It plays as the switch of views of
-//! the web editor: a click chooses, the arrows walk round the run, Home and End go to its ends,
-//! through the one engine of a choice ([`super::choice`]). Its host notes the run as one piece,
-//! and a segment greyed over it as refused, with why.
+//! the accent, the others clear and muted, in the color of text under the pointer; each with its
+//! bubble. It plays as the switch of views of the web editor: a click chooses, the arrows walk
+//! round the run, Home and End go to its ends, through the one engine of a choice
+//! ([`super::choice`]). Its host notes the run as one piece; a choice it cannot take, its command
+//! refuses, saying why.
 
 use super::choice::Choice;
 use super::marks::Words;

@@ -109,18 +109,16 @@ impl Choice {
         let Event::Key(key, _) = event else {
             return self.event_under(event, (count, under), chosen, (next, back));
         };
-        let last = count.checked_sub(1);
+        if count == 0 {
+            return Intent::None;
+        }
+        // The answer chosen taken into the row, so that a step from it stays in the row.
+        let at = chosen.min(count - 1);
         let target = match key {
-            Key::Home => last.map(|_| 0),
-            Key::End => last,
-            _ if key == next => last.map(|last| if chosen >= last { 0 } else { chosen + 1 }),
-            _ if key == back => last.map(|last| {
-                if chosen == 0 || chosen > last {
-                    last
-                } else {
-                    chosen - 1
-                }
-            }),
+            Key::Home => Some(0),
+            Key::End => Some(count - 1),
+            _ if key == next => Some((at + 1) % count),
+            _ if key == back => Some((at + count - 1) % count),
             _ => None,
         };
         target

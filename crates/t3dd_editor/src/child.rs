@@ -59,29 +59,22 @@ const FOLDER_PREFIX: &str = "t3dd-editor-test-images-";
 /// hold.
 const MOST_INFLATION: usize = 1032;
 
-/// Where the program of the test image is, the folder its launches write in, and the most bytes
-/// of the end of what it said that a failure quotes (`editor.calibrator.said_bytes`).
+/// Where the program of the test image is, and the folder its launches write in.
 #[derive(Debug, Clone)]
 pub(crate) struct ChildSetup {
     pub(crate) program: PathBuf,
     pub(crate) folder: PathBuf,
-    pub(crate) said_bytes: usize,
 }
 
 impl ChildSetup {
-    /// The program beside the editor's, a folder of this process in the temporary folder, and
-    /// `said_bytes` of what a program said quoted at most.
-    pub(crate) fn beside_the_editor(said_bytes: usize) -> Self {
+    /// The program beside the editor's, and a folder of this process in the temporary folder.
+    pub(crate) fn beside_the_editor() -> Self {
         let program = std::env::current_exe()
             .ok()
             .and_then(|editor| editor.parent().map(|folder| folder.join(PROGRAM)))
             .unwrap_or_else(|| PathBuf::from(PROGRAM));
         let folder = std::env::temp_dir().join(format!("{FOLDER_PREFIX}{}", std::process::id()));
-        Self {
-            program,
-            folder,
-            said_bytes,
-        }
+        Self { program, folder }
     }
 }
 
@@ -235,12 +228,6 @@ impl Children {
         }
     }
 
-    /// The most bytes of what a program said that a failure of the launches from now on quotes:
-    /// the setting as it stands at each launch.
-    pub(crate) fn quote_at_most(&mut self, said_bytes: usize) {
-        self.setup.said_bytes = said_bytes;
-    }
-
     /// Whether the launch `launch` of the view `view` runs or ran.
     pub(crate) fn launched(&self, view: u32, launch: u32) -> bool {
         self.runs
@@ -257,7 +244,8 @@ impl Children {
     }
 
     /// Launches the program of the test image on `backend` for the launch `launch` of the view
-    /// `view`, its image to be scaled for a pane of the size of `pane` (as laid last, or as
+    /// `view`, a failure quoting at most `said_bytes` of the end of what it said
+    /// (`editor.calibrator.said_bytes`, as it stands at this launch), its image to be scaled for a pane of the size of `pane` (as laid last, or as
     /// [`Self::set_room`] says by then) with `look`; a program of the view still running is
     /// stopped first. Returns at once: the program is spawned, and its image read, on a thread of
     /// their own; a program that could not start comes back as what came, with why. Why the
@@ -265,7 +253,7 @@ impl Children {
     pub(crate) fn launch(
         &mut self,
         (view, launch): (u32, u32),
-        backend: BackendChoice,
+        (backend, said_bytes): (BackendChoice, usize),
         (look, pane): (Look, Rect),
     ) -> Result<(), Failure> {
         self.stop_where(|run| run == view);
@@ -281,7 +269,7 @@ impl Children {
             shared: Arc::clone(&shared),
             program: self.setup.program.clone(),
             folder: self.setup.folder.join(format!("{view}-{launch}")),
-            said_bytes: self.setup.said_bytes,
+            said_bytes,
             sent: self.sent.clone(),
             wake: Arc::clone(&self.wake),
             closed: Arc::clone(&self.closed),

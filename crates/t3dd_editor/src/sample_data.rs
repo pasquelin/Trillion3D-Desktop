@@ -1799,11 +1799,11 @@ pub(crate) struct SceneSample {
 
 /// Fixed (structure): data of example: what each test scene of [`SCENES`] shows and does not
 /// judge, what is right, and what it measures, in each language of the style, in the order of
-/// [`Language::ALL`] (the English words the contract's, docs/design/mires.md §3.5, §3.7).
+/// [`Language::ALL`] (the English words the contract's, docs/design/mires.md §3.5, §3.7), under
+/// the name of its scene, in the order of [`SCENES`].
 #[rustfmt::skip]
-static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
-    // idle-core
-    [
+static SCENE_WORDS: [(&str, [[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]); SCENE_COUNT] = [
+    ("idle-core", [
         ["Un monde de l’ECS que rien ne bouge : le moteur ne doit rien faire. Elle ne couvre ni la fenêtre ni la carte graphique.", "Aucun pas joué, aucun réveil au-delà d’un par seconde, aucune allocation.", "pas joués et dormis, réveils du chef d’orchestre, tâches lancées, allocations"],
         ["A world of the ECS that nothing moves: the engine must do nothing. It does not cover the window nor the graphics card.", "No step played, no wake-up past one a second, no allocation.", "steps played and slept, wake-ups of the conductor, tasks launched, allocations"],
         ["Eine ECS-Welt, in der sich nichts bewegt: Die Engine darf nichts tun. Fenster und Grafikkarte deckt sie nicht ab.", "Kein Schritt gespielt, kein Aufwachen über eines pro Sekunde, keine Allokation.", "gespielte und geschlafene Schritte, Aufwachen des Dirigenten, gestartete Aufgaben, Allokationen"],
@@ -1819,9 +1819,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một thế giới ECS không gì di chuyển: động cơ không được làm gì. Nó không bao gồm cửa sổ hay card đồ họa.", "Không bước nào chạy, không thức dậy quá một lần mỗi giây, không cấp phát.", "các bước đã chạy và đã ngủ, số lần nhạc trưởng thức dậy, tác vụ đã khởi chạy, cấp phát"],
         ["一个没有任何东西移动的 ECS 世界：引擎不应做任何事。它不涉及窗口和显卡。", "没有执行任何步，每秒唤醒不超过一次，没有分配。", "执行与休眠的步、调度者的唤醒、启动的任务、分配"],
         ["عالم ECS لا يحرّكه شيء: يجب ألّا يفعل المحرك شيئًا. لا يشمل النافذة ولا بطاقة الرسوم.", "لا خطوة مُنفَّذة، ولا استيقاظ أكثر من مرة في الثانية، ولا تخصيص.", "الخطوات المُنفَّذة والنائمة، استيقاظات المايسترو، المهام المُطلقة، التخصيصات"],
-    ],
-    // scale-core
-    [
+    ]),
+    ("scale-core", [
         ["Des mondes de taille croissante où quelques entités bougent : le travail suit ce qui bouge. Elle ne chronomètre rien.", "Les lignes reçues et publiées restent celles du plus petit monde, quel que soit le nombre d’ouvriers.", "lignes reçues et publiées, tâches lancées, allocations, par pas"],
         ["Worlds of growing size where a few entities move: the work follows what moves. It does not time anything.", "The rows received and published stay those of the smallest world, at any count of workers.", "rows received and published, tasks launched, allocations, per step"],
         ["Welten wachsender Größe, in denen sich wenige Entitäten bewegen: Die Arbeit folgt dem, was sich bewegt. Sie misst keine Zeit.", "Die empfangenen und veröffentlichten Zeilen bleiben die der kleinsten Welt, bei jeder Zahl von Arbeitern.", "empfangene und veröffentlichte Zeilen, gestartete Aufgaben, Allokationen, pro Schritt"],
@@ -1837,9 +1836,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Những thế giới có kích thước tăng dần, nơi vài thực thể di chuyển: công việc đi theo những gì di chuyển. Nó không đo thời gian.", "Số dòng nhận và công bố vẫn bằng của thế giới nhỏ nhất, với bất kỳ số luồng làm việc nào.", "dòng nhận và công bố, tác vụ đã khởi chạy, cấp phát, mỗi bước"],
         ["规模不断增大的世界，其中只有少数实体移动：工作量跟随移动的东西。它不计时。", "无论工作线程多少，接收与发布的行数都与最小的世界相同。", "接收与发布的行、启动的任务、分配（每步）"],
         ["عوالم يكبر حجمها تتحرك فيها بضع كيانات: العمل يتبع ما يتحرك. لا تقيس الوقت.", "تبقى الصفوف المستلمة والمنشورة هي نفسها صفوف أصغر عالم، أيًّا كان عدد العمّال.", "الصفوف المستلمة والمنشورة، المهام المُطلقة، التخصيصات، لكل خطوة"],
-    ],
-    // idle-host
-    [
+    ]),
+    ("idle-host", [
         ["L’hôte entier, sa fenêtre ouverte sur l’image d’essai, rien ne bouge. Elle ne juge pas l’image elle-même.", "Sans image à refaire, aucune soumission, aucune présentation, aucun réveil.", "images, soumissions, présentations, réveils des fils"],
         ["The whole host, its window open on the test image, nothing moving. It does not judge the image itself.", "Without a redraw, no submission, no presentation, no wake-up.", "images, submissions, presentations, wake-ups of the threads"],
         ["Der ganze Host, sein Fenster auf das Testbild geöffnet, nichts bewegt sich. Das Bild selbst beurteilt sie nicht.", "Ohne Neuzeichnen keine Übermittlung, keine Präsentation, kein Aufwachen.", "Bilder, Übermittlungen, Präsentationen, Aufwachen der Threads"],
@@ -1855,9 +1853,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Toàn bộ máy chủ, cửa sổ mở trên ảnh thử, không gì di chuyển. Nó không đánh giá bản thân ảnh.", "Không vẽ lại thì không gửi, không trình chiếu, không thức dậy.", "ảnh, lần gửi, lần trình chiếu, lần các luồng thức dậy"],
         ["整个宿主，窗口打开着测试图像，没有任何东西移动。它不评判图像本身。", "不需要重绘时，没有提交、没有呈现、没有唤醒。", "图像、提交、呈现、线程唤醒"],
         ["المضيف كله، نافذته مفتوحة على صورة الاختبار، ولا شيء يتحرك. لا تحكم على الصورة نفسها.", "بلا إعادة رسم، لا إرسال ولا عرض ولا استيقاظ.", "الصور، عمليات الإرسال، العروض، استيقاظات الخيوط"],
-    ],
-    // cadence-under-load
-    [
+    ]),
+    ("cadence-under-load", [
         ["Une barre traverse le plein écran à vitesse constante sous une charge du processeur et de la carte. Elle ne mesure pas la latence.", "Chaque image montrée à son heure : un pas régulier, aucune manquée.", "l’heure où chaque image est montrée, les images manquées, le temps de la carte par image"],
         ["A bar crosses the full screen at a constant speed under a load of the processor and of the card. It does not measure the latency.", "Every image shown at its time: a steady step, none missed.", "the time each image is shown, images missed, time of the card per image"],
         ["Ein Balken quert den Vollbildschirm mit konstanter Geschwindigkeit unter Last von Prozessor und Karte. Die Latenz misst sie nicht.", "Jedes Bild zu seiner Zeit gezeigt: ein gleichmäßiger Takt, keines verpasst.", "der Zeitpunkt, zu dem jedes Bild gezeigt wird, verpasste Bilder, Zeit der Karte pro Bild"],
@@ -1873,9 +1870,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một thanh băng qua toàn màn hình với tốc độ không đổi dưới tải của bộ xử lý và card. Nó không đo độ trễ.", "Mỗi ảnh hiện đúng lúc: nhịp đều, không ảnh nào bị lỡ.", "thời điểm mỗi ảnh được hiển thị, ảnh bị lỡ, thời gian của card mỗi ảnh"],
         ["在处理器和显卡负载下，一根条以恒定速度横穿全屏。它不测量延迟。", "每帧都按时显示：步调均匀，无一遗漏。", "每帧显示的时刻、遗漏的帧、每帧的显卡时间"],
         ["شريط يعبر ملء الشاشة بسرعة ثابتة تحت حِمل على المعالج والبطاقة. لا تقيس زمن الاستجابة.", "كل صورة تُعرض في وقتها: خطوة منتظمة، دون فوات أي صورة.", "وقت عرض كل صورة، الصور الفائتة، زمن البطاقة لكل صورة"],
-    ],
-    // latency
-    [
+    ]),
+    ("latency", [
         ["Un panorama tourné par la souris : de la main à l’écran. Elle ne juge pas la régularité.", "La médiane sous une période et demie, la plus lente sous deux et demie.", "la latence que le moteur mesure, partie par partie"],
         ["A panorama turned by the mouse: from the hand to the screen. It does not judge the steadiness.", "The median within one and a half periods, the slowest within two and a half.", "the latency the engine measures, part by part"],
         ["Ein Panorama, mit der Maus gedreht: von der Hand bis zum Bildschirm. Die Gleichmäßigkeit beurteilt sie nicht.", "Der Median unter anderthalb Perioden, der langsamste unter zweieinhalb.", "die Latenz, die die Engine misst, Teil für Teil"],
@@ -1891,9 +1887,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một ảnh toàn cảnh xoay bằng chuột: từ tay đến màn hình. Nó không đánh giá độ đều.", "Trung vị dưới một chu kỳ rưỡi, chậm nhất dưới hai chu kỳ rưỡi.", "độ trễ mà động cơ đo, từng phần"],
         ["用鼠标转动的全景：从手到屏幕。它不评判平稳性。", "中位数在 1.5 个周期内，最慢的在 2.5 个周期内。", "引擎逐部分测得的延迟"],
         ["بانوراما تُدار بالفأرة: من اليد إلى الشاشة. لا تحكم على الانتظام.", "الوسيط أقل من دورة ونصف، والأبطأ أقل من دورتين ونصف.", "زمن الاستجابة الذي يقيسه المحرك، جزءًا جزءًا"],
-    ],
-    // scale-render
-    [
+    ]),
+    ("scale-render", [
         ["D’un objet à un million d’instances, une vue vide, de nombreuses lumières : le travail suit ce qui est vu. Elle ne juge pas l’ombrage.", "Rien dessiné deux fois au repos, rien sur une vue vide, un travail borné par ce qui est vu.", "groupes, sommets, arguments indirects relus, objets gardés, par passe"],
         ["From one object to a million instances, an empty view, many lights: the work follows what is seen. It does not judge the shading.", "Nothing drawn twice at rest, nothing on an empty view, work bounded by what is seen.", "groups, vertices, indirect arguments read again, objects kept, per pass"],
         ["Von einem Objekt bis zu einer Million Instanzen, eine leere Ansicht, viele Lichter: Die Arbeit folgt dem Sichtbaren. Die Schattierung beurteilt sie nicht.", "Nichts doppelt gezeichnet in Ruhe, nichts bei leerer Ansicht, Arbeit begrenzt durch das Sichtbare.", "Gruppen, Eckpunkte, erneut gelesene indirekte Argumente, behaltene Objekte, pro Durchgang"],
@@ -1909,9 +1904,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Từ một vật thể đến một triệu bản thể, một khung nhìn trống, nhiều đèn: công việc đi theo những gì được thấy. Nó không đánh giá đổ bóng.", "Không vẽ gì hai lần khi đứng yên, không gì trên khung nhìn trống, công việc giới hạn bởi những gì được thấy.", "nhóm, đỉnh, đối số gián tiếp đọc lại, vật thể giữ lại, mỗi lượt"],
         ["从一个物体到一百万个实例、空视图、大量灯光：工作量跟随可见之物。它不评判着色。", "静止时不重复绘制，空视图时不绘制，工作量受可见之物限制。", "组、顶点、重新读取的间接参数、保留的物体（每遍）"],
         ["من جسم واحد إلى مليون نسخة، عرض فارغ، أضواء كثيرة: العمل يتبع ما يُرى. لا تحكم على التظليل.", "لا شيء يُرسم مرتين في السكون، ولا شيء في عرض فارغ، والعمل محدود بما يُرى.", "المجموعات، الرؤوس، الوسائط غير المباشرة المعاد قراءتها، الأجسام المحفوظة، لكل تمريرة"],
-    ],
-    // editor-cadence
-    [
+    ]),
+    ("editor-cadence", [
         ["L’éditeur en plein écran, sa vue 3D qui tourne, ses panneaux ouverts, sous charge. Elle ne juge pas le moteur seul.", "Un pas régulier sous charge, rien au repos.", "l’heure où chaque image est montrée, et ce que l’interface coûte par image"],
         ["The editor in full screen, its 3D view turning, its panels open, under load. It does not judge the engine alone.", "A steady step under load, nothing at rest.", "the time each image is shown, and what the interface costs per image"],
         ["Der Editor im Vollbild, seine 3D-Ansicht dreht sich, seine Bedienfelder offen, unter Last. Die Engine allein beurteilt sie nicht.", "Ein gleichmäßiger Takt unter Last, nichts in Ruhe.", "der Zeitpunkt, zu dem jedes Bild gezeigt wird, und was die Oberfläche pro Bild kostet"],
@@ -1927,9 +1921,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Trình soạn thảo toàn màn hình, khung nhìn 3D đang xoay, các bảng mở, dưới tải. Nó không đánh giá riêng động cơ.", "Nhịp đều dưới tải, không gì khi đứng yên.", "thời điểm mỗi ảnh được hiển thị, và chi phí giao diện mỗi ảnh"],
         ["全屏编辑器，3D 视图在转动，面板打开，处于负载下。它不单独评判引擎。", "负载下步调均匀，静止时不做任何事。", "每帧显示的时刻，以及界面每帧的开销"],
         ["المحرر بملء الشاشة، عرضه ثلاثي الأبعاد يدور، ولوحاته مفتوحة، تحت الحِمل. لا تحكم على المحرك وحده.", "خطوة منتظمة تحت الحِمل، ولا شيء في السكون.", "وقت عرض كل صورة، وكلفة الواجهة لكل صورة"],
-    ],
-    // motion-reprojection
-    [
+    ]),
+    ("motion-reprojection", [
         ["Un corps coloré traverse une pièce, de moins d’un pixel à plus que lui-même par image. Elle ne juge pas les ombres.", "Aucune traînée derrière le corps, le sol découvert revenu aussitôt.", "la traînée face au jumeau, la mémoire d’une découverte, le retard d’une pose"],
         ["A coloured body crosses a room from under a pixel to more than itself per image. It does not judge the shadows.", "No trail behind the body, the uncovered ground back at once.", "the trail against the twin, the memory of an uncovering, the delay of a pose"],
         ["Ein farbiger Körper quert einen Raum, von unter einem Pixel bis über seine eigene Größe pro Bild. Die Schatten beurteilt sie nicht.", "Keine Spur hinter dem Körper, der freigelegte Boden sofort zurück.", "die Spur gegenüber dem Zwilling, das Gedächtnis einer Freilegung, die Verzögerung einer Pose"],
@@ -1945,9 +1938,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một vật có màu băng qua căn phòng, từ dưới một điểm ảnh đến hơn chính nó mỗi ảnh. Nó không đánh giá bóng.", "Không có vệt sau vật, nền được lộ ra trở lại ngay.", "vệt so với bản sinh đôi, bộ nhớ của phần lộ ra, độ trễ của một tư thế"],
         ["一个彩色物体穿过房间，每帧从不足一个像素到超过自身大小。它不评判阴影。", "物体后方无拖影，露出的地面立即恢复。", "相对孪生体的拖影、露出区域的记忆、姿态的延迟"],
         ["جسم ملوّن يعبر غرفة، من أقل من بكسل إلى أكثر من حجمه في كل صورة. لا تحكم على الظلال.", "لا أثر خلف الجسم، والأرض المكشوفة تعود فورًا.", "الأثر مقارنةً بالتوأم، ذاكرة الانكشاف، تأخر الوضعية"],
-    ],
-    // ghost-resolve
-    [
+    ]),
+    ("ghost-resolve", [
         ["Un corps à signature glisse puis s’arrête dans une pièce sans couleur. Seule la passe jugée garde un historique.", "Aucune signature laissée là où était le corps.", "la traînée face au jumeau, à plusieurs plafonds de cadence"],
         ["A body with a signature glides then stops in a room without colour. Only the judged pass keeps a history.", "No signature left where the body was.", "the trail against the twin, at several caps of the rate"],
         ["Ein Körper mit Signatur gleitet und hält dann in einem farblosen Raum. Nur der beurteilte Durchgang behält einen Verlauf.", "Keine Signatur bleibt, wo der Körper war.", "die Spur gegenüber dem Zwilling, bei mehreren Obergrenzen der Bildrate"],
@@ -1963,9 +1955,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một vật mang dấu trượt rồi dừng trong căn phòng không màu. Chỉ lượt được đánh giá giữ lịch sử.", "Không dấu nào sót lại nơi vật từng ở.", "vệt so với bản sinh đôi, ở nhiều mức trần nhịp"],
         ["带标记的物体在无色房间中滑动后停下。只有被评判的那一遍保留历史。", "物体原来的位置不留下标记。", "相对孪生体的拖影（多个帧率上限下）"],
         ["جسم ذو بصمة ينزلق ثم يتوقف في غرفة بلا لون. التمريرة المحكوم عليها وحدها تحفظ سجلًا.", "لا بصمة تبقى حيث كان الجسم.", "الأثر مقارنةً بالتوأم، عند عدة سقوف للمعدّل"],
-    ],
-    // ghost-contact-shadow
-    [
+    ]),
+    ("ghost-contact-shadow", [
         ["Un corps glisse puis s’arrête, son ombre de contact jugée seule. Elle ne juge pas les autres ombres.", "Aucune traînée sombre là où était le corps.", "la traînée face au jumeau"],
         ["A body glides then stops, its contact shadow judged alone. It does not judge the other shadows.", "No dark trail where the body was.", "the trail against the twin"],
         ["Ein Körper gleitet und hält dann, sein Kontaktschatten allein beurteilt. Die anderen Schatten beurteilt sie nicht.", "Keine dunkle Spur, wo der Körper war.", "die Spur gegenüber dem Zwilling"],
@@ -1981,9 +1972,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một vật trượt rồi dừng, chỉ bóng tiếp xúc của nó được đánh giá. Nó không đánh giá các bóng khác.", "Không vệt tối nào nơi vật từng ở.", "vệt so với bản sinh đôi"],
         ["物体滑动后停下，只评判其接触阴影。它不评判其他阴影。", "物体原来的位置没有暗色拖影。", "相对孪生体的拖影"],
         ["جسم ينزلق ثم يتوقف، ويُحكم على ظل تلامسه وحده. لا تحكم على الظلال الأخرى.", "لا أثر داكن حيث كان الجسم.", "الأثر مقارنةً بالتوأم"],
-    ],
-    // ghost-indirect
-    [
+    ]),
+    ("ghost-indirect", [
         ["Une teinte portée par un corps sur le sol autour de lui, le corps parti. Elle ne juge pas la lumière directe.", "La teinte partie avec le corps.", "la traînée face au monde neuf, là où la vérité est douce"],
         ["A tint carried by a body onto the floor around it, the body gone. It does not judge the direct light.", "The tint gone with the body.", "the trail against the fresh world, where the truth is smooth"],
         ["Ein Farbton, den ein Körper auf den Boden um sich wirft, der Körper fort. Das direkte Licht beurteilt sie nicht.", "Der Farbton mit dem Körper verschwunden.", "die Spur gegenüber der frischen Welt, wo die Wahrheit glatt ist"],
@@ -1999,9 +1989,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một sắc màu do vật mang xuống nền quanh nó, vật đã đi. Nó không đánh giá ánh sáng trực tiếp.", "Sắc màu đi cùng với vật.", "vệt so với thế giới mới, nơi đáp án mượt"],
         ["物体投到周围地面的色调，物体已离开。它不评判直接光。", "色调随物体一同消失。", "相对全新世界的拖影（在真值平滑处）"],
         ["صبغة يحملها جسم إلى الأرض حوله، وقد رحل الجسم. لا تحكم على الضوء المباشر.", "رحلت الصبغة مع الجسم.", "الأثر مقارنةً بالعالم الجديد، حيث الحقيقة ناعمة"],
-    ],
-    // ghost-shadow-cache
-    [
+    ]),
+    ("ghost-shadow-cache", [
         ["Une ombre gardée en cache, celui qui la portait éloigné. Elle ne juge pas la forme de l’ombre.", "L’ombre partie avec celui qui la portait.", "la traînée face au monde neuf"],
         ["A shadow kept in a cache, its caster moved away. It does not judge the shape of the shadow.", "The shadow gone with its caster.", "the trail against the fresh world"],
         ["Ein im Zwischenspeicher gehaltener Schatten, sein Werfer entfernt. Die Form des Schattens beurteilt sie nicht.", "Der Schatten mit seinem Werfer verschwunden.", "die Spur gegenüber der frischen Welt"],
@@ -2017,9 +2006,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một bóng được giữ trong bộ đệm, vật đổ bóng đã dời đi. Nó không đánh giá hình dạng của bóng.", "Bóng đi cùng với vật đổ bóng.", "vệt so với thế giới mới"],
         ["缓存中保留的阴影，投影者已移开。它不评判阴影的形状。", "阴影随投影者一同消失。", "相对全新世界的拖影"],
         ["ظل محفوظ في ذاكرة مؤقتة، وقد أُبعد ملقيه. لا تحكم على شكل الظل.", "رحل الظل مع ملقيه.", "الأثر مقارنةً بالعالم الجديد"],
-    ],
-    // ghost-reflection
-    [
+    ]),
+    ("ghost-reflection", [
         ["Le reflet d’un corps qui s’est éloigné. Elle ne juge pas la netteté du reflet.", "Le reflet parti avec le corps.", "la traînée face au monde neuf"],
         ["A reflection of a body that moved away. It does not judge the sharpness of the reflection.", "The reflection gone with the body.", "the trail against the fresh world"],
         ["Die Spiegelung eines Körpers, der sich entfernt hat. Die Schärfe der Spiegelung beurteilt sie nicht.", "Die Spiegelung mit dem Körper verschwunden.", "die Spur gegenüber der frischen Welt"],
@@ -2035,9 +2023,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Phản chiếu của một vật đã đi xa. Nó không đánh giá độ nét của phản chiếu.", "Phản chiếu đi cùng với vật.", "vệt so với thế giới mới"],
         ["已经远离的物体的反射。它不评判反射的清晰度。", "反射随物体一同消失。", "相对全新世界的拖影"],
         ["انعكاس جسم ابتعد. لا تحكم على حدّة الانعكاس.", "رحل الانعكاس مع الجسم.", "الأثر مقارنةً بالعالم الجديد"],
-    ],
-    // ghost-fog
-    [
+    ]),
+    ("ghost-fog", [
         ["Un rayon dans le brouillard coupé par un corps qui s’est éloigné. Elle ne juge pas la densité du brouillard.", "Le rayon de nouveau entier une fois le corps parti.", "la traînée face au monde neuf"],
         ["A ray in the fog cut by a body that moved away. It does not judge the density of the fog.", "The ray whole again once the body left.", "the trail against the fresh world"],
         ["Ein Strahl im Nebel, unterbrochen von einem Körper, der sich entfernt hat. Die Dichte des Nebels beurteilt sie nicht.", "Der Strahl wieder ganz, sobald der Körper fort ist.", "die Spur gegenüber der frischen Welt"],
@@ -2053,9 +2040,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một tia sáng trong sương bị cắt bởi một vật đã đi xa. Nó không đánh giá mật độ sương.", "Tia sáng lại nguyên vẹn khi vật đã đi.", "vệt so với thế giới mới"],
         ["雾中被已远离物体切断的光束。它不评判雾的浓度。", "物体离开后光束恢复完整。", "相对全新世界的拖影"],
         ["شعاع في الضباب قطعه جسم ابتعد. لا تحكم على كثافة الضباب.", "الشعاع كامل من جديد بعد رحيل الجسم.", "الأثر مقارنةً بالعالم الجديد"],
-    ],
-    // ghost-street
-    [
+    ]),
+    ("ghost-street", [
         ["Une voiture de blocs descend une rue ensoleillée, à moitié dans une ombre, le long d’un mur clair. Rien n’est isolé.", "Aucune passe ne laisse de traînée, toutes ensemble.", "les traînées de toutes les passes ensemble"],
         ["A car of blocks drives down a sunny street, half in a shadow, by a light wall. Nothing is isolated.", "No pass leaves a trail, all together.", "the trails of every pass together"],
         ["Ein Auto aus Blöcken fährt eine sonnige Straße hinab, halb im Schatten, an einer hellen Wand entlang. Nichts ist isoliert.", "Kein Durchgang hinterlässt eine Spur, alle zusammen.", "die Spuren aller Durchgänge zusammen"],
@@ -2071,9 +2057,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một chiếc xe bằng khối chạy xuống con phố đầy nắng, nửa trong bóng, dọc một bức tường sáng. Không gì bị tách riêng.", "Không lượt nào để lại vệt, tất cả cùng lúc.", "vệt của mọi lượt cùng lúc"],
         ["一辆积木车沿阳光街道驶下，一半在阴影中，贴着一面亮墙。没有任何隔离。", "所有遍一起都不留拖影。", "所有遍的拖影合计"],
         ["سيارة من مكعبات تنزل شارعًا مشمسًا، نصفها في الظل، بمحاذاة جدار فاتح. لا شيء معزول.", "لا تمريرة تترك أثرًا، كلها معًا.", "آثار كل التمريرات معًا"],
-    ],
-    // direct-light
-    [
+    ]),
+    ("direct-light", [
         ["Une pièce sombre aux lumières de minuscules à immenses, et le four : des sphères du miroir au mat dans une boîte aux murs lumineux.", "La sphère disparaît dans son mur ; aucune énergie perdue ni créée.", "la distance FLIP face à la valeur à la main et au mode de référence, l’énergie"],
         ["A dark room of lights from tiny to huge, and the oven: spheres from mirror to matte in a box of glowing walls.", "The sphere vanishes into its wall; no energy lost or made.", "the FLIP distance against the hand value and the reference mode, the energy"],
         ["Ein dunkler Raum mit Lichtern von winzig bis riesig, und der Ofen: Kugeln von Spiegel bis matt in einem Kasten mit leuchtenden Wänden.", "Die Kugel verschwindet in ihrer Wand; keine Energie verloren oder erzeugt.", "der FLIP-Abstand zum Handwert und zum Referenzmodus, die Energie"],
@@ -2089,9 +2074,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một căn phòng tối với các đèn từ cực nhỏ đến khổng lồ, và lò: các quả cầu từ gương đến mờ trong một hộp có tường phát sáng.", "Quả cầu biến vào bức tường của nó; không năng lượng nào mất hay sinh ra.", "khoảng cách FLIP so với giá trị tính tay và chế độ tham chiếu, năng lượng"],
         ["一个光源从极小到巨大的暗室，以及“烤箱”：发光墙壁的盒子里从镜面到哑光的球体。", "球体融入其墙壁；能量既不损失也不产生。", "相对手算值和参考模式的 FLIP 距离、能量"],
         ["غرفة مظلمة بأضواء من دقيقة إلى هائلة، والفرن: كرات من المرآة إلى المطفأة في صندوق بجدران مضيئة.", "تختفي الكرة في جدارها؛ لا طاقة تُفقد ولا تُخلق.", "مسافة FLIP مقارنةً بالقيمة اليدوية ووضع المرجع، الطاقة"],
-    ],
-    // indirect-light
-    [
+    ]),
+    ("indirect-light", [
         ["Une pièce blanche avec un mur rouge et un vert, des pièces closes, un couloir à deux rebonds. Elle ne juge pas la lumière directe.", "La teinte de la valeur à la main, aucune fuite dans la pièce sombre.", "la teinte d’un pixel, la fuite, le retard d’une teinte, le bruit"],
         ["A white room with a red wall and a green one, sealed rooms, a corridor of two bounces. It does not judge the direct light.", "The tint of the hand value, no leak into the dark room.", "the tint of a pixel, the leak, the delay of a tint, the noise"],
         ["Ein weißer Raum mit einer roten und einer grünen Wand, geschlossene Räume, ein Gang mit zwei Abprallern. Das direkte Licht beurteilt sie nicht.", "Der Farbton des Handwerts, kein Leck in den dunklen Raum.", "der Farbton eines Pixels, das Leck, die Verzögerung eines Farbtons, das Rauschen"],
@@ -2107,9 +2091,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một căn phòng trắng với một bức tường đỏ và một xanh lục, các phòng kín, một hành lang hai lần nảy. Nó không đánh giá ánh sáng trực tiếp.", "Sắc màu theo giá trị tính tay, không rò rỉ vào phòng tối.", "sắc màu của một điểm ảnh, rò rỉ, độ trễ của sắc màu, nhiễu"],
         ["一间有一面红墙和一面绿墙的白色房间、封闭的房间、两次反弹的走廊。它不评判直接光。", "色调符合手算值，暗室无漏光。", "像素的色调、漏光、色调的延迟、噪声"],
         ["غرفة بيضاء بجدار أحمر وآخر أخضر، وغرف مغلقة، وممر بارتدادين. لا تحكم على الضوء المباشر.", "صبغة القيمة اليدوية، ولا تسرّب إلى الغرفة المظلمة.", "صبغة البكسل، التسرّب، تأخر الصبغة، الضجيج"],
-    ],
-    // reflections
-    [
+    ]),
+    ("reflections", [
         ["Un hall fermé : ce qui sort de l’écran, ce qui se cache derrière un pilier, des bandes de métal du lisse au rugueux.", "Un reflet présent quand son objet est hors de l’écran.", "la distance FLIP face au traceur de chemins, les reflets hors de l’écran"],
         ["A closed hall: what leaves the screen, what hides behind a pillar, metal strips from smooth to rough.", "A reflection present when its object is off the screen.", "the FLIP distance against the path tracer, the reflections off the screen"],
         ["Eine geschlossene Halle: was den Bildschirm verlässt, was sich hinter einer Säule verbirgt, Metallstreifen von glatt bis rau.", "Eine Spiegelung vorhanden, wenn ihr Objekt außerhalb des Bildschirms ist.", "der FLIP-Abstand zum Pfadverfolger, die Spiegelungen außerhalb des Bildschirms"],
@@ -2125,9 +2108,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một sảnh kín: những gì ra khỏi màn hình, những gì nấp sau cột, các dải kim loại từ nhẵn đến nhám.", "Phản chiếu vẫn có khi vật của nó ở ngoài màn hình.", "khoảng cách FLIP so với bộ dò đường, phản chiếu ngoài màn hình"],
         ["一个封闭大厅：移出屏幕的、藏在柱子后的、从光滑到粗糙的金属条。", "物体在屏幕外时反射仍然存在。", "相对路径追踪器的 FLIP 距离、屏幕外的反射"],
         ["قاعة مغلقة: ما يخرج من الشاشة، وما يختبئ خلف عمود، وشرائط معدن من الأملس إلى الخشن.", "انعكاس حاضر حين يكون جسمه خارج الشاشة.", "مسافة FLIP مقارنةً بمتتبّع المسارات، الانعكاسات من خارج الشاشة"],
-    ],
-    // shadows
-    [
+    ]),
+    ("shadows", [
         ["Une cour sous un soleil bas : des fils, des grillages, de fines tiges, des contacts, des corps qui bougent sur un sol immobile.", "Aucun trou, aucun pointillé, rien de redessiné sur le sol immobile.", "la distance FLIP sur un masque, les trous et les pointillés, les pages redessinées"],
         ["A courtyard under a low sun: wires, fences, thin stems, contacts, moving bodies on a still floor.", "No hole, no dash, nothing redrawn on the still floor.", "the FLIP distance on a mask, holes and dashes, pages redrawn"],
         ["Ein Hof unter tiefer Sonne: Drähte, Zäune, dünne Stängel, Kontakte, bewegte Körper auf ruhendem Boden.", "Kein Loch, keine Strichelung, nichts neu gezeichnet auf dem ruhenden Boden.", "der FLIP-Abstand auf einer Maske, Löcher und Strichelungen, neu gezeichnete Seiten"],
@@ -2143,9 +2125,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một sân dưới mặt trời thấp: dây, lưới, thân cây mảnh, điểm tiếp xúc, vật di chuyển trên nền đứng yên.", "Không lỗ, không đứt nét, không gì vẽ lại trên nền đứng yên.", "khoảng cách FLIP trên mặt nạ, lỗ và đứt nét, trang vẽ lại"],
         ["低角度阳光下的庭院：电线、栅栏、细茎、接触处、在静止地面上移动的物体。", "无空洞、无虚线断裂，静止地面上不重绘。", "遮罩上的 FLIP 距离、空洞与虚线、重绘的页"],
         ["فناء تحت شمس منخفضة: أسلاك، أسيجة، سيقان رفيعة، تلامسات، أجسام تتحرك على أرض ساكنة.", "لا ثقوب، ولا تقطّع، ولا شيء يُعاد رسمه على الأرض الساكنة.", "مسافة FLIP على قناع، الثقوب والتقطّعات، الصفحات المعاد رسمها"],
-    ],
-    // object-detail
-    [
+    ]),
+    ("object-detail", [
         ["Une avenue des mêmes objets de deux mètres à cinq kilomètres, et un niveau figé vu de près.", "Aucun trou, aucun va-et-vient sur une caméra immobile ; le niveau figé paraît grossier.", "le saut d’un niveau, les trous, les choses fines couvertes, les va-et-vient"],
         ["An avenue of the same objects from two metres to five kilometres, and a level frozen seen up close.", "No hole, no back and forth on a still camera; the frozen level looks coarse.", "the jump of a level, holes, thin things covered, back and forth"],
         ["Eine Allee derselben Objekte von zwei Metern bis fünf Kilometern, und eine eingefrorene Stufe aus der Nähe.", "Kein Loch, kein Hin und Her bei ruhender Kamera; die eingefrorene Stufe wirkt grob.", "der Sprung einer Stufe, Löcher, verdeckte dünne Dinge, Hin und Her"],
@@ -2161,9 +2142,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một đại lộ cùng các vật thể từ hai mét đến năm kilômét, và một mức bị đóng băng nhìn gần.", "Không lỗ, không chập chờn qua lại với camera đứng yên; mức đóng băng trông thô.", "bước nhảy của một mức, lỗ, vật mảnh bị che, chập chờn qua lại"],
         ["从两米到五公里排列同样物体的大道，以及近看的冻结层级。", "静止相机下无空洞、无来回切换；冻结的层级看起来粗糙。", "层级跳变、空洞、被遮盖的细物、来回切换"],
         ["جادة من الأجسام نفسها من مترين إلى خمسة كيلومترات، ومستوى مجمّد يُرى عن قرب.", "لا ثقوب ولا تذبذب مع كاميرا ثابتة؛ والمستوى المجمّد يبدو خشنًا.", "قفزة المستوى، الثقوب، الأشياء الرفيعة المغطاة، التذبذب"],
-    ],
-    // texture-detail
-    [
+    ]),
+    ("texture-detail", [
         ["Des textures très fines vues de près puis de loin, une caméra qui se précipite. Elle ne juge pas la géométrie.", "Aucune page longtemps floue, rien qui scintille au repos.", "pages floues après l’arrivée d’une vue, balayages, scintillement du niveau choisi"],
         ["Very fine textures seen up close then far, a camera that rushes. It does not judge the geometry.", "No page blurred long, nothing flickering at rest.", "blurred pages after a view arrives, sweeps, flicker of the level chosen"],
         ["Sehr feine Texturen aus der Nähe, dann aus der Ferne, eine Kamera, die vorprescht. Die Geometrie beurteilt sie nicht.", "Keine Seite lange unscharf, nichts flimmert in Ruhe.", "unscharfe Seiten nach Ankunft einer Ansicht, Schwenks, Flimmern der gewählten Stufe"],
@@ -2179,9 +2159,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Các kết cấu rất mịn nhìn gần rồi nhìn xa, một camera lao nhanh. Nó không đánh giá hình học.", "Không trang nào mờ lâu, không gì nhấp nháy khi đứng yên.", "trang mờ sau khi một khung nhìn đến, lượt quét, nhấp nháy của mức đã chọn"],
         ["先近看后远看的极细纹理，相机快速冲过。它不评判几何。", "没有长时间模糊的页，静止时无闪烁。", "视图到达后的模糊页、扫视、所选层级的闪烁"],
         ["نسيج دقيق جدًا يُرى عن قرب ثم من بعيد، وكاميرا تندفع. لا تحكم على الهندسة.", "لا صفحة تبقى ضبابية طويلًا، ولا شيء يومض في السكون.", "الصفحات الضبابية بعد وصول عرض، المسحات، وميض المستوى المختار"],
-    ],
-    // world-detail
-    [
+    ]),
+    ("world-detail", [
         ["Un quartier de plusieurs kilomètres, chaque cellule d’une couleur franche, une traversée rapide.", "Aucun trou à une bascule, aucun gel pendant la traversée.", "le saut à une bascule, les cellules en retard, la première image entière"],
         ["A district of several kilometres, each cell of a strong colour, a fast drive across it.", "No hole at a switch, no freeze during the drive.", "the jump at a switch, cells late, the first whole image"],
         ["Ein Viertel von mehreren Kilometern, jede Zelle in kräftiger Farbe, eine schnelle Fahrt hindurch.", "Kein Loch beim Umschalten, kein Einfrieren während der Fahrt.", "der Sprung beim Umschalten, verspätete Zellen, das erste vollständige Bild"],
@@ -2197,9 +2176,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một khu phố dài vài kilômét, mỗi ô một màu rõ, một lượt băng qua nhanh.", "Không lỗ khi chuyển, không đứng hình trong lúc băng qua.", "bước nhảy khi chuyển, ô đến trễ, ảnh trọn vẹn đầu tiên"],
         ["一个数公里的街区，每个单元一种鲜明颜色，快速穿越其中。", "切换时无空洞，穿越时不卡顿。", "切换时的跳变、迟到的单元、第一张完整图像"],
         ["حيّ بطول عدة كيلومترات، كل خلية بلون صريح، وعبور سريع فيه.", "لا ثقب عند التبديل، ولا تجمّد أثناء العبور.", "القفزة عند التبديل، الخلايا المتأخرة، أول صورة كاملة"],
-    ],
-    // fine-detail-flicker
-    [
+    ]),
+    ("fine-detail-flicker", [
         ["Un mur de mires plus fines qu’un pixel, un panoramique lent, une coupe de la caméra.", "Rien ne scintille sur une vue immobile ; aucun faux anneau.", "la part qui scintille, les faux anneaux face au mode de référence"],
         ["A wall of test cards finer than a pixel, a slow pan, a cut of the camera.", "Nothing flickers on a still view; no false ring.", "the share that flickers, false rings against the reference mode"],
         ["Eine Wand aus Testkarten, feiner als ein Pixel, ein langsamer Schwenk, ein Kameraschnitt.", "Nichts flimmert bei ruhender Ansicht; kein falscher Ring.", "der Anteil, der flimmert, falsche Ringe gegenüber dem Referenzmodus"],
@@ -2215,9 +2193,8 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Một bức tường gồm các bảng thử mịn hơn một điểm ảnh, một lượt lia chậm, một cú cắt camera.", "Không gì nhấp nháy trên khung nhìn đứng yên; không vòng giả.", "phần nhấp nháy, vòng giả so với chế độ tham chiếu"],
         ["一面比像素还细的测试卡墙，缓慢平移，一次镜头切换。", "静止视图中无闪烁；无伪环纹。", "闪烁的比例、相对参考模式的伪环纹"],
         ["جدار من بطاقات اختبار أدقّ من بكسل، وتحريك بطيء، وقطع للكاميرا.", "لا شيء يومض في عرض ساكن؛ ولا حلقة زائفة.", "النسبة التي تومض، الحلقات الزائفة مقارنةً بوضع المرجع"],
-    ],
-    // transparency
-    [
+    ]),
+    ("transparency", [
         ["Des piles de vitres, des surfaces qui se croisent, du verre dépoli, des ombres colorées.", "Le bon ordre à chaque pixel.", "la distance FLIP face au mode de référence, l’ordre par pixel"],
         ["Stacks of panes, crossing surfaces, frosted glass, coloured shadows.", "The right order at each pixel.", "the FLIP distance against the reference mode, the order per pixel"],
         ["Stapel von Scheiben, sich kreuzende Flächen, Milchglas, farbige Schatten.", "Die richtige Reihenfolge an jedem Pixel.", "der FLIP-Abstand zum Referenzmodus, die Reihenfolge pro Pixel"],
@@ -2233,7 +2210,7 @@ static SCENE_WORDS: [[[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]; SCENE_COUNT] = [
         ["Chồng các tấm kính, các mặt cắt nhau, kính mờ, bóng có màu.", "Đúng thứ tự ở mỗi điểm ảnh.", "khoảng cách FLIP so với chế độ tham chiếu, thứ tự mỗi điểm ảnh"],
         ["层叠的玻璃板、相交的表面、磨砂玻璃、彩色阴影。", "每个像素的顺序正确。", "相对参考模式的 FLIP 距离、每像素的顺序"],
         ["أكوام من الألواح الزجاجية، أسطح متقاطعة، زجاج مصنفر، ظلال ملوّنة.", "الترتيب الصحيح عند كل بكسل.", "مسافة FLIP مقارنةً بوضع المرجع، الترتيب لكل بكسل"],
-    ],
+    ]),
 ];
 
 /// Fixed (structure): the sentences of a test scene: what it shows, what is right, what it
@@ -2245,7 +2222,7 @@ const SCENE_SENTENCES: usize = 3;
 pub(crate) fn scene_words(place: usize, language: Language) -> [&'static str; SCENE_SENTENCES] {
     SCENE_WORDS
         .get(place)
-        .and_then(|languages| languages.get(language.rank()))
+        .and_then(|(_, languages)| languages.get(language.rank()))
         .copied()
         .unwrap_or([""; SCENE_SENTENCES])
 }
@@ -2287,6 +2264,15 @@ pub(crate) static SCENES: [SceneSample; SCENE_COUNT] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fault: a test scene inserted or moved in one table and not the other, every scene
+    /// after it saying another's sentences.
+    #[test]
+    fn the_sentences_of_each_test_scene_are_under_its_own_name() {
+        for (scene, (name, _)) in SCENES.iter().zip(&SCENE_WORDS) {
+            assert_eq!(scene.name, *name);
+        }
+    }
 
     /// A field of example measured in a unit — of the character, of the sky, of the world —
     /// holds the symbol of that unit, the same in every language, resolved once where the field is

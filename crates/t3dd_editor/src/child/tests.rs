@@ -40,7 +40,6 @@ fn children(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic
     let setup = ChildSetup {
         program,
         folder: folder.join("images"),
-        said_bytes: SAID,
     };
     let wake = Arc::new(move || {
         count.fetch_add(1, Ordering::Relaxed);
@@ -99,7 +98,7 @@ fn the_test_image_shown_is_the_file_the_example_wrote() {
     let body = format!("cp '{}' \"$2/$4\"", file.display());
     let program = script(folder.path(), "image", &body);
     let (mut children, woken) = children(program, folder.path());
-    let launched = children.launch((1, 1), BackendChoice::Reference, pane());
+    let launched = children.launch((1, 1), (BackendChoice::Reference, SAID), pane());
     assert_eq!(launched, Ok(()));
     let came = delivered(&mut children);
     assert!(woken.load(Ordering::Relaxed) >= 1, "the loop is woken");
@@ -166,7 +165,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
     );
     let (mut children, _) = children(program, folder.path());
     assert_eq!(
-        children.launch((1, 1), BackendChoice::Reference, pane()),
+        children.launch((1, 1), (BackendChoice::Reference, SAID), pane()),
         Ok(())
     );
     let came = delivered(&mut children);
@@ -186,11 +185,10 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
     let missing = ChildSetup {
         program: folder.path().join("no-such-program"),
         folder: folder.path().join("images"),
-        said_bytes: SAID,
     };
     let mut lost = Children::new(missing, Arc::new(|| {}));
     assert_eq!(
-        lost.launch((2, 1), BackendChoice::Reference, pane()),
+        lost.launch((2, 1), (BackendChoice::Reference, SAID), pane()),
         Ok(())
     );
     let refused = delivered(&mut lost)
@@ -204,7 +202,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
     );
     // The editor goes on: another launch delivers.
     assert_eq!(
-        children.launch((3, 1), BackendChoice::Reference, pane()),
+        children.launch((3, 1), (BackendChoice::Reference, SAID), pane()),
         Ok(())
     );
     assert_eq!(delivered(&mut children).len(), 1);
@@ -222,7 +220,7 @@ fn closing_the_test_image_removes_its_file() {
     let program = script(folder.path(), "slow", &body);
     let (mut children, _) = children(program, folder.path());
     assert_eq!(
-        children.launch((1, 1), BackendChoice::Reference, pane()),
+        children.launch((1, 1), (BackendChoice::Reference, SAID), pane()),
         Ok(())
     );
     let launch = folder.path().join("images").join("1-1");
@@ -239,7 +237,7 @@ fn closing_the_test_image_removes_its_file() {
     );
     let (mut children, _) = self::children(quick, folder.path());
     assert_eq!(
-        children.launch((2, 1), BackendChoice::Reference, pane()),
+        children.launch((2, 1), (BackendChoice::Reference, SAID), pane()),
         Ok(())
     );
     delivered(&mut children);
@@ -276,7 +274,7 @@ fn no_child_outlives_the_editor() {
     let program = script(folder.path(), "long", &body);
     let (mut children, _) = children(program, folder.path());
     assert_eq!(
-        children.launch((1, 1), BackendChoice::Metal, pane()),
+        children.launch((1, 1), (BackendChoice::Metal, SAID), pane()),
         Ok(())
     );
     let started = until_within(BOUND, PAUSE, &mut || pid.exists() && args.exists());
@@ -308,7 +306,7 @@ fn the_editor_never_waits_on_a_child() {
     );
     let started = std::time::Instant::now();
     assert_eq!(
-        children.launch((1, 1), BackendChoice::Reference, pane()),
+        children.launch((1, 1), (BackendChoice::Reference, SAID), pane()),
         Ok(())
     );
     let launched = started.elapsed();
@@ -335,7 +333,7 @@ fn the_editor_never_waits_on_a_child() {
     );
     let (mut children, _) = self::children(quick, folder.path());
     assert_eq!(
-        children.launch((2, 1), BackendChoice::Reference, pane()),
+        children.launch((2, 1), (BackendChoice::Reference, SAID), pane()),
         Ok(())
     );
     let mut came = None;
@@ -373,7 +371,7 @@ fn the_reference_and_metal_test_images_open_side_by_side() {
         };
         assert!(view.plays(), "{backend:?} plays here");
         assert_eq!(
-            children.launch((view.id, view.launches), backend, pane()),
+            children.launch((view.id, view.launches), (backend, SAID), pane()),
             Ok(())
         );
     }

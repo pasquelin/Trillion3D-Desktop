@@ -3650,16 +3650,18 @@ impl Running {
             let children = self.children.get_or_insert_with(|| {
                 let proxy = self.proxy.clone();
                 crate::child::Children::new(
-                    crate::child::ChildSetup::beside_the_editor(said),
+                    crate::child::ChildSetup::beside_the_editor(),
                     std::sync::Arc::new(move || {
                         let _ = proxy.send_event(Wake::TestImage);
                     }),
                 )
             });
-            children.quote_at_most(said);
             let pane = self.inputs.calibrator.laid_at(view.id);
-            let launched =
-                children.launch((view.id, view.launches), backend, (self.inputs.look, pane));
+            let launched = children.launch(
+                (view.id, view.launches),
+                (backend, said),
+                (self.inputs.look, pane),
+            );
             let state = match launched {
                 Ok(()) => crate::calibrator::ViewState::Making,
                 Err(why) => crate::calibrator::ViewState::Failed(why),
@@ -5256,9 +5258,10 @@ impl Running {
             bar: self.bar_tip(),
             scene: &self.texts.scene_tip,
             readout: &self.texts.readout.bubble,
-            layout: self
-                .ui
-                .rect_of(Hit::CalibratorLayouts)
+            // The notes searched only while the pointer is over the run of the layouts.
+            layout: (self.ui.hovered == Some(Hit::CalibratorLayouts))
+                .then(|| self.ui.rect_of(Hit::CalibratorLayouts))
+                .flatten()
                 .and_then(|run| self.inputs.calibrator.layout_tip(&self.inputs.look, run)),
             recent: self
                 .ui
@@ -11059,27 +11062,20 @@ fn tip_asked(
         };
         return Some((list, widgets::Placement::Bottom, tip, false));
     }
-    // A layout of the calibrator: what showing it gives, as the web's switch says it.
-    if hit == Hit::CalibratorLayouts
-        && let Some((segment, hint)) = sources.layout
-    {
+    // A layout of the calibrator: what showing it gives, as the web's switch says it; a recent
+    // document of the welcome: its kind in its folder.
+    let said = match hit {
+        Hit::CalibratorLayouts => sources.layout,
+        Hit::LibraryTiles(crate::ui::LibraryPlace::Start) => sources.recent,
+        _ => None,
+    };
+    if let Some((piece, hint)) = said {
         let tip = widgets::Tip {
             name: hint,
             shortcut: "",
             explains: "",
         };
-        return Some((segment, widgets::Placement::Bottom, tip, false));
-    }
-    // A recent document of the welcome: its kind in its folder.
-    if hit == Hit::LibraryTiles(crate::ui::LibraryPlace::Start)
-        && let Some((tile, hint)) = sources.recent
-    {
-        let tip = widgets::Tip {
-            name: hint,
-            shortcut: "",
-            explains: "",
-        };
-        return Some((tile, widgets::Placement::Bottom, tip, false));
+        return Some((piece, widgets::Placement::Bottom, tip, false));
     }
     let (name, shortcut, explains) = tip_of(hit)?;
     let language = sources.language;
