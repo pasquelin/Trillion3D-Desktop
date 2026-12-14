@@ -28,6 +28,7 @@ use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, FrameBuffer, MemoryAccount};
+use t3dd_base::HasErrorCode;
 use t3dd_base::{ModuleName, NameKey};
 use t3dd_ecs::change::{RemovalsAfter, VersionRange, WorldVersion};
 use t3dd_ecs::{EcsError, NeedBuild, NeedPlan, RunCtx, StorageShare, StructureRecord, SystemNeed};
@@ -71,14 +72,16 @@ const IN_A_FAMILY: &str = "it writes a channel, which a member of a family may m
 const BEFORE_ITS_QUERY: &str = "it writes one case per block of its query, which no query built before it gives: write ChannelOut after the query that gives its blocks";
 
 /// Fixed (format): why `ChannelOut` is refused when every rank of the registry is taken.
-const CHANNELS_FULL_REASON: &str = "frame.channels_full: every rank of the registry of the channels is taken: raise frame.channels.max";
+const CHANNELS_FULL_REASON: &str =
+    "every rank of the registry of the channels is taken: raise frame.channels.max";
 
 /// Fixed (format): why `ChannelOut` is refused when its channel is declared with another type.
-const TYPE_MISMATCH_REASON: &str = "frame.channel_type_mismatch: its channel is declared under its name with another type of values: name the channel by one type";
+const TYPE_MISMATCH_REASON: &str = "its channel is declared under its name with another type of values: name the channel by one type";
 
 /// Fixed (format): why `ChannelOut` is refused when the memory account of its channel cannot be
 /// declared.
-const ACCOUNT_REFUSED_REASON: &str = "memory.accounts_full: the memory account of its channel cannot be declared: declare fewer accounts";
+const ACCOUNT_REFUSED_REASON: &str =
+    "the memory account of its channel cannot be declared: declare fewer accounts";
 
 /// Fixed (format): a round never filled: no version of a step is 0.
 const NEVER_FILLED: u64 = 0;
@@ -1004,10 +1007,7 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
         let channel = board
             .channels()
             .declare_value::<C>(ModuleName(need.module()))
-            .map_err(|refused| EcsError::DeclarationRefused {
-                ty: need.system(),
-                reason: refusal_reason(&refused),
-            })?;
+            .map_err(|refused| channel_refused(&refused))?;
         let cases = Arc::new(WriterCases::new(channel));
         host.keep(Arc::clone(&cases) as Writer);
         host.note_rank(need.rank().0);
@@ -1082,27 +1082,41 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
     }
 }
 
-/// The error of the plan for what the output of the cases refused: a room refused is
-/// `ecs.full` (the output could not grow, `task.output_needs_growth`), a case still borrowed
-/// `ecs.busy` (a fault of construction). An error of a parameter is one of the world: it carries
-/// no code of `t3dd_tasks` (`frame.md` amendment 58 point 15).
+/// Fixed (format): why the plan of a writer fails when its cases could not grow.
+const OUTPUT_NEEDS_GROWTH_REASON: &str = "the cases of a writer of a channel could not grow to the blocks of its query: the memory was refused; the plan runs again at the next step";
+
+/// Fixed (format): why the plan of a writer fails when a case is still borrowed.
+const OUTPUT_BUSY_REASON: &str = "a case of a writer of a channel is still borrowed at its plan, a fault of construction: nothing waits; the plan runs again at the next step";
+
+/// The error of the plan for what the output of the cases refused: the code of `t3dd_tasks`
+/// (`OutputError::code`), carried through the world (`EcsError::Refused`, `ecs.md` amendment
+/// 71), with why.
 fn output_refused(error: OutputError) -> EcsError {
-    match error {
-        OutputError::NeedsGrowth { .. } => EcsError::Full,
-        OutputError::Busy | OutputError::OutOfRange { .. } => EcsError::Busy,
+    let reason = match error {
+        OutputError::NeedsGrowth { .. } => OUTPUT_NEEDS_GROWTH_REASON,
+        OutputError::Busy | OutputError::OutOfRange { .. } => OUTPUT_BUSY_REASON,
+    };
+    EcsError::Refused {
+        code: error.code(),
+        reason,
     }
 }
 
-/// The reason a `ChannelOut` is refused when the registry refuses its channel, the code the
-/// registry gave at its head, and its remedy: an error of a parameter is one of the world, which
-/// carries no code of the frame (`frame.md` amendment 58 point 3).
-fn refusal_reason(refused: &crate::track::FrameError) -> &'static str {
-    if refused.code == super::codes::CHANNELS_FULL {
+/// The error of the building of a `ChannelOut` whose channel the registry refuses: the code the
+/// registry gave (`frame.channels_full`, `frame.channel_type_mismatch`, or that of the memory
+/// account), carried through the world (`EcsError::Refused`, `ecs.md` amendment 71), with its
+/// remedy (`frame.md` amendment 57 point 4 (a), amendment 58 point 3).
+fn channel_refused(refused: &crate::track::FrameError) -> EcsError {
+    let reason = if refused.code == super::codes::CHANNELS_FULL {
         CHANNELS_FULL_REASON
     } else if refused.code == super::codes::CHANNEL_TYPE_MISMATCH {
         TYPE_MISMATCH_REASON
     } else {
         ACCOUNT_REFUSED_REASON
+    };
+    EcsError::Refused {
+        code: refused.code,
+        reason,
     }
 }
 
@@ -1682,6 +1696,29 @@ mod tests {
         ) -> Outcome<super::super::registry::ChannelTally> {
             let channel = self.channel::<C>()?;
             Ok(self.board.channels().tally(channel.rank().raw()))
+        }
+
+        /// Replaces the graph of the bench by a new graph of the ordinary template with channels
+        /// of `systems`, compiled and bound for the world of its lot, as the conductor installs a
+        /// graph that takes the place of another: a new feed, the lot kept.
+        fn replace(&mut self, systems: &[StepSystem]) -> Outcome {
+            let board = self.board.clone();
+            let lot = lot_in(&mut **self.input.as_mut().ok_or("the lot is home")?)?;
+            let graph = StepTemplate::ordinary()
+                .with_channels(board)
+                .assemble(&StepTarget::of(&lot.world), systems)?;
+            let feed = Arc::clone(graph.publication().ok_or("a world that publishes")?);
+            let bound = graph
+                .compile(&self.test.0, None)?
+                .bind(&mut lot.world)
+                .map_err(|refused| refused.error.to_string())?;
+            let slot = self.test.0.reserve_graph_slot()?;
+            if self.test.0.install_graph(slot, bound).is_err() {
+                return Err("the graph was not installed".into());
+            }
+            self.graph = slot;
+            self.feed = feed;
+            Ok(())
         }
 
         /// Trims the world of the lot and the lanes of its slot, keeping nothing, as the lot of
@@ -2363,27 +2400,36 @@ mod tests {
         let Err(error) = refused else {
             return Err("a full registry refuses the channel".into());
         };
+        // The very code of the registry, the system named, and the remedy.
+        assert_eq!(error.code, super::super::codes::CHANNELS_FULL);
         let text = error.to_string();
-        assert!(text.contains("frame.channels_full: every rank"), "{text}");
-        assert!(!text.contains("frame.channel_type_mismatch"), "{text}");
+        assert!(
+            text.contains(WRITE_GLOWS.name) && text.contains("raise frame.channels.max"),
+            "{text}"
+        );
+        assert_eq!(
+            error.message.template().hint,
+            Some("the reason says what to change")
+        );
         Ok(())
     }
 
-    /// What the output of the cases refuses is said by its own error of the world: a room refused
-    /// is `ecs.full`, a case borrowed `ecs.busy`.
+    /// What the output of the cases refuses carries the code of `t3dd_tasks` through the world: a
+    /// room refused is `task.output_needs_growth`, a case borrowed `task.output_busy`.
     #[test]
     fn a_refusal_of_the_output_keeps_its_kind() {
-        assert_eq!(
-            super::output_refused(t3dd_tasks::OutputError::NeedsGrowth {
+        use t3dd_base::HasErrorCode;
+        for refused in [
+            t3dd_tasks::OutputError::NeedsGrowth {
                 wanted: 2,
-                capacity: 1
-            }),
-            EcsError::Full
-        );
-        assert_eq!(
-            super::output_refused(t3dd_tasks::OutputError::Busy),
-            EcsError::Busy
-        );
+                capacity: 1,
+            },
+            t3dd_tasks::OutputError::Busy,
+        ] {
+            let error = super::output_refused(refused);
+            assert_eq!(error.code(), refused.code());
+            assert!(matches!(error, EcsError::Refused { .. }), "{error:?}");
+        }
     }
 
     /// Without a host, a system whose parameters rest says it once per building of the system.
@@ -2398,5 +2444,87 @@ mod tests {
             super::say_idle(None, ("channel_test.once", 4)),
             "another node"
         );
+    }
+
+    /// Moves the entity of index 0 at each step: the placements publish at every step.
+    #[system(module = "channel_test", always)]
+    fn nudge(mut rows: Query<'_, &mut Placement>) -> Result<(), EcsError> {
+        rows.for_each_chunk(|view| {
+            let entities = view.entities();
+            let mut placements = view.split();
+            for (at, entity) in entities.iter().enumerate() {
+                if entity.raw().index() == 0
+                    && let Some(mut row) = placements.row_mut(at)
+                {
+                    let mut moved = *row;
+                    let [x, y, z] = moved.position.to_array();
+                    moved.position = t3dd_math::WorldPosition::from_array([x + 1.0, y, z]);
+                    row.set_if_changed(moved);
+                }
+            }
+        })
+    }
+
+    /// The step at which `glow_between` changes a glow between the writer and node 9.
+    const BETWEEN_TICK: u64 = 3;
+
+    /// Changes the glow of the entity of index 2 at `BETWEEN_TICK`, in the phase `publish` after
+    /// the writer of the glows: between the first writer and node 9.
+    #[system(
+        module = "channel_test",
+        phase = "publish",
+        after = "channel_test.write_glows"
+    )]
+    fn glow_between(
+        clock: t3dd_ecs::ResourceRead<'_, crate::clock::SimClock>,
+        mut rows: Query<'_, &mut Glow>,
+    ) -> Result<(), EcsError> {
+        if clock.tick.0 != BETWEEN_TICK {
+            return Ok(());
+        }
+        rows.for_each_chunk(|view| {
+            let entities = view.entities();
+            let mut glows = view.split();
+            for (at, entity) in entities.iter().enumerate() {
+                if entity.raw().index() == 2
+                    && let Some(mut row) = glows.row_mut(at)
+                {
+                    let mut glow = *row;
+                    glow.level += 1;
+                    row.set_if_changed(glow);
+                }
+            }
+        })
+    }
+
+    /// A graph that takes the place of another goes on from where the slots of the one before say
+    /// they published (`entry.through`), which is never later than the cursor of its channels: a
+    /// glow changed between the first writer and node 9 at the last step of the graph before is
+    /// published by the new one (`frame.md` amendment 58 point 13 (b)).
+    #[test]
+    fn a_graph_that_takes_the_place_of_another_publishes_what_it_lost() -> Outcome {
+        let (world, _) = scene(40, 0)?;
+        let systems = [core(&NUDGE), core(&WRITE_GLOWS), core(&GLOW_BETWEEN)];
+        let mut bench = Bench::of(world, &systems)?;
+        let ticks = u32::try_from(BETWEEN_TICK + 1).unwrap_or(u32::MAX);
+        let _ = bench.play::<Glows>(ticks, nothing)?;
+        // Where the graph after goes on publishing from: what the slot of the last lot says.
+        let through = bench
+            .lot()?
+            .slot
+            .as_ref()
+            .and_then(|slot| slot.publication().through())
+            .ok_or("the slot published")?;
+        bench.replace(&systems)?;
+        let (seen, _) = bench.play::<Glows>(1, |lot| {
+            lot.resume = Some(through);
+            Ok(())
+        })?;
+        let step = seen.first().ok_or("a step")?;
+        assert!(
+            step.rows().contains(&2),
+            "the glow changed after the writer, before node 9: {seen:?}"
+        );
+        Ok(())
     }
 }

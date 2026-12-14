@@ -228,7 +228,7 @@ pub(crate) mod errors {
     /// the reason the world gives, whole, for the author of the system. Off the frame.
     pub(crate) fn of_system(error: EcsError, system: &'static str) -> FrameError {
         let template = match error {
-            EcsError::DeclarationRefused { .. } => &DECLARATION_REFUSED,
+            EcsError::DeclarationRefused { .. } | EcsError::Refused { .. } => &DECLARATION_REFUSED,
             _ => &SYSTEM_REFUSED,
         };
         let text = format!(
