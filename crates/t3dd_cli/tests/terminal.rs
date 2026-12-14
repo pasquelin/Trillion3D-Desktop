@@ -51,21 +51,36 @@ fn launched(folder: &Path, words: &[&str]) -> std::io::Result<std::process::Chil
 
 /// One request of HTTP/1.1 to `address`, its status line and its body.
 fn request(address: &str, head: &str, body: &str) -> std::io::Result<(String, String)> {
-    use std::io::Read;
-    let mut stream = std::net::TcpStream::connect(address)?;
     let written = format!(
         "{head}\r\nHost: {address}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
+    Ok(status_and_body(&exchange(address, &written)?))
+}
+
+/// Fixed (test): how long a raw exchange waits for the server to close the connection.
+const EXCHANGE_WAIT: Duration = Duration::from_secs(5);
+
+/// `written` sent as it is to `address`, and all the server answered until it closed the
+/// connection, within [`EXCHANGE_WAIT`].
+fn exchange(address: &str, written: &str) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut stream = std::net::TcpStream::connect(address)?;
     stream.write_all(written.as_bytes())?;
+    stream.set_read_timeout(Some(EXCHANGE_WAIT))?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
+    Ok(answer)
+}
+
+/// The status line and the body of an answer of HTTP/1.1.
+fn status_and_body(answer: &str) -> (String, String) {
     let status = answer.lines().next().unwrap_or_default().to_owned();
     let body = answer
         .split_once("\r\n\r\n")
         .map(|(_, body)| body.to_owned())
         .unwrap_or_default();
-    Ok((status, body))
+    (status, body)
 }
 
 /// A server `t3dd serve --http` launched in `folder` with `more` before `serve`, its address and
@@ -619,26 +634,14 @@ fn http_rejects_an_origin_not_admitted() -> Outcome {
 /// A body that does not come within `http.idle_timeout_ms` is refused `408`.
 #[test]
 fn http_rejects_a_body_that_does_not_come() -> Outcome {
-    use std::io::Read;
     let folder = TestFolder::new("cli-http-408");
     let server = server(folder.path(), &["--set", "http.idle_timeout_ms=1000"])?;
-    let mut stream = std::net::TcpStream::connect(&server.address)?;
     // A body of ten bytes announced, none sent.
     let head = format!(
         "POST /v1/commands/http.status HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Length: 10\r\n\r\n",
         server.address, server.token
     );
-    stream.write_all(head.as_bytes())?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut answer = String::new();
-    let read = stream.read_to_string(&mut answer);
-    assert!(read.is_ok(), "{read:?} {answer}");
-    let status = answer.lines().next().unwrap_or_default().to_owned();
-    let body = answer
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body.to_owned())
-        .unwrap_or_default();
-    let (status, code) = refusal_of(&(status, body));
+    let (status, code) = refusal_of(&status_and_body(&exchange(&server.address, &head)?));
     assert!(status.contains("408"), "{status}");
     assert_eq!(code, "http.body_timeout");
     Ok(())
@@ -666,7 +669,6 @@ fn http_rejects_a_body_too_large() -> Outcome {
 /// A connection past `http.max_requests_per_s` in its second is refused `429`.
 #[test]
 fn http_rejects_a_connection_past_its_rate() -> Outcome {
-    use std::io::Read;
     let folder = TestFolder::new("cli-http-429");
     // `http.max_requests_per_s` comes from the files of the person only.
     let written = t3dd(
@@ -682,7 +684,6 @@ fn http_rejects_a_connection_past_its_rate() -> Outcome {
     )?;
     assert_eq!(status(&written), Some(STATUS_DONE), "{written:?}");
     let server = server(folder.path(), &[])?;
-    let mut stream = std::net::TcpStream::connect(&server.address)?;
     let one = |close: bool| {
         format!(
             "POST /v1/commands/http.status HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n{}\r\n{{}}",
@@ -692,11 +693,7 @@ fn http_rejects_a_connection_past_its_rate() -> Outcome {
         )
     };
     // Two requests on one connection, the second past the rate of the second.
-    stream.write_all(format!("{}{}", one(false), one(true)).as_bytes())?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut answers = String::new();
-    let read = stream.read_to_string(&mut answers);
-    assert!(read.is_ok(), "{read:?} {answers}");
+    let answers = exchange(&server.address, &format!("{}{}", one(false), one(true)))?;
     assert!(answers.contains("429"), "{answers}");
     assert!(answers.contains("http.too_many_requests"), "{answers}");
     Ok(())

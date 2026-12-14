@@ -43,6 +43,8 @@ use std::time::Instant;
 use bench_runner::serde_json::{self, Value, json};
 use bench_runner::{Reason, refused};
 
+use crate::build_time::builder::{MESSAGES, artifact_of};
+use crate::document::Shape;
 use crate::error::{Error, Result};
 use crate::hardcoded::PATH_SEPARATOR;
 use crate::process::{capture, cargo, say, spawn_error};
@@ -81,16 +83,6 @@ const BUILD_ARGUMENTS: &[&str] = &[
 /// Fixed (format): the option of Cargo that turns a feature of the package on.
 const FEATURES_OPTION: &str = "--features";
 
-/// Fixed (format): the message of Cargo that says an artifact built, its kind, and its fields
-/// read here: the manifest of its package, its target, and its program.
-const ARTIFACT_REASON: &str = "compiler-artifact";
-/// See [`ARTIFACT_REASON`].
-const REASON_FIELD: &str = "reason";
-/// See [`ARTIFACT_REASON`].
-const MANIFEST_FIELD: &str = "manifest_path";
-/// See [`ARTIFACT_REASON`].
-const EXECUTABLE_FIELD: &str = "executable";
-
 /// Fixed (format): the argument of the facade that names the folder of the project, for the game
 /// and the tool alike (docs/design/core.md §3.2).
 const PROJECT_FLAG: &str = "--project";
@@ -103,8 +95,10 @@ const USER_FOLDERS: &[(&str, &str)] = &[
     (t3dd_settings::fact_names::USER_CONFIG_DIR, "config"),
     (t3dd_settings::fact_names::USER_DATA_DIR, "data"),
     (t3dd_settings::fact_names::USER_CACHE_DIR, "cache"),
-    (t3dd_settings::fact_names::USER_RUNTIME_DIR, "run"),
+    (t3dd_settings::fact_names::USER_RUNTIME_DIR, RUNTIME_FOLDER),
 ];
+/// See [`PROJECT_FOLDER`]: the runtime folder, where a game announces itself.
+const RUNTIME_FOLDER: &str = "run";
 
 /// The file, in the folder of a launch, that keeps what the game wrote on its error stream: said
 /// when it does not answer.
@@ -114,6 +108,10 @@ const GAME_ERRORS_FILE: &str = "game.err";
 /// number of the process of the check and the place of the game in its list follow. Short: the
 /// door of the game lives under it, and a path of a local socket is bounded by the system.
 const RUN_FOLDER_PREFIX: &str = "t3dd-coverage-";
+
+/// Fixed (format): the extension of the file a game writes, in a folder of its runtime folder,
+/// to announce itself to the tool: the tool is called only once it is there.
+const ANNOUNCEMENT_EXTENSION: &str = "json";
 
 /// Fixed (format): the words of the tool that call a command of the host it attaches to, by its
 /// name, its envelope written as JSON (docs/design/commandes.md §3.12.1).
@@ -314,6 +312,14 @@ pub fn games_point(
     if reasons.len() == games.len() {
         return Ok(GamePoint::NotRun(reasons.join("; ")));
     }
+    // Said once, whatever the games: none is read without it.
+    let tool = Path::new(TOOL_PACKAGE_DIR).join(TOOL_PROGRAM);
+    if !root.join(&tool).is_file() {
+        return Ok(GamePoint::NotRun(format!(
+            "the tool `t3dd` has no program in the workspace yet (`{}`)",
+            tool.display()
+        )));
+    }
     if !reasons.is_empty() {
         return Err(Error::Failed {
             message: format!(
@@ -338,22 +344,11 @@ pub fn games_point(
 /// run alike.
 pub const NO_GAME: &str = "no game is named: dev.crate_graph.game_workspaces is empty";
 
-/// Why the game `game`, in the repository at `root`, cannot be read yet: its manifest, or the
-/// program of the tool, is not in the workspace.
+/// Why the game `game`, in the repository at `root`, cannot be read yet: its manifest is not in
+/// the workspace.
 fn missing(root: &Path, game: &str) -> Option<String> {
-    if !root.join(game).join(GAME_MANIFEST).is_file() {
-        return Some(format!(
-            "the game `{game}` has no manifest in the workspace yet"
-        ));
-    }
-    let tool = Path::new(TOOL_PACKAGE_DIR).join(TOOL_PROGRAM);
-    if !root.join(&tool).is_file() {
-        return Some(format!(
-            "the tool `t3dd` has no program in the workspace yet (`{}`)",
-            tool.display()
-        ));
-    }
-    None
+    (!root.join(game).join(GAME_MANIFEST).is_file())
+        .then(|| format!("the game `{game}` has no manifest in the workspace yet"))
 }
 
 /// Builds the package whose folder is `package`, relative to the root `root`, with `more`
@@ -377,15 +372,16 @@ fn built_program(
         .arg(&manifest)
         .args(more);
     let said = capture(&mut command)?;
-    let programs: Vec<PathBuf> = said
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|message| {
-            message[REASON_FIELD] == ARTIFACT_REASON
-                && message[MANIFEST_FIELD].as_str().map(Path::new) == Some(manifest.as_path())
-        })
-        .filter_map(|message| message[EXECUTABLE_FIELD].as_str().map(PathBuf::from))
-        .collect();
+    let mut programs = Vec::new();
+    for line in said.lines().filter(|line| !line.trim().is_empty()) {
+        let message = MESSAGES.parse(line)?;
+        if let Some(artifact) = artifact_of(&message)?
+            && Path::new(artifact.manifest) == manifest
+            && let Some(program) = artifact.executable
+        {
+            programs.push(PathBuf::from(program));
+        }
+    }
     match programs.as_slice() {
         [program] => Ok(program.clone()),
         _ => Err(Error::Failed {
@@ -397,29 +393,27 @@ fn built_program(
     }
 }
 
-/// A game launched by the check in a folder of its own: stopped, and its folder removed, when
-/// dropped, whatever the end of the call.
-struct GameRun {
-    folder: PathBuf,
-    game: Option<Child>,
+/// The folder of the launch of the game at `place` in the list, in the temporary folder of the
+/// system: never one a former check left, whose process had this number.
+fn run_folder(place: usize) -> PathBuf {
+    std::env::temp_dir().join(format!("{RUN_FOLDER_PREFIX}{}-{place}", std::process::id()))
 }
 
-impl GameRun {
-    /// The folder of the launch of the game at `place` in the list, made empty, with the folders
-    /// of the launch in it: never one a former check left, whose process had this number.
+/// The folder of a launch of a game: removed when dropped, whatever the end of the call.
+struct RunFolder(PathBuf);
+
+impl RunFolder {
+    /// The folder of the launch of the game at `place`, made empty, with the folders of the
+    /// launch in it.
     fn new(place: usize) -> Result<Self> {
-        let name = format!("{RUN_FOLDER_PREFIX}{}-{place}", std::process::id());
-        let run = Self {
-            folder: std::env::temp_dir().join(name),
-            game: None,
-        };
-        if run.folder.exists() {
-            std::fs::remove_dir_all(&run.folder).map_err(Error::io("remove", &run.folder))?;
+        let run = Self(run_folder(place));
+        if run.0.exists() {
+            std::fs::remove_dir_all(&run.0).map_err(Error::io("remove", &run.0))?;
         }
         let folders =
             std::iter::once(PROJECT_FOLDER).chain(USER_FOLDERS.iter().map(|(_, name)| *name));
         for name in folders {
-            let folder = run.folder.join(name);
+            let folder = run.0.join(name);
             std::fs::create_dir_all(&folder).map_err(Error::io("create", &folder))?;
         }
         Ok(run)
@@ -430,32 +424,68 @@ impl GameRun {
     fn arguments(&self) -> Vec<OsString> {
         let mut arguments = vec![
             OsString::from(PROJECT_FLAG),
-            self.folder.join(PROJECT_FOLDER).into_os_string(),
+            self.0.join(PROJECT_FOLDER).into_os_string(),
         ];
         for (fact, name) in USER_FOLDERS {
             let mut argument =
                 OsString::from(format!("{}={fact}=", t3dd_settings::file::FACT_FLAG));
-            argument.push(self.folder.join(name));
+            argument.push(self.0.join(name));
             arguments.push(argument);
         }
         arguments
     }
 
-    /// Launches `program` with `arguments`, without a window, its error stream kept in the
-    /// folder of the launch: its process number.
-    fn launch(&mut self, program: &Path, arguments: &[OsString]) -> Result<u32> {
-        let kept = self.folder.join(GAME_ERRORS_FILE);
+    /// Whether a game announced itself in the runtime folder of the launch: a file of
+    /// announcement in one of its folders.
+    fn announced(&self) -> bool {
+        let Ok(folders) = std::fs::read_dir(self.0.join(RUNTIME_FOLDER)) else {
+            return false;
+        };
+        folders.flatten().any(|folder| {
+            std::fs::read_dir(folder.path()).is_ok_and(|files| {
+                files.flatten().any(|file| {
+                    file.path().extension() == Some(std::ffi::OsStr::new(ANNOUNCEMENT_EXTENSION))
+                })
+            })
+        })
+    }
+
+    /// Removes the folder.
+    fn remove(&self) {
+        // A folder that cannot be removed is left to the cleaning of the temporary folder of the
+        // system: the outcome of the check does not depend on it.
+        let _removed = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Drop for RunFolder {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+/// A game launched by the check in a folder of its own: stopped, then its folder removed, when
+/// dropped, whatever the end of the call.
+struct GameRun {
+    game: Child,
+    // Dropped after the game is stopped.
+    folder: RunFolder,
+}
+
+impl GameRun {
+    /// Launches `program` with the arguments of `folder`, without a window, its error stream kept
+    /// in the folder of the launch.
+    fn launch(folder: RunFolder, program: &Path) -> Result<Self> {
+        let kept = folder.0.join(GAME_ERRORS_FILE);
         let errors = std::fs::File::create(&kept).map_err(Error::io("create", &kept))?;
         let mut command = Command::new(program);
         command
-            .args(arguments)
+            .args(folder.arguments())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(errors);
-        let child = command.spawn().map_err(spawn_error(&command))?;
-        let pid = child.id();
-        self.game = Some(child);
-        Ok(pid)
+        let game = command.spawn().map_err(spawn_error(&command))?;
+        Ok(Self { game, folder })
     }
 
     /// Why the game does not answer: it ended, with its status, or it did not answer within the
@@ -466,7 +496,7 @@ impl GameRun {
         ended: Option<std::process::ExitStatus>,
         held: &SettingsCoverageSettings,
     ) -> Error {
-        let kept = self.folder.join(GAME_ERRORS_FILE);
+        let kept = self.folder.0.join(GAME_ERRORS_FILE);
         let wrote = std::fs::read_to_string(&kept).unwrap_or_default();
         let why = match ended {
             Some(status) => {
@@ -482,18 +512,32 @@ impl GameRun {
             message: format!("{why}; it wrote: {}", wrote.trim()),
         }
     }
+
+    /// Whether the game ended, its status if so; past `deadline`, why it does not answer.
+    fn still_waited(
+        &mut self,
+        game: &str,
+        program: &Path,
+        deadline: Instant,
+        held: &SettingsCoverageSettings,
+    ) -> Result<()> {
+        let ended = self
+            .game
+            .try_wait()
+            .map_err(Error::io("wait for", program))?;
+        if ended.is_some() || Instant::now() >= deadline {
+            return Err(self.silent(game, ended, held));
+        }
+        std::thread::sleep(held.game_look());
+        Ok(())
+    }
 }
 
 impl Drop for GameRun {
     fn drop(&mut self) {
-        if let Some(mut game) = self.game.take() {
-            // A game already ended is only taken back.
-            let _stopped = game.kill();
-            let _ended = game.wait();
-        }
-        // A folder that cannot be removed is left to the cleaning of the temporary folder of the
-        // system: the outcome of the check does not depend on it.
-        let _removed = std::fs::remove_dir_all(&self.folder);
+        // A game already ended is only taken back.
+        let _stopped = self.game.kill();
+        let _ended = self.game.wait();
     }
 }
 
@@ -511,16 +555,21 @@ fn read_game(
 ) -> Result<(GameRead, Vec<NamedConstant>)> {
     let features = [FEATURES_OPTION, crate::crate_graph::DEVELOPMENT_FEATURE];
     let program = built_program(root, game, &features, echo)?;
-    let mut run = GameRun::new(place)?;
-    let arguments = run.arguments();
+    let folder = RunFolder::new(place)?;
+    let arguments = folder.arguments();
     say(
         echo,
         &format!(
             "launching {game} without a window, then calling {COVERAGE_COMMAND} through the tool"
         ),
     )?;
-    let pid = run.launch(&program, &arguments)?.to_string();
+    let mut run = GameRun::launch(folder, &program)?;
+    let pid = run.game.id().to_string();
     let deadline = Instant::now() + held.game_wait();
+    // The tool, a whole process, is called only once the game announced itself.
+    while !run.folder.announced() {
+        run.still_waited(game, &program, deadline, held)?;
+    }
     let mut command = Command::new(tool);
     command
         .args(&arguments)
@@ -552,14 +601,7 @@ fn read_game(
             }
             break envelope;
         }
-        let ended = match run.game.as_mut() {
-            Some(child) => child.try_wait().map_err(Error::io("wait for", &program))?,
-            None => None,
-        };
-        if ended.is_some() || Instant::now() >= deadline {
-            return Err(run.silent(game, ended, held));
-        }
-        std::thread::sleep(held.game_look());
+        run.still_waited(game, &program, deadline, held)?;
     };
     // Stopped, its folder removed, before the answer is read.
     drop(run);
@@ -570,31 +612,24 @@ fn read_game(
 /// incomplete fails the point, each named with what it lacks; a field missing, or a constant
 /// named that does not read, fails it too.
 fn game_read(game: &str, result: &Value) -> Result<(GameRead, Vec<NamedConstant>)> {
-    let unread = |field: &str| Error::Failed {
-        message: format!(
-            "the result of {COVERAGE_COMMAND} on `{game}` has no field `{field}` as awaited"
-        ),
-    };
-    let settings = result[SETTINGS_FIELD]
+    let origin = format!("the result of {COVERAGE_COMMAND} on `{game}`");
+    let shape = Shape::of(&origin);
+    let settings = shape
+        .field(result, SETTINGS_FIELD)?
         .as_u64()
-        .ok_or_else(|| unread(SETTINGS_FIELD))?;
-    let incomplete = result[INCOMPLETE_FIELD]
-        .as_array()
-        .ok_or_else(|| unread(INCOMPLETE_FIELD))?;
+        .ok_or_else(|| shape.error(&format!("number `{SETTINGS_FIELD}`")))?;
+    let incomplete = shape.array(result, INCOMPLETE_FIELD)?;
     if !incomplete.is_empty() {
         let rows: Vec<String> = incomplete
             .iter()
             .map(|row| {
-                let lacks: Vec<&str> = row[LACKS_FIELD]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
                 format!(
                     "{}: {}",
                     row[NAME_FIELD].as_str().unwrap_or_default(),
-                    lacks.join(", ")
+                    shape
+                        .strings(row, LACKS_FIELD)
+                        .unwrap_or_default()
+                        .join(", ")
                 )
             })
             .collect();
@@ -606,16 +641,11 @@ fn game_read(game: &str, result: &Value) -> Result<(GameRead, Vec<NamedConstant>
             ),
         });
     }
-    let to_measure = result[TO_MEASURE_FIELD]
-        .as_array()
-        .ok_or_else(|| unread(TO_MEASURE_FIELD))?
-        .len();
-    let origin = format!("{COVERAGE_COMMAND} on `{game}`");
-    let named = result[NAMED_FIELD]
-        .as_array()
-        .ok_or_else(|| unread(NAMED_FIELD))?
-        .iter()
-        .map(|line| named_line(line.as_str().unwrap_or_default(), &origin))
+    let to_measure = shape.array(result, TO_MEASURE_FIELD)?.len();
+    let named = shape
+        .strings(result, NAMED_FIELD)?
+        .into_iter()
+        .map(|line| named_line(line, &origin))
         .collect::<Result<Vec<_>>>()?;
     let read = GameRead {
         game: game.to_owned(),
@@ -1433,11 +1463,7 @@ mod tests {
                 .declarations_named()
                 .is_some_and(|named| !named.is_empty())
         );
-        let folder = std::env::temp_dir().join(format!(
-            "{}{}-0",
-            super::RUN_FOLDER_PREFIX,
-            std::process::id()
-        ));
+        let folder = super::run_folder(0);
         assert!(!folder.exists(), "{} is left", folder.display());
         Ok(())
     }
@@ -1483,7 +1509,7 @@ mod tests {
         missing["settings"] = bench_runner::serde_json::Value::Null;
         assert!(matches!(
             super::game_read("examples/game", &missing),
-            Err(Error::Failed { message }) if message.contains("settings")
+            Err(Error::UnexpectedShape { expected, .. }) if expected.contains("settings")
         ));
         Ok(())
     }

@@ -33,6 +33,9 @@ pub(crate) struct ToolContext {
     pub(crate) utcp: Mutex<UtcpSettings>,
     /// `http.*`, as the registry published it last; the server reads it at each request.
     pub(crate) http_settings: Arc<Mutex<HttpSettings>>,
+    /// The scopes `http.grants` and `http.confirm_classes` give, made once per copy of `http.*`:
+    /// what a source of the server of HTTP is given at each call.
+    pub(crate) http_grants: Mutex<t3dd_command::Grants>,
     /// `cli.provider.*`, as the registry published it last; the launch of the provider `dev`
     /// reads it at each call.
     pub(crate) provider: Arc<Mutex<ProviderSettings>>,

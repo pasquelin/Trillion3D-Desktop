@@ -432,14 +432,15 @@ const REJECT: &str = "confirmation.reject";
 /// See [`APPROVE`].
 const TOKEN_FIELD: &str = "token";
 /// Fixed (format): the fields of an envelope written that hold the details of its error.
-const ERROR_FIELD: &str = "error";
+pub(crate) const ERROR_FIELD: &str = "error";
 /// See [`ERROR_FIELD`].
-const DETAILS_FIELD: &str = "details";
+pub(crate) const DETAILS_FIELD: &str = "details";
 
-/// A gate shared by the tool, as a gate of the surfaces holds it.
-pub(crate) struct SharedGate(pub(crate) Arc<LocalGate>);
+/// A gate shared by the tool (its gate of the registry, or the gate of a surface), as what serves a
+/// surface holds it.
+pub(crate) struct SharedGate<T>(pub(crate) Arc<T>);
 
-impl McpHost for SharedGate {
+impl<T: McpHost> McpHost for SharedGate<T> {
     fn generation(&self) -> u64 {
         self.0.generation()
     }
@@ -624,20 +625,8 @@ mod tests {
     /// its own answer comes; refused, its cancellation (§3.9.2).
     #[test]
     fn a_confirmation_is_answered_by_the_person_at_the_terminal() -> Outcome {
-        use t3dd_command::Effect;
         let registry = Arc::new(registry(&["archive"], None)?);
-        let person = [
-            Effect::Observe,
-            Effect::Control,
-            Effect::Edit,
-            Effect::Persist,
-        ]
-        .into_iter()
-        .fold(Grants::NONE, Grants::grant)
-        .under_confirmation(Effect::Destroy)
-        .under_confirmation(Effect::External)
-        .grant_admin()
-        .grant_approve();
+        let person = Grants::interface();
         let gate = LocalGate::open(
             Arc::clone(&registry),
             CallOrigin::Local,

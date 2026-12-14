@@ -21,8 +21,8 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallSource, CommandError, Effect, Grants, JobState, Registry,
-    ServiceWaker, Status, WrittenEnvelope,
+    AuthorKind, CallOrigin, CallSource, CommandError, Grants, JobState, Registry, ServiceWaker,
+    Status, WrittenEnvelope,
 };
 use t3dd_engine::{
     HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
@@ -372,23 +372,12 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// The scopes of a person at the terminal (docs/design/commandes.md §3.9.2): `observe`,
-/// `control`, `edit`, `persist` and `admin`; `destroy` and `external` under confirmation, the
-/// question asked at the terminal; `approve`, to answer it. The scopes of `--grant` on top: a
-/// class granted there is out of confirmation.
+/// The scopes of a person at the terminal (docs/design/commandes.md §3.9.2), those of a person at
+/// the interface: `observe`, `control`, `edit`, `persist` and `admin`; `destroy` and `external`
+/// under confirmation, the question asked at the terminal; `approve`, to answer it. The scopes of
+/// `--grant` on top: a class granted there is out of confirmation.
 fn person(launch: LaunchGrants) -> Grants {
-    let base = [
-        Effect::Observe,
-        Effect::Control,
-        Effect::Edit,
-        Effect::Persist,
-    ]
-    .into_iter()
-    .fold(Grants::NONE, Grants::grant)
-    .under_confirmation(Effect::Destroy)
-    .under_confirmation(Effect::External)
-    .grant_admin();
-    launch.over(base).grant_approve()
+    launch.over(Grants::interface()).grant_approve()
 }
 
 /// The threads of the tool's server: dedicated threads of the scheduler.
@@ -459,27 +448,6 @@ impl LaunchSource for DevLaunch {
     }
 }
 
-/// A shared gate of the tool, as a server holds it.
-struct SharedHost(Arc<ToolHost>);
-
-impl McpHost for SharedHost {
-    fn generation(&self) -> u64 {
-        self.0.generation()
-    }
-    fn catalog(&self) -> Vec<u8> {
-        self.0.catalog()
-    }
-    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
-        self.0.call(call)
-    }
-    fn call_value(&self, call: &HostCall<'_>) -> serde_json::Value {
-        self.0.call_value(call)
-    }
-    fn call_cancelled(&self, cancelled: &AtomicBool) {
-        self.0.call_cancelled(cancelled);
-    }
-}
-
 /// Copies the values `values` of a set into `cell`, when they are of its type.
 fn copy_into<T: Reflect + Clone>(cell: &Mutex<T>, values: &dyn Reflect) {
     if let Some(copy) = value_as::<T>(values) {
@@ -502,7 +470,11 @@ fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
         ),
         served.follow(
             HttpSettings::DECL,
-            Box::new(|values| copy_into(&context.http_settings, values)),
+            Box::new(|values| {
+                copy_into(&context.http_settings, values);
+                let grants = locked(&context.http_settings).grants();
+                *locked(&context.http_grants) = grants;
+            }),
         ),
         served.follow(
             ProviderSettings::DECL,
@@ -540,11 +512,13 @@ fn serve(served: &ServedBy, words: &[OsString], mode: Mode) -> u8 {
     let link: LinkSettings = resolved(served, LinkSettings::DECL);
     let cargo: t3dd_project_settings::CargoSettings =
         resolved(served, t3dd_project_settings::CargoSettings::DECL);
+    let http: HttpSettings = resolved(served, HttpSettings::DECL);
     let context = CONTEXT.get_or_init(|| ToolContext {
         private_dir: link.socket_dir(),
         cli: Mutex::new(cli.clone()),
         utcp: Mutex::new(resolved(served, UtcpSettings::DECL)),
-        http_settings: Arc::new(Mutex::new(resolved(served, HttpSettings::DECL))),
+        http_settings: Arc::new(Mutex::new(http.clone())),
+        http_grants: Mutex::new(http.grants()),
         provider: Arc::new(Mutex::new(resolved(served, ProviderSettings::DECL))),
         mcp: Mutex::new(resolved(served, McpSettings::DECL)),
         mcp_inbox: OnceLock::new(),
@@ -628,8 +602,7 @@ fn make_http_gate_at_enable(
         let cli = locked(&context.cli).clone();
         let sources = locked(&context.http_settings).local_sources();
         // Read at each call: `http.grants` and `http.confirm_classes` take effect at the next one.
-        let grants: LiveGrants =
-            Arc::new(move || launch.over(locked(&context.http_settings).grants()));
+        let grants: LiveGrants = Arc::new(move || launch.over(*locked(&context.http_grants)));
         let local = LocalGate::open(
             Arc::clone(&registry),
             CallOrigin::Link,
@@ -671,7 +644,7 @@ fn make_http_gate_at_enable(
         let mcp = locked(&context.mcp).clone();
         let blocking_threads = mcp.blocking_threads();
         let max_message_bytes = AtomicU64::new(mcp.max_message_bytes());
-        let server = McpServer::new(Box::new(SharedHost(Arc::clone(&host))), mcp);
+        let server = McpServer::new(Box::new(SharedGate(Arc::clone(&host))), mcp);
         let inbox = server.settings_inbox();
         Ok(Arc::new(HttpGate {
             host,
@@ -859,13 +832,15 @@ fn ask_a_person(asked: &serde_json::Value) -> Option<bool> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return None;
     }
-    let error = &asked["error"];
+    let error = &asked[crate::local_gate::ERROR_FIELD];
     let mut said = io::stderr().lock();
     let _told = writeln!(
         said,
         "{}\nplan: {}",
         error["message"].as_str().unwrap_or_default(),
-        error["details"]["plan"].as_str().unwrap_or_default()
+        error[crate::local_gate::DETAILS_FIELD]["plan"]
+            .as_str()
+            .unwrap_or_default()
     )
     .and_then(|()| write!(said, "{QUESTION}"))
     .and_then(|()| said.flush());
@@ -943,15 +918,10 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
             None => match call_of(&matches, catalog) {
                 Ok(Some(call)) => {
                     let asked_call = HostCall::new(&call.name, &call.args);
-                    let route = host.route_of_call(&asked_call);
-                    let envelope = match route {
-                        // A confirmation of the tool's registry is asked here.
-                        Route::Tool => match host.refused_before_the_tool(&asked_call) {
-                            Some(refused) => refused,
-                            None => gate.call_confirmed(&asked_call, &ask_a_person),
-                        },
-                        Route::Host => host.call_on(route, &asked_call),
-                    };
+                    // A confirmation of the tool's registry is asked here.
+                    let (route, envelope) = host.call_routed_with(&asked_call, &|call| {
+                        gate.call_confirmed(call, &ask_a_person)
+                    });
                     if WrittenEnvelope::read(&envelope)
                         .and_then(|read| read.error_code().map(str::to_owned))
                         .as_deref()
@@ -1077,8 +1047,7 @@ fn follow(
         args[after_field] = after.into();
         let asked = args.to_string();
         let read_call = HostCall::new(FOLLOW.2, &asked);
-        let route = host.route_of_call(&read_call);
-        let envelope = host.call(&read_call);
+        let (route, envelope) = host.call_routed(&read_call);
         let status = exit_status(&envelope);
         if status != STATUS_DONE {
             if stopped.load(Ordering::Acquire) {
@@ -1252,7 +1221,7 @@ fn serve_mcp(
     // The server of HTTP has a connection of its own to the same host, made at `http.enable`.
     make_http_gate_at_enable(served, context, announcement, no_host);
     let blocking = settings.blocking_threads();
-    let server = McpServer::new(Box::new(SharedHost(Arc::clone(&host))), settings);
+    let server = McpServer::new(Box::new(SharedGate(Arc::clone(&host))), settings);
     let _boxed = context.mcp_inbox.set(server.settings_inbox());
     let stop = Arc::new(tokio::sync::Notify::new());
     let (closing, cutting, telling) = (gate.clone(), Arc::clone(&host), Arc::clone(&stop));

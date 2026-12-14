@@ -130,6 +130,8 @@ pub(crate) struct Artifact<'m> {
     pub(crate) files: Vec<&'m str>,
     /// Whether it is built as a test.
     pub(crate) test: bool,
+    /// The program it is, when it is one.
+    pub(crate) executable: Option<&'m str>,
 }
 
 /// The unit `message` reports; `None` for a message of another reason. A `compiler-artifact`
@@ -149,6 +151,7 @@ pub(crate) fn artifact_of(message: &Value) -> Result<Option<Artifact<'_>>> {
             .get("profile")
             .and_then(|profile| profile.get("test"))
             == Some(&Value::Bool(true)),
+        executable: message.get("executable").and_then(Value::as_str),
     }))
 }
 
@@ -771,6 +774,7 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
             kinds,
             files,
             test,
+            executable: _,
         }) = artifact_of(&message)?
         else {
             continue;

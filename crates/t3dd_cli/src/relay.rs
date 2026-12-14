@@ -410,35 +410,28 @@ impl ToolHost {
         }
     }
 
-    /// Where `call` goes: the tool's registry or the host.
-    pub(crate) fn route_of_call(&self, call: &HostCall<'_>) -> Route {
-        if self.remote.is_none() {
-            return Route::Tool;
-        }
-        let (called, called_args) = reached(call.name, call.args);
-        self.route_of(&called, &called_args)
-    }
-
-    /// For a call the tool's registry answers, the refusal the tool makes before it: without a
-    /// host, a command no registry of the tool knows (`host.none`).
-    pub(crate) fn refused_before_the_tool(&self, call: &HostCall<'_>) -> Option<Vec<u8>> {
-        self.no_host.as_ref()?;
-        let (called, _) = reached(call.name, call.args);
-        self.without_its_host(&called)
-    }
-
     /// `call` sent where it goes, and where that is: the registry that answered it, for
     /// `job.wait`. Its arguments are read once.
     pub(crate) fn call_routed(&self, call: &HostCall<'_>) -> (Route, Vec<u8>) {
+        self.call_routed_with(call, &|call| self.local.call(call))
+    }
+
+    /// [`Self::call_routed`], a call the tool's registry answers given to `local` (the terminal:
+    /// its gate, which asks a person the confirmation).
+    pub(crate) fn call_routed_with(
+        &self,
+        call: &HostCall<'_>,
+        local: &dyn Fn(&HostCall<'_>) -> Vec<u8>,
+    ) -> (Route, Vec<u8>) {
         // No host and no refusal for one: the gate of the registry answers, nothing is read here.
         if self.remote.is_none() && self.no_host.is_none() {
-            return (Route::Tool, self.local.call(call));
+            return (Route::Tool, local(call));
         }
         let (called, called_args) = reached(call.name, call.args);
         let route = self.route_of(&called, &called_args);
         let answer = self
             .answered_here(route, call, &called, &called_args)
-            .unwrap_or_else(|| self.local.call(call));
+            .unwrap_or_else(|| local(call));
         (route, answer)
     }
 

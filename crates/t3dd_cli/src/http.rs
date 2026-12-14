@@ -537,18 +537,66 @@ static ROUTE_UNKNOWN: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// A refusal of the server, `status`, with an envelope of error of `code` (C9, review point 7):
-/// every answer of the server says why, in the format of every answer.
-fn refused(
-    host: &ToolHost,
+/// A kind of refusal of the server: its status of HTTP, the code of its envelope, its message.
+struct Refusal {
     status: StatusCode,
     code: t3dd_base::ErrorCode,
     template: &'static MessageTemplate,
+}
+
+/// A request past the rate of its connection.
+static REFUSED_RATE: Refusal = Refusal {
+    status: StatusCode::TOO_MANY_REQUESTS,
+    code: HTTP_TOO_MANY_REQUESTS,
+    template: &TOO_MANY,
+};
+/// A request of another `Host` or `Origin`.
+static REFUSED_FORBIDDEN: Refusal = Refusal {
+    status: StatusCode::FORBIDDEN,
+    code: HTTP_FORBIDDEN,
+    template: &FORBIDDEN,
+};
+/// A request without the token.
+static REFUSED_UNAUTHORIZED: Refusal = Refusal {
+    status: StatusCode::UNAUTHORIZED,
+    code: HTTP_UNAUTHORIZED,
+    template: &UNAUTHORIZED,
+};
+/// A request not read.
+static REFUSED_BAD_REQUEST: Refusal = Refusal {
+    status: StatusCode::BAD_REQUEST,
+    code: HTTP_BAD_REQUEST,
+    template: &BAD_REQUEST,
+};
+/// A body that did not come in time.
+static REFUSED_BODY_TIMEOUT: Refusal = Refusal {
+    status: StatusCode::REQUEST_TIMEOUT,
+    code: HTTP_BODY_TIMEOUT,
+    template: &BODY_TIMEOUT,
+};
+/// A body too long.
+static REFUSED_BODY_TOO_LARGE: Refusal = Refusal {
+    status: StatusCode::PAYLOAD_TOO_LARGE,
+    code: HTTP_BODY_TOO_LARGE,
+    template: &BODY_TOO_LARGE,
+};
+/// A route not served.
+static REFUSED_ROUTE: Refusal = Refusal {
+    status: StatusCode::NOT_FOUND,
+    code: HTTP_ROUTE_UNKNOWN,
+    template: &ROUTE_UNKNOWN,
+};
+
+/// A refusal of the server of the kind `kind`, with an envelope of error (C9, review point 7):
+/// every answer of the server says why, in the format of every answer.
+fn refused(
+    host: &ToolHost,
+    kind: &Refusal,
     values: Vec<(&'static str, String)>,
 ) -> Response<String> {
     answer(
-        status,
-        text_of(host.refused(refusal_of(code, template, values))),
+        kind.status,
+        text_of(host.refused(refusal_of(kind.code, kind.template, values))),
     )
 }
 
@@ -598,41 +646,21 @@ async fn serve(
     };
     let host = &gate.host;
     if !within_rate(&rate, most_per_s) {
-        return refused(
-            host,
-            StatusCode::TOO_MANY_REQUESTS,
-            HTTP_TOO_MANY_REQUESTS,
-            &TOO_MANY,
-            vec![("most", most_per_s.to_string())],
-        );
+        return refused(host, &REFUSED_RATE, vec![("most", most_per_s.to_string())]);
     }
-    if !header(HOST.as_str()).is_some_and(|host| local_host(host, served.port)) {
-        return refused(
-            host,
-            StatusCode::FORBIDDEN,
-            HTTP_FORBIDDEN,
-            &FORBIDDEN,
-            vec![("why", "its Host".to_owned())],
-        );
-    }
-    if !origin_admitted {
-        return refused(
-            host,
-            StatusCode::FORBIDDEN,
-            HTTP_FORBIDDEN,
-            &FORBIDDEN,
-            vec![("why", "its Origin".to_owned())],
-        );
+    let not_admitted = if !header(HOST.as_str()).is_some_and(|host| local_host(host, served.port)) {
+        Some("its Host")
+    } else if !origin_admitted {
+        Some("its Origin")
+    } else {
+        None
+    };
+    if let Some(why) = not_admitted {
+        return refused(host, &REFUSED_FORBIDDEN, vec![("why", why.to_owned())]);
     }
     let bearer = header(AUTHORIZATION.as_str()).and_then(|given| given.strip_prefix(BEARER));
     if !bearer.is_some_and(|given| served.token.matches(given.as_bytes())) {
-        let mut refused = refused(
-            host,
-            StatusCode::UNAUTHORIZED,
-            HTTP_UNAUTHORIZED,
-            &UNAUTHORIZED,
-            Vec::new(),
-        );
+        let mut refused = refused(host, &REFUSED_UNAUTHORIZED, Vec::new());
         refused.headers_mut().insert(
             WWW_AUTHENTICATE,
             hyper::header::HeaderValue::from_static("Bearer"),
@@ -648,18 +676,14 @@ async fn serve(
         Read::Broken => {
             return refused(
                 host,
-                StatusCode::BAD_REQUEST,
-                HTTP_BAD_REQUEST,
-                &BAD_REQUEST,
+                &REFUSED_BAD_REQUEST,
                 vec![("why", "its body broke".to_owned())],
             );
         }
         Read::Silent => {
             return refused(
                 host,
-                StatusCode::REQUEST_TIMEOUT,
-                HTTP_BODY_TIMEOUT,
-                &BODY_TIMEOUT,
+                &REFUSED_BODY_TIMEOUT,
                 vec![("wait_ms", idle.as_millis().to_string())],
             );
         }
@@ -677,9 +701,7 @@ async fn serve(
     if body.len() > most {
         return refused(
             host,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            HTTP_BODY_TOO_LARGE,
-            &BODY_TOO_LARGE,
+            &REFUSED_BODY_TOO_LARGE,
             vec![("most", most.to_string())],
         );
     }
@@ -708,9 +730,7 @@ async fn serve(
         let Some(dry_run) = dry_run_of(parts.uri.query()) else {
             return refused(
                 host,
-                StatusCode::BAD_REQUEST,
-                HTTP_BAD_REQUEST,
-                &BAD_REQUEST,
+                &REFUSED_BAD_REQUEST,
                 vec![(
                     "why",
                     "a parameter other than dry_run=true or dry_run=false".to_owned(),
@@ -732,9 +752,7 @@ async fn serve(
     }
     refused(
         host,
-        StatusCode::NOT_FOUND,
-        HTTP_ROUTE_UNKNOWN,
-        &ROUTE_UNKNOWN,
+        &REFUSED_ROUTE,
         vec![
             ("method", method.as_str().to_owned()),
             ("path", path.to_owned()),
