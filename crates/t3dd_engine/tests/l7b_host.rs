@@ -806,10 +806,7 @@ impl ModuleDefinition for Budgeted {
         declared.family(t3dd_frame::family::SystemFamily {
             name,
             cadence: t3dd_frame::family::FamilyCadence::EveryStep,
-            default_budget: t3dd_settings::key_default!(
-                ModuleName("budgeted"),
-                BUDGETED_FAMILY_BUDGET
-            ),
+            default_budget: t3dd_settings::key_default!(BUDGETED.name, BUDGETED_FAMILY_BUDGET),
             passes: None,
         });
         Ok(declared)
