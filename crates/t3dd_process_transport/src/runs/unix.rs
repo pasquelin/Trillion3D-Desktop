@@ -216,7 +216,7 @@ impl Run {
     fn ended_already(&self) -> bool {
         // A refused question (`ECHILD` among them) counts for an end: nothing is sent to a number
         // that may be another's.
-        self.alone_end.is_some() || !matches!(grouped::leader_ended(self.tree.leader()), Ok(false))
+        self.alone_end.is_some() || grouped::leader_end(self.tree.leader()).is_some()
     }
 }
 
@@ -372,10 +372,8 @@ struct Rounds {
     listed: Vec<ToolRunId>,
     /// The leaders to ask, without the lock of the table.
     asked: Vec<(ToolRunId, Pid)>,
-    /// The leaders past their deadline, to ask without the lock before their tree is stopped.
+    /// The leaders past their deadline, to ask without the lock: those still running, to stop.
     due: Vec<(ToolRunId, Pid)>,
-    /// The leaders past their deadline still running, to stop.
-    running: Vec<ToolRunId>,
     /// The leaders ended, with what is known of their end.
     ended: Vec<(ToolRunId, io::Result<()>)>,
     /// The launches taken out of the table, to finish without its lock.
@@ -396,7 +394,6 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
         listed: Vec::new(),
         asked: Vec::new(),
         due: Vec::new(),
-        running: Vec::new(),
         ended: Vec::new(),
         finished: Vec::new(),
         outcomes: Vec::new(),
@@ -432,27 +429,26 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
             name_the_due(&mut table, now, &mut rounds.due);
         }
         name_the_asked(&mut table, woken, &mut rounds);
-        rounds.running.clear();
         if !rounds.asked.is_empty() || !rounds.due.is_empty() {
             drop(table);
             // The waits without reaping, outside the lock: only this thread reaps, so each number
             // stays its leader's. A leader past its deadline that ended keeps its own end.
             for &(run, leader) in &rounds.asked {
-                match grouped::leader_ended(leader) {
-                    Ok(false) => {}
-                    Ok(true) => rounds.ended.push((run, Ok(()))),
-                    Err(error) => rounds.ended.push((run, Err(error))),
+                if let Some(end) = grouped::leader_end(leader) {
+                    rounds.ended.push((run, end));
                 }
             }
-            for &(run, leader) in &rounds.due {
-                match grouped::leader_ended(leader) {
-                    Ok(false) => rounds.running.push(run),
-                    Ok(true) => rounds.ended.push((run, Ok(()))),
-                    Err(error) => rounds.ended.push((run, Err(error))),
-                }
-            }
+            rounds
+                .due
+                .retain(|&(run, leader)| match grouped::leader_end(leader) {
+                    None => true,
+                    Some(end) => {
+                        rounds.ended.push((run, end));
+                        false
+                    }
+                });
             table = locked(&shared.table);
-            stop_past_deadline(&mut table, now, &rounds.running);
+            stop_past_deadline(&mut table, now, &rounds.due);
         }
         for (run, end) in rounds.ended.drain(..) {
             // Taken out, its place stays reserved until its end is kept.
@@ -537,8 +533,8 @@ fn name_the_due(table: &mut Table, now: Instant, due: &mut Vec<(ToolRunId, Pid)>
 
 /// Stops the tree of each launch of `running`, past its deadline at `now` with its leader still
 /// running: its end will be `TimedOut`.
-fn stop_past_deadline(table: &mut Table, now: Instant, running: &[ToolRunId]) {
-    for &run in running {
+fn stop_past_deadline(table: &mut Table, now: Instant, running: &[(ToolRunId, Pid)]) {
+    for &(run, _) in running {
         if let Some(live) = table.run_mut(run)
             && live.stopped.is_none()
             && let Some((_, deadline)) = live.deadline
@@ -557,10 +553,9 @@ fn stop_past_deadline(table: &mut Table, now: Instant, running: &[ToolRunId]) {
 fn close_every_run(table: &mut Table, signals: &EndSignals) {
     for (_, live) in table.runs_mut() {
         if live.alone_end.is_none() {
-            match grouped::leader_ended(live.tree.leader()) {
-                Ok(false) => live.tree.stop_whole(),
-                Ok(true) => live.alone_end = Some(Ok(())),
-                Err(error) => live.alone_end = Some(Err(error)),
+            match grouped::leader_end(live.tree.leader()) {
+                None => live.tree.stop_whole(),
+                end => live.alone_end = end,
             }
         }
     }

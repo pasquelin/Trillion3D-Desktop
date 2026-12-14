@@ -141,15 +141,11 @@ impl TreeHeld {
                 }));
             }
             LeaderState::Held => {
-                let status = match self.leader.wait() {
-                    Ok(status) => status,
-                    Err(error) => {
-                        if is_reaped_elsewhere(&error) {
-                            self.state = LeaderState::ReapedElsewhere;
-                        }
-                        return Err(error);
+                let status = self.leader.wait().inspect_err(|error| {
+                    if is_reaped_elsewhere(error) {
+                        self.state = LeaderState::ReapedElsewhere;
                     }
-                };
+                })?;
                 #[cfg(all(test, feature = "provider"))]
                 if let Some(probe) = &self.probe {
                     probe.step(crate::tests::probe::TreeStep::Reaped);

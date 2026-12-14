@@ -15,6 +15,7 @@
 //! `SIGCHLD` (its children would be reaped by the system) falls back to a thread per launch, as a
 //! Linux without descriptors of processes does: [`wait_end_blocking`].
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
@@ -83,7 +84,7 @@ pub(crate) struct EndSignals {
     nudge: UnixStream,
     /// A nudge is written and not read yet: one byte per round of the thread, however many
     /// callers nudge.
-    nudge_pending: core::sync::atomic::AtomicBool,
+    nudge_pending: AtomicBool,
     /// How the ends are seen.
     way: EndWay,
     /// The `epoll` of the descriptors of the leaders and of the pair.
@@ -140,7 +141,7 @@ pub(crate) fn open(
         Ok((
             EndSignals {
                 nudge,
-                nudge_pending: core::sync::atomic::AtomicBool::new(false),
+                nudge_pending: AtomicBool::new(false),
                 way,
                 epoll: epoll_fd,
             },
@@ -167,7 +168,7 @@ pub(crate) fn open(
         Ok((
             EndSignals {
                 nudge,
-                nudge_pending: core::sync::atomic::AtomicBool::new(false),
+                nudge_pending: AtomicBool::new(false),
                 way,
             },
             EndListener { read, signal },
@@ -187,10 +188,7 @@ impl EndSignals {
     pub(crate) fn nudge(&self) {
         // A nudge not read yet wakes the thread already; it reads the table after it lowers the
         // mark, so what this caller wrote there before is seen.
-        if !self
-            .nudge_pending
-            .swap(true, core::sync::atomic::Ordering::AcqRel)
-        {
+        if !self.nudge_pending.swap(true, Ordering::AcqRel) {
             let _written = (&self.nudge).write(&[NUDGE_BYTE]);
         }
     }
@@ -314,9 +312,7 @@ impl EndListener {
     /// more, never lost. Whether a byte of the handler came, and whether a nudge came.
     fn drain(&mut self, signals: &EndSignals) -> (bool, bool) {
         // Lowered before the bytes are read: a nudge after it writes a byte more, never lost.
-        signals
-            .nudge_pending
-            .store(false, core::sync::atomic::Ordering::Release);
+        signals.nudge_pending.store(false, Ordering::Release);
         let mut bytes = [0_u8; DRAIN_BYTES];
         let (mut signalled, mut nudged) = (false, false);
         while let Ok(read) = self.read.read(&mut bytes) {
@@ -346,20 +342,23 @@ impl Drop for EndListener {
     }
 }
 
-/// Whether the leader `pid` ended, asked without reaping and without blocking: a leader frozen by
-/// a signal is not ended.
-///
-/// # Errors
-///
-/// The wait refused by the system (the leader reaped by another).
-pub(crate) fn leader_ended(pid: Pid) -> io::Result<bool> {
+/// The end of the leader `pid`, asked without reaping and without blocking: `None` while it runs
+/// (a leader frozen by a signal is not ended). A wait refused by the system (the leader reaped by
+/// another, `ECHILD`) counts for an end, its error kept: nothing is sent to a number that may be
+/// another's.
+pub(crate) fn leader_end(pid: Pid) -> Option<io::Result<()>> {
     let answer = rustix::io::retry_on_intr(|| {
         waitid(
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
         )
-    })?;
-    Ok(answer.is_some_and(|status| is_end(&status)))
+    });
+    match answer {
+        Ok(status) => status
+            .is_some_and(|status| is_end(&status))
+            .then_some(Ok(())),
+        Err(error) => Some(Err(error.into())),
+    }
 }
 
 /// Waits for the end of the leader `pid` without reaping it, blocked: the wait of a thread per
