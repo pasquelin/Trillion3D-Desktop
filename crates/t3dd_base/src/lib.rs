@@ -67,9 +67,7 @@ pub use id::{
     ASSET_ID_TEXT_BYTES, AssetId, DisplayKey, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,
     STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
-pub use integer::{
-    greatest_common_divisor_u32, greatest_common_divisor_u64, greatest_common_divisor_u128,
-};
+pub use integer::{greatest_common_divisor_u32, greatest_common_divisor_u64};
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
     NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_dotted_name,

@@ -3,11 +3,11 @@
 
 /// Writes the greatest common divisor for one width: the one writing of Euclid's algorithm.
 macro_rules! greatest_common_divisor {
-    ($(#[$doc:meta])* $name:ident, $ty:ty) => {
+    ($(#[$doc:meta])* $vis:vis $name:ident, $ty:ty) => {
         $(#[$doc])*
         ///
         /// Zero only when both are zero.
-        pub const fn $name(mut a: $ty, mut b: $ty) -> $ty {
+        $vis const fn $name(mut a: $ty, mut b: $ty) -> $ty {
             while b != 0 {
                 let rest = a % b;
                 a = b;
@@ -20,17 +20,17 @@ macro_rules! greatest_common_divisor {
 
 greatest_common_divisor!(
     /// The greatest common divisor of two numbers of 32 bits: the terms of a rate.
-    greatest_common_divisor_u32,
+    pub greatest_common_divisor_u32,
     u32
 );
 greatest_common_divisor!(
     /// The greatest common divisor of two numbers of 64 bits: sizes and alignments.
-    greatest_common_divisor_u64,
+    pub greatest_common_divisor_u64,
     u64
 );
 greatest_common_divisor!(
     /// The greatest common divisor of two numbers of 128 bits: the long decimals of a rate.
-    greatest_common_divisor_u128,
+    pub(crate) greatest_common_divisor_u128,
     u128
 );
 
