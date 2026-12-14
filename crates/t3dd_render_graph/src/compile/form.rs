@@ -348,7 +348,8 @@ impl CompiledRenderGraph {
         self.arena.iter().sum()
     }
 
-    /// The sum of the sizes live at its worst pass: no placement goes under it.
+    /// The sum of the sizes live at its worst pass: no placement of its order goes under it;
+    /// another order may (the bench compares).
     pub fn lower_bound(&self) -> u64 {
         self.lower_bound
     }

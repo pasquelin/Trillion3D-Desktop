@@ -215,12 +215,15 @@ pub enum Said {
 /// The heaps of an arena, one per class of heap: each its heap and its bytes.
 type Heaps = [Option<(HeapId, u64)>; CLASSES];
 
+/// Fixed (structure): the objects of the neutral texture of a device, its view and itself.
+const NEUTRAL_OBJECTS: usize = 2;
+
 /// The neutral texture of a device: what a token refused or an import lost reads, never an
 /// object of a form.
 #[derive(Clone, Copy, Debug)]
 struct Neutral {
     index: BindIndex,
-    objects: [DeviceObject; 2],
+    objects: [DeviceObject; NEUTRAL_OBJECTS],
 }
 
 /// What the module holds of one device: the arena of its transients shared by its outputs, the

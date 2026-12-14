@@ -1930,6 +1930,89 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     conducteur le veut avant, en une construction qui compare les réglages (`order`, `kept.enabled`,
     `skip_unchanged`) dans un même bâti.
 
+21. **Un jeton porte sa contribution** (écart à la constante du §9, « taille d'un jeton : 32 bits ») :
+    `UseToken` tient l'identifiant de sa contribution (32 bits) et son mot (rang de passe sur 16,
+    rang d'usage sur 16), soit 64 bits ; `ImageBlockId` tient aussi sa contribution. Sans elle, un
+    jeton ou un bloc d'une autre contribution, aux mêmes rangs, se résolvait dans la passe (relecture
+    complète du 2026-12-14). Un refus est compté (`tokens_refused`) et rend la texture neutre.
+22. **`PassContext::texture(token)` et `PassContext::buffer(token)`** rendent l'objet de la carte
+    d'un usage, pour une passe de copie (la copie de la mire de `present`) ; un refus est compté.
+23. **`storage_read`, `storage_write`, `storage_rw` d'une texture prennent une plage**
+    (`Option<SubresourceRange>`, comme `sample`) : un niveau d'une chaîne de niveaux s'écrit seul.
+    Un accès non ordonné, lu ou écrit, prend la disposition générale (une vue de stockage la demande).
+24. **Une profondeur en lecture seule dont le chargement n'est pas `Load`** (un effacement) est une
+    écriture entière de la ressource.
+25. **Une ressource gardée par une passe `keeps_output`, sans exportation**, sort de chaque image par
+    son dernier usage dans l'ordre compilé, et y rentre de même : jamais « indéfinie » (une disposition
+    depuis l'indéfini jetterait son contenu). Elle reste dans le graphe : aucune coupure de sortie. Une
+    importation, une exportation, un historique sortent (`exits`) ; leurs coupures de sortie portent
+    les écritures d'avant, celles de la passe ou d'une passe antérieure, vers l'usage de sortie ; une
+    ressource seulement lue, qui sort dans la même disposition vers une lecture, n'en porte aucune.
+26. **Un changement de disposition compte comme une écriture** pour les étapes, entre deux lectures
+    comme vers `Present` (une coupure vers un usage sans étage, la présentation, ordonne quand même le
+    changement après la passe) ; le rejeu strict le vérifie, ainsi que la sortie de chaque ressource.
+27. **La coupure d'alias** nomme l'unique ancien occupant des octets quand il n'y en a qu'un, fini
+    avant dans l'image ; sinon aucun (« tout ce qui précède »). Avec `render_graph.arena.scope = image`,
+    seule une transitoire dont les octets en recouvrent une autre porte une coupure d'alias.
+    `CompileInput` porte la portée du réservoir. Un `Discard` d'entrée ne se pose que sur une texture.
+28. **Une passe qui touche une importation variable et un historique** a pour places le plus petit
+    commun multiple de leurs cases ; l'image `n` prend la place `n mod places` et chaque objet son tour
+    `n mod cases` (au lieu du plus grand des deux).
+29. **Les couches d'un historique neuf** passent une fois, hors de l'image, de l'indéfini à la
+    disposition que leur première image suppose (une bande de fond, `submit_background`, au point de
+    service qui les crée), sous Direct3D 12, Vulkan et une console ; sous Metal, rien.
+30. **La texture neutre est celle de l'appareil, faite par le module** (1 × 1, lue) : la couche n'en
+    publie pas. Demande à `gpu.md` (G8, faible) : une texture et un tampon neutres publics de la couche
+    rendraient celle-ci inutile.
+31. **Les régions de l'anneau d'envoi des images** ne s'ouvrent qu'au point de service (`gpu.md`
+    §3.8) ; chaque image d'une forme qui porte des blocs demande donc le service du module, qui les
+    rouvre. **Demande à `gpu.md` (G9)** : que la couche rouvre elle-même la région d'une image une fois
+    la carte passée (à la reprise des bandes, ou au service de `gpu`), ce qui retirerait cette demande
+    par image. Une image perdue après la prise de ses cases rend sa prise (`claims`) : l'image suivante
+    reprend la même région, dans l'ordre ; les réserves prises restent à la région, libres pour son
+    image suivante (`gpu.md` §3.10, vérifié dans `t3dd_gpu`).
+32. **Les réglages et leur lecteur** : `render_graph.unused.window_ms` est lu par l'observation des
+    usages jamais liés (§3.6), écrite dans ce lot avec l'événement `render_graph.declared_unused` (une
+    cible, posée par le graphe lui-même, n'est jamais dite) ; `render_graph.timing.per_pass` pose une
+    portée de temps par unité enregistrée, nommée par la passe (`begin_timing`) ; **la lecture de ces
+    temps et l'anneau de `render_graph.stats.history_ms`** attendent la lecture des horodatages de la
+    couche (`gpu-L7`) : leur lecteur est ce lot-là, ou un lot de ce design qui le suit ;
+    **`render_graph.policy.measure_on_first_open`** est lu par la mesure de la table de politique, au
+    lot `graphe-politiques`. Aucun n'est retiré. `kept.enabled`, `skip_unchanged` et `record.split`
+    sont lus par chaque image sans recompiler ; la clé de forme ne tient que ce qui change une forme
+    (contributions, capacité, images en vol, ordre, alias, coupures et portée résolues par la table de
+    l'appareil, seuil d'avertissement, limites, portées de temps) : un réglage ou une ligne de la table
+    ne recompile que les sorties qu'il touche.
+33. **Les bascules des passes facultatives** sont des atomiques de l'image, gardées par la sortie d'une
+    forme à la suivante ; `pass.enable` et `pass.disable` ne sont jamais « occupées » et ne disent rien
+    pour une bascule sans effet ; les décisions de la dernière image se lisent à tout moment.
+34. **Retirer une contribution, c'est la déposer vide** (`ContributionSink::withdraw` inchangé) ; une
+    sortie sans contribution reçoit une forme vide, qui arrête la précédente et rend son réservoir.
+35. **Les objets d'une forme remplacée** sont rendus quand son propriétaire prend le nouveau graphe ;
+    les tas d'un réservoir remplacé, quand toutes les sorties de l'appareil ont pris un graphe lié aux
+    tas en place. Avec la portée `image`, chaque sortie a ses tas, grandis seulement au besoin. Un refus
+    rend tout ce que l'essai avait fait ; l'essai (clé et génération du réservoir) est noté, réussi ou
+    non. La fin du module rend tout (sorties, tas, texture neutre). Une pression de mémoire
+    (`trim`) rend les réservoirs au point de service qu'elle demande.
+36. **Codes** : `render_graph.device_ended` (la porte de l'appareil fermée) ; `RenderGraphError::Refused`
+    porte le code de la couche qui a refusé (la carte, l'ordonnanceur) ; `render_graph.unknown_anchor`
+    dit aussi une déclaration d'écritures concurrentes qui ne nomme aucune passe.
+    `render_graph.policy.set` refuse un appareil sans sortie ou un choix d'une autre sorte ;
+    `render_graph.policy.list` écrit chaque ligne `appareil sorte choix comment`, dans les mots que
+    `policy.set` lit.
+37. **Le bloc de l'image pour le nœud du verrou** se résout une fois, hors de l'image
+    (`OutputImage::block_slot(name)`), puis se lit à chaque image (`block_address(slot)`, deux lectures
+    atomiques) ; la tranche des blocs n'est plus remise à zéro à chaque image : chaque bloc est écrit par
+    son auteur ou par le verrou (§3.16). Précise le point 13.
+38. **L'ordre à pic mémoire bas, pistes du banc** (DEC-313 ; la recherche sur internet reste à faire par
+    le banc, cet implémenteur n'ayant pas d'accès au réseau) : le programme linéaire en nombres entiers
+    d'arXiv 2308.13898 (ordre et placement optimaux d'un graphe de calcul), MemoriaNova (2025), les ordres
+    certifiés d'arXiv 2610.23328 ; `bench/graphe-rendu` compare leurs pics à celui de l'ordre `memory`.
+    **`lower_bound` est le pic de l'ordre retenu** (la somme des tailles vivantes à sa pire passe), la
+    borne basse du placement de cet ordre, **pas l'optimum** sur tous les ordres.
+39. **Une passe sans usage** est une passe de calcul, jamais une copie ; **`PassKind` est celui de
+    `t3dd_gpu`**, et la table de politique prend `Option` pour « par la table » (pas de type propre).
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

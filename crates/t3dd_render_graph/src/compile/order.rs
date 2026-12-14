@@ -8,7 +8,9 @@
 //! Deterministic: one input, one order. A memory-aware schedule by dynamic programming finds the
 //! optimal peak (SERENITY, arXiv 2003.02369, 2020), at a cost exponential in the width of the
 //! graph: the greedy list here costs O(P² · U) for P passes and U uses at most, at the compilation
-//! only, and the bench compares its peak to the lower bound (`bench/graphe-rendu`).
+//! only. The peak of the order found is not the least over every order: the bench compares it to
+//! exact orders (an integer program, arXiv 2308.13898; certified orders, arXiv 2610.23328) on its
+//! graphs (`bench/graphe-rendu`).
 
 use crate::compile::graph::{Graph, ResourceRole};
 use crate::compile::memory::Sizes;

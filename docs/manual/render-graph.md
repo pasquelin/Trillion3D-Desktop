@@ -22,7 +22,9 @@ images. It is the module `render_graph`, which requires the module `gpu`.
 A module that draws gives an output a *contribution*: its working images and buffers, the
 resources it imports from outside the graph (the image of a window), the ones it exports (the
 image of a view), and its passes. Each use of a pass is a typed call that gives back a token;
-the token is the only way to the index a shader reads the resource by.
+the token is the only way to the index a shader reads the resource by, or to the texture or the
+buffer a copy names. A token resolves only in its own pass, of its own contribution: any other
+gives the neutral image of the card, and is counted.
 
 ```rust
 let mut builder = PassSetBuilder::new(ContributionId(1), 0);
@@ -38,6 +40,9 @@ pass.record(Box::new(Show));
 sink.deposit(output, builder.finish()?)?;
 ```
 
+Withdrawing a contribution (`sink.withdraw`) is depositing it empty; once an output has no
+contribution left, its graph stops and its working memory is given back.
+
 A pass gives a *stamp* of what its recording depends on besides the graph. A pass without one
 records at every image (always right, counted by `render_graph.status`). Give one to every pass
 that can: it is what lets an unchanged image record nothing.
@@ -47,6 +52,10 @@ A pass that reads an image block (the camera of a view) records at every image f
 A pass that works on many items (`splittable(items)`) is cut into units recorded in parallel:
 as many as its recorded weight asks, at most as many as its items and the cores of the machine.
 `render_graph.record.split = false` keeps every pass in one unit.
+
+An optional pass switched off (`render_graph.pass.disable`) stays off in the graphs compiled
+after, until it is switched on again; the switch is taken at the next image, even while an image
+runs.
 
 ## Memory over time
 
@@ -63,6 +72,7 @@ needs any more is given back after `render_graph.memory.release_after_ms`.
 | `render_graph.pass_skipped` | passes were skipped since the last service, counted |
 | `render_graph.import_lost` | an imported image lost its producer; a neutral image is read instead |
 | `render_graph.pass_state_changed` | an optional pass was switched on or off |
+| `render_graph.declared_unused` | a use a pass never bound during `render_graph.unused.window_ms` of its recordings; said only |
 
 ## Commands
 
@@ -79,7 +89,12 @@ needs any more is given back after `render_graph.memory.release_after_ms`.
 | `render_graph.memory.trim` | gives back the arenas held past what the forms in place need |
 | `render_graph.stats.read` | the counts of the images of an output, and the passes culled |
 | `render_graph.timing.read` | the times of the passes on the card (once the card's timers are read) |
-| `render_graph.policy.list`, `render_graph.policy.set` | the table of policy of each card, and forcing one of its lines |
+| `render_graph.policy.list`, `render_graph.policy.set` | the table of policy of each card (each line `device kind choice how`), and forcing one of its lines, in the words the list writes |
+
+A setting that changes the shape of the graphs (`order`, `alias.mode`, `cuts.mode`,
+`arena.scope`, `memory.warn_permille`, `limits.*`, `timing.per_pass`) compiles them again; the
+others (`kept.enabled`, `skip_unchanged`, `record.split`) are read by the next image, without a
+compilation.
 
 The settings `render_graph.*` are listed with their defaults by `setting.list`, and shown in the
 Settings window of the editor.

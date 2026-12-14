@@ -7,7 +7,8 @@
 //! *Efficient Memory Management for Deep Neural Net Inference*, arXiv 2001.03288, 2020: up to 11 %
 //! less memory than the state of the art they compared). An exact placement (MiniMalloc, Google,
 //! ASPLOS 2023) is a tool of the bench only, which measures the gap to it. The lower bound, the
-//! sum of the sizes live at the worst pass, is published beside the arena.
+//! sum of the sizes live at the worst pass of the order found, is published beside the arena: the
+//! floor of a placement of that order, never the optimum over every order.
 
 use t3dd_base::PERMILLE;
 use t3dd_gpu::TextureUsage;
@@ -199,7 +200,8 @@ pub(crate) struct Placement {
     pub(crate) slots: Vec<Option<Placed>>,
     /// The bytes of the heap of each class.
     pub(crate) arena: [u64; CLASSES],
-    /// The sum of the sizes live at the worst pass: no placement goes under it.
+    /// The sum of the sizes live at the worst pass of the order: no placement of that order goes
+    /// under it; another order may.
     pub(crate) lower_bound: u64,
     /// The sum of the sizes of the transients, as if none shared.
     pub(crate) sum: u64,

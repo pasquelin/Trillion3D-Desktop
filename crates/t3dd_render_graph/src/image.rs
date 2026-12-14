@@ -65,31 +65,34 @@ pub enum SkipReason {
     Unread,
 }
 
+/// Fixed (structure): the kinds of decisions.
+const DECISION_KINDS: usize = 5;
+
+/// Fixed (format): the decisions, each at the rank of its byte less one: the byte 0 says none.
+const BY_BYTE: [PassDecision; DECISION_KINDS] = [
+    PassDecision::Record,
+    PassDecision::Reuse,
+    PassDecision::Skip(SkipReason::Unchanged),
+    PassDecision::Skip(SkipReason::Optional),
+    PassDecision::Skip(SkipReason::Unread),
+];
+
 impl PassDecision {
     /// Fixed (format): the byte of no decision yet, before the first image.
     pub(crate) const NONE_BYTE: u8 = 0;
 
-    /// Its byte, as an atomic keeps it: never `NONE_BYTE`.
-    pub(crate) const fn byte(self) -> u8 {
-        match self {
-            Self::Record => 1,
-            Self::Reuse => 2,
-            Self::Skip(SkipReason::Unchanged) => 3,
-            Self::Skip(SkipReason::Optional) => 4,
-            Self::Skip(SkipReason::Unread) => 5,
-        }
+    /// Its byte, as an atomic keeps it: its rank in `BY_BYTE` plus one, never `NONE_BYTE`.
+    pub(crate) fn byte(self) -> u8 {
+        BY_BYTE
+            .iter()
+            .position(|decision| *decision == self)
+            .and_then(|rank| u8::try_from(rank).ok())
+            .map_or(Self::NONE_BYTE, |rank| rank.saturating_add(1))
     }
 
     /// The decision of `byte`; `None` for `NONE_BYTE`.
-    pub(crate) const fn of_byte(byte: u8) -> Option<Self> {
-        match byte {
-            1 => Some(Self::Record),
-            2 => Some(Self::Reuse),
-            3 => Some(Self::Skip(SkipReason::Unchanged)),
-            4 => Some(Self::Skip(SkipReason::Optional)),
-            5 => Some(Self::Skip(SkipReason::Unread)),
-            _ => None,
-        }
+    pub(crate) fn of_byte(byte: u8) -> Option<Self> {
+        BY_BYTE.get(usize::from(byte.checked_sub(1)?)).copied()
     }
 
     /// Its name, for the commands.
