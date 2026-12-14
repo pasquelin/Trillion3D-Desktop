@@ -32,6 +32,28 @@ fn a_chip_cuts_its_word_within_its_rectangle_and_fades_its_ground_when_it_cannot
 }
 
 #[test]
+fn a_rectangle_of_a_size_below_zero_is_empty_to_its_columns_and_its_bands() {
+    // A panel squeezed past the room of its parts gives a size below zero: an empty rectangle,
+    // never a fault.
+    let narrow = Rect::new(528, 10, -320, 40);
+    assert_eq!(narrow.span_x(200, 8), Rect::new(528, 10, 0, 40));
+    assert_eq!(narrow.span_x(600, 8), Rect::new(528, 10, 0, 40));
+    let low = Rect::new(0, 50, 30, -20);
+    assert_eq!(
+        low.split_top(10),
+        (Rect::new(0, 50, 30, 0), Rect::new(0, 50, 30, 0))
+    );
+    assert_eq!(
+        low.split_bottom(10),
+        (Rect::new(0, 50, 30, 0), Rect::new(0, 50, 30, 0))
+    );
+    // A rectangle with room keeps its column and its bands as before.
+    let room = Rect::new(10, 0, 100, 60);
+    assert_eq!(room.span_x(100, 30), Rect::new(100, 0, 10, 60));
+    assert_eq!(room.split_bottom(20).1, Rect::new(10, 40, 100, 20));
+}
+
+#[test]
 fn the_middle_of_a_rectangle_lies_on_the_pixel_grid_half_its_size_from_its_corner() {
     assert_eq!(Rect::new(10, 20, 31, 41).middle(), (25.0, 40.0));
     assert_eq!(Rect::new(-8, 0, 4, 2).middle(), (-6.0, 1.0));

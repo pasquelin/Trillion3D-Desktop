@@ -7,7 +7,10 @@
 pub(crate) use t3dd_controls::numbers::{
     BACKWARD_F32 as BACK, HALVES, RGB_CHANNELS, SPAN_ENDS, TWICE, TWICE_F32, TWICE_USIZE,
 };
-pub(crate) use t3dd_math::{AXES, HALF, HALF_WIDE};
+pub(crate) use t3dd_math::{AXES, HALF};
+// Half a length in double precision: the self-test drags an axis by it.
+#[cfg(feature = "self-test")]
+pub(crate) use t3dd_math::HALF_WIDE;
 
 /// Fixed (math): the quarters of a length: a quarter of a span is the most a padding takes of it.
 pub(crate) const QUARTERS: i64 = 4;

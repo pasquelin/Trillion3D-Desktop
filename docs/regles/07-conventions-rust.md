@@ -203,7 +203,13 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   dans le livré, l'option n'étant demandée que par une déclaration de `[dev-dependencies]`
   (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme Unreal » ; `core.md`
   amendement 69 point 7 ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
-  la seule durée » et « Corriger la phrase »). Toute autre exception se demande par un amendement qui dit pourquoi les
+  la seule durée » et « Corriger la phrase ») ; (6) l'option `self-test` de `t3dd_editor` et celle de
+  `t3dd_controls` qu'elle allume (l'auto-essai de l'éditeur, ses modules `selftest` et
+  `self_test_loop`, et les aides des composants qu'il lit), sous `cfg(feature = "self-test")` sans
+  `debug_assertions`, parce que l'auto-essai se joue sur une construction `--release` en plein écran,
+  comme la personne voit l'éditeur ; jamais dans le livré, l'option n'étant allumée que par la ligne de
+  commande de qui le lance, et la liste `tools/hors-livre.tsv` les nommant (`editeur.md`
+  amendement 21, validé par l'agent qui conduit le 2026-12-14). Toute autre exception se demande par un amendement qui dit pourquoi les
   deux barrières ne peuvent pas tenir.
 
 ## Lints et format
