@@ -2693,6 +2693,15 @@ listés. **Non vérifié** : la page de Godot n'a été lue que par les extraits
 | 3 | **Ce qui change de visible** : rien | — |
 | 4 | **Essais** : `every_panel_zone_and_window_is_at_its_place_in_its_list` (`session.rs`), la boucle de `the_folds_of_the_opening_are_those_of_their_panels` qui vérifiait chaque panneau à son rang (`panels.rs`) et celle du journal de sortie qui vérifiait le bit de chaque niveau et de chaque sujet (`command.rs`) sont retirés, la compilation vérifiant ces tables. `a_language_is_read_from_its_code_and_numbers_take_its_decimal_sign` (`labels.rs`) vérifie en plus que chaque langue est relue de son code (`from_code(l.code()) == Some(l)`) | §12 |
 
+### Amendement 25 (2026-12-14 ; **à valider (relecture en cours)** ; écrit par l'implémenteur de `lot/doublons-44-restes`, parti de `develop` à `0420b3821`, pour la chasse aux doublons, après le premier tour de sa relecture complète (décisions de l'agent qui conduit, DEC-090) ; numéro vérifié libre le 2026-12-14 sur `develop` et sur toutes les branches locales (24 le plus haut, sur `lot/calibreur-apercu`) ; jumeau de `core.md` amendement 91 ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur, commande ni dépendance neufs, aucun `unsafe`)
+
+| # | Changement | Section |
+|---|------------|---------|
+| 1 | **`t3dd_controls::MODULE_NAME`** (public, `controls`), comme les autres crates de module : le nom sous lequel ses essais gèlent ses ensembles de réglages (`module_tests.rs`, `settings_tests.rs`) et que l'éditeur met en vigueur. La liste des modules que l'éditeur met en vigueur (`engine_settings.rs`, `APPLIED_MODULES`) prend aussi `SETTING_MODULE`, `TASK_MODULE`, `EDITOR_MODULE` ; restent écrits `engine` et `system_ui`, dont le nom n'est public nulle part. Le répertoire généré d'`examples/p1-simulation` (`engine_modules.rs`, `@generated` par `project.module.generate`) écrit `controls` depuis le manifeste de la crate, sa déclaration : le jeu ne dépend pas de `t3dd_controls`, et le fichier ne se modifie pas à la main | §14 |
+| 2 | **Ce qui change de visible** : rien. **Coût** : aucun | — |
+
+Le statut et le bloc « Validation » ne changent pas.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

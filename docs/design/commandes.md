@@ -5978,6 +5978,16 @@ pub WRITE_HELD = "persist.write_held";
 
 **État de l'art (DEC-313)** : le détail et ses sources sont dans `core.md` amendement 89. La comparaison de deux textes dans une constante passe par une boucle sur les octets : `PartialEq` n'est pas encore une méthode constante stable (vérifié le 2026-12-14 avec rustc 1.100 : « `PartialEq` is not yet stable as a const trait », suivi https://github.com/rust-lang/rust/issues/143874). **Défauts évités** : D16 ; les autres sans objet.
 
+**Amendement 102, « Le dossier du moteur chez l'utilisateur et les statuts de sortie du terminal, écrits une fois plus bas »** — **à valider (relecture en cours)** (2026-12-14 ; écrit par l'implémenteur de `lot/doublons-44-restes`, parti de `develop` à `0420b3821`, pour la chasse aux doublons, après le premier tour de sa relecture complète (décisions de l'agent qui conduit, DEC-090) ; numéro vérifié libre le 2026-12-14 sur `develop` (101 le plus haut) et sur toutes les branches locales ; jumeau de `core.md` amendement 91 et de `reglages.md` amendement 62 ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur, commande ni dépendance neufs, aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Changement | Section |
+|---|------------|---------|
+| 1 | **`t3dd_link::ENGINE_SUBDIR` est retirée** : le dossier du moteur dans le dossier d'exécution de l'utilisateur (§3.9.1) est `t3dd_settings::commands::ENGINE_USER_FOLDER` (`reglages.md` amendement 62), le même `t3dd` que le dossier des réglages de l'utilisateur, écrit une fois ; `t3dd_link` (le dossier de ses annonces, ses essais) et `t3dd_cli` (le cache des catalogues, `cli.catalog_cache_dir`) le prennent. Les chemins ne changent pas | §3.9.1 |
+| 2 | **Les statuts de sortie du terminal** (§3.12.1) s'écrivent dans `t3dd_base::exit_status` (`core.md` amendement 91) ; `t3dd_cli` les écrit `exit_status::DONE`, `exit_status::USAGE`…, ses constantes `STATUS_*` retirées ; valeurs inchangées | §3.12.1 |
+| 3 | **Ce qui change de visible** : rien. **Coût** : aucun | — |
+
+**État de l'art (DEC-313)** : sans algorithme. **Défauts évités** : D14 ; les autres sans objet.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
