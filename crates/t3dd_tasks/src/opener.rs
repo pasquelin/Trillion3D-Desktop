@@ -12,6 +12,7 @@
 //! Its cost: one clone of a weak count when it is handed out; at each opening, one upgrade of
 //! that count, off the frame.
 
+use core::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use t3dd_base::{ModuleName, NanoDuration};
@@ -75,6 +76,17 @@ impl TaskOpener {
         self.shared.upgrade().ok_or(TaskError::Stopping)
     }
 
+    /// The shared state, while the scheduler lives and its stop is not written: what the reads
+    /// of a job ask. The stop never waits for the threads of its workers to end, which still
+    /// hold the shared state an instant after it returns, nor for a handle of a lane or of a
+    /// thread: the count of the state alone would let a read land in a table the stop already
+    /// emptied. One atomic load more than the upgrade, off the frame.
+    fn running(&self) -> Option<Arc<Shared>> {
+        self.shared
+            .upgrade()
+            .filter(|shared| !shared.stopping.load(Ordering::Acquire))
+    }
+
     /// Starts `job`, a job in steps of the engine, as `JobSpawner::spawn_job` — the same
     /// function: the same errors, the same sense (`ordonnanceur.md` amendment 70 point 2). The
     /// way `ModuleOpener` posts a work of the background in the name of a module.
@@ -92,21 +104,19 @@ impl TaskOpener {
     }
 
     /// Cancels the job of `handle`, as `JobSpawner::cancel_job`: whether it was still there;
-    /// false once the scheduler is gone.
+    /// false once the scheduler is gone — its stop written, even while one of its threads still
+    /// ends.
     pub fn cancel_job(&self, handle: JobHandle) -> bool {
-        self.shared
-            .upgrade()
+        self.running()
             .is_some_and(|shared| crate::job::cancel_stepped(&shared, handle))
     }
 
     /// What the job of `handle` is now, as `JobSpawner::job_state`; `Finished` once the
-    /// scheduler is gone.
+    /// scheduler is gone — its stop written, even while one of its threads still ends.
     pub fn job_state(&self, handle: JobHandle) -> SteppedJobState {
-        self.shared
-            .upgrade()
-            .map_or(SteppedJobState::Finished, |shared| {
-                crate::job::stepped_state(&shared, handle)
-            })
+        self.running().map_or(SteppedJobState::Finished, |shared| {
+            crate::job::stepped_state(&shared, handle)
+        })
     }
 
     /// Opens a lane, as `Scheduler::open_lane`: it allocates the queue of the lane.
