@@ -2648,7 +2648,7 @@ fn export_starts_at_its_first_call_and_says_what_the_ring_lost() -> Outcome {
         .iter()
         .filter_map(|line| match line {
             crate::record::ScriptLine::Call(call) => Some(call.tick),
-            crate::record::ScriptLine::Checkpoint(_) => None,
+            crate::record::ScriptLine::Checkpoint(_) | crate::record::ScriptLine::JobEnd(_) => None,
         })
         .collect();
     // Its steps count from the first call it exports.

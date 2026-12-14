@@ -916,6 +916,7 @@ setting script.stop_on_error
 setting session.args_log_bytes
 setting session.calls_capacity
 setting session.calls_file
+setting session.starts_capacity
 setting setting.all_projects_file
 setting setting.author_files
 setting setting.delta_capacity

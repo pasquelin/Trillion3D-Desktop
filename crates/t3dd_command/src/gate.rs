@@ -1755,7 +1755,7 @@ impl Registry {
         // dry run itself (docs/design/commandes.md, amendment 87 point B6). Read for a dry run
         // of a job only.
         if to_job && (!envelope.dry_run || is_federation_carrier(decl)) {
-            self.start_job(&mut envelope, decl);
+            self.start_recorded(&mut envelope, decl, source.as_deref_mut(), Self::start_job);
             // A caller that waits gets one answer: the final envelope when the job ends in
             // time, its `pending` at the deadline otherwise.
             if let (Some(job), Some(deadline), Some(source)) =
@@ -2048,7 +2048,7 @@ impl Registry {
         &self,
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
-        source: Option<&mut CallSource>,
+        mut source: Option<&mut CallSource>,
         wait_ms: u32,
     ) {
         let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
@@ -2064,7 +2064,9 @@ impl Registry {
             track: envelope.track,
             tick: TickIndex(0),
             warnings: &mut warnings,
-            source,
+            // Lent to the handler: the source is the gate's again after it, for a call that
+            // goes on as a job.
+            source: source.as_deref_mut(),
             gestures: None,
             steps: None,
             files: None,
@@ -2128,7 +2130,8 @@ impl Registry {
         if crate::boundary::is_files_in_job(&outcome) {
             envelope.args = Some(args);
             envelope.spawned = spawned;
-            self.continue_as_job(envelope, decl);
+            // A job started at the gate: it enters the record of its source at its start.
+            self.start_recorded(envelope, decl, source, Self::continue_as_job);
             return;
         }
         envelope.result = Some(result);
@@ -2174,6 +2177,79 @@ impl Registry {
             ending_decl.answer.ended(self, &ending);
         }
         None
+    }
+}
+
+impl Registry {
+    /// Starts the job of `envelope` by `launch` and writes its start in the ring of `source`
+    /// (docs/design/commandes.md, amendment 94 point 1): the date read before the launch, the
+    /// start written after it (amendment 95 point 1), the one order for every start at the gate.
+    pub(crate) fn start_recorded(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        mut source: Option<&mut CallSource>,
+        launch: fn(&Self, &mut Envelope, &'static CommandDecl),
+    ) {
+        let date = source
+            .as_deref_mut()
+            .and_then(|source| self.start_date(envelope, decl, source));
+        launch(self, envelope, decl);
+        if let (Some(date), Some(source)) = (date, source) {
+            note_start(date, envelope, source);
+        }
+    }
+
+    /// The date of a job about to start at the gate for `source` (docs/design/commandes.md,
+    /// amendment 94 points 1 and 3), its ring of starts following `session.starts_capacity`:
+    /// read before the job is launched, so that its end, applied at a boundary however soon,
+    /// never ranks before its start. Nothing for a dry run, which writes nothing, nor for a
+    /// source that keeps no start.
+    fn start_date(
+        &self,
+        envelope: &Envelope,
+        decl: &'static CommandDecl,
+        source: &mut CallSource,
+    ) -> Option<crate::record::JobStart> {
+        // A job started at the gate is the call of a command found by its name: never none.
+        debug_assert!(
+            envelope.command.is_some(),
+            "a job started at the gate names its command"
+        );
+        let command = envelope.command?;
+        if envelope.dry_run {
+            return None;
+        }
+        source.starts.follow(self.starts_capacity());
+        if !source.starts.keeps() {
+            return None;
+        }
+        // A global command applies on the main track: its start is dated there.
+        let track = if decl.scope == Scope::Global {
+            TrackId::MAIN
+        } else {
+            envelope.track
+        };
+        let mut start = crate::record::JobStart {
+            seq: envelope.invocation.seq,
+            command: command.0,
+            track: track.to_raw(),
+            origin: envelope.origin.byte(),
+            args_len: envelope.args_ref.len,
+            args_at: envelope.args_ref.at,
+            ..crate::record::JobStart::default()
+        };
+        self.date_start(track, &mut start);
+        Some(start)
+    }
+}
+
+/// Writes the start `date` of the job of `envelope` in the ring of `source`, once the job has
+/// started: a copy of nine words. Nothing for a job refused (`busy`, no runner): nothing left.
+fn note_start(mut date: crate::record::JobStart, envelope: &Envelope, source: &mut CallSource) {
+    if let Some(job) = envelope.job {
+        date.job = job.raw().to_word();
+        source.starts.note(date);
     }
 }
 

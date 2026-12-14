@@ -2049,6 +2049,7 @@ pub(crate) fn form_to_keep(
 
 /// The control of the field at `index` of the form of place `place` noted at `rect`, its fields
 /// named in `language`: where a press plays it.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) fn form_control(
     inputs: &crate::ui::Inputs,
     text: &t3dd_controls::text::Text,
@@ -5046,15 +5047,18 @@ pub(crate) fn files(
     let edge = paint.edge();
     let (rule, foot_rect) = browser_foot(body, (foot, edge));
     let (area, _) = body.split_top(rule.y - body.y);
+    // The column of the folders yields its room to a browser narrower than it: it keeps within
+    // the area, its margins at both ends, and the list takes what is left, empty at the least.
+    let column_room = (area.w - crate::numbers::TWICE * inset).max(0);
     let folders = Rect::new(
         area.x + inset,
         area.y,
-        paint.p(theme::chart().folder_column),
+        paint.p(theme::chart().folder_column).min(column_room),
         area.h,
     );
     let look = paint.inputs.look;
     t3dd_controls::widgets::Rule::down(paint.canvas, &look, (folders.right(), area.y), area.h);
-    let tree = Rect::new(folders.x, folders.y, folders.w - inset, folders.h);
+    let tree = Rect::new(folders.x, folders.y, (folders.w - inset).max(0), folders.h);
     paint.note(tree, Hit::Folders);
     let branches = FolderBranches {
         language: paint.language,
@@ -5075,7 +5079,7 @@ pub(crate) fn files(
     let list = Rect::new(
         folders.right() + inset,
         area.y,
-        area.right() - folders.right() - crate::numbers::TWICE * inset,
+        (area.right() - folders.right() - crate::numbers::TWICE * inset).max(0),
         area.h,
     );
     let folder_word = paint.word(Label::Folder);
@@ -7338,6 +7342,27 @@ mod tests {
             bench.canvas.bytes() != top.as_slice(),
             "scrolled down, another image"
         );
+    }
+
+    /// The file browser narrower than its column of the folders, as a window shrunk to a few
+    /// points makes it: in a list and in tiles it is drawn without a fault, the column yielding
+    /// its room, and the list never wider than what is left.
+    #[test]
+    fn a_file_browser_narrower_than_its_column_of_folders_is_drawn_without_a_fault() {
+        let mut bench = FoldBench::new();
+        for grid in [false, true] {
+            bench.inputs.files_grid = grid;
+            for width in (0..=640).step_by(16) {
+                bench.width = width;
+                bench.paint(PanelId::Files);
+                if let Some(list) = bench.ui.rect_of(Hit::FileList) {
+                    assert!(list.w >= 0, "{grid} {width}: {list:?}");
+                }
+                if let Some(tree) = bench.ui.rect_of(Hit::Folders) {
+                    assert!(tree.w >= 0, "{grid} {width}: {tree:?}");
+                }
+            }
+        }
     }
 
     /// Every place that scrolls notes its end as drawn, which the command that scrolls it and the
