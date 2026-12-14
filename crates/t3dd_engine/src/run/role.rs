@@ -26,8 +26,9 @@ const PAIRING_COMMAND: &str = "frame.pairing.create";
 /// Fixed (format): the option of the build that declares the pairing.
 const PAIRED_TRACKS_OPTION: &str = "paired-tracks";
 
-/// Fixed (format): the module of the network, which the roles played with others need.
-const NETWORK_MODULE: ModuleName = ModuleName("net");
+/// The module of the network, which the roles played with others need: the owner of the
+/// reserved domain `net` the grammar declares, so that the name is written once.
+const NETWORK_MODULE: ModuleName = t3dd_command::grammar::NET_MODULE;
 
 /// What the program holds that a role may need: the host it is built for, whether its registry
 /// declares the pairing, whether the module of the network is present.

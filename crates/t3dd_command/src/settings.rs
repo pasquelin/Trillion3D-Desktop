@@ -203,10 +203,10 @@ pub mod defaults {
 
 /// The names of the settings this crate names, which the facade declares (`t3dd_settings`
 /// depends on this crate): those its refusals of a value out of range cite
-/// ([`CommandSettingsValues::out_of_range`], [`field_weights_refusal`]), and `job.max_running`,
-/// which crates below the facade read too. The facade checks at compile time that each of its
-/// declarations holds the same name, so that a reader here or below takes this constant, never
-/// a copy.
+/// ([`CommandSettingsValues::out_of_range`], [`field_weights_refusal`], the limits of the play
+/// of [`crate::PlayLimits::out_of_range`]), and `job.max_running`, which crates below the facade
+/// read too. The facade checks at compile time that each of its declarations holds the same
+/// name, so that a reader here or below takes this constant, never a copy.
 pub mod names {
     /// `command.batch_max_steps`.
     pub const COMMAND_BATCH_MAX_STEPS: &str = "command.batch_max_steps";
@@ -226,6 +226,14 @@ pub mod names {
     pub const COMMAND_MAX_WAITING_CALLS: &str = "command.max_waiting_calls";
     /// `command.outbound_capacity`.
     pub const COMMAND_OUTBOUND_CAPACITY: &str = "command.outbound_capacity";
+    /// `command.play.max_per_tick`.
+    pub const COMMAND_PLAY_MAX_PER_TICK: &str = "command.play.max_per_tick";
+    /// `command.play.max_players`.
+    pub const COMMAND_PLAY_MAX_PLAYERS: &str = "command.play.max_players";
+    /// `command.play.pending_capacity`.
+    pub const COMMAND_PLAY_PENDING_CAPACITY: &str = "command.play.pending_capacity";
+    /// `command.play.seq_sources_per_player`.
+    pub const COMMAND_PLAY_SEQ_SOURCES_PER_PLAYER: &str = "command.play.seq_sources_per_player";
     /// `command.provider.commands_max`.
     pub const COMMAND_PROVIDER_COMMANDS_MAX: &str = "command.provider.commands_max";
     /// `command.provider.read_bytes_max`.

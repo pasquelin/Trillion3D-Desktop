@@ -19,7 +19,7 @@ use crate::settings::{
     PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST, PRESSURE_IDLE_POLL_MAX_MS_HIGHEST,
     PRESSURE_POLL_INTERVAL_MS_HIGHEST, PRESSURE_POLL_INTERVAL_MS_LOWEST,
     PSI_CRITICAL_PERCENT_HIGHEST, PSI_CRITICAL_PERCENT_LOWEST, PSI_WARNING_PERCENT_HIGHEST,
-    PSI_WARNING_PERCENT_LOWEST,
+    PSI_WARNING_PERCENT_LOWEST, names,
 };
 
 /// The pressure of the system on memory.
@@ -405,7 +405,7 @@ pub fn check_pressure_values(
 ) -> Result<(), PressureSettingRefused> {
     if poll_interval_ms != 0 {
         within(
-            &["memory.pressure.poll_interval_ms"],
+            &[names::MEMORY_PRESSURE_POLL_INTERVAL_MS],
             f64::from(poll_interval_ms),
             f64::from(PRESSURE_POLL_INTERVAL_MS_LOWEST),
             f64::from(PRESSURE_POLL_INTERVAL_MS_HIGHEST),
@@ -417,27 +417,27 @@ pub fn check_pressure_values(
     }
     within(
         &[
-            "memory.pressure.idle_poll_max_ms",
-            "memory.pressure.poll_interval_ms",
+            names::MEMORY_PRESSURE_IDLE_POLL_MAX_MS,
+            names::MEMORY_PRESSURE_POLL_INTERVAL_MS,
         ],
         f64::from(idle_poll_max_ms),
         f64::from(poll_interval_ms),
         f64::from(PRESSURE_IDLE_POLL_MAX_MS_HIGHEST),
     )?;
     within(
-        &["memory.pressure.idle_backoff_factor"],
+        &[names::MEMORY_PRESSURE_IDLE_BACKOFF_FACTOR],
         idle_backoff_factor,
         PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST,
         PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
     )?;
     within(
-        &["memory.pressure.psi_warning_percent"],
+        &[names::MEMORY_PRESSURE_PSI_WARNING_PERCENT],
         thresholds.psi_warning_percent,
         PSI_WARNING_PERCENT_LOWEST,
         PSI_WARNING_PERCENT_HIGHEST,
     )?;
     within(
-        &["memory.pressure.psi_critical_percent"],
+        &[names::MEMORY_PRESSURE_PSI_CRITICAL_PERCENT],
         thresholds.psi_critical_percent,
         PSI_CRITICAL_PERCENT_LOWEST,
         PSI_CRITICAL_PERCENT_HIGHEST,
@@ -446,8 +446,8 @@ pub fn check_pressure_values(
     if thresholds.available_critical_bytes > thresholds.available_warning_bytes {
         return Err(PressureSettingRefused {
             settings: &[
-                "memory.pressure.available_critical_bytes",
-                "memory.pressure.available_warning_bytes",
+                names::MEMORY_PRESSURE_AVAILABLE_CRITICAL_BYTES,
+                names::MEMORY_PRESSURE_AVAILABLE_WARNING_BYTES,
             ],
             value: thresholds.available_critical_bytes as f64,
             lowest: 0.0,

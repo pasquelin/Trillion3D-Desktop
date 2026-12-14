@@ -12,7 +12,6 @@ use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::backend::objects::NativeQueue;
-use crate::commands::MODULE_NAME;
 use crate::device::GpuDevice;
 use crate::image_gate::devices_kept;
 use crate::memory::heap::TrimReport;
@@ -33,10 +32,18 @@ const STATE_OFF: &str = "off";
 /// Fixed (format): what `gpu.status` says of a module that waits for an adapter.
 pub(crate) const STATE_BLOCKED: &str = "blocked";
 /// Fixed (format): why a host opens no device.
-const OFF_DETAIL: &str = "gpu.headless is none: no device in a host without a window";
+const OFF_DETAIL: &str = t3dd_base::joined_text!(
+    crate::GpuSettings::HEADLESS_NAME,
+    " is none: no device in a host without a window"
+);
+
 /// Fixed (format): why the state of the module reaches no device once the module that owned it
 /// is gone: what `gpu.status` says then, and what the commands of the device refuse with.
-pub(crate) const CLOSED_DETAIL: &str = "the device of the module gpu is closed";
+pub(crate) const CLOSED_DETAIL: &str = t3dd_base::joined_text!(
+    "the device of the module ",
+    crate::MODULE_NAME.0,
+    " is closed"
+);
 /// Fixed (format): what `gpu.status` says of a fact `os.version` absent.
 const OS_VERSION_ABSENT: &str = "absent";
 /// Fixed (format): the verdict of an adapter at the floor, and under it.
@@ -592,7 +599,7 @@ pub(crate) enum NoDevice {
 /// The resources of the module `gpu`, for the registry of the types of its world: its state.
 /// The module declares them; the facade passes them to that registry before it freezes it.
 pub(crate) static GPU_RESOURCES: ResourceSet = ResourceSet {
-    module: MODULE_NAME,
+    module: crate::MODULE_NAME.0,
     resources: &[GpuState::DECL],
     events: &[],
 };

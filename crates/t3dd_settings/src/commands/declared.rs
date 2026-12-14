@@ -30,7 +30,7 @@ pub const DEV_USER_FOLDER: &str = "t3dd/projects";
 /// Fixed (format): the file, in the storage of the user, that holds the values of the person for
 /// all the projects on this computer (shown « Global », `setting.all_projects_file`), beside the
 /// folder of the files of the user per project (`docs/design/reglages.md`, amendment 26).
-pub const ALL_PROJECTS_FILE_NAME: &str = "t3dd/all-projects.toml";
+pub const ALL_PROJECTS_FILE_PATH: &str = "t3dd/all-projects.toml";
 
 /// Setting default (setting.schema_directive): an author's file the engine makes names its schema
 /// on its first line; read by the declaration and by a tool whose registry does not declare
@@ -295,7 +295,7 @@ fn dev_user_dir_rule(view: &FactView<'_>) -> SettingValue {
 fn all_projects_file_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Text(Box::from(
         view.text(USER_CONFIG_DIR)
-            .map_or("", |_| ALL_PROJECTS_FILE_NAME),
+            .map_or("", |_| ALL_PROJECTS_FILE_PATH),
     ))
 }
 

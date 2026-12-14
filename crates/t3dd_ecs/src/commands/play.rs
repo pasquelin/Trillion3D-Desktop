@@ -49,7 +49,7 @@ impl<'w> PlayWorld<'w> {
                 .saturating_add(1);
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "world.authority_refused: a game action wrote an entity of another machine; the authority's value stands"
             );
             return Ok(false);

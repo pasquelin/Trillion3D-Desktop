@@ -107,7 +107,10 @@ pub(crate) fn write_pending_user_files(
             |profile| format!("of the profile {profile}"),
         );
         let why = if save.writing {
-            "its write had not ended within engine.stop.user_files_budget_ms"
+            t3dd_base::joined_text!(
+                "its write had not ended within ",
+                StopSettings::USER_FILES_BUDGET_MS_NAME
+            )
         } else {
             "its write failed"
         };

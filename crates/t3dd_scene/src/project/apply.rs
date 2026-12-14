@@ -17,7 +17,7 @@ use t3dd_ecs::{BatchOrigin, CreationBatch, EcsError, EntityHandle, World};
 
 use crate::document::DocumentKey;
 use crate::load::{LoadReport, LoadRequest};
-use crate::project::error::ProjectionError;
+use crate::project::error::{ProjectionError, codes};
 use crate::project::expanded::{Compaction, Merge};
 use crate::project::map::{ProjectionMap, Taking};
 use crate::project::partial::{AddRequest, revision_of, snapshot};
@@ -676,7 +676,10 @@ fn applying(filled: Box<FilledProjection>) -> UnderWay {
         t3dd_journal::journal!(
             warn,
             "scene",
-            "scene.reveal_downgraded: at_once asked for a track that plays: the document is shown group by group"
+            t3dd_base::joined_text!(
+                codes::REVEAL_DOWNGRADED.as_str(),
+                ": at_once asked for a track that plays: the document is shown group by group"
+            )
         );
     }
     UnderWay::Applying {
@@ -1189,7 +1192,10 @@ fn said_collisions(finished: &ProjectionFinished) {
         t3dd_journal::journal!(
             warn,
             "scene",
-            "scene.identity_collision: {} objects of the document {} were not made: the world already holds their identity",
+            t3dd_base::joined_text!(
+                codes::IDENTITY_COLLISION.as_str(),
+                ": {} objects of the document {} were not made: the world already holds their identity"
+            ),
             finished.identities_refused,
             finished.document.0
         );

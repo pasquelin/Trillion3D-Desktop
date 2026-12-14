@@ -120,7 +120,11 @@ impl ObjectService {
                 journal!(
                     warn,
                     GPU_CHANNEL,
-                    "the fact gpu.memory.budget_bytes was not published: {}",
+                    t3dd_base::joined_text!(
+                        "the fact ",
+                        GPU_MEMORY_BUDGET_BYTES,
+                        " was not published: {}"
+                    ),
                     error.code
                 );
             }

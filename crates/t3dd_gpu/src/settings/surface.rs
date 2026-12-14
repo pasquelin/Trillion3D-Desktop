@@ -46,8 +46,9 @@ pub(crate) const SURFACE_MAX_LOWEST: u32 = 1;
 pub(crate) const SURFACE_MAX_HIGHEST: u32 = 1_024;
 
 /// Fixed (format): the key of the most windows, which the rules of `gpu.surface.max` and of the
-/// reserves of the tapes read: the module `window` declares it, which this crate does not see.
-pub(crate) const WINDOW_MAX: &str = "window.max";
+/// reserves of the tapes read: the module `window` declares it, which this crate does not see;
+/// the presentation, which sees both, checks at compile time that it is the name declared.
+pub const WINDOW_MAX: &str = "window.max";
 
 /// The settings `gpu.surface.*`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]

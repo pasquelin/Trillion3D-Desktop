@@ -1252,7 +1252,7 @@ static INPUT: PresentModule = PresentModule::new(
 #[cfg(feature = "module-window")]
 static WINDOW: PresentModule = PresentModule::new(
     t3dd_platform::MODULE_NAME,
-    &["input"],
+    &[t3dd_input::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_platform::MODULE,
 );
@@ -1261,7 +1261,7 @@ static WINDOW: PresentModule = PresentModule::new(
 #[cfg(feature = "module-present")]
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
-    &["gpu"],
+    &[t3dd_gpu::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );
@@ -1285,7 +1285,7 @@ static LINK: PresentModule = PresentModule {
 /// The module of the example, last: it reads the outputs of `present`.
 static TEST_PATTERN_ENTRY: PresentModule = PresentModule::new(
     MODULE_NAME,
-    &["gpu"],
+    &[t3dd_gpu::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game]),
     &TEST_PATTERN,
 );

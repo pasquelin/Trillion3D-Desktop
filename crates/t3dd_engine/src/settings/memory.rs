@@ -834,6 +834,28 @@ impl MemorySets {
     }
 }
 
+// The names `t3dd_alloc` gives the settings declared here that it names (its refusals, the
+// check of the pressure), each beside the name of its declaration.
+t3dd_base::named_below! {
+    MemoryPoolSettings::DEFAULT_OVERFLOW_NAME => alloc::names::MEMORY_POOL_DEFAULT_OVERFLOW,
+    MemoryPoolSettings::LAYOUT_NAME => alloc::names::MEMORY_POOL_LAYOUT,
+    MemoryPoolSettings::MAX_BYTES_NAME => alloc::names::MEMORY_POOL_MAX_BYTES,
+    MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME
+        => alloc::names::MEMORY_PRESSURE_AVAILABLE_CRITICAL_BYTES,
+    MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME
+        => alloc::names::MEMORY_PRESSURE_AVAILABLE_WARNING_BYTES,
+    MemoryPressureSettings::IDLE_BACKOFF_FACTOR_NAME
+        => alloc::names::MEMORY_PRESSURE_IDLE_BACKOFF_FACTOR,
+    MemoryPressureSettings::IDLE_POLL_MAX_MS_NAME => alloc::names::MEMORY_PRESSURE_IDLE_POLL_MAX_MS,
+    MemoryPressureSettings::POLL_INTERVAL_MS_NAME => alloc::names::MEMORY_PRESSURE_POLL_INTERVAL_MS,
+    MemoryPressureSettings::PSI_CRITICAL_PERCENT_NAME
+        => alloc::names::MEMORY_PRESSURE_PSI_CRITICAL_PERCENT,
+    MemoryPressureSettings::PSI_WARNING_PERCENT_NAME
+        => alloc::names::MEMORY_PRESSURE_PSI_WARNING_PERCENT,
+    MemoryReleaseSettings::ON_NAME => alloc::names::MEMORY_RELEASE_ON,
+    MemorySettings::UNREAD_TOTAL_BYTES_NAME => alloc::names::MEMORY_UNREAD_TOTAL_BYTES,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

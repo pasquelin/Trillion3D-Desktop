@@ -366,7 +366,7 @@ impl World {
             self.values_refused = self.values_refused.saturating_add(1);
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "world.value_refused: a value of an extraction holds a reference to an entity deeper than a path to a field can name; the extraction was refused"
             );
         }

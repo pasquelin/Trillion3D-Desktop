@@ -294,7 +294,7 @@ impl ReferenceTable {
             if reached.holds(top) && reached.names_past(top, FIELD_PATH_BYTES, &mut ways) {
                 t3dd_journal::journal!(
                     error,
-                    "ecs",
+                    crate::CHANNEL,
                     "reflect.path_too_long: the type {} holds a reference to an entity farther than a path to a field can name (31 bytes of ranks, a field one byte, two past rank 127); the types are not frozen: bring the reference within 31 bytes of a path from the component, fewer structures nested above it",
                     top.stable_name
                 );

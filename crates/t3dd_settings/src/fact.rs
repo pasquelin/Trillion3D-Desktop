@@ -392,6 +392,11 @@ pub mod fact_names {
     pub const HOST_CALLER_MAY_WAIT: &str = "host.caller_may_wait";
     /// `device.class`: the class of the device.
     pub const DEVICE_CLASS: &str = "device.class";
+    /// `platform.a11y.`: what the name of each fact of accessibility of the platform starts
+    /// with; the registry reads it to know a rule that reads one of them.
+    pub(crate) const PLATFORM_A11Y_PREFIX: &str = "platform.a11y.";
+    /// `platform.a11y.*`: the family of the facts of accessibility of the platform.
+    pub(crate) const PLATFORM_A11Y: &str = t3dd_base::joined_text!(PLATFORM_A11Y_PREFIX, "*");
     /// `gpu.adapter_count`: the adapters the module `gpu` may open.
     pub const GPU_ADAPTER_COUNT: &str = "gpu.adapter_count";
     /// `gpu.unified_memory`: whether the memory of the adapter open is the processor's.
@@ -424,6 +429,23 @@ pub mod fact_names {
     pub const DISPLAY_ANY_HDR: &str = "display.any_hdr";
     /// `display.any_variable_refresh`: whether a display refreshes at a variable cadence.
     pub const DISPLAY_ANY_VARIABLE_REFRESH: &str = "display.any_variable_refresh";
+}
+
+/// The modules that give facts, as the table of the known facts names them
+/// (`KnownFact::provider`): the settings are under these modules and do not see the constant that
+/// declares each name, so the name is held here once, and the module checks it against its own
+/// declaration (`t3dd_base::named_below!`, `docs/design/reglages.md` amendment 61).
+pub mod fact_providers {
+    /// The module `window`, which gives the facts of the displays; checked by `t3dd_platform`.
+    pub const WINDOW: &str = "window";
+    /// The module `gpu`, which gives the facts of the adapter; checked by `t3dd_gpu`.
+    pub const GPU: &str = "gpu";
+}
+
+// The name `t3dd_alloc`, below the settings, gives a fact it names in a refusal, beside the name
+// of its declaration.
+t3dd_base::named_below! {
+    fact_names::MEMORY_RETURNS_TO_SYSTEM => t3dd_alloc::settings::names::MEMORY_RETURNS_TO_SYSTEM,
 }
 
 /// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
@@ -548,55 +570,107 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
         Means::Neutral,
     ),
     known(fact_names::DEVICE_CLASS, "facade", false, Means::Neutral),
-    known("platform.a11y.*", "facade", true, Means::Neutral),
+    known(fact_names::PLATFORM_A11Y, "facade", true, Means::Neutral),
     // The facts of the displays the module `window` gives (docs/design/presentation.md §3.8).
-    known(fact_names::DISPLAY_COUNT, "window", true, Means::Neutral),
+    known(
+        fact_names::DISPLAY_COUNT,
+        fact_providers::WINDOW,
+        true,
+        Means::Neutral,
+    ),
     known(
         fact_names::DISPLAY_MAX_REFRESH_HZ,
-        "window",
+        fact_providers::WINDOW,
         true,
         Means::Neutral,
     ),
-    known(fact_names::DISPLAY_ANY_HDR, "window", true, Means::Neutral),
+    known(
+        fact_names::DISPLAY_ANY_HDR,
+        fact_providers::WINDOW,
+        true,
+        Means::Neutral,
+    ),
     known(
         fact_names::DISPLAY_ANY_VARIABLE_REFRESH,
-        "window",
+        fact_providers::WINDOW,
         true,
         Means::Neutral,
     ),
+    // No module `audio` is declared yet: the family and the name of the module that will give it
+    // are written here only, the one place, until that module declares them.
     known("audio.device.*", "audio", true, Means::Neutral),
-    known(fact_names::GPU_ADAPTER_COUNT, "gpu", true, Means::Neutral),
-    known(fact_names::GPU_UNIFIED_MEMORY, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_ADAPTER_COUNT,
+        fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::GPU_UNIFIED_MEMORY,
+        fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
     known(
         fact_names::GPU_MEMORY_DEVICE_BYTES,
-        "gpu",
+        fact_providers::GPU,
         true,
         Means::Neutral,
     ),
     known(
         fact_names::GPU_MEMORY_BUDGET_BYTES,
-        "gpu",
+        fact_providers::GPU,
         true,
         Means::MoreIsMore,
     ),
-    known(fact_names::GPU_TILE_BASED, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_TILE_BASED,
+        fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
     known(
         fact_names::GPU_RENDER_PASS_TIER,
-        "gpu",
+        fact_providers::GPU,
         true,
         Means::Neutral,
     ),
-    known(fact_names::GPU_API, "gpu", true, Means::Neutral),
-    known(fact_names::GPU_FAMILY, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_API,
+        fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::GPU_FAMILY,
+        fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
     known(
         fact_names::GPU_QUEUE_ASYNC_NATIVE,
-        "gpu",
+        fact_providers::GPU,
         true,
         Means::Neutral,
     ),
-    known(fact_names::GPU_INDIRECT_LEVEL, "gpu", true, Means::Neutral),
-    known(fact_names::GPU_MESH, "gpu", true, Means::Neutral),
-    known(fact_names::GPU_RAYS, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_INDIRECT_LEVEL,
+        fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::GPU_MESH,
+        fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::GPU_RAYS,
+        fact_providers::GPU,
+        true,
+        Means::Neutral,
+    ),
 ];
 
 const fn known(
@@ -919,7 +993,7 @@ mod tests {
                 known_fact(fact.name).map(|known| known.name),
                 Some(fact.name)
             );
-            assert_eq!(fact.provider, "gpu", "{}", fact.name);
+            assert_eq!(fact.provider, fact_providers::GPU, "{}", fact.name);
             assert!(fact.changes && !fact.names_machine, "{}", fact.name);
             let means = if fact.name == fact_names::GPU_MEMORY_BUDGET_BYTES {
                 Means::MoreIsMore

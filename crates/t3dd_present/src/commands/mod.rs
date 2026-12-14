@@ -9,7 +9,7 @@ pub(crate) use set::{HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED,
 pub(crate) use status::{OutputAsked, OutputStatus};
 pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
 
-#[t3dd_command::command_set(module = "present")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,

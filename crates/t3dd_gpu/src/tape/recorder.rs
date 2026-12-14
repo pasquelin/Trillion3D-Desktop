@@ -554,7 +554,10 @@ impl<'d> PassRecorder<'d> {
         let words = t3dd_base::noise::saturated_u32(bytes.len().div_ceil(WORD_LEN));
         if words > self.device.tapes.push_words {
             return Err(GpuError::OutOfBounds {
-                what: "a block of pushed data, set by gpu.push_data_bytes",
+                what: t3dd_base::joined_text!(
+                    "a block of pushed data, set by ",
+                    crate::GpuPushSettings::PUSH_DATA_BYTES_NAME
+                ),
             });
         }
         let length = t3dd_base::noise::saturated_u32(bytes.len());

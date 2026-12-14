@@ -10,7 +10,7 @@ pub(crate) mod window;
 pub(crate) use set::{SET, TOPICS};
 pub(crate) use window::{STATE_RESOURCE, WINDOW_RESOURCES, WindowState};
 
-#[t3dd_command::command_set(module = "window")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,

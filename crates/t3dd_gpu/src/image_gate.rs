@@ -155,7 +155,11 @@ impl ImageGate {
                 journal!(
                     error,
                     GPU_CHANNEL,
-                    "a task of an image did not leave the gate within gpu.device.close_wait_ms ({} ms): the device is kept until the end of the process ({} closings abandoned)",
+                    t3dd_base::joined_text!(
+                        "a task of an image did not leave the gate within ",
+                        crate::GpuDeviceSettings::CLOSE_WAIT_MS_NAME,
+                        " ({} ms): the device is kept until the end of the process ({} closings abandoned)"
+                    ),
                     self.close_wait_ms,
                     count
                 );

@@ -150,6 +150,21 @@ pub const PROGRESS_PAIRS: &[(&str, &str)] = &[
     ("point", "points"),
 ];
 
+/// Fixed (format): the module `net`, owner of the reserved domain of its name, not yet
+/// declared: the facade takes this constant for the module the roles played with others need,
+/// so that the name is written once.
+pub const NET_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("net");
+
+/// Fixed (format): the module `input`, owner of the reserved domain of its name, which this
+/// crate does not see: the module takes this constant as its name (`t3dd_input::MODULE_NAME`),
+/// so that the name is written once.
+pub const INPUT_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("input");
+
+/// Fixed (format): the module `editor`, owner of the reserved domain of its name, which this
+/// crate does not see: the editor takes this constant as the module of its commands, so that
+/// the name is written once.
+pub const EDITOR_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("editor");
+
 /// The reserved domains and the module each belongs to, word for word and in the order of
 /// the modules of docs/design/core.md §3.2. A reserved domain is taken by its module only.
 pub const RESERVED_DOMAINS: &[(&str, &str)] = &[
@@ -164,13 +179,13 @@ pub const RESERVED_DOMAINS: &[(&str, &str)] = &[
     ("replay", "debug"),
     ("console", "console"),
     ("render", "render"),
-    ("net", "net"),
+    (NET_MODULE.0, NET_MODULE.0),
     ("ui", "ui"),
     ("effects", "effects"),
-    ("input", "input"),
+    (INPUT_MODULE.0, INPUT_MODULE.0),
     ("water", "water"),
     ("traffic", "traffic"),
-    ("editor", "editor"),
+    (EDITOR_MODULE.0, EDITOR_MODULE.0),
 ];
 
 /// The subdomains of the foundation's domain `world` ceded to the module `world` (DEC-218):

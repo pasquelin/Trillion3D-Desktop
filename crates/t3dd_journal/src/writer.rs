@@ -603,7 +603,11 @@ const RECORD_BYTES_WIDE: u64 = RECORD_BYTES as u64;
 static RING_PAST_BUDGET: JournalSite = JournalSite::new(
     JournalLevel::Warning,
     JOURNAL_CHANNEL,
-    "the ring of thread {} holds {} records, the least, past `journal.rings_max_bytes` ({} bytes)",
+    t3dd_base::joined_text!(
+        "the ring of thread {} holds {} records, the least, past `",
+        crate::settings::names::JOURNAL_RINGS_MAX_BYTES,
+        "` ({} bytes)"
+    ),
     file!(),
     line!(),
 );
@@ -612,7 +616,11 @@ static RING_PAST_BUDGET: JournalSite = JournalSite::new(
 static RING_CUT_DOWN: JournalSite = JournalSite::new(
     JournalLevel::Warning,
     JOURNAL_CHANNEL,
-    "the ring of thread {} holds {} records instead of {}: `journal.rings_max_bytes` ({} bytes) is reached",
+    t3dd_base::joined_text!(
+        "the ring of thread {} holds {} records instead of {}: `",
+        crate::settings::names::JOURNAL_RINGS_MAX_BYTES,
+        "` ({} bytes) is reached"
+    ),
     file!(),
     line!(),
 );
