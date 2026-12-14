@@ -190,17 +190,31 @@ pub(crate) struct StateList {
 /// the acceptance of the call, or the `at_ns` it gives.
 const COMMAND_TIME: &str = "command";
 
-/// Fixed (format): the name of each producer, as the commands write it: `platform-<n>` for
-/// the producer `n` of the kit of a console.
+/// Fixed (format): the name of the producer of the handlers of GameController, and of the path
+/// it reads by, as `input.status` writes them: one name for the two.
+const GAME_CONTROLLER: &str = "game_controller";
+/// Fixed (format): the name of the producer of the gamepads.
+const PADS: &str = "pads";
+/// Fixed (format): the name of the producer of the raw input.
+const RAW: &str = "raw";
+/// Fixed (format): the name of the injection by command, its producer and its path: one name for
+/// the two.
+pub(crate) const INJECTION: &str = "injection";
+/// Fixed (format): the start of the name of the producer `n` of the kit of a console,
+/// `platform-<n>`.
+pub(crate) const PLATFORM_PREFIX: &str = "platform-";
+
+/// The name of each producer, as the commands write it: the window producer is named after the
+/// module of the windows that lends its ring; `platform-<n>` for the producer `n` of the kit of a
+/// console.
 fn producer_name(kind: ProducerKind) -> String {
     match kind {
-        // The window producer is named after the module of the windows that lends its ring.
         ProducerKind::Window => t3dd_module::MAIN_THREAD_MODULE.0.to_owned(),
-        ProducerKind::GameController => "game_controller".to_owned(),
-        ProducerKind::Pads => "pads".to_owned(),
-        ProducerKind::Raw => "raw".to_owned(),
-        ProducerKind::Injection => "injection".to_owned(),
-        ProducerKind::Platform(n) => format!("platform-{n}"),
+        ProducerKind::GameController => GAME_CONTROLLER.to_owned(),
+        ProducerKind::Pads => PADS.to_owned(),
+        ProducerKind::Raw => RAW.to_owned(),
+        ProducerKind::Injection => INJECTION.to_owned(),
+        ProducerKind::Platform(n) => format!("{PLATFORM_PREFIX}{n}"),
     }
 }
 
@@ -224,8 +238,8 @@ fn path_name(path: InputPath) -> Option<&'static str> {
         InputPath::Gilrs => Some("gilrs"),
         InputPath::XInput => Some("xinput"),
         InputPath::GameInput => Some("game_input"),
-        InputPath::GameController => Some("game_controller"),
-        InputPath::Injection => Some("injection"),
+        InputPath::GameController => Some(GAME_CONTROLLER),
+        InputPath::Injection => Some(INJECTION),
         InputPath::Platform => None,
     }
 }

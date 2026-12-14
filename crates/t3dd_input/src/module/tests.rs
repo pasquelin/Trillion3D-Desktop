@@ -32,7 +32,9 @@ use t3dd_tasks::test_support::test_scheduler;
 use super::*;
 use crate::commands::INPUT_RESOURCES;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
-use crate::commands::status::{DeviceDetail, DeviceList, InputStatus, StateList};
+use crate::commands::status::{
+    DeviceDetail, DeviceList, INJECTION, InputStatus, PLATFORM_PREFIX, StateList,
+};
 use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
@@ -296,7 +298,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         .filter(|producer| producer.open)
         .map(|producer| producer.producer.as_str())
         .collect();
-    assert_eq!(open, ["injection"]);
+    assert_eq!(open, [INJECTION]);
     // The injected device, and only it when the kind is asked.
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let injected: DeviceList =
@@ -828,9 +830,14 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
             ),
             (9, 7, 2_000, 500)
         );
-        assert!(state.status().producers.iter().all(
-            |producer| producer.producer == "injection" || producer.time_source == "reception"
-        ));
+        assert!(
+            state
+                .status()
+                .producers
+                .iter()
+                .all(|producer| producer.producer == INJECTION
+                    || producer.time_source == "reception")
+        );
         // A motion at the bound before, lowered since, is refused: no clock read.
         let before = f64::from(InputInjectSettings::default().max_motion);
         let refused = inject(&state, vec![simulated("relative", 0, [before, 0.0], None)])
@@ -1058,7 +1065,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let kit = status
         .producers
         .iter()
-        .find(|producer| producer.producer == "platform-0")
+        .find(|producer| producer.producer == format!("{PLATFORM_PREFIX}0"))
         .ok_or("the producer of the kit")?;
     assert!(kit.open);
     assert_eq!(kit.path, "console_pads");
@@ -1409,7 +1416,7 @@ fn handed(rings: &mut InputRings, now: u64) -> Vec<u16> {
 
 /// The status of the injection queue, as `input.status` says it.
 fn injection_line(state: &InputState) -> Outcome<crate::commands::status::ProducerStatusLine> {
-    producer_line(state, "injection")
+    producer_line(state, INJECTION)
 }
 
 #[test]
