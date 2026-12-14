@@ -117,7 +117,7 @@ const CONTROL_WHEN_ALWAYS: &str = "always";
 
 /// The result file: `bench/resultats/P1/prep-commandes-reveil.json` with the default series;
 /// otherwise named after the series run ([`variant_parts`]).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-commandes-reveil.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// What the result file of a measure adds to the published name: nothing with the default series
 /// (in any order); otherwise the series run, in the order of [`SERIES`], so that a measure again
@@ -754,12 +754,7 @@ fn thermal_after(log: &[Value]) -> Vec<Value> {
 
 /// The values of `metric` in a merged series (its samples, one per run for a form at rest).
 fn samples_of(merged: &Value, metric: &str) -> Vec<f64> {
-    merged["samples"][metric]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_f64)
-        .collect()
+    bench_runner::written_numbers(&merged["samples"][metric])
 }
 
 /// A form at rest over its runs: the share of one core each run took, their median, least and
@@ -963,7 +958,7 @@ fn class_beyond_noise(replay: &Paced, control: &Paced, clock_ns: Option<f64>) ->
                 Some(id) => format!("not measured: a wake unseen in {id}"),
                 None => "not measured: its replay is missing".to_owned(),
             });
-    let read = |m: &Value| Some((m["p50"].as_f64()?, m["iqr"].as_f64()?));
+    let read = bench_runner::written_p50_iqr;
     let verdict = match (unseen, read(ours), read(theirs)) {
         (Some(why), _, _) => why,
         (None, Some(a), Some(b)) => bench_runner::noise_gap(a, b, clock_ns)

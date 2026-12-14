@@ -50,7 +50,7 @@ const TARGETED_ARCHITECTURES: [&str; 2] = ["aarch64", "x86_64"];
 
 /// The result file: `bench/resultats/P1/prep-reglages-lecture.json` with the defaults; otherwise
 /// named after the variant (`Settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-reglages-lecture.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 #[derive(Default)]
 struct PrepReading {
@@ -205,7 +205,7 @@ impl PrepReading {
         let name = format!("readers-{readers}");
         let output = context.raw.join(format!("{name}.json"));
         let raw = context.raw.join(format!("{name}-passes.json"));
-        eprintln!("prep-reglages-lecture: {readers} readers");
+        bench_runner::say!("{readers} readers");
         let mut child = Command::new(TIMED_BUILD.program_path(&context.root))
             .args([
                 bench_runner::PARAMS,

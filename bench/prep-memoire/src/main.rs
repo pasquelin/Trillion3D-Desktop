@@ -180,8 +180,8 @@ const ALL_A5_MODES: [&str; 4] = ["idle", "active", MODE_PURGE_ZERO, MODE_NUDGE];
 const PASS_MIX: u64 = 0x2545_F491_4F6C_DD1D;
 
 /// The result of the first measure, and of the complements (`--output` writes elsewhere).
-const FIRST_OUTPUT: &str = "bench/resultats/P1/prep-memoire.json";
-const COMPLEMENTS_OUTPUT: &str = "bench/resultats/P1/prep-memoire-suite.json";
+const FIRST_OUTPUT: &str = bench_runner::result_file!("P1");
+const COMPLEMENTS_OUTPUT: &str = bench_runner::result_file!("P1", "-suite");
 
 /// The candidate of A3 and A4 in a launch of the mode `purge-zero`: the build's allocator and
 /// the suffix of `kernels/src/global.rs` (`PURGE_ZERO_SUFFIX`).
@@ -1551,7 +1551,7 @@ impl Bench for PrepMemoire {
             .map(|v| v.name)
             .collect();
         for variant in variants {
-            eprintln!("prep-memoire: building {}", variant.name);
+            bench_runner::say!("building {}", variant.name);
             let built = CheckedBuild {
                 folder: &kernels,
                 from_root: Some(KERNELS),
@@ -1622,7 +1622,7 @@ impl Bench for PrepMemoire {
                     std::thread::sleep(pause);
                 }
                 after_fresh = launch.fresh;
-                eprintln!("prep-memoire: launch {label}");
+                bench_runner::say!("launch {label}");
                 let mut command = Command::new(program(&context.root, launch.variant));
                 command
                     .arg(bench_runner::PARAMS)
@@ -1654,7 +1654,7 @@ impl Bench for PrepMemoire {
                     Err(e) => e.to_string(),
                 };
                 // Written down; the other launches go on, and the result says what is missing.
-                eprintln!("prep-memoire: the launch {label} failed ({why}); going on");
+                bench_runner::say!("the launch {label} failed ({why}); going on");
                 failed.push(json!({ "launch": entry, "why": why, "params": params_path }));
             }
         }
@@ -1968,10 +1968,10 @@ impl Stats {
             f64::NAN
         };
         Self {
-            median: at(0.5),
-            q1: at(0.25),
-            q3: at(0.75),
-            p99: at(0.99),
+            median: at(bench_runner::MEDIAN),
+            q1: at(bench_runner::LOWER_QUARTILE),
+            q3: at(bench_runner::UPPER_QUARTILE),
+            p99: at(bench_runner::P99),
             min: bucket_value(*first.0, first.1.0),
             max: bucket_value(*last.0, last.1.0),
             count,

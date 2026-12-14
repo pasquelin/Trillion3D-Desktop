@@ -210,14 +210,13 @@ impl Kind for f64 {
 /// them, the rest. Written once here; the result quotes them.
 const ANY_PERCENT: u64 = 70;
 const SUBNORMAL_PERCENT: u64 = 20;
-const ALL_PERCENT: u64 = 100;
 
 fn exactness_set<T: Kind>(count: usize, seed: u64) -> Vec<T> {
     let mut rng = Rng::new(seed, &format!("exactness {}", T::NAME));
     let mut out = T::specials();
     out.truncate(count);
     while out.len() < count {
-        let pick = rng.next_u64() % ALL_PERCENT;
+        let pick = rng.next_u64() % bench_runner::WHOLE_PERCENT;
         let bits = rng.next_u64();
         out.push(if pick < ANY_PERCENT {
             T::any(bits)
@@ -416,13 +415,13 @@ pub fn floats(
     let mut exact = Vec::new();
     let narrow = exactness_set::<f32>(exact_values, seed);
     for name in WRITERS {
-        eprintln!("prep-scene-formats-work: exactness f32 {name}");
+        bench_runner::say!("exactness f32 {name}");
         exact.push(exactness(name, &narrow));
     }
     drop(narrow);
     let wide = exactness_set::<f64>(exact_values, seed);
     for name in WRITERS {
-        eprintln!("prep-scene-formats-work: exactness f64 {name}");
+        bench_runner::say!("exactness f64 {name}");
         exact.push(exactness(name, &wide));
     }
     Ok(json!({
@@ -442,7 +441,7 @@ pub fn floats(
         "exactness_set": {
             "values_per_type": exact_values,
             "special_values_first": "zeros of both signs, ±1, smallest normal, largest finite, epsilon, smallest and largest subnormal, infinities, NaN with and without payload, the neighbours of MAX, MIN_POSITIVE, 1 and 0.1",
-            "then_percent": { "any_bit_pattern": ANY_PERCENT, "subnormal": SUBNORMAL_PERCENT, "scene": ALL_PERCENT - ANY_PERCENT - SUBNORMAL_PERCENT },
+            "then_percent": { "any_bit_pattern": ANY_PERCENT, "subnormal": SUBNORMAL_PERCENT, "scene": bench_runner::WHOLE_PERCENT - ANY_PERCENT - SUBNORMAL_PERCENT },
             "read_back_by": "str::parse of the same type",
         },
         "timings": timings,

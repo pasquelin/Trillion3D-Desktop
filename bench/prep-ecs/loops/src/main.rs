@@ -494,7 +494,7 @@ fn timed(p: &ParamsReader) -> Result<(Value, bool), String> {
     let mut records = Vec::new();
     let mut passed = true;
     for (name, build) in groups(p)? {
-        eprintln!("prep-ecs-loops: {name}");
+        bench_runner::say!("{name}");
         let built = Instant::now();
         let mut cases = build()?;
         let build_seconds = built.elapsed().as_secs_f64();
@@ -530,7 +530,7 @@ fn allocations(p: &ParamsReader) -> Result<(Value, bool), String> {
     let mut records = Vec::new();
     let mut passed = true;
     for (name, build) in groups(p)? {
-        eprintln!("prep-ecs-loops: allocations of {name}");
+        bench_runner::say!("allocations of {name}");
         for mut case in build()? {
             let mut times = vec![Duration::ZERO; case.kernel.metrics().len()];
             case.kernel.run(warmup, &mut times);

@@ -147,7 +147,7 @@ pub fn durable(
     let mut order: Vec<usize> = (0..configs.len()).collect();
     let mut shuffle = Rng::new(order_seed, "order durable");
     for round in 0..warmup_rounds + samples {
-        eprintln!("prep-scene-formats-work: durable round {round}");
+        bench_runner::say!("durable round {round}");
         shuffle.shuffle(&mut order);
         for &k in &order {
             let (_, way, count, size, samples) = &mut configs[k];

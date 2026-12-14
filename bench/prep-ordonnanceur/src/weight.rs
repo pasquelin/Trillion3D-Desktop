@@ -16,11 +16,13 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 /// The witness, relative to the root.
-pub const WITNESS: &str = "bench/prep-ordonnanceur/weight";
+pub const WITNESS: &str = bench_runner::timed_folder!("weight");
 /// Where its copies are built, relative to the root.
-const BUILDS: &str = "target/bench/prep-ordonnanceur-weight";
+const BUILDS: &str = bench_runner::timed_build_folder!("weight");
 /// The program the witness builds.
-const PROGRAM: &str = "prep-ordonnanceur-weight";
+const PROGRAM: &str = bench_runner::timed_program_name!("weight");
+/// Fixed (structure): the build folder of a copy, in its own folder.
+const TARGET: &str = "target";
 /// The files of the witness that a copy needs.
 const FILES: [&str; 3] = ["Cargo.toml", "Cargo.lock", "src/main.rs"];
 /// The three variants of the demand: name, features.
@@ -53,7 +55,7 @@ fn build_args(folder: &Path, features: &str, release: bool) -> Vec<String> {
         "--locked".to_owned(),
         "--offline".to_owned(),
         "--target-dir".to_owned(),
-        folder.join("target").to_string_lossy().into_owned(),
+        folder.join(TARGET).to_string_lossy().into_owned(),
     ];
     if release {
         args.push("--release".to_owned());
@@ -118,7 +120,7 @@ pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
             copy_witness(&context.root, &folder)?;
             let log = |what: &str| context.raw.join(format!("f-{name}-{repeat}-{what}.log"));
             cold[k].push(build(&folder, features, false, &log("cold"))?);
-            let timings = folder.join("target/cargo-timings/cargo-timing.html");
+            let timings = folder.join(TARGET).join("cargo-timings/cargo-timing.html");
             let kept = context
                 .raw
                 .join(format!("f-{name}-{repeat}-cold-timings.html"));
@@ -138,7 +140,7 @@ pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
         copy_witness(&context.root, &folder)?;
         let log = context.raw.join(format!("f-{name}-release.log"));
         let seconds = build(&folder, features, true, &log)?;
-        let program = folder.join("target/release").join(PROGRAM);
+        let program = bench_runner::released_program(&folder.join(TARGET), PROGRAM);
         let bytes = std::fs::metadata(&program)
             .map_err(bench_runner::failed_on(&program))?
             .len();

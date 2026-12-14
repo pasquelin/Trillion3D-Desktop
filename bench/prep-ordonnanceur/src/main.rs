@@ -95,16 +95,18 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepOrdonnanceur::default())
 }
 
-const MAIN_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur.json";
+const MAIN_OUTPUT: &str = bench_runner::result_file!("P1");
+/// The result of the remeasure on a calm machine, and the reference of the speed probe.
+const CALM_OUTPUT: &str = bench_runner::result_file!("P1", "-calme");
 /// What the command of the second half of part E sets before the line of the tool, the low power
 /// mode on: E2 alone, and its own result beside the main one.
 const LOW_POWER_BEFORE: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=E2 ";
-const LOW_POWER_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-basse-consommation.json";
+const LOW_POWER_OUTPUT: &str = bench_runner::result_file!("P1", "-basse-consommation");
 /// What the command of the second pass alone (C4, C5 and D2nd) sets before the line of the tool,
 /// and its own result beside the main one: the main result was measured before it (the demand,
 /// « Seconde passe (2026-11-18) »).
 const SECOND_PASS_BEFORE: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd ";
-const SECOND_PASS_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-tour2.json";
+const SECOND_PASS_OUTPUT: &str = bench_runner::result_file!("P1", "-tour2");
 
 /// What the command of `run` sets or types before the line of the tool
 /// (`bench_runner::launch_line`), and its result. The remeasures before the gate of
@@ -117,21 +119,18 @@ fn run_command(run: Run) -> (&'static str, &'static str) {
         Run::Main => ("", MAIN_OUTPUT),
         Run::LowPower => (LOW_POWER_BEFORE, LOW_POWER_OUTPUT),
         Run::SecondPass => (SECOND_PASS_BEFORE, SECOND_PASS_OUTPUT),
-        Run::Calm => (
-            "T3DD_PREP_ORDONNANCEUR_RUN=calm ",
-            "bench/resultats/P1/prep-ordonnanceur-calme.json",
-        ),
+        Run::Calm => ("T3DD_PREP_ORDONNANCEUR_RUN=calm ", CALM_OUTPUT),
         Run::BridledUtility => (
             "T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility ",
-            "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-utility.json",
+            bench_runner::result_file!("P1", "-bride-au-lancement-utility"),
         ),
         Run::BridledBackground => (
             "T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b ",
-            "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-background.json",
+            bench_runner::result_file!("P1", "-bride-au-lancement-background"),
         ),
         Run::LowPowerOnMains => (
             "T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains ",
-            "bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json",
+            bench_runner::result_file!("P1", "-basse-consommation-secteur"),
         ),
     }
 }
@@ -165,7 +164,7 @@ impl PrepOrdonnanceur {
         if !trial {
             return Err(Stop::Refused(message));
         }
-        eprintln!("prep-ordonnanceur: trial: {message}");
+        bench_runner::say!("trial: {message}");
         Ok(())
     }
 
@@ -215,7 +214,7 @@ impl PrepOrdonnanceur {
         if !trial {
             return Err(Stop::Refused(message.to_owned()));
         }
-        eprintln!("prep-ordonnanceur: trial: {message}");
+        bench_runner::say!("trial: {message}");
         Ok(())
     }
 }
@@ -1101,7 +1100,7 @@ impl Bench for PrepOrdonnanceur {
         // the build.
         let cpu = named_level(&folder, bench_runner::PREPARATORY_CPU_LEVEL)?;
         self.toolchain = cpu.toolchain()?;
-        eprintln!("prep-ordonnanceur: building the probe");
+        bench_runner::say!("building the probe");
         // At the level read, its extensions on exactly as the compiler sets them there, no debug
         // assertions (DEC-148).
         let built = CheckedBuild {
@@ -1143,7 +1142,7 @@ impl Bench for PrepOrdonnanceur {
             if index > 0 {
                 std::thread::sleep(pause);
             }
-            eprintln!("prep-ordonnanceur: part {part}");
+            bench_runner::say!("part {part}");
             let conditions_before = context.machine.conditions();
             let started = Instant::now();
             // What part A gave, read by Aservice and A5.

@@ -40,14 +40,6 @@ use t3dd_tasks::{
     RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault, WorkPlan,
 };
 
-// The word the commands of the benches check their settings with (`bench_runner::WORD_BYTES`)
-// is the word of a fill and of a copy of the crate this program is built against: a measured
-// program that would not hold it does not compile.
-const _: () = assert!(
-    bench_runner::WORD_BYTES == t3dd_gpu::FILL_ALIGN,
-    "bench_runner::WORD_BYTES differs from t3dd_gpu::FILL_ALIGN"
-);
-
 /// Fixed (structure): one plan and one submission per image: the graph runs each node once.
 pub const ONE_PER_IMAGE: u64 = 1;
 /// Fixed (structure): the first number of pass: a pass is numbered from 1, one per band.
@@ -294,6 +286,15 @@ pub fn options_for(parts: u32) -> Result<DeviceOptions, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The word the commands of the benches check their settings with
+    /// (`bench_runner::WORD_BYTES`) is the word of a fill and of a copy of the crate of the
+    /// current tree. Held by a test, which only the current tree builds, never by the program:
+    /// the frame of two builds builds it also against a reference older than `FILL_ALIGN`.
+    #[test]
+    fn the_word_of_the_benches_is_the_word_of_a_fill() {
+        assert_eq!(bench_runner::WORD_BYTES, t3dd_gpu::FILL_ALIGN);
+    }
 
     #[test]
     fn an_image_not_as_asked_is_refused() {

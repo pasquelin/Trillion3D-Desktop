@@ -96,8 +96,7 @@ impl Launch {
     /// The values of `path` in this launch.
     pub(crate) fn values(&self, path: &str) -> Vec<f64> {
         self.path(path)
-            .and_then(|p| p["values"].as_array())
-            .map(|v| v.iter().filter_map(Value::as_f64).collect())
+            .map(|p| crate::written_numbers(&p["values"]))
             .unwrap_or_default()
     }
 

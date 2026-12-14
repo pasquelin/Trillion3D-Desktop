@@ -82,7 +82,7 @@ const TRANSPORT_READ: &str = "the verdicts (a) and (c) read the socket of the Un
 
 /// The result file: `bench/resultats/P1/prep-commandes-socket.json` when every form runs;
 /// otherwise named after the forms run ([`variant_parts`]).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-commandes-socket.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// What the result file of a measure adds to the published name: nothing when every form runs;
 /// otherwise the forms run, in the order of [`FORMS`] (`a` for form A alone), so that a measure

@@ -3,7 +3,7 @@
 //! the lock and the build; one not understood stops the run (exit status 2).
 
 use crate::rules;
-use bench_runner::{Stop, list_items, setting_text};
+use bench_runner::{DERIVED, Stop, list_items, setting_text};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -110,7 +110,7 @@ const RUN_DEFAULTS: [(Run, &str, &str); 2] = [
 
 /// The names `RUN` takes: `auto`, then those of [`RUNS`], taken from it.
 const RUN_NAMES: [&str; RUNS.len() + 1] = {
-    let mut names = ["auto"; RUNS.len() + 1];
+    let mut names = [DERIVED; RUNS.len() + 1];
     let mut index = 0;
     while index < RUNS.len() {
         names[index + 1] = RUNS[index].1;
@@ -204,7 +204,7 @@ pub const LEAST_PACKET_ROOM: u64 = 16;
 const LEAST_SERVICE_SLICES_PER_IMAGE: u32 = 2;
 
 const SETTINGS: [Setting; 95] = [
-    s("RUN", "auto", "auto", Kind::Name(&RUN_NAMES)),
+    s("RUN", DERIVED, DERIVED, Kind::Name(&RUN_NAMES)),
     s(
         "PARTS",
         "A,A5,B,B4,C,D,E,F",
@@ -212,7 +212,7 @@ const SETTINGS: [Setting; 95] = [
         Kind::Names(&PARTS),
     ),
     s("PAUSE_BETWEEN_PARTS_S", "10", "0", Kind::Whole(0)),
-    s("ORDER_SEED", "auto", "auto", Kind::Seed),
+    s("ORDER_SEED", DERIVED, DERIVED, Kind::Seed),
     // A
     s(
         "A_MODES",
@@ -233,11 +233,16 @@ const SETTINGS: [Setting; 95] = [
     s("A_LEAST_SEPARATION", "1.5", "1.5", Kind::Real(1.0, 1e6)),
     s(
         "A_KERNEL",
-        "auto",
-        "auto",
-        Kind::Names(&["auto", "chain", "throughput"]),
+        DERIVED,
+        DERIVED,
+        Kind::Names(&[DERIVED, "chain", "throughput"]),
     ),
-    s("A_SATURATION_THREADS", "auto", "auto", Kind::WholeOrAuto(0)),
+    s(
+        "A_SATURATION_THREADS",
+        DERIVED,
+        DERIVED,
+        Kind::WholeOrAuto(0),
+    ),
     s(
         "A5_BRIDLES",
         "background,utility",
@@ -319,11 +324,11 @@ const SETTINGS: [Setting; 95] = [
         "10",
         Kind::WholeIn(0, 60_000),
     ),
-    s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
+    s("PROBE_LOAD_THREADS", DERIVED, DERIVED, Kind::WholeOrAuto(1)),
     s(
         "PROBE_REFERENCE_RESULT",
-        "bench/resultats/P1/prep-ordonnanceur-calme.json",
-        "bench/resultats/P1/prep-ordonnanceur-calme.json",
+        crate::CALM_OUTPUT,
+        crate::CALM_OUTPUT,
         Kind::Path,
     ),
     // B
@@ -363,7 +368,7 @@ const SETTINGS: [Setting; 95] = [
     s("B4_SPREAD_FACTOR", "4", "4", Kind::Real(1.0, 1e6)),
     s("B4_FALLBACK_PERCENTILE", "10", "10", Kind::Real(0.0, 100.0)),
     s("B4_ASLEEP_US", "50", "50", Kind::Whole(1)),
-    s("B4_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
+    s("B4_LOAD_THREADS", DERIVED, DERIVED, Kind::WholeOrAuto(1)),
     s("B4_LOAD_SETTLE_MS", "1000", "100", Kind::Whole(0)),
     s("B4_LOAD_LIMIT_S", "600", "60", Kind::Whole(1)),
     s("FRAME_RATE", "120", "120", Kind::Real(1.0, 1e4)),
@@ -449,8 +454,8 @@ const SETTINGS: [Setting; 95] = [
     s("F_REPEATS", "5", "1", Kind::Whole(1)),
     s(
         "E2_MAIN_RESULT",
-        "bench/resultats/P1/prep-ordonnanceur.json",
-        "bench/resultats/P1/prep-ordonnanceur.json",
+        crate::MAIN_OUTPUT,
+        crate::MAIN_OUTPUT,
         Kind::Path,
     ),
 ];
@@ -619,7 +624,7 @@ fn parts_of(run: Run) -> &'static str {
 /// The main run left to `auto` keeps the parts asked.
 fn run_whole(p: &Params) -> Result<(), Stop> {
     let run = p.run();
-    if run == Run::Main && p.text("RUN") == "auto" {
+    if run == Run::Main && p.text("RUN") == DERIVED {
         return Ok(());
     }
     let parts = p.names("PARTS");
@@ -703,14 +708,14 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             ))),
         },
         Kind::WholeOrAuto(least) => {
-            if text == "auto" {
-                let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+            if text == DERIVED {
+                let threads = bench_runner::pair::units().unwrap_or(1);
                 return Ok(threads.to_string());
             }
             Ok(whole(text, least)?.to_string())
         }
         Kind::Seed => {
-            if text == "auto" {
+            if text == DERIVED {
                 // The clock: any number will do, the result writes it.
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

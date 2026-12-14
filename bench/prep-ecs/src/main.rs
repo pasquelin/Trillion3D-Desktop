@@ -558,7 +558,7 @@ impl PrepEcs {
         let params_file = context.raw.join(format!("{name}.params.json"));
         let output = context.raw.join(format!("{name}.json"));
         bench_runner::write_json(&params_file, params).map_err(Stop::Failed)?;
-        eprintln!("prep-ecs: launch {name}");
+        bench_runner::say!("launch {name}");
         let status = Command::new(program(&context.root, variant))
             .arg(bench_runner::PARAMS)
             .arg(&params_file)
@@ -583,7 +583,7 @@ impl Bench for PrepEcs {
 
     fn default_output(&self) -> &'static str {
         // The second round (DEC-128): the first result stays as it is.
-        "bench/resultats/P1/prep-ecs-tour2.json"
+        bench_runner::result_file!("P1", "-tour2")
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -645,7 +645,7 @@ impl Bench for PrepEcs {
         let level = bench_runner::read_before(&self.level, bench_runner::THE_CPU_LEVEL)?;
         self.toolchain = level.toolchain()?;
         for variant in self.variants()? {
-            eprintln!("prep-ecs: building {}", variant.name);
+            bench_runner::say!("building {}", variant.name);
             let built = CheckedBuild {
                 folder: &loops,
                 from_root: Some(LOOPS),
@@ -659,7 +659,7 @@ impl Bench for PrepEcs {
             self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": built.replay, "compiled": built.compiled }));
         }
         if self.params()?.wants("D") {
-            eprintln!("prep-ecs: preparing part D");
+            bench_runner::say!("preparing part D");
             derive::prepare(root, &self.params()?.derive)?;
         }
         Ok(())

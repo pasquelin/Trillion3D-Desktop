@@ -91,7 +91,7 @@ fn generate(dir: &Path, sizes: &[usize], seed: u64) -> Result<Value, String> {
     std::fs::create_dir_all(dir).map_err(bench_runner::io_failed_on(dir))?;
     let mut out = Vec::new();
     for &n in sizes {
-        eprintln!("prep-scene-formats-work: generating {n} objects");
+        bench_runner::say!("generating {n} objects");
         let scene = data::generate(n, seed);
         let expected = scene.checksum();
         let mut bytes = serde_json::Map::new();

@@ -38,8 +38,7 @@ fn compiled() -> Value {
     let mut compiled = bench_runner::build_description();
     compiled["target_features"]["rcpc"] = json!(cfg!(target_feature = "rcpc"));
     compiled["target_features"]["lse"] = json!(cfg!(target_feature = "lse"));
-    compiled["available_parallelism"] =
-        json!(std::thread::available_parallelism().map(usize::from).ok());
+    compiled["available_parallelism"] = json!(bench_runner::pair::units());
     compiled["own_line_bytes"] = json!(forms::LINE_ALIGNMENT);
     compiled
 }
@@ -229,8 +228,8 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
         }
         for k in rng.order(list.len()) {
             let (form, writer) = list[k];
-            eprintln!(
-                "prep-reglages-lecture-timed: {} readers, round {}/{}: {} under {}",
+            bench_runner::say!(
+                "{} readers, round {}/{}: {} under {}",
                 asked.readers,
                 round + 1,
                 asked.rounds,

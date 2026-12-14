@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The folder of the crate, relative to the root.
-pub const PROJECT: &str = "bench/prep-ecs/derive";
+pub const PROJECT: &str = bench_runner::timed_folder!("derive");
 /// Where its copies are built, relative to the root (under `target/`, ignored by git).
-pub const WORK: &str = "target/bench/prep-ecs-derive";
+pub const WORK: &str = bench_runner::timed_build_folder!("derive");
 
 /// The options of the crate: the name of the case, the feature (empty: none).
 pub const OPTIONS: [(&str, &str); 4] = [
@@ -206,7 +206,7 @@ pub fn run(root: &Path, raw: &Path, settings: &Settings) -> Result<Value, Stop> 
             if target.exists() {
                 std::fs::remove_dir_all(&target).map_err(bench_runner::failed_on(&target))?;
             }
-            eprintln!("prep-ecs: part D, {option}, repeat {repeat}: cold build");
+            bench_runner::say!("part D, {option}, repeat {repeat}: cold build");
             let cold = timed_build(
                 &folder,
                 feature,
@@ -214,7 +214,7 @@ pub fn run(root: &Path, raw: &Path, settings: &Settings) -> Result<Value, Stop> 
             )?;
             mark += 1;
             write_source(&folder, settings, mark)?;
-            eprintln!("prep-ecs: part D, {option}, repeat {repeat}: incremental build");
+            bench_runner::say!("part D, {option}, repeat {repeat}: incremental build");
             let incremental = timed_build(
                 &folder,
                 feature,

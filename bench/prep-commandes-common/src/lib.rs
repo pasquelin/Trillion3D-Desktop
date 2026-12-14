@@ -15,6 +15,10 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The folder of the echo server, relative to the root: a copy of the leaves of
+/// `prep-commandes-compilation` takes it, at its place beside them.
+pub const ECHO_FOLDER: &str = bench_runner::timed_folder!("echo");
+
 /// The setting of the CPU level at which every measured program is built in release; unset or
 /// empty, the level of the machine, read by `bench_runner::machine_cpu` (DEC-105, DEC-148:
 /// nothing of a machine is written in a bench).
@@ -591,12 +595,7 @@ pub fn summarised(series: &Value) -> Value {
         .collect();
     let mut metrics = Map::new();
     for (metric, values) in series["samples"].as_object().into_iter().flatten() {
-        let mut numbers: Vec<f64> = values
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_f64)
-            .collect();
+        let mut numbers: Vec<f64> = bench_runner::written_numbers(values);
         metrics.insert(metric.clone(), summary(&mut numbers));
     }
     out.insert("metrics".into(), Value::Object(metrics));

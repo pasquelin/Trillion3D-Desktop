@@ -269,10 +269,9 @@ pub fn launch_line(name: &str) -> String {
 }
 
 /// Fixed (format): the bytes of the word of four bytes the benches of `t3dd_gpu` fill and copy: a
-/// band fills one, and a copy of buffer holds whole ones (`FILL_ALIGN` of `t3dd_gpu`, which their
-/// measured programs hold equal to this one when they compile, against the crate they are built
-/// with: `bench/timed-gpu`); the command, which never links the crate, checks its settings with
-/// it.
+/// band fills one, and a copy of buffer holds whole ones (`FILL_ALIGN` of `t3dd_gpu`, which a test of
+/// `bench/timed-gpu` holds equal to this one, against the crate of the current tree); the
+/// command, which never links the crate, checks its settings with it.
 pub const WORD_BYTES: u64 = 4;
 
 /// Fixed (structure): the folder of the benches, under the root of the repository: the one of
@@ -695,6 +694,22 @@ pub const NOT_ALLOWED: &str = "0";
 /// `<name>: <message>`: how a tool that runs the bench finds that line among the others.
 pub const AFTER_THE_NAME: &str = ": ";
 
+/// Writes a line of progress on the error output, `<package>: <text>` ([`AFTER_THE_NAME`]), the
+/// package whose crate writes the macro naming itself (`env!("CARGO_PKG_NAME")`) and `text`
+/// written as `format!` writes it: the one writing of the head of such a line, for a bench and
+/// for the programs it measures.
+#[macro_export]
+macro_rules! say {
+    ($($text:tt)+) => {
+        eprintln!(
+            "{}{}{}",
+            env!("CARGO_PKG_NAME"),
+            $crate::AFTER_THE_NAME,
+            format_args!($($text)+)
+        )
+    };
+}
+
 /// The option of a bench that makes its run a trial.
 pub const TRIAL_OPTION: &str = "--trial";
 
@@ -816,11 +831,33 @@ macro_rules! timed_program {
     };
 }
 
+/// The result file of the bench whose crate writes the macro, relative to the root of the
+/// repository: `bench/resultats/<site>/<bench><end>.json` ([`RESULTS`]), `site` the folder of its
+/// building site (`"P1"`), `end` what names one of its results apart (`"-tour2"`; none by
+/// default), the bench named by its package (`env!("CARGO_PKG_NAME")`). The one writing of it, in
+/// a constant (`concat!`).
+#[macro_export]
+macro_rules! result_file {
+    ($site:literal) => {
+        $crate::result_file!($site, "")
+    };
+    ($site:literal, $end:literal) => {
+        concat!(
+            "bench/resultats/",
+            $site,
+            "/",
+            env!("CARGO_PKG_NAME"),
+            $end,
+            ".json"
+        )
+    };
+}
+
 /// The folder of the timed program `part` (a text written in the source) of the bench whose crate
-/// writes the macro, relative to the root of the repository: `bench/<bench>/<part>`
-/// ([`BENCH_FOLDER`]), the bench named by its package (`env!("CARGO_PKG_NAME")`). The one writing
-/// of it, in a constant (`concat!`), for [`timed_program!`] and the frame of a bench of two
-/// builds (`pair::Frame`).
+/// writes the macro, or any other folder or file of the bench (a witness, its data), relative to
+/// the root of the repository: `bench/<bench>/<part>` ([`BENCH_FOLDER`]), the bench named by its
+/// package (`env!("CARGO_PKG_NAME")`). The one writing of it, in a constant (`concat!`), for
+/// [`timed_program!`], the frame of a bench of two builds (`pair::Frame`) and the benches.
 #[macro_export]
 macro_rules! timed_folder {
     ($part:literal) => {
@@ -4126,12 +4163,16 @@ pub fn derived_or_whole(name: &str) -> Result<Option<u64>, Stop> {
     }
 }
 
+/// Fixed (math): the quantile of the 10th percentile ([`quantile`]).
+pub const P10: f64 = 0.1;
 /// Fixed (math): the quantile of the median, the 50th percentile ([`quantile`]).
 pub const MEDIAN: f64 = 0.5;
 /// Fixed (math): the quantile of the lower quartile.
 pub const LOWER_QUARTILE: f64 = 0.25;
 /// Fixed (math): the quantile of the upper quartile.
 pub const UPPER_QUARTILE: f64 = 0.75;
+/// Fixed (math): the quantile of the 90th percentile.
+pub const P90: f64 = 0.9;
 /// Fixed (math): the quantile of the 95th percentile.
 pub const P95: f64 = 0.95;
 /// Fixed (math): the quantile of the 99th percentile.
@@ -4159,7 +4200,28 @@ pub fn median_iqr(sorted: &[f64]) -> (f64, f64) {
 /// The median and the interquartile range a summary writes (its fields `median` and `iqr`, as
 /// [`spread`] writes them), when it holds both as numbers: the one reading of them.
 pub fn written_median_iqr(summary: &Value) -> Option<(f64, f64)> {
-    Some((summary["median"].as_f64()?, summary["iqr"].as_f64()?))
+    written_with_iqr(summary, "median")
+}
+
+/// The median and the interquartile range a summary writes under the keys `p50` and `iqr`, when
+/// it holds both as numbers: the one reading of them.
+pub fn written_p50_iqr(summary: &Value) -> Option<(f64, f64)> {
+    written_with_iqr(summary, "p50")
+}
+
+/// The numbers of the list `list` a result writes, in its order, what is not a number left out;
+/// none when it is not a list: the one reading of such a list.
+pub fn written_numbers(list: &Value) -> Vec<f64> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect()
+}
+
+/// The figure under `key` and the interquartile range `iqr` of `summary`, both numbers.
+fn written_with_iqr(summary: &Value, key: &str) -> Option<(f64, f64)> {
+    Some((summary[key].as_f64()?, summary["iqr"].as_f64()?))
 }
 
 /// The spread of `samples`: median, quartiles, interquartile range, 95th percentile, extremes and
@@ -4495,7 +4557,8 @@ mod tests {
         assert_eq!(at(false, &listing_unread, &calm).len(), 1);
     }
 
-    /// The names of a timed program are those of its bench, under the folders of the tooling.
+    /// The names of a timed program and of a result file are those of their bench, under the
+    /// folders of the tooling.
     #[test]
     fn a_timed_program_is_named_after_its_bench() {
         let timed: TimedProgram<'static> = crate::timed_program!("timed", &[]);
@@ -4504,6 +4567,14 @@ mod tests {
         assert_eq!(timed.build_folder, format!("{BENCH_TARGET}/{bench}-timed"));
         assert_eq!(timed.program, format!("{bench}-timed"));
         assert_eq!(timed.bench, bench);
+        assert_eq!(
+            crate::result_file!("P1"),
+            format!("{RESULTS}/P1/{bench}.json")
+        );
+        assert_eq!(
+            crate::result_file!("P1", "-x"),
+            format!("{RESULTS}/P1/{bench}-x.json")
+        );
     }
 
     /// A run folder made marked removes the marked run folders of the bench left behind, and

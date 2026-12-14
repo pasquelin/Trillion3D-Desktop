@@ -66,7 +66,7 @@ pub fn measure(cases: Vec<Case>, p: Protocol) -> Result<Vec<Value>, String> {
         cases.into_iter().map(|c| (c.about, c.timed)).unzip();
     let mut passes = Vec::with_capacity(timed.len());
     for case in &mut timed {
-        eprintln!("prep-reglages-formats-work: calibrating {}", case.id);
+        bench_runner::say!("calibrating {}", case.id);
         passes.push(calibrate(case, p.sample)?);
     }
     let order = Rng::new(p.order_seed, "order").into_split_mix();

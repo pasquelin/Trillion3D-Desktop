@@ -58,7 +58,7 @@ const RECORDED_PACKAGES: [&str; 8] = [
 
 /// The result file: `bench/resultats/P1/prep-frame-attente.json` with the defaults; otherwise
 /// named after the variant (`Settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-frame-attente.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 #[derive(Default)]
 struct PrepFrame {

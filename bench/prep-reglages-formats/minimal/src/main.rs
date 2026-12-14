@@ -111,13 +111,13 @@ fn run(folder: &Path) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let Some(folder) = std::env::args_os().nth(1) else {
-        eprintln!("usage: prep-reglages-formats-minimal <folder>");
+        eprintln!("usage: {} <folder>", env!("CARGO_PKG_NAME"));
         return ExitCode::from(2);
     };
     match run(Path::new(&folder)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("prep-reglages-formats-minimal: {message}");
+            eprintln!("{}: {message}", env!("CARGO_PKG_NAME"));
             ExitCode::FAILURE
         }
     }

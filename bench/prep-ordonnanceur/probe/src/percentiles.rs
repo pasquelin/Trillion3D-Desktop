@@ -1,18 +1,18 @@
 //! The percentiles every summary of the bench writes, in their order, which the probe and the
 //! command write the same way (`#[path]`): written once.
 
-use bench_runner::{LOWER_QUARTILE, MEDIAN, P99, P999, UPPER_QUARTILE};
+use bench_runner::{LOWER_QUARTILE, MEDIAN, P10, P90, P99, P999, UPPER_QUARTILE};
 use core::ops::Sub;
 use serde_json::{Map, Value};
 
 /// Fixed (format): each percentile of a summary with its key, in the order a result writes them:
 /// p10, the first quartile, the median, the third quartile, p90, p99 and p99.9.
 const PERCENTILES: [(&str, f64); 7] = [
-    ("p10", 0.10),
+    ("p10", P10),
     ("q1", LOWER_QUARTILE),
     ("p50", MEDIAN),
     ("q3", UPPER_QUARTILE),
-    ("p90", 0.90),
+    ("p90", P90),
     ("p99", P99),
     ("p999", P999),
 ];

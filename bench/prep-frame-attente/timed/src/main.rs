@@ -53,8 +53,7 @@ fn compiled() -> Value {
         "native_accuracy_ns": sleeper.native_accuracy_ns(),
         "spin_strategy": format!("{:?}", sleeper.spin_strategy()),
     });
-    compiled["available_parallelism"] =
-        json!(std::thread::available_parallelism().map(usize::from).ok());
+    compiled["available_parallelism"] = json!(bench_runner::pair::units());
     compiled
 }
 

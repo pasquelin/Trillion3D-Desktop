@@ -46,7 +46,7 @@ const PART_PROGRAMS: [(&str, &str); 3] = [("T1", "cost"), ("T2", "drift"), ("T3"
 /// The result file: `bench/resultats/P1/prep-temps-rationnel.json` with every part; otherwise
 /// named after the parts run and the coverage settings that differ from their defaults
 /// (`settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-temps-rationnel.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 #[derive(Default)]
 struct PrepTime {
@@ -98,7 +98,7 @@ fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop
     let Some((_, timed_part)) = PART_PROGRAMS.iter().find(|(p, _)| *p == part) else {
         return Err(Stop::Failed(bench_runner::unknown("part", part)));
     };
-    eprintln!("prep-temps-rationnel: part {part}");
+    bench_runner::say!("part {part}");
     let read = bench_runner::printed_json(
         &format!("{TIMED_PROGRAM} part {part}"),
         &mut TIMED_BUILD.part_command(&context.root, timed_part, params),

@@ -30,10 +30,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// The folder the editor is built into, relative to the root.
-const BUILD_FOLDER: &str = "target/bench/editeur-interface-locale-editor";
+const BUILD_FOLDER: &str = bench_runner::timed_build_folder!("editor");
 
 /// The result of a measure.
-const OUTPUT: &str = "bench/resultats/P3b/editeur-interface-locale.json";
+const OUTPUT: &str = bench_runner::result_file!("P3b");
 
 /// Setting default (bench.editeur_interface_locale.seconds): 10 s a launch, the time of C-6. Read
 /// from `T3DD_EDITEUR_INTERFACE_LOCALE_SECONDS`.

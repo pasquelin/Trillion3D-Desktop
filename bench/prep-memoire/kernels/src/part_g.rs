@@ -137,7 +137,7 @@ impl Outcome {
         // NaN when the window holds no such packet: a failed reading, never a zero.
         let per_write = |packets: &Histogram| {
             packets
-                .quantile(0.5)
+                .quantile(bench_runner::MEDIAN)
                 .map_or(f64::NAN, |ns| ns / window.packet as f64)
         };
         for (name, packets) in [("write_ns", &w.packets), (MADE_WRITE, &w.made_packets)] {

@@ -519,10 +519,7 @@ pub fn run(p: &ParamsReader) -> Result<Value, String> {
     let mut cases = Vec::new();
     for &rate in &curve_rates {
         for &seconds in &durations {
-            eprintln!(
-                "prep-pistes-timed: round trip at {} over {seconds} s",
-                rate.text()
-            );
+            bench_runner::say!("round trip at {} over {seconds} s", rate.text());
             // Every kind, so that every field of a key is written and read.
             let shape = Shape::draw(curves, keys, CaseKind::Mixed, rate, seconds, seed)?;
             let w = Forms::of(shape);

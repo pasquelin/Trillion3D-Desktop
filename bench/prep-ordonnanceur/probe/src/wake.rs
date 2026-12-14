@@ -20,7 +20,7 @@ use crate::platform::{self, Class};
 use crate::stats::{allocations, clock_overhead, now_ns, summary, summary_u64, to_u64};
 use bench_runner::SplitMix64;
 use bench_runner::arguments::Args;
-use bench_runner::quantile;
+use bench_runner::{MEDIAN, P90, quantile};
 use crossbeam_utils::sync::{Parker, Unparker};
 use serde_json::{Value, json};
 use std::hint::spin_loop;
@@ -442,8 +442,8 @@ pub fn calibrate(args: &Args) -> Result<Value, String> {
     let mut as_real: Vec<f64> = wakes.iter().map(|w| *w as f64).collect();
     // Sorts `as_real`, which the quantiles below read.
     let figures = summary(&mut as_real);
-    let median = quantile(&as_real, 0.5);
-    let p90 = quantile(&as_real, 0.9);
+    let median = quantile(&as_real, MEDIAN);
+    let p90 = quantile(&as_real, P90);
     let fallback = quantile(&as_real, fallback_percentile / 100.0);
     let used_fallback = p90 > spread_factor * median;
     let value = if used_fallback { fallback } else { median };

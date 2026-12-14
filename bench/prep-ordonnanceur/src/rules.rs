@@ -10,8 +10,9 @@
 use crate::mixes::{FRAME_ALONE, MIX_BACKGROUND, MIX_UTILITY};
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use bench_runner::{
-    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, MEDIAN, ONE_STEP_FACTOR, P999, Stop, noise_gap,
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, MEDIAN, ONE_STEP_FACTOR, P90, P999, Stop, noise_gap,
     noise_gap_of_means, noise_iqrs, noise_rule_text_with_the_clock, noise_threshold, quantile,
+    written_p50_iqr,
 };
 use serde_json::{Map, Value, json};
 
@@ -494,14 +495,11 @@ fn service_class(a: &Value) -> Value {
     let medians = |run: &Value| -> Value {
         run["roles"]["frame"]["thread_p50_iterations_per_second"].clone()
     };
-    let frame = |run: &Value| {
-        let of_threads = medians(run);
-        (of_threads["p50"].as_f64(), of_threads["iqr"].as_f64())
-    };
-    let (Some(m_alone), Some(i_alone)) = frame(alone) else {
+    let frame = |run: &Value| written_p50_iqr(&medians(run));
+    let Some((m_alone, i_alone)) = frame(alone) else {
         return not_measured(&format!("the {FRAME_ALONE} run lacks its figures"));
     };
-    let (Some(m_with), Some(i_with)) = frame(with_utility) else {
+    let Some((m_with, i_with)) = frame(with_utility) else {
         return not_measured(&format!("the {MIX_UTILITY} run lacks its figures"));
     };
     let slowdown = 1.0 - m_with / m_alone;
@@ -534,8 +532,8 @@ fn service_class(a: &Value) -> Value {
     };
     let background = pair(MIX_BACKGROUND).map(|(alone_b, with_b)| {
         let progress = with_b["roles"]["service"]["least_slices_per_second"].as_f64();
-        let (m_a, _) = frame(alone_b);
-        let (m_b, _) = frame(with_b);
+        // The medians alone: an interquartile range missing does not keep the slowdown unread.
+        let (m_a, m_b) = (medians(alone_b)["p50"].as_f64(), medians(with_b)["p50"].as_f64());
         json!({
             "posed": posed(alone_b) && posed(with_b),
             "least_slices_per_second_of_a_service_thread": progress,
@@ -704,7 +702,7 @@ fn service_series(s: &Value) -> Value {
     let mut service = Vec::new();
     let mut read = Vec::new();
     let mut unposed = Vec::new();
-    let of = |v: &Value| (v["p50"].as_f64(), v["iqr"].as_f64());
+    let of = written_p50_iqr;
     for kind in SERVICE_SERIES {
         let Some(run) = runs.iter().find(|r| r["service_series"] == kind) else {
             return not_measured(&format!("Aservice has no series {kind}"));
@@ -713,11 +711,10 @@ fn service_series(s: &Value) -> Value {
             unposed.push(kind);
         }
         let roles = &run["roles"];
-        let (Some(fm), Some(fi)) = of(&roles["frame"]["thread_p50_iterations_per_second"]) else {
+        let Some((fm, fi)) = of(&roles["frame"]["thread_p50_iterations_per_second"]) else {
             return not_measured(&format!("the series {kind} lacks its frame figures"));
         };
-        let (Some(sm), Some(si)) =
-            of(&roles["service"]["thread_iterations_per_second_of_the_measure"])
+        let Some((sm, si)) = of(&roles["service"]["thread_iterations_per_second_of_the_measure"])
         else {
             return not_measured(&format!("the series {kind} lacks its service figures"));
         };
@@ -1445,7 +1442,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
                 "max": found.last(),
             },
             "median_value_minus_b1_median_ns": by_sleep(&b1_medians, |m| median - m),
-            "duration_ms": { "p50": quantile(&durations, MEDIAN), "p90": quantile(&durations, 0.9), "max": durations.last() },
+            "duration_ms": { "p50": quantile(&durations, MEDIAN), "p90": quantile(&durations, P90), "max": durations.last() },
             "fallback_percentile_minus_b1_ns": p10_gap,
         })
     };
@@ -1623,10 +1620,8 @@ fn methods_read(
     b1_iqr: Option<f64>,
     [back_ok, short_ok]: [bool; 2],
 ) -> Value {
-    let figures = |x: &Value| (x["value_ns"]["p50"].as_f64(), x["value_ns"]["iqr"].as_f64());
-    let ((Some(b), Some(bi)), (Some(s), Some(si)), Some(m)) =
-        (figures(back), figures(short), b1_median)
-    else {
+    let figures = |x: &Value| written_p50_iqr(&x["value_ns"]);
+    let (Some((b, bi)), Some((s, si)), Some(m)) = (figures(back), figures(short), b1_median) else {
         return json!({
             "dec_130": "not read: a method, or B1's median, is missing",
             "dec_130_rule": dec_130_calibration_rule(),
@@ -2281,8 +2276,7 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
         if is_broken(s) {
             return None;
         }
-        let frame = &s["frame_ns"];
-        Some((frame["p50"].as_f64()?, frame["iqr"].as_f64()?))
+        written_p50_iqr(&s["frame_ns"])
     };
     for b in C4_RULE_BLOCKS {
         let of_size = |s: &&Value, queue: &str| {

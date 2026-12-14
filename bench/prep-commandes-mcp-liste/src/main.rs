@@ -118,7 +118,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         ));
     }
     if let Some(warning) = order_warning(runs, servers.len()) {
-        eprintln!("prep-commandes-mcp-liste: {warning}");
+        bench_runner::say!("{warning}");
     }
     Ok(Params {
         servers,
@@ -198,7 +198,7 @@ fn words(p: &Params, scratch: &Path, requests: u64, run: u64, output: &Path) -> 
 
 impl Bench for PrepCommandesMcpListe {
     bench_runner::bench_identity! {
-        default_output: "bench/resultats/P1/prep-commandes-mcp-liste.json",
+        default_output: bench_runner::result_file!("P1"),
         programs: &[TIMED.program],
     }
 

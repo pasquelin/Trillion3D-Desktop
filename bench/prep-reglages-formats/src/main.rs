@@ -87,8 +87,8 @@ const VARIANTS: [Variant; 3] = [
 const WORK: &str = WORK_PROGRAM.folder;
 const PROGRAM: &str = WORK_PROGRAM.program;
 /// The minimal program of F5 and F6, and the files of the root its copy takes.
-const MINIMAL: &str = "bench/prep-reglages-formats/minimal";
-const MINIMAL_PROGRAM: &str = "prep-reglages-formats-minimal";
+const MINIMAL: &str = bench_runner::timed_folder!("minimal");
+const MINIMAL_PROGRAM: &str = bench_runner::timed_program_name!("minimal");
 const ROOT_FILES: [&str; 2] = ["rust-toolchain.toml", REPOSITORY_CARGO_CONFIG];
 /// The programs the bench runs, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[PROGRAM, MINIMAL_PROGRAM];
@@ -131,7 +131,7 @@ const BASES: [(&str, Option<&str>); 2] = [
 ];
 
 /// The least samples of a measure of build times; those of a measure of reading,
-/// `bench_runner::LEAST_SAMPLES` (the demand: median and p95 of 30; the noise rule needs
+/// `bench_runner::least_samples` (the demand: median and p95 of 30; the noise rule needs
 /// quartiles).
 const LEAST_BUILD_SAMPLES: u64 = 5;
 
@@ -424,7 +424,7 @@ impl PrepReglagesFormats {
         for (set, features) in SIZE_SETS {
             let mut of_set = json!({ "set": set, "features": features });
             for (base, common) in BASES {
-                eprintln!("prep-reglages-formats: F6, release build of {set}, {base}");
+                bench_runner::say!("F6, release build of {set}, {base}");
                 let features = with_option(features, common);
                 timed_build(&copy, &minimal_build_args(&features, true, &target))?;
                 let bytes = std::fs::metadata(&program)
@@ -492,7 +492,7 @@ impl PrepReglagesFormats {
         let rounds = p.build_warmup + p.build_samples;
         let mut conditions_after_rounds = Vec::new();
         for round in 0..rounds {
-            eprintln!("prep-reglages-formats: F5, round {} of {rounds}", round + 1);
+            bench_runner::say!("F5, round {} of {rounds}", round + 1);
             draw.shuffle(&mut order);
             for &k in &order {
                 let (set, features, file) = BUILD_SETS[k];
@@ -589,7 +589,7 @@ fn resolved_versions(folder: &Path) -> Result<Value, Stop> {
 
 impl Bench for PrepReglagesFormats {
     bench_runner::bench_identity! {
-        default_output: "bench/resultats/P1/prep-reglages-formats.json",
+        default_output: bench_runner::result_file!("P1"),
         programs: MEASURED_PROGRAMS,
     }
 
@@ -635,10 +635,7 @@ impl Bench for PrepReglagesFormats {
         let cpu = named_level(&work, bench_runner::PREPARATORY_CPU_LEVEL)?;
         let mut replays = Replays::default();
         for variant in &VARIANTS {
-            eprintln!(
-                "prep-reglages-formats: building the measured program, {}",
-                variant.name
-            );
+            bench_runner::say!("building the measured program, {}", variant.name);
             let built = CheckedBuild {
                 folder: &work,
                 from_root: Some(WORK),
@@ -713,10 +710,7 @@ impl Bench for PrepReglagesFormats {
             let samples = bench_runner::share_of_run(p.samples, p.runs, run);
             for k in bench_runner::variant_order(VARIANTS.len(), run as usize) {
                 let variant = &VARIANTS[k];
-                eprintln!(
-                    "prep-reglages-formats: F1 to F4, run {run}, {}",
-                    variant.name
-                );
+                bench_runner::say!("F1 to F4, run {run}, {}", variant.name);
                 let output = context.raw.join(format!("{}-run{run}.json", variant.name));
                 let status = bench_runner::add_part(
                     &mut Command::new(work_program(&context.root, variant)),

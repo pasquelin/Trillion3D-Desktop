@@ -64,9 +64,9 @@ use std::process::ExitCode;
 const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
 const INTENTIONS_SETTING: &str = "T3DD_PREP_RECHERCHE_INTENTIONS";
-const DEFAULT_INTENTIONS: &str = "bench/prep-commandes-recherche/data/intentions.tsv";
+const DEFAULT_INTENTIONS: &str = bench_runner::timed_folder!("data/intentions.tsv");
 const SUMMARIES_SETTING: &str = "T3DD_PREP_RECHERCHE_SUMMARIES";
-const DEFAULT_SUMMARIES: &str = "bench/prep-commandes-recherche/data/summaries.tsv";
+const DEFAULT_SUMMARIES: &str = bench_runner::timed_folder!("data/summaries.tsv");
 const SYNONYMS_SETTING: &str = "T3DD_PREP_RECHERCHE_SYNONYMS";
 const DESIGNS_SETTING: &str = "T3DD_PREP_RECHERCHE_DESIGNS";
 /// The seven designs of P1 (`docs/plan/P1-coeur.md`), whose command tables are the real
@@ -118,8 +118,7 @@ const NO_TABLE: &str = "blocked: no table of synonyms is given (T3DD_PREP_RECHER
      written yet. Given one, these parts run with no other change";
 
 /// The result file: the published name with the defaults, a variant's otherwise.
-static OUTPUT: VariantOutput =
-    VariantOutput::new("bench/resultats/P1/prep-commandes-recherche.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// The series the measured program times, the catalogue it searches being the synthetic one with
 /// the summaries: without and with the synonyms.
@@ -657,7 +656,7 @@ fn engine_search_part() -> Value {
 fn synonyms_cost(series: &[Value], step: Option<f64>) -> Value {
     let metric = |id: &str| common::metric(series, id, "search_ns");
     let (plain, expanded) = (metric(PLAIN_SERIES), metric(SYNONYMS_SERIES));
-    let read = |m: &Value| Some((m["p50"].as_f64()?, m["iqr"].as_f64()?));
+    let read = bench_runner::written_p50_iqr;
     let verdict = match (read(plain), read(expanded)) {
         (Some(a), Some(b)) => json!(
             noise_gap(a, b, step).words("without the synonyms faster", "with the synonyms faster")

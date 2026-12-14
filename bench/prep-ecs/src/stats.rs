@@ -201,12 +201,7 @@ pub fn summarise(cases: &mut [Value], clock_step_ns: Option<f64>) {
     for case in cases {
         let fewest_passes = fewest_passes(&case["passes_per_sample"]);
         for metric in case["metrics"].as_array_mut().into_iter().flatten() {
-            let samples: Vec<f64> = metric["samples_ns_per_unit"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_f64)
-                .collect();
+            let samples: Vec<f64> = bench_runner::written_numbers(&metric["samples_ns_per_unit"]);
             let tick = clock_tick(
                 clock_step_ns,
                 fewest_passes,
@@ -1220,12 +1215,7 @@ pub fn q_ecs9(memory: &[Value]) -> Value {
     let table: Map<String, Value> = by
         .into_iter()
         .map(|(c, l)| {
-            let samples: Vec<f64> = l
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_f64)
-                .collect();
+            let samples: Vec<f64> = bench_runner::written_numbers(&l);
             (
                 c,
                 json!({ "bytes_per_entity": summary(&samples), "samples": samples }),

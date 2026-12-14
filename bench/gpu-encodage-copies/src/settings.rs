@@ -86,8 +86,8 @@ pub const DEFAULT_PARTS: u64 = 1;
 /// copy, whose cost on the card stays far under its encoding.
 pub const DEFAULT_COPY_BYTES: u64 = 256;
 /// Setting bound (bench.gpu_copies.copy_bytes): one word at least, four bytes; a copy holds
-/// whole words (`bench_runner::WORD_BYTES`, which the measured program holds equal to
-/// `FILL_ALIGN` of `t3dd_gpu` when it compiles).
+/// whole words (`bench_runner::WORD_BYTES`, which a test of `bench/timed-gpu` holds equal
+/// to `FILL_ALIGN` of `t3dd_gpu`).
 pub const LEAST_COPY_BYTES: u64 = bench_runner::WORD_BYTES;
 /// Setting default (bench.gpu_copies.row_texels): the texels of one row copied, 64 (256 bytes of
 /// `Rgba8Unorm`), the size of a copy of buffer.

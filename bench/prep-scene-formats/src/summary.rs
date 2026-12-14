@@ -119,12 +119,7 @@ fn compared(question: &str, a: &Entry, b: &Entry) -> Option<(Value, Gap)> {
 }
 
 fn samples_of(timing: &Value, key: &str) -> Vec<f64> {
-    timing[key]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_f64)
-        .collect()
+    bench_runner::written_numbers(&timing[key])
 }
 
 /// The bytes of each form at each size, from the generation.

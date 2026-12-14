@@ -32,7 +32,7 @@ use crate::platform::{self, Class};
 use crate::stats::{clock_step, summary, to_u64, two_groups};
 use crate::throttle;
 use bench_runner::arguments::Args;
-use bench_runner::{MEDIAN, SplitMix64, quantile};
+use bench_runner::{MEDIAN, P10, SplitMix64, quantile};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::Barrier;
@@ -974,7 +974,7 @@ fn thread_figures(
     let mut rates: Vec<f64> = thread.slices.iter().map(|s| rate(*s)).collect();
     // `summary` sorts the rates, which the two quantiles read.
     let speeds = summary(&mut rates);
-    let (p10, p50) = (quantile(&rates, 0.10), quantile(&rates, 0.50));
+    let (p10, p50) = (quantile(&rates, P10), quantile(&rates, MEDIAN));
     let interrupted_slices = thread
         .slices
         .iter()

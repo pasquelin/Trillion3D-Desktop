@@ -226,18 +226,15 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         ));
     }
     let (merge_threads, merge_threads_from) =
-        match setting_text("T3DD_PREP_SCENE_FORMATS_MERGE_THREADS")?.as_deref() {
-            None | Some(bench_runner::DERIVED) => (
+        match bench_runner::derived_or_whole("T3DD_PREP_SCENE_FORMATS_MERGE_THREADS")? {
+            None => (
                 bench_runner::pair::units().unwrap_or(1),
                 format!(
                     "{}: std::thread::available_parallelism",
                     bench_runner::DERIVED
                 ),
             ),
-            Some(_) => (
-                whole_setting("T3DD_PREP_SCENE_FORMATS_MERGE_THREADS", 1, 1)?,
-                "set".to_owned(),
-            ),
+            Some(threads) => (threads, "set".to_owned()),
         };
     Ok(Params {
         parts,
@@ -442,7 +439,7 @@ impl Runner<'_> {
 
 impl Bench for PrepSceneFormats {
     bench_runner::bench_identity! {
-        default_output: "bench/resultats/P1/prep-scene-formats.json",
+        default_output: bench_runner::result_file!("P1"),
         programs: &[PROGRAM],
     }
 
@@ -508,7 +505,7 @@ impl Bench for PrepSceneFormats {
         self.toolchain = cpu.toolchain()?;
         let variants: Vec<&Variant> = self.params()?.variants().collect();
         for variant in variants {
-            eprintln!("prep-scene-formats: building {}", variant.name);
+            bench_runner::say!("building {}", variant.name);
             let built = CheckedBuild {
                 folder: &work,
                 from_root: Some(WORK),

@@ -24,8 +24,9 @@ pub const ONE_CORE_PERCENT: u64 = WHOLE_PERCENT;
 /// the same setting.
 pub const LEAST_LOAD_LIMIT_PERCENT: u64 = 1;
 
-/// The word that asks, in place of a number, for a value read on the machine: the rule in the
-/// setting of the load limit; a count of the machine in a setting of a bench (DEC-148).
+/// The word that asks, in place of a value, for one read on the machine or chosen by the bench
+/// itself: the rule in the setting of the load limit; a count of the machine in a setting of a
+/// bench (DEC-148); a seed, a run or a mode the bench chooses.
 pub const DERIVED: &str = "auto";
 
 /// The logical cores of each level of cores of a machine, the fastest level first; empty when
@@ -550,8 +551,10 @@ mod tests {
             );
             return;
         }
-        let parallelism = std::thread::available_parallelism().map(|n| n.get() as u64);
-        assert!(parallelism.is_ok_and(|n| n <= total), "{levels:?}");
+        assert!(
+            crate::pair::units().is_some_and(|n| n <= total),
+            "{levels:?}"
+        );
         assert!(load_limit_rule(&levels.logical_cores) >= ONE_CORE_PERCENT);
     }
 }

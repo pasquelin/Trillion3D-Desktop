@@ -54,12 +54,7 @@ fn cases(group: &Value, curves: f64, clock_step_ns: Option<f64>, period_ns: f64)
         .into_iter()
         .flatten()
         .map(|c| {
-            let per_pass: Vec<f64> = c["samples_ns_per_pass"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_f64)
-                .collect();
+            let per_pass: Vec<f64> = bench_runner::written_numbers(&c["samples_ns_per_pass"]);
             let per_curve: Vec<f64> = per_pass.iter().map(|ns| ns / curves).collect();
             let passes = c["passes_per_sample"].as_f64().unwrap_or(1.0);
             let mut per_image = spread(&per_pass);

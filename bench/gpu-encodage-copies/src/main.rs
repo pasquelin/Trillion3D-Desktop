@@ -38,7 +38,7 @@ use std::process::ExitCode;
 /// The result file: `bench/resultats/P2/gpu-encodage-copies.json` with the defaults; otherwise
 /// named after the shapes played and the settings that change the figures
 /// (`settings::read`, `variant`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P2/gpu-encodage-copies.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P2"));
 
 struct GpuCopies {
     /// The settings read and the two builds, the frame's.
@@ -62,6 +62,13 @@ fn main() -> ExitCode {
 
 /// What the design names that this run does not measure (DEC-142, DEC-148), each said and why.
 fn designed_not_measured_here() -> Vec<Value> {
+    // Not measured by default only: a run that sets its setting measures it.
+    let mut parts = bench_runner::case_not_measured(
+        "an encoding in several parts on the threads of the machine",
+        "one part by default, the cost per command without the threads of a machine (DEC-148); \
+         a run sets T3DD_GPU_COPIES_PARTS, named apart",
+    );
+    parts["status"] = json!("not measured by default");
     vec![
         bench_runner::case_not_measured(
             "the attachments of a render pass (line 1 (c), the reading of `is_ready` of \
@@ -76,13 +83,7 @@ fn designed_not_measured_here() -> Vec<Value> {
             "the design names two commands for this bench; each other command finds its \
                     resources by the same `named`, `buffer` and `texture` of the realization",
         ),
-        // Not measured by default only: a run that sets its setting measures it.
-        json!({
-            "case": "an encoding in several parts on the threads of the machine",
-            "status": "not measured by default",
-            "why": "one part by default, the cost per command without the threads of a machine \
-                    (DEC-148); a run sets T3DD_GPU_COPIES_PARTS, named apart",
-        }),
+        parts,
         bench_runner::case_not_measured(
             "another backend than Metal (Vulkan, D3D12)",
             "the lines measured are the realization of Metal and its boundary; the other \

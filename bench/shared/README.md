@@ -648,9 +648,15 @@ amendement 52) :
   réglages lus. `timed_program!(partie, paquets)` écrit le programme mesuré d'un banc
   (`bench/<banc>/<partie>`, `target/bench/<banc>-<partie>`, `<banc>-<partie>`), chaque nom par sa
   macro (`timed_folder!`, `timed_build_folder!`, `timed_program_name!`), que prennent aussi le
-  `Frame` d'un banc à deux bâtis, `timed_build!` de `prep-commandes-common` pour ses builds et le
-  dossier du build WebAssembly de `prep-pistes` ; un programme mesuré se nomme par
-  `env!("CARGO_PKG_NAME")`. `TimedProgram::part_command(racine, partie, réglages)` lance une
+  `Frame` d'un banc à deux bâtis, `timed_build!` de `prep-commandes-common` pour ses builds, le
+  dossier du build WebAssembly de `prep-pistes`, les témoins et les données d'un banc (le
+  témoin de `prep-ordonnanceur`, le crate de `prep-ecs/derive`, le programme minimal de
+  `prep-reglages-formats`, les feuilles de `prep-commandes-compilation`, le serveur d'écho,
+  `ECHO_FOLDER` de `prep-commandes-common`, les données de `prep-commandes-recherche`) et le
+  build de l'éditeur des bancs de l'éditeur ; un programme mesuré se nomme par
+  `env!("CARGO_PKG_NAME")`. `result_file!(chantier)` et `result_file!(chantier, fin)` écrivent le
+  fichier de résultat d'un banc (`bench/resultats/<chantier>/<banc><fin>.json`), `say!(…)` la
+  tête d'une ligne de progrès (`<paquet>: …`), d'un banc comme d'un programme mesuré. `TimedProgram::part_command(racine, partie, réglages)` lance une
   partie du programme bâti ; `add_part(commande, partie, réglages)` ajoute la partie et ses
   réglages à toute autre commande (une variante, un programme sous un lanceur). `preparatory_cpu_level!` écrit `PREPARATORY_CPU_LEVEL` en texte, pour
   un nom de variante qui en est tiré (`prep-maths`).
@@ -659,15 +665,17 @@ amendement 52) :
   intervalle interquartile), `LEAST_P99_SAMPLES` (100 : une valeur au moins au-delà d'un 99ᵉ
   centile ; la borne des lots d'un banc à deux bâtis et des séries des bancs de commandes) ;
   `quartiles(triées)` et `median_iqr(triées)` (les trois quartiles, la médiane et l'écart
-  interquartile, une seule lecture pour tous les résumés) ; `derived_or_whole(réglage)` (« auto »
-  ou un entier d'un au moins).
+  interquartile, une seule lecture pour tous les résumés) ; `written_median_iqr(résumé)` et
+  `written_p50_iqr(résumé)` (la médiane et l'écart interquartile qu'un résumé écrit, sous
+  `median` ou sous `p50`), `written_numbers(liste)` (les nombres d'une liste d'un résultat) ;
+  `derived_or_whole(réglage)` (« auto » ou un entier d'un au moins).
 - **Les mots des résultats et des lancements** : `NOT_MEASURED` (« not measured », l'ancien
   `GAP_NOT_MEASURED`), `BLOCKED_HERE`, `THE_LAUNCH`, `DERIVED` (« auto » : une valeur lue sur la
-  machine), `PARAMS`, `OUTPUT_OPTION`, `PART_OPTION`, `DESCRIBE_OPTION`, `CARGO`,
+  machine ou choisie par le banc), `PARAMS`, `OUTPUT_OPTION`, `PART_OPTION`, `DESCRIBE_OPTION`, `CARGO`,
   `PREPARATORY_CPU_LEVEL` (le niveau que nomment les demandes des bancs préparatoires),
   `GAME_RELEASE`, `PINNED_DEV`, `REPOSITORY_CARGO_CONFIG`, `WORD_BYTES` (le mot des bancs de
-  `t3dd_gpu`, que `bench/timed-gpu` tient égal à `FILL_ALIGN` de `t3dd_gpu` dès sa
-  compilation), `MEDIAN`, `LOWER_QUARTILE`, `UPPER_QUARTILE`, `P95`, `P99`, `P999`, `WHOLE_PERCENT`, `SECONDS_PER_DAY`, `SECONDS_PER_HOUR`,
+  `t3dd_gpu`, qu'un essai de `bench/timed-gpu` tient égal à `FILL_ALIGN` de `t3dd_gpu`, sur
+  l'arbre courant seul), `P10`, `MEDIAN`, `LOWER_QUARTILE`, `UPPER_QUARTILE`, `P90`, `P95`, `P99`, `P999`, `WHOLE_PERCENT`, `SECONDS_PER_DAY`, `SECONDS_PER_HOUR`,
   `SECONDS_PER_MINUTE` ; `case_not_measured(cas, pourquoi)` et `machine_blocked_here(machine,
   pourquoi)` (ce que le design nomme et que ce lancement ne mesure pas).
 - **Les refus** : `unknown(sorte, nom)` et `unknown_among(sorte, nom, connus)` (« unknown part

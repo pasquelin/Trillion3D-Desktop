@@ -67,10 +67,9 @@ const LEAVES: [&str; 17] = [
     "d-schemars",
 ];
 
-/// The folders a copy takes, relative to the root: the leaves, and the echo server the
-/// host-side leaves use; their relative places are kept.
-const LEAVES_FOLDER: &str = "bench/prep-commandes-compilation/leaves";
-const ECHO_FOLDER: &str = "bench/prep-commandes-common/echo";
+/// The folder of the leaves, relative to the root, which a copy takes with the echo server the
+/// host-side leaves use ([`common::ECHO_FOLDER`]); their relative places are kept.
+const LEAVES_FOLDER: &str = bench_runner::timed_folder!("leaves");
 
 /// The target and the CPU levels of the builds, read once with the settings.
 struct Levels {
@@ -220,7 +219,7 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
         2,
     )?;
     if let Some(warning) = trials_warning(trials, rule_min_trials) {
-        eprintln!("prep-commandes-compilation: {warning}");
+        bench_runner::say!("{warning}");
     }
     Ok(Params {
         leaves,
@@ -409,7 +408,10 @@ fn trial(
         std::fs::remove_dir_all(&copy).map_err(bench_runner::failed_on(&copy))?;
     }
     copy_tree(&context.root.join(LEAVES_FOLDER), &copy.join(LEAVES_FOLDER))?;
-    copy_tree(&context.root.join(ECHO_FOLDER), &copy.join(ECHO_FOLDER))?;
+    copy_tree(
+        &context.root.join(common::ECHO_FOLDER),
+        &copy.join(common::ECHO_FOLDER),
+    )?;
     let toolchain = context.root.join(TOOLCHAIN_FILE);
     std::fs::copy(&toolchain, copy.join(TOOLCHAIN_FILE))
         .map_err(bench_runner::failed_on(&toolchain))?;
@@ -561,7 +563,7 @@ fn stats(values: &[f64]) -> Value {
 
 impl Bench for PrepCommandesCompilation {
     bench_runner::bench_identity! {
-        default_output: "bench/resultats/P1/prep-commandes-compilation.json",
+        default_output: bench_runner::result_file!("P1"),
         programs: &[],
     }
 

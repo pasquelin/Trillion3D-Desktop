@@ -257,7 +257,7 @@ pub fn interleave(
     for round in 0..rounds {
         for k in shuffle.order(cases.len()) {
             let (record, job) = &mut cases[k];
-            eprintln!("prep-memoire-kernels: round {round}: {}", record.id);
+            bench_runner::say!("round {round}: {}", record.id);
             job(record, round)?;
         }
     }

@@ -103,7 +103,7 @@ const RECORDED_PACKAGES: [&str; 6] = [
 
 /// The result file: `bench/resultats/P1/prep-pistes.json` with the default parts; otherwise
 /// named after them (`Settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-pistes.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// The part `wasm`, when asked: built and run, or blocked and why.
 enum Wasm {
@@ -307,7 +307,7 @@ impl Bench for PrepPistes {
             let missing = wasm_blocked(&timed, s);
             Some(if missing.is_empty() {
                 let target = &s.wasm_target;
-                eprintln!("prep-pistes: building the timed program for {target}");
+                bench_runner::say!("building the timed program for {target}");
                 bench_runner::logged_cargo(
                     &timed,
                     &wasm_build_args(target),
@@ -331,7 +331,7 @@ impl Bench for PrepPistes {
                 }
             } else {
                 let why: Vec<&str> = missing.iter().map(|m| m.why.as_str()).collect();
-                eprintln!("prep-pistes: the part wasm is blocked: {}", why.join("; "));
+                bench_runner::say!("the part wasm is blocked: {}", why.join("; "));
                 Wasm::Blocked(missing)
             })
         };
@@ -345,12 +345,12 @@ impl Bench for PrepPistes {
         let (mut evaluate, mut roundtrip, mut wasm) = (Value::Null, Value::Null, Value::Null);
         let mut conditions = Map::new();
         if s.runs("evaluate") {
-            eprintln!("prep-pistes: part evaluate");
+            bench_runner::say!("part evaluate");
             evaluate = rules::evaluate(&self.run_part(context, "evaluate", &s.evaluate())?, period);
             conditions.insert("evaluate".into(), context.machine.conditions());
         }
         if s.runs("roundtrip") {
-            eprintln!("prep-pistes: part roundtrip");
+            bench_runner::say!("part roundtrip");
             roundtrip = rules::roundtrip(&self.run_part(context, "roundtrip", &s.roundtrip())?);
             conditions.insert("roundtrip".into(), context.machine.conditions());
         }

@@ -319,6 +319,12 @@ fn corrected_cost(s: &Value) -> Option<f64> {
     f(&s["waker_cost_lowest_mean_less_clock_ns"])
 }
 
+/// The corrected cost of a series of part B ([`corrected_cost`]) and the interquartile range of
+/// its calls: the two figures Q-W3 and Q-W4 compare by the rule on means.
+fn corrected_cost_iqr(s: &Value) -> Option<(f64, f64)> {
+    Some((corrected_cost(s)?, f(&s["waker_cost_ns"]["iqr"])?))
+}
+
 /// The share of the calls the corrected cost keeps, as the notes of Q-W3 and Q-W4 write it: the
 /// share part B ran with, or "not measured" when part B did not run, as for the clock's tick.
 fn kept_share(b: &Value) -> String {
@@ -466,10 +472,7 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
         gate_missed("cost_awake_at_most_50_ns", b1.cost_awake, b1f.cost_awake),
     ];
     let flags: Vec<&Value> = all.iter().copied().filter(|s| s["wake"] == "B1F").collect();
-    let per_round = |s: &Value| {
-        let read = &s["latency_p99_per_round"];
-        Some((f(&read["median"])?, f(&read["iqr"])?))
-    };
+    let per_round = |s: &Value| bench_runner::written_median_iqr(&s["latency_p99_per_round"]);
     let latencies: Vec<(Value, Option<bool>)> = flags
         .iter()
         .filter(|s| s["conductor"] == "asleep")
@@ -492,7 +495,7 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
             )
         })
         .collect();
-    let cost = |x: &Value| Some((corrected_cost(x)?, f(&x["waker_cost_ns"]["iqr"])?));
+    let cost = corrected_cost_iqr;
     let costs: Vec<(Value, Option<bool>)> = flags
         .iter()
         .map(|s| {
@@ -612,7 +615,7 @@ fn q_w4(b: &Value) -> Value {
         };
         // The one corrected cost of a series, the one Q-W3 reads: a preemption does not turn the
         // verdict.
-        let read = |x: &Value| Some((corrected_cost(x)?, f(&x["waker_cost_ns"]["iqr"])?));
+        let read = corrected_cost_iqr;
         let verdict = match (read(b1), read(s)) {
             (Some(one), Some(other)) => json!(means_verdict(one, other)),
             _ => Value::Null,
@@ -854,7 +857,7 @@ fn tally(counts: &mut serde_json::Map<String, Value>, verdict: &str) {
 /// A series in the class critical against the same series in the class unset, by the noise rule
 /// on the median delays and the step of the clock of the launch.
 fn class_verdict(posed: &Value, unposed: &Value, tick: Option<f64>) -> &'static str {
-    let read = |s: &Value| Some((f(&s["p50"])?, f(&s["iqr"])?));
+    let read = bench_runner::written_p50_iqr;
     match (read(posed), read(unposed)) {
         (Some(a), Some(b)) => {
             bench_runner::noise_gap(a, b, tick).words("lower in critical", "higher in critical")

@@ -3,7 +3,7 @@
 //! step of the clock it reads are bench/shared's (`quantile`, `mean`, `noise_gap`,
 //! `clock_step_ns`).
 
-use bench_runner::{P99, P999, mean, quantile, quartiles};
+use bench_runner::{P90, P99, P999, mean, quantile, quartiles};
 use serde_json::{Value, json};
 
 /// The summary of durations in nanoseconds: count, mean, p50, p90, p99, p99.9, maximum, and
@@ -23,7 +23,7 @@ pub fn summary(sorted: &[f64]) -> Value {
         "count": sorted.len(),
         "mean": mean(sorted),
         "p50": p50,
-        "p90": q(0.9),
+        "p90": q(P90),
         "p99": q(P99),
         "p99_9": q(P999),
         "max": sorted.last().copied().unwrap_or(f64::NAN),

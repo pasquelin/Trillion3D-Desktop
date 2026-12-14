@@ -149,9 +149,10 @@ impl Drop for Spawned {
     }
 }
 
-/// The number of logical cores the system gives this process.
-pub fn logical_cores() -> usize {
-    thread::available_parallelism().map_or(1, usize::from)
+/// The number of logical cores the system gives this process ([`bench_runner::pair::units`]), one
+/// when unread.
+pub fn logical_cores() -> u64 {
+    bench_runner::pair::units().unwrap_or(1)
 }
 
 /// Load threads that occupy cores with pure computation: an arithmetic chain on registers, no

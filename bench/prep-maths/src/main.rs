@@ -125,16 +125,16 @@ const LOOP_NAMES: [&str; 12] = [
 /// the method of trillion3d-math (DEC-123). A test checks it is one of `LOOP_NAMES`.
 const ROTATION_LOOP: &str = "M4-rotate";
 /// The result file of a measure of every loop.
-const FULL_OUTPUT: &str = "bench/resultats/P1/prep-maths.json";
+const FULL_OUTPUT: &str = bench_runner::result_file!("P1");
 /// The result file of a measure of some loops only, by the loops measured: so that it never
 /// takes the place of the full result. The rotation of a series of vectors by `wide` (DEC-123)
 /// is measured alone.
 const PARTIAL_OUTPUTS: [(&[&str], &str); 1] = [(
     &[ROTATION_LOOP],
-    "bench/resultats/P1/prep-maths-rotation.json",
+    bench_runner::result_file!("P1", "-rotation"),
 )];
 /// The result file of a measure of any other part of the loops.
-const OTHER_PARTIAL_OUTPUT: &str = "bench/resultats/P1/prep-maths-partial.json";
+const OTHER_PARTIAL_OUTPUT: &str = bench_runner::result_file!("P1", "-partial");
 
 /// The program the bench runs and measures, as `ps` names it.
 const KERNELS_PROGRAM: &str = KERNELS_BUILD.program;
@@ -429,7 +429,7 @@ impl Bench for PrepMaths {
         let mut replays = Replays::default();
         for (&variant, &rank) in variants.iter().zip(&ranks) {
             let cpu = &levels[rank];
-            eprintln!("prep-maths: building {}", variant.name);
+            bench_runner::say!("building {}", variant.name);
             let built = CheckedBuild {
                 folder: &kernels,
                 from_root: Some(KERNELS),
@@ -622,12 +622,8 @@ fn timings_mut(result: &mut Value) -> impl Iterator<Item = &mut Value> {
 /// The statistics of every timing of `result`, over all its samples.
 fn summarise(result: &mut Value) {
     for timing in timings_mut(result) {
-        let mut samples: Vec<f64> = timing["samples_ns_per_element"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_f64)
-            .collect();
+        let mut samples: Vec<f64> =
+            bench_runner::written_numbers(&timing["samples_ns_per_element"]);
         samples.sort_by(f64::total_cmp);
         if samples.is_empty() {
             continue;

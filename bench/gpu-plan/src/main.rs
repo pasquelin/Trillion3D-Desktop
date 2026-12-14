@@ -34,7 +34,7 @@ use std::process::ExitCode;
 
 /// The result file: `bench/resultats/P2/gpu-plan.json` with the defaults; otherwise named after
 /// the shapes played and the settings that change the figures (`settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P2/gpu-plan.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P2"));
 
 struct GpuPlan {
     /// The settings read and the two builds, the frame's.

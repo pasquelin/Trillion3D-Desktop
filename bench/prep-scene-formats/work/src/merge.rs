@@ -395,7 +395,7 @@ pub fn merge(p: &Params) -> Result<Value, String> {
                             break;
                         }
                         if number.is_multiple_of(100) {
-                            eprintln!("prep-scene-formats-work: merge trial {number}/{}", p.trials);
+                            bench_runner::say!("merge trial {number}/{}", p.trials);
                         }
                         trial(p, number, &dir, &mut tallies)?;
                     }

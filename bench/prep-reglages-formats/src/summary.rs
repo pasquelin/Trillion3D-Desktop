@@ -70,12 +70,7 @@ pub fn statistics(samples: &[f64]) -> Value {
 /// The statistics of every case of a merged build: per pass, and per value of the file.
 pub fn summarise(result: &mut Value) {
     for case in result["cases"].as_array_mut().into_iter().flatten() {
-        let samples: Vec<f64> = case["samples_ns_per_pass"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_f64)
-            .collect();
+        let samples: Vec<f64> = bench_runner::written_numbers(&case["samples_ns_per_pass"]);
         let stats = statistics(&samples);
         if let (Some(median), Some(values)) = (stats["median"].as_f64(), case["values"].as_f64()) {
             case["ns_per_value_median"] = json!(median / values);

@@ -181,9 +181,9 @@ impl Counts {
     /// `warmup`, `executions`, in that order.
     pub fn differing(&self) -> [(&'static str, u64, u64); COUNTS] {
         [
-            ("lots", self.lots, self.default_lots),
+            (LOTS_KEY, self.lots, self.default_lots),
             ("warmup", self.warmup_lots, self.default_warmup_lots),
-            ("executions", self.executions, DEFAULT_EXECUTIONS),
+            (EXECUTIONS_KEY, self.executions, DEFAULT_EXECUTIONS),
         ]
     }
 
@@ -207,7 +207,7 @@ impl Counts {
     pub fn write_defaults(&self, defaults: &mut Value) {
         defaults[LOTS_KEY] = json!(self.default_lots);
         defaults[WARMUP_LOTS_KEY] = json!(self.default_warmup_lots);
-        defaults["executions"] = json!(DEFAULT_EXECUTIONS);
+        defaults[EXECUTIONS_KEY] = json!(DEFAULT_EXECUTIONS);
     }
 }
 
@@ -218,6 +218,9 @@ const COUNTS: usize = 3;
 const LOTS_KEY: &str = "lots";
 /// Fixed (format): the key of the lots of warm-up, the same way.
 const WARMUP_LOTS_KEY: &str = "warmup_lots";
+/// Fixed (format): the name of the launches in the defaults of a result and among the counts
+/// that differ from them.
+const EXECUTIONS_KEY: &str = "executions";
 
 /// The lots kept and the lots of warm-up a measured program reads from its settings `params`, in
 /// that order, as [`Counts::write_params`] writes them: the one reading of them for every measured

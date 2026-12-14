@@ -161,7 +161,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     );
     values.insert(
         "available_parallelism".to_owned(),
-        json!(std::thread::available_parallelism().map_or(0, |n| n.get())),
+        json!(bench_runner::pair::units().unwrap_or(0)),
     );
     values.insert("energy".to_owned(), platform::energy());
 

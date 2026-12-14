@@ -268,12 +268,12 @@ impl Part {
     /// Its published result file, played with its defaults.
     pub const fn published(self) -> &'static str {
         match self {
-            Part::Fire => "bench/resultats/P1/ordonnanceur-tir.json",
-            Part::Bound => "bench/resultats/P1/ordonnanceur-lies.json",
-            Part::Grain => "bench/resultats/P1/ordonnanceur-grain.json",
-            Part::Steal => "bench/resultats/P1/ordonnanceur-vol.json",
-            Part::Retake => "bench/resultats/P1/ordonnanceur-reprise-poseurs.json",
-            Part::TaskEnd => "bench/resultats/P1/ordonnanceur-reprise.json",
+            Part::Fire => bench_runner::result_file!("P1", "-tir"),
+            Part::Bound => bench_runner::result_file!("P1", "-lies"),
+            Part::Grain => bench_runner::result_file!("P1", "-grain"),
+            Part::Steal => bench_runner::result_file!("P1", "-vol"),
+            Part::Retake => bench_runner::result_file!("P1", "-reprise-poseurs"),
+            Part::TaskEnd => bench_runner::result_file!("P1", "-reprise"),
         }
     }
 

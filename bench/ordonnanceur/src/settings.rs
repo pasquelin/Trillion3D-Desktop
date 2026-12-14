@@ -106,7 +106,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         &text("sysctl", &["-n", CHIP_NAME_KEY]),
     );
     if let Some(warning) = cycle["warning"].as_str() {
-        eprintln!("ordonnanceur: warning: {warning}");
+        bench_runner::say!("warning: {warning}");
     }
     let control_named = setting_text(CONTROL)?;
 

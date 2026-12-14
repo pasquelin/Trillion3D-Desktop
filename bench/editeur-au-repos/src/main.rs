@@ -20,10 +20,10 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 /// The folder the editor is built into, relative to the root.
-const BUILD_FOLDER: &str = "target/bench/editeur-au-repos-editor";
+const BUILD_FOLDER: &str = bench_runner::timed_build_folder!("editor");
 
 /// The result of a measure.
-const OUTPUT: &str = "bench/resultats/P3b/editeur-au-repos.json";
+const OUTPUT: &str = bench_runner::result_file!("P3b");
 
 /// Setting default (bench.editeur_au_repos.settle_s): 10 s, the opening done and the first images
 /// shown before the rest is measured (the opening takes under a second; the readout's last wake

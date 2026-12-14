@@ -226,13 +226,18 @@ fn play_on(
 /// clock read once, outside any lot.
 pub fn run(params: &ParamsReader) -> Result<Value, String> {
     let paths = common::paths_of(params, Path::ALL, Path::name)?;
+    let timers = params.whole_u32("timers")?;
+    let rounds = params.whole("rounds")?;
+    let period_ns = params.whole("period_ns")?;
+    let tolerance_ns = params.whole("tolerance_ns")?;
+    let (lots, warmup_lots) = bench_runner::pair::read_lots(params)?;
     let fire = Fire {
-        timers: params.whole_u32("timers")?,
-        rounds: params.whole("rounds")?,
-        period_ns: params.whole("period_ns")?,
-        tolerance_ns: params.whole("tolerance_ns")?,
-        lots: params.whole("lots")?,
-        warmup_lots: params.whole("warmup_lots")?,
+        timers,
+        rounds,
+        period_ns,
+        tolerance_ns,
+        lots,
+        warmup_lots,
         pump_budget_ns: params.whole("pump_budget_ns")?,
     };
     let changes = common::clock_step_changes(params)?;
