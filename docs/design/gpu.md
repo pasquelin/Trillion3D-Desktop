@@ -8525,6 +8525,13 @@ latence de plus. Le statut et le bloc « Validation » ne changent pas.
 | 4 | **Fautes posées, l'essai tombe** (chacune posée à la main puis retirée) : le veilleur ne pose rien (aucun point de service) ; la condition « aucune échéance posée » (aucun point de service sous l'échéance d'une minute) ; l'échéance ramenée à chaque tour qui voit une image (aucune servie pendant les images) ; posée à chaque tour, image ou non (jamais calme ensuite) ; posée à deux fois le délai ; posée seulement à un tour avec image sur deux ; l'image d'un tour sur deux qui en voit une ignorée (l'échéance glisse d'une image) ; un sommeil d'une seconde avec une échéance posée ; une échéance posée au tour qui suit chaque point de service, image ou non ; une échéance de plus, une seule fois, au tour qui sert la dernière. Les deux fautes de l'amendement 26 ligne 2 en font partie. Reproduction : l'ancien essai, le veilleur retardé de 8 ms à chaque service, tombe trois fois sur trois (7 et 6 points) ; le nouveau passe trois fois sur trois, puis 120 fois sur 120 en parallèle sous la charge de la machine, et les essais `watch::` 100 fois de suite | `src/watch.rs` (essais) |
 
 
+**Amendement 63, « Le moteur de référence prend la conversion en demi-flottant du socle »** — **brouillon, à valider (DEC-233)** (2026-12-14 ; écrit par l'implémenteur de `geometrie-L1` sur la branche `lot/geometrie-L1`, partie de `develop` à `a1f655b80`, à la demande de la conformité du lot ; **numéro** : vérifié le 2026-12-14 sur `develop` et sur toutes les branches locales et distantes (62 le plus haut, sur `design/amendements-premiere-image`) ; pendant de `core.md` amendement 84 et de `renderer.md` amendement 1, point 13 ; **aucune promesse retirée** (DEC-264) ; aucun réglage, aucun code d'erreur, aucun `unsafe`, aucune dépendance externe neuve). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **Une dépendance interne neuve, `t3dd_gpu` → `t3dd_math`** (socle vers socle, sans cycle), couverte par DEC-072 (les maths viennent du socle, et de là seulement). Elle n'apparaît dans aucune signature publique. | `crates/t3dd_gpu/Cargo.toml` |
+| 2 | **La copie privée de la conversion en demi-flottant est retirée** du moteur de référence (l'effacement d'une texture de demi-flottants) : il appelle `t3dd_math::half::to_half`, qui donne les mêmes bits ; son essai part avec la conversion dans `t3dd_math`. Fait par l'exception de fichier nommée de `geometrie-L1` (`renderer.md` amendement 1, point 13), à valider par l'agent qui conduit. | `crates/t3dd_gpu/src/reference/execute.rs`, `execute/tests.rs` |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

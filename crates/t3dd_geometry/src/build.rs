@@ -14,9 +14,9 @@ use crate::format::{
 };
 use crate::grid::{Grid, least_exponent_for, power_of_two};
 use crate::input::{BuildParams, CheckedMesh, MeshData};
-use crate::octahedral;
 use crate::shaders::generated::MeshletHeader;
-use crate::vector::Point64;
+use t3dd_math::octahedral;
+use t3dd_math::wide::Wide as Point64;
 
 /// Fixed (format): the bytes of a word of the packed triangles.
 const WORD_BYTES: usize = (u32::BITS / u8::BITS) as usize;
@@ -220,7 +220,9 @@ impl<'d, 'm> Writer<'d, 'm> {
                 self.write_record(record, &layout, vertex, origin, grid, &uv_starts);
             }
         }
-        let triangle_count = self.meshlets.triangles.len() as u32;
+        let triangle_count =
+            u32::try_from(self.meshlets.triangles.len()).map_err(|_| GeometryError::TooLarge)?;
+        let meshlet_total = u32::try_from(meshlet_count).map_err(|_| GeometryError::TooLarge)?;
         let report = BuildReport {
             degenerate_triangles: checked.degenerate,
             mean_fill: triangle_count as f32
@@ -249,7 +251,7 @@ impl<'d, 'm> Writer<'d, 'm> {
             grid_exponent: grid.exponent,
             levels: vec![MeshLevel {
                 first_meshlet: 0,
-                meshlet_count: meshlet_count as u32,
+                meshlet_count: meshlet_total,
                 triangle_count,
                 error_m: 0.0,
             }],

@@ -115,8 +115,7 @@ pub fn build_shape(shape: &ShapeDesc, params: &BuildParams) -> Result<BuiltMesh,
     let uvs = [mesh.uvs.as_slice()];
     let parts = [MeshPart {
         first_index: 0,
-        // Within 32 bits, checked when the mesh was reserved.
-        index_count: mesh.indices.len() as u32,
+        index_count: u32::try_from(mesh.indices.len()).map_err(|_| GeometryError::TooLarge)?,
         material_slot: 0,
     }];
     let data = MeshData {

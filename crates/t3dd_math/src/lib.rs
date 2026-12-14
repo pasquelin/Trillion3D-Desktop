@@ -71,6 +71,12 @@
 //!
 //! [`half`] is the one conversion of the engine between a float of 32 bits and the bits of a float
 //! of 16 bits, rounded as a graphics card rounds: on integers only, so the same bits everywhere.
+//!
+//! # Directions, triangles and double precision
+//!
+//! [`octahedral`] is the one code of a unit direction on two whole numbers (normals, tangents,
+//! the axis of a cone); [`triangle`] gives the normal and the area of a triangle; [`wide`] holds
+//! the operations on points and directions of three floats of 64 bits, as arrays.
 
 mod aligned;
 pub mod color;
@@ -78,6 +84,7 @@ pub mod draw;
 mod fixed;
 pub mod half;
 pub mod lanes;
+pub mod octahedral;
 mod packed;
 pub mod projection;
 mod rect;
@@ -85,13 +92,15 @@ mod stored;
 #[cfg(test)]
 mod test_values;
 pub mod transcendental;
+pub mod triangle;
 mod volume;
+pub mod wide;
 mod world;
 
 pub use aligned::{Affine, Vec3A};
 pub use fixed::{
     AFFINE_COLUMNS, AFFINE_TERMS, AXES, FRUSTUM_PLANES, HALF, HALF_WIDE, MAT3_TERMS, MAT4_TERMS,
-    PAIR_PARTS, PLANE_TERMS, QUAT_PARTS, RECT_PARTS, SPHERE_TERMS, VEC4_AXES,
+    PAIR_PARTS, PLANE_TERMS, QUAT_PARTS, RECT_PARTS, SPHERE_TERMS, TRIANGLE_CORNERS, VEC4_AXES,
 };
 pub use lanes::SeriesLengthError;
 pub use rect::Rect;

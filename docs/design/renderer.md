@@ -2392,7 +2392,7 @@ chiffrée avec le moteur étudié.
 
 ## 15. Amendements
 
-### Amendement 1 (2026-12-14 ; **brouillon, à valider, DEC-233** ; écrit par l'implémenteur de `geometrie-L1` sur la branche `lot/geometrie-L1`, partie de `develop` à `a1f655b80` ; ce que le lot a dû fixer que le §3.7 et le §4 laissaient ouvert, et les corrections de sa relecture complète ; **aucune promesse retirée** (DEC-264) ; **deux réglages neufs** du module `render`, déclarés par `rendu-L1` (points 14 et 15) ; aucune dépendance externe neuve ; **une dépendance interne neuve, `t3dd_gpu` → `t3dd_math`** (point 13), couverte par DEC-072 (les maths viennent du socle, et de là seulement), faite par une exception de fichier nommée au point 13 et validée par l'agent qui conduit ; une demande à `core.md` (point 16) ; aucun `unsafe`)
+### Amendement 1 (2026-12-14 ; **brouillon, à valider, DEC-233** ; écrit par l'implémenteur de `geometrie-L1` sur la branche `lot/geometrie-L1`, partie de `develop` à `a1f655b80` ; ce que le lot a dû fixer que le §3.7 et le §4 laissaient ouvert, et les corrections de sa relecture complète ; **aucune promesse retirée** (DEC-264) ; **deux réglages neufs** du module `render`, déclarés par `rendu-L1` (points 14 et 15) ; aucune dépendance externe neuve ; **une dépendance interne neuve, `t3dd_gpu` → `t3dd_math`** (point 13), couverte par DEC-072 (les maths viennent du socle, et de là seulement), faite par une exception de fichier nommée au point 13, **à valider** par l'agent qui conduit ; pendants : **`core.md` amendement 84** (ce que `t3dd_math` gagne) et **`gpu.md` amendement 63** (la dépendance de `t3dd_gpu`, la copie privée retirée), brouillons, à valider avec celui-ci ; aucun `unsafe`)
 
 1. **Les mots de l'en-tête de paquet** (§3.7, `shaders/meshlet.slang`). Chaque champ est un mot de
    32 bits ou un vecteur de tels mots, pour que les trois API le lisent de même (aucune n'est tenue
@@ -2471,7 +2471,18 @@ chiffrée avec le moteur étudié.
     et `execute/tests.rs` (la copie privée retirée). Aucun résultat ne change : les deux écritures
     donnaient les mêmes bits. La dépendance neuve `t3dd_gpu` → `t3dd_math` (socle vers socle, sans
     cycle) est couverte par DEC-072 ; la retouche de `t3dd_gpu` est faite par cette exception de
-    fichier nommée, et validée par l'agent qui conduit.
+    fichier nommée, **à valider** par l'agent qui conduit (`gpu.md` amendement 63). **Avec elle,
+    par la même exception**, passent dans `t3dd_math` (`core.md` amendement 84) : le codage
+    octaédrique (`t3dd_math::octahedral`, `crates/t3dd_math/src/octahedral.rs`, déplacé de
+    `t3dd_geometry` avec ses essais), la normale et l'aire d'un triangle (`t3dd_math::triangle`,
+    `src/triangle.rs`, et la dimension `TRIANGLE_CORNERS` dans `src/fixed.rs`, que
+    `t3dd_geometry` réexporte), les vecteurs en 64 bits (`t3dd_math::wide`, `src/wide.rs` ; la
+    décomposition polaire de `src/stored.rs` prend son produit scalaire, sa copie privée
+    retirée). `t3dd_geometry` n'écrit plus aucune de ces maths. **`f16`** : pas stable dans Rust
+    1.100.0 (E0658 ; https://github.com/rust-lang/rust/issues/116909, ouvert le 2026-12-14) ; la
+    crate `half` 2.7.1 (MIT OR Apache-2.0) n'apporte que de la vitesse, hors de tout chemin d'image,
+    au prix d'une dépendance : notre conversion, essayée au bit près, est gardée, `t3dd_math::half`
+    restant la seule porte (raison complète : `core.md` amendement 84, point 1).
 14. **Le poids de la dispersion des normales** (réglage neuf `render.meshlet.cone_weight`, flottant,
     défaut **0,5**, bornes 0 à 1, sans unité, portée projet, prise d'effet au rechargement : les
     maillages se reconstruisent en fond ; `BuildParams::cone_weight`). Entre deux triangles qui
@@ -2502,11 +2513,9 @@ chiffrée avec le moteur étudié.
     écrans 4K à un triangle par pixel (2 × 8,3 × 10⁶) ; une forme de base n'en montre jamais plus,
     et le maillage construit tient alors en moins d'un Gio. Essai
     `shapes_too_finely_cut_are_refused_before_anything_is_allocated`.
-16. **Demande à `core.md`** : un vecteur de flottants de 64 bits dans `t3dd_math` (produit scalaire,
-    produit vectoriel, différence, longueur, normalisation). `t3dd_geometry` calcule ses bornes et
-    ses codes octaédriques en double précision ; ces opérations sont écrites **une seule fois** dans
-    la crate (`src/vector.rs`) et y passent quand `core.md` l'accepte. Rien n'est ajouté à
-    `t3dd_math` par ce lot.
+16. **Les vecteurs en 64 bits** : la demande à `core.md` qu'écrivait ce point est sans objet. Les
+    opérations sont dans `t3dd_math::wide`, par l'exception du point 13 et `core.md` amendement 84 ;
+    `src/vector.rs` est retiré de `t3dd_geometry`.
 17. **Les bornes comme la carte les lit** : sphères, cônes et boîte du maillage sont calculés sur la
     position que la carte décode, `(origine + décalage) × pas` en simple précision. (Une coordonnée
     tirée d'une position de 32 bits sur une grille en puissances de deux garde au plus 24 chiffres
@@ -2520,6 +2529,50 @@ chiffrée avec le moteur étudié.
     sur la carte un réordonnancement à nous contre l'ordre de croissance d'aujourd'hui ; s'il gagne
     au-delà du bruit (DEC-130), il entre au format par un amendement (l'ordre ne change pas la
     disposition, seulement le contenu).
+19. **`t3dd_geometry` n'a pas de clé `kind`** (§3.2 corrigé) : `core.md` ne connaît que `socle`,
+    `module` et `tool` ; une crate sans `kind` est une bibliothèque, comme `t3dd_gpu`. La phrase du
+    §3.2 « `t3dd_geometry` est une bibliothèque (`kind = "library"`) sans module » se lit
+    « `t3dd_geometry` est une bibliothèque, sans clé `kind` et sans module », et la ligne de
+    `docs/architecture/crates.md` et `tools/crates.tsv` du §13.6 perd « manifeste `kind = "library"`
+    pour `t3dd_geometry` » ; la ligne `geometrie-L1` du §14 perd « manifeste `kind = "library"` ».
+20. **`t3dd_collections` n'est pas employé** par `t3dd_geometry` : le §10 la nommait ; la crate
+    dépend de `t3dd_math`, `t3dd_base` et `bytemuck` seulement (ses tables sont des `Vec` indexés,
+    aucune table de hachage).
+21. **Les sources des bornes** (DEC-313, lues le 2026-12-14).
+    - **La sphère** : le plus petit de deux candidats, la sphère centrée sur la boîte et celle de
+      Ritter (J. Ritter, « An Efficient Bounding Sphere », *Graphics Gems*, 1990 ; décrite à
+      https://en.wikipedia.org/wiki/Bounding_sphere, « Ritter's bounding sphere »). Plus serrées :
+      la plus petite sphère exacte (Welzl, 1991 ; le *Miniball* de Gärtner,
+      https://people.inf.ethz.ch/gaertner/subdir/software/miniball.html) et la sphère « extremal
+      points optimal sphere » de Larsson (2008), qui règle vitesse contre justesse. **Piste pour
+      `bench/geometrie-paquets`** : le rayon gagné (donc les paquets éliminés en plus sur la carte)
+      contre le temps de construction, sur le corpus du banc ; la plus serrée entre si elle gagne
+      au-delà du bruit (DEC-080, DEC-130).
+    - **Le test du cône** : dérivé ici (point 2) d'une borne de l'angle entre les normales et
+      l'axe ; l'élimination en bloc des paquets vus de dos par un cône de normales est celle de
+      G. Wihlidal, « Optimizing the Graphics Pipeline with Compute », GDC 2016
+      (https://www.gdcvault.com/play/1023109/Optimizing-the-Graphics-Pipeline-With), et de
+      meshoptimizer (`meshopt_computeMeshletBounds`, README, « Clusterization »,
+      https://github.com/zeux/meshoptimizer) ; notre forme borne la sphère entière plutôt qu'un
+      sommet du cône, et mesure la borne sur l'axe tel que la carte le décode.
+22. **Les lignes des tables du design** (à porter à la validation ; ⊕ = ligne neuve, ✎ = ligne
+    changée).
+
+    Table des coutures du §14 :
+
+    | Couture | Fichier (possédé par) | Ce qu'un lot y ajoute |
+    |---------|-----------------------|-----------------------|
+    | ⊕ les paramètres d'une construction | `G/src/input.rs` (`geometrie-L1`) | le champ `lod` de `BuildParams` et sa vérification (`geometrie-niveaux`) |
+    | ⊕ la construction d'un maillage | `G/src/build.rs` (`geometrie-L1`) | l'appel de la chaîne de niveaux après le premier niveau (`geometrie-niveaux`) |
+
+    Table des réglages du §9 :
+
+    | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
+    |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
+    | ⊕ `render.meshlet.cone_weight` | flottant | 0,5 ; point de départ (point 14), à mesurer par `bench/geometrie-paquets` | 0 à 1 | — | projet | rechargement (les maillages se reconstruisent en fond) | — |
+    | ⊕ `render.mesh.max_shape_triangles` | entier | 2²⁴ ; deux écrans 4K à un triangle par pixel (point 15) | 12 (une boîte) à 2³² − 1 | triangles | projet | immédiat (la forme suivante) | — |
+
+    Ces deux réglages sont déclarés par `rendu-L1`, qui les lit et les passe à `BuildParams`.
 
 ## 16. Validation
 

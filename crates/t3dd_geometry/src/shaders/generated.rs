@@ -1,10 +1,12 @@
 //! The structures this crate shares with the shaders, each the mirror of its Slang source
 //! (`shaders-et-pipelines.md` §3.7): `MeshletHeader` of `shaders/meshlet.slang`.
 //!
-//! The preparation of the shaders writes this file from the sources (`shader.bindings.generate`,
-//! lot `shader-build-L1`), with the fingerprint of each layout; until it exists, the file is
-//! written by hand, field for field, and the test `meshlet_header_follows_its_slang_source`
-//! compares the names and the order of the fields with the source.
+//! The preparation of the shaders will write this file from the sources (the command
+//! `shader_build.bindings.generate` of the lot `shader-build-L1`), with the constant
+//! `LAYOUT_HASH` of each layout, and `shader_build.check` will refuse it out of date. Until that
+//! lot, the file is written by hand, field for field, without `LAYOUT_HASH`, and the test
+//! `meshlet_header_follows_its_slang_source` compares the names, the order and the offsets of the
+//! fields with the source, their sizes in scalar alignment.
 
 use bytemuck::{Pod, Zeroable};
 

@@ -134,6 +134,10 @@ impl MeshData<'_> {
             return Err(GeometryError::IndicesNotTriangles { part: None });
         }
         let vertex_count = u32::try_from(vertices).map_err(|_| GeometryError::TooLarge)?;
+        // The indices within 32 bits: every count the builder keeps in 32 bits (the triangles of a
+        // part, their places in the lists of adjacency, the vertices of the meshlets, at most one
+        // per index) is then within them too.
+        u32::try_from(self.indices.len()).map_err(|_| GeometryError::TooLarge)?;
         self.check_attributes(vertices)?;
         self.check_parts()?;
         let mut referenced = vec![false; vertices];

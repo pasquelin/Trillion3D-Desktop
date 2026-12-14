@@ -6,6 +6,7 @@ use crate::aligned::Vec3A;
 use crate::fixed::{AXES, HALF, MAT3_TERMS, MAT4_TERMS, QUAT_PARTS, VEC4_AXES};
 use crate::packed::{self, Lane};
 use crate::transcendental;
+use crate::wide::{Wide, dot as wide_dot};
 
 /// A vector of three `f32`, as stored: no SIMD alignment, 12 bytes.
 ///
@@ -734,17 +735,8 @@ const JACOBI_PAIRS: [(usize, usize); AXES] = [(0, 1), (0, 2), (1, 2)];
 /// rounding of the `f32` input, and not a direction of the matrix: the epsilon of an `f32`.
 const DIRECTION_FLOOR: f64 = f32::EPSILON as f64;
 
-/// A vector of three `f64`, for the polar decomposition.
-type Wide = [f64; AXES];
-
 /// Fixed (math): the identity, by columns, in `f64`.
 const WIDE_IDENTITY: [Wide; AXES] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-
-/// The dot product, summed in order.
-#[inline]
-fn wide_dot(a: Wide, b: Wide) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 
 /// `a` scaled by `s`.
 #[inline]

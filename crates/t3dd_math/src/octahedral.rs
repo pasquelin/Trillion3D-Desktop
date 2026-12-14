@@ -7,7 +7,8 @@
 //! square, the one whose decoded direction is nearest to the direction given, so that the error
 //! is the smallest the code can give, not the error of a rounding.
 
-use crate::vector::{dot, normalized};
+use crate::fixed::{AXES, HALF, HALF_WIDE, PAIR_PARTS};
+use crate::wide::{dot, normalized};
 
 /// Fixed (math): the number of the codes around a point of the square, a lower and an upper value
 /// on each of its two coordinates.
@@ -18,10 +19,11 @@ const NEGATIVE: f64 = -1.0;
 
 /// The octahedral code of the direction `direction` (of any length above zero) on `bits` bits per
 /// coordinate (2 to 16), the coordinates in the low and the high half of the pair.
-pub(crate) fn encode(direction: [f64; t3dd_math::AXES], bits: u32) -> [u16; t3dd_math::PAIR_PARTS] {
+#[must_use]
+pub fn encode(direction: [f64; AXES], bits: u32) -> [u16; PAIR_PARTS] {
     let square = fold(direction);
     let top = f64::from(code_top(bits));
-    let scaled = square.map(|value| (value + 1.0) * t3dd_math::HALF_WIDE * top);
+    let scaled = square.map(|value| (value + 1.0) * HALF_WIDE * top);
     let lower = scaled.map(|value| value.floor().clamp(0.0, top) as u16);
     let upper = scaled.map(|value| value.ceil().clamp(0.0, top) as u16);
     let unit = normalized(direction);
@@ -50,10 +52,11 @@ pub(crate) fn encode(direction: [f64; t3dd_math::AXES], bits: u32) -> [u16; t3dd
 
 /// The unit direction of the octahedral code `code` on `bits` bits per coordinate, computed in
 /// single precision, as a shader decodes it.
-pub(crate) fn decode(code: [u16; t3dd_math::PAIR_PARTS], bits: u32) -> [f32; t3dd_math::AXES] {
+#[must_use]
+pub fn decode(code: [u16; PAIR_PARTS], bits: u32) -> [f32; AXES] {
     let top = code_top(bits) as f32;
-    let x = (f32::from(code[0]) / top - t3dd_math::HALF) / t3dd_math::HALF;
-    let y = (f32::from(code[1]) / top - t3dd_math::HALF) / t3dd_math::HALF;
+    let x = (f32::from(code[0]) / top - HALF) / HALF;
+    let y = (f32::from(code[1]) / top - HALF) / HALF;
     let z = 1.0 - x.abs() - y.abs();
     // Below the equator, the folded corners come back to the lower half.
     let fold = (-z).max(0.0);
@@ -69,7 +72,7 @@ fn code_top(bits: u32) -> u32 {
 }
 
 /// The point of the square [-1, 1]² of the direction `direction`.
-fn fold(direction: [f64; t3dd_math::AXES]) -> [f64; t3dd_math::PAIR_PARTS] {
+fn fold(direction: [f64; AXES]) -> [f64; PAIR_PARTS] {
     let [x, y, z] = direction;
     let sum = x.abs() + y.abs() + z.abs();
     let (u, v) = (x / sum, y / sum);

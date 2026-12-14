@@ -18,8 +18,8 @@ pub const MAX_MESHLET_VERTICES: u16 = 256;
 /// triangle in the visibility buffer holds (7 bits).
 pub const MAX_MESHLET_TRIANGLES: u16 = 128;
 
-/// Fixed (math): the corners of a triangle, the least vertices a meshlet holds.
-pub const TRIANGLE_CORNERS: usize = 3;
+/// The corners of a triangle, the least vertices a meshlet holds: the constant of the maths.
+pub use t3dd_math::TRIANGLE_CORNERS;
 
 /// Fixed (format): the most sets of texture coordinates a vertex carries, the bits of the mask
 /// of the sets stored on the range of their meshlet ([`AttributeSet::ranged_uv_sets`]).

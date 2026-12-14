@@ -3,8 +3,9 @@
 //! triangles, both rounded outward when they are written.
 
 use crate::format::{CONE_AXIS_CODE_BITS, CONE_SINE_CODE_TOP, TRIANGLE_CORNERS};
-use crate::octahedral;
-use crate::vector::{Point64, cross, distance, dot, length, sub};
+use t3dd_math::octahedral;
+use t3dd_math::triangle::unit_normal_wide;
+use t3dd_math::wide::{Wide as Point64, distance, dot};
 
 /// A bounding sphere, as a header writes it.
 pub(crate) struct WrittenSphere {
@@ -140,9 +141,9 @@ pub(crate) fn cone(
 ) -> WrittenCone {
     normals.clear();
     normals.extend(
-        triangles
-            .iter()
-            .filter_map(|triangle| unit_normal(triangle.map(|corner| points[corner as usize]))),
+        triangles.iter().filter_map(|triangle| {
+            unit_normal_wide(triangle.map(|corner| points[corner as usize]))
+        }),
     );
     let sum: Point64 = core::array::from_fn(|axis| normals.iter().map(|normal| normal[axis]).sum());
     let never = WrittenCone {
@@ -168,12 +169,4 @@ pub(crate) fn cone(
         axis,
         sine: code as u8,
     }
-}
-
-/// The unit normal of the triangle `corners`, `(b − a) × (c − a)`, if it has an area.
-pub(crate) fn unit_normal(corners: [Point64; TRIANGLE_CORNERS]) -> Option<Point64> {
-    let [a, b, c] = corners;
-    let normal = cross(sub(b, a), sub(c, a));
-    let length = length(normal);
-    (length > 0.0).then(|| normal.map(|value| value / length))
 }

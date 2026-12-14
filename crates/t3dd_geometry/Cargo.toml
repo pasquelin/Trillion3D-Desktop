@@ -12,9 +12,9 @@ publish.workspace = true
 chantier = "P3"
 couche = 3
 design = "docs/design/renderer.md"
-# A library without a module (renderer.md §3.2): no command, no setting, no state; whoever
-# calls it (the renderer, the cooking of P4) gives its parameters, with their settings at home.
-kind = "library"
+# A library without a module, and no key `kind` (renderer.md §3.2, amendment 1): no command, no
+# setting, no state; whoever calls it (the renderer, the cooking of P4) gives its parameters, with
+# their settings at home.
 # Shown by the interface: the bounds of a built mesh are boxes and spheres of the maths
 # (t3dd_math); its errors give their stable codes (t3dd_base); its arrays are `Pod`, cast to
 # bytes for the upload (bytemuck).

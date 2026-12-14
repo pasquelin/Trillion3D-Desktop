@@ -52,11 +52,11 @@ coordinates over [0, 1]².
 
 | Parameter | What it does | The renderer reads it from |
 |-----------|--------------|----------------------------|
-| `limits.max_vertices` | the most vertices of a meshlet, from 3 to 256 | `render.meshlet.max_vertices` |
-| `limits.max_triangles` | the most triangles of a meshlet, from 1 to 128 | `render.meshlet.max_triangles` |
+| `limits.max_vertices` | the most vertices of a meshlet: the crate takes 3 to 256, the setting 32 to 256 | `render.meshlet.max_vertices` |
+| `limits.max_triangles` | the most triangles of a meshlet: the crate takes 1 to 128, the setting 32 to 128 | `render.meshlet.max_triangles` |
 | `position_precision_m` | the largest step of the grid of the positions, in metres | `render.mesh.position_precision_m` |
-| `cone_weight` | from 0 to 1, how much the growth of a meshlet weighs the spread of the normals of its triangles against their distance: above zero the cones are narrower, and more meshlets facing away are skipped; 0 takes the distance alone | `render.meshlet.cone_weight` |
-| `max_shape_triangles` | the most triangles a basic shape may be made of, 12 (a box) at least: a shape cut finer is refused before anything is allocated | `render.mesh.max_shape_triangles` |
+| `cone_weight` | from 0 to 1, how much the growth of a meshlet weighs the spread of the normals of its triangles against their distance: above zero the cones are narrower, and more meshlets facing away are skipped; 0 takes the distance alone | `render.meshlet.cone_weight`, which arrives with the renderer |
+| `max_shape_triangles` | the most triangles a basic shape may be made of, 12 (a box) at least: a shape cut finer is refused before anything is allocated | `render.mesh.max_shape_triangles`, which arrives with the renderer |
 
 ## What a built mesh holds
 

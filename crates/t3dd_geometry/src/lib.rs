@@ -24,10 +24,8 @@ mod error;
 mod format;
 mod grid;
 mod input;
-mod octahedral;
 mod proximity;
 mod shapes;
-mod vector;
 
 /// The structures shared with the shaders, mirrors of their Slang sources.
 mod shaders {

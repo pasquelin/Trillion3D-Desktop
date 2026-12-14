@@ -24,6 +24,7 @@
 use core::f32::consts::PI;
 
 use t3dd_math::Vec3;
+use t3dd_math::triangle::unit_normal_and_area;
 
 use crate::format::{MESHLET_FLAG_SPLIT, TRIANGLE_CORNERS};
 use crate::input::BuildParams;
@@ -316,16 +317,8 @@ impl<'a> Builder<'a> {
             let sum = a + b + c;
             self.centres
                 .push((sum / TRIANGLE_CORNERS as f32).to_array());
-            let normal = (b - a).cross(c - a);
-            let length = normal.length();
-            area += f64::from(length) * t3dd_math::HALF_WIDE;
-            // As a normalisation that refuses a length of zero or past the floats, its root once.
-            let inverse = length.recip();
-            let unit = if inverse.is_finite() && inverse > 0.0 {
-                normal * inverse
-            } else {
-                Vec3::default()
-            };
+            let (unit, triangle_area) = unit_normal_and_area([a, b, c]);
+            area += f64::from(triangle_area);
             self.normals.push(unit);
         }
         let mean = area / triangles.len().max(1) as f64;
