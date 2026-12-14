@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Draws, TEST_WAIT_LIMIT, until_within};
 
 use super::*;
 use crate::backend::DeviceOptions;
@@ -1743,8 +1743,6 @@ const RANGES_DRAWN: usize = 96;
 const RANGE_BUFFER_BYTES: u64 = 64;
 /// Fixed (test): one draw in this many falls near the end of the integers.
 const NEAR_OVERFLOW_ONE_IN: u64 = 6;
-
-use t3dd_base::test_support::Draws;
 
 /// An offset or a size drawn: mostly a byte from zero to twice the buffer, sometimes near the
 /// end of the integers, so that an end that overflows is drawn too.

@@ -18,7 +18,7 @@ use t3dd_scene::format::{ParseProblem, SceneError, Unwritable, codes};
 use t3dd_scene::scan_types;
 use t3dd_scene::test_support::tree_of;
 
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Draws, Outcome};
 
 /// The file of the design (§3.4), in the canonical form the writer gives.
 const CANONICAL: &str = r#"#:schema ../.t3dd/schema/scene.schema.json
@@ -409,8 +409,6 @@ fn a_block_read_alone_equals_the_block_read_in_the_file() -> Outcome {
     assert_eq!(render(&whole, in_file), render(&single, read_alone));
     Ok(())
 }
-
-use t3dd_base::test_support::Draws;
 
 /// Whether `text` holds a construct of TOML 1.1 that TOML 1.0 does not read: an inline
 /// table over several lines or with a trailing comma, the escapes `\e` and `\xHH`, a time

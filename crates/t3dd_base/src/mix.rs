@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(xorshift(&mut state), 0x1000_4106_0C01_1441);
     }
 
-    /// A state of 0, where the sequence would stay, is refused by the debug builds. Fault seen
+    /// A state of 0 is refused by the debug builds (from 0 the sequence would stay 0). Fault seen
     /// failing: the check of the state removed.
     #[cfg(debug_assertions)]
     #[test]

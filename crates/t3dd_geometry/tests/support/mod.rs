@@ -57,8 +57,8 @@ impl OwnedMesh {
     }
 }
 
-/// The generator of the tests of the foundation, giving values in an interval: the same numbers
-/// on every run.
+/// The generator of the tests of t3dd_geometry, on `t3dd_base::test_support::Draws`, with values
+/// in an interval (`unit`, `between`).
 pub struct Draws(t3dd_base::test_support::Draws);
 
 impl Draws {
