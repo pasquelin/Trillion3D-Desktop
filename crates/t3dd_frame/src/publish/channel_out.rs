@@ -627,6 +627,9 @@ pub struct RoundWatch {
     owed: u64,
     /// The version after which its run reads the changes; none for a complete publication.
     since: Option<WorldVersion>,
+    /// At most how many removals the structure log holds after `since`, read by the plan: what
+    /// the head case is reserved for.
+    removals: u32,
 }
 
 impl RoundWatch {
@@ -636,6 +639,7 @@ impl RoundWatch {
             feed: None,
             owed: 0,
             since: None,
+            removals: 0,
         }
     }
 
@@ -645,6 +649,7 @@ impl RoundWatch {
             owed: feed.rounds().owed(),
             feed: Some(Arc::clone(feed)),
             since: None,
+            removals: 0,
         }
     }
 
@@ -690,12 +695,16 @@ impl RoundWatch {
             return Ok(false);
         };
         let rounds = feed.rounds();
-        let since = match rounds.cursor().since() {
-            Some(since) if plan.share().removals_after(since)?.kept => Some(since),
-            _ => None,
+        let (since, removals) = match rounds.cursor().since() {
+            Some(since) => match plan.share().removals_after(since)? {
+                after if after.kept => (Some(since), after.count),
+                _ => (None, 0),
+            },
+            None => (None, 0),
         };
         plan.read_changes_since(since.unwrap_or(WorldVersion(0)));
         self.since = since;
+        self.removals = removals;
         let owed = rounds.owed();
         let redone = owed != self.owed;
         self.owed = owed;
@@ -945,7 +954,7 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
         let version = plan.version().0;
         let keep_permille = rounds.trim_keep_permille.load(Ordering::Relaxed);
         let grown = reserve_blocks::<C>(&link.cases, plan, blocks)?
-            + reserve_head::<C>(link, plan.share(), state.watch.since(), keep_permille)?;
+            + reserve_head::<C>(link, plan.share(), state.watch.removals, keep_permille)?;
         if grown > 0 {
             link.board.channels().note_grown(rank, grown);
         }
@@ -1015,21 +1024,18 @@ fn reserve_blocks<C: ChannelValue>(
     Ok(grown)
 }
 
-/// Reserves the head case (`frame.md` amendment 57 point 4 (d), point 10): for the removals the
-/// log holds after `since` at most, times the values of a removal, plus the head of the step; the
+/// Reserves the head case (`frame.md` amendment 57 point 4 (d), point 10): for `removals`, the
+/// removals the log holds at most after the version the run reads after (none for a complete
+/// publication), times the values of a removal, plus the head of the step; the
 /// head of the step alone for a complete publication. At the first plan after a trim of the world,
 /// the room past what the head of the last step needed is given back first, by
 /// `frame.pipeline.trim_keep_permille` (`keep_permille`). The case grown, 1 or 0.
 fn reserve_head<C: ChannelValue>(
     link: &mut WriterLink<C::Value>,
     share: &StorageShare,
-    since: Option<WorldVersion>,
+    removals: u32,
     keep_permille: u32,
 ) -> Result<u64, EcsError> {
-    let removals = match since {
-        Some(since) => share.removals_after(since)?.count,
-        None => 0,
-    };
     let need = usize::try_from(removals)
         .unwrap_or(usize::MAX)
         .saturating_mul(usize::try_from(C::PER_REMOVAL).unwrap_or(usize::MAX))
