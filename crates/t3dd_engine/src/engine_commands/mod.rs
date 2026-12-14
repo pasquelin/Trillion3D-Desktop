@@ -325,8 +325,9 @@ mod set {
         MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList, MemoryTagListArgs,
         NameEntry, NameGetArgs, NameGetResult, NameStatusResult, ProfilingStatusResult,
     };
-    use super::loading::{LoadingOpenArgs, LoadingOpenResult, LoadingStatusResult, board_of};
+    use super::loading::{LoadingOpenArgs, LoadingOpenResult, LoadingStatusResult};
     use super::{FoundationFacts, MULTIPLAYER_OPTIONS, StopAsk, composition, role_name};
+    use t3dd_module::commands::board_of;
 
     /// A state the start publishes, or the refusal that says it is missing.
     fn state<'a, T: 'static>(
@@ -882,7 +883,9 @@ mod set {
     #[command(
         name = "engine.loading.status",
         effect = observe,
+        phase = immediate,
         scope = global,
+        idempotent,
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
@@ -928,8 +931,9 @@ mod set {
     ) -> Result<Plan, CommandError> {
         let board = board_of(ctx.registry())?;
         let summary = match board.loading_phase() {
+            // The refusal of the call itself, with its code.
             t3dd_module::LoadingPhase::Open { epoch } => {
-                format!("refused: the window of loading {epoch} is open")
+                return Err(t3dd_module::loading::already_open(epoch).into());
             }
             t3dd_module::LoadingPhase::Closed { epoch } => format!(
                 "the window of loading {} opens, of the kind {}, for: {}",

@@ -3,11 +3,8 @@
 //! `engine.loading.open` opens a window as a module does. Both read the board of the modules a
 //! host with a conductor publishes; a host without it answers that it has no window.
 
-use std::sync::Arc;
-
 use t3dd_base::NS_PER_MS;
-use t3dd_command::{CommandError, Registry, codes as command_codes, published};
-use t3dd_module::{LoadingPhase, LoadingReport, ModuleBoard};
+use t3dd_module::{LoadingPhase, LoadingReport};
 use t3dd_tasks::WindowKind;
 
 /// Fixed (format): the longest reason an opening carries, a sentence of the journal.
@@ -133,18 +130,4 @@ impl LoadingStatusResult {
                 .collect(),
         }
     }
-}
-
-/// The board of the modules a host with a conductor publishes, or the refusal that says the host
-/// has no window of loading.
-pub(crate) fn board_of(registry: &Registry) -> Result<&ModuleBoard, CommandError> {
-    published::<Arc<ModuleBoard>>(registry)
-        .map(|board| &**board)
-        .ok_or_else(|| {
-            CommandError::new(
-                command_codes::UNAVAILABLE,
-                t3dd_base::message!("this host runs no module: it has no window of loading";
-                    hint = "start the engine with its frame loop"),
-            )
-        })
 }

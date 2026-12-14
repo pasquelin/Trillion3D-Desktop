@@ -359,6 +359,13 @@ fn the_foundation_commands_answer_in_every_host() {
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
     foundation_answers(host.commands(), "a host without a track");
+    // No module runs there: no window of loading.
+    let status = answer(host.commands(), "engine.loading.status", "{}")
+        .unwrap_or_else(|| panic!("engine.loading.status answers at once"));
+    assert_eq!(
+        status["error"]["code"], "command.unavailable",
+        "a host without a conductor has no window of loading: {status}"
+    );
     assert!(
         answer(host.commands(), "engine.stop", "{}").is_none(),
         "engine.stop waits for the boundary"
@@ -4268,4 +4275,168 @@ fn a_waiting_event_read_at_rest_is_served_within_the_interval() {
         Ok(())
     })
     .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// The module of the tests that holds the window of loading: it says each window done at its
+/// service while `HOLDER_RELEASES` says so, and keeps its opener for the test.
+struct Holder;
+
+/// Whether the holder says the window done at its service.
+static HOLDER_RELEASES: AtomicBool = AtomicBool::new(true);
+
+/// The opener of the last preparation of the holder: what the test asks its service through.
+static HOLDER_OPENER: Mutex<Option<t3dd_module::ModuleOpener>> = Mutex::new(None);
+
+impl ModuleDefinition for Holder {
+    t3dd_module::declares_nothing!();
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        let opener = context.opener();
+        *HOLDER_OPENER.lock().unwrap_or_else(PoisonError::into_inner) = Some(opener.clone());
+        Ok(Box::new(Holding {
+            hold: opener.loading_hold()?,
+            watch: opener.loading_watch(),
+        }))
+    }
+}
+
+/// The holder running: its hold and its watch of the window.
+struct Holding {
+    hold: t3dd_module::LoadingHold,
+    watch: t3dd_module::LoadingWatch,
+}
+
+impl PreparedModule for Holding {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for Holding {
+    t3dd_module::trims_nothing!();
+    t3dd_module::stops_nothing!();
+
+    fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+        if let t3dd_module::LoadingPhase::Open { epoch } = self.watch.phase()
+            && HOLDER_RELEASES.load(Ordering::Acquire)
+        {
+            self.hold.done(epoch);
+        }
+    }
+}
+
+/// The holder, written by hand.
+static HOLDER: PresentModule = PresentModule::new(
+    ModuleName("holder"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &Holder,
+);
+
+/// The modules of a program of the tests that holds the window: the holder alone.
+static HOLDING: [&PresentModule; 1] = [&HOLDER];
+
+/// The final envelope of `engine.loading.open` called with `args` on `registry` — its plan alone
+/// under `dry_run` —, as JSON: at once, or once its boundary answered it.
+fn loading_opened(
+    registry: &Registry,
+    args: &str,
+    dry_run: bool,
+) -> Result<serde_json::Value, String> {
+    let request = CallRequest::json("engine.loading.open", args);
+    let request = if dry_run { request.dry_run() } else { request };
+    let invocation = match registry.call(&mut interface_person(), request) {
+        CallTicket::Ready(envelope) => return Ok(envelope_json(registry, &envelope)),
+        CallTicket::Queued(invocation) => invocation,
+    };
+    let mut answers = KeptAnswers::default();
+    let mut patience = Patience::new();
+    loop {
+        if let Some(envelope) = answers.take_final(registry, invocation) {
+            return Ok(envelope_json(registry, &envelope));
+        }
+        if patience.spent(registry) {
+            return Err(format!(
+                "engine.loading.open: not answered within {}",
+                patience.said()
+            ));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+}
+
+/// The window of loading as `engine.loading.status` says it: its number, and whether it is open.
+fn loading_window(registry: &Registry) -> Option<(u64, bool)> {
+    let status = answer(registry, "engine.loading.status", "{}")?;
+    Some((
+        // A number of 64 bits is written as text in an answer.
+        status["result"]["epoch"].as_str()?.parse().ok()?,
+        status["result"]["open"].as_bool()?,
+    ))
+}
+
+/// In a running engine, the window of loading goes by its commands and its topics: the first
+/// window, held by a module, closes once it says it done; `engine.loading.open` opens the second,
+/// of the kind asked; a second opening while it is held is refused with
+/// `engine.loading_already_open`, its plan too; it closes once its module says it done; and
+/// `engine.loading_opened` then `engine.loading_done` say each window, in order.
+#[test]
+fn the_window_of_loading_goes_by_its_commands_and_topics() {
+    let _alone = alone();
+    let project = Project::new(None);
+    HOLDER_RELEASES.store(true, Ordering::Release);
+    let (engine, lent) = started_with(builder(&project, &[]), &HOLDING);
+    let mut heard =
+        Heard::sorted_by_the_host(&lent, &["engine.loading_opened", "engine.loading_done"])
+            .unwrap_or_else(|said| panic!("{said}"));
+    driven(engine, lent, move |lent| {
+        wait_until(lent, "the first window closes", |registry| {
+            loading_window(registry) == Some((1, false))
+        })?;
+        HOLDER_RELEASES.store(false, Ordering::Release);
+        let opened = loading_opened(lent, r#"{"reason":"t","kind":"in_play"}"#, false)?;
+        if opened["result"]["epoch"] != "2" {
+            return Err(format!("the second window opens: {opened}"));
+        }
+        wait_until(lent, "the second window is open", |registry| {
+            loading_window(registry) == Some((2, true))
+        })?;
+        let again = loading_opened(lent, r#"{"reason":"again"}"#, false)?;
+        if again["error"]["code"] != "engine.loading_already_open" {
+            return Err(format!("a second opening is refused: {again}"));
+        }
+        let plan = loading_opened(lent, r#"{"reason":"again"}"#, true)?;
+        if plan["error"]["code"] != "engine.loading_already_open" {
+            return Err(format!("the plan of a second opening is refused: {plan}"));
+        }
+        HOLDER_RELEASES.store(true, Ordering::Release);
+        HOLDER_OPENER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .ok_or("the holder kept its opener")?
+            .request_service();
+        wait_until(lent, "the second window closes", |registry| {
+            loading_window(registry) == Some((2, false))
+        })?;
+        let told: Vec<(usize, u64, u64)> = heard
+            .all(lent, EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(topic, words)| (topic, words[0], if topic == 0 { words[2] } else { 0 }))
+            .collect();
+        let kind_in_play = t3dd_tasks::WindowKind::InPlay.word();
+        if told != [(0, 1, 0), (1, 1, 0), (0, 2, kind_in_play), (1, 2, 0)] {
+            return Err(format!("the topics of the two windows, in order: {told:?}"));
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+    drop(
+        HOLDER_OPENER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(),
+    );
 }

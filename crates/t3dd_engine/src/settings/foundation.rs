@@ -427,7 +427,9 @@ pub struct ModuleSettings {
 
     /// The places of a depot of loading (`docs/design/core.md` amendment 90 point 3): the values
     /// posted its taker has not taken yet; past it, a post is given back to its poster, which
-    /// posts it again. Read at each start of a taker: in force from its next start.
+    /// posts it again. The registry takes a new value at once, but a depot reads it only at the
+    /// installation of its taker: a depot keeps its places until its taker is switched on, or
+    /// started, again; a host that is not lent the registry then gives the default.
     #[reflect(range(LOADING_DEPOT_SLOTS_LEAST..=LOADING_DEPOT_SLOTS_MOST), unit = "count(values)")]
     #[setting(default = DEFAULT_LOADING_DEPOT_SLOTS, machine = none,
               origin = "reasoning: one shape compiled per output and per variant kept, a few tens per loading, with a margin of ten",
@@ -493,7 +495,9 @@ pub struct EngineSettings {
 pub struct LoadingSettings {
     /// The time past which a window of loading still open is said late, once, in the journal and
     /// by `engine.loading_opened`, naming the modules that hold it. The window never closes for
-    /// it. Read at each opening: in force from the next window.
+    /// it. The registry takes a new value at once, but the facade reads it only when a window
+    /// opens, at a lot that lends it the registry: a window open keeps the delay it opened with,
+    /// and a window opened at a lot without the registry keeps the last delay read.
     #[reflect(range(LOADING_WARN_AFTER_MS_LOWEST..=LOADING_WARN_AFTER_MS_HIGHEST), unit = "ms")]
     #[setting(default = DEFAULT_LOADING_WARN_AFTER_MS, machine = none,
               origin = "to_measure: bench/pipelines-chargement",

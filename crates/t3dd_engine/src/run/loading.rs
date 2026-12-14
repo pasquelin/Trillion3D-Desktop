@@ -25,14 +25,6 @@ const OPENS: u64 = 0;
 /// Fixed (format): the second word of `engine.loading_opened` for a window said late.
 const LATE: u64 = 1;
 
-/// The word of `kind` in `engine.loading_opened`: 0 the screen of loading, 1 in play.
-const fn kind_word(kind: WindowKind) -> u64 {
-    match kind {
-        WindowKind::LoadingScreen => 0,
-        WindowKind::InPlay => 1,
-    }
-}
-
 /// The relay of the window of loading of a host with a conductor: the registry its topics are
 /// emitted in, the delay past which a window is said late, as last read, and the kind of the
 /// window open.
@@ -73,7 +65,7 @@ impl LoadingRelay for LoadingTopics {
         tell(
             &self.commands,
             LOADING_OPENED.name,
-            [epoch, OPENS, kind_word(kind), 0, 0, 0],
+            [epoch, OPENS, kind.word(), 0, 0, 0],
         );
         self.warn_after
     }
@@ -99,7 +91,7 @@ impl LoadingRelay for LoadingTopics {
         tell(
             &self.commands,
             LOADING_OPENED.name,
-            [epoch, LATE, kind_word(self.kind), 0, 0, 0],
+            [epoch, LATE, self.kind.word(), 0, 0, 0],
         );
     }
 
