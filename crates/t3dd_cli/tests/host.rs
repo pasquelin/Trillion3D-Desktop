@@ -324,12 +324,28 @@ fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
 fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
     let folder = TestFolder::new("cli-host-launch-job");
     let program = host_program()?.display().to_string();
-    let host_args = serde_json::json!({ "host_args": arguments(folder.path(), &[])? }).to_string();
+    // The arguments of a host take its project and its folder of run alone: its other folders of
+    // the person come from `HOME`, a folder of the test, never the person's own.
+    let home = folder.path().join("home");
+    std::fs::create_dir_all(&home)?;
+    let host_words = [
+        "--project".to_owned(),
+        folder.path().join("project").display().to_string(),
+        format!(
+            "--fact=os.user_runtime_dir={}",
+            folder.path().join("run").display()
+        ),
+    ];
+    let host_args = serde_json::json!({ "host_args": host_words }).to_string();
     let output = Command::new(PROGRAM)
         .args(arguments(
             folder.path(),
             &["launch", &program, "--args", &host_args, "--json"],
         )?)
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CACHE_HOME")
         .stdin(Stdio::null())
         // The host outlives the tool and writes to its error stream: none kept, so that the end
         // of the tool is the end of what is read.

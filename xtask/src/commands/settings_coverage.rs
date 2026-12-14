@@ -212,7 +212,7 @@ pub mod commands {
                 .collect();
             // The games read give the sets their hosts register, not every set of every host:
             // the join stays unverified, without a failure, until the declarations of every set
-            // are given (`core-LT6`; commandes.md, amendment of `commandes-L6`, point 22 (f)).
+            // are given (`core-LT6`; commandes.md, amendment 99, point 22 (f)).
             coverage::constants_point(&found.setting_constants, &named, None)
         });
         let unverified = coverage::announced(CONSTANTS_POINT, constants, |_| outcome(true), &done)

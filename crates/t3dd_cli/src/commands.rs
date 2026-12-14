@@ -125,6 +125,20 @@ static STOPPING: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checke
     None,
 );
 
+/// The refusal when the system gives no private folder.
+static NO_FOLDER: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
+    "no private folder: link.socket_dir is empty and the system gives none",
+    &[],
+    Some("set link.socket_dir"),
+    Some("setting.set"),
+);
+
+/// The refusal of a launch, or of a list of the hosts, without a private folder: none would be
+/// found where the host announces itself.
+pub(crate) fn no_private_folder() -> CommandError {
+    t3dd_utcp::refusal_of(t3dd_command::codes::UNAVAILABLE, &NO_FOLDER, Vec::new())
+}
+
 /// The refusal of what the tool no longer starts once it stops.
 pub(crate) fn stopping() -> CommandError {
     t3dd_utcp::refusal_of(t3dd_command::codes::UNAVAILABLE, &STOPPING, Vec::new())
@@ -194,40 +208,37 @@ pub(crate) struct LaunchArgs {
 /// `admin`, named once each, with room.
 const GRANT_BYTES_MOST: u32 = 256;
 
-/// Fixed (format): the last segment of the name of every setting that gives a connection its
-/// scopes (`mcp.grants`, `http.grants`, `link.grants`, `link.terminal_grants`) or takes classes
-/// out of confirmation (`*.confirm_classes`).
-const SCOPE_SETTINGS: [&str; 3] = ["grants", "terminal_grants", "confirm_classes"];
-
-/// The first word of `args`, the arguments a launch gives a host, that would give it scopes past
-/// `host_grant`: `--grant` (inline or not), `--set` of a setting of scopes (inline or not), or
-/// `--settings-file`, whose file the tool does not read and may hold such settings. Every word is
-/// read, past `--` too: the program decides what it gives the facade, and the facade reads its
-/// flags wherever they are.
-fn scope_word(args: &[String]) -> Option<&str> {
-    use crate::entry::GRANT;
-    fn flag<'w>(word: &'w str, name: &str) -> Option<Option<&'w str>> {
-        let long = word.strip_prefix("--")?;
-        if long == name {
-            Some(None)
-        } else {
-            long.strip_prefix(name)?.strip_prefix('=').map(Some)
-        }
-    }
-    let set = t3dd_settings::file::SET_FLAG.trim_start_matches('-');
-    let file = t3dd_settings::file::FILE_FLAG.trim_start_matches('-');
+/// The first word of `args`, the arguments a launch gives a host, that is an option of the facade
+/// other than those it admits: `--project`, and `--fact os.user_runtime_dir=…` (where the host
+/// announces itself). Every other option of the facade is refused, whatever its value: `--grant`
+/// gives scopes; `--set` may set a setting of scopes; `--settings-file`, and `--fact` of any other
+/// fact (the folder of configuration of the person among them, where the file of the user is
+/// read), change where the settings come from. A project gives no scope: every setting of scopes
+/// is read from the person and the session only (`user, session`), never from a project. The
+/// words that are no option of the facade pass, as the program reads them. Every word is read,
+/// past `--` too: the program decides what it gives the facade, and the facade reads its options
+/// wherever they are.
+fn refused_word(args: &[String]) -> Option<&str> {
+    use t3dd_settings::fact_names::USER_RUNTIME_DIR;
+    let fact = t3dd_settings::file::FACT_FLAG.trim_start_matches('-');
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
-        if flag(word, GRANT).is_some() || flag(word, file).is_some() {
+        let Some((flag, inline)) = crate::entry::host_flag_of(word) else {
+            continue;
+        };
+        let value = if inline {
+            word.split_once('=').map(|(_, value)| value)
+        } else {
+            words.next()
+        };
+        let admitted = flag.name == crate::entry::PROJECT_FLAG
+            || (flag.name == fact
+                && value
+                    .and_then(|value| value.split_once('='))
+                    .map(|(name, _)| name)
+                    == Some(USER_RUNTIME_DIR));
+        if !admitted {
             return Some(word);
-        }
-        if let Some(inline) = flag(word, set) {
-            let value = inline.or_else(|| words.next()).unwrap_or_default();
-            let name = value.split_once('=').map_or(value, |(name, _)| name);
-            let last = name.rsplit('.').next().unwrap_or_default();
-            if SCOPE_SETTINGS.contains(&last) {
-                return Some(word);
-            }
         }
     }
     None
@@ -251,8 +262,8 @@ static GRANT_REFUSED: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::c
 /// # Errors
 ///
 /// `command.invalid_arguments` for a word that is no scope; `command.permission_denied` for a
-/// scope the caller does not hold outright, or for arguments that would give the host scopes
-/// themselves ([`scope_word`]).
+/// scope the caller does not hold outright, or for an option of the facade the arguments of the
+/// host do not admit ([`refused_word`]).
 pub(crate) fn launch_words(
     args: &[String],
     grant: &str,
@@ -291,11 +302,11 @@ pub(crate) fn launch_words(
             ));
         }
     }
-    if let Some(word) = scope_word(args) {
+    if let Some(word) = refused_word(args) {
         return Err(refused(
             codes::PERMISSION_DENIED,
             word,
-            "scopes pass to the host by host_grant only, never by its arguments",
+            "the arguments of the host take, of the options of the facade, --project and --fact os.user_runtime_dir only; scopes pass by host_grant",
         ));
     }
     let mut words: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
@@ -470,14 +481,6 @@ pub(crate) mod tool_commands {
     static NOT_SERVING: MessageTemplate =
         MessageTemplate::checked("the tool does not serve its commands yet", &[], None, None);
 
-    /// The refusal when the system gives no private folder.
-    static NO_FOLDER: MessageTemplate = MessageTemplate::checked(
-        "no private folder: link.socket_dir is empty and the system gives none",
-        &[],
-        Some("set link.socket_dir"),
-        Some("setting.set"),
-    );
-
     /// The refusal of a launch whose waker could not start.
     static NO_WAKER: MessageTemplate = MessageTemplate::checked(
         "the launch has no thread to look again for the announcement: {why}",
@@ -506,7 +509,7 @@ pub(crate) mod tool_commands {
         context
             .private_dir
             .as_deref()
-            .ok_or_else(|| refusal_of(codes::UNAVAILABLE, &NO_FOLDER, Vec::new()))
+            .ok_or_else(super::no_private_folder)
     }
 
     /// List the hosts announced in the private folder, and say which answer.
@@ -997,12 +1000,12 @@ mod tests {
             .grant(Effect::Observe)
             .grant(Effect::Control)
             .grant_admin();
-        let args = vec!["--set".to_owned(), "a=b".to_owned()];
+        let args = vec!["--project".to_owned(), "/p".to_owned()];
         let words = launch_words(&args, " control, admin ", caller);
         assert_eq!(
             words.ok(),
             Some(
-                ["--set", "a=b", "--grant", "control,admin"]
+                ["--project", "/p", "--grant", "control,admin"]
                     .map(std::ffi::OsString::from)
                     .to_vec()
             )
@@ -1019,16 +1022,22 @@ mod tests {
         assert!(unknown.is_err_and(|error| error.code() == codes::INVALID_ARGUMENTS));
         let no_admin = launch_words(&args, "admin", Grants::NONE.grant(Effect::Control));
         assert!(no_admin.is_err_and(|error| error.code() == codes::PERMISSION_DENIED));
-        // Scopes never pass by the arguments of the host, whatever their form.
+        // Of the options of the facade, the arguments of the host admit `--project` and the
+        // folder of run alone, whatever the form; anything else is refused, past `--` too.
         for given in [
             vec!["--grant", "destroy"],
             vec!["--grant=destroy"],
             vec!["--set", "mcp.grants=[\"destroy\"]"],
-            vec!["--set=http.grants=[\"destroy\"]"],
-            vec!["--set", "mcp.confirm_classes=[]"],
-            vec!["--set", "link.terminal_grants=[]"],
+            vec!["--set=frame.rate=60"],
+            vec!["--set", "frame.rate=60"],
             vec!["--settings-file", "/tmp/scopes.toml"],
             vec!["--settings-file=/tmp/scopes.toml"],
+            vec!["--fact", "os.user_config_dir=/tmp/elsewhere"],
+            vec!["--fact=os.user_config_dir=/tmp/elsewhere"],
+            vec!["--fact", "cpu.model=x"],
+            vec!["--fact"],
+            vec!["--", "--grant", "x"],
+            vec!["run", "-p", "host", "--", "--fact=os.user_data_dir=/tmp/d"],
         ] {
             let given: Vec<String> = given.into_iter().map(str::to_owned).collect();
             let refused = launch_words(&given, "", caller);
@@ -1037,11 +1046,20 @@ mod tests {
                 "{given:?}"
             );
         }
-        // Past `--` too: the facade reads its flags wherever they are.
-        let past: Vec<String> = ["--", "--grant", "x"].map(str::to_owned).to_vec();
-        assert!(launch_words(&past, "", caller).is_err());
-        // Another setting passes.
-        let passed: Vec<String> = ["--set", "frame.rate=60"].map(str::to_owned).to_vec();
-        assert!(launch_words(&passed, "", caller).is_ok());
+        let admitted: Vec<String> = [
+            "run",
+            "-p",
+            "host",
+            "--",
+            "--project",
+            "/p",
+            "--project=/q",
+            "--fact",
+            "os.user_runtime_dir=/r",
+            "--fact=os.user_runtime_dir=/s",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert!(launch_words(&admitted, "", caller).is_ok());
     }
 }

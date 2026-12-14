@@ -103,7 +103,7 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
 
 /// Fixed (structure): the argument of the facade that names the folder of the project, without its
 /// dashes.
-const PROJECT_FLAG: &str = "project";
+pub(crate) const PROJECT_FLAG: &str = "project";
 
 /// The words among `taken`, the words of the facade ([`host_arguments`]), that choose the private
 /// folder where the hosts announce themselves: `--project`, and the facts of the folders of the
@@ -330,7 +330,7 @@ fn names_an_entry_point(tree: &Command, arguments: &[OsString]) -> bool {
 
 /// The flag of the facade `word` names (`--name`, or `--name=value`), and whether its value is
 /// inline.
-fn host_flag_of(word: &str) -> Option<(&'static HostFlag, bool)> {
+pub(crate) fn host_flag_of(word: &str) -> Option<(&'static HostFlag, bool)> {
     let long = word.strip_prefix("--")?;
     HOST_FLAGS.iter().find_map(|flag| {
         if long == flag.name {
@@ -886,8 +886,10 @@ fn attach_announced(
 }
 
 /// A host the tool launched (`--launch`), stopped with its group when it is no longer held
-/// (`stop_launched`), whatever the way out: the end of the call, a refusal, a stop signal, a
-/// panic. No host launched by `--launch` outlives the tool.
+/// (`stop_launched`), whatever the way out of the call: its end, a refusal, a stop signal. Its
+/// limit: a tool that ends without running its drops (a panic in the release profile, built with
+/// `panic = "abort"`; a kill of the tool) leaves the host running; a host that dies with its
+/// parent, where the system allows it, is the work of the lot `lanceur-mort-du-parent`.
 struct HeldHost {
     host: Option<LaunchedHost>,
     cli: CliSettings,
@@ -916,10 +918,11 @@ fn launch_attached(
     identity: ClientIdentity,
     cli: &CliSettings,
 ) -> Result<(HeldHost, Result<RemoteHost, CommandError>), CommandError> {
+    // Without a private folder, no announcement is found: refused as `host.launch` refuses.
     let dir = context
         .private_dir
         .as_deref()
-        .unwrap_or(std::path::Path::new(""));
+        .ok_or_else(crate::commands::no_private_folder)?;
     let host = launch_host(
         std::path::Path::new(program),
         arguments,

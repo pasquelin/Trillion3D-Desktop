@@ -31,7 +31,19 @@ t3dd launch path/to/p1-simulation
 ```
 
 `launch` asks the scope `admin` (it runs a program you choose); it waits at most
-`cli.call_timeout_ms` for the host to announce itself, looking every `cli.launch_look_ms`.
+`cli.call_timeout_ms` for the host to announce itself, looking every `cli.launch_look_ms`. The
+host outlives the tool; while the tool runs, it waits for the end of each host it launched, so
+that none stays behind as a process of the tool's. The program may be a launcher that starts the
+host in turn (`t3dd launch cargo --args '{"host_args": ["run", "-p", "p1-simulation"]}'`): on
+Linux and macOS the launched program leads a group of its own, the host is recognised by that
+group, and a host that does not announce itself in time is stopped with the whole group. Under
+Windows, launch the program of the host itself.
+
+The arguments of the host give it no scope and do not move where its settings come from: of the
+options the engine reads at a launch, they take `--project` and `--fact os.user_runtime_dir=…`
+alone; `--grant`, `--set`, `--settings-file` and every other `--fact` are refused
+(`command.permission_denied`). Scopes pass by `host_grant` (`--host_grant control`), never more
+than you hold yourself.
 
 For one call, or one script run as a batch, launch the host with the call itself: the tool
 launches it, sends it the call, writes the answer, then stops it before it ends. The arguments of
@@ -39,13 +51,7 @@ the host come after `--`:
 
 ```
 t3dd --launch path/to/p1-simulation script run batch.t3s -- --project path/to/project
-``` The
-host outlives the tool; while the tool runs, it waits for the end of each host it launched, so
-that none stays behind as a process of the tool's. The program may be a launcher that starts the
-host in turn (`t3dd launch cargo --args '{"host_args": ["run", "-p", "p1-simulation"]}'`): on Linux and macOS
-the launched program leads a group of its own, the host is recognised by that group, and a host
-that does not announce itself in time is stopped with the whole group. Under Windows, launch the
-program of the host itself.
+```
 
 A private folder that cannot be read is said at once (`command.io_failed`), never taken for a
 folder without hosts.
@@ -79,7 +85,7 @@ A few words are shortcuts to commands of the catalogue:
 | Terminal | Command |
 |----------|---------|
 | `t3dd hosts` | `host.list` |
-| `t3dd launch <program> [--host_args …] [--host_grant …]` | `host.launch`; `host_grant` (`--host_grant control`) launches the host with `--grant`, never with a scope you do not hold yourself; `host_args` gives it no scope (`--grant`, `--set` of a setting of scopes and `--settings-file` are refused there) |
+| `t3dd launch <program> [--host_args …] [--host_grant …]` | `host.launch`; `host_grant` launches the host with `--grant`, never with a scope you do not hold yourself; `host_args` take `--project` and `--fact os.user_runtime_dir=…` alone of the options of the engine |
 | `t3dd confirm <token>` | `confirmation.approve`, for the token of a host (`--attach`): the token of a call of the tool itself is answered where it is asked |
 | `t3dd http on`, `t3dd http off` | `http.enable`, `http.disable` |
 | `t3dd script run <file>` | `script.run`, the text of the file as its script |
