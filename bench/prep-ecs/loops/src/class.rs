@@ -6,6 +6,7 @@
 //! class, not in that of the thread that made it (seen on the measuring machine): every thread
 //! that computes poses the class itself, at its start.
 
+use crate::fields;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -88,13 +89,13 @@ impl Tally {
             .map(|c| c.load(Ordering::Relaxed))
             .collect();
         json!({
-            "asked": READ[0],
-            "posed_by": "gdt-cpus 0.2606.1, set_thread_priority(Highest)",
-            "when": self.when,
+            fields::ASKED: READ[0],
+            fields::POSED_BY: "gdt-cpus 0.2606.1, set_thread_priority(Highest)",
+            fields::WHEN: self.when,
             "threads_read": counts.iter().sum::<u64>(),
-            "read": READ.iter().zip(&counts).filter(|(_, n)| **n > 0).map(|(name, n)| ((*name).to_owned(), json!(n))).collect::<serde_json::Map<_, _>>(),
-            "pose_failed": self.failed.load(Ordering::Relaxed),
-            "pose_degraded": self.degraded.load(Ordering::Relaxed),
+            fields::READ: READ.iter().zip(&counts).filter(|(_, n)| **n > 0).map(|(name, n)| ((*name).to_owned(), json!(n))).collect::<serde_json::Map<_, _>>(),
+            fields::POSE_FAILED: self.failed.load(Ordering::Relaxed),
+            fields::POSE_DEGRADED: self.degraded.load(Ordering::Relaxed),
         })
     }
 }
@@ -114,7 +115,7 @@ pub fn calling_thread(pose: bool) -> Value {
         summary["read_after"] = json!(bench_runner::thread_class());
         summary
     } else {
-        json!({ "posed": "nothing", "read": bench_runner::thread_class() })
+        json!({ "posed": "nothing", fields::READ: bench_runner::thread_class() })
     }
 }
 

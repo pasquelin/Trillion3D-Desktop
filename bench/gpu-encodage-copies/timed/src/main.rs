@@ -19,6 +19,7 @@ mod device;
 #[cfg(target_os = "macos")]
 mod encode;
 // Read on the systems of Apple alone, where the shapes are played; its tests run everywhere.
+mod fields;
 #[cfg(any(target_os = "macos", test))]
 mod setup;
 #[cfg(target_os = "macos")]
@@ -33,7 +34,6 @@ use std::process::ExitCode;
 /// resolution (`resolution_ns`), the finest one reading of its time is read to.
 #[cfg(target_os = "macos")]
 fn measure(params: &ParamsReader) -> Result<Value, String> {
-    use serde_json::json;
     use setup::{Setup, Shape};
 
     let setup = &Setup::read(params)?;
@@ -45,12 +45,7 @@ fn measure(params: &ParamsReader) -> Result<Value, String> {
             Shape::Surface => surface::play(setup)?,
         });
     }
-    let step = bench_runner::clock_step_ns(setup.clock_step_changes)
-        .ok_or("the step of the clock was not read: no change asked")?;
-    for path in &mut paths {
-        path["resolution_ns"] = json!(step);
-    }
-    Ok(json!({ "paths": paths, "clock_step_ns": step }))
+    timed_gpu::with_clock_step(paths, setup.clock_step_changes)
 }
 
 /// Off the systems of Apple: the realization measured does not exist there.
@@ -65,7 +60,7 @@ fn measure(_: &ParamsReader) -> Result<Value, String> {
 
 fn main() -> ExitCode {
     bench_runner::program_exit(
-        "gpu-encodage-copies-timed",
-        bench_runner::printed_launch(&["--params"], &|_, params| measure(params)),
+        env!("CARGO_PKG_NAME"),
+        bench_runner::printed_launch(&[bench_runner::PARAMS], &|_, params| measure(params)),
     )
 }

@@ -4,7 +4,9 @@
 //! name its line (EX-18) and convert nothing in silence (`AUT-F21`).
 
 use crate::data::{FORMAT_KEY, FORMAT_VALUE, Format, Val};
+use crate::fields;
 use crate::tally::{Lines, Position, ROOT, Scalar, Sink, extend};
+use crate::verdicts;
 use serde_json::{Value, json};
 
 /// The keys of the settings of the small file.
@@ -241,14 +243,14 @@ fn kdl_check(text: &str, sink: &mut dyn Sink) -> Result<Result<(), String>, Synt
 /// The candidates of this build.
 fn candidates() -> Vec<(&'static str, Format, Check)> {
     let mut all: Vec<(&'static str, Format, Check)> = vec![
-        ("toml_edit", Format::Toml, toml_edit_check),
+        (fields::TOML_EDIT, Format::Toml, toml_edit_check),
         (crate::read::KDL, Format::Kdl, kdl_check),
     ];
     if !cfg!(feature = "kdl-span") {
         all.extend([
-            ("toml", Format::Toml, toml_check as Check),
-            ("serde_json", Format::Json, json_check),
-            ("ron", Format::Ron, ron_check),
+            (fields::TOML, Format::Toml, toml_check as Check),
+            (fields::SERDE_JSON, Format::Json, json_check),
+            (fields::RON, Format::Ron, ron_check),
         ]);
     }
     all
@@ -256,7 +258,7 @@ fn candidates() -> Vec<(&'static str, Format, Check)> {
 
 /// The record of F7 for the candidates of this build.
 pub fn record() -> Value {
-    let section = extend(ROOT, "values");
+    let section = extend(ROOT, fields::VALUES);
     let mut out = Vec::new();
     for (candidate, format, check) in candidates() {
         for fault in &FAULTS {
@@ -265,27 +267,27 @@ pub fn record() -> Value {
             let expected = sound()[fault.setting].scalar().kind();
             let mut seen = Seen::default();
             let mut entry = json!({
-                "candidate": candidate,
+                fields::CANDIDATE: candidate,
                 "format": format.name(),
                 "fault": fault.name,
-                "duplicate": fault.duplicate,
+                fields::DUPLICATE: fault.duplicate,
                 "fault_line": fault_line,
                 "file": text,
             });
             match check(&text, &mut seen) {
                 Err(e) => {
-                    entry["parsed"] = json!(false);
-                    entry["error"] = json!({
+                    entry[fields::PARSED] = json!(false);
+                    entry[fields::ERROR] = json!({
                         "message": e.message,
                         "line": e.at.map(|a| a.line),
                         "column": e.at.map(|a| a.column),
                         "diagnostics": e.count,
-                        "names_the_fault_line": e.at.is_some_and(|a| a.line == fault_line),
+                        verdicts::NAMES_THE_FAULT_LINE: e.at.is_some_and(|a| a.line == fault_line),
                     });
                 }
                 Ok(Err(refused)) => {
-                    entry["parsed"] = json!(true);
-                    entry["walk_refused"] = json!(refused);
+                    entry[fields::PARSED] = json!(true);
+                    entry[verdicts::WALK_REFUSED] = json!(refused);
                 }
                 Ok(Ok(())) => {
                     let path = extend(section, key);
@@ -295,23 +297,23 @@ pub fn record() -> Value {
                         .filter(|(p, _, _)| *p == path)
                         .map(|(_, kind, at)| {
                             json!({
-                                "kind": kind,
+                                fields::KIND: kind,
                                 "line": at.map(|a| a.line),
                                 "column": at.map(|a| a.column),
                             })
                         })
                         .collect();
-                    let flagged = of_key.iter().any(|v| v["kind"] != expected);
+                    let flagged = of_key.iter().any(|v| v[fields::KIND] != expected);
                     let positioned = of_key.iter().all(|v| !v["line"].is_null());
-                    entry["parsed"] = json!(true);
-                    entry["setting"] = json!({
+                    entry[fields::PARSED] = json!(true);
+                    entry[fields::SETTING] = json!({
                         "key": key,
-                        "expected_kind": expected,
+                        fields::EXPECTED_KIND: expected,
                         "values_given": of_key,
-                        "kind_differs_so_a_strict_reader_refuses": flagged,
-                        "value_position_given": positioned,
-                        "points_to_fault_line": of_key.iter().any(|v| v["line"] == fault_line),
-                        "duplicate_kept_in_silence": fault.duplicate && of_key.len() < 2,
+                        verdicts::KIND_DIFFERS: flagged,
+                        verdicts::VALUE_POSITION_GIVEN: positioned,
+                        verdicts::POINTS_TO_FAULT_LINE: of_key.iter().any(|v| v["line"] == fault_line),
+                        verdicts::DUPLICATE_KEPT_IN_SILENCE: fault.duplicate && of_key.len() < 2,
                     });
                 }
             }

@@ -20,8 +20,9 @@ pub fn millis_to_nanos(ms: u64) -> u64 {
     ms.saturating_mul(NANOS_PER_MILLI)
 }
 
-/// Where the settings of a launch come from when its command line gives them as text.
-pub(crate) const PARAMS: &str = "--params";
+/// Where the settings of a launch come from when its command line gives them as text, or a file
+/// holding them: the one writing of that word, for the commands and their measured programs.
+pub const PARAMS: &str = "--params";
 
 /// The settings of one launch of a measured program, as its bench's command gives them (one
 /// JSON object, `--params` or a file): the command owns every setting and its default; the

@@ -3,12 +3,8 @@
 //! physical core on a machine of one level), or `all` (the logical processors given to the
 //! process, `available_parallelism`). Read where the probe runs, published with what it read.
 
+use crate::fields::{self, ALL, FAST};
 use serde_json::{Value, json};
-
-/// The word of the cores of the fastest level.
-pub const FAST: &str = "fast";
-/// The word of every logical processor given to the process.
-pub const ALL: &str = "all";
 
 /// The logical processors given to the process (`available_parallelism`), `None` when it cannot
 /// say: never assumed (DEC-148).
@@ -73,12 +69,12 @@ impl Machine {
     pub fn described(&self, words: &[String], counts: &[usize]) -> Value {
         json!({
             "asked": words,
-            "fastest_level_cores": self.count(FAST).ok(),
+            fields::FASTEST_LEVEL_CORES: self.count(FAST).ok(),
             "fastest_level_cores_read": self.fastest_level_cores,
             "logical_processors": self.logical_processors,
             "logical_processors_read": self.logical_processors.is_some(),
             "counts": counts,
-            "reading": "fast: the physical cores of the fastest level (gdt-cpus, every physical core on a machine of one level), at most the logical processors given to the process (the raw count in fastest_level_cores_read); all: the logical processors given to the process (available_parallelism); the counts from the smallest, each once",
+            fields::READING: "fast: the physical cores of the fastest level (gdt-cpus, every physical core on a machine of one level), at most the logical processors given to the process (the raw count in fastest_level_cores_read); all: the logical processors given to the process (available_parallelism); the counts from the smallest, each once",
         })
     }
 }

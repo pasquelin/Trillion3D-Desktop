@@ -4,6 +4,7 @@
 
 use crate::components::{PoseF64, Position, Velocity, step_of_pass};
 use crate::data::Population;
+use crate::fields;
 use crate::kernel::{Case, IntegrationCheck, Kernel, Metric, sampled_ranks};
 use crate::part_a::{self, Forms, T1Form, t1_position};
 use crate::t1::{self, ChunkRule, Handle};
@@ -32,9 +33,9 @@ pub fn chunk_size_cases(
     let mut cases = Vec::new();
     for size in sizes {
         let more = match op {
-            "A1" => part_a::integration_cases(
-                "B1",
-                "A1",
+            fields::A1 => part_a::integration_cases(
+                fields::B1,
+                fields::A1,
                 &pop,
                 Shape::Moving,
                 size.rule,
@@ -46,9 +47,9 @@ pub fn chunk_size_cases(
                 },
                 &size.label,
             )?,
-            "A2" => part_a::integration_cases(
-                "B1",
-                "A2",
+            fields::A2 => part_a::integration_cases(
+                fields::B1,
+                fields::A2,
                 &pop,
                 Shape::Tagged,
                 size.rule,
@@ -60,10 +61,18 @@ pub fn chunk_size_cases(
                 },
                 &size.label,
             )?,
-            "A3" => part_a::read_cases("B1", &pop, seed, size.rule, &size.label, false)?,
-            "A4" => {
-                part_a::change_cases("B1", &pop, fraction_a4, seed, size.rule, &size.label, false)?
+            fields::A3 => {
+                part_a::read_cases(fields::B1, &pop, seed, size.rule, &size.label, false)?
             }
+            fields::A4 => part_a::change_cases(
+                fields::B1,
+                &pop,
+                fraction_a4,
+                seed,
+                size.rule,
+                &size.label,
+                false,
+            )?,
             other => return Err(format!("B1: no load {other}")),
         };
         cases.extend(more);
@@ -108,14 +117,14 @@ impl Writing {
 
     pub fn name(self) -> &'static str {
         match self {
-            Writing::Unmarked => "unmarked",
-            Writing::RawSlice => "raw-slice",
-            Writing::TrackedSlice => "tracked-slice",
-            Writing::Rows => "rows",
-            Writing::EnabledRuns => "enabled-runs",
-            Writing::PoseUnmarked => "pose-unmarked",
-            Writing::PoseRaw => "pose-raw-slice",
-            Writing::PoseTracked => "pose-tracked-slice",
+            Writing::Unmarked => fields::UNMARKED,
+            Writing::RawSlice => fields::RAW_SLICE,
+            Writing::TrackedSlice => fields::TRACKED_SLICE,
+            Writing::Rows => fields::ROWS,
+            Writing::EnabledRuns => fields::ENABLED_RUNS,
+            Writing::PoseUnmarked => fields::POSE_UNMARKED,
+            Writing::PoseRaw => fields::POSE_RAW_SLICE,
+            Writing::PoseTracked => fields::POSE_TRACKED_SLICE,
         }
     }
 
@@ -303,9 +312,9 @@ struct WriterReader {
 impl Kernel for WriterReader {
     fn metrics(&self) -> Vec<Metric> {
         vec![
-            Metric::new("writer", "row", self.n),
-            Metric::new("reader", "row", self.n),
-            Metric::new("writer+reader", "row", self.n),
+            Metric::new(fields::WRITER, "row", self.n),
+            Metric::new(fields::READER, "row", self.n),
+            Metric::new(fields::WRITER_READER, "row", self.n),
         ]
     }
 
@@ -394,7 +403,8 @@ pub fn marking_cases(
     seed: u64,
     rule: ChunkRule,
 ) -> Result<Vec<Case>, String> {
-    let pop = Population::draw(n, seed, "B2").with_moving_fraction(fraction, seed, "B2 moving");
+    let pop =
+        Population::draw(n, seed, fields::B2).with_moving_fraction(fraction, seed, "B2 moving");
     let moving = pop
         .velocities
         .iter()
@@ -451,10 +461,10 @@ pub fn marking_cases(
             .map(t1::Column::rows_per_chunk)
             .ok_or("no column")?;
         cases.push(Case {
-            part: "B2",
-            op: "B2",
+            part: fields::B2,
+            op: fields::B2,
             n,
-            candidate: "t1",
+            candidate: fields::T1,
             form: format!("{}@{}%", form.name(), fraction * 100.0),
             how: if form == Writing::EnabledRuns {
                 "reference loops over the chunks of the witness, a tracked slice per run of rows switched on, the toggles on exactly for the moving rows (the best case of the form); the reader skips store, column and chunk by their versions, then reads the row marks"
@@ -462,9 +472,9 @@ pub fn marking_cases(
                 "reference loops over the chunks of the witness; the reader skips store, column and chunk by their versions, then reads the row marks"
             },
             config: json!({
-                "writing": form.name(),
+                fields::WRITING: form.name(),
                 "toggles": if form == Writing::EnabledRuns { json!("on exactly for the moving rows: the best case") } else { Value::Null },
-                "fraction_really_changed": fraction,
+                fields::FRACTION_REALLY_CHANGED: fraction,
                 "rows_really_changed": moving,
                 "rows_per_chunk": rows_per_chunk,
                 "component": if form.pose() { "PoseF64: [f64; 3] and [f32; 4], 40 bytes" } else { "Position: 3 × f32, 12 bytes" },

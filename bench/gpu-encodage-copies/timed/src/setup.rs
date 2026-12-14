@@ -2,7 +2,9 @@
 //! their bounds, `src/settings.rs` of the bench), and the shapes the program plays with the path
 //! each gives.
 
+use crate::fields;
 use bench_runner::ParamsReader;
+use timed_gpu::LotCounts;
 
 /// A shape the program plays (README.md of the bench, « Ce que le banc mesure »).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,18 +25,18 @@ impl Shape {
     /// Its name, as the settings write it.
     pub fn name(self) -> &'static str {
         match self {
-            Shape::Buffer => "buffer",
-            Shape::Rows => "rows",
-            Shape::Surface => "surface",
+            Shape::Buffer => fields::BUFFER,
+            Shape::Rows => fields::ROWS,
+            Shape::Surface => fields::SURFACE,
         }
     }
 
     /// The path it gives, as the result writes it.
     pub fn path(self) -> &'static str {
         match self {
-            Shape::Buffer => "buffer-encode",
-            Shape::Rows => "rows-encode",
-            Shape::Surface => "surface-turn",
+            Shape::Buffer => fields::BUFFER_ENCODE,
+            Shape::Rows => fields::ROWS_ENCODE,
+            Shape::Surface => fields::SURFACE_TURN,
         }
     }
 
@@ -58,14 +60,11 @@ pub struct Setup {
     pub copy_bytes: u64,
     /// The texels of a row copied.
     pub row_texels: u32,
-    /// R, the images of a lot of an encoding shape.
-    pub images: u64,
+    /// R, the images of a lot of an encoding shape, the lots kept and the lots of warm-up; the
+    /// blocks, the parts.
+    pub counts: LotCounts,
     /// The turns of a lot of the surface.
     pub turns: u64,
-    /// The lots kept.
-    pub lots: u64,
-    /// The lots of warm-up.
-    pub warmup_lots: u64,
     /// The most the wait for a value lasts, in milliseconds.
     pub wait_limit_ms: u64,
     /// The side of the window, in pixels.
@@ -86,31 +85,30 @@ impl Setup {
     /// The settings `params` gives, checked as the program needs them.
     pub fn read(params: &ParamsReader) -> Result<Setup, String> {
         let mut named = Vec::new();
-        for name in params.texts("shapes")? {
-            named.push(Shape::named(&name).ok_or_else(|| format!("unknown shape '{name}'"))?);
+        for name in params.texts(fields::SHAPES)? {
+            named.push(Shape::named(&name).ok_or_else(|| bench_runner::unknown("shape", &name))?);
         }
-        let link_latency = params.whole("link_latency")?;
+        let link_latency = params.whole(fields::LINK_LATENCY)?;
+        let parts = params.whole_u32(fields::PARTS)?;
         let setup = Setup {
             shapes: Shape::ALL
                 .into_iter()
                 .filter(|s| named.contains(s))
                 .collect(),
-            bands: params.whole_u32("bands")?,
-            copies: params.whole_u32("copies")?,
-            parts: params.whole_u32("parts")?,
-            copy_bytes: params.whole("copy_bytes")?,
-            row_texels: params.whole_u32("row_texels")?,
-            images: params.whole("images")?,
-            turns: params.whole("turns")?,
-            lots: params.whole("lots")?,
-            warmup_lots: params.whole("warmup_lots")?,
-            wait_limit_ms: params.whole("wait_limit_ms")?,
-            side: params.whole_u32("side")?,
-            rate_hz: params.whole_u32("rate_hz")?,
+            bands: params.whole_u32(fields::BANDS)?,
+            copies: params.whole_u32(fields::COPIES)?,
+            parts,
+            copy_bytes: params.whole(fields::COPY_BYTES)?,
+            row_texels: params.whole_u32(fields::ROW_TEXELS)?,
+            counts: LotCounts::read(params, parts)?,
+            turns: params.whole(fields::TURNS)?,
+            wait_limit_ms: params.whole(fields::WAIT_LIMIT_MS)?,
+            side: params.whole_u32(fields::SIDE)?,
+            rate_hz: params.whole_u32(fields::RATE_HZ)?,
             link_latency: u8::try_from(link_latency)
                 .map_err(|_| format!("--params: 'link_latency' ({link_latency}) is past a byte"))?,
-            update_limit_ms: params.whole("update_limit_ms")?,
-            most_link_calls: params.whole("most_link_calls")?,
+            update_limit_ms: params.whole(fields::UPDATE_LIMIT_MS)?,
+            most_link_calls: params.whole(fields::MOST_LINK_CALLS)?,
             clock_step_changes: params.whole("clock_step_changes")?,
         };
         let none = [
@@ -119,7 +117,7 @@ impl Setup {
             ("a copy", u64::from(setup.copies)),
             ("a part", u64::from(setup.parts)),
             ("a row texel", u64::from(setup.row_texels)),
-            ("an image", setup.images),
+            ("an image", setup.counts.images),
             ("a turn", setup.turns),
             ("a pixel of side", u64::from(setup.side)),
             ("a hertz", u64::from(setup.rate_hz)),
@@ -129,13 +127,7 @@ impl Setup {
         if let Some((what, _)) = none.iter().find(|(_, count)| *count == 0) {
             return Err(format!("--params: {what} at least"));
         }
-        if !setup.bands.is_multiple_of(setup.parts) {
-            return Err(format!(
-                "--params: the parts ({}) must divide the bands ({}): the plan shares equal bands \
-                 in as many blocks as parts only then",
-                setup.parts, setup.bands
-            ));
-        }
+        timed_gpu::parts_divide_bands(setup.parts, setup.bands)?;
         Ok(setup)
     }
 

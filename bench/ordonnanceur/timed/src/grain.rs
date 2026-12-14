@@ -14,12 +14,13 @@
 //! its value is its time divided by N = R × B batches. A batch of more than one block, or a batch
 //! missing, refuses the lot.
 
+use crate::fields::{self, FINE_GRAIN};
 use std::time::Instant;
 
 use serde_json::json;
 use t3dd_tasks::{
-    AttachedRole, Choice, CoreOccupancy, FrameTask, NodeKind, NodeSpec, PlanInput, SchedulerConfig,
-    TaskContext, TaskFault, TaskSettings, WorkPlan,
+    AttachedRole, Choice, FrameTask, NodeKind, NodeSpec, PlanInput, SchedulerConfig, TaskContext,
+    TaskFault, TaskSettings, WorkPlan,
 };
 use t3dd_topology::CpuTopology;
 
@@ -31,9 +32,6 @@ use crate::common::{self, Lots, Played, count, counted, per_unit, refused_lot};
 const GRAIN_NODE: &str = "bench.ordonnanceur.grain";
 /// The name of the attached thread that conducts.
 const CONDUCTOR: &str = "bench.ordonnanceur.conductor";
-
-/// The one path of the part, by its name in the settings and the result.
-pub const FINE_GRAIN: &str = "fine-grain";
 
 /// The settings of the part.
 #[derive(Clone, Copy, Debug)]
@@ -98,17 +96,13 @@ pub fn play(grain: &Grain, topology: &CpuTopology) -> Result<Played, String> {
         ));
     }
     // The workers and the conductor.
-    common::fits(u64::from(grain.workers) + 1, topology, FINE_GRAIN)?;
+    common::fits(u64::from(grain.workers) + 1, topology, fields::FINE_GRAIN)?;
     let config = config(grain);
-    let scheduler = common::started(&config, topology, grain.workers, FINE_GRAIN)?;
+    let scheduler = common::started(&config, topology, grain.workers, fields::FINE_GRAIN)?;
     let scheduler_config = format!("{config:?}");
     let played = (|| {
-        let mut conductor = scheduler
-            .attach_current_thread(
-                AttachedRole::Participant(CONDUCTOR),
-                CoreOccupancy::DuringFrame,
-            )
-            .map_err(|e| format!("attaching the conductor: {e}"))?;
+        let mut conductor =
+            common::attach_conductor(&scheduler, AttachedRole::Participant(CONDUCTOR))?;
         let slot = common::install(
             &scheduler,
             vec![NodeSpec::new(
@@ -150,9 +144,9 @@ pub fn play(grain: &Grain, topology: &CpuTopology) -> Result<Played, String> {
             values,
             refused,
             table: json!({
-                "blocks": grain.blocks,
+                fields::BLOCKS: grain.blocks,
                 "runs_per_lot": grain.rounds,
-                "workers": grain.workers,
+                fields::WORKERS: grain.workers,
                 "blocks_per_batch": 1,
             }),
             scheduler_config,
@@ -164,18 +158,18 @@ pub fn play(grain: &Grain, topology: &CpuTopology) -> Result<Played, String> {
 
 /// The part: `fine-grain`, when `params` names it.
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
-    let paths = common::paths_of(params, &[FINE_GRAIN], |path| path)?;
+    let paths = common::paths_of(params, &[fields::FINE_GRAIN], |path| path)?;
     let grain = Grain {
-        workers: params.whole_u32("workers")?,
-        blocks: params.whole_u32("blocks")?,
-        rounds: params.whole("rounds")?,
+        workers: params.whole_u32(fields::WORKERS)?,
+        blocks: params.whole_u32(fields::BLOCKS)?,
+        rounds: params.whole(fields::ROUNDS)?,
         lots: Lots::read(params)?,
     };
     let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;
     let mut played = Vec::new();
     if !paths.is_empty() {
-        played.push(play(&grain, &topology)?.written(FINE_GRAIN));
+        played.push(play(&grain, &topology)?.written(fields::FINE_GRAIN));
     }
     common::result(changes, played)
 }

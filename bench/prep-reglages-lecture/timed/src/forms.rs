@@ -7,6 +7,7 @@
 //! No code of the engine: the published copy is an ordinary field of a structure, modelled here
 //! (`reglages.md` §12).
 
+use crate::fields;
 use arc_swap::ArcSwap;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,12 +53,12 @@ impl Form {
     /// The name of the form, as the settings and the result write it.
     pub fn id(self) -> &'static str {
         match self {
-            Form::Local => "R0",
-            Form::Published => "R1",
-            Form::AtomicRelaxed => "R2-relaxed",
-            Form::AtomicAcquire => "R2-acquire",
-            Form::Lock => "R3",
-            Form::Swap => "R4",
+            Form::Local => fields::R0,
+            Form::Published => fields::R1,
+            Form::AtomicRelaxed => fields::R2_RELAXED,
+            Form::AtomicAcquire => fields::R2_ACQUIRE,
+            Form::Lock => fields::R3,
+            Form::Swap => fields::R4,
         }
     }
 

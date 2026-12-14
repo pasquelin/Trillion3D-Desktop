@@ -5,6 +5,7 @@
 //! value between the keys is the same `f32` computation for every form.
 
 use crate::curves::{IN, Kind, OUT, Rate, TickForm, rescale_floor};
+use crate::fields;
 use std::ops::{Div, Sub};
 
 /// How the keys around an instant are found.
@@ -21,8 +22,8 @@ pub const READINGS: [Reading; 2] = [Reading::Sequential, Reading::Random];
 impl Reading {
     pub fn name(self) -> &'static str {
         match self {
-            Reading::Sequential => "sequential",
-            Reading::Random => "random",
+            Reading::Sequential => fields::SEQUENTIAL,
+            Reading::Random => fields::RANDOM,
         }
     }
 }

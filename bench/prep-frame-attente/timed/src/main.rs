@@ -14,6 +14,8 @@
 //! input and output (`sleeper.rs`).
 
 mod class;
+mod drift;
+mod fields;
 mod load;
 mod memory;
 mod sleeper;
@@ -52,30 +54,34 @@ fn compiled() -> Value {
         "native_accuracy_ns": sleeper.native_accuracy_ns(),
         "spin_strategy": format!("{:?}", sleeper.spin_strategy()),
     });
-    compiled["available_parallelism"] =
-        json!(std::thread::available_parallelism().map(usize::from).ok());
+    compiled[fields::AVAILABLE_PARALLELISM] = json!(bench_runner::pair::units());
     compiled
 }
 
 fn run() -> Result<(), String> {
-    let launch = bench_runner::TimedLaunch::read(&["--part", "--params", "--output", "--raw"])?;
+    let launch = bench_runner::TimedLaunch::read(&[
+        bench_runner::PART_OPTION,
+        bench_runner::PARAMS,
+        bench_runner::OUTPUT_OPTION,
+        fields::RAW_OPTION,
+    ])?;
     // The sleeper answers on the standard input and output, as its bench speaks to it: no result
     // to write.
-    if !launch.describes() && launch.text("--part")? == "sleeper" {
+    if !launch.describes() && launch.text(bench_runner::PART_OPTION)? == fields::SLEEPER {
         return sleeper::run(&ParamsReader::new(&launch.params()?));
     }
-    launch.answer(&compiled, Some("--output"), &|reader| {
-        let (summary, raw) = match launch.text("--part")? {
-            "waits" => waits::run(reader)?,
-            "wakes" => wake::run(reader)?,
-            "memory" => memory::run(reader)?,
-            part => return Err(format!("unknown part '{part}'")),
+    launch.answer(&compiled, Some(bench_runner::OUTPUT_OPTION), &|reader| {
+        let (summary, raw) = match launch.text(bench_runner::PART_OPTION)? {
+            fields::WAITS => waits::run(reader)?,
+            fields::WAKES => wake::run(reader)?,
+            fields::MEMORY => memory::run(reader)?,
+            part => return Err(bench_runner::unknown("part", part)),
         };
-        launch.write("--raw", &raw)?;
+        launch.write(fields::RAW_OPTION, &raw)?;
         Ok(summary)
     })
 }
 
 fn main() -> ExitCode {
-    bench_runner::program_exit("prep-frame-attente-timed", run())
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run())
 }

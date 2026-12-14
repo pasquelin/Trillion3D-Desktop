@@ -3,10 +3,18 @@
 //! décision »). The rules are the design's to apply: what is written here is a reading aid,
 //! the numbers next to the budget each rule names.
 
-use crate::{FORMS, PARSER_CASES, READ_CASES, form_of};
+use crate::PARSER_CASES;
+use crate::fields;
+use crate::forms::{self, FORMS, READ_CASES};
 use bench_runner::{Gap, noise_gap, noise_threshold, spread};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+
+/// The memory the reading adds with the file text it reads, times the file.
+const READING_AND_FILE_OVER_FILE: &str = "reading_and_file_over_file";
+
+/// The memory the reading adds, times the file.
+const READING_OVER_FILE: &str = "reading_over_file";
 
 /// Bytes in a megabyte (the demand's Mo/s: 10^6 bytes per second).
 const MEGABYTE: f64 = 1e6;
@@ -35,11 +43,11 @@ const RULE6_BYTES: u64 = 1_048_576;
 
 /// The formatters compared by rule 4, per value and on the whole file: (a, b).
 const RULE4_PAIRS: [(&str, &str); 5] = [
-    ("zmij", "std-debug"),
-    ("zmij", "std-display"),
-    ("ryu", "zmij"),
-    ("ryu", "std-debug"),
-    ("ryu", "std-display"),
+    (fields::ZMIJ, fields::STD_DEBUG),
+    (fields::ZMIJ, fields::STD_DISPLAY),
+    (fields::RYU, fields::ZMIJ),
+    (fields::RYU, fields::STD_DEBUG),
+    (fields::RYU, fields::STD_DISPLAY),
 ];
 
 /// `stats` scaled by `factor` (a unit change: every field but the count).
@@ -118,20 +126,15 @@ fn compared(question: &str, a: &Entry, b: &Entry) -> Option<(Value, Gap)> {
 }
 
 fn samples_of(timing: &Value, key: &str) -> Vec<f64> {
-    timing[key]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_f64)
-        .collect()
+    bench_runner::written_numbers(&timing[key])
 }
 
 /// The bytes of each form at each size, from the generation.
 pub(crate) fn bytes_of(generated: &Value, objects: u64, form: &str) -> Option<f64> {
-    generated["sizes"]
+    generated[fields::SIZES]
         .as_array()?
         .iter()
-        .find(|s| s["objects"].as_u64() == Some(objects))?["bytes"][form]
+        .find(|s| s[fields::OBJECTS].as_u64() == Some(objects))?[fields::BYTES][form]
         .as_f64()
 }
 
@@ -143,10 +146,14 @@ fn q_sc1(raw: &Value, generated: &Value, comparisons: &mut Vec<Value>) -> Value 
     let mut merged: Merged = BTreeMap::new();
     for run in raw["runs"].as_array().into_iter().flatten() {
         let build = run["build"].as_str().unwrap_or("").to_owned();
-        for size in run["result"]["sizes"].as_array().into_iter().flatten() {
-            let n = size["objects"].as_u64().unwrap_or(0);
-            for t in size["timings"].as_array().into_iter().flatten() {
-                let id = t["id"].as_str().unwrap_or("").to_owned();
+        for size in run[fields::RESULT][fields::SIZES]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let n = size[fields::OBJECTS].as_u64().unwrap_or(0);
+            for t in size[fields::TIMINGS].as_array().into_iter().flatten() {
+                let id = t[fields::ID].as_str().unwrap_or("").to_owned();
                 let slot = merged.entry((n, build.clone(), id)).or_default();
                 slot.0.extend(samples_of(t, "samples_ns_per_pass"));
                 slot.1.push(t["passes_per_sample"].clone());
@@ -157,12 +164,12 @@ fn q_sc1(raw: &Value, generated: &Value, comparisons: &mut Vec<Value>) -> Value 
     let mut entries: BTreeMap<(u64, String), Entry> = BTreeMap::new();
     for ((n, build, id), (samples, passes)) in &merged {
         let ns = spread(samples);
-        let bytes = bytes_of(generated, *n, form_of(id)).unwrap_or(f64::NAN);
+        let bytes = bytes_of(generated, *n, forms::form_of(id)).unwrap_or(f64::NAN);
         sizes.entry(*n).or_default().push(json!({
             "build": build,
-            "case": id,
-            "form": form_of(id),
-            "bytes": bytes,
+            fields::CASE: id,
+            "form": forms::form_of(id),
+            fields::BYTES: bytes,
             "ns_per_pass": ns,
             "mb_per_s": throughput(&ns, bytes),
             "ns_per_object": scaled(&ns, 1.0 / *n as f64),
@@ -179,8 +186,8 @@ fn q_sc1(raw: &Value, generated: &Value, comparisons: &mut Vec<Value>) -> Value 
                 comparisons.extend(compare("Q-SC1 rule 7: simd against base", a, b));
             }
         }
-        for build in ["base", "simd"] {
-            for how in ["whole", "blocks"] {
+        for build in [fields::BASE, fields::SIMD] {
+            for how in ["whole", fields::BLOCKS] {
                 let direct = get(&format!("{build}:toml_parser/direct/{how}"));
                 let values = get(&format!("{build}:toml_parser/value-events/{how}"));
                 if let (Some(a), Some(b)) = (direct, values) {
@@ -223,7 +230,7 @@ fn q_sc1(raw: &Value, generated: &Value, comparisons: &mut Vec<Value>) -> Value 
     }
     json!({
         "kdl_skipped_at": raw["kdl_skipped_at"],
-        "sizes": sizes.into_iter().map(|(n, cases)| json!({ "objects": n, "cases": cases })).collect::<Vec<_>>(),
+        fields::SIZES: sizes.into_iter().map(|(n, cases)| json!({ fields::OBJECTS: n, fields::CASES: cases })).collect::<Vec<_>>(),
     })
 }
 
@@ -231,13 +238,13 @@ fn q_sc1(raw: &Value, generated: &Value, comparisons: &mut Vec<Value>) -> Value 
 fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
     let mut samples: BTreeMap<String, Value> = BTreeMap::new();
-    for t in raw["timings"].as_array().into_iter().flatten() {
-        let id = t["id"].as_str().unwrap_or("").to_owned();
+    for t in raw[fields::TIMINGS].as_array().into_iter().flatten() {
+        let id = t[fields::ID].as_str().unwrap_or("").to_owned();
         by_id.insert(id.clone(), spread(&samples_of(t, "samples_ns_per_pass")));
         samples.insert(id, t["samples_ns_per_pass"].clone());
     }
-    let chunks = whole_numbers(&raw["chunks"]);
-    let threads = whole_numbers(&raw["threads"]);
+    let chunks = whole_numbers(&raw[fields::CHUNKS]);
+    let threads = whole_numbers(&raw[fields::THREADS]);
     let fewest = threads.iter().copied().min().unwrap_or(1);
     let most = threads.iter().copied().max().unwrap_or(1);
     if let (Some(a), Some(b)) = (
@@ -253,10 +260,10 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     // The parallel pass of toml_parser finds its slices by probing, not by the whole cut (as
     // JSON Lines finds the next line end): the share of each whole cut is read against the pass
     // that would cut first, that pass plus the cut named.
-    let cut_medians =
-        ["lines", "memmem"].map(|cut| (cut, by_id.get(&format!("cut/{cut}")).and_then(median)));
+    let cut_medians = [fields::LINES, fields::MEMMEM]
+        .map(|cut| (cut, by_id.get(&format!("cut/{cut}")).and_then(median)));
     let mut forms = Vec::new();
-    for form in ["toml_parser/value-events", "serde_json/jsonl"] {
+    for form in [forms::VALUE_EVENTS, forms::JSONL] {
         let mut per_chunk = Vec::new();
         for &chunk in &chunks {
             let base = by_id
@@ -268,7 +275,7 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
                 let Some(s) = by_id.get(&id) else { continue };
                 let speedup = base.zip(median(s)).map(|(b, m)| b / m);
                 let mut row = json!({
-                    "threads": count,
+                    fields::THREADS: count,
                     "ns_per_pass": s,
                     "speedup_over_fewest_threads": speedup,
                     "samples_ns_per_pass": samples.get(&id),
@@ -281,15 +288,14 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
                 }
                 rows.push(row);
             }
-            per_chunk.push(json!({ "chunk": chunk, "threads": rows }));
+            per_chunk.push(json!({ fields::CHUNK: chunk, fields::THREADS: rows }));
         }
-        forms.push(json!({ "form": form, "chunks": per_chunk }));
+        forms.push(json!({ "form": form, fields::CHUNKS: per_chunk }));
     }
     // Rule 3, on toml_parser at the most threads. The real speed-up is against the best time on
     // the fewest threads, whatever its slice size; the one against the same slice size on the
     // fewest threads is kept beside it.
-    let parallel =
-        |c: u64, t: u64| by_id.get(&format!("toml_parser/value-events/parallel/{c}/{t}"));
+    let parallel = |c: u64, t: u64| by_id.get(&forms::parallel_case(c, t));
     let best_fewest = chunks
         .iter()
         .filter_map(|&c| parallel(c, fewest).and_then(median))
@@ -346,22 +352,22 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     let best = at_most.iter().map(|x| x.1).fold(f64::NAN, f64::max);
     let unbeaten: Vec<u64> = unbeaten.iter().map(|x| x.0).collect();
     json!({
-        "objects": raw["objects"],
-        "bytes": raw["bytes"],
-        "blocks": raw["blocks"],
+        fields::OBJECTS: raw[fields::OBJECTS],
+        fields::BYTES: raw[fields::BYTES],
+        fields::BLOCKS: raw[fields::BLOCKS],
         "cut": {
-            "lines": by_id.get("cut/lines"),
-            "memmem": by_id.get("cut/memmem"),
-            "samples_ns_per_pass": { "lines": samples.get("cut/lines"), "memmem": samples.get("cut/memmem") },
+            fields::LINES: by_id.get("cut/lines"),
+            fields::MEMMEM: by_id.get("cut/memmem"),
+            "samples_ns_per_pass": { fields::LINES: samples.get("cut/lines"), fields::MEMMEM: samples.get("cut/memmem") },
         },
         "forms": forms,
         "rule_3_inputs": {
-            "threads": most,
+            fields::THREADS: most,
             "rule_reads_threads": RULE_THREADS,
             "fewest_threads": fewest,
             "best_time_on_the_fewest_threads_ns": best_fewest,
             "speedup_per_chunk": at_most.iter().map(|x| json!({
-                "chunk": x.0,
+                fields::CHUNK: x.0,
                 "speedup": x.1,
                 "speedup_over_the_same_chunk_on_the_fewest_threads": x.2,
             })).collect::<Vec<_>>(),
@@ -385,38 +391,38 @@ fn q_sc3(raw: &Value, kdl_by_size: &Value, generated: &Value, largest: u64) -> V
             .find(|b| b["form"] == form)
             .and_then(|b| median(&b["measured"]["footprint"]))
     };
-    let mut cases: Vec<Value> = raw["cases"].as_array().cloned().unwrap_or_default();
+    let mut cases: Vec<Value> = raw[fields::CASES].as_array().cloned().unwrap_or_default();
     for k in kdl_by_size.as_array().into_iter().flatten() {
-        if k["objects"].as_u64() == Some(largest) {
-            cases.push(json!({ "case": "kdl/tree", "objects": largest, "measured": k["measured"], "skipped": k["skipped"] }));
+        if k[fields::OBJECTS].as_u64() == Some(largest) {
+            cases.push(json!({ fields::CASE: forms::KDL_TREE, fields::OBJECTS: largest, "measured": k["measured"], "skipped": k["skipped"] }));
         }
     }
     let rows: Vec<Value> = cases
         .iter()
         .map(|c| {
-            let case = c["case"].as_str().unwrap_or("");
-            let form = form_of(case);
+            let case = c[fields::CASE].as_str().unwrap_or("");
+            let form = forms::form_of(case);
             let file = bytes_of(generated, largest, form);
             let peak = median(&c["measured"]["footprint"]);
             let base = baseline(form);
             let extra = peak.zip(base).map(|(p, b)| p - b);
             json!({
-                "case": case,
-                "objects": largest,
+                fields::CASE: case,
+                fields::OBJECTS: largest,
                 "file_bytes": file,
                 "skipped_foreseen_past_the_limit": c["skipped"].as_bool().unwrap_or(false),
                 "peak_footprint_median": peak,
                 "baseline_footprint_median": base,
                 "reading_bytes": extra,
                 // The memory the reading adds, then with the file text it reads, times the file.
-                "reading_over_file": extra.zip(file).map(|(e, f)| e / f),
-                "reading_and_file_over_file": extra.zip(file).map(|(e, f)| (e + f) / f),
+                READING_OVER_FILE: extra.zip(file).map(|(e, f)| e / f),
+                READING_AND_FILE_OVER_FILE: extra.zip(file).map(|(e, f)| (e + f) / f),
             })
         })
         .collect();
     json!({
         "measure": "peak memory footprint of the process (time -l), median of the launches; baseline: the same file loaded, not read",
-        "cases": rows,
+        fields::CASES: rows,
         "forms": FORMS,
     })
 }
@@ -424,11 +430,11 @@ fn q_sc3(raw: &Value, kdl_by_size: &Value, generated: &Value, largest: u64) -> V
 /// The time per value of each case, and its samples per pass.
 fn timings_per_value(raw: &Value) -> BTreeMap<String, (Value, Value)> {
     let mut out = BTreeMap::new();
-    for t in raw["timings"].as_array().into_iter().flatten() {
-        let values = t["values_per_pass"].as_f64().unwrap_or(1.0);
+    for t in raw[fields::TIMINGS].as_array().into_iter().flatten() {
+        let values = t[fields::VALUES_PER_PASS].as_f64().unwrap_or(1.0);
         let ns = spread(&samples_of(t, "samples_ns_per_pass"));
         out.insert(
-            t["id"].as_str().unwrap_or("").to_owned(),
+            t[fields::ID].as_str().unwrap_or("").to_owned(),
             (scaled(&ns, 1.0 / values), t["samples_ns_per_pass"].clone()),
         );
     }
@@ -444,8 +450,8 @@ fn q_sc4(floats: &Value, write: &Value, comparisons: &mut Vec<Value>) -> Value {
             stats: s.clone(),
         })
     };
-    for kind in ["f32", "f64"] {
-        for set in ["scene", "any-finite"] {
+    for kind in [fields::F32, fields::F64] {
+        for set in [fields::SCENE, fields::ANY_FINITE] {
             for (a, b) in RULE4_PAIRS {
                 if let (Some(ea), Some(eb)) = (
                     entry(&format!("{kind}/{set}/{a}")),
@@ -458,36 +464,36 @@ fn q_sc4(floats: &Value, write: &Value, comparisons: &mut Vec<Value>) -> Value {
     }
     let mut files = BTreeMap::new();
     let mut rows = Vec::new();
-    for t in write["timings"].as_array().into_iter().flatten() {
-        let id = t["id"].as_str().unwrap_or("").to_owned();
+    for t in write[fields::TIMINGS].as_array().into_iter().flatten() {
+        let id = t[fields::ID].as_str().unwrap_or("").to_owned();
         let ns = spread(&samples_of(t, "samples_ns_per_pass"));
-        let bytes = t["bytes"].as_f64().unwrap_or(f64::NAN);
+        let bytes = t[fields::BYTES].as_f64().unwrap_or(f64::NAN);
         rows.push(json!({
-            "case": id,
-            "bytes": bytes,
-            "same_bytes_as_std_debug": t["same_bytes_as_std_debug"],
+            fields::CASE: id,
+            fields::BYTES: bytes,
+            fields::SAME_BYTES_AS_STD_DEBUG: t[fields::SAME_BYTES_AS_STD_DEBUG],
             "ns_per_pass": ns,
             "mb_per_s": throughput(&ns, bytes),
             "samples_ns_per_pass": t["samples_ns_per_pass"],
         }));
         files.insert(id, ns);
     }
-    let file = |name: &str| Entry::of(&files, &format!("toml-file/{name}"));
+    let file = |name: &str| Entry::of(&files, &forms::toml_file_case(name));
     for (a, b) in RULE4_PAIRS {
         if let (Some(ea), Some(eb)) = (file(a), file(b)) {
             comparisons.extend(compare("Q-SC4 rule 4: whole TOML file", &ea, &eb));
         }
     }
     json!({
-        "values_per_pass": floats["timing_values"],
+        fields::VALUES_PER_PASS: floats[fields::TIMING_VALUES],
         "ns_per_value": per_value
             .iter()
-            .map(|(id, (s, samples))| json!({ "case": id, "ns_per_value": s, "samples_ns_per_pass": samples }))
+            .map(|(id, (s, samples))| json!({ fields::CASE: id, "ns_per_value": s, "samples_ns_per_pass": samples }))
             .collect::<Vec<_>>(),
-        "exactness": floats["exactness"],
-        "exactness_set": floats["exactness_set"],
-        "timing_sets": floats["timing_sets"],
-        "whole_file": { "objects": write["objects"], "read_back": write["read_back"], "cases": rows },
+        fields::EXACTNESS: floats[fields::EXACTNESS],
+        fields::EXACTNESS_SET: floats[fields::EXACTNESS_SET],
+        fields::TIMING_SETS: floats[fields::TIMING_SETS],
+        "whole_file": { fields::OBJECTS: write[fields::OBJECTS], fields::READ_BACK: write[fields::READ_BACK], fields::CASES: rows },
     })
 }
 
@@ -495,42 +501,51 @@ fn q_sc4(floats: &Value, write: &Value, comparisons: &mut Vec<Value>) -> Value {
 fn q_sc6(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
     let mut rows = Vec::new();
-    for t in raw["timings"].as_array().into_iter().flatten() {
-        let ms = scaled(&spread(&samples_of(t, "samples_ns")), 1e-6);
-        let id = t["id"].as_str().unwrap_or("").to_owned();
+    for t in raw[fields::TIMINGS].as_array().into_iter().flatten() {
+        let ms = scaled(&spread(&samples_of(t, fields::SAMPLES_NS)), 1e-6);
+        let id = t[fields::ID].as_str().unwrap_or("").to_owned();
         rows.push(json!({
-            "case": id,
-            "way": t["way"],
-            "files": t["files"],
-            "bytes_per_file": t["bytes_per_file"],
+            fields::CASE: id,
+            fields::WAY: t[fields::WAY],
+            fields::FILES: t[fields::FILES],
+            fields::BYTES_PER_FILE: t[fields::BYTES_PER_FILE],
             "ms": ms,
-            "samples_ns": t["samples_ns"],
+            fields::SAMPLES_NS: t[fields::SAMPLES_NS],
         }));
         by_id.insert(id, ms);
     }
-    let configs: Vec<(u64, u64)> = raw["timings"]
+    let configs: Vec<(u64, u64)> = raw[fields::TIMINGS]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|t| t["way"] == "full")
-        .filter_map(|t| Some((t["files"].as_u64()?, t["bytes_per_file"].as_u64()?)))
+        .filter(|t| t[fields::WAY] == fields::FULL)
+        .filter_map(|t| {
+            Some((
+                t[fields::FILES].as_u64()?,
+                t[fields::BYTES_PER_FILE].as_u64()?,
+            ))
+        })
         .collect();
     for (files, bytes) in configs {
         for (a, b, question) in [
-            ("once", "full", "Q-SC6 rule 6: once against full"),
             (
-                "once+folder",
-                "full+folder",
+                fields::ONCE,
+                fields::FULL,
+                "Q-SC6 rule 6: once against full",
+            ),
+            (
+                fields::ONCE_FOLDER,
+                fields::FULL_FOLDER,
                 "Q-SC6 rule 6: once+folder against full+folder",
             ),
             (
-                "full+folder",
-                "full",
+                fields::FULL_FOLDER,
+                fields::FULL,
                 "Q-SC6: cost of making the folder durable after full",
             ),
             (
-                "once+folder",
-                "once",
+                fields::ONCE_FOLDER,
+                fields::ONCE,
                 "Q-SC6: cost of making the folder durable after once",
             ),
         ] {
@@ -543,11 +558,11 @@ fn q_sc6(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         }
     }
     json!({
-        "folder": raw["folder"],
-        "folder_sync": raw["folder_sync"],
-        "warmup_rounds": raw["warmup_rounds"],
-        "after_each_save": raw["after_each_save"],
-        "cases": rows,
+        fields::FOLDER: raw[fields::FOLDER],
+        fields::FOLDER_SYNC: raw[fields::FOLDER_SYNC],
+        fields::WARMUP_ROUNDS: raw[fields::WARMUP_ROUNDS],
+        fields::AFTER_EACH_SAVE: raw[fields::AFTER_EACH_SAVE],
+        fields::CASES: rows,
     })
 }
 
@@ -571,22 +586,22 @@ fn or_null<'a>(map: &'a Map<String, Value>, key: &str) -> &'a Value {
 fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64) -> Value {
     let result = |key: &str| or_null(results, key);
     let sc1 = result("q_sc1");
-    let at_largest = items(&sc1["sizes"])
+    let at_largest = items(&sc1[fields::SIZES])
         .iter()
-        .find(|s| s["objects"].as_u64() == Some(largest))
-        .map_or(&[][..], |s| items(&s["cases"]));
+        .find(|s| s[fields::OBJECTS].as_u64() == Some(largest))
+        .map_or(&[][..], |s| items(&s[fields::CASES]));
     let rate = |build: &str, case: &str| {
         at_largest
             .iter()
-            .find(|c| c["build"] == build && c["case"] == case)
+            .find(|c| c["build"] == build && c[fields::CASE] == case)
             .map(|c| c["mb_per_s"]["median"].clone())
     };
-    let sc3 = items(&result("q_sc3")["cases"]);
+    let sc3 = items(&result("q_sc3")[fields::CASES]);
     let memory = |case: &str| {
-        find(sc3, "case", case).map(|c| {
+        find(sc3, fields::CASE, case).map(|c| {
             json!({
-                "reading_over_file": c["reading_over_file"],
-                "reading_and_file_over_file": c["reading_and_file_over_file"],
+                READING_OVER_FILE: c[READING_OVER_FILE],
+                READING_AND_FILE_OVER_FILE: c[READING_AND_FILE_OVER_FILE],
             })
         })
     };
@@ -614,63 +629,63 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             .collect()
     };
     let sc2 = result("q_sc2");
-    let most = sc2["rule_3_inputs"]["threads"]
+    let most = sc2["rule_3_inputs"][fields::THREADS]
         .as_u64()
         .unwrap_or(RULE_THREADS);
     let best_parallel = |form: &str| -> Option<f64> {
         sc2["forms"]
             .as_array()?
             .iter()
-            .find(|f| f["form"] == form)?["chunks"]
+            .find(|f| f["form"] == form)?[fields::CHUNKS]
             .as_array()?
             .iter()
-            .flat_map(|c| items(&c["threads"]))
-            .filter(|t| t["threads"].as_u64() == Some(most))
+            .flat_map(|c| items(&c[fields::THREADS]))
+            .filter(|t| t[fields::THREADS].as_u64() == Some(most))
             .filter_map(|t| median(&t["ns_per_pass"]))
             .reduce(f64::min)
     };
-    let toml_best = best_parallel("toml_parser/value-events");
+    let toml_best = best_parallel(forms::VALUE_EVENTS);
     // The demand's pass cuts, then reads: the best probing pass plus the whole cut by memmem.
-    let cut_by_memmem = median(&sc2["cut"]["memmem"]);
-    let sc6 = items(&result("q_sc6")["cases"]);
+    let cut_by_memmem = median(&sc2["cut"][fields::MEMMEM]);
+    let sc6 = items(&result("q_sc6")[fields::CASES]);
     let rule6_config = format!("/{RULE6_FILES}/{RULE6_BYTES}");
-    let full_16 = find(sc6, "case", &format!("full{rule6_config}")).map(|c| c["ms"].clone());
+    let full_16 = find(sc6, fields::CASE, &format!("full{rule6_config}")).map(|c| c["ms"].clone());
     let sc5 = result("q_sc5");
-    let layouts = items(&sc5["layouts"]);
+    let layouts = items(&sc5[fields::LAYOUTS]);
     let fewest = layouts
         .iter()
-        .min_by_key(|l| l["in_conflict"].as_u64().unwrap_or(u64::MAX));
+        .min_by_key(|l| l[fields::IN_CONFLICT].as_u64().unwrap_or(u64::MAX));
     let overlapping: Vec<Value> = fewest
         .map(|f| {
-            let high = f["share_in_conflict_95"][1].as_f64().unwrap_or(0.0);
+            let high = f[fields::SHARE_IN_CONFLICT_95][1].as_f64().unwrap_or(0.0);
             layouts
                 .iter()
-                .filter(|l| l["share_in_conflict_95"][0].as_f64().unwrap_or(1.0) <= high)
-                .map(|l| l["layout"].clone())
+                .filter(|l| l[fields::SHARE_IN_CONFLICT_95][0].as_f64().unwrap_or(1.0) <= high)
+                .map(|l| l[fields::LAYOUT].clone())
                 .collect()
         })
         .unwrap_or_default();
-    let exactness: Vec<Value> = result("q_sc4")["exactness"]
+    let exactness: Vec<Value> = result("q_sc4")[fields::EXACTNESS]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|e| json!({ "formatter": e["formatter"], "type": e["type"], "not_read_back": e["not_read_back"] }))
+        .map(|e| json!({ fields::FORMATTER: e[fields::FORMATTER], fields::TYPE: e[fields::TYPE], fields::NOT_READ_BACK: e[fields::NOT_READ_BACK] }))
         .collect();
     json!({
         "note": "the numbers each rule of the demand reads, next to its budgets; the design applies the rule",
         "rule_1": {
             "thresholds_mb_per_s": [RULE1_SLOW_MB_S, RULE1_FAST_MB_S],
             "memory_factor": RULE1_MEMORY_FACTOR,
-            "objects": largest,
+            fields::OBJECTS: largest,
             "value_events_mb_per_s": {
-                "base_whole": rate("base", "toml_parser/value-events/whole"),
-                "base_blocks": rate("base", "toml_parser/value-events/blocks"),
-                "simd_whole": rate("simd", "toml_parser/value-events/whole"),
-                "simd_blocks": rate("simd", "toml_parser/value-events/blocks"),
+                "base_whole": rate(fields::BASE, forms::VALUE_EVENTS_WHOLE),
+                "base_blocks": rate(fields::BASE, forms::VALUE_EVENTS_BLOCKS),
+                "simd_whole": rate(fields::SIMD, forms::VALUE_EVENTS_WHOLE),
+                "simd_blocks": rate(fields::SIMD, forms::VALUE_EVENTS_BLOCKS),
             },
             "value_events_memory": {
-                "whole": memory("toml_parser/value-events/whole"),
-                "blocks": memory("toml_parser/value-events/blocks"),
+                "whole": memory(forms::VALUE_EVENTS_WHOLE),
+                fields::BLOCKS: memory(forms::VALUE_EVENTS_BLOCKS),
             },
         },
         "rule_2": {
@@ -680,24 +695,24 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             "parallel_pass": "slices found by probing, no whole cut, in both forms; the whole cut timed alone in cut/*",
             "toml_best_seconds_on_most_threads": toml_best.map(|ns| ns * 1e-9),
             "toml_best_plus_cut_by_memmem_seconds": toml_best.zip(cut_by_memmem).map(|(pass, cut)| (pass + cut) * 1e-9),
-            "jsonl_best_seconds_on_most_threads": best_parallel("serde_json/jsonl").map(|ns| ns * 1e-9),
+            "jsonl_best_seconds_on_most_threads": best_parallel(forms::JSONL).map(|ns| ns * 1e-9),
         },
         "rule_3": sc2["rule_3_inputs"],
         "rule_4": {
-            "exactness": exactness,
+            fields::EXACTNESS: exactness,
             "verdicts": verdicts("Q-SC4 rule 4"),
         },
         "rule_5": {
-            "fewest_in_conflict": fewest.map(|f| f["layout"].clone()),
+            "fewest_in_conflict": fewest.map(|f| f[fields::LAYOUT].clone()),
             "layouts_whose_interval_reaches_it": overlapping,
-            "neighbouring_fields_share_in_conflict": sc5["neighbouring_fields"]["share_in_conflict"],
+            "neighbouring_fields_share_in_conflict": sc5[fields::NEIGHBOURING_FIELDS][fields::SHARE_IN_CONFLICT],
             "neighbouring_fields_limit_past": RULE5_HALF,
         },
         "rule_6": {
             "threshold_ms": RULE6_MS,
             "full_16_files_of_1_mib_ms": full_16,
-            "files": RULE6_FILES,
-            "bytes_per_file": RULE6_BYTES,
+            fields::FILES: RULE6_FILES,
+            fields::BYTES_PER_FILE: RULE6_BYTES,
             "once_against_full": verdicts("Q-SC6 rule 6")
                 .into_iter()
                 .filter(|c| c["a"].as_str().is_some_and(|a| a.ends_with(&rule6_config)))
@@ -743,7 +758,7 @@ pub fn summarise(raw: &Map<String, Value>, generated: &Value, largest: u64) -> V
         results.insert(
             "q_sc7".into(),
             json!({
-                "bytes_per_form": generated["sizes"].as_array().into_iter().flatten().map(|s| json!({ "objects": s["objects"], "bytes": s["bytes"] })).collect::<Vec<_>>(),
+                "bytes_per_form": generated[fields::SIZES].as_array().into_iter().flatten().map(|s| json!({ fields::OBJECTS: s[fields::OBJECTS], fields::BYTES: s[fields::BYTES] })).collect::<Vec<_>>(),
                 "compressed": "not measured: no zstd at level 3 in safe Rust without a new licence (README.md, « Candidates », paragraph « Compression (Q-SC7) »)",
             }),
         );
