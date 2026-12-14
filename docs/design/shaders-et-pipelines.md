@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P2 |
-| **Statut** | BROUILLON |
+| **Statut** | **VALIDÉ** le 2026-12-14 par délégation du mainteneur (DEC-318), après quatre relectures de conformité ; à relire par lui à son retour, avec les questions 1, 5 et 7 du §13.4 |
 | **Date** | 2026-12-11 ; seconde reprise le 2026-12-14, après la seconde lecture de conformité (C-3 tenu tel qu'il est promis aujourd'hui, compilateurs lancés par `t3dd_process_transport`, surveillance des sources par `notify`, chemin de la première image de DEC-316) ; **troisième reprise le 2026-12-14**, après la troisième lecture de conformité (G1, G2, M1 à M10, F1 à F6) : une seule clé de développement et une seule écriture de la table signée et de la recherche de `slangc`, partagées avec l'outillage (§3.11) ; capacités exigées API par API (§3.4) ; bloc des données poussées et convention de liaison (§3.7) ; lecture des paquets par travail de fond (§3.10) ; essais rangés sous le garde `sealed-draw` (§12) ; questions et chemin de la première image alignés sur DEC-318 et `renderer.md` §14.1 ; **quatrième reprise le 2026-12-14**, après la quatrième lecture de conformité (M-1 à M-8, F-1 à F-12) : `dev.program.launch` pose la clé pour lancer l'éditeur, l'éditeur sans la clé privée, le moteur de référence qui vérifie le sceau (G-S9), aucune installation de `slangc` dans la CI, empreintes des sources importées et du texte généré |
 | **Specs d'entrée** | `docs/specs/shaders-et-pipelines.md` (relue en entier le 2026-12-11, §17 compris) ; pour ce qu'elles demandent à ce système : `docs/specs/rhi.md`, `docs/specs/render-graph.md`, `docs/specs/presentation-et-latence.md` |
 | **Études d'entrée** | `docs/references/etude-gpu-shaders.md` (§2.7, R7, B-GPU-7, B-GPU-8) ; `etude-editeur.md` (T-EDI-11) ; `etude-export-web.md` (T-WEB-10, T-WEB-12, T-WEB-13, T-NON-65) ; `etude-effets-visuels.md` (lancement indirect, noyaux communs, T-EFX-23) ; `etude-usages-hors-jeu.md` (configurateurs, film, production virtuelle) ; `trillion3d-export-web.md` |
@@ -1834,6 +1834,6 @@ Aucun.
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-14
+- Décision et remarques : validé par délégation du mainteneur (DEC-318, questionnaire du matin du 2026-12-14), après quatre relectures de conformité et la relecture par l'agent qui conduit des reprises de la quatrième (`9798b9118`). Les questions 2, 3, 4, 6 et 8 du §13.4 sont tranchées par la recommandation (a) (DEC-090). L'écart F-9 est accepté : l'essai de clé étrangère vit dans le module scellé de `t3dd_shader_build`, la règle des couches refusant une dépendance de développement montante. Les demandes du §13.6 (G-S1 à G-S9 à `gpu.md`, la note jumelle à son amendement 62, l'amendement de `workspace.md` avec `dev.program.launch`, les points (1) à (3) de `core.md`, le §14.1 de `renderer.md`, l'amendement d'`ordonnanceur.md`) s'écrivent chacune en amendement de son design, avant le lot qui en dépend. **Restent au mainteneur** : les questions 1 (C-3 dans un monde ouvert), 5 (shaders en Rust) et 7 (DXC) ; tant qu'elles restent ouvertes, le design tient comme le dit le §13.4.
