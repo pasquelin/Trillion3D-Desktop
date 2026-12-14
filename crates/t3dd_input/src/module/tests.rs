@@ -33,7 +33,7 @@ use super::*;
 use crate::commands::INPUT_RESOURCES;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
 use crate::commands::status::{
-    DeviceDetail, DeviceList, INJECTION, InputStatus, PLATFORM_PREFIX, StateList,
+    DeviceDetail, DeviceList, INJECTION, InputStatus, PLATFORM_PREFIX, StateList, time_source_word,
 };
 use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
@@ -836,7 +836,7 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
                 .producers
                 .iter()
                 .all(|producer| producer.producer == INJECTION
-                    || producer.time_source == "reception")
+                    || producer.time_source == time_source_word(OsTimestamp::Reception))
         );
         // A motion at the bound before, lowered since, is refused: no clock read.
         let before = f64::from(InputInjectSettings::default().max_motion);
@@ -1028,13 +1028,16 @@ impl crate::producer::InputProducer for KitProducer {
 /// The maker of the producer of the kit of the tests.
 struct KitMaker;
 
+/// The name of the path of the kit of the tests, as its maker gives it.
+const KIT_PATH: &str = "console_pads";
+
 impl InputProducerMaker for KitMaker {
     fn make(&self) -> Box<dyn crate::producer::InputProducer> {
         Box::new(KitProducer)
     }
 
     fn path_name(&self) -> &'static str {
-        "console_pads"
+        KIT_PATH
     }
 }
 
@@ -1068,7 +1071,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
         .find(|producer| producer.producer == format!("{PLATFORM_PREFIX}0"))
         .ok_or("the producer of the kit")?;
     assert!(kit.open);
-    assert_eq!(kit.path, "console_pads");
+    assert_eq!(kit.path, KIT_PATH);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     // Its thread is asked to stop with the module, and ends.
     let _ = until(|| scheduler.thread_list().len() <= threads);
