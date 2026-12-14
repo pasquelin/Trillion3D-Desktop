@@ -631,13 +631,9 @@ pub fn lockstep_rate(output: Rate, substeps: NonZeroU32) -> Option<Rate> {
     let mut den = output.den();
     // Reduced first, so that a fraction whose product passes 32 bits but whose result
     // does not is kept.
-    let mut a = factor;
-    let mut b = den;
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    factor /= a;
-    den /= a;
+    let divisor = t3dd_base::greatest_common_divisor_u32(factor, den);
+    factor /= divisor;
+    den /= divisor;
     let num = u32::try_from(u64::from(output.num()) * u64::from(factor)).ok()?;
     Rate::new(num, den).ok()
 }

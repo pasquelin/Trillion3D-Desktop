@@ -10,19 +10,7 @@
 
 use std::collections::VecDeque;
 
-/// What a time of presentation is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PresentedKind {
-    /// The time the image showed, given by Metal (`presentedTime`).
-    Shown,
-    /// The image never showed: a later image showed first (it was skipped). The time is the one
-    /// of that later image.
-    Replaced,
-    /// No time came from Metal: the image was let go without one (more images kept than the layer
-    /// has), or the surface is set to `estimate`. The time is the one aimed at, or the link's, or,
-    /// when none was, the time of the reading (an image let go) or of the presentation (`estimate`).
-    Estimated,
-}
+pub use t3dd_gpu_words::PresentedKind;
 
 /// The time of presentation of one image, in seconds of the clock of Core Animation (brought to
 /// the monotonic clock of the engine by the backend).
@@ -181,7 +169,7 @@ impl<T> TimeKeeper<T> {
                 PresentedTime {
                     drawable_id: kept.drawable_id,
                     seconds: kept.seen,
-                    kind: PresentedKind::Shown,
+                    kind: PresentedKind::Displayed,
                 }
             } else {
                 self.counts.skipped += 1;
@@ -275,9 +263,9 @@ mod tests {
                 .map(|entry| (entry.drawable_id, entry.kind))
                 .collect::<Vec<_>>(),
             [
-                (10, PresentedKind::Shown),
+                (10, PresentedKind::Displayed),
                 (11, PresentedKind::Replaced),
-                (12, PresentedKind::Shown)
+                (12, PresentedKind::Displayed)
             ]
         );
         assert_eq!(
@@ -327,7 +315,10 @@ mod tests {
                 .iter()
                 .map(|entry| (entry.drawable_id, entry.kind))
                 .collect::<Vec<_>>(),
-            [(10, PresentedKind::Shown), (11, PresentedKind::Shown)]
+            [
+                (10, PresentedKind::Displayed),
+                (11, PresentedKind::Displayed)
+            ]
         );
     }
 

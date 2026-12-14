@@ -23,6 +23,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use crossbeam_utils::CachePadded;
 use objc2::rc::Retained;
 use objc2_metal::MTLBuffer;
+pub use t3dd_gpu_words::RegionOutcome;
 
 use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
@@ -37,15 +38,7 @@ use crate::table::NativeSlot;
 /// its pixel; the least common multiple of the first and of the pixel of every format admitted,
 /// which a format added raises by itself. A slice is padded by less than this alignment.
 const UPLOAD_SLICE_ALIGNMENT: usize =
-    TextureFormat::texel_multiple(APPLE_BUFFER_COPY_ALIGNMENT) as usize;
-
-// Every copy from a slice starts at a multiple of its own alignment; the alignment is told as a
-// 32-bit count.
-const _: () = assert!(
-    (UPLOAD_SLICE_ALIGNMENT as u64).is_multiple_of(APPLE_BUFFER_COPY_ALIGNMENT)
-        && TextureFormat::every_texel_divides(UPLOAD_SLICE_ALIGNMENT as u64)
-        && UPLOAD_SLICE_ALIGNMENT <= u32::MAX as usize
-);
+    TextureFormat::texel_alignment(APPLE_BUFFER_COPY_ALIGNMENT) as usize;
 
 /// The multiple of bytes every slice of an upload ring starts at (§3.8, F12): the least common
 /// multiple of the alignment of a copy between buffers and of the pixel of every format the
@@ -66,7 +59,7 @@ const LIVE_MASK: u64 = (1 << LIVE_BITS) - 1;
 
 /// Fixed (structure), computed: the bits of the word of a region that hold its state, above its
 /// count: enough for its last state.
-const STATE_BITS: u32 = (RegionState::Retired as u64).ilog2() + 1;
+const STATE_BITS: u32 = RegionState::Retired.word().ilog2() + 1;
 
 /// Fixed (structure): the state of a region, in its word.
 const STATE_MASK: u64 = ((1 << STATE_BITS) - 1) << LIVE_BITS;
@@ -77,7 +70,6 @@ const GENERATION_SHIFT: u32 = LIVE_BITS + STATE_BITS;
 
 /// The state of a region, in its word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u64)]
 enum RegionState {
     /// Never opened: no slice is taken.
     Closed,
@@ -90,6 +82,14 @@ enum RegionState {
     Retired,
 }
 
+// Each state at its rank, which is also the value its bits hold in the word of a region.
+t3dd_base::define_choice_table!(pub(crate) RegionState { Closed, Open, Reopening, Retired } read word);
+
+/// The bits of the word of a region that say `state`, above its count: its number by the table.
+const fn state_bits(state: RegionState) -> u64 {
+    (state.word() as u64) << LIVE_BITS
+}
+
 /// The one atomic word of a region (§3.8, F12, P190): its state, its generation, and the count of
 /// its live slices. The generation tells two turns apart, so that a compare-and-swap that read the
 /// word of a turn before fails.
@@ -98,25 +98,18 @@ struct RegionWord(u64);
 
 impl RegionWord {
     /// The word of a region never opened: closed, of the first generation, no slice alive.
-    const CLOSED: Self = Self((RegionState::Closed as u64) << LIVE_BITS);
+    const CLOSED: Self = Self(state_bits(RegionState::Closed));
 
     /// The word of a region retired: no slice alive.
-    const RETIRED: Self = Self((RegionState::Retired as u64) << LIVE_BITS);
+    const RETIRED: Self = Self(state_bits(RegionState::Retired));
 
     /// Its state: each value of its bits is a state ([`RegionWord::CLOSED`],
     /// [`RegionWord::RETIRED`], [`RegionWord::reopening`], [`RegionWord::passed`] and
     /// [`RegionWord::opened`] write a state, a count moves only the count).
     fn state(self) -> RegionState {
-        let state = (self.0 & STATE_MASK) >> LIVE_BITS;
-        if state == RegionState::Open as u64 {
-            RegionState::Open
-        } else if state == RegionState::Reopening as u64 {
-            RegionState::Reopening
-        } else if state == RegionState::Retired as u64 {
-            RegionState::Retired
-        } else {
-            RegionState::Closed
-        }
+        // The state's bits, at most `STATE_BITS` of them, fit a word of 32 bits.
+        let state = ((self.0 & STATE_MASK) >> LIVE_BITS) as u32;
+        RegionState::from_word(state).unwrap_or(RegionState::Closed)
     }
 
     /// Its slices alive.
@@ -133,18 +126,18 @@ impl RegionWord {
     /// The word of the next turn, being opened, no slice alive: its generation one further.
     fn reopening(self) -> Self {
         let generation = (self.0 >> GENERATION_SHIFT).wrapping_add(1);
-        Self((generation << GENERATION_SHIFT) | ((RegionState::Reopening as u64) << LIVE_BITS))
+        Self((generation << GENERATION_SHIFT) | state_bits(RegionState::Reopening))
     }
 
     /// The same turn, passed by `retire`: no slice taken, `begin_region` says not yet; its
     /// generation kept, so that the word put back is the word it was.
     fn passed(self) -> Self {
-        Self((self.0 & !STATE_MASK) | ((RegionState::Reopening as u64) << LIVE_BITS))
+        Self((self.0 & !STATE_MASK) | state_bits(RegionState::Reopening))
     }
 
     /// The same turn, open, no slice alive.
     fn opened(self) -> Self {
-        Self((self.0 & !(STATE_MASK | LIVE_MASK)) | ((RegionState::Open as u64) << LIVE_BITS))
+        Self((self.0 & !(STATE_MASK | LIVE_MASK)) | state_bits(RegionState::Open))
     }
 }
 
@@ -169,9 +162,9 @@ pub struct UploadFull {
 }
 
 impl UploadFull {
-    /// The stable code of the refusal; constant, checked by the backend against its declaration.
+    /// The stable code of the refusal; constant: the one the layer declares.
     pub const fn code(&self) -> &'static str {
-        "gpu.upload_full"
+        t3dd_gpu_words::codes::UPLOAD_FULL.as_str()
     }
 }
 
@@ -205,16 +198,6 @@ pub enum RetireOutcome {
     /// Every region is retired: no slice of the ring lives, and none is taken any more.
     Retired,
     /// A slice of a region lives, or another call holds a region: nothing changed.
-    NotYet,
-}
-
-/// What [`UploadRing::begin_region`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegionOutcome {
-    /// The region is open: empty, for a new turn; or, given no value, open already, as it was.
-    Opened,
-    /// The value it waits for is not reached yet, or a slice of the region lives: nothing changed,
-    /// and nothing waited.
     NotYet,
 }
 
@@ -631,7 +614,7 @@ mod tests {
     fn reached_value(device: &BridgeDevice) -> NativeWait {
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue).must();
-        let mut batches = vec![device.open_batch(&mut pool, BatchKind::Frame).must()];
+        let mut batches = vec![device.open_batch(&mut pool, BatchKind::Image).must()];
         let mut spent = Vec::with_capacity(1);
         let value = device.submit(&mut batches, &[], &mut spent).must();
         // Under Metal 4, the feedback of the commit too: the parts are then free as they die.
@@ -876,14 +859,11 @@ mod tests {
         }
     }
 
-    /// The alignment of a slice is a least common multiple, not the largest of its terms (§3.8):
-    /// with the pixels of the formats admitted (4, 8 and 16 bytes), a start of 12 or of 3 bytes
-    /// gives 48, where the largest would give 16 and miss a term; the alignment of today, 16, the
-    /// one the boundary tells.
+    /// The alignment of a slice is a least common multiple, not the largest of its terms (§3.8;
+    /// the multiple itself is tried by `t3dd_gpu_words`): the alignment of today, 16, the one the
+    /// boundary tells.
     #[test]
     fn slice_alignment_is_a_least_common_multiple() {
-        assert_eq!(TextureFormat::texel_multiple(12), 48);
-        assert_eq!(TextureFormat::texel_multiple(3), 48);
         assert_eq!(UPLOAD_SLICE_ALIGNMENT, 16);
         assert_eq!(
             upload_slice_alignment(),
@@ -946,7 +926,7 @@ mod tests {
             ring.upload_slice(0, 3).must();
             let slice = ring.upload_slice(0, usize::try_from(texel).must()).must();
             let mut pool = device.create_pool(device.queue(0).must()).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let copy = BufferToTexture {
                 source: ring.slot(),
                 source_offset: slice.offset(),
@@ -986,7 +966,7 @@ mod tests {
             );
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
-            let batch: NativeBatch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let batch: NativeBatch = device.open_batch(&mut pool, BatchKind::Image).must();
             let event = batch.hold_on_gpu(device);
             let mut batches = vec![batch];
             let mut spent = Vec::with_capacity(1);
@@ -1110,7 +1090,7 @@ mod tests {
             assert_eq!(closed, Some(SliceRefused::NotOpen), "{api:?}");
             assert_eq!(
                 closed.map(|refused| refused.code()),
-                Some("gpu.usage_mismatch")
+                Some(t3dd_gpu_words::codes::USAGE_MISMATCH.as_str())
             );
             assert_eq!(
                 ring.begin_region(device, 0, None),
@@ -1126,7 +1106,10 @@ mod tests {
                 })),
                 "{api:?}"
             );
-            assert_eq!(full.map(|refused| refused.code()), Some("gpu.upload_full"));
+            assert_eq!(
+                full.map(|refused| refused.code()),
+                Some(t3dd_gpu_words::codes::UPLOAD_FULL.as_str())
+            );
             drop(whole);
             assert_eq!(
                 ring.upload_slice(REGIONS.get(), SLICE).err(),

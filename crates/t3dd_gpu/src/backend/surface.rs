@@ -9,11 +9,13 @@
 
 use core::any::Any;
 use core::num::NonZeroU32;
-use std::thread::Thread;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::NameId;
+pub use t3dd_gpu_words::{
+    DisplayLinkDesc, DisplayLinkSink, FrameRateRange, HdrMetadata, PresentedKind, SurfaceColorSpace,
+};
 
 use crate::backend::objects::NativeSlot;
 use crate::backend::submit::NativeBatch;
@@ -208,47 +210,6 @@ impl WindowKind {
     }
 }
 
-/// The colour space of the images of a surface.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
-pub enum SurfaceColorSpace {
-    /// sRGB, standard range.
-    Srgb,
-    /// Display P3.
-    DisplayP3,
-    /// sRGB, extended range.
-    ExtendedSrgb,
-    /// Linear sRGB, extended range (scRGB).
-    ExtendedLinearSrgb,
-    /// Perceptual quantizer (HDR10).
-    Pq,
-    /// Hybrid log-gamma.
-    Hlg,
-}
-
-t3dd_base::define_choice_table!(pub(crate) SurfaceColorSpace {
-    Srgb,
-    DisplayP3,
-    ExtendedSrgb,
-    ExtendedLinearSrgb,
-    Pq,
-    Hlg
-} read byte);
-
-impl SurfaceColorSpace {
-    /// Its name, as `gpu.surface.list` writes it.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Srgb => "srgb",
-            Self::DisplayP3 => "display_p3",
-            Self::ExtendedSrgb => "extended_srgb",
-            Self::ExtendedLinearSrgb => "extended_linear_srgb",
-            Self::Pq => "pq",
-            Self::Hlg => "hlg",
-        }
-    }
-}
-
 /// A format and a colour space a surface announces.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SurfaceFormat {
@@ -343,26 +304,6 @@ impl SurfaceDesc {
     }
 }
 
-/// The metadata of a high dynamic range.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum HdrMetadata {
-    /// HDR10: what Metal takes, and what Vulkan and DXGI take more (ignored under Metal).
-    Hdr10 {
-        /// The least luminance of the display, in nits.
-        min_nits: f32,
-        /// The most luminance of the display, in nits.
-        max_nits: f32,
-        /// The scale of the optical output.
-        optical_output_scale: f32,
-        /// The most luminance of the content, in nits.
-        max_content_nits: Option<f32>,
-        /// The most luminance of an image on average, in nits.
-        max_frame_average_nits: Option<f32>,
-    },
-    /// Hybrid log-gamma.
-    Hlg,
-}
-
 /// What became of the target time of a present.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TargetTime {
@@ -372,17 +313,6 @@ pub enum TargetTime {
     Kept,
     /// No way of the API carries it: the time reported for the image is said `Estimated`.
     Ignored,
-}
-
-/// The kind of a time of presentation.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum PresentedKind {
-    /// The API says the image was displayed then.
-    Displayed,
-    /// The image was replaced before its display.
-    Replaced,
-    /// The API gives no time: an estimate.
-    Estimated,
 }
 
 /// A time of presentation, on the monotonic clock of the engine.
@@ -475,46 +405,6 @@ pub struct LinkUpdate {
     pub render_deadline: Nanos,
     /// When it is to be displayed.
     pub target_display: Nanos,
-}
-
-/// A range of rates of a display link: finite, positive, minimum ≤ preferred ≤ maximum.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct FrameRateRange {
-    /// The least rate, in hertz.
-    pub minimum_hz: f32,
-    /// The most rate, in hertz.
-    pub maximum_hz: f32,
-    /// The rate preferred, in hertz.
-    pub preferred_hz: Option<f32>,
-}
-
-impl FrameRateRange {
-    /// The rate `rate_hz` alone, preferred: a link that follows every update of a display of
-    /// that rate.
-    pub const fn exactly(rate_hz: f32) -> Self {
-        Self {
-            minimum_hz: rate_hz,
-            maximum_hz: rate_hz,
-            preferred_hz: Some(rate_hz),
-        }
-    }
-}
-
-/// What a display link is made with.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct DisplayLinkDesc {
-    /// Its latency, in images.
-    pub latency_frames: u8,
-    /// Its rates.
-    pub rate: FrameRateRange,
-}
-
-/// Where a display link says each update: the thread the delegate unparks; no code of the caller
-/// runs on the main thread.
-#[derive(Clone, Debug)]
-pub struct DisplayLinkSink {
-    /// The thread woken after each update.
-    pub wake: Thread,
 }
 
 /// What the layer gives a realization when it makes a surface.

@@ -73,6 +73,8 @@ t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings" }
+# The multiple of two steps an essay of a reading computes as the recording does.
+t3dd_math = { path = "../t3dd_math" }
 
 # The harness of the two programs of tests of a window, without the standard one: their `main`
 # reads the arguments with it and runs their test on the main thread, on every target, since off

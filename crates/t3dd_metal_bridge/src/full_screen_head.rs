@@ -1905,7 +1905,7 @@ mod tests {
         assert_eq!(answer, Err(BridgeError::ButtonRowInvalid));
         assert_eq!(
             BridgeError::ButtonRowInvalid.code(),
-            "gpu.surface.button_row_invalid"
+            t3dd_gpu_words::codes::SURFACE_BUTTON_ROW_INVALID.as_str()
         );
         assert!(made.is_none());
         assert!(!searched, "the window searched before the plan was judged");
@@ -2358,7 +2358,7 @@ mod tests {
             let answer = leave_by_kind(other, appkit_part);
             assert_eq!(
                 answer.map_err(BridgeError::code),
-                Err("gpu.surface.window_kind_unsupported"),
+                Err(t3dd_gpu_words::codes::SURFACE_WINDOW_KIND_UNSUPPORTED.as_str()),
                 "{other:?} not refused"
             );
             assert!(!ran.get(), "a message sent for {other:?}");

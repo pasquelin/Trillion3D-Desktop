@@ -733,6 +733,9 @@ impl ModuleDefinition for GpuModule {
             .collect::<Result<Vec<_>, _>>()?;
         declared.setting_keys(PATH_FORCE_KEYS, keys);
         declared.error_codes(&codes::LIST);
+        // The codes of the boundaries alone, which reach a person through a host that calls a
+        // boundary itself (the editor's buttons of the system): in the table of the codes too.
+        declared.error_codes(&codes::BRIDGE_CODES);
         declared.journal_channel(GPU_CHANNEL, t3dd_module::channel_level!(GPU_CHANNEL_LEVEL));
         declared.capability(HOST_CAPABILITY);
         declared.fact(facts::GPU_FACTS);

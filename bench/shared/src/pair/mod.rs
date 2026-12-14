@@ -26,7 +26,7 @@ pub mod settings;
 pub mod test_support;
 
 use crate::{
-    Context, CpuLevel, Resolved, RunFolder, Stop, git_command, json_of, machine_cpu, output_of,
+    Context, CpuLevel, Resolved, RunFolder, Stop, git, git_command, json_of, machine_cpu, output_of,
 };
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -283,9 +283,19 @@ fn extract(repository: &Path, commit: &str, paths: &[&str], into: &Path) -> Resu
     Ok(())
 }
 
+/// The crates of `dirs` that the tree of a commit holds, as `git ls-tree --name-only` lists them
+/// (`listing`), in the order of `dirs`: a crate added after that commit is not among them.
+fn crates_held<'a>(dirs: &[&'a str], listing: &str) -> Vec<&'a str> {
+    dirs.iter()
+        .copied()
+        .filter(|dir| listing.lines().any(|line| line.trim() == *dir))
+        .collect()
+}
+
 /// The copy of `build` in `into`, made new: the tree of `bench_commit`, then the crates of `frame`
 /// put back as they are at `crate_commit`, their files of the bench's commit removed first (a file
-/// a crate does not have at `crate_commit` is not left).
+/// a crate does not have at `crate_commit` is not left). A crate `crate_commit` does not hold yet
+/// (one added since, which its crates never call) keeps the bench's.
 fn make_copy(
     frame: &Frame,
     repository: &Path,
@@ -296,11 +306,22 @@ fn make_copy(
 ) -> Result<WorkCopy, Stop> {
     fs::create_dir(&into).map_err(crate::failed_on(&into))?;
     extract(repository, bench_commit, &[], &into)?;
-    for dir in frame.crates {
+    let mut listing = vec!["ls-tree", "--name-only", crate_commit, "--"];
+    listing.extend_from_slice(frame.crates);
+    let listed = git(repository, &listing)
+        .map_err(|e| Stop::Failed(format!("the crates of {crate_commit}: {e}")))?;
+    let held = crates_held(frame.crates, &listed);
+    if held.is_empty() {
+        return Err(Stop::Failed(format!(
+            "{crate_commit} holds none of {}",
+            frame.crate_dirs()
+        )));
+    }
+    for dir in &held {
         let measured = into.join(dir);
         fs::remove_dir_all(&measured).map_err(crate::failed_on(&measured))?;
     }
-    extract(repository, crate_commit, frame.crates, &into)?;
+    extract(repository, crate_commit, &held, &into)?;
     for dir in frame.crates {
         if !into.join(dir).join("Cargo.toml").is_file() {
             return Err(Stop::Failed(format!(
@@ -805,5 +826,24 @@ pub(crate) mod tests {
     fn the_builds_are_made_reference_first() {
         assert_eq!(Build::BOTH, &[Build::Reference, Build::Head]);
         assert_eq!(Build::Head.name(), "head");
+    }
+
+    /// A crate added after the reference is not put back from it: the copy keeps the bench's;
+    /// the others are taken from the reference, in the order of the frame.
+    #[test]
+    fn a_crate_the_reference_lacks_keeps_the_benchs() {
+        let dirs = [
+            "crates/t3dd_gpu_words",
+            "crates/t3dd_gpu",
+            "crates/t3dd_metal_bridge",
+        ];
+        let older = "crates/t3dd_metal_bridge\ncrates/t3dd_gpu\n";
+        assert_eq!(
+            crates_held(&dirs, older),
+            ["crates/t3dd_gpu", "crates/t3dd_metal_bridge"]
+        );
+        let newer = "crates/t3dd_gpu\ncrates/t3dd_gpu_words\ncrates/t3dd_metal_bridge\n";
+        assert_eq!(crates_held(&dirs, newer), dirs);
+        assert!(crates_held(&dirs, "").is_empty());
     }
 }

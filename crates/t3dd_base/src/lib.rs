@@ -30,6 +30,7 @@ mod flags;
 mod fnv;
 mod handle;
 mod id;
+mod integer;
 mod json_file;
 mod label;
 mod message;
@@ -71,6 +72,7 @@ pub use id::{
     ASSET_ID_TEXT_BYTES, AssetId, DisplayKey, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,
     STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
+pub use integer::{greatest_common_divisor_u32, greatest_common_divisor_u64};
 pub use json_file::{JSON_EXTENSION, JSON_EXTENSION_NAME};
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
@@ -97,8 +99,8 @@ pub use time::{
 };
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
 pub use units::{
-    GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE, US_PER_SECOND,
-    processing_units_seen,
+    GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE, US_PER_MS,
+    US_PER_SECOND, nanoseconds_from_seconds, processing_units_seen, seconds_from_nanoseconds,
 };
 pub use wall::{
     TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,

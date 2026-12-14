@@ -6,6 +6,7 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::RawHandle;
+pub use t3dd_gpu_words::{AccessMask, PassKinds, StageMask};
 
 use crate::binding::{SamplerId, ViewId};
 use crate::memory::kinds::DeviceObject;
@@ -13,87 +14,9 @@ use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::queue::QueueRole;
 use crate::tape::format::{
     CommandWords, CopyKind, EXTENT_AXES, GROUP_AXES, LoadAction, Opcode, READ_BACK_HEAD_WORDS,
-    ReadKind, WordSink, tape_word,
+    ReadKind, WordSink,
 };
 use crate::tape::recorder::PassRecorder;
-
-t3dd_base::define_flags! {
-    /// Stages of the pipelines, as a set of bits.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-    pub struct StageMask(pub u32) {
-        /// The reading of the arguments of indirect commands.
-        INDIRECT,
-        /// The vertex and mesh shaders.
-        VERTEX,
-        /// The fragment shaders.
-        FRAGMENT,
-        /// The writes of the colour attachments.
-        COLOR_OUTPUT,
-        /// The tests and writes of the depth attachment.
-        DEPTH,
-        /// The compute shaders.
-        COMPUTE,
-        /// The copies, fills and clears.
-        COPY,
-        /// The builds of acceleration structures.
-        ACCEL,
-    }
-}
-
-t3dd_base::define_flags! {
-    /// The sorts of the native passes the commands of a batch are encoded in, as a set of three
-    /// bits (`docs/design/gpu.md` §3.9, amendment 29 line 1): what a command serves, what a cut
-    /// owes to the work that follows it on its native queue.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-    pub struct PassKinds(u8) {
-        /// The render passes.
-        RENDER,
-        /// The compute passes, the builds of acceleration structures included.
-        COMPUTE,
-        /// The passes of copies.
-        COPY,
-    }
-}
-
-impl PassKinds {
-    /// The bits of a set, three: the width of `ALL`.
-    pub(crate) const BITS: u32 = u8::BITS - Self::ALL.0.leading_zeros();
-
-    /// The sorts still owed once work that serves `serves` and owes `owes` follows: those it
-    /// serves paid, those it owes added.
-    #[must_use]
-    #[inline]
-    pub(crate) const fn followed_by(self, serves: Self, owes: Self) -> Self {
-        self.without(serves).with(owes)
-    }
-
-    /// The sorts that execute the stages of `stages`: the stages of a render pass, the render
-    /// passes; compute and the builds, the compute passes; the copies, the passes of copies; the
-    /// reading of indirect arguments, the render and the compute passes. The table of the stages,
-    /// the one of the layer, which the realizations read too.
-    #[inline]
-    pub const fn of_stages(stages: StageMask) -> Self {
-        let render = StageMask::VERTEX
-            .with(StageMask::FRAGMENT)
-            .with(StageMask::COLOR_OUTPUT)
-            .with(StageMask::DEPTH)
-            .with(StageMask::INDIRECT);
-        let compute = StageMask::COMPUTE
-            .with(StageMask::ACCEL)
-            .with(StageMask::INDIRECT);
-        let mut kinds = Self::NONE;
-        if stages.intersects(render) {
-            kinds = kinds.with(Self::RENDER);
-        }
-        if stages.intersects(compute) {
-            kinds = kinds.with(Self::COMPUTE);
-        }
-        if stages.intersects(StageMask::COPY) {
-            kinds = kinds.with(Self::COPY);
-        }
-        kinds
-    }
-}
 
 /// What a command of `opcode` and of words `words` serves and owes (`docs/design/gpu.md` §3.9,
 /// amendment 29 line 1 (a)): the table of the sorts of every command, the one of the layer, read
@@ -146,7 +69,7 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             touches(PassKinds::COPY, bytes != 0)
         }
         Opcode::CopyTexture => {
-            let read = match CopyKind::of_word(words.word()) {
+            let read = match CopyKind::from_word(words.word()) {
                 Some(CopyKind::BufferToTexture) => {
                     words.texels().is_some() && words.region().is_some()
                 }
@@ -168,7 +91,7 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             for _ in 0..READ_BACK_CASE_WORDS {
                 words.word();
             }
-            let reads = match ReadKind::of_word(words.word()) {
+            let reads = match ReadKind::from_word(words.word()) {
                 Some(ReadKind::Buffer) => words.range().is_some_and(|(_, _, bytes)| bytes != 0),
                 Some(ReadKind::Texture) => {
                     words.region().is_some() && every_word_set(&mut words, EXTENT_AXES)
@@ -189,29 +112,6 @@ const READ_BACK_CASE_WORDS: u32 = READ_BACK_HEAD_WORDS - 1;
 /// every word read.
 fn every_word_set(words: &mut CommandWords<'_>, axes: usize) -> bool {
     (0..axes).fold(true, |every, _| words.word() != 0 && every)
-}
-
-t3dd_base::define_flags! {
-    /// Accesses to memory, as a set of bits.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-    pub struct AccessMask(pub u32) {
-        /// The reading of indirect arguments.
-        INDIRECT_READ,
-        /// A read by a shader.
-        SHADER_READ,
-        /// A write by a shader.
-        SHADER_WRITE,
-        /// A write of a colour attachment.
-        COLOR_WRITE,
-        /// A read of the depth attachment.
-        DEPTH_READ,
-        /// A write of the depth attachment.
-        DEPTH_WRITE,
-        /// The source of a copy.
-        COPY_READ,
-        /// The destination of a copy, a fill or a clear.
-        COPY_WRITE,
-    }
 }
 
 /// How the texels of an image are laid out for what reads or writes it.
@@ -244,9 +144,7 @@ t3dd_base::define_choice_table!(pub(crate) Layout {
     CopySource,
     CopyDestination,
     Present
-} read);
-
-tape_word!(Layout, read);
+} read word);
 
 /// Levels and layers of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -336,9 +234,7 @@ t3dd_base::define_choice_table!(pub(crate) CutKind {
     Alias,
     Handoff,
     Discard
-} read);
-
-tape_word!(CutKind, read);
+} read word);
 
 /// Fixed (format): where the second field of a packed word of a cut starts.
 const SECOND_SHIFT: u32 = 8;
@@ -386,9 +282,7 @@ t3dd_base::define_choice_table!(pub(crate) ObjectKind {
     Heap,
     View,
     Sampler
-} read);
-
-tape_word!(ObjectKind, read);
+} read word);
 
 /// The kind of `object` as a word, and its handle.
 pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
@@ -404,7 +298,7 @@ pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
 
 /// The object of kind `kind` and handle `raw`.
 pub(crate) fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
-    let kind = ObjectKind::of_word(kind)?;
+    let kind = ObjectKind::from_word(kind)?;
     Some(match kind {
         ObjectKind::Buffer => DeviceObject::Buffer(BufferId::from_raw(raw)),
         ObjectKind::Texture => DeviceObject::Texture(TextureId::from_raw(raw)),
@@ -496,7 +390,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
 
 /// The next cut of `words`; `None` for words no cut was written as.
 fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
-    match CutKind::of_word(words.word())? {
+    match CutKind::from_word(words.word())? {
         CutKind::Stages => Some(SyncCut::Stages {
             before: StageMask(words.word()),
             after: StageMask(words.word()),
@@ -512,7 +406,7 @@ fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
                 layers: words.word(),
             };
             let layouts = words.word();
-            let layout = |shift: u32| Layout::of_word(layouts >> shift & FIELD_MASK);
+            let layout = |shift: u32| Layout::from_word(layouts >> shift & FIELD_MASK);
             Some(SyncCut::Layout {
                 texture: TextureId::from_raw(raw?),
                 range,
@@ -539,8 +433,8 @@ fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
             let raw = raw_of(words.word(), words.word());
             Some(SyncCut::Handoff {
                 object: object_of(packed & FIELD_MASK, raw?)?,
-                from: QueueRole::of_word(packed >> SECOND_SHIFT & FIELD_MASK)?,
-                to: QueueRole::of_word(packed >> THIRD_SHIFT & FIELD_MASK)?,
+                from: QueueRole::from_word(packed >> SECOND_SHIFT & FIELD_MASK)?,
+                to: QueueRole::from_word(packed >> THIRD_SHIFT & FIELD_MASK)?,
             })
         }
         CutKind::Discard => Some(SyncCut::Discard {
