@@ -2392,7 +2392,7 @@ chiffrée avec le moteur étudié.
 
 ## 15. Amendements
 
-### Amendement 1 (2026-12-14 ; **brouillon, à valider, DEC-233** ; écrit par l'implémenteur de `geometrie-L1` sur la branche `lot/geometrie-L1`, partie de `develop` à `a1f655b80` ; ce que le lot a dû fixer que le §3.7 et le §4 laissaient ouvert, et les corrections de sa relecture complète ; **aucune promesse retirée** (DEC-264) ; **deux réglages neufs** du module `render`, déclarés par `rendu-L1` (points 14 et 15) ; aucune dépendance externe neuve ; **une dépendance interne neuve, `t3dd_gpu` → `t3dd_math`** (point 13), couverte par DEC-072 (les maths viennent du socle, et de là seulement), faite par une exception de fichier nommée au point 13, **à valider** par l'agent qui conduit ; pendants : **`core.md` amendement 84** (ce que `t3dd_math` gagne) et **`gpu.md` amendement 63** (la dépendance de `t3dd_gpu`, la copie privée retirée), brouillons, à valider avec celui-ci ; aucun `unsafe`)
+### Amendement 1 (2026-12-14 ; **validé par l'agent qui conduit le 2026-12-14 (DEC-233), après la relecture complète du lot en deux tours, deux lectures de conformité et sa relecture des retouches de la seconde** ; écrit par l'implémenteur de `geometrie-L1` sur la branche `lot/geometrie-L1`, partie de `develop` à `a1f655b80` ; ce que le lot a dû fixer que le §3.7 et le §4 laissaient ouvert, et les corrections de sa relecture complète ; **aucune promesse retirée** (DEC-264) ; **deux réglages neufs** du module `render`, déclarés par `rendu-L1` (points 14 et 15) ; aucune dépendance externe neuve ; **une dépendance interne neuve, `t3dd_gpu` → `t3dd_math`** (point 13), couverte par DEC-072 (les maths viennent du socle, et de là seulement), faite par une exception de fichier nommée au point 13, **à valider** par l'agent qui conduit ; pendants : **`core.md` amendement 84** (ce que `t3dd_math` gagne) et **`gpu.md` amendement 63** (la dépendance de `t3dd_gpu`, la copie privée retirée), brouillons, à valider avec celui-ci ; aucun `unsafe`)
 
 1. **Les mots de l'en-tête de paquet** (§3.7, `shaders/meshlet.slang`). Chaque champ est un mot de
    32 bits ou un vecteur de tels mots, pour que les trois API le lisent de même (aucune n'est tenue
@@ -2471,7 +2471,7 @@ chiffrée avec le moteur étudié.
     et `execute/tests.rs` (la copie privée retirée). Aucun résultat ne change : les deux écritures
     donnaient les mêmes bits. La dépendance neuve `t3dd_gpu` → `t3dd_math` (socle vers socle, sans
     cycle) est couverte par DEC-072 ; la retouche de `t3dd_gpu` est faite par cette exception de
-    fichier nommée, **à valider** par l'agent qui conduit (`gpu.md` amendement 63). **Avec elle,
+    fichier nommée, **validée** par l'agent qui conduit le 2026-12-14 (`gpu.md` amendement 63). **Avec elle,
     par la même exception**, passent dans `t3dd_math` (`core.md` amendement 84) : le codage
     octaédrique (`t3dd_math::octahedral`, `crates/t3dd_math/src/octahedral.rs`, déplacé de
     `t3dd_geometry` avec ses essais), la normale et l'aire d'un triangle (`t3dd_math::triangle`,
