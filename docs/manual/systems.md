@@ -491,7 +491,7 @@ any of it pays nothing for it.
 | the removals waiting | `StorageShare::removals_after(version)` | at most how many entities were destroyed or components removed after a version, and whether the log of the structure still keeps them all, without reading a record: enough to reserve room before reading them |
 | the trims | `StorageShare::trims()` | a count that moves at each trim of the world that succeeds (`World::trim`): a parameter that holds room of its own gives it back at the first plan that sees it move |
 
-None of these allocates once the first plan is made.
+None of these allocates once the first plan is made, except at a plan where the query matches a new archetype: the list of the rows per block then grows by one.
 
 ### What is refused
 

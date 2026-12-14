@@ -209,8 +209,9 @@ pub(crate) struct WorldCells {
     /// The bytes the nodes of the step `trim` gave back, summed by their shares, since the
     /// world last read them (`World::take_trimmed_by_nodes`).
     pub(crate) trimmed_by_nodes: AtomicU64,
-    /// The trims of the world that succeeded (`World::trim`), counted: a parameter that holds room of its own
-    /// gives it back at the first plan that sees the count move (`StorageShare::trims`).
+    /// The trims of the world that succeeded (`World::trim`), counted: a parameter that holds
+    /// room of its own gives it back at the first plan that sees the count move
+    /// (`StorageShare::trims`).
     pub(crate) trims: AtomicU64,
     /// "A trim is asked" (`World::set_trim_requested`): set by the exclusive node before the
     /// nodes of the step `trim`, let down by the one after; the plan of each of them reads it
@@ -3993,8 +3994,9 @@ impl StorageShare {
         })
     }
 
-    /// The trims of the world that succeeded so far (`World::trim`): one word, read by a parameter at its plan
-    /// to give back the room it holds at the first plan that sees it move.
+    /// The trims of the world that succeeded so far (`World::trim`): one word, read by a
+    /// parameter at its plan to give back the room it holds at the first plan that sees it
+    /// move.
     pub fn trims(&self) -> u64 {
         self.cells.trims.load(Ordering::Acquire)
     }

@@ -667,7 +667,8 @@ fn the_host_lent_at_build_reaches_the_parameters() -> Outcome {
     Ok(())
 }
 
-/// Each trim of the world moves its count, read by the world and by a share.
+/// Each trim of the world that succeeds moves its count, read by the world and by a share; one
+/// that fails does not.
 #[test]
 fn a_trim_moves_the_count_of_trims() -> Outcome {
     let mut world = t3dd_ecs::test_support::world_of_sets(&[&HOOKS])?;
@@ -675,7 +676,20 @@ fn a_trim_moves_the_count_of_trims() -> Outcome {
     world.trim(TrimScope::All, &mut TrimReport::new())?;
     world.trim(TrimScope::Pools, &mut TrimReport::new())?;
     assert_eq!(world.trims(), 2);
-    assert_eq!(world.storage_binding()?.share().trims(), 2);
+    let share = world.storage_binding()?.share();
+    assert_eq!(share.trims(), 2);
+    // A trim that fails (the layouts read by a share, so the stores cannot change) does not
+    // count: the room is given back at the next trim that succeeds.
+    let layouts = share.layouts()?;
+    assert!(
+        world
+            .trim(TrimScope::Pools, &mut TrimReport::new())
+            .is_err()
+    );
+    drop(layouts);
+    assert_eq!((world.trims(), share.trims()), (2, 2));
+    world.trim(TrimScope::Pools, &mut TrimReport::new())?;
+    assert_eq!(share.trims(), 3);
     Ok(())
 }
 
