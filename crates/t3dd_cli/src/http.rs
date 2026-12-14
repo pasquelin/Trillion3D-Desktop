@@ -49,6 +49,10 @@ use t3dd_mcp::{
 use t3dd_utcp::refusal_of;
 use tokio::sync::Notify;
 
+use crate::codes::{
+    HTTP_BAD_REQUEST, HTTP_BODY_TIMEOUT, HTTP_BODY_TOO_LARGE, HTTP_FORBIDDEN, HTTP_ROUTE_UNKNOWN,
+    HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED,
+};
 use crate::commands::locked;
 use crate::relay::ToolHost;
 use crate::remote::write_by_rename;
@@ -93,6 +97,9 @@ static PANICKED: MessageTemplate = MessageTemplate::checked(
 /// What the server serves: the gate of the tool for HTTP, its server of MCP, its settings.
 pub(crate) struct HttpGate {
     pub(crate) host: Arc<ToolHost>,
+    /// Its sources of the tool's registry: closed with the server, so that a call of HTTP still in
+    /// flight lets the registry go at once.
+    pub(crate) local: Arc<crate::local_gate::LocalGate>,
     pub(crate) mcp: Mutex<McpServer>,
     /// The box of the settings of its server of MCP: each new copy of `mcp.*` is posted there.
     pub(crate) inbox: SettingsInbox,
@@ -174,6 +181,9 @@ impl Drop for HttpRunning {
         }
         self.shared.stopped.store(true, Ordering::Release);
         self.shared.woken.notify_one();
+        // A call of HTTP that waits for the tool's registry is answered cut, and lets it go.
+        self.gate.local.close();
+        self.gate.host.close();
     }
 }
 
@@ -466,6 +476,82 @@ async fn call_off_the_executor(host: Arc<ToolHost>, name: String, args: String) 
         .ok()
 }
 
+/// The refusal of a request past the rate of its connection.
+static TOO_MANY: MessageTemplate = MessageTemplate::checked(
+    "more than {most} requests in a second on this connection",
+    &["most"],
+    Some("wait a second, or raise http.max_requests_per_s"),
+    Some("http.status"),
+);
+
+/// The refusal of a request that does not come from the local loopback, or from an origin
+/// admitted.
+static FORBIDDEN: MessageTemplate = MessageTemplate::checked(
+    "the request does not come from the local loopback at the port of the server, or from an origin of http.allowed_origins: {why}",
+    &["why"],
+    Some(
+        "call 127.0.0.1 at the port of the server; admit the origin of a page by http.allowed_origins",
+    ),
+    Some("http.status"),
+);
+
+/// The refusal of a request without the token of the server.
+static UNAUTHORIZED: MessageTemplate = MessageTemplate::checked(
+    "the request does not carry the bearer token of the server",
+    &[],
+    Some(
+        "send `Authorization: Bearer <token>`, the token read from the file t<pid>.http.token of the private folder",
+    ),
+    None,
+);
+
+/// The refusal of a request the server does not read.
+static BAD_REQUEST: MessageTemplate = MessageTemplate::checked(
+    "the request is not read: {why}",
+    &["why"],
+    Some("give the arguments as the body, and no parameter but dry_run=true or dry_run=false"),
+    None,
+);
+
+/// The refusal of a body that does not come in time.
+static BODY_TIMEOUT: MessageTemplate = MessageTemplate::checked(
+    "the body of the request did not come within {wait_ms} ms",
+    &["wait_ms"],
+    Some("send the body at once, or raise http.idle_timeout_ms"),
+    None,
+);
+
+/// The refusal of a body longer than the server reads.
+static BODY_TOO_LARGE: MessageTemplate = MessageTemplate::checked(
+    "the body of the request is longer than {most} bytes: it is not read further",
+    &["most"],
+    Some("make the arguments smaller, or raise mcp.max_message_bytes"),
+    None,
+);
+
+/// The refusal of a route the server does not serve.
+static ROUTE_UNKNOWN: MessageTemplate = MessageTemplate::checked(
+    "{method} {path} is no route of the server: POST /mcp, POST /v1/commands/<name>, GET /utcp",
+    &["method", "path"],
+    None,
+    None,
+);
+
+/// A refusal of the server, `status`, with an envelope of error of `code` (C9, review point 7):
+/// every answer of the server says why, in the format of every answer.
+fn refused(
+    host: &ToolHost,
+    status: StatusCode,
+    code: t3dd_base::ErrorCode,
+    template: &'static MessageTemplate,
+    values: Vec<(&'static str, String)>,
+) -> Response<String> {
+    answer(
+        status,
+        text_of(host.refused(refusal_of(code, template, values))),
+    )
+}
+
 /// The answer of a request that panicked: `500`, with an envelope of error (C9).
 fn internal(host: &ToolHost) -> Response<String> {
     answer(
@@ -510,16 +596,43 @@ async fn serve(
             origin.is_none_or(|origin| settings.admits_origin(origin)),
         )
     };
+    let host = &gate.host;
     if !within_rate(&rate, most_per_s) {
-        return answer(StatusCode::TOO_MANY_REQUESTS, String::new());
+        return refused(
+            host,
+            StatusCode::TOO_MANY_REQUESTS,
+            HTTP_TOO_MANY_REQUESTS,
+            &TOO_MANY,
+            vec![("most", most_per_s.to_string())],
+        );
     }
-    if !header(HOST.as_str()).is_some_and(|host| local_host(host, served.port)) || !origin_admitted
-    {
-        return answer(StatusCode::FORBIDDEN, String::new());
+    if !header(HOST.as_str()).is_some_and(|host| local_host(host, served.port)) {
+        return refused(
+            host,
+            StatusCode::FORBIDDEN,
+            HTTP_FORBIDDEN,
+            &FORBIDDEN,
+            vec![("why", "its Host".to_owned())],
+        );
+    }
+    if !origin_admitted {
+        return refused(
+            host,
+            StatusCode::FORBIDDEN,
+            HTTP_FORBIDDEN,
+            &FORBIDDEN,
+            vec![("why", "its Origin".to_owned())],
+        );
     }
     let bearer = header(AUTHORIZATION.as_str()).and_then(|given| given.strip_prefix(BEARER));
     if !bearer.is_some_and(|given| served.token.matches(given.as_bytes())) {
-        let mut refused = answer(StatusCode::UNAUTHORIZED, String::new());
+        let mut refused = refused(
+            host,
+            StatusCode::UNAUTHORIZED,
+            HTTP_UNAUTHORIZED,
+            &UNAUTHORIZED,
+            Vec::new(),
+        );
         refused.headers_mut().insert(
             WWW_AUTHENTICATE,
             hyper::header::HeaderValue::from_static("Bearer"),
@@ -532,8 +645,24 @@ async fn serve(
         usize::try_from(gate.max_message_bytes.load(Ordering::Acquire)).unwrap_or(usize::MAX);
     let body = match bounded_body(body, most, idle).await {
         Read::Body(body) => body,
-        Read::Broken => return answer(StatusCode::BAD_REQUEST, String::new()),
-        Read::Silent => return answer(StatusCode::REQUEST_TIMEOUT, String::new()),
+        Read::Broken => {
+            return refused(
+                host,
+                StatusCode::BAD_REQUEST,
+                HTTP_BAD_REQUEST,
+                &BAD_REQUEST,
+                vec![("why", "its body broke".to_owned())],
+            );
+        }
+        Read::Silent => {
+            return refused(
+                host,
+                StatusCode::REQUEST_TIMEOUT,
+                HTTP_BODY_TIMEOUT,
+                &BODY_TIMEOUT,
+                vec![("wait_ms", idle.as_millis().to_string())],
+            );
+        }
     };
     if path == MCP_ROUTE {
         return serve_mcp(
@@ -546,7 +675,13 @@ async fn serve(
         .await;
     }
     if body.len() > most {
-        return answer(StatusCode::PAYLOAD_TOO_LARGE, String::new());
+        return refused(
+            host,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            HTTP_BODY_TOO_LARGE,
+            &BODY_TOO_LARGE,
+            vec![("most", most.to_string())],
+        );
     }
     if method == Method::GET && path == MANUAL_ROUTE {
         let Some(envelope) = call_off_the_executor(
@@ -571,7 +706,16 @@ async fn serve(
             .filter(|name| !name.is_empty())
     {
         let Some(dry_run) = dry_run_of(parts.uri.query()) else {
-            return answer(StatusCode::BAD_REQUEST, String::new());
+            return refused(
+                host,
+                StatusCode::BAD_REQUEST,
+                HTTP_BAD_REQUEST,
+                &BAD_REQUEST,
+                vec![(
+                    "why",
+                    "a parameter other than dry_run=true or dry_run=false".to_owned(),
+                )],
+            );
         };
         let args = if body.is_empty() {
             "{}".to_owned()
@@ -586,7 +730,16 @@ async fn serve(
         };
         return answer(StatusCode::OK, text_of(envelope));
     }
-    answer(StatusCode::NOT_FOUND, String::new())
+    refused(
+        host,
+        StatusCode::NOT_FOUND,
+        HTTP_ROUTE_UNKNOWN,
+        &ROUTE_UNKNOWN,
+        vec![
+            ("method", method.as_str().to_owned()),
+            ("path", path.to_owned()),
+        ],
+    )
 }
 
 /// Serves one exchange of MCP: the server locked to read it and to make its answer, never while

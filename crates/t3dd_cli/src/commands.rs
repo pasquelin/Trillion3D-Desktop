@@ -105,6 +105,19 @@ impl ToolContext {
     }
 }
 
+/// The refusal of a server of HTTP asked while the tool stops.
+static STOPPING: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
+    "the tool stops: its server of HTTP is not started again",
+    &[],
+    None,
+    None,
+);
+
+/// The refusal of what the tool no longer starts once it stops.
+pub(crate) fn stopping() -> CommandError {
+    t3dd_utcp::refusal_of(t3dd_command::codes::UNAVAILABLE, &STOPPING, Vec::new())
+}
+
 /// The context of the commands of the tool, set once by the process when it starts serving.
 pub(crate) static CONTEXT: OnceLock<ToolContext> = OnceLock::new();
 
@@ -112,7 +125,7 @@ pub(crate) static CONTEXT: OnceLock<ToolContext> = OnceLock::new();
 #[command_result]
 #[reflect(name = "host.row", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct HostRow {
+pub(crate) struct HostRow {
     /// The number of its process.
     pub pid: u32,
     /// Its kind (`game`, `editor`, `server`, `tool`), as it announces it.
@@ -135,7 +148,7 @@ pub struct HostRow {
 #[command_result]
 #[reflect(name = "host.list_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct HostList {
+pub(crate) struct HostList {
     /// The private folder read.
     #[reflect(trusted)]
     pub folder: String,
@@ -143,16 +156,20 @@ pub struct HostList {
     pub hosts: Vec<HostRow>,
 }
 
+/// Fixed (structure): the most arguments `host.launch` gives a host: a command line, far past what
+/// a launch of the engine takes.
+const HOST_ARGS_MOST: u32 = 256;
+
 /// The arguments of `host.launch`.
 #[command_args]
 #[reflect(name = "host.launch_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct LaunchArgs {
+pub(crate) struct LaunchArgs {
     /// The program of the host: a path, or a name found on the search path.
     #[reflect(length(1..=PATH_BYTES_MOST))]
     pub program: String,
     /// Its arguments.
-    #[reflect(length(0..=256))]
+    #[reflect(length(0..=HOST_ARGS_MOST))]
     pub args: Vec<String>,
 }
 
@@ -160,7 +177,7 @@ pub struct LaunchArgs {
 #[command_result]
 #[reflect(name = "host.launch_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Launched {
+pub(crate) struct Launched {
     /// The number of its process.
     pub pid: u32,
     /// Its kind, as it announces it.
@@ -175,7 +192,7 @@ pub struct Launched {
 #[command_args]
 #[reflect(name = "utcp.manual_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ManualArgs {
+pub(crate) struct ManualArgs {
     /// The templates to write (`cli`, `http`, `sse`); none: those of `utcp.templates`.
     #[reflect(length(0..=TEMPLATES_MOST))]
     pub templates: Vec<String>,
@@ -185,17 +202,47 @@ pub struct ManualArgs {
 #[command_result]
 #[reflect(name = "utcp.manual_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Manual {
+pub(crate) struct Manual {
     /// The manual UTCP 1.1, as JSON: its texts come from the catalogue.
     #[reflect(untrusted)]
     pub manual: String,
+}
+
+/// Fixed (structure): the longest name of the server in the configuration of a client of MCP: a
+/// key of a file a person reads, never a path.
+const SERVER_NAME_BYTES_MOST: u32 = 64;
+
+/// The arguments of `mcp.get_client_config`.
+#[command_args]
+#[reflect(name = "mcp.client_config_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ClientConfigArgs {
+    /// The name the client gives the server in its configuration; empty: `t3dd`.
+    #[reflect(length(0..=SERVER_NAME_BYTES_MOST))]
+    pub(crate) client: String,
+}
+
+/// What a client of MCP is configured with to reach the engine through the tool.
+#[command_result]
+#[reflect(name = "mcp.client_config", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ClientConfig {
+    /// The program the client runs: `utcp.cli.program`, the tool as a client finds it.
+    #[reflect(trusted)]
+    pub(crate) program: String,
+    /// Its arguments: `mcp`, and `--attach <pid>` when the tool serves a host now.
+    #[reflect(trusted)]
+    pub(crate) args: Vec<String>,
+    /// The entry of the configuration, as JSON: `mcpServers`, its server of the type `stdio`.
+    #[reflect(untrusted)]
+    pub(crate) config: String,
 }
 
 /// The arguments of `http.enable`.
 #[command_args]
 #[reflect(name = "http.enable_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct HttpEnableArgs {
+pub(crate) struct HttpEnableArgs {
     /// The port of 127.0.0.1; 0: `http.port`.
     #[reflect(range(0..=crate::settings::PORT_MOST))]
     pub port: u32,
@@ -205,7 +252,7 @@ pub struct HttpEnableArgs {
 #[command_result]
 #[reflect(name = "http.state", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct HttpState {
+pub(crate) struct HttpState {
     /// Whether it is on.
     pub on: bool,
     /// Its address, `127.0.0.1:<port>`; empty when off.
@@ -231,7 +278,7 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[command_args]
 #[reflect(name = "utcp.export_manual_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ExportManualArgs {
+pub(crate) struct ExportManualArgs {
     /// The file, a logical path `root:relative`.
     #[reflect(length(1..=PATH_BYTES_MOST), path)]
     pub path: String,
@@ -244,7 +291,7 @@ pub struct ExportManualArgs {
 #[command_result]
 #[reflect(name = "utcp.exported_manual", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ExportedManual {
+pub(crate) struct ExportedManual {
     /// The file written.
     #[reflect(trusted)]
     pub path: String,
@@ -254,23 +301,24 @@ pub struct ExportedManual {
 
 /// The commands of the tool.
 #[t3dd_command::command_set]
-pub mod tool_commands {
+pub(crate) mod tool_commands {
     use std::ffi::OsString;
     use std::path::Path;
 
     use t3dd_base::MessageTemplate;
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, ObserveCtx, PersistCtx, Plan,
-        StoragePath, codes,
+        Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, ObserveCtx, PersistCtx,
+        Plan, StoragePath, codes,
     };
     use t3dd_mcp::McpHost as _;
     use t3dd_utcp::{Template, TemplateSet, refusal_of, utcp_manual};
 
     use super::{
-        CONTEXT, ExportManualArgs, ExportedManual, HostList, HostRow, HttpEnableArgs, HttpState,
-        LaunchArgs, Launched, Manual, ManualArgs, ToolContext, locked,
+        CONTEXT, ClientConfig, ClientConfigArgs, ExportManualArgs, ExportedManual, HostList,
+        HostRow, HttpEnableArgs, HttpState, LaunchArgs, Launched, Manual, ManualArgs, ToolContext,
+        locked,
     };
-    use crate::hosts::{announced_hosts, launch_host, reap_when_it_ends, unreadable};
+    use crate::hosts::{Launching, announced_hosts, reap_when_it_ends, unreadable};
 
     /// The refusal of a command of the tool called before the tool serves.
     static NOT_SERVING: MessageTemplate =
@@ -343,13 +391,16 @@ pub mod tool_commands {
 
     /// Launch a host as a child of the tool and wait for its announcement.
     ///
-    /// The program runs with its standard input closed; it outlives the tool, which waits for its
-    /// end on a thread of its own while it runs. The call ends when the host announces itself in
-    /// the private folder, within `cli.call_timeout_ms`; a host that does not is stopped.
-    /// Reserved to `admin`: it chooses a program the tool runs.
+    /// A job: the program runs with its standard input closed; it outlives the tool, which waits
+    /// for its end on a thread of its own while it runs. Each step looks once for the announcement
+    /// of the host in the private folder, every `cli.launch_look_ms`, within `cli.call_timeout_ms`;
+    /// the registry is never held meanwhile. A host that does not announce itself in time is
+    /// stopped, with its group under Unix, and so is one whose job is cancelled. Reserved to
+    /// `admin`: it chooses a program the tool runs.
     #[command(
         name = "host.launch",
         effect = control,
+        phase = background,
         scope = global,
         admin,
         example(args = r#"{"program": "p1-simulation", "args": []}"#),
@@ -357,18 +408,29 @@ pub mod tool_commands {
     fn host_launch(
         args: &LaunchArgs,
         out: &mut Launched,
-        _ctx: &mut ControlCtx<'_>,
-    ) -> HandlerResult {
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
         let context = context()?;
-        let dir = private_dir(context)?;
-        let arguments: Vec<OsString> = args.args.iter().map(OsString::from).collect();
         let (wait, look) = context.launch_wait_and_look();
-        let launched = launch_host(Path::new(&args.program), &arguments, dir, wait, look)?;
+        if ctx.is_cancelled() {
+            // Its state goes with the job: the launch given up stops the program it launched.
+            return Ok(JobStep::Done);
+        }
+        let launching = ctx.state(|_| {
+            let dir = private_dir(context)?;
+            let arguments: Vec<OsString> = args.args.iter().map(OsString::from).collect();
+            Launching::start(Path::new(&args.program), &arguments, dir, wait)
+        })?;
+        let Some(launched) = launching.look()? else {
+            // Not yet: looked at again after a pause, on the thread of the job.
+            std::thread::sleep(look);
+            return Ok(JobStep::Continue);
+        };
         out.pid = launched.announcement.pid;
         out.kind = launched.announcement.host;
         out.project = launched.announcement.project;
         reap_when_it_ends(launched.child);
-        Ok(Applied::Done)
+        Ok(JobStep::Done)
     }
 
     /// What `host.launch` would do.
@@ -488,14 +550,6 @@ pub mod tool_commands {
         None,
     );
 
-    /// The refusal of a server of HTTP asked while the tool stops.
-    static STOPPING: MessageTemplate = MessageTemplate::checked(
-        "the tool stops: its server of HTTP is not started again",
-        &[],
-        None,
-        None,
-    );
-
     /// The refusal of a server of HTTP that does not start.
     static NOT_STARTED: MessageTemplate = MessageTemplate::checked(
         "the server of HTTP does not start: {why}",
@@ -556,7 +610,7 @@ pub mod tool_commands {
             Ok(Applied::Unchanged)
         };
         if context.stopped() {
-            return Err(refusal_of(codes::UNAVAILABLE, &STOPPING, Vec::new()));
+            return Err(super::stopping());
         }
         if locked(&context.http).is_some() {
             return unchanged(out);
@@ -579,7 +633,7 @@ pub mod tool_commands {
             // Stopped meanwhile: the server started goes, its files with it.
             drop(running);
             drop(started);
-            return Err(refusal_of(codes::UNAVAILABLE, &STOPPING, Vec::new()));
+            return Err(super::stopping());
         }
         if running.is_some() {
             // Another call started one meanwhile: it is the server.
@@ -591,6 +645,57 @@ pub mod tool_commands {
         drop(running);
         *out = http_state(context);
         Ok(Applied::Done)
+    }
+
+    /// Fixed (standard): the configuration of a local server of MCP its clients read: a server of
+    /// `mcpServers` of the type `stdio`, its command and its arguments (modelcontextprotocol.io,
+    /// « Connect to local MCP servers »; code.visualstudio.com, « MCP configuration reference »,
+    /// its portable form; read on 2026-12-14), and the default name of the server.
+    const CLIENT_CONFIG: (&str, &str, &str, &str, &str, &str) =
+        ("mcpServers", "type", "stdio", "command", "args", "t3dd");
+
+    /// Give the configuration a client of MCP takes to reach the engine through the tool.
+    ///
+    /// The program is `utcp.cli.program`; its arguments `mcp`, with `--attach <pid>` when the tool
+    /// serves a host now, so that the client reaches the same host. `client` names the server in
+    /// the configuration of the client.
+    #[command(
+        name = "mcp.get_client_config",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        example(args = r#"{"client": "t3dd"}"#),
+    )]
+    fn mcp_get_client_config(
+        args: &ClientConfigArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<ClientConfig, CommandError> {
+        let context = context()?;
+        let endpoints = locked(&context.utcp).endpoints(None, None)?;
+        let program = endpoints.program().to_owned();
+        let mut words = vec![crate::entry::MCP.to_owned()];
+        if let Some(pid) = locked(&context.host)
+            .upgrade()
+            .and_then(|host| host.remote().map(|remote| remote.announcement().pid))
+        {
+            words.push(format!("--{}", crate::terminal::ATTACH));
+            words.push(pid.to_string());
+        }
+        let (servers, kind, stdio, command, arguments, default_name) = CLIENT_CONFIG;
+        let name = if args.client.is_empty() {
+            default_name
+        } else {
+            args.client.as_str()
+        };
+        let config = serde_json::json!({
+            servers: { name: { kind: stdio, command: program, arguments: words } }
+        })
+        .to_string();
+        Ok(ClientConfig {
+            program,
+            args: words,
+            config,
+        })
     }
 
     /// What `http.enable` would do.

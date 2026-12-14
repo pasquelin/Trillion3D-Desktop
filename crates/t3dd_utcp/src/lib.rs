@@ -53,7 +53,7 @@ pub use endpoints::{
 };
 pub use manual::{STREAMED_COMMAND, TOKEN_VARIABLE, UTCP_VERSION, UtcpManual, utcp_manual};
 pub use refusal::refusal_of;
-pub use settings::{PROGRAM_BYTES_MOST, TEMPLATES_MOST, UtcpSettings};
+pub use settings::{INHERITED_VARIABLES_MOST, PROGRAM_BYTES_MOST, TEMPLATES_MOST, UtcpSettings};
 
 #[cfg(test)]
 mod tests;

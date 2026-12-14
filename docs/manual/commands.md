@@ -72,15 +72,23 @@ A few words are shortcuts to commands of the catalogue:
 |----------|---------|
 | `t3dd hosts` | `host.list` |
 | `t3dd launch <program> [--args …]` | `host.launch` |
-| `t3dd confirm <token>` | `confirmation.approve` |
+| `t3dd confirm <token>` | `confirmation.approve`, for the token of a host (`--attach`): the token of a call of the tool itself is answered where it is asked |
 | `t3dd http on`, `t3dd http off` | `http.enable`, `http.disable` |
 | `t3dd script run <file>` | `script.run`, the text of the file as its script |
 
-A command that runs as a job (every command that writes files does) answers `pending` at once;
-the terminal then waits for the job with `job.wait`, asked of the registry that started it (the
-tool's for a job of the tool or of the tooling `dev`, the host's otherwise), and writes its end. A
-job that fails or is cancelled exits with the status 1; a wait cut by a stop signal exits with the
+A command that runs as a job (every command that writes files does, and `launch`) answers
+`pending` at once; the terminal waits for the end of the job and writes it: the end itself for a
+job of the tool or of the tooling `dev`, by `job.wait` asked of the host for a job of a host. A job
+that fails or is cancelled exits with the status 1; a wait cut by a stop signal exits with the
 status 4, never 0.
+
+A call of the class `destroy` or `external` waits for a person, even at the terminal (§3.9.2 of
+the design). When the tool runs at a terminal, it asks: it writes what the call would do and
+`confirm? [y/N]`; `y` runs the call and writes its own answer, anything else refuses it. Without
+a terminal (a script, a pipe), the answer is `command.needs_confirmation`, with the status 3, and
+the tool says how to go on: run the call from a terminal, or launch the tool with
+`--grant <class>`, which takes the class out of confirmation. A call of a host is confirmed by the
+host itself, as its own terminal rules say.
 
 ## Follow events
 
@@ -119,7 +127,9 @@ The exit status says how the call ended:
 
 A call waits at most `cli.call_timeout_ms` for its answer. Past it, the answer is `command.timeout`:
 the host may still apply the call; read its state before calling again. A wait the tool asks of a
-host (`job.wait`, `event.read`) is that delay less `cli.timeout_margin_ms`, never under 100 ms.
+host (`job.wait`, `event.read`) is `cli.call_timeout_ms` less `cli.timeout_margin_ms`, the margin
+the tool keeps to write and carry the answer; never under 100 ms, even when the margin is as long
+as the delay.
 
 ## Serve an AI agent (MCP)
 
@@ -130,7 +140,8 @@ t3dd mcp --launch path/to/host -- --set …  # launch a host for the agent, stop
 ```
 
 makes the standard input and output of the tool a channel of MCP. Configure your agent to run
-it as a local server. The agent sees the catalogue merged: the commands of the host and those of
+it as a local server: `t3dd call mcp.get_client_config` gives the entry of its configuration
+(`mcpServers`, a server of the type `stdio`), with `--attach <pid>` when a host answers. The agent sees the catalogue merged: the commands of the host and those of
 the tool.
 
 A stop signal (Ctrl-C, or `SIGTERM`) closes the tool's gate, cuts the calls it relays, and ends
@@ -189,12 +200,17 @@ curl -X POST -H "Authorization: Bearer $(cat …/t4242.http.token)" \
 A request without the token is refused `401`; one whose `Host` is not the local loopback, or
 that comes from a web page (`Origin`, compared without its case) not listed in
 `http.allowed_origins`, `403`; past `http.max_requests_per_s` requests in a second on a
-connection, `429`; a body that does not come within `http.idle_timeout_ms`, `408`; a request the
-tool fails to serve, `500` with an envelope of error. At most `http.max_connections` connections
+connection, `429`; one with a parameter other than `dry_run`, `400`; a body that does not come
+within `http.idle_timeout_ms`, `408`; a body longer than `mcp.max_message_bytes`, `413`; a route
+the server does not serve, `404`; a request the tool fails to serve, `500`. Each refusal carries
+an envelope `t3dd.result.v1` whose error has a stable code (`http.unauthorized`,
+`http.forbidden`, `http.too_many_requests`, `http.bad_request`, `http.body_timeout`,
+`http.body_too_large`, `http.route_unknown`, `command.internal`) and a message that says why. At most `http.max_connections` connections
 are served at once, the next one waiting; a connection silent for `http.idle_timeout_ms` is
 closed. A connection of HTTP has the scopes of `http.grants` (by default every class but
 `destroy` and `external`), judged as those of an agent are (see above), a class of
-`http.confirm_classes` answering `command.needs_confirmation`; `http.enable` and `http.disable`
+`http.confirm_classes` answering `command.needs_confirmation`; a change of those two settings
+takes effect at the next call; `http.enable` and `http.disable`
 ask `admin`. `http.disable` called through the server itself ends: the files go, then the
 connections are cut, its own answer with them. `t3dd serve` runs until a stop signal (Ctrl-C)
 or `engine.stop`.
@@ -226,10 +242,11 @@ The tool reads its settings from your user files and from its command line (`--s
 
 The tool also reads `mcp.*` (see [Following the engine from an AI agent](mcp.md)), `link.socket_dir`
 (where it finds the hosts) and the settings `project.*` of the tools of a project. A change of a
-setting made while the tool runs (`t3dd serve`, `t3dd mcp`) is read at the next call, but for
-`http.port`, `http.grants`, `http.confirm_classes` and `http.local_sources`, read at each start of
-the server (`http.enable`): narrowing the scopes takes effect at the next `http on`. The templates
-of `utcp.templates` are read at each manual written.
+setting made while the tool runs (`t3dd serve`, `t3dd mcp`) is read at the next call, the scopes
+of HTTP (`http.grants`, `http.confirm_classes`) too; `http.port` and `http.local_sources` are read
+at each start of the server (`http.enable`). The templates of `utcp.templates` are read at each
+manual written. `http.max_connections`, `http.idle_timeout_ms`, `http.accept_retry_ms` and
+`http.local_sources` may also be given for one run (`--set`).
 
 ## The tooling of the repository
 

@@ -24,6 +24,10 @@ pub const TEMPLATES_MOST: u32 = {
     Template::ALL.len() as u32
 };
 
+/// Setting bound (utcp.cli.inherited_variables): the variables of an environment a client passes
+/// on, past the lists of the reference client and of the folders of the person on every system.
+pub const INHERITED_VARIABLES_MOST: u32 = 256;
+
 /// The default of `utcp.templates`: `cli`, which runs without a server, and `http`, written
 /// only while the HTTP server of the tool is on (the manual falls back to `cli` otherwise).
 fn default_templates() -> SettingList<Template> {
@@ -117,7 +121,7 @@ pub struct UtcpSettings {
               origin = "standard: the default inherited variables of the reference client of UTCP, and the variables the engine reads to find the folders of the person",
               sources = "user", writer = author,
               takes_effect = next_boundary)]
-    #[reflect(length(0..=256))]
+    #[reflect(length(0..=INHERITED_VARIABLES_MOST))]
     cli_inherited_variables: SettingList<String>,
 }
 

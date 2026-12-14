@@ -25,17 +25,61 @@ const ENGINE_SUBDIR: &str = t3dd_link::ENGINE_SUBDIR;
 
 /// Setting bound (cli.catalog_cache_dir): the cell of a path of `t3dd_command`, in the width of a
 /// length.
-pub use t3dd_link::PATH_BYTES_MOST;
+pub(crate) use t3dd_link::PATH_BYTES_MOST;
+
+/// Setting bound (cli.call_timeout_ms): a second, the least a call carried through the link,
+/// written and read, takes on a loaded machine.
+pub(crate) const CALL_TIMEOUT_MS_LEAST: u32 = 1_000;
+/// Setting bound (cli.call_timeout_ms): an hour, past which a call no person waits for any more
+/// is a job, which `job.wait` follows.
+pub(crate) const CALL_TIMEOUT_MS_MOST: u32 = 3_600_000;
+/// Setting bound (cli.timeout_margin_ms): a minute, as long as a deadline of a minute leaves
+/// nothing to wait for; the least wait asked then is [`TIMEOUT_MARGIN_MS_LEAST`].
+pub(crate) const TIMEOUT_MARGIN_MS_MOST: u32 = 60_000;
+/// Setting bound (cli.launch_look_ms): a look per millisecond, the finest the clock of a pause
+/// gives on every system.
+pub(crate) const LAUNCH_LOOK_MS_LEAST: u32 = 1;
+/// Setting bound (cli.launch_look_ms): a second, past which a host ready waits for nothing.
+pub(crate) const LAUNCH_LOOK_MS_MOST: u32 = 1_000;
+/// Setting bound (cli.catalog_retry_ms): a hundredth of a second, under which a host that does not
+/// answer is asked again at each call.
+pub(crate) const CATALOG_RETRY_MS_LEAST: u32 = 10;
+/// Setting bound (cli.catalog_retry_ms): a minute, past which a host back is not seen in time.
+pub(crate) const CATALOG_RETRY_MS_MOST: u32 = 60_000;
+/// Setting bound (http.allowed_origins): the pages of tools of a person, a few at most; a list
+/// read at each request stays short.
+pub(crate) const ALLOWED_ORIGINS_MOST: u32 = 64;
+/// Setting bound (http.max_requests_per_s): one request a second, the least that serves.
+pub(crate) const REQUESTS_PER_S_LEAST: u32 = 1;
+/// Setting bound (http.max_requests_per_s): a hundred thousand, past what a loopback serves.
+pub(crate) const REQUESTS_PER_S_MOST: u32 = 100_000;
+/// Setting bound (http.max_connections): one connection, the least that serves.
+pub(crate) const CONNECTIONS_LEAST: u32 = 1;
+/// Setting bound (http.max_connections): the connections of a busy machine of a person, well
+/// under the descriptors a process gets by default (`ulimit -n`, 256 on macOS, 1 024 on Linux,
+/// times four for those that raise it).
+pub(crate) const CONNECTIONS_MOST: u32 = 4_096;
+/// Setting bound (http.idle_timeout_ms): a second, under which a client on a loaded machine is cut
+/// between two writes.
+pub(crate) const IDLE_TIMEOUT_MS_LEAST: u32 = 1_000;
+/// Setting bound (http.idle_timeout_ms): an hour, past which a connection left open is lost.
+pub(crate) const IDLE_TIMEOUT_MS_MOST: u32 = 3_600_000;
+/// Setting bound (http.accept_retry_ms): a hundredth of a second, under which the loop only spins.
+pub(crate) const ACCEPT_RETRY_MS_LEAST: u32 = 10;
+/// Setting bound (http.accept_retry_ms): a minute, past which the server is as good as stopped.
+pub(crate) const ACCEPT_RETRY_MS_MOST: u32 = 60_000;
+/// Setting bound (http.local_sources): one source, the calls one after the other.
+pub(crate) const LOCAL_SOURCES_LEAST: u32 = 1;
 
 /// Setting bound (cli.timeout_margin_ms): the least margin; and the least wait the tool asks a
 /// host for (`job.wait`, `event.read`), whatever the margin leaves of `cli.call_timeout_ms`, so
 /// that a wait is never asked at zero and called again at once.
-pub const TIMEOUT_MARGIN_MS_LEAST: u32 = 100;
+pub(crate) const TIMEOUT_MARGIN_MS_LEAST: u32 = 100;
 
 /// How the terminal writes an answer (`cli.output`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "cli.output_choice")]
-pub enum OutputMode {
+pub(crate) enum OutputMode {
     /// The envelope as JSON when the output is not a terminal, for a person otherwise.
     Auto,
     /// Always the envelope, as JSON.
@@ -47,7 +91,7 @@ pub enum OutputMode {
 /// Whether the terminal writes in colour (`cli.color`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "cli.color_choice")]
-pub enum ColorMode {
+pub(crate) enum ColorMode {
     /// Colour only towards a terminal.
     Auto,
     /// Always.
@@ -66,7 +110,7 @@ fn catalog_cache_dir(view: &FactView<'_>) -> SettingValue {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "cli.settings", version = 1, default)]
 #[settings(domain = "cli", group = none)]
-pub struct CliSettings {
+pub(crate) struct CliSettings {
     /// How an answer is written: the envelope as JSON, or for a person.
     #[setting(default = OutputMode::Auto, machine = none,
               origin = "reasoning: an output redirected is read by a program, a terminal by a person",
@@ -80,14 +124,14 @@ pub struct CliSettings {
     color: ColorMode,
 
     /// How long the tool waits for the answer of a call to a host.
-    #[reflect(range(1_000..=3_600_000), unit = "ms")]
+    #[reflect(range(CALL_TIMEOUT_MS_LEAST..=CALL_TIMEOUT_MS_MOST), unit = "ms")]
     #[setting(default = 60_000, machine = none,
               origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6",
               sources = "user, session", writer = author, takes_effect = next_boundary)]
     call_timeout_ms: u32,
 
     /// What the tool keeps of `cli.call_timeout_ms` to write and carry an answer.
-    #[reflect(range(TIMEOUT_MARGIN_MS_LEAST..=60_000), unit = "ms")]
+    #[reflect(range(TIMEOUT_MARGIN_MS_LEAST..=TIMEOUT_MARGIN_MS_MOST), unit = "ms")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: writing and carrying an answer, under the second; to_measure: bench/commandes-latence, the slowest writing seen, doubled",
               sources = "user, session", writer = author, takes_effect = next_boundary)]
@@ -104,7 +148,7 @@ pub struct CliSettings {
 
     /// How often the tool looks for the announcement of a host it launched (`host.launch`,
     /// `t3dd mcp --launch`), until `cli.call_timeout_ms` has passed.
-    #[reflect(range(1..=1_000), unit = "ms")]
+    #[reflect(range(LAUNCH_LOOK_MS_LEAST..=LAUNCH_LOOK_MS_MOST), unit = "ms")]
     #[setting(default = 20, machine = none,
               origin = "reasoning: a host announces itself once its module link is on, tens to hundreds of milliseconds after its launch; a look costs the reading of a small folder",
               sources = "user, session", writer = author, takes_effect = next_boundary)]
@@ -112,7 +156,7 @@ pub struct CliSettings {
 
     /// How long the tool waits before it reads again a catalogue of the host it could not read;
     /// meanwhile it lists its own commands only.
-    #[reflect(range(10..=60_000), unit = "ms")]
+    #[reflect(range(CATALOG_RETRY_MS_LEAST..=CATALOG_RETRY_MS_MOST), unit = "ms")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: a host that does not give its catalogue is busy or stopping; reading it again at each call would double the cost of every call",
               sources = "user, session", writer = author, takes_effect = next_boundary)]
@@ -121,41 +165,41 @@ pub struct CliSettings {
 
 impl CliSettings {
     /// `cli.output`.
-    pub fn output(&self) -> OutputMode {
+    pub(crate) fn output(&self) -> OutputMode {
         self.output
     }
 
     /// `cli.color`.
-    pub fn color(&self) -> ColorMode {
+    pub(crate) fn color(&self) -> ColorMode {
         self.color
     }
 
     /// How long the link waits for an answer: `cli.call_timeout_ms`.
-    pub fn call_timeout(&self) -> Duration {
+    pub(crate) fn call_timeout(&self) -> Duration {
         Duration::from_millis(u64::from(self.call_timeout_ms))
     }
 
     /// The longest wait a call may ask the host for (`job.wait`, `event.read`): what
     /// `cli.call_timeout_ms` leaves once `cli.timeout_margin_ms` is kept, never under
     /// [`TIMEOUT_MARGIN_MS_LEAST`] (a margin as long as the deadline leaves no wait).
-    pub fn longest_host_wait_ms(&self) -> u32 {
+    pub(crate) fn longest_host_wait_ms(&self) -> u32 {
         self.call_timeout_ms
             .saturating_sub(self.timeout_margin_ms)
             .max(TIMEOUT_MARGIN_MS_LEAST)
     }
 
     /// How long the tool waits before it reads again a catalogue of the host it could not read.
-    pub fn catalog_retry(&self) -> Duration {
+    pub(crate) fn catalog_retry(&self) -> Duration {
         Duration::from_millis(u64::from(self.catalog_retry_ms))
     }
 
     /// How often the tool looks for the announcement of a host it launched.
-    pub fn launch_look(&self) -> Duration {
+    pub(crate) fn launch_look(&self) -> Duration {
         Duration::from_millis(u64::from(self.launch_look_ms))
     }
 
     /// The folder of the catalogues kept; `None` when the setting is empty.
-    pub fn catalog_cache_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn catalog_cache_dir(&self) -> Option<PathBuf> {
         (!self.catalog_cache_dir.is_empty()).then(|| PathBuf::from(&self.catalog_cache_dir))
     }
 }
@@ -165,7 +209,7 @@ impl CliSettings {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "cli.provider_settings", version = 1, default)]
 #[settings(domain = "cli.provider", group = none)]
-pub struct ProviderSettings {
+pub(crate) struct ProviderSettings {
     /// The deadline of a call of a provider: past it, its whole tree of processes is stopped.
     #[reflect(range(CALL_WAIT_MS_LEAST..=CALL_WAIT_MS_MOST), unit = "ms")]
     #[setting(default = 600_000, machine = none,
@@ -210,7 +254,7 @@ const CALL_WAIT_SETTING: &str = "cli.provider.call_wait_ms";
 
 impl ProviderSettings {
     /// The settings of one call, as the transport reads them.
-    pub fn call_settings(&self) -> CallSettings {
+    pub(crate) fn call_settings(&self) -> CallSettings {
         CallSettings {
             call_wait: Duration::from_millis(self.call_wait_ms),
             call_wait_setting: CALL_WAIT_SETTING,
@@ -220,29 +264,29 @@ impl ProviderSettings {
     }
 
     /// `cli.provider.queue_capacity`.
-    pub fn queue_capacity(&self) -> u32 {
+    pub(crate) fn queue_capacity(&self) -> u32 {
         self.queue_capacity
     }
 
     /// `cli.provider.event_line_bytes`.
-    pub fn event_line_bytes(&self) -> u32 {
+    pub(crate) fn event_line_bytes(&self) -> u32 {
         self.event_line_bytes
     }
 }
 
 /// Setting bound (http.local_sources): the places of local sources a registry may have
 /// (`command.local.sources_max`, at most).
-pub const LOCAL_SOURCES_MOST: u32 = t3dd_command::settings::bounds::LOCAL_SOURCES_MAX_MOST;
+pub(crate) const LOCAL_SOURCES_MOST: u32 = t3dd_command::settings::bounds::LOCAL_SOURCES_MAX_MOST;
 
 /// Setting bound (http.port): the highest port of TCP.
-pub const PORT_MOST: u32 = u16::MAX as u32;
+pub(crate) const PORT_MOST: u32 = u16::MAX as u32;
 
 /// The settings `http.*`: the HTTP server of the tool, off by default (`http.enable`, `t3dd serve
 /// --http`), on `127.0.0.1` only, a bearer token always asked.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "http.settings", version = 1, default)]
 #[settings(domain = "http", group = none)]
-pub struct HttpSettings {
+pub(crate) struct HttpSettings {
     /// The port of the server on `127.0.0.1`; 0: one the system gives, written in the
     /// announcement of the tool.
     #[reflect(range(0..=PORT_MOST), unit = "none")]
@@ -256,11 +300,11 @@ pub struct HttpSettings {
     #[setting(default = SettingList::new(), machine = none,
               origin = "reasoning: a web page must not reach the tool; every request of a browser is refused",
               sources = "user", writer = author, takes_effect = next_boundary)]
-    #[reflect(length(0..=64))]
+    #[reflect(length(0..=ALLOWED_ORIGINS_MOST))]
     allowed_origins: SettingList<String>,
 
     /// The requests a connection may make in a second; past it, `429`.
-    #[reflect(range(1..=100_000), unit = "count(requests)")]
+    #[reflect(range(REQUESTS_PER_S_LEAST..=REQUESTS_PER_S_MOST), unit = "count(requests)")]
     #[setting(default = 200, machine = none,
               origin = "reasoning: an agent calls in bursts of a few tens; a loop gone wrong is stopped",
               sources = "user", writer = author, takes_effect = next_boundary)]
@@ -273,7 +317,7 @@ pub struct HttpSettings {
               machine = none,
               origin = "reasoning: what an agent may do without a person (§3.9.2); what is destroyed or leaves the machine waits for one",
               sources = "user, session", writer = author, admin,
-              takes_effect = reload(host, reason = "the scopes of a connection are read at each start of the server (http.enable)"))]
+              takes_effect = next_boundary)]
     #[reflect(length(0..=GRANTED_SCOPE_CHOICES))]
     grants: SettingList<GrantedScope>,
 
@@ -282,90 +326,90 @@ pub struct HttpSettings {
               machine = none,
               origin = "reasoning: what takes the work of a person away in a block, or leaves the machine, waits for a person (§3.9.2)",
               sources = "user, session", writer = author, admin,
-              takes_effect = reload(host, reason = "the scopes of a connection are read at each start of the server (http.enable)"))]
+              takes_effect = next_boundary)]
     #[reflect(length(0..=CONFIRMED_CLASS_CHOICES))]
     confirm_classes: SettingList<ConfirmedClass>,
 
     /// The connections the server serves at once; one more waits to be accepted until one ends.
-    #[reflect(range(1..=4_096), unit = "count(connections)")]
+    #[reflect(range(CONNECTIONS_LEAST..=CONNECTIONS_MOST), unit = "count(connections)")]
     #[setting(default = 64, machine = none,
               origin = "reasoning: a few agents and a page of tools at once hold a few connections each; a client that opens connections in a loop waits at the door instead of taking every descriptor of the process",
-              sources = "user", writer = author, takes_effect = next_boundary)]
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
     max_connections: u32,
 
     /// How long a connection may stay silent: past it, a request whose headers or body do not
     /// come, or a connection kept open between two requests, is closed.
-    #[reflect(range(1_000..=3_600_000), unit = "ms")]
+    #[reflect(range(IDLE_TIMEOUT_MS_LEAST..=IDLE_TIMEOUT_MS_MOST), unit = "ms")]
     #[setting(default = 30_000, machine = none,
               origin = "standard: the wait of the headers of a request of hyper 1, 30 seconds",
-              sources = "user", writer = author, takes_effect = next_boundary)]
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
     idle_timeout_ms: u32,
 
     /// The pause after a connection the system refused to accept, before the next one: a refusal
     /// for want of descriptors passes once connections close.
-    #[reflect(range(10..=60_000), unit = "ms")]
+    #[reflect(range(ACCEPT_RETRY_MS_LEAST..=ACCEPT_RETRY_MS_MOST), unit = "ms")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: the descriptors come back as connections close, within a second; trying again at once would only spin",
-              sources = "user", writer = author, takes_effect = next_boundary)]
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
     accept_retry_ms: u32,
 
     /// The sources of the tool's registry the server holds at most, opened as calls come: a slow
     /// call holds one, the others go on by the others.
-    #[reflect(range(1..=LOCAL_SOURCES_MOST), unit = "count(sources)")]
+    #[reflect(range(LOCAL_SOURCES_LEAST..=LOCAL_SOURCES_MOST), unit = "count(sources)")]
     #[setting(default = 2, machine = none,
               origin = "reasoning: a slow call (a manual read from a host) and the others beside it; the registry has four places for every local source of the process",
-              sources = "user", writer = author,
+              sources = "user, session", writer = author,
               takes_effect = reload(host, reason = "the sources of the server are opened when it starts (http.enable)"))]
     local_sources: u32,
 }
 
 impl HttpSettings {
     /// `http.port`.
-    pub fn port(&self) -> u16 {
+    pub(crate) fn port(&self) -> u16 {
         u16::try_from(self.port).unwrap_or_default()
     }
 
     /// `http.allowed_origins`.
-    pub fn allowed_origins(&self) -> Vec<&str> {
+    pub(crate) fn allowed_origins(&self) -> Vec<&str> {
         self.allowed_origins.texts()
     }
 
     /// Whether `origin` is one of `http.allowed_origins`, read without a list made; the scheme and
     /// the host of an origin are compared without their case (RFC 6454 §4).
-    pub fn admits_origin(&self, origin: &str) -> bool {
+    pub(crate) fn admits_origin(&self, origin: &str) -> bool {
         self.allowed_origins.values().iter().any(
             |value| matches!(value, SettingValue::Text(text) if text.eq_ignore_ascii_case(origin)),
         )
     }
 
     /// `http.max_connections`.
-    pub fn max_connections(&self) -> u64 {
+    pub(crate) fn max_connections(&self) -> u64 {
         u64::from(self.max_connections)
     }
 
     /// `http.idle_timeout_ms`.
-    pub fn idle_timeout(&self) -> Duration {
+    pub(crate) fn idle_timeout(&self) -> Duration {
         Duration::from_millis(u64::from(self.idle_timeout_ms))
     }
 
     /// `http.local_sources`.
-    pub fn local_sources(&self) -> usize {
+    pub(crate) fn local_sources(&self) -> usize {
         usize::try_from(self.local_sources).unwrap_or(usize::MAX)
     }
 
     /// `http.accept_retry_ms`.
-    pub fn accept_retry(&self) -> Duration {
+    pub(crate) fn accept_retry(&self) -> Duration {
         Duration::from_millis(u64::from(self.accept_retry_ms))
     }
 
     /// `http.max_requests_per_s`.
-    pub fn max_requests_per_s(&self) -> u32 {
+    pub(crate) fn max_requests_per_s(&self) -> u32 {
         self.max_requests_per_s
     }
 
     /// The scopes of a connection of HTTP, read by the one rule of `mcp.*`
     /// (`McpSettings::grants`): `approve` never given.
-    pub fn grants(&self) -> Grants {
+    pub(crate) fn grants(&self) -> Grants {
         let granted: Vec<Effect> = self
             .grants
             .iter()
@@ -388,7 +432,7 @@ impl HttpSettings {
 /// sources as a host reads it), and the sets `project.*` of the tools of a project
 /// (`t3dd_project_settings::SETTING_SETS`, each named here once more: a test keeps both lists in
 /// step).
-pub static TOOL_SETS: &[&SettingSetDecl] = &[
+pub(crate) static TOOL_SETS: &[&SettingSetDecl] = &[
     CliSettings::DECL,
     ProviderSettings::DECL,
     HttpSettings::DECL,

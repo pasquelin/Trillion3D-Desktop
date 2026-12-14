@@ -62,6 +62,20 @@ fn arguments(folder: &Path, more: &[&str]) -> std::io::Result<Vec<String>> {
     Ok(launch_arguments(folder, &folder.join("project"), &all))
 }
 
+/// The process numbers of the hosts announced in `dir` that answer.
+fn answering_hosts(dir: &Path) -> std::io::Result<Vec<u64>> {
+    let mut answering = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let file = entry?.path();
+        if let Ok(announcement) = t3dd_link::HostAnnouncement::read(&file)
+            && t3dd_link::answers(&announcement.transport)
+        {
+            answering.push(u64::from(announcement.pid));
+        }
+    }
+    Ok(answering)
+}
+
 /// A host launched in `folder`, stopped when dropped.
 struct Host(Child);
 
@@ -220,51 +234,6 @@ fn a_read_only_bridge_relays_no_change_through_what_a_call_holds() -> Outcome {
     Ok(())
 }
 
-/// A host started by a launcher — here a shell that runs it as its child, as `cargo run` does —
-/// is recognised by the group of the launcher, and stopped with that group: no process of the
-/// host lives after (B5).
-#[cfg(unix)]
-#[test]
-fn a_host_launched_by_a_launcher_is_found_and_stopped_with_its_group() -> Outcome {
-    let folder = TestFolder::new("cli-host-launcher");
-    let mut words = vec![
-        std::ffi::OsString::from("-c"),
-        // Not the last command of the shell: it runs the host as its child, never in its place.
-        std::ffi::OsString::from(r#""$0" "$@"; exit $?"#),
-        host_program()?.as_os_str().to_owned(),
-    ];
-    words.extend(
-        arguments(folder.path(), &[])?
-            .into_iter()
-            .map(std::ffi::OsString::from),
-    );
-    let dir = folder.path().join("run").join("t3dd");
-    let launched = t3dd_cli::launch_host(
-        Path::new("/bin/sh"),
-        &words,
-        &dir,
-        TEST_WAIT_LIMIT,
-        Duration::from_millis(10),
-    )
-    .map_err(|refused| refused.to_string())?;
-    assert_ne!(
-        launched.announcement.pid,
-        launched.child.id(),
-        "the host is the child of the launcher"
-    );
-    let transport = launched.announcement.transport.clone();
-    assert!(t3dd_link::answers(&transport));
-    launched.stop();
-    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        !t3dd_link::answers(&transport)
-    });
-    assert!(
-        gone,
-        "the host still answers once its launcher's group is stopped"
-    );
-    Ok(())
-}
-
 /// A host `t3dd mcp --launch` launched for its client is stopped when the client leaves, before
 /// the tool ends: no host of the bridge outlives it (point 1 of the second review).
 #[test]
@@ -295,10 +264,38 @@ fn a_host_launched_for_the_bridge_ends_with_it() -> Outcome {
         "{info}"
     );
     let dir = folder.path().join("run").join("t3dd");
-    let answering = t3dd_cli::announced_hosts(&dir)?
-        .into_iter()
-        .filter(|host| host.reachable)
-        .count();
+    let answering = answering_hosts(&dir)?.len();
     assert_eq!(answering, 0, "a host of the bridge outlives the tool");
+    Ok(())
+}
+
+/// `t3dd launch` runs `host.launch` as a job: the terminal waits for it by `job.wait` and writes
+/// the host announced; the host then answers (point 8 of the conformity).
+#[test]
+fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
+    let folder = TestFolder::new("cli-host-launch-job");
+    let program = host_program()?.display().to_string();
+    let host_args = serde_json::json!({ "args": arguments(folder.path(), &[])? }).to_string();
+    let output = Command::new(PROGRAM)
+        .args(arguments(
+            folder.path(),
+            &["launch", &program, "--args", &host_args, "--json"],
+        )?)
+        .stdin(Stdio::null())
+        // The host outlives the tool and writes to its error stream: none kept, so that the end
+        // of the tool is the end of what is read.
+        .stderr(Stdio::null())
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    // The end of the job is the answer: the host launched.
+    let pid = envelope["result"]["pid"]
+        .as_u64()
+        .ok_or_else(|| format!("no host: {envelope}"))?;
+    let dir = folder.path().join("run").join("t3dd");
+    let reachable = answering_hosts(&dir).map(|hosts| hosts.contains(&pid));
+    // The host outlives the tool: stopped here, whatever the test finds.
+    let _stopped = Command::new("kill").arg(pid.to_string()).status();
+    assert!(reachable?, "the host launched is not announced");
     Ok(())
 }

@@ -23,7 +23,7 @@ use serde_json::Value;
 use t3dd_base::MessageTemplate;
 use t3dd_command::grammar::{domain_of, is_tool_domain};
 use t3dd_command::{
-    CALL_BY_NAME, CatalogCommand, CommandError, Effect, Envelope, Grants, InvocationId, RUN_BATCH,
+    CALL_BY_NAME, CatalogCommand, CommandError, Effect, Envelope, InvocationId, RUN_BATCH,
     Registry, Script, ScriptLine, codes, take_catalog_commands,
 };
 use t3dd_link::{ClientCall, LinkError};
@@ -33,6 +33,7 @@ use t3dd_utcp::{UtcpSettings, refusal_of};
 
 use crate::codes::HOST_UNREACHABLE;
 use crate::commands::locked;
+use crate::local_gate::LiveGrants;
 use crate::remote::RemoteHost;
 use crate::settings::{CliSettings, HttpSettings};
 use crate::terminal::COMMANDS_KEY;
@@ -107,7 +108,7 @@ impl Merged {
 }
 
 /// The gate of the tool: its registry, and the host it is attached to.
-pub struct ToolHost {
+pub(crate) struct ToolHost {
     /// The gate of the registry of the tool, with the source of the surface.
     local: Box<dyn McpHost>,
     /// The registry of the tool: what writes the envelopes of the refusals made here.
@@ -118,7 +119,7 @@ pub struct ToolHost {
     cache: Option<std::path::PathBuf>,
     /// The scopes of the surface, judged here for what is relayed; `None`: those the link gives
     /// (a terminal, whose person the host knows by the greeting).
-    surface_grants: Option<Grants>,
+    surface_grants: Option<LiveGrants>,
     /// How long a catalogue of the host that could not be read is not read again.
     catalog_retry: Duration,
     /// Without a host: the refusal said for a command no registry of the tool knows.
@@ -130,7 +131,10 @@ impl std::fmt::Debug for ToolHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolHost")
             .field("remote", &self.remote)
-            .field("surface_grants", &self.surface_grants)
+            .field(
+                "surface_grants",
+                &self.surface_grants.as_ref().map(|grants| grants()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -358,11 +362,11 @@ impl ToolHost {
     /// read again as `cli` says (`cli.catalog_cache_dir`, `cli.catalog_retry_ms`). Without a
     /// host, a command no registry of the tool knows is refused by `no_host` (`host.none`, which
     /// says how to reach a host).
-    pub fn new(
+    pub(crate) fn new(
         local: Box<dyn McpHost>,
         registry: Arc<Registry>,
         remote: Option<RemoteHost>,
-        surface_grants: Option<Grants>,
+        surface_grants: Option<LiveGrants>,
         cli: &CliSettings,
         no_host: Option<CommandError>,
     ) -> Self {
@@ -379,7 +383,7 @@ impl ToolHost {
     }
 
     /// The host the tool is attached to.
-    pub fn remote(&self) -> Option<&RemoteHost> {
+    pub(crate) fn remote(&self) -> Option<&RemoteHost> {
         self.remote.as_ref()
     }
 
@@ -404,6 +408,23 @@ impl ToolHost {
         } else {
             Route::Host
         }
+    }
+
+    /// Where `call` goes: the tool's registry or the host.
+    pub(crate) fn route_of_call(&self, call: &HostCall<'_>) -> Route {
+        if self.remote.is_none() {
+            return Route::Tool;
+        }
+        let (called, called_args) = reached(call.name, call.args);
+        self.route_of(&called, &called_args)
+    }
+
+    /// For a call the tool's registry answers, the refusal the tool makes before it: without a
+    /// host, a command no registry of the tool knows (`host.none`).
+    pub(crate) fn refused_before_the_tool(&self, call: &HostCall<'_>) -> Option<Vec<u8>> {
+        self.no_host.as_ref()?;
+        let (called, _) = reached(call.name, call.args);
+        self.without_its_host(&called)
     }
 
     /// `call` sent where it goes, and where that is: the registry that answered it, for
@@ -479,14 +500,14 @@ impl ToolHost {
     }
 
     /// The envelope of a refusal made by the tool, of no call.
-    pub fn refused(&self, error: CommandError) -> Vec<u8> {
+    pub(crate) fn refused(&self, error: CommandError) -> Vec<u8> {
         refusal_envelope(&self.registry, error)
     }
 
     /// The refusal of a relayed call of `name` with `args` by the scopes of the surface, when they
     /// do not admit it or a command it holds.
     fn judged(&self, name: &str, args: &Value) -> Result<(), CommandError> {
-        let Some(grants) = self.surface_grants else {
+        let Some(grants) = self.surface_grants.as_ref().map(|grants| grants()) else {
             return Ok(());
         };
         let mut names = Vec::new();
@@ -729,6 +750,8 @@ impl McpHost for ToolHost {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_command::Grants;
+
     use super::*;
 
     const LOCAL: &str = r#"{"format":"t3dd.catalog.v1","commands":[
@@ -882,7 +905,7 @@ mod tests {
             Box::new(Done),
             registry,
             None,
-            Some(grants),
+            Some(Arc::new(move || grants)),
             &CliSettings::default(),
             None,
         );

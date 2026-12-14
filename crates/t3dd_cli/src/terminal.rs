@@ -71,34 +71,34 @@ const TOPICS_ID: &str = "t3dd:topics";
 const AFTER_ID: &str = "t3dd:after";
 
 /// Fixed (structure): the exit status of `done` or `unchanged` (§3.12.1).
-pub const STATUS_DONE: u8 = 0;
+pub(crate) const STATUS_DONE: u8 = 0;
 /// Fixed (structure): the exit status of a command that failed.
-pub const STATUS_FAILED: u8 = 1;
+pub(crate) const STATUS_FAILED: u8 = 1;
 /// Fixed (structure): the exit status of a command line not understood.
-pub const STATUS_USAGE: u8 = 2;
+pub(crate) const STATUS_USAGE: u8 = 2;
 /// Fixed (structure): the exit status of a call refused.
-pub const STATUS_REFUSED: u8 = 3;
+pub(crate) const STATUS_REFUSED: u8 = 3;
 /// Fixed (structure): the exit status of the link: no host, a link broken, no answer in time.
-pub const STATUS_LINK: u8 = 4;
+pub(crate) const STATUS_LINK: u8 = 4;
 /// Fixed (structure): the exit status of a lot that went on past a failed step.
-pub const STATUS_PARTIAL: u8 = 5;
+pub(crate) const STATUS_PARTIAL: u8 = 5;
 
 /// Fixed (structure): the words of the terminal that follow the events of topics, and the command
 /// they call again (§3.12.1: `t3dd events follow --topics …`, `event.read` called again with
 /// `after`).
-pub const FOLLOW: (&str, &str, &str) = ("events", "follow", "event.read");
+pub(crate) const FOLLOW: (&str, &str, &str) = ("events", "follow", "event.read");
 /// Fixed (structure): the option of `events follow` that names the topics.
 const TOPICS: &str = "topics";
 /// Fixed (structure): the option of `events follow` that says where to start.
 const AFTER: &str = "after";
 /// Fixed (structure): the commands whose one text field the terminal fills from a file given as
 /// its positional argument (`t3dd script run <file>`), and that field.
-pub const FILE_FIELDS: &[(&str, &str)] = &[("script.run", "script")];
+pub(crate) const FILE_FIELDS: &[(&str, &str)] = &[("script.run", "script")];
 
 /// A shortcut of the terminal to a command of the catalogue (§3.12.1, the table of the terminal):
 /// its words, the command, and the field its one positional argument fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shortcut {
+pub(crate) struct Shortcut {
     /// The words of the terminal.
     pub words: &'static str,
     /// The command of the catalogue.
@@ -108,7 +108,7 @@ pub struct Shortcut {
 }
 
 /// Fixed (structure): the shortcuts of the terminal to commands of the catalogue (§3.12.1).
-pub const SHORTCUTS: &[Shortcut] = &[
+pub(crate) const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         words: "hosts",
         command: "host.list",
@@ -129,7 +129,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
 /// An entry point of the process: a subcommand that is no command of the catalogue, and why
 /// (§3.12.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProcessEntryPoint {
+pub(crate) struct ProcessEntryPoint {
     /// Its words.
     pub words: &'static str,
     /// Why it is not a command.
@@ -138,7 +138,7 @@ pub struct ProcessEntryPoint {
 
 /// Fixed (structure): the entry points of the process the terminal offers (§3.12.1), read by the
 /// test of parity: each is no command of the catalogue, for its reason.
-pub const PROCESS_ENTRY_POINTS: &[ProcessEntryPoint] = &[
+pub(crate) const PROCESS_ENTRY_POINTS: &[ProcessEntryPoint] = &[
     ProcessEntryPoint {
         words: "mcp",
         why: "it makes the standard input and output of the process itself the channel of MCP; a command is called through a channel that exists already",
@@ -232,7 +232,7 @@ fn call_arguments(command: Command) -> Command {
 
 /// Fixed (structure): the other words of the terminal for a command of the catalogue (§3.12.1):
 /// `t3dd http on` and `t3dd http off`.
-pub const ALIASES: &[(&str, &str)] = &[("http.enable", "on"), ("http.disable", "off")];
+pub(crate) const ALIASES: &[(&str, &str)] = &[("http.enable", "on"), ("http.disable", "off")];
 
 /// The leaf of `command`: an option per field of its arguments.
 fn leaf(verb: &'static str, command: &'static Value) -> Command {
@@ -324,7 +324,12 @@ pub fn cli_tree(catalog: &'static Value) -> Command {
             .about("Call a command by its name")
             .arg(Arg::new(NAME_ID).required(true).value_name("COMMAND")),
     ));
-    for shortcut in SHORTCUTS {
+    // A shortcut, or the follow of events, only to a command the catalogue holds: the tree
+    // offers nothing that would answer an unknown command.
+    for shortcut in SHORTCUTS
+        .iter()
+        .filter(|shortcut| command_named(catalog, shortcut.command).is_some())
+    {
         let mut sub = call_arguments(Command::new(shortcut.words).about(shortcut.command));
         if let Some(field) = shortcut.positional {
             sub = sub.arg(Arg::new(field).required(true));
@@ -334,29 +339,31 @@ pub fn cli_tree(catalog: &'static Value) -> Command {
     tree = tree
         .subcommand(crate::entry::mcp_subcommand())
         .subcommand(crate::entry::serve_subcommand());
-    tree = tree.subcommand(
-        Command::new(FOLLOW.0)
-            .about(FOLLOW.2)
-            .subcommand_required(true)
-            .subcommand(
-                Command::new(FOLLOW.1)
-                    .about("Write each event of the topics as one line of JSON, as they come")
-                    .arg(
-                        Arg::new(TOPICS_ID)
-                            .long(TOPICS)
-                            .required(true)
-                            .value_delimiter(',')
-                            .action(ArgAction::Append)
-                            .help("The topics, separated by commas"),
-                    )
-                    .arg(
-                        Arg::new(AFTER_ID)
-                            .long(AFTER)
-                            .value_parser(clap::value_parser!(u64))
-                            .help("The number to read after"),
-                    ),
-            ),
-    );
+    if command_named(catalog, FOLLOW.2).is_some() {
+        tree = tree.subcommand(
+            Command::new(FOLLOW.0)
+                .about(FOLLOW.2)
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new(FOLLOW.1)
+                        .about("Write each event of the topics as one line of JSON, as they come")
+                        .arg(
+                            Arg::new(TOPICS_ID)
+                                .long(TOPICS)
+                                .required(true)
+                                .value_delimiter(',')
+                                .action(ArgAction::Append)
+                                .help("The topics, separated by commas"),
+                        )
+                        .arg(
+                            Arg::new(AFTER_ID)
+                                .long(AFTER)
+                                .value_parser(clap::value_parser!(u64))
+                                .help("The number to read after"),
+                        ),
+                ),
+        );
+    }
     for command in commands(catalog) {
         let path: Vec<&'static str> = name_of(command).split('.').collect();
         // A domain named as a word of the terminal keeps its commands under `call`.
@@ -370,7 +377,7 @@ pub fn cli_tree(catalog: &'static Value) -> Command {
 
 /// A call the terminal asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TerminalCall {
+pub(crate) struct TerminalCall {
     /// The command, or `command.call` for a dry run.
     pub name: String,
     /// Its arguments, as a JSON object.
@@ -479,7 +486,7 @@ fn command_named(catalog: &'static Value, name: &str) -> Option<&'static Value> 
 /// # Errors
 ///
 /// `--args` is not a JSON object.
-pub fn call_of(
+pub(crate) fn call_of(
     matches: &ArgMatches,
     catalog: &'static Value,
 ) -> Result<Option<TerminalCall>, CommandError> {
@@ -535,7 +542,7 @@ pub fn call_of(
 }
 
 /// What `t3dd events follow` asks: its topics, and the number to read after.
-pub fn follow_of(matches: &ArgMatches) -> Option<(Vec<String>, u64)> {
+pub(crate) fn follow_of(matches: &ArgMatches) -> Option<(Vec<String>, u64)> {
     let (first, sub) = matches.subcommand()?;
     if first != FOLLOW.0 {
         return None;
@@ -557,7 +564,7 @@ static UNREAD_FILE: MessageTemplate = MessageTemplate::checked(
 /// The exit status of the terminal for an envelope (§3.12.1): 0 `done` or `unchanged`; 1 a
 /// failure; 2 a command line not understood; 3 a refusal; 4 the link; 5 a lot that went on past
 /// a failed step.
-pub fn exit_status(envelope: &[u8]) -> u8 {
+pub(crate) fn exit_status(envelope: &[u8]) -> u8 {
     status_of(WrittenEnvelope::read(envelope).as_ref())
 }
 
@@ -580,7 +587,7 @@ pub(crate) fn status_of(read: Option<&WrittenEnvelope>) -> u8 {
 }
 
 /// The exit status of a failure of `code`.
-pub fn code_status(code: &str) -> u8 {
+pub(crate) fn code_status(code: &str) -> u8 {
     let refused = [
         codes::PERMISSION_DENIED,
         codes::NEEDS_CONFIRMATION,
@@ -635,7 +642,7 @@ impl Style {
 /// The envelope written for a person: its status, its result as `key: value` or a table, its
 /// error and its hint; in colour when `colour` (`cli.color`): the error in red, the keys and the
 /// heads of the columns in bold.
-pub fn for_a_person(envelope: &[u8], colour: bool) -> String {
+pub(crate) fn for_a_person(envelope: &[u8], colour: bool) -> String {
     let style = Style(colour);
     let Ok(value) = serde_json::from_slice::<Value>(envelope) else {
         return String::from_utf8_lossy(envelope).into_owned();
@@ -749,6 +756,10 @@ mod tests {
         {"name":"command.provider.enable","summary":"Enable.","effect":"control",
          "input_schema":{"type":"object","properties":{"name":{"type":"string"}}}},
         {"name":"host.list","summary":"List.","effect":"observe",
+         "input_schema":{"type":"object","properties":{}}},
+        {"name":"confirmation.approve","summary":"Approve.","effect":"control",
+         "input_schema":{"type":"object","properties":{"token":{"type":"string"}}}},
+        {"name":"event.read","summary":"Read.","effect":"observe",
          "input_schema":{"type":"object","properties":{}}},
         {"name":"host.launch","summary":"Launch.","effect":"control",
          "input_schema":{"type":"object","properties":{
@@ -943,5 +954,66 @@ mod tests {
         let refused = cli_tree(catalog)
             .try_get_matches_from(["t3dd", "events", "follow", "--topics", "a", "--after", "x"]);
         assert!(refused.is_err());
+    }
+
+    /// Fixed (structure): the seed of the third composition of modules (C-8), written in the test.
+    const COMPOSITION_SEED: u64 = 0x7d3d_0006;
+
+    /// Fixed (test): the subcommand of help `clap` adds.
+    const HELP: &str = "help";
+
+    /// C-8 on three compositions of modules (every module, the foundation alone, a part drawn by a
+    /// seed): every command of the catalogue is a subcommand of the terminal, and no domain of a
+    /// module absent is one.
+    #[test]
+    #[ignore = "run by the command-parity step"]
+    fn parity_terminal() -> t3dd_base::test_support::Outcome {
+        use t3dd_command::test_support::surface_modules::{compositions, every, registry};
+        for present in &compositions(COMPOSITION_SEED)? {
+            let registry = registry(present, None)?;
+            let catalog = leak_catalog(&registry.catalog().full);
+            let tree = cli_tree(catalog);
+            let names: Vec<&str> = catalog["commands"]
+                .as_array()
+                .ok_or("no commands")?
+                .iter()
+                .filter_map(|command| command["name"].as_str())
+                .collect();
+            assert_eq!(names.len(), registry.len(), "{present:?}");
+            for name in &names {
+                let mut node = &tree;
+                for word in name.split('.') {
+                    node = node
+                        .find_subcommand(word)
+                        .ok_or_else(|| format!("{name} is not a subcommand ({present:?})"))?;
+                }
+            }
+            // The other way: every subcommand is a domain of a command, `call`, `help`, a shortcut or
+            // the follow of a command of the catalogue, or an entry point of the process.
+            for sub in tree.get_subcommands() {
+                let word = sub.get_name();
+                let known = word == CALL
+                    || word == HELP
+                    || (word == FOLLOW.0 && names.contains(&FOLLOW.2))
+                    || SHORTCUTS.iter().any(|shortcut| {
+                        shortcut.words == word && names.contains(&shortcut.command)
+                    })
+                    || PROCESS_ENTRY_POINTS.iter().any(|entry| entry.words == word)
+                    || names
+                        .iter()
+                        .any(|name| name.split('.').next() == Some(word));
+                assert!(
+                    known,
+                    "the subcommand {word} is no command of the catalogue"
+                );
+            }
+            for absent in every().iter().filter(|module| !present.contains(module)) {
+                assert!(
+                    tree.find_subcommand(absent).is_none(),
+                    "the domain of the absent module {absent} is a subcommand"
+                );
+            }
+        }
+        Ok(())
     }
 }

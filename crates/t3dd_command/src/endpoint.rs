@@ -1322,6 +1322,12 @@ impl LocalSource {
         self.source.id()
     }
 
+    /// Changes its scopes, as [`CallSource::set_grants`] does (`approve` never given by a
+    /// change): what a surface whose scopes follow its settings sets before a call.
+    pub fn set_grants(&mut self, grants: Grants) {
+        self.source.set_grants(grants);
+    }
+
     /// What its reserve of envelopes counted (`CallSource::reserve_counts`).
     pub fn reserve_counts(&self) -> ReserveCounts {
         self.source.reserve_counts()

@@ -30,7 +30,7 @@ const CACHED_PREFIX: &str = "catalog-";
 const CACHED_SUFFIX: &str = ".json";
 
 /// A host reached through the link.
-pub struct RemoteHost {
+pub(crate) struct RemoteHost {
     announcement: HostAnnouncement,
     token: SessionToken,
     identity: ClientIdentity,
@@ -65,7 +65,7 @@ impl RemoteHost {
     /// # Errors
     ///
     /// The token cannot be read, or the host does not welcome the tool.
-    pub fn attach(
+    pub(crate) fn attach(
         announcement: HostAnnouncement,
         identity: ClientIdentity,
         timeout: Duration,
@@ -89,7 +89,7 @@ impl RemoteHost {
 
     /// Cuts every call in flight, and every call after: each ends `Interrupted` at once, none
     /// waits for its answer. What the tool does when it stops.
-    pub fn cut(&self) {
+    pub(crate) fn cut(&self) {
         self.cut.store(true, Ordering::Release);
         for (_, cutter) in locked(&self.in_flight).drain(..) {
             cutter.cut();
@@ -98,17 +98,17 @@ impl RemoteHost {
     }
 
     /// What the host announced.
-    pub fn announcement(&self) -> &HostAnnouncement {
+    pub(crate) fn announcement(&self) -> &HostAnnouncement {
         &self.announcement
     }
 
     /// The generation of the catalogue of the host, as its last welcome said it.
-    pub fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
     /// The longest message the host reads (`link.max_message_bytes`).
-    pub fn max_message_bytes(&self) -> u64 {
+    pub(crate) fn max_message_bytes(&self) -> u64 {
         self.announcement.max_message_bytes
     }
 
@@ -120,7 +120,7 @@ impl RemoteHost {
     ///
     /// What the link says: the host not reached, the link broken (`Interrupted`), no answer in
     /// time (`TimedOut`), a call too long for the host (`TooLarge`, nothing sent).
-    pub fn call(&self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
+    pub(crate) fn call(&self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
         if self.cut.load(Ordering::Acquire) {
             return Err(LinkError::Interrupted);
         }
@@ -174,7 +174,7 @@ impl RemoteHost {
     /// # Errors
     ///
     /// The host does not answer, or its answer holds no catalogue.
-    pub fn catalog(&self, cache: Option<&Path>) -> Result<Vec<u8>, LinkError> {
+    pub(crate) fn catalog(&self, cache: Option<&Path>) -> Result<Vec<u8>, LinkError> {
         let fingerprint = catalog_field(
             &self.call(&ClientCall::new(COMMAND_GET_CATALOG, FINGERPRINT_ONLY))?,
             "fingerprint",

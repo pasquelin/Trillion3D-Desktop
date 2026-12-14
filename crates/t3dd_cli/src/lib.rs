@@ -32,22 +32,8 @@ mod settings;
 mod stop;
 mod terminal;
 
-pub use codes::{HOST_AMBIGUOUS, HOST_NONE, HOST_UNREACHABLE};
-pub use commands::{HostList, HostRow, HttpEnableArgs, HttpState, Launched, Manual, tool_commands};
 pub use entry::run;
-pub use hosts::{AnnouncedHost, LaunchedHost, announced_hosts, choose_host, launch_host};
-pub use relay::ToolHost;
-pub use remote::RemoteHost;
-pub use settings::{
-    CliSettings, ColorMode, HttpSettings, LOCAL_SOURCES_MOST, OutputMode, PATH_BYTES_MOST,
-    PORT_MOST, ProviderSettings, TIMEOUT_MARGIN_MS_LEAST, TOOL_SETS,
-};
-pub use terminal::{
-    ALIASES, FILE_FIELDS, FOLLOW, PROCESS_ENTRY_POINTS, ProcessEntryPoint, SHORTCUTS, STATUS_DONE,
-    STATUS_FAILED, STATUS_LINK, STATUS_PARTIAL, STATUS_REFUSED, STATUS_USAGE, Shortcut,
-    TerminalCall, call_of, cli_tree, code_status, exit_status, follow_of, for_a_person,
-    leak_catalog,
-};
+pub use terminal::{cli_tree, leak_catalog};
 
 /// Fixed (format): the channel of the journal of the tool.
-pub const CHANNEL: &str = "cli";
+pub(crate) const CHANNEL: &str = "cli";

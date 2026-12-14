@@ -21,7 +21,7 @@ const ANNOUNCEMENT_EXTENSION: &str = "json";
 
 /// A host announced in the private folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AnnouncedHost {
+pub(crate) struct AnnouncedHost {
     /// What it announces.
     pub announcement: HostAnnouncement,
     /// The file of its announcement.
@@ -37,7 +37,7 @@ pub struct AnnouncedHost {
 /// # Errors
 ///
 /// The folder cannot be read.
-pub fn announced_hosts(dir: &Path) -> io::Result<Vec<AnnouncedHost>> {
+pub(crate) fn announced_hosts(dir: &Path) -> io::Result<Vec<AnnouncedHost>> {
     announced_hosts_where(dir, |_, _| true)
 }
 
@@ -132,7 +132,7 @@ pub(crate) fn unreadable(dir: &Path, error: &io::Error) -> CommandError {
 ///
 /// `host.unreachable` when the host named is not announced or does not answer; `host.none` when
 /// none answers; `host.ambiguous` when several do and none is named.
-pub fn choose_host(
+pub(crate) fn choose_host(
     hosts: &[AnnouncedHost],
     asked: Option<&str>,
     dir: &Path,
@@ -182,7 +182,7 @@ pub(crate) fn not_reached(asked: &str) -> CommandError {
 /// launched, in a group of its own under Unix: the host itself, or a launcher (`cargo run`)
 /// whose child the host is, in the same group.
 #[derive(Debug)]
-pub struct LaunchedHost {
+pub(crate) struct LaunchedHost {
     /// The process launched: the host, or its launcher.
     pub child: Child,
     /// What the host announced.
@@ -192,7 +192,7 @@ pub struct LaunchedHost {
 impl LaunchedHost {
     /// Stops the host and whatever launched it: the whole group of the child under Unix, the
     /// child elsewhere; then waits for the end of the child.
-    pub fn stop(mut self) {
+    pub(crate) fn stop(mut self) {
         stop_tree(&mut self.child);
     }
 }
@@ -258,70 +258,143 @@ static NOT_ANNOUNCED: MessageTemplate = MessageTemplate::checked(
 ///
 /// `host.unreachable`: the program could not be launched, it ended, or it did not announce itself
 /// in time; `command.io_failed`: the private folder cannot be read.
-pub fn launch_host(
+pub(crate) fn launch_host(
     program: &Path,
     arguments: &[OsString],
     dir: &Path,
     wait: Duration,
     look: Duration,
 ) -> Result<LaunchedHost, CommandError> {
-    let shown = program.to_string_lossy().into_owned();
-    let not_launched = |why: String| {
-        refusal_of(
-            HOST_UNREACHABLE,
-            &NOT_LAUNCHED,
-            vec![("program", shown.clone()), ("why", why)],
-        )
-    };
-    let mut command = Command::new(program);
-    command
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(io::stderr()));
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| not_launched(error.to_string()))?;
-    let pid = child.id();
-    let started = Instant::now();
-    // Stopped with its group and awaited (`stop_tree`): no host is left behind without an
-    // announcement.
+    let mut launching = Launching::start(program, arguments, dir, wait)?;
     loop {
-        let found = match announced_hosts_where(dir, |_, announcement| {
+        if let Some(launched) = launching.look()? {
+            return Ok(launched);
+        }
+        std::thread::sleep(look);
+    }
+}
+
+/// A host launched that has not announced itself yet: what [`launch_host`] waits for, and what
+/// the job of `host.launch` looks at once per step, the registry never held meanwhile.
+#[derive(Debug)]
+pub(crate) struct Launching {
+    /// The program launched; `None` once given or stopped.
+    child: Option<Child>,
+    /// The program, as a refusal shows it.
+    shown: String,
+    /// The private folder where it announces itself.
+    dir: PathBuf,
+    /// When it was launched, and how long it may take to announce itself.
+    started: Instant,
+    wait: Duration,
+}
+
+impl Launching {
+    /// Launches `program` with `arguments`, its standard input closed and its standard output sent
+    /// to the error stream of the tool; under Unix, in a group of its own.
+    ///
+    /// # Errors
+    ///
+    /// `host.unreachable`: the program could not be launched.
+    pub(crate) fn start(
+        program: &Path,
+        arguments: &[OsString],
+        dir: &Path,
+        wait: Duration,
+    ) -> Result<Self, CommandError> {
+        let shown = program.to_string_lossy().into_owned();
+        let mut command = Command::new(program);
+        command
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(io::stderr()));
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let child = command
+            .spawn()
+            .map_err(|error| not_launched(&shown, error.to_string()))?;
+        Ok(Self {
+            child: Some(child),
+            shown,
+            dir: dir.to_path_buf(),
+            started: Instant::now(),
+            wait,
+        })
+    }
+
+    /// Looks once for the announcement of the host: the host launched once it announced itself;
+    /// `None` while it may still. A host that ends, or does not announce itself in time, is
+    /// stopped with its group (`stop_tree`): none is left behind without an announcement.
+    ///
+    /// # Errors
+    ///
+    /// `host.unreachable`: it ended, or did not announce itself in time; `command.io_failed`: the
+    /// private folder cannot be read.
+    pub(crate) fn look(&mut self) -> Result<Option<LaunchedHost>, CommandError> {
+        let Some(pid) = self.child.as_ref().map(Child::id) else {
+            return Err(not_launched(&self.shown, "it was stopped".to_owned()));
+        };
+        let found = match announced_hosts_where(&self.dir, |_, announcement| {
             launched_by(announcement.pid, pid)
         }) {
             Ok(hosts) => hosts.into_iter().find(|host| host.reachable),
             Err(error) => {
-                stop_tree(&mut child);
-                return Err(unreadable(dir, &error));
+                self.stop();
+                return Err(unreadable(&self.dir, &error));
             }
         };
-        if let Some(host) = found {
-            return Ok(LaunchedHost {
+        if let Some(host) = found
+            && let Some(child) = self.child.take()
+        {
+            return Ok(Some(LaunchedHost {
                 child,
                 announcement: host.announcement,
-            });
+            }));
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(not_launched(format!(
-                "it ended before it announced itself ({status})"
-            )));
+        if let Some(Ok(Some(status))) = self.child.as_mut().map(Child::try_wait) {
+            self.child = None;
+            return Err(not_launched(
+                &self.shown,
+                format!("it ended before it announced itself ({status})"),
+            ));
         }
-        if started.elapsed() >= wait {
-            stop_tree(&mut child);
+        if self.started.elapsed() >= self.wait {
+            self.stop();
             return Err(refusal_of(
                 HOST_UNREACHABLE,
                 &NOT_ANNOUNCED,
                 vec![
-                    ("program", shown),
-                    ("dir", dir.to_string_lossy().into_owned()),
-                    ("wait_ms", wait.as_millis().to_string()),
+                    ("program", self.shown.clone()),
+                    ("dir", self.dir.to_string_lossy().into_owned()),
+                    ("wait_ms", self.wait.as_millis().to_string()),
                 ],
             ));
         }
-        std::thread::sleep(look);
+        Ok(None)
     }
+
+    /// Stops the program launched with its group, and reaps it.
+    pub(crate) fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            stop_tree(&mut child);
+        }
+    }
+}
+
+impl Drop for Launching {
+    /// A launch given up (its job cancelled, the tool stopping) leaves no host behind.
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The refusal of the program `shown`, not launched for `why`.
+fn not_launched(shown: &str, why: String) -> CommandError {
+    refusal_of(
+        HOST_UNREACHABLE,
+        &NOT_LAUNCHED,
+        vec![("program", shown.to_owned()), ("why", why)],
+    )
 }
 
 /// Fixed (format): the name of the thread that waits for the end of a host the tool launched.
@@ -463,6 +536,83 @@ mod tests {
             Duration::from_millis(5),
         );
         assert_eq!(ended.err().map(|e| e.code()), Some(HOST_UNREACHABLE));
+        Ok(())
+    }
+
+    /// Fixed (test): the host of the tests, the example of a game without a window, built for
+    /// development, its module `link` on.
+    #[cfg(unix)]
+    const HOST_PACKAGE: (&str, &str) = ("p1-simulation", "t3dd-development");
+
+    /// The program of the host of the tests, built once.
+    #[cfg(unix)]
+    fn host_program() -> Result<std::path::PathBuf, String> {
+        let (package, feature) = HOST_PACKAGE;
+        let output = Command::new(env!("CARGO"))
+            .args(["build", "--quiet", "--message-format=json", "-p", package])
+            .args(["--features", feature])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|message| message["target"]["name"] == package)
+            .find_map(|message| message["executable"].as_str().map(std::path::PathBuf::from))
+            .ok_or_else(|| "the host was built without a program".to_owned())
+    }
+
+    /// A host started by a launcher — here a shell that runs it as its child, as `cargo run` does —
+    /// is recognised by the group of the launcher, and stopped with that group: no process of the
+    /// host lives after (B5).
+    #[cfg(unix)]
+    #[test]
+    fn a_host_launched_by_a_launcher_is_found_and_stopped_with_its_group() -> Outcome {
+        use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+        let folder = TestFolder::new("cli-host-launcher");
+        let runtime = folder.path().join("run");
+        std::fs::create_dir_all(&runtime)?;
+        let fact = format!("--fact=os.user_runtime_dir={}", runtime.display());
+        let mut words = vec![
+            OsString::from("-c"),
+            // Not the last command of the shell: it runs the host as its child, never in its
+            // place.
+            OsString::from(r#""$0" "$@"; exit $?"#),
+            host_program()?.into_os_string(),
+        ];
+        words.extend(
+            t3dd_engine::test_support::launch_arguments(
+                folder.path(),
+                &folder.path().join("project"),
+                &[&fact],
+            )
+            .into_iter()
+            .map(OsString::from),
+        );
+        let launched = launch_host(
+            Path::new("/bin/sh"),
+            &words,
+            &runtime.join("t3dd"),
+            TEST_WAIT_LIMIT,
+            Duration::from_millis(10),
+        )?;
+        assert_ne!(
+            launched.announcement.pid,
+            launched.child.id(),
+            "the host is the child of the launcher"
+        );
+        let transport = launched.announcement.transport.clone();
+        assert!(answers(&transport));
+        launched.stop();
+        let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+            !answers(&transport)
+        });
+        assert!(
+            gone,
+            "the host still answers once its launcher's group is stopped"
+        );
         Ok(())
     }
 }

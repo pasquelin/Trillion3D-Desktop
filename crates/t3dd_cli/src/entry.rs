@@ -21,10 +21,12 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallSource, CommandError, Grants, JobState, Registry, ServiceWaker,
-    Status, WrittenEnvelope,
+    AuthorKind, CallOrigin, CallSource, CommandError, Effect, Grants, JobState, Registry,
+    ServiceWaker, Status, WrittenEnvelope,
 };
-use t3dd_engine::{HostLaunch, MainTrackHolder, ProgramCommands, ServedBy, error_text, start};
+use t3dd_engine::{
+    HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
+};
 use t3dd_link::{ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkSettings};
 use t3dd_mcp::{GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads};
 use t3dd_process_transport::{CallSettings, LaunchDescription, LaunchSource, provider_declaration};
@@ -36,7 +38,7 @@ use t3dd_utcp::UtcpSettings;
 use crate::commands::{CONTEXT, HttpMaker, ToolContext, locked, tool_commands};
 use crate::hosts::{LaunchedHost, announced_hosts_where, choose_host, launch_host, unreadable};
 use crate::http::HttpGate;
-use crate::local_gate::LocalGate;
+use crate::local_gate::{LiveGrants, LocalGate, SharedGate};
 use crate::relay::{Route, ToolHost};
 use crate::remote::RemoteHost;
 use crate::settings::{
@@ -103,7 +105,7 @@ const HTTP_ID: &str = "t3dd:http";
 /// Fixed (format): the command that switches the server of HTTP on.
 const HTTP_ENABLE: &str = "http.enable";
 /// Fixed (structure): the entry point that serves MCP.
-const MCP: &str = "mcp";
+pub(crate) const MCP: &str = "mcp";
 /// Fixed (structure): the option of `mcp` that launches a host.
 const LAUNCH: &str = "launch";
 /// Fixed (structure): its identifier in the tree of `clap`.
@@ -341,6 +343,10 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
         Ok(host) => {
             let stopped = host.serve_without_track(Box::new(move |served| {
                 let outcome = serve(&served, &arguments, mode);
+                // The registry let go before the status is told: the last hold of it closes the
+                // transports of the providers and waits for the end of the tree of each call
+                // (`Federation`, `ChildTransport`), before the process may end.
+                drop(served);
                 *locked(&telling.0) = Some(outcome);
                 telling.1.notify_all();
                 Ok(())
@@ -366,10 +372,23 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// The scopes of a person at the terminal: every class and `admin` (`approve` is never given to a
-/// source of the facade).
-fn person() -> Grants {
-    Grants::NONE.grant_all().grant_admin()
+/// The scopes of a person at the terminal (docs/design/commandes.md §3.9.2): `observe`,
+/// `control`, `edit`, `persist` and `admin`; `destroy` and `external` under confirmation, the
+/// question asked at the terminal; `approve`, to answer it. The scopes of `--grant` on top: a
+/// class granted there is out of confirmation.
+fn person(launch: LaunchGrants) -> Grants {
+    let base = [
+        Effect::Observe,
+        Effect::Control,
+        Effect::Edit,
+        Effect::Persist,
+    ]
+    .into_iter()
+    .fold(Grants::NONE, Grants::grant)
+    .under_confirmation(Effect::Destroy)
+    .under_confirmation(Effect::External)
+    .grant_admin();
+    launch.over(base).grant_approve()
 }
 
 /// The threads of the tool's server: dedicated threads of the scheduler.
@@ -602,17 +621,19 @@ fn make_http_gate_at_enable(
 ) {
     let launch = served.launch_grants();
     let author = served.agent_source(Grants::NONE).id().number;
-    let registry = served.commands();
+    // Weak: what the context keeps never holds the registry past the stop of the tool.
+    let weak = Arc::downgrade(&served.commands());
     let make: HttpMaker = Box::new(move || {
+        let registry = weak.upgrade().ok_or_else(crate::commands::stopping)?;
         let cli = locked(&context.cli).clone();
-        let (grants, sources) = {
-            let settings = locked(&context.http_settings);
-            (launch.over(settings.grants()), settings.local_sources())
-        };
+        let sources = locked(&context.http_settings).local_sources();
+        // Read at each call: `http.grants` and `http.confirm_classes` take effect at the next one.
+        let grants: LiveGrants =
+            Arc::new(move || launch.over(locked(&context.http_settings).grants()));
         let local = LocalGate::open(
             Arc::clone(&registry),
             CallOrigin::Link,
-            grants,
+            Arc::clone(&grants),
             (AuthorKind::Agent, author),
             sources,
         )?;
@@ -637,8 +658,9 @@ fn make_http_gate_at_enable(
             },
             None => (None, no_host.clone()),
         };
+        let local = Arc::new(local);
         let host = Arc::new(ToolHost::new(
-            Box::new(local),
+            Box::new(SharedGate(Arc::clone(&local))),
             Arc::clone(&registry),
             remote,
             Some(grants),
@@ -653,6 +675,7 @@ fn make_http_gate_at_enable(
         let inbox = server.settings_inbox();
         Ok(Arc::new(HttpGate {
             host,
+            local,
             mcp: Mutex::new(server),
             inbox,
             max_message_bytes,
@@ -726,12 +749,14 @@ fn open_gate(
 /// Fixed (structure): the sources of a gate that serves one call.
 const ONE_SOURCE: usize = 1;
 
-/// A source of the tool's registry with the scopes of a person.
+/// A source of the tool's registry with the scopes of a person at its terminal: of the origin of
+/// the program itself (`local`), the one that keeps `approve`.
 fn person_gate(served: &ServedBy) -> Result<LocalGate, CommandError> {
+    let grants = person(served.launch_grants());
     LocalGate::open(
         served.commands(),
-        CallOrigin::Link,
-        person(),
+        CallOrigin::Local,
+        Arc::new(move || grants),
         (AuthorKind::Person, 0),
         ONE_SOURCE,
     )
@@ -821,19 +846,49 @@ impl Output {
     }
 }
 
+/// Fixed (format): what the terminal asks a person before a call that waits for a confirmation,
+/// and the answers that approve it.
+const QUESTION: &str = "confirm? [y/N] ";
+/// Fixed (format): the answers of a person that approve a confirmation, any case.
+const YES: [&str; 2] = ["y", "yes"];
+
+/// The decision of a person at the terminal on the confirmation `asked` (`needs_confirmation`,
+/// its message and its plan): asked on the error stream and read from the standard input when
+/// both are a terminal (§3.9.2); `None` otherwise — no one to ask.
+fn ask_a_person(asked: &serde_json::Value) -> Option<bool> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return None;
+    }
+    let error = &asked["error"];
+    let mut said = io::stderr().lock();
+    let _told = writeln!(
+        said,
+        "{}\nplan: {}",
+        error["message"].as_str().unwrap_or_default(),
+        error["details"]["plan"].as_str().unwrap_or_default()
+    )
+    .and_then(|()| write!(said, "{QUESTION}"))
+    .and_then(|()| said.flush());
+    drop(said);
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).ok()?;
+    Some(YES.contains(&line.trim().to_ascii_lowercase().as_str()))
+}
+
+/// Fixed (format): what the terminal says when no person can confirm a call.
+const NO_ONE_TO_ASK: &str = "this call waits for a person to confirm it, and no terminal is there to ask: run it from a terminal, which asks the question, or launch the tool with --grant <class> to grant its class";
+
 /// One call of the terminal.
 fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolContext) -> u8 {
     let cli = locked(&context.cli).clone();
-    let mcp_settings = locked(&context.mcp).clone();
-    let threads = HostThreads(served);
-    // The source of a person: every class and `admin`; the registry judges each call by it.
-    let Some(gate) = open_gate(
-        served,
-        served.agent_source(person()),
-        &mcp_settings,
-        &threads,
-    ) else {
-        return STATUS_FAILED;
+    // The source of a person, of the origin of the program: the registry judges each call by it,
+    // `destroy` and `external` under confirmation, which the person answers here.
+    let gate = match person_gate(served) {
+        Ok(gate) => Arc::new(gate.keeping_job_ends()),
+        Err(refused) => {
+            eprintln!("error: the gate of the tool is not opened: {refused}");
+            return STATUS_FAILED;
+        }
     };
     let asked = attach_asked(words);
     let identity = identity_of(&cli, io::stdin().is_terminal());
@@ -842,7 +897,7 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
         Err(refused) => (None, Some(refused)),
     };
     let host = Arc::new(ToolHost::new(
-        Box::new(gate.clone()),
+        Box::new(SharedGate(Arc::clone(&gate))),
         served.commands(),
         remote,
         None,
@@ -867,7 +922,7 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
     let argv = std::iter::once(OsString::from(CLIENT_NAME)).chain(words.iter().cloned());
     // A stop signal while the call waits answers it cut, a relayed call too: the tool ends, and
     // the trees of its federated calls are stopped with its registry.
-    let (closing, cutting) = (gate.clone(), Arc::clone(&host));
+    let (closing, cutting) = (Arc::clone(&gate), Arc::clone(&host));
     let stopped = Arc::new(AtomicBool::new(false));
     let told = Arc::clone(&stopped);
     context.on_stop(Box::new(move || {
@@ -875,14 +930,37 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
         closing.close();
         cutting.close();
     }));
+    let pause = |route: Route| {
+        if route == Route::Tool {
+            gate.pause(std::time::Duration::from_millis(u64::from(
+                cli.longest_host_wait_ms(),
+            )));
+        }
+    };
     let status = match cli_tree(catalog).try_get_matches_from(argv) {
         Ok(matches) => match follow_of(&matches) {
-            Some((topics, after)) => follow(&host, &topics, after, &cli, &stopped),
+            Some((topics, after)) => follow(&host, &topics, after, &cli, &stopped, &pause),
             None => match call_of(&matches, catalog) {
                 Ok(Some(call)) => {
-                    let (route, envelope) =
-                        host.call_routed(&HostCall::new(&call.name, &call.args));
-                    let (envelope, job_failed) = waited(&host, route, envelope, &cli, &stopped);
+                    let asked_call = HostCall::new(&call.name, &call.args);
+                    let route = host.route_of_call(&asked_call);
+                    let envelope = match route {
+                        // A confirmation of the tool's registry is asked here.
+                        Route::Tool => match host.refused_before_the_tool(&asked_call) {
+                            Some(refused) => refused,
+                            None => gate.call_confirmed(&asked_call, &ask_a_person),
+                        },
+                        Route::Host => host.call_on(route, &asked_call),
+                    };
+                    if WrittenEnvelope::read(&envelope)
+                        .and_then(|read| read.error_code().map(str::to_owned))
+                        .as_deref()
+                        == Some(t3dd_command::codes::NEEDS_CONFIRMATION.as_str())
+                    {
+                        eprintln!("{NO_ONE_TO_ASK}");
+                    }
+                    let (envelope, job_failed) =
+                        waited(&host, route, envelope, &cli, &stopped, &pause);
                     output.write(&envelope);
                     if job_failed {
                         STATUS_FAILED
@@ -945,6 +1023,7 @@ fn waited(
     envelope: Vec<u8>,
     cli: &CliSettings,
     stopped: &AtomicBool,
+    pause: &dyn Fn(Route),
 ) -> (Vec<u8>, bool) {
     let (command, id_field, wait_field, state_field) = JOB_WAIT;
     let read: serde_json::Value = serde_json::from_slice(&envelope).unwrap_or_default();
@@ -966,6 +1045,8 @@ fn waited(
         if status_of(read.as_ref()) != STATUS_DONE || !JOB_GOES_ON.contains(&state) {
             return (answer, JOB_FAILED.contains(&state));
         }
+        // The tool's registry answers a wait at once: the next call waits for a wake first.
+        pause(route);
     }
     (host.interrupted(), false)
 }
@@ -983,6 +1064,7 @@ fn follow(
     after: u64,
     cli: &CliSettings,
     stopped: &AtomicBool,
+    pause: &dyn Fn(Route),
 ) -> u8 {
     let (topics_field, after_field, wait_field, last_field) = EVENT_READ_FIELDS;
     let mut args = serde_json::json!({
@@ -993,7 +1075,10 @@ fn follow(
     let mut after = after;
     while !stopped.load(Ordering::Acquire) {
         args[after_field] = after.into();
-        let envelope = host.call(&HostCall::new(FOLLOW.2, &args.to_string()));
+        let asked = args.to_string();
+        let read_call = HostCall::new(FOLLOW.2, &asked);
+        let route = host.route_of_call(&read_call);
+        let envelope = host.call(&read_call);
         let status = exit_status(&envelope);
         if status != STATUS_DONE {
             if stopped.load(Ordering::Acquire) {
@@ -1020,6 +1105,9 @@ fn follow(
             return STATUS_DONE;
         }
         after = read["result"][last_field].as_u64().unwrap_or(after);
+        // The tool's registry answers a read at once, events or none: the next read waits for a
+        // wake first.
+        pause(route);
     }
     STATUS_LINK
 }
@@ -1098,9 +1186,21 @@ fn serve_mcp(
                 cli.launch_look(),
             ) {
                 Ok(host) => {
-                    let remote =
-                        RemoteHost::attach(host.announcement.clone(), identity, cli.call_timeout())
-                            .ok();
+                    let remote = RemoteHost::attach(
+                        host.announcement.clone(),
+                        identity,
+                        cli.call_timeout(),
+                    )
+                    .inspect_err(|error| {
+                        // The bridge serves the tool's own commands then; it says why.
+                        t3dd_journal::journal!(
+                            warn,
+                            crate::CHANNEL,
+                            "the host launched announced itself but does not welcome the tool: {}",
+                            error.to_string().as_str()
+                        );
+                    })
+                    .ok();
                     launched = Some(host);
                     (remote, None)
                 }
@@ -1144,7 +1244,7 @@ fn serve_mcp(
         Box::new(gate.clone()),
         served.commands(),
         remote,
-        Some(grants),
+        Some(Arc::new(move || grants)),
         &cli,
         no_host.clone(),
     ));

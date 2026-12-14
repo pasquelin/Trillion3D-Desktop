@@ -9,14 +9,19 @@ use std::time::Duration;
 
 use serde_json::Value;
 use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, TestFolder, until_within};
-use t3dd_cli::{
-    FOLLOW, PROCESS_ENTRY_POINTS, SHORTCUTS, STATUS_DONE, STATUS_LINK, STATUS_USAGE, cli_tree,
-    leak_catalog,
-};
+use t3dd_cli::{cli_tree, leak_catalog};
 use t3dd_engine::test_support::launch_arguments;
 
 /// The program built for the tests.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
+
+/// Fixed (test): the exit statuses of the terminal (docs/design/commandes.md §3.12.1): done, a
+/// command line not understood, the link.
+const STATUS_DONE: u8 = 0;
+/// See [`STATUS_DONE`].
+const STATUS_USAGE: u8 = 2;
+/// See [`STATUS_DONE`].
+const STATUS_LINK: u8 = 4;
 
 /// Runs `t3dd` in `folder` with `words`, its private folder `folder/run`, `input` on its standard
 /// input.
@@ -308,8 +313,8 @@ fn the_bridge_of_mcp_serves_the_tools_commands() -> Outcome {
 }
 
 /// Every command of the catalogue of the tool is a subcommand of the terminal, under its domain
-/// or by `call`; every subcommand of the terminal is a command of the catalogue, `call`, a
-/// shortcut to a command of the catalogue, or an entry point of the process (§3.12.1).
+/// (§3.12.1); the other way, every subcommand a command of the catalogue or a word of the terminal,
+/// is checked inside the crate on the three compositions (`parity_terminal`).
 #[test]
 #[ignore = "run by the command-parity step"]
 fn parity_terminal_to_catalog() -> Outcome {
@@ -339,6 +344,10 @@ fn parity_terminal_to_catalog() -> Outcome {
         .collect();
     let tree = cli_tree(catalog);
     for name in &names {
+        // A domain named as an entry point of the process keeps its commands under `call`.
+        if ENTRY_POINTS.contains(&name.split('.').next().unwrap_or_default()) {
+            continue;
+        }
         let mut node = &tree;
         for word in name.split('.') {
             node = node
@@ -346,64 +355,12 @@ fn parity_terminal_to_catalog() -> Outcome {
                 .ok_or_else(|| format!("{name} is not a subcommand of the terminal"))?;
         }
     }
-    for sub in tree.get_subcommands() {
-        let word = sub.get_name();
-        let known = word == "call"
-            || (word == FOLLOW.0 && names.contains(&FOLLOW.2))
-            || word == "help"
-            || SHORTCUTS
-                .iter()
-                .any(|shortcut| shortcut.words == word && names.contains(&shortcut.command))
-            || PROCESS_ENTRY_POINTS.iter().any(|entry| entry.words == word)
-            || names
-                .iter()
-                .any(|name| name.split('.').next() == Some(word));
-        assert!(
-            known,
-            "the subcommand {word} is no command of the catalogue"
-        );
-    }
     Ok(())
 }
 
-/// Fixed (structure): the seed of the third composition of modules (C-8), written in the test.
-const COMPOSITION_SEED: u64 = 0x7d3d_0006;
-
-/// C-8 on three compositions of modules (every module, the foundation alone, a part drawn by a
-/// seed): every command of the catalogue is a subcommand of the terminal, and no domain of a
-/// module absent is one.
-#[test]
-#[ignore = "run by the command-parity step"]
-fn parity_terminal() -> Outcome {
-    use t3dd_command::test_support::surface_modules::{compositions, every, registry};
-    for present in &compositions(COMPOSITION_SEED)? {
-        let registry = registry(present, None)?;
-        let catalog = leak_catalog(&registry.catalog().full);
-        let tree = cli_tree(catalog);
-        let names: Vec<&str> = catalog["commands"]
-            .as_array()
-            .ok_or("no commands")?
-            .iter()
-            .filter_map(|command| command["name"].as_str())
-            .collect();
-        assert_eq!(names.len(), registry.len(), "{present:?}");
-        for name in &names {
-            let mut node = &tree;
-            for word in name.split('.') {
-                node = node
-                    .find_subcommand(word)
-                    .ok_or_else(|| format!("{name} is not a subcommand ({present:?})"))?;
-            }
-        }
-        for absent in every().iter().filter(|module| !present.contains(module)) {
-            assert!(
-                tree.find_subcommand(absent).is_none(),
-                "the domain of the absent module {absent} is a subcommand"
-            );
-        }
-    }
-    Ok(())
-}
+/// Fixed (test): the entry points of the process (`t3dd mcp`, `t3dd serve`), whose domains the
+/// terminal reaches by `call` (§3.12.1).
+const ENTRY_POINTS: [&str; 2] = ["mcp", "serve"];
 
 /// `engine.stop`, which the tool hears through no signal of its own, ends `t3dd serve` all the
 /// same, in success: what the server waits for ends with the stop of the host (A4).
@@ -434,5 +391,336 @@ fn engine_stop_ends_the_server() -> Outcome {
         "the tool did not end: {body}"
     );
     assert!(!server.announcement.exists());
+    Ok(())
+}
+
+/// The catalogue of the provider of the test of Ctrl-C: one command of the tooling that writes.
+#[cfg(unix)]
+const TRIAL_COMMANDS: &str = r#"[{"name":"dev.trial.run","title":"dev.trial.run","summary":"dev.trial.run launches a grandchild and waits","effect":"persist","phase":"background","scope":"global","module":null,"undo":"none","idempotent":false,"connection_state":false,"admin":false,"alloc_free":false,"play":"none","requires":[],"errors":[],"examples":[{"args":{},"result":null}],"since":1,"input_schema":{"type":"object","properties":{}},"result_schema":{"type":"object"},"hints":{"readOnlyHint":false}}]"#;
+
+/// The provider of the test of Ctrl-C, run as `cargo xtask` would be (`<program> xtask …`): its
+/// catalogue, or a call that launches a grandchild, says its number, and waits for it.
+#[cfg(unix)]
+const TRIAL_PROVIDER: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$2" in
+  catalog) cat "$here/catalogue.json" ;;
+  call) sleep 600 & echo $! > "$here/grandchild.pid"; wait ;;
+esac
+"#;
+
+/// Whether the process `pid` still lives (a signal 0 reaches it).
+#[cfg(unix)]
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Ctrl-C while a federated call runs: the tool closes the transport of its provider, waits for
+/// the end of the tree of the call, then ends; no process of the tree lives after it (core.md,
+/// amendment 74 point 14).
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
+    use std::io::BufRead;
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = TestFolder::new("cli-terminal-ctrl-c");
+    let repo = folder.path().join("repo");
+    std::fs::create_dir_all(repo.join("xtask"))?;
+    std::fs::write(repo.join("xtask").join("Cargo.toml"), b"")?;
+    let provider = folder.path().join("provider.sh");
+    std::fs::write(&provider, TRIAL_PROVIDER)?;
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::write(
+        folder.path().join("catalogue.json"),
+        format!(
+            r#"{{"format":"{}","api_level":{},"fingerprint":"trial","texts":"present","modules":[],"commands":{TRIAL_COMMANDS}}}"#,
+            t3dd_command::CATALOG_FORMAT,
+            t3dd_command::API_LEVEL
+        ),
+    )?;
+    let program = format!("project.cargo.program={}", provider.display());
+    let runtime = folder.path().join("run");
+    std::fs::create_dir_all(&runtime)?;
+    let fact = format!("--fact=os.user_runtime_dir={}", runtime.display());
+    let arguments = launch_arguments(
+        folder.path(),
+        &folder.path().join("project"),
+        &[
+            &fact,
+            "--set",
+            &program,
+            "--grant",
+            "control,persist,admin",
+            "mcp",
+        ],
+    );
+    let mut tool = Command::new(PROGRAM)
+        .args(&arguments)
+        .current_dir(&repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut input = tool.stdin.take().ok_or("no input")?;
+    let output = tool.stdout.take().ok_or("no output")?;
+    let (told, lines) = std::sync::mpsc::channel::<Value>();
+    let _reading = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Ok(message) = serde_json::from_str::<Value>(&line) {
+                let _sent = told.send(message);
+            }
+        }
+    });
+    let mut send = |line: String| -> std::io::Result<()> {
+        input.write_all(line.as_bytes())?;
+        input.write_all(b"\n")
+    };
+    let answer_of = |id: u64| -> Result<Value, String> {
+        loop {
+            let message = lines
+                .recv_timeout(TEST_WAIT_LIMIT)
+                .map_err(|_| format!("no answer {id}"))?;
+            if message["id"] == id {
+                return Ok(message["result"]["structuredContent"].clone());
+            }
+        }
+    };
+    let by_name = |id: u64, name: &str, args: Value| {
+        serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"command.call","arguments":{"name":name,"args":args}}})
+        .to_string()
+    };
+    send(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.to_owned())?;
+    send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_owned())?;
+    send(by_name(
+        1,
+        "command.provider.enable",
+        serde_json::json!({"provider":"dev"}),
+    ))?;
+    let enabled = answer_of(1)?;
+    if let Some(job) = enabled["job"].as_str() {
+        send(by_name(
+            2,
+            "job.wait",
+            serde_json::json!({"id": job, "wait_ms": 30_000}),
+        ))?;
+        let waited = answer_of(2)?;
+        assert_eq!(waited["result"]["state"], "finished", "{waited}");
+    }
+    // A connection that saw the catalogue before the provider asks a person for its new
+    // command: the call goes through the server of HTTP, whose sources open after it.
+    send(by_name(3, "http.enable", serde_json::json!({})))?;
+    let server = answer_of(3)?;
+    let address = server["result"]["address"]
+        .as_str()
+        .ok_or_else(|| format!("no server: {server}"))?
+        .to_owned();
+    let token = std::fs::read_to_string(
+        runtime
+            .join("t3dd")
+            .join(format!("t{}.http.token", tool.id())),
+    )?;
+    let (status, body) = request(
+        &address,
+        &format!("POST /v1/commands/dev.trial.run HTTP/1.1\r\nAuthorization: Bearer {token}"),
+        "{}",
+    )?;
+    assert!(status.contains("200"), "{status}");
+    let running: Value = serde_json::from_str(&body)?;
+    assert_eq!(running["status"], "pending", "{running}");
+    let pid_file = folder.path().join("grandchild.pid");
+    let mut grandchild = String::new();
+    let launched = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        grandchild = std::fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        !grandchild.is_empty()
+    });
+    assert!(launched, "the provider never launched its grandchild");
+    assert!(alive(&grandchild));
+    let interrupted = Command::new("kill")
+        .args(["-INT", &tool.id().to_string()])
+        .status()?;
+    assert!(interrupted.success());
+    let mut ended = None;
+    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        ended = tool.try_wait().ok().flatten();
+        ended.is_some()
+    });
+    if ended.is_none() {
+        let _killed = tool.kill();
+        let _reaped = tool.wait();
+        return Err("the tool did not end after Ctrl-C".into());
+    }
+    // Ended once the tree ended: the grandchild is gone, or only waits for the system to reap it.
+    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        !alive(&grandchild)
+    });
+    assert!(
+        gone,
+        "the grandchild of the federated call outlives the tool"
+    );
+    Ok(())
+}
+
+/// The status line of `answer` and the code of the error of its envelope.
+fn refusal_of(answer: &(String, String)) -> (String, String) {
+    let envelope: Value = serde_json::from_str(&answer.1).unwrap_or_default();
+    (
+        answer.0.clone(),
+        envelope["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    )
+}
+
+/// A request without the token of the server is refused `401`, its envelope saying why.
+#[test]
+fn http_rejects_a_request_without_its_token() -> Outcome {
+    let folder = TestFolder::new("cli-http-401");
+    let server = server(folder.path(), &[])?;
+    let (status, code) = refusal_of(&request(
+        &server.address,
+        "POST /v1/commands/http.status HTTP/1.1",
+        "{}",
+    )?);
+    assert!(status.contains("401"), "{status}");
+    assert_eq!(code, "http.unauthorized");
+    Ok(())
+}
+
+/// A request of an origin not admitted is refused `403`, its envelope saying why.
+#[test]
+fn http_rejects_an_origin_not_admitted() -> Outcome {
+    let folder = TestFolder::new("cli-http-403");
+    let server = server(folder.path(), &[])?;
+    let (status, code) = refusal_of(&request(
+        &server.address,
+        &format!(
+            "POST /v1/commands/http.status HTTP/1.1\r\nAuthorization: Bearer {}\r\nOrigin: http://a.page",
+            server.token
+        ),
+        "{}",
+    )?);
+    assert!(status.contains("403"), "{status}");
+    assert_eq!(code, "http.forbidden");
+    Ok(())
+}
+
+/// A body that does not come within `http.idle_timeout_ms` is refused `408`.
+#[test]
+fn http_rejects_a_body_that_does_not_come() -> Outcome {
+    use std::io::Read;
+    let folder = TestFolder::new("cli-http-408");
+    let server = server(folder.path(), &["--set", "http.idle_timeout_ms=1000"])?;
+    let mut stream = std::net::TcpStream::connect(&server.address)?;
+    // A body of ten bytes announced, none sent.
+    let head = format!(
+        "POST /v1/commands/http.status HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Length: 10\r\n\r\n",
+        server.address, server.token
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut answer = String::new();
+    let read = stream.read_to_string(&mut answer);
+    assert!(read.is_ok(), "{read:?} {answer}");
+    let status = answer.lines().next().unwrap_or_default().to_owned();
+    let body = answer
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_owned())
+        .unwrap_or_default();
+    let (status, code) = refusal_of(&(status, body));
+    assert!(status.contains("408"), "{status}");
+    assert_eq!(code, "http.body_timeout");
+    Ok(())
+}
+
+/// A body longer than `mcp.max_message_bytes` is refused `413`, read no further.
+#[test]
+fn http_rejects_a_body_too_large() -> Outcome {
+    let folder = TestFolder::new("cli-http-413");
+    let server = server(folder.path(), &["--set", "mcp.max_message_bytes=65536"])?;
+    let long = format!(r#"{{"padding":"{}"}}"#, "x".repeat(70_000));
+    let (status, code) = refusal_of(&request(
+        &server.address,
+        &format!(
+            "POST /v1/commands/http.status HTTP/1.1\r\nAuthorization: Bearer {}",
+            server.token
+        ),
+        &long,
+    )?);
+    assert!(status.contains("413"), "{status}");
+    assert_eq!(code, "http.body_too_large");
+    Ok(())
+}
+
+/// A connection past `http.max_requests_per_s` in its second is refused `429`.
+#[test]
+fn http_rejects_a_connection_past_its_rate() -> Outcome {
+    use std::io::Read;
+    let folder = TestFolder::new("cli-http-429");
+    // `http.max_requests_per_s` comes from the files of the person only.
+    let written = t3dd(
+        folder.path(),
+        &[
+            "call",
+            "setting.user.set",
+            "--args",
+            r#"{"name":"http.max_requests_per_s","value":"1"}"#,
+            "--json",
+        ],
+        b"",
+    )?;
+    assert_eq!(status(&written), Some(STATUS_DONE), "{written:?}");
+    let server = server(folder.path(), &[])?;
+    let mut stream = std::net::TcpStream::connect(&server.address)?;
+    let one = |close: bool| {
+        format!(
+            "POST /v1/commands/http.status HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n{}\r\n{{}}",
+            server.address,
+            server.token,
+            if close { "Connection: close\r\n" } else { "" }
+        )
+    };
+    // Two requests on one connection, the second past the rate of the second.
+    stream.write_all(format!("{}{}", one(false), one(true)).as_bytes())?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut answers = String::new();
+    let read = stream.read_to_string(&mut answers);
+    assert!(read.is_ok(), "{read:?} {answers}");
+    assert!(answers.contains("429"), "{answers}");
+    assert!(answers.contains("http.too_many_requests"), "{answers}");
+    Ok(())
+}
+
+/// `mcp.get_client_config` gives the entry a client of MCP takes: the tool and `mcp`, without
+/// `--attach` when no host is served.
+#[test]
+fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-client-config");
+    let output = t3dd(
+        folder.path(),
+        &["call", "mcp.get_client_config", "--json"],
+        b"",
+    )?;
+    assert_eq!(status(&output), Some(STATUS_DONE), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        envelope["result"]["args"],
+        serde_json::json!(["mcp"]),
+        "{envelope}"
+    );
+    let config: Value =
+        serde_json::from_str(envelope["result"]["config"].as_str().unwrap_or("{}"))?;
+    assert_eq!(config["mcpServers"]["t3dd"]["type"], "stdio", "{config}");
     Ok(())
 }
