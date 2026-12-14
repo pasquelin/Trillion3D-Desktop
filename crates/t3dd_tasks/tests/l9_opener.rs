@@ -111,6 +111,44 @@ fn owned_timers_and_threads_are_closed_by_module() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Once the scheduler stopped, the opener has one sense of « gone », but for what outlives the
+/// stop: a timer of the module is neither retimed, nor disarmed, nor counted disarmed by the
+/// close — none departs again —; a thread of the module, which the stop neither asks nor waits
+/// for, is still counted alive, asked by the close, watched, and it ends.
+#[test]
+fn after_the_stop_only_the_threads_of_a_module_are_closed() {
+    within(|| -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let opener = scheduler.task_opener();
+        let alpha = life("alpha", 1);
+        let timer = arm(&scheduler, &opener, "test.alpha.after", "alpha")?;
+        let thread = opener.spawn_dedicated_for(
+            alpha,
+            DedicatedSpec::sleeping_service("test-alpha-after"),
+            until_asked(),
+        )?;
+        let _ = scheduler.stop();
+
+        assert!(!opener.retime_timer(timer, t3dd_base::NanoDuration(FAR_AHEAD_NS)));
+        assert!(!opener.disarm_timer(timer));
+        assert_eq!(opener.threads_alive(ModuleName("alpha"), 2), 1);
+        let mut report = OwnedReport::default();
+        opener.close_owned(alpha, &mut report);
+        assert_eq!(
+            (
+                report.timers_disarmed,
+                report.threads_asked,
+                report.still_running.len()
+            ),
+            (0, 1, 1)
+        );
+        assert!(ended(&thread), "the thread asked by the close ends");
+        assert_eq!(opener.threads_alive(ModuleName("alpha"), 2), 0);
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// After the stop of a module, every thread of its life still running is watched: the one its
 /// module forgot, asked and counted by the close, and the one it asked itself, not counted; the
 /// watches go into the vector the caller reserved, which does not grow, and read each thread
