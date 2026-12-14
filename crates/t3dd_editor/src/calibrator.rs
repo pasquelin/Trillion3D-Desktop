@@ -1055,7 +1055,16 @@ pub(crate) fn list_event(
 /// width each (`editor.calibrator.list_column_share`), the name of the test scene taking what they
 /// leave.
 fn column_width(rect: Rect, share: f64) -> i64 {
-    (rect.w as f64 * share) as i64
+    share_of(rect.w, share)
+}
+
+/// The part `share` (bounded to between none and all) of `length` pixels, rounded to a pixel, never
+/// past `length`.
+fn share_of(length: i64, share: f64) -> i64 {
+    let length = length.max(0);
+    // A length of pixels is far within the integers a double holds whole (2^53).
+    let part = (length as f64 * share.clamp(0.0, 1.0)).round() as i64;
+    part.clamp(0, length)
 }
 
 /// Paints the tab of the calibrator at `rect`, as `kept` stands: the bar of its layouts, then its

@@ -856,6 +856,7 @@ fn a_test_image_that_failed_says_why_in_its_pane() {
     };
     let failure = crate::child::Failure {
         what: crate::child::Failed::Ended,
+        about: String::new(),
         said: why.to_owned(),
     };
     pane.set_state(ViewState::Failed(failure), Language::French);
@@ -970,4 +971,96 @@ fn a_change_of_the_settings_of_the_calibrator_applies_at_once() {
         "the same version, not read again"
     );
     assert!((shown.column_share - 0.3).abs() < f64::EPSILON);
+}
+
+/// The fault: the line of the views waiting for their window, its button played or greyed, or
+/// the bubble of a segment, allocating at an image. Drawn again, with a view in a window of its
+/// own and its button played, then with the four panes taken and its button greyed, and the
+/// bubble of the segment under the pointer read: nothing allocated.
+#[test]
+fn the_line_of_the_views_waiting_and_the_bubble_of_a_segment_allocate_nothing() {
+    for names in [
+        &["idle-core", "scale-core"][..],
+        &[
+            "idle-core",
+            "scale-core",
+            "shadows",
+            "reflections",
+            "transparency",
+        ][..],
+    ] {
+        let (mut host, mut session) = opened();
+        let views: Vec<u32> = names
+            .iter()
+            .map(|name| open((&mut host, &mut session), name, None))
+            .collect();
+        // Two views: the second sent to a window of its own, the button played. Five: the fifth
+        // apart, the four panes taken, the button greyed.
+        if views.len() == 2 {
+            let away = format!(r#"{{"view": {}, "place": "window"}}"#, views[1]);
+            let (code, _) = called(
+                (&mut host, &mut session),
+                "editor.calibrator.view.move",
+                &away,
+            );
+            assert_eq!(code, None);
+        }
+        let (mut inputs, mut ui) = (Inputs::new(), Ui::new());
+        let text = crate::test_kit::text(1.0);
+        inputs.look = crate::test_kit::look(1.0);
+        let look = inputs.look;
+        let kept = session.editor.kept().calibrator.clone();
+        inputs
+            .calibrator
+            .follow(&kept, Language::French, inputs.look.panes.1);
+        let mut canvas = sized_canvas(1200, 800);
+        let mut draw = |inputs: &mut Inputs, ui: &mut Ui| {
+            ui.begin_under();
+            let mut painter = Paint {
+                canvas: &mut canvas,
+                text: &text,
+                scale: 1.0,
+                language: Language::French,
+                ui,
+                inputs,
+            };
+            paint(&mut painter, Rect::new(0, 0, 1200, 800), &kept);
+        };
+        draw(&mut inputs, &mut ui);
+        let greyed = views.len() > 2;
+        let played = ui
+            .rect_of(Hit::Act(Action::CalibratorToPane(views[views.len() - 1])))
+            .is_some();
+        let refused = ui.rect_of(Hit::Refused(Label::PanesTakenHint)).is_some();
+        assert_eq!((played, refused), (!greyed, greyed), "{names:?}");
+        // The pointer over the third segment: its bubble.
+        let Some(run) = ui.rect_of(Hit::CalibratorLayouts) else {
+            panic!("the run is noted");
+        };
+        let Some(measured) = inputs.calibrator.measured else {
+            panic!("its words are measured");
+        };
+        let third = Segmented::places(&look, run, &measured.layouts)
+            .nth(2)
+            .map(|place| {
+                let (x, y) = place.centre();
+                (x as f32, y as f32)
+            })
+            .unwrap_or_default();
+        layouts_event(
+            &mut inputs.calibrator,
+            Event::Move(third, Mods::NONE),
+            (&look, run),
+            &kept,
+        );
+        assert!(
+            inputs.calibrator.layout_tip(&look, run).is_some(),
+            "its bubble"
+        );
+        let counted = allocation_counter::measure(|| {
+            draw(&mut inputs, &mut ui);
+            let _ = inputs.calibrator.layout_tip(&look, run);
+        });
+        assert_eq!(counted.count_total, 0, "{names:?}: nothing allocated");
+    }
 }

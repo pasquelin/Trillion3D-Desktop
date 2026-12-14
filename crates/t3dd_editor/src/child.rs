@@ -136,26 +136,44 @@ impl Failed {
     }
 }
 
-/// Why a launch made no image: what failed, said in the language of the window, and what the
-/// system or the program said, as they said it.
+/// Why a launch made no image: what failed, said in the language of the window; what it is about
+/// (a path, the status of the program; empty for nothing); and what the system or the program
+/// said, as they said it (empty for nothing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failure {
     pub(crate) what: Failed,
+    pub(crate) about: String,
     pub(crate) said: String,
 }
 
 impl Failure {
     /// `what` failed, the system or the program saying `said`.
     fn new(what: Failed, said: impl std::fmt::Display) -> Self {
+        Self::about(what, "", said)
+    }
+
+    /// `what` failed about `about` (a path, a status), the system or the program saying `said`.
+    fn about(what: Failed, about: impl std::fmt::Display, said: impl std::fmt::Display) -> Self {
         Self {
             what,
+            about: about.to_string(),
             said: said.to_string(),
         }
     }
 
-    /// What it says in `language`.
+    /// What it says in `language`: what it is about, then what was said after the sign of the
+    /// language (`Label::SaidAfter`: « : » with its space before in French), each only when there
+    /// is one.
     pub(crate) fn words(&self, language: Language) -> String {
-        crate::labels::filled(self.what.label().text(language), &[&self.said, PROGRAM])
+        let mut detail = self.about.clone();
+        if !self.said.is_empty() {
+            if detail.is_empty() {
+                detail.push_str(&self.said);
+            } else {
+                crate::labels::fill(&mut detail, Label::SaidAfter.text(language), &[&self.said]);
+            }
+        }
+        crate::labels::filled(self.what.label().text(language), &[&detail, PROGRAM])
     }
 }
 
@@ -403,12 +421,10 @@ impl Waited {
                     image.prepare(&look, unpacked(self.shared.room.load(Ordering::Relaxed)));
                     Ok(image)
                 }),
-            Some(Ok(status)) => Err(Failure::new(
+            Some(Ok(status)) => Err(Failure::about(
                 Failed::Ended,
-                ended_words(
-                    &status,
-                    &said_tail(&self.folder.join(SAID_FILE), self.said_bytes),
-                ),
+                status,
+                said_tail(&self.folder.join(SAID_FILE), self.said_bytes),
             )),
             Some(Err(error)) => Err(Failure::new(Failed::EndUnread, error)),
             None => Err(Failure::new(Failed::Stopped, "")),
@@ -423,12 +439,8 @@ impl Waited {
             return Ok(None);
         }
         let folder = &self.folder;
-        std::fs::create_dir_all(folder).map_err(|error| {
-            Failure::new(
-                Failed::Folder,
-                format_args!("{}: {error}", folder.display()),
-            )
-        })?;
+        std::fs::create_dir_all(folder)
+            .map_err(|error| Failure::about(Failed::Folder, folder.display(), error))?;
         let said = std::fs::File::create(folder.join(SAID_FILE))
             .map_err(|error| Failure::new(Failed::Journal, error))?;
         let mut child = Command::new(&self.program)
@@ -439,12 +451,7 @@ impl Waited {
             .stdout(Stdio::piped())
             .stderr(Stdio::from(said))
             .spawn()
-            .map_err(|error| {
-                Failure::new(
-                    Failed::Program,
-                    format_args!("{}, {error}", self.program.display()),
-                )
-            })?;
+            .map_err(|error| Failure::about(Failed::Program, self.program.display(), error))?;
         let output = child.stdout.take();
         let mut held = self
             .shared
@@ -459,16 +466,6 @@ impl Waited {
         }
         *held = Some(child);
         Ok(Some(output))
-    }
-}
-
-/// What a program that ended with `status` said: its status, and the end of what it said, `tail`,
-/// after it when it said something.
-fn ended_words(status: &dyn std::fmt::Display, tail: &str) -> String {
-    if tail.is_empty() {
-        status.to_string()
-    } else {
-        format!("{status}: {tail}")
     }
 }
 
@@ -511,12 +508,7 @@ fn said_tail(path: &Path, most: usize) -> String {
 /// them (`t3dd_gpu`, its file of a texture); any other kind of PNG is refused, and so is one whose
 /// sides ask more than its file can hold ([`MOST_INFLATION`]), before anything is allocated.
 pub(crate) fn read_image(path: &Path) -> Result<((u32, u32), Vec<u8>), Failure> {
-    let unreadable = |error| {
-        Failure::new(
-            Failed::Unreadable,
-            format_args!("{}: {error}", path.display()),
-        )
-    };
+    let unreadable = |error| Failure::about(Failed::Unreadable, path.display(), error);
     let file = std::fs::File::open(path).map_err(unreadable)?;
     let length = file.metadata().map_err(unreadable)?.len();
     let decoder = png::Decoder::new(std::io::BufReader::new(file));

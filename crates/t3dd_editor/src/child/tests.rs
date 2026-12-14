@@ -14,8 +14,11 @@ use t3dd_controls::canvas::{Pixel, rgb};
 /// machine under load: past it, a fault.
 const BOUND: Duration = Duration::from_secs(20);
 
-/// Fixed (structure): the bytes of what a program said quoted at most, as the setting's default.
-const SAID: usize = 600;
+/// The bytes of what a program said quoted at most: the default of its setting
+/// (`editor.calibrator.said_bytes`).
+fn said_bytes() -> usize {
+    usize::try_from(crate::settings::CalibratorSettings::default().said_bytes).unwrap_or(usize::MAX)
+}
 
 /// Fixed (structure): the launches and stops timed by the test of the waits, an odd count whose
 /// median a stall of one cannot move.
@@ -105,7 +108,7 @@ fn the_test_image_shown_is_the_file_the_example_wrote() {
     let body = format!("cp '{}' \"$2/$4\"", file.display());
     let program = script(folder.path(), "image", &body);
     let (mut children, woken) = children(program, folder.path());
-    let launched = children.launch((1, 1), (BackendChoice::Reference, SAID), pane());
+    let launched = children.launch((1, 1), (BackendChoice::Reference, said_bytes()), pane());
     assert_eq!(launched, Ok(()));
     let came = delivered(&mut children);
     assert!(woken.load(Ordering::Relaxed) >= 1, "the loop is woken");
@@ -172,7 +175,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
     );
     let (mut children, _) = children(program, folder.path());
     assert_eq!(
-        children.launch((1, 1), (BackendChoice::Reference, SAID), pane()),
+        children.launch((1, 1), (BackendChoice::Reference, said_bytes()), pane()),
         Ok(())
     );
     let came = delivered(&mut children);
@@ -195,7 +198,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
     };
     let mut lost = Children::new(missing, Arc::new(|| {}));
     assert_eq!(
-        lost.launch((2, 1), (BackendChoice::Reference, SAID), pane()),
+        lost.launch((2, 1), (BackendChoice::Reference, said_bytes()), pane()),
         Ok(())
     );
     let refused = delivered(&mut lost)
@@ -209,7 +212,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
     );
     // The editor goes on: another launch delivers.
     assert_eq!(
-        children.launch((3, 1), (BackendChoice::Reference, SAID), pane()),
+        children.launch((3, 1), (BackendChoice::Reference, said_bytes()), pane()),
         Ok(())
     );
     assert_eq!(delivered(&mut children).len(), 1);
@@ -227,7 +230,7 @@ fn closing_the_test_image_removes_its_file() {
     let program = script(folder.path(), "slow", &body);
     let (mut children, _) = children(program, folder.path());
     assert_eq!(
-        children.launch((1, 1), (BackendChoice::Reference, SAID), pane()),
+        children.launch((1, 1), (BackendChoice::Reference, said_bytes()), pane()),
         Ok(())
     );
     let launch = folder.path().join("images").join("1-1");
@@ -244,7 +247,7 @@ fn closing_the_test_image_removes_its_file() {
     );
     let (mut children, _) = self::children(quick, folder.path());
     assert_eq!(
-        children.launch((2, 1), (BackendChoice::Reference, SAID), pane()),
+        children.launch((2, 1), (BackendChoice::Reference, said_bytes()), pane()),
         Ok(())
     );
     delivered(&mut children);
@@ -281,7 +284,7 @@ fn no_child_outlives_the_editor() {
     let program = script(folder.path(), "long", &body);
     let (mut children, _) = children(program, folder.path());
     assert_eq!(
-        children.launch((1, 1), (BackendChoice::Metal, SAID), pane()),
+        children.launch((1, 1), (BackendChoice::Metal, said_bytes()), pane()),
         Ok(())
     );
     let started = until_within(BOUND, PAUSE, &mut || pid.exists() && args.exists());
@@ -325,7 +328,7 @@ fn the_editor_never_waits_on_a_child() {
         let view = u32::try_from(run).unwrap_or(u32::MAX);
         let started = std::time::Instant::now();
         assert_eq!(
-            children.launch((view, 1), (BackendChoice::Reference, SAID), pane()),
+            children.launch((view, 1), (BackendChoice::Reference, said_bytes()), pane()),
             Ok(())
         );
         *launched = started.elapsed();
@@ -365,7 +368,7 @@ fn the_editor_never_waits_on_a_child() {
     );
     let (mut children, _) = self::children(quick, folder.path());
     assert_eq!(
-        children.launch((2, 1), (BackendChoice::Reference, SAID), pane()),
+        children.launch((2, 1), (BackendChoice::Reference, said_bytes()), pane()),
         Ok(())
     );
     let mut came = None;
@@ -403,7 +406,7 @@ fn the_reference_and_metal_test_images_open_side_by_side() {
         };
         assert!(view.plays(), "{backend:?} plays here");
         assert_eq!(
-            children.launch((view.id, view.launches), (backend, SAID), pane()),
+            children.launch((view.id, view.launches), (backend, said_bytes()), pane()),
             Ok(())
         );
     }
@@ -485,28 +488,38 @@ fn the_words_a_program_said_are_read_past_the_blanks_at_its_end() {
     let folder = TestFolder::new("calibrator-said");
     let path = folder.path().join("said.txt");
     let words = "the device is lost";
-    let blanks = "\n \t".repeat(SAID);
-    let said = format!("{}{words}{blanks}", "x".repeat(SAID));
+    let blanks = "\n \t".repeat(said_bytes());
+    let said = format!("{}{words}{blanks}", "x".repeat(said_bytes()));
     if let Err(error) = std::fs::write(&path, said) {
         panic!("the words of the test are written: {error}");
     }
-    let tail = said_tail(&path, SAID);
+    let tail = said_tail(&path, said_bytes());
     assert!(tail.ends_with(words), "{tail:?}");
-    assert!(tail.len() <= SAID, "{} bytes", tail.len());
+    assert!(tail.len() <= said_bytes(), "{} bytes", tail.len());
     // Blanks alone: nothing said.
     if let Err(error) = std::fs::write(&path, blanks) {
         panic!("the blanks of the test are written: {error}");
     }
-    assert_eq!(said_tail(&path, SAID), "");
+    assert_eq!(said_tail(&path, said_bytes()), "");
 }
 
 /// The fault: a program that ended in failure saying nothing, quoted with a colon and nothing
-/// after it. Its status alone; what it said after its status, when it said something.
+/// after it; a sign of a language not its own. Its status alone; what it said after its status,
+/// behind the sign of the language (a space before the colon in French).
 #[test]
 fn a_program_that_said_nothing_is_quoted_by_its_status_alone() {
-    assert_eq!(ended_words(&"exit status: 1", ""), "exit status: 1");
+    let alone = Failure::about(Failed::Ended, "exit status: 1", "");
     assert_eq!(
-        ended_words(&"exit status: 1", "the device would not open"),
-        "exit status: 1: the device would not open"
+        alone.words(Language::English),
+        "the program ended with a failure (exit status: 1)"
+    );
+    let said = Failure::about(Failed::Ended, "exit status: 1", "the device would not open");
+    assert_eq!(
+        said.words(Language::English),
+        "the program ended with a failure (exit status: 1: the device would not open)"
+    );
+    assert_eq!(
+        said.words(Language::French),
+        "le programme s’est terminé en échec (exit status: 1 : the device would not open)"
     );
 }
