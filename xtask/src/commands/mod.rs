@@ -687,7 +687,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
             let status = envelope_status(&envelope);
             // The error and the field are read in the envelope held here: never a text written
             // then read again, nothing built for them.
-            if status != 0 {
+            if status != exit_status::DONE {
                 let message = envelope.error_text();
                 let message = message
                     .as_deref()
@@ -696,7 +696,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
             }
             match result_text {
                 // The text alone, for a script that passes it on.
-                Some(field) if status == 0 => match envelope.result_text(&field) {
+                Some(field) if status == exit_status::DONE => match envelope.result_text(&field) {
                     Some(text) => writeln!(out, "{text}").map(|()| status),
                     None => {
                         let _written = writeln!(

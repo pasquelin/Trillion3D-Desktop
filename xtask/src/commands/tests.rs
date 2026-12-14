@@ -64,7 +64,7 @@ fn dry_run(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
 /// pass or holds no summary, never an empty text.
 fn planned_summary(tool: &Tool, planned: &Envelope) -> Result<String> {
     let answer = json(&planned.to_json(&tool.registry))?;
-    if envelope_status(planned) != 0 {
+    if envelope_status(planned) != exit_status::DONE {
         return Err(Error::Failed {
             message: format!("the dry run did not pass: {answer}"),
         });
@@ -651,7 +651,7 @@ fn the_conformity_check_answers_its_report() -> Result<()> {
     let passed = answer["result"]["passed"].as_bool();
     assert!(passed.is_some(), "{answer}");
     assert_eq!(
-        envelope_status(&envelope) == 0,
+        envelope_status(&envelope) == exit_status::DONE,
         passed == Some(true),
         "{envelope:?}"
     );

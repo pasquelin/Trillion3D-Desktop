@@ -9,6 +9,7 @@ use std::fmt::{self, Display, Write as _};
 
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::{Map, Value};
+use t3dd_base::CODE_SEPARATOR;
 use t3dd_command::UNTRUSTED_MARK;
 
 use crate::settings::TextMirror;
@@ -113,15 +114,11 @@ pub(crate) fn mirror(
                     let cited = cited_by(error);
                     if cites(message, &cited) {
                         format!(
-                            "{command} {status}: {code}{}{}",
-                            t3dd_base::CODE_SEPARATOR,
+                            "{command} {status}: {code}{CODE_SEPARATOR}{}",
                             Bounded(message)
                         )
                     } else {
-                        format!(
-                            "{command} {status}: {code}{}{message}",
-                            t3dd_base::CODE_SEPARATOR
-                        )
+                        format!("{command} {status}: {code}{CODE_SEPARATOR}{message}")
                     }
                 }
                 None => format!("{command} {status}"),

@@ -9,7 +9,7 @@
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Map, Value};
-use t3dd_base::{MessageTemplate, exit_status};
+use t3dd_base::{ErrorCode, MessageTemplate, exit_status};
 use t3dd_command::grammar::NAME_MIN_SEGMENTS;
 use t3dd_command::{
     CALL_BY_NAME, CatalogCommand, CatalogSchema, CommandError, Status, WrittenEnvelope, codes,
@@ -589,17 +589,20 @@ pub(crate) fn status_of(read: Option<&WrittenEnvelope>) -> u8 {
     }
 }
 
+/// The codes of the link: no host, a link broken, no answer in time, which end the terminal with
+/// the status of the link.
+const LINK_CODES: &[ErrorCode] = &[
+    codes::LINK_INTERRUPTED,
+    codes::TIMEOUT,
+    HOST_NONE,
+    HOST_UNREACHABLE,
+    HOST_AMBIGUOUS,
+];
+
 /// The exit status of a failure of `code`: the status of the link for its codes, else the rule
 /// of every program (`codes::failure_exit_status`).
 pub(crate) fn code_status(code: &str) -> u8 {
-    let link = [
-        codes::LINK_INTERRUPTED,
-        codes::TIMEOUT,
-        HOST_NONE,
-        HOST_UNREACHABLE,
-        HOST_AMBIGUOUS,
-    ];
-    if link.iter().any(|known| known.as_str() == code) {
+    if LINK_CODES.iter().any(|known| known.as_str() == code) {
         exit_status::LINK
     } else {
         codes::failure_exit_status(code)
