@@ -8,14 +8,18 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use t3dd_base::MessageTemplate;
 use t3dd_command::{CommandError, codes};
+use t3dd_reflect::Reflect;
+use t3dd_settings::SettingChoice;
 
 use crate::refusal::refusal;
 
-/// The program the `cli` template runs: the tool, found on the `PATH` of the client.
+/// The program the `cli` template runs: the tool, found on the `PATH` of the client; the default
+/// of `utcp.cli.program`, read by its declaration and by [`UtcpEndpoints::new`].
 pub const PROGRAM: &str = "t3dd";
 
-/// A way of calling a command that a manual can write.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// A way of calling a command that a manual can write; a choice of `utcp.templates`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, SettingChoice, Reflect)]
+#[reflect(name = "utcp.template")]
 pub enum Template {
     /// `t3dd call <name> --args <json>`: runs without a server.
     Cli,

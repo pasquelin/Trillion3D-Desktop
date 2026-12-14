@@ -119,6 +119,36 @@ fn records_are_read_back_in_order_with_their_values() {
     assert_eq!(seen.records[0].channel, Some("test.records.order"));
 }
 
+t3dd_base::error_code!(
+    /// The code the test of the form with a code writes under.
+    CAME_LATE = "test.came_late"
+);
+
+#[test]
+fn a_record_under_a_code_reads_as_its_text_written_whole() {
+    journal!(
+        warn,
+        "test.records.coded",
+        code = CAME_LATE,
+        "{} files late",
+        2_u32
+    );
+    journal!(
+        warn,
+        "test.records.coded",
+        "test.came_late: {} files late",
+        2_u32
+    );
+    settle();
+    let seen = read_channel("test.records.coded");
+    let messages: Vec<&str> = seen
+        .records
+        .iter()
+        .map(|seen| seen.message.as_str())
+        .collect();
+    assert_eq!(messages, ["test.came_late: 2 files late"; 2]);
+}
+
 #[test]
 fn values_are_not_evaluated_when_left_out() {
     static EVALUATED: AtomicU32 = AtomicU32::new(0);

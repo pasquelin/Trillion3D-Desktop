@@ -27,6 +27,10 @@ serde_json = { workspace = true }
 # takes, which are its types.
 t3dd_command = { path = "../crates/t3dd_command" }
 t3dd_base = { path = "../crates/t3dd_base" }
+# The names of the format of a project, each written once by the tooling of a game project: the
+# features of development and of test, the ignore file of git
+# (docs/design/workspace.md, amendment 51).
+t3dd_project = { path = "../crates/t3dd_project" }
 # The source of the maths crate read item by item, for `dev.math_api.check` and
 # `dev.math_usage.measure` (docs/design/core.md §3.11.4); the code of the engine walked as a
 # tree for `dev.hardcoded.check`, by the option `visit`, the one option the tooling adds to the

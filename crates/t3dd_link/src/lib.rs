@@ -13,7 +13,11 @@
 //!   talks to pays nothing per image. The frame rings its doorbell ([`LinkDoorbell`]) by one
 //!   call to the system when envelopes wait.
 //! - **The wire** `t3dd.link.v1` ([`wire`]): a prefix of length, a header of JSON, a body.
-//! - **The client** ([`LinkClient`]): blocking, for the tool and the tests.
+//! - **The client** ([`LinkClient`]): blocking, for the tool and the tests; [`LinkCutter`]
+//!   cuts its connection from another thread, [`answers`] says whether a host announced takes a
+//!   connection.
+//! - **The private folder**: [`make_private`] makes it the user's alone, [`write_private_file`]
+//!   writes a file of it readable by the user alone; the tool `t3dd` writes its own files there.
 //! - **The settings** `link.*` ([`LinkSettings`]).
 //!
 //! The endpoint makes no thread: the module runs [`Endpoint::serve`] on the dedicated thread it
@@ -36,11 +40,14 @@ pub mod wire;
 mod tests;
 
 pub use announce::{AnnouncedTransport, HostAnnouncement};
-pub use client::{ClientAnswer, ClientCall, ClientEnvelope, ClientIdentity, LinkClient};
+pub use client::{
+    ClientAnswer, ClientCall, ClientEnvelope, ClientIdentity, LinkClient, LinkCutter, answers,
+};
 pub use doorbell::LinkDoorbell;
 pub use endpoint::{Endpoint, EndpointHandle, EndpointStatus, HostDescription};
 pub use error::{LinkError, codes};
 pub use module::{LinkModule, MODULE, THREAD_NAME};
+pub use private::{make_private, write_private_file};
 pub use settings::{
     CONNECTIONS_MOST, ENGINE_SUBDIR, LinkClass, LinkScope, LinkSettings, LocalTransport,
     MESSAGE_BYTES_LEAST, MESSAGE_BYTES_MOST, PATH_BYTES_MOST, SOCKET_BUFFER_LEAST,

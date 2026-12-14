@@ -810,11 +810,7 @@ fn on_off(name: &str, value: Option<OsString>) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Fixed (math): the start of the hash FNV-1a of 64 bits.
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    /// Fixed (math): the prime of the hash FNV-1a of 64 bits.
-    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    use t3dd_reflect::shape::Fnv;
 
     #[test]
     fn the_help_joined_from_the_declarations_is_the_help_written_before() {
@@ -829,9 +825,7 @@ mod tests {
         const LEN_BEFORE: usize = 10_354;
         #[cfg(feature = "self-test")]
         const HASH_BEFORE: u64 = 16_005_694_510_421_413_879;
-        let hash = usage().bytes().fold(FNV_OFFSET, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
-        });
+        let hash = Fnv::start().bytes(usage().as_bytes()).value();
         assert_eq!((usage().len(), hash), (LEN_BEFORE, HASH_BEFORE));
         // The share of `--least-presented`, the one default the help writes, is its default.
         let share = format!("(default {})", MeasureSettings::LEAST_PRESENTED_DEFAULT);
