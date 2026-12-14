@@ -11,10 +11,9 @@ use memchr::memmem;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// One candidate reading: its id, the form it reads, and how.
+/// One candidate reading: its id, and how; the form it reads follows from its id.
 pub struct Case {
     pub id: &'static str,
-    pub form: &'static str,
     how: How,
 }
 
@@ -32,42 +31,34 @@ enum How {
 pub const CASES: [Case; forms::READ_CASES.len()] = [
     Case {
         id: forms::READ_CASES[0],
-        form: fields::TOML,
         how: How::Whole(Form::Direct),
     },
     Case {
         id: forms::READ_CASES[1],
-        form: fields::TOML,
         how: How::Blocks(Form::Direct),
     },
     Case {
         id: forms::READ_CASES[2],
-        form: fields::TOML,
         how: How::Whole(Form::ValueEvents),
     },
     Case {
         id: forms::READ_CASES[3],
-        form: fields::TOML,
         how: How::Blocks(Form::ValueEvents),
     },
     Case {
         id: forms::READ_CASES[4],
-        form: fields::TOML,
         how: How::TomlTree,
     },
     Case {
         id: forms::READ_CASES[5],
-        form: fields::JSONL,
         how: How::Jsonl,
     },
     Case {
         id: forms::READ_CASES[6],
-        form: fields::RON,
         how: How::Ron,
     },
     Case {
         id: forms::READ_CASES[7],
-        form: fields::KDL,
         how: How::KdlTree,
     },
 ];
@@ -77,6 +68,11 @@ pub fn case(id: &str) -> Option<&'static Case> {
 }
 
 impl Case {
+    /// The file form it reads.
+    pub fn form(&self) -> &'static str {
+        forms::form_of(self.id)
+    }
+
     /// One reading of `text`.
     pub fn read(
         &self,
@@ -149,11 +145,11 @@ pub fn read(
             .map(|id| case(id).ok_or(format!("unknown case {id}")))
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
-            .filter(|c| !skip.contains(&format!("{}@{n}", c.id)))
+            .filter(|c| !skip.contains(&forms::sized_case(c.id, n)))
             .collect();
         let mut texts: Vec<(&str, String)> = Vec::new();
         for form in FORMS {
-            if chosen.iter().any(|c| c.form == form) {
+            if chosen.iter().any(|c| c.form() == form) {
                 texts.push((form, load(&file(dir, n, form))?));
             }
         }
@@ -166,7 +162,7 @@ pub fn read(
         };
         let mut cases = Vec::new();
         for c in &chosen {
-            let text = text_of(c.form);
+            let text = text_of(c.form());
             let mut blocks = Blocks::default();
             let finder = &finder;
             let expected = &expected;
@@ -194,7 +190,7 @@ pub fn peak(dir: &Path, n: usize, id: &str, chunk: usize) -> Result<Value, Strin
         return Ok(json!({ fields::CASE: id, fields::BYTES: std::hint::black_box(text).len() }));
     }
     let c = case(id).ok_or(format!("unknown case {id}"))?;
-    let text = load(&file(dir, n, c.form))?;
+    let text = load(&file(dir, n, c.form()))?;
     let expected = expected(dir, n)?;
     let sum = c.read(&text, chunk, &mut Blocks::default(), &events::finder());
     if let Some(problem) = sum.differs(&expected, id) {

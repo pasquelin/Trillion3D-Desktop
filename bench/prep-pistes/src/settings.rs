@@ -3,6 +3,7 @@
 //! `bench-runner`'s. A trial has smaller defaults, given second in the table of README.md.
 
 use crate::fields;
+use crate::rate_text::{gcd, rate_parts};
 use bench_runner::{
     Lookup, Stop, known_names_in, setting_text, whole_setting_in, wholes_setting_in,
 };
@@ -54,9 +55,7 @@ const DEFAULT_WASM_RUNNER: &str = "wasmtime run";
 /// A rate as `num/den` or `num`, both whole numbers of one at least, as the timed program reads
 /// it; `(num, den)`.
 pub fn rate(text: &str) -> Option<(u64, u64)> {
-    let (num, den) = text.split_once('/').unwrap_or((text, "1"));
-    let read = |part: &str| part.trim().parse::<u32>().ok().filter(|n| *n >= 1);
-    Some((u64::from(read(num)?), u64::from(read(den)?)))
+    rate_parts(text).map(|(num, den)| (u64::from(num), u64::from(den)))
 }
 
 /// The rate `text` reduced, as a name writes it: `num`, or `num_den` when `den` is not 1 (a file
@@ -64,14 +63,11 @@ pub fn rate(text: &str) -> Option<(u64, u64)> {
 /// `120`). The one reduction of a rate, for the rate of the images and those of the curves; a
 /// text that is no rate (refused by `read` before) is named as written.
 fn rate_name(text: &str) -> String {
-    let Some((num, den)) = rate(text) else {
+    let Some((num, den)) = rate_parts(text) else {
         return text.replace('/', "_");
     };
-    let (mut a, mut b) = (num, den);
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    match (num / a, den / a) {
+    let common = gcd(num, den);
+    match (num / common, den / common) {
         (num, 1) => num.to_string(),
         (num, den) => format!("{num}_{den}"),
     }

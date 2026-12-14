@@ -18,6 +18,7 @@
 //! before it. A case is built only when the launch wants it (`Want`).
 
 use crate::data::{Affine, RAY_LIMIT, RayBoxes, Rng, Trs, frustum, unit64};
+use crate::fields;
 use crate::kernel::{
     Affine16, Kernel, Lanes, Mask, Packed, Soa, Wrong, affine_view, batch, map, map2, plain_view,
 };
@@ -48,9 +49,10 @@ const T3D_NO_INVERSE: &str = "no inverse in any precision: matrix::linear offers
      the cofactor and decompose_trs, not an inverse";
 
 /// The loops, in the order of the demand, with every fact the bench uses about each.
-pub const LOOPS: [Loop; 12] = [
+/// The loops, each named by its place in [`fields::LOOP_NAMES`], the one list of their names.
+pub const LOOPS: [Loop; fields::LOOP_NAMES.len()] = [
     Loop {
-        name: "M1",
+        name: fields::LOOP_NAMES[0],
         item_len: 3,
         decides: false,
         precisions: BOTH,
@@ -62,7 +64,7 @@ pub const LOOPS: [Loop; 12] = [
         )],
     },
     Loop {
-        name: "M2",
+        name: fields::LOOP_NAMES[1],
         item_len: 12,
         decides: false,
         precisions: BOTH,
@@ -75,7 +77,7 @@ pub const LOOPS: [Loop; 12] = [
         ],
     },
     Loop {
-        name: "M3",
+        name: fields::LOOP_NAMES[2],
         item_len: 12,
         decides: false,
         precisions: BOTH,
@@ -88,7 +90,7 @@ pub const LOOPS: [Loop; 12] = [
         ],
     },
     Loop {
-        name: "M4-rotate",
+        name: fields::LOOP_NAMES[3],
         item_len: 3,
         decides: false,
         precisions: BOTH,
@@ -96,7 +98,7 @@ pub const LOOPS: [Loop; 12] = [
         absent: &[(F64, Ultraviolet, NOT_ASKED_UV)],
     },
     Loop {
-        name: "M4-slerp",
+        name: fields::LOOP_NAMES[4],
         item_len: 4,
         decides: false,
         precisions: BOTH,
@@ -114,7 +116,7 @@ pub const LOOPS: [Loop; 12] = [
         ],
     },
     Loop {
-        name: "M5",
+        name: fields::LOOP_NAMES[5],
         item_len: 6,
         decides: false,
         precisions: BOTH,
@@ -126,7 +128,7 @@ pub const LOOPS: [Loop; 12] = [
         ],
     },
     Loop {
-        name: "M6",
+        name: fields::LOOP_NAMES[6],
         item_len: 1,
         decides: true,
         precisions: BOTH,
@@ -138,7 +140,7 @@ pub const LOOPS: [Loop; 12] = [
         ],
     },
     Loop {
-        name: "M7",
+        name: fields::LOOP_NAMES[7],
         item_len: 1,
         decides: true,
         precisions: &[F32],
@@ -146,7 +148,7 @@ pub const LOOPS: [Loop; 12] = [
         absent: &[],
     },
     Loop {
-        name: "M8",
+        name: fields::LOOP_NAMES[8],
         item_len: 3,
         decides: false,
         precisions: BOTH,
@@ -161,7 +163,7 @@ pub const LOOPS: [Loop; 12] = [
         ],
     },
     Loop {
-        name: "M9",
+        name: fields::LOOP_NAMES[9],
         item_len: 3,
         decides: false,
         precisions: &[F64ToF32],
@@ -169,7 +171,7 @@ pub const LOOPS: [Loop; 12] = [
         absent: &[(F64ToF32, Ultraviolet, NOT_ASKED_UV)],
     },
     Loop {
-        name: "M10",
+        name: fields::LOOP_NAMES[10],
         item_len: 12,
         decides: false,
         precisions: BOTH,
@@ -183,7 +185,7 @@ pub const LOOPS: [Loop; 12] = [
         ],
     },
     Loop {
-        name: "M11",
+        name: fields::LOOP_NAMES[11],
         item_len: 12,
         decides: false,
         precisions: BOTH,
@@ -280,13 +282,13 @@ where
 }
 
 fn m1(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M1");
+    let mut rng = Rng::new(seed, fields::M1);
     let m = rng.affine();
     let points: Vec<[f64; 3]> = (0..n).map(|_| rng.point()).collect();
     let (g32, g64, m16, cols) = (a32(&m), a64(&m), m.matrix16(), m.columns());
     let g4 = Mat4::from(g32);
     let single = cols.map(f32s);
-    let (f32_, f64_) = (("M1", F32), ("M1", F64));
+    let (f32_, f64_) = ((fields::M1, F32), (fields::M1, F64));
     vec![
         want.case(
             f32_,
@@ -368,9 +370,9 @@ fn m1(n: usize, seed: u64, want: &Want) -> Vec<Case> {
 // --- M2: N products parent × local ---------------------------------------------------------
 
 fn m2(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M2");
+    let mut rng = Rng::new(seed, fields::M2);
     let pairs: Vec<(Affine, Affine)> = (0..n).map(|_| (rng.affine(), rng.affine())).collect();
-    let (f32_, f64_) = (("M2", F32), ("M2", F64));
+    let (f32_, f64_) = ((fields::M2, F32), (fields::M2, F64));
     vec![
         want.case(f32_, Glam, OneByOne, "Mat4 * Mat4", Offered, || {
             map(
@@ -456,11 +458,11 @@ fn reference_compose_t3d_f32((t, r, s): &([f32; 3], [f32; 4], [f32; 3])) -> Affi
 }
 
 fn m3(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M3");
+    let mut rng = Rng::new(seed, fields::M3);
     let trs: Vec<Trs> = (0..n).map(|_| rng.trs()).collect();
     vec![
         want.case(
-            ("M3", F32),
+            (fields::M3, F32),
             Glam,
             OneByOne,
             "Affine3A::from_scale_rotation_translation",
@@ -474,7 +476,7 @@ fn m3(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M3", F32),
+            (fields::M3, F32),
             Trillion3d,
             OneByOne,
             "rotation::rotation_matrix, columns scaled, translation written",
@@ -487,7 +489,7 @@ fn m3(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M3", F64),
+            (fields::M3, F64),
             Glam,
             OneByOne,
             "DAffine3::from_scale_rotation_translation",
@@ -500,7 +502,7 @@ fn m3(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M3", F64),
+            (fields::M3, F64),
             Trillion3d,
             OneByOne,
             "matrix::compose_trs",
@@ -551,11 +553,11 @@ where
 }
 
 fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M4-rotate");
+    let mut rng = Rng::new(seed, fields::M4_ROTATE);
     let pairs: Vec<([f64; 4], [f64; 3])> = (0..n)
         .map(|_| (rng.unit_quaternion(), rng.point()))
         .collect();
-    let (f32_, f64_) = (("M4-rotate", F32), ("M4-rotate", F64));
+    let (f32_, f64_) = ((fields::M4_ROTATE, F32), (fields::M4_ROTATE, F64));
     vec![
         want.case(f32_, Glam, OneByOne, "Quat * Vec3A", Offered, || {
             map(all(&pairs, |(q, v)| (q32(q), v3a(v))), |(q, v)| *q * *v)
@@ -668,14 +670,14 @@ fn reference_slerp_t3d((a, b): &([f64; 4], [f64; 4]), w: &f64) -> [f64; 4] {
 }
 
 fn m4_slerp(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M4-slerp");
+    let mut rng = Rng::new(seed, fields::M4_SLERP);
     let input: Vec<([f64; 4], [f64; 4], f64)> = (0..n)
         .map(|_| (rng.unit_quaternion(), rng.unit_quaternion(), rng.weight()))
         .collect();
     let weights: Vec<f64> = all(&input, |x| x.2);
     vec![
         want.case(
-            ("M4-slerp", F32),
+            (fields::M4_SLERP, F32),
             Glam,
             OneByOne,
             "Quat::slerp",
@@ -689,7 +691,7 @@ fn m4_slerp(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M4-slerp", F64),
+            (fields::M4_SLERP, F64),
             Glam,
             OneByOne,
             "DQuat::slerp",
@@ -703,7 +705,7 @@ fn m4_slerp(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M4-slerp", F64),
+            (fields::M4_SLERP, F64),
             Trillion3d,
             OneByOne,
             "slerp_arc + slerp_weights + weighted_sum",
@@ -776,11 +778,11 @@ fn reference_box_soa((lo, hi, c): &BoxesSoa) -> Soa<f32x4, 6> {
 }
 
 fn m5(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M5");
+    let mut rng = Rng::new(seed, fields::M5);
     let input: Vec<([[f64; 3]; 2], Affine)> = (0..n).map(|_| (rng.aabb(), rng.affine())).collect();
     vec![
         want.case(
-            ("M5", F32),
+            (fields::M5, F32),
             Glam,
             OneByOne,
             "reference_box_f32 (Vec3A, Mat3A::abs)",
@@ -793,7 +795,7 @@ fn m5(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M5", F32),
+            (fields::M5, F32),
             Trillion3d,
             OneByOne,
             "vecn::weighted_sum of the columns and of their abs",
@@ -806,7 +808,7 @@ fn m5(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M5", F32),
+            (fields::M5, F32),
             Wide,
             SoaLayout,
             "f32x4 SoA, 4 boxes",
@@ -833,7 +835,7 @@ fn m5(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M5", F64),
+            (fields::M5, F64),
             Glam,
             OneByOne,
             "reference_box_f64 (DVec3, DMat3::abs)",
@@ -846,7 +848,7 @@ fn m5(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M5", F64),
+            (fields::M5, F64),
             Trillion3d,
             OneByOne,
             "box_transform::box_transform_batch",
@@ -963,11 +965,11 @@ fn ray_t3d(r: &RayBoxes) -> [bool; 4] {
 }
 
 fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M6");
+    let mut rng = Rng::new(seed, fields::M6);
     let rays: Vec<RayBoxes> = (0..n / 4).map(|_| rng.ray_boxes()).collect();
     vec![
         want.case(
-            ("M6", F32),
+            (fields::M6, F32),
             Glam,
             OneByOne,
             "reference_slab_f32 (Vec3A)",
@@ -981,7 +983,7 @@ fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M6", F32),
+            (fields::M6, F32),
             Trillion3d,
             OneByOne,
             "vecn::sub, the standard library's min and max",
@@ -998,7 +1000,7 @@ fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M6", F32),
+            (fields::M6, F32),
             Wide,
             SoaLayout,
             "f32x4 SoA, 4 boxes per ray",
@@ -1015,7 +1017,7 @@ fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M6", F64),
+            (fields::M6, F64),
             Glam,
             OneByOne,
             "reference_slab_f64 (DVec3)",
@@ -1029,7 +1031,7 @@ fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M6", F64),
+            (fields::M6, F64),
             Trillion3d,
             OneByOne,
             "ray_box::ray_aabb",
@@ -1077,12 +1079,12 @@ where
 }
 
 fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M7");
+    let mut rng = Rng::new(seed, fields::M7);
     let spheres: Vec<[f64; 4]> = (0..n).map(|_| rng.sphere()).collect();
     let planes = frustum().map(|p| ([p[0], p[1], p[2], 1.0], p[3]));
     vec![
         want.case(
-            ("M7", F32),
+            (fields::M7, F32),
             Glam,
             OneByOne,
             "Vec4::dot, the least margin",
@@ -1097,7 +1099,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M7", F32),
+            (fields::M7, F32),
             Trillion3d,
             OneByOne,
             DOT_LEAST_MARGIN,
@@ -1112,7 +1114,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M7", F32),
+            (fields::M7, F32),
             Wide,
             SoaLayout,
             "f32x4 SoA",
@@ -1126,7 +1128,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M7", F32),
+            (fields::M7, F32),
             Wide,
             SoaLayout,
             "f32x8 SoA",
@@ -1140,7 +1142,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M7", F32),
+            (fields::M7, F32),
             Ultraviolet,
             SoaLayout,
             "Vec3x8::dot SoA",
@@ -1166,7 +1168,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.reference(
-            ("M7", F64),
+            (fields::M7, F64),
             Trillion3d,
             DOT_LEAST_MARGIN,
             Reference(3),
@@ -1207,9 +1209,9 @@ where
 }
 
 fn m8(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M8");
+    let mut rng = Rng::new(seed, fields::M8);
     let vectors: Vec<[f64; 3]> = (0..n).map(|_| rng.vector()).collect();
-    let (f32_, f64_) = (("M8", F32), ("M8", F64));
+    let (f32_, f64_) = ((fields::M8, F32), (fields::M8, F64));
     vec![
         want.case(f32_, Glam, OneByOne, "Vec3A::normalize", Offered, || {
             map(all(&vectors, v3a), |v| v.normalize())
@@ -1255,10 +1257,10 @@ fn m8(n: usize, seed: u64, want: &Want) -> Vec<Case> {
 // --- M9: N world positions brought to single precision around the camera --------------------
 
 fn m9(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M9");
+    let mut rng = Rng::new(seed, fields::M9);
     let camera = rng.camera();
     let positions: Vec<[f64; 3]> = (0..n).map(|_| rng.world_position(camera)).collect();
-    let at = ("M9", F64ToF32);
+    let at = (fields::M9, F64ToF32);
     vec![
         want.case(
             at,
@@ -1336,14 +1338,14 @@ fn reference_interpolate_t3d(
 }
 
 fn m10(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M10");
+    let mut rng = Rng::new(seed, fields::M10);
     let input: Vec<(Trs, Trs, f64)> = (0..n)
         .map(|_| (rng.trs(), rng.trs(), rng.weight()))
         .collect();
     let rest = |(a, b, w): &(Trs, Trs, f64)| ([a.t, a.s, b.t, b.s], *w);
     vec![
         want.case(
-            ("M10", F32),
+            (fields::M10, F32),
             Glam,
             OneByOne,
             "Vec3::lerp, Quat::slerp, Affine3A::from_scale_rotation_translation",
@@ -1360,7 +1362,7 @@ fn m10(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M10", F64),
+            (fields::M10, F64),
             Glam,
             OneByOne,
             "DVec3::lerp, DQuat::slerp, DAffine3::from_scale_rotation_translation",
@@ -1377,7 +1379,7 @@ fn m10(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(
-            ("M10", F64),
+            (fields::M10, F64),
             Trillion3d,
             OneByOne,
             "vecn::lerp, the slerp of M4-slerp, matrix::compose_trs",
@@ -1396,11 +1398,11 @@ fn m10(n: usize, seed: u64, want: &Want) -> Vec<Case> {
 // --- M11: N inverses of affine transforms ----------------------------------------------------
 
 fn m11(n: usize, seed: u64, want: &Want) -> Vec<Case> {
-    let mut rng = Rng::new(seed, "M11");
+    let mut rng = Rng::new(seed, fields::M11);
     let mats: Vec<Affine> = (0..n).map(|_| rng.affine()).collect();
     vec![
         want.case(
-            ("M11", F32),
+            (fields::M11, F32),
             Glam,
             OneByOne,
             "Affine3A::inverse",
@@ -1408,7 +1410,7 @@ fn m11(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             || map(all(&mats, a32), |m| m.inverse()),
         ),
         want.case(
-            ("M11", F64),
+            (fields::M11, F64),
             Glam,
             OneByOne,
             "DAffine3::inverse",
@@ -1421,6 +1423,12 @@ fn m11(n: usize, seed: u64, want: &Want) -> Vec<Case> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_loop_is_named_in_the_order_of_the_one_list_of_names() {
+        let names: Vec<&str> = LOOPS.iter().map(|lp| lp.name).collect();
+        assert_eq!(names, fields::LOOP_NAMES);
+    }
     use crate::model::Timed;
 
     const EVERYTHING: Want = Want {

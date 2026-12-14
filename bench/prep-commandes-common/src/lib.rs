@@ -131,7 +131,10 @@ pub fn target_flags_config(target: &str, cpu: Option<&str>, more: &[&str]) -> St
     flags.extend(more.iter().map(|f| format!("\"{f}\"")));
     // The host quoted, as `CpuLevel::rustflags_config` writes it: a host with a dot in its name
     // stays one key.
-    format!("target.\"{target}\".rustflags=[{}]", flags.join(","))
+    format!(
+        "target.\"{target}\".rustflags=[{}]",
+        flags.join(bench_runner::LIST_SEPARATOR)
+    )
 }
 
 /// The feature of a measured program that counts its allocations (`prep-commandes-probe`).

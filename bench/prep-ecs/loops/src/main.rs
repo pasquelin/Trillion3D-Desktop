@@ -140,18 +140,18 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
     let mut out: Vec<Group> = Vec::new();
     for part in &parts {
         match part.as_str() {
-            "A1" | "A2" => {
-                let (op, shape): (&'static str, Shape) = if part == "A1" {
-                    ("A1", Shape::Moving)
+            fields::A1 | fields::A2 => {
+                let (op, shape): (&'static str, Shape) = if part == fields::A1 {
+                    (fields::A1, Shape::Moving)
                 } else {
-                    ("A2", Shape::Tagged)
+                    (fields::A2, Shape::Tagged)
                 };
                 for &n in &sizes {
                     out.push((
                         format!("{op} n={n}"),
                         Box::new(move || {
                             part_a::integration_cases(
-                                "A",
+                                fields::A,
                                 op,
                                 &Population::draw(n, seed, op),
                                 shape,
@@ -173,14 +173,14 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            "A3" => {
+            fields::A3 => {
                 for &n in &sizes {
                     out.push((
                         format!("A3 n={n}"),
                         Box::new(move || {
                             part_a::read_cases(
-                                "A",
-                                &Population::draw(n, seed, "A3"),
+                                fields::A,
+                                &Population::draw(n, seed, fields::A3),
                                 seed,
                                 default_rule,
                                 "",
@@ -190,15 +190,15 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            "A4" => {
+            fields::A4 => {
                 let fraction = p.number(fields::A4_FRACTION)?;
                 for &n in &sizes {
                     out.push((
                         format!("A4 n={n}"),
                         Box::new(move || {
                             part_a::change_cases(
-                                "A",
-                                &Population::draw(n, seed, "A4"),
+                                fields::A,
+                                &Population::draw(n, seed, fields::A4),
                                 fraction,
                                 seed,
                                 default_rule,
@@ -209,14 +209,14 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            "A5" => {
+            fields::A5 => {
                 let churn = p.count(fields::A5_CHURN)?;
                 for &n in &sizes {
                     out.push((
                         format!("A5 n={n}"),
                         Box::new(move || {
                             part_a::lifecycle_cases(
-                                &Population::draw(n, seed, "A5"),
+                                &Population::draw(n, seed, fields::A5),
                                 churn,
                                 seed,
                                 default_rule,
@@ -225,14 +225,14 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            "A6" => {
+            fields::A6 => {
                 let n = p.count(fields::A6_N)?;
                 for fraction in p.numbers(fields::A6_FRACTIONS)? {
                     out.push((
                         format!("A6 n={n} written={fraction}"),
                         Box::new(move || {
                             part_a::change_detection_cases(
-                                &Population::draw(n, seed, "A6"),
+                                &Population::draw(n, seed, fields::A6),
                                 fraction,
                                 seed,
                                 default_rule,
@@ -241,7 +241,7 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            "A7" => {
+            fields::A7 => {
                 let threads = p.count(fields::THREADS)?;
                 let bevy_classes = part_a7::size_bevy_pool(threads)?;
                 for n in p.counts(fields::A7_SIZES)? {
@@ -250,7 +250,7 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                         format!("A7 n={n} threads={threads}"),
                         Box::new(move || {
                             part_a7::cases(
-                                &Population::draw(n, seed, "A1"),
+                                &Population::draw(n, seed, fields::A1),
                                 threads,
                                 default_rule,
                                 &bevy_classes,
@@ -259,11 +259,11 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            "B1" => {
+            fields::B1 => {
                 let n = p.count(fields::B_N)?;
                 let fraction = p.number(fields::A4_FRACTION)?;
                 let b1_sizes = chunk_sizes(p, fields::B1_CHUNKS)?;
-                for op in ["A1", "A2", "A3", "A4"] {
+                for op in [fields::A1, fields::A2, fields::A3, fields::A4] {
                     let sizes = b1_sizes.clone();
                     out.push((
                         format!("B1 {op} n={n}"),
@@ -271,7 +271,7 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            "B2" => {
+            fields::B2 => {
                 let n = p.count(fields::B_N)?;
                 for fraction in p.numbers(fields::B2_FRACTIONS)? {
                     out.push((
@@ -280,7 +280,7 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            "C" => {
+            fields::C => {
                 let c_sizes = p.counts(fields::C_SIZES)?;
                 let point = p.numbers(fields::C2_POINT)?;
                 let near = part_c::Near {
@@ -288,7 +288,7 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                         .map_err(|_| "c2_point: three coordinates are required")?,
                     radius: p.number(fields::C2_RADIUS)?,
                 };
-                for op in ["C1", "C2", "C3"] {
+                for op in [fields::C1, fields::C2, fields::C3] {
                     for &n in &c_sizes {
                         out.push((
                             format!("{op} n={n}"),
@@ -297,7 +297,7 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     }
                 }
             }
-            "E" => {
+            fields::E => {
                 let n = p.count(fields::B_N)?;
                 let threads = p.count(fields::E_THREADS)?;
                 let batches = p.counts(fields::E_BATCHES)?;
@@ -311,7 +311,7 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            "F" => {
+            fields::F => {
                 // One thread, then the threads asked (once when they are one).
                 let mut threads = vec![1, p.count(fields::F_THREADS)?];
                 threads.dedup();
@@ -445,25 +445,25 @@ const T1B_LIKE_T1: &str = "structural changes take a store exclusive and reach i
 /// The cells of the coverage with no case, and why.
 const ABSENT: &[(&str, &str, &str)] = &[
     (
-        "A4",
+        fields::A4,
         fields::T0,
         "one archetype and no structure: nothing to add or remove",
     ),
     (
-        "A5",
+        fields::A5,
         fields::T0,
         "one archetype and no handles: nothing to create or destroy but a push",
     ),
-    ("A6", fields::T0, "no change detection"),
-    ("A4", fields::T1B, T1B_LIKE_T1),
-    ("A5", fields::T1B, T1B_LIKE_T1),
+    (fields::A6, fields::T0, "no change detection"),
+    (fields::A4, fields::T1B, T1B_LIKE_T1),
+    (fields::A5, fields::T1B, T1B_LIKE_T1),
     (
-        "A6",
+        fields::A6,
         fields::T1B,
         "the same marks as T1; the reader takes the store shared once",
     ),
     (
-        "A7",
+        fields::A7,
         "hecs, on our workers (`loops/src/pool.rs`)",
         "a `'static` task cannot hold a batch of `iter_batched` (it borrows the query); the form of the switch on persistent workers is measured on a pool of its own (`iter-batched-pool`, a `bevy_tasks::TaskPool` apart), and by the queries on `&World` in A1 to A3",
     ),
@@ -473,7 +473,7 @@ const ABSENT: &[(&str, &str, &str)] = &[
         "a segment is one `Vec`, a chunk a range of it whose length is known at run time: a borrow checked at run time per chunk would need a cell over a part of one allocation (`AtomicRefCell` holds a whole value: over a `Vec`, one borrow per segment, not per chunk); safe Rust gives it only with a form per chunk size (a segment `Box<[AtomicRefCell<[T; R]>]>`, `R` the rows of a chunk as a constant), nine possible sizes by default, from 64 to 16 384 rows; not made: T1-B keeps one allocation per chunk, and Q-ECS10 reads it against T1 in the same arrangement",
     ),
     (
-        "B1",
+        fields::B1,
         "t1, slices-raw-segmented at no-chunks",
         "a column without chunks is one Vec already: nothing to arrange by segments",
     ),
@@ -486,7 +486,7 @@ const ABSENT: &[(&str, &str, &str)] = &[
 
 fn timed(p: &ParamsReader) -> Result<(Value, bool), String> {
     // In A7, the calling thread poses the class before any thread is made.
-    let parallel = p.texts(fields::PARTS)?.iter().any(|x| x == "A7");
+    let parallel = p.texts(fields::PARTS)?.iter().any(|x| x == fields::A7);
     let calling_thread = class::calling_thread(parallel);
     let mut records = Vec::new();
     let mut passed = true;

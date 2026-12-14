@@ -27,6 +27,9 @@
 #[path = "../timed/src/fields.rs"]
 mod fields;
 mod machine;
+// The reading of a rate, one file for both.
+#[path = "../timed/src/rate_text.rs"]
+mod rate_text;
 mod rules;
 mod settings;
 

@@ -41,15 +41,15 @@ enum Form {
 /// A form by its name: `W1`, `W2`, `W3-<margin in µs>`, `W4-default`, `W4-spin-hint`.
 fn form(id: &str) -> Result<Form, String> {
     match id {
-        "W1" => Ok(Form::Park),
-        "W2" => Ok(Form::Sleep),
-        "W4-default" => Ok(Form::SpinSleep(SpinSleeper::default())),
-        "W4-spin-hint" => Ok(Form::SpinSleep(
+        fields::W1 => Ok(Form::Park),
+        fields::W2 => Ok(Form::Sleep),
+        fields::W4_DEFAULT => Ok(Form::SpinSleep(SpinSleeper::default())),
+        fields::W4_SPIN_HINT => Ok(Form::SpinSleep(
             SpinSleeper::default().with_spin_strategy(SpinStrategy::SpinLoopHint),
         )),
         _ => {
             let margin_us: u64 = id
-                .strip_prefix("W3-")
+                .strip_prefix(fields::W3)
                 .and_then(|m| m.parse().ok())
                 .ok_or_else(|| bench_runner::unknown(fields::FORM, id))?;
             Ok(Form::ParkThenSpin {

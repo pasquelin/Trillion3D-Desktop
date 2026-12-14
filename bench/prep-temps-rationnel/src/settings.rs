@@ -381,7 +381,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     )?;
     let families = covered(
         "T3DD_PREP_TEMPS_T1_FAMILIES",
-        &FAMILIES.join(","),
+        &FAMILIES.join(bench_runner::LIST_SEPARATOR),
         one_of(&FAMILIES),
         "t1families",
         &mut t1_coverage,

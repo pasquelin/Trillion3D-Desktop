@@ -5,6 +5,7 @@
 use crate::data::{self, Rng, Scene};
 use crate::events;
 use crate::fields;
+use crate::forms;
 use bench_runner::timing::{self, Protocol, Timed};
 use serde_json::{Value, json};
 use std::fmt::{Debug, Display, Write as _};
@@ -465,7 +466,7 @@ pub fn whole_file(scene: &Scene, p: Protocol) -> Result<Value, String> {
     for (name, out) in WRITERS.iter().zip(outputs.iter_mut()) {
         let mut floats = writer(name).ok_or("unknown formatter")?;
         let order = &order;
-        cases.push(Timed::new(format!("toml-file/{name}"), move || {
+        cases.push(Timed::new(forms::toml_file_case(name), move || {
             out.clear();
             data::write_toml(scene, order, None, floats.as_mut(), out);
             Ok(())

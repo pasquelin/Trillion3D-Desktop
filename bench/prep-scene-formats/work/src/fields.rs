@@ -77,3 +77,7 @@ pub const ZMIJ: &str = "zmij";
 pub const ANY_FINITE: &str = "any-finite";
 pub const STD_DEBUG: &str = "std-debug";
 pub const STD_DISPLAY: &str = "std-display";
+
+// The other names both sides write, each held by a constant of its own name in capitals.
+pub const FULL_FOLDER: &str = "full+folder";
+pub const ONCE_FOLDER: &str = "once+folder";

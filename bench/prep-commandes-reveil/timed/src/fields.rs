@@ -56,3 +56,11 @@ pub const MAX_CONNECTIONS: &str = "max-connections";
 pub const POLL_INTERVAL_US: &str = "poll-interval-us";
 pub const SETTLE_SECONDS: &str = "settle-seconds";
 pub const WAKER_CLASS_OPTION: &str = "waker-class";
+
+// The other names both sides write, each held by a constant of its own name in capitals.
+pub const A1: &str = "A1";
+pub const B1: &str = "B1";
+pub const C1: &str = "C1";
+pub const C2: &str = "C2";
+pub const C3: &str = "C3";
+pub const T_WORD: &str = "T";

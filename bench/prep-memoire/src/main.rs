@@ -71,12 +71,19 @@ struct Variant {
     mimalloc_major: Option<u32>,
 }
 
-const ALLOCATOR_PARTS: &[&str] = &["A1", "A2", "A3", "A4", "A5", "A6"];
-const COUNTING_PARTS: &[&str] = &["A1", "B", "D2", "E"];
+const ALLOCATOR_PARTS: &[&str] = &[
+    fields::A1,
+    fields::A2,
+    fields::A3,
+    fields::A4,
+    fields::A5,
+    fields::A6,
+];
+const COUNTING_PARTS: &[&str] = &[fields::A1, fields::B, fields::D2, fields::E];
 /// `cap` counts the bytes of the whole process from its very first allocation: its build also
 /// reads A6 in fresh processes, where the loads publish what Rust's start-up allocated before
 /// `main` (`bytes_allocated_before_main`).
-const COUNT_CAP_PARTS: &[&str] = &["A1", "A6", "B", "D2", "E"];
+const COUNT_CAP_PARTS: &[&str] = &[fields::A1, fields::A6, fields::B, fields::D2, fields::E];
 
 const VARIANTS: [Variant; 8] = [
     Variant {
@@ -91,7 +98,18 @@ const VARIANTS: [Variant; 8] = [
         name: fields::MIMALLOC3,
         feature: fields::MIMALLOC3,
         parts: &[
-            "A1", "A2", "A3", "A4", "A5", "A6", "B", "C", "D1", "D2", "F", "G",
+            fields::A1,
+            fields::A2,
+            fields::A3,
+            fields::A4,
+            fields::A5,
+            fields::A6,
+            fields::B,
+            fields::C,
+            fields::D1,
+            fields::D2,
+            fields::F,
+            fields::G,
         ],
         counting: false,
         counting_a1: true,
@@ -149,7 +167,19 @@ const VARIANTS: [Variant; 8] = [
 
 /// Every part, in the order of the demand.
 const ALL_PARTS: [&str; 13] = [
-    "A1", "A2", "A3", "A4", "A5", "A6", "B", "C", "D1", "D2", "E", "F", "G",
+    fields::A1,
+    fields::A2,
+    fields::A3,
+    fields::A4,
+    fields::A5,
+    fields::A6,
+    fields::B,
+    fields::C,
+    fields::D1,
+    fields::D2,
+    fields::E,
+    fields::F,
+    fields::G,
 ];
 
 /// The modes of A5: the process sleeps between its readings, or keeps allocating a little.
@@ -165,11 +195,11 @@ const COMPLEMENT_RETURN: &str = "q-a3-bis";
 const COMPLEMENTS: [&str; 2] = [COMPLEMENT_VERSIONS, COMPLEMENT_RETURN];
 /// The builds of complement 1, and its parts (A6 is read in every process of A5).
 const VERSIONS_VARIANTS: [&str; 2] = [fields::MIMALLOC3, fields::MIMALLOC2];
-const VERSIONS_PARTS: [&str; 3] = ["A1", "A2", "A5"];
+const VERSIONS_PARTS: [&str; 3] = [fields::A1, fields::A2, fields::A5];
 /// The build of complement 2, its parts, and its modes of A5, in the order of question 11 of
 /// `core.md` (the delay at zero first, then the nudge).
 const RETURN_VARIANT: &str = fields::MIMALLOC3;
-const RETURN_PARTS: [&str; 3] = ["A3", "A4", "A5"];
+const RETURN_PARTS: [&str; 3] = [fields::A3, fields::A4, fields::A5];
 const RETURN_MODES: [&str; 2] = [fields::PURGE_ZERO, fields::NUDGE];
 /// Every mode of A5 a run may hold, for the names it writes.
 const ALL_A5_MODES: [&str; 4] = [
@@ -194,9 +224,17 @@ const COMPLEMENTS_OUTPUT: &str = bench_runner::result_file!("P1", "-suite");
 const PURGE_ZERO_CANDIDATE: &str = "mimalloc3-purge-zero";
 
 /// The parts of A that a launch of the allocators runs together, the same in every build.
-const ALLOCATOR_LOADS: [&str; 4] = ["A1", "A2", "A3", "A4"];
+const ALLOCATOR_LOADS: [&str; 4] = [fields::A1, fields::A2, fields::A3, fields::A4];
 /// The parts run together in a launch of their own, besides A, in the builds that have them.
-const OTHER_PARTS: [&str; 7] = ["B", "C", "D1", "D2", "E", "F", "G"];
+const OTHER_PARTS: [&str; 7] = [
+    fields::B,
+    fields::C,
+    fields::D1,
+    fields::D2,
+    fields::E,
+    fields::F,
+    fields::G,
+];
 
 /// The folder of the loads, relative to the root, and the build folders relative to it: one
 /// target folder per build (`<BUILD_FOLDER>/<build>`, which holds its program), over one build
@@ -1052,7 +1090,15 @@ fn check_complements(p: &Params, trial: bool) -> Result<(), Stop> {
 }
 
 /// The parts that take a share of the samples per case ([`check_floors`]).
-const SAMPLED_PARTS: &[&str] = &["A1", "A2", "C", "D1", "D2", "F", "G"];
+const SAMPLED_PARTS: &[&str] = &[
+    fields::A1,
+    fields::A2,
+    fields::C,
+    fields::D1,
+    fields::D2,
+    fields::F,
+    fields::G,
+];
 
 /// The least values of the totals split between launches, rounds, processes and threads, each
 /// checked only when a part it concerns runs (a build chosen runs a part chosen).
@@ -1066,7 +1112,7 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     let runs_b = |counting: bool| {
         p.variants
             .iter()
-            .any(|v| v.counting == counting && p.runs(v, "B"))
+            .any(|v| v.counting == counting && p.runs(v, fields::B))
     };
     // The least samples of a measure and of a trial; they hold too for the fresh processes of A5
     // and of the monotony of D1, each of which gives one sample.
@@ -1074,11 +1120,15 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     // Each of them gives one sample per case, or per process.
     for (variable, key, parts) in [
         (SAMPLES_VAR, "samples_total", SAMPLED_PARTS),
-        (A5_PROCESSES_VAR, "a5_processes", &["A5", "A6"][..]),
+        (
+            A5_PROCESSES_VAR,
+            "a5_processes",
+            &[fields::A5, fields::A6][..],
+        ),
         (
             D1_MONOTONY_PROCESSES_VAR,
             "d1_monotony_processes",
-            &["D1"][..],
+            &[fields::D1][..],
         ),
     ] {
         if runs_any(parts) && p.whole(key) < least_samples {
@@ -1103,7 +1153,7 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
             A3_CYCLES_VAR,
             fields::A3_CYCLES,
             runs_rounds,
-            runs_any(&["A3", "A4"]),
+            runs_any(&[fields::A3, fields::A4]),
         ),
         (B_FRAMES_VAR, fields::B_FRAMES, runs_rounds, runs_b(false)),
         (
@@ -1116,19 +1166,19 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
             A5_PROCESSES_VAR,
             "a5_processes",
             runs,
-            runs_any(&["A5", "A6"]),
+            runs_any(&[fields::A5, fields::A6]),
         ),
         (
             D1_MONOTONY_PROCESSES_VAR,
             "d1_monotony_processes",
             runs,
-            runs_any(&["D1"]),
+            runs_any(&[fields::D1]),
         ),
         (
             D1_MONOTONY_CALLS_VAR,
             fields::D1_MONOTONY_CALLS,
             p.whole("d1_monotony_processes") * p.whole(fields::D1_MONOTONY_THREADS),
-            runs_any(&["D1"]),
+            runs_any(&[fields::D1]),
         ),
     ] {
         if concerned && p.whole(key) < least {
@@ -1239,7 +1289,7 @@ fn described_sizes(p: &Params) -> String {
         .collect();
     sizes.sort_unstable();
     sizes.dedup();
-    bench_runner::joined(&sizes, ",")
+    bench_runner::joined(&sizes, bench_runner::LIST_SEPARATOR)
 }
 
 /// The sets of the loads of A (`a_set` in a launch's parameters, `set` in a case's): the launch
@@ -1312,7 +1362,7 @@ fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
     let runs = p.whole("runs");
     // The parts of a complement but A5, which runs in fresh processes of its own.
     let loads = |parts: &[&'static str]| -> Vec<&'static str> {
-        parts.iter().copied().filter(|&x| x != "A5").collect()
+        parts.iter().copied().filter(|&x| x != fields::A5).collect()
     };
     let mut out = Vec::new();
     for &variant in &p.variants {
@@ -1348,7 +1398,7 @@ fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
             for &mode in &modes {
                 let mut l = launch(
                     format!("a5-{mode}-{i}"),
-                    vec!["A5"],
+                    vec![fields::A5],
                     true,
                     mode == fields::PURGE_ZERO,
                 );
@@ -1388,10 +1438,10 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
                 out.push(launch("allocators".into(), parts, SET_ALLOCATORS, false));
             }
         }
-        if variant.counting_a1 && p.runs(variant, "A1") {
+        if variant.counting_a1 && p.runs(variant, fields::A1) {
             out.push(launch(
                 "counting-a1".into(),
-                vec!["A1"],
+                vec![fields::A1],
                 SET_COUNTING,
                 false,
             ));
@@ -1400,7 +1450,7 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
         if !others.is_empty() {
             out.push(launch(fields::PARTS.into(), others, SET_ALLOCATORS, false));
         }
-        if p.runs(variant, "D1") {
+        if p.runs(variant, fields::D1) {
             let total = p.whole("d1_monotony_processes");
             let first: u64 = (0..run)
                 .map(|r| bench_runner::share_of_run(total, runs, r))
@@ -1408,7 +1458,7 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
             for i in 0..bench_runner::share_of_run(total, runs, run) {
                 let mut l = launch(
                     format!("d1-monotony-{i}"),
-                    vec!["D1-monotony"],
+                    vec![fields::D1_MONOTONY],
                     SET_ALLOCATORS,
                     true,
                 );
@@ -1416,23 +1466,37 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
                 out.push(l);
             }
         }
-        if variant.parts.contains(&"A5") && (p.has("A5") || p.has("A6")) {
+        if variant.parts.contains(&fields::A5) && (p.has(fields::A5) || p.has(fields::A6)) {
             for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
-                if p.has("A5") {
+                if p.has(fields::A5) {
                     for &mode in &p.a5_modes {
-                        let mut l =
-                            launch(format!("a5-{mode}-{i}"), vec!["A5"], SET_ALLOCATORS, true);
+                        let mut l = launch(
+                            format!("a5-{mode}-{i}"),
+                            vec![fields::A5],
+                            SET_ALLOCATORS,
+                            true,
+                        );
                         l.mode = mode;
                         out.push(l);
                     }
                 } else {
-                    out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
+                    out.push(launch(
+                        format!("a6-{i}"),
+                        vec![fields::A6],
+                        SET_ALLOCATORS,
+                        true,
+                    ));
                 }
             }
-        } else if p.runs(variant, "A6") {
+        } else if p.runs(variant, fields::A6) {
             // A build without A5 (`count-cap`): A6 alone, in fresh processes.
             for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
-                out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
+                out.push(launch(
+                    format!("a6-{i}"),
+                    vec![fields::A6],
+                    SET_ALLOCATORS,
+                    true,
+                ));
             }
         }
     }
@@ -1508,7 +1572,7 @@ impl Bench for PrepMemoire {
             "a5_modes_by_build".into(),
             p.variants
                 .iter()
-                .filter(|v| v.parts.contains(&"A5") && p.has("A5"))
+                .filter(|v| v.parts.contains(&fields::A5) && p.has(fields::A5))
                 .map(|v| (v.name.to_owned(), json!(p.modes_of(v))))
                 .collect::<Map<String, Value>>()
                 .into(),
@@ -1579,11 +1643,11 @@ impl Bench for PrepMemoire {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let reads_pressure = p.has("D2");
+        let reads_pressure = p.has(fields::D2);
         // The builds whose launches run B or G, which align what each thread writes.
         let aligned: Vec<&str> = variants
             .iter()
-            .filter(|v| p.runs(v, "B") || p.runs(v, "G"))
+            .filter(|v| p.runs(v, fields::B) || p.runs(v, fields::G))
             .map(|v| v.name)
             .collect();
         for variant in variants {
@@ -1597,9 +1661,9 @@ impl Bench for PrepMemoire {
                 program: &program(root, variant),
                 describe: &[
                     bench_runner::DESCRIBE_OPTION,
-                    "--sizes",
+                    fields::SIZES_OPTION,
                     &sizes,
-                    "--sysctl",
+                    fields::SYSCTL_OPTION,
                     &sysctl,
                 ],
             }
@@ -1616,7 +1680,7 @@ impl Bench for PrepMemoire {
             }
             // A pressure reading that fails would stop D2 after the other parts: refused here.
             if reads_pressure
-                && variant.parts.contains(&"D2")
+                && variant.parts.contains(&fields::D2)
                 && compiled[fields::PRESSURE_READING][fields::VALUE].is_null()
             {
                 return Err(Stop::Usage(format!(
@@ -1713,7 +1777,7 @@ impl Bench for PrepMemoire {
                 continue;
             }
             for case in result[fields::CASES].as_array().into_iter().flatten() {
-                let id = case["id"].as_str().unwrap_or("").to_owned();
+                let id = case[fields::ID].as_str().unwrap_or("").to_owned();
                 merged
                     .entry((variant.name.to_owned(), id))
                     .or_insert_with(|| Merged::new(variant.name, case))
@@ -1829,8 +1893,8 @@ impl Merged {
     fn new(variant: &'static str, case: &Value) -> Self {
         Self {
             variant,
-            id: case["id"].as_str().unwrap_or("").to_owned(),
-            part: case["part"].as_str().unwrap_or("").to_owned(),
+            id: case[fields::ID].as_str().unwrap_or("").to_owned(),
+            part: case[fields::PART].as_str().unwrap_or("").to_owned(),
             candidate: case[fields::CANDIDATE].as_str().unwrap_or("").to_owned(),
             params: case[fields::PARAMS].clone(),
             units: BTreeMap::new(),
@@ -1845,15 +1909,15 @@ impl Merged {
     /// Adds the metrics of one launch. A metric with no sample at all is refused: the shares
     /// of the settings leave every launch and round at least one.
     fn add(&mut self, case: &Value) -> Result<(), String> {
-        let metrics = case["metrics"]
+        let metrics = case[fields::METRICS]
             .as_object()
             .ok_or_else(|| format!("{}: a launch has no metrics", self.id))?;
         for (name, metric) in metrics {
             self.units.insert(
                 name.clone(),
-                metric["unit"].as_str().unwrap_or("").to_owned(),
+                metric[fields::UNIT].as_str().unwrap_or("").to_owned(),
             );
-            if let Some(r) = metric["resolution"].as_f64() {
+            if let Some(r) = metric[fields::RESOLUTION].as_f64() {
                 let kept = self.resolutions.entry(name.clone()).or_insert(r);
                 *kept = kept.max(r);
             }
@@ -1866,7 +1930,7 @@ impl Merged {
                     .entry(name.clone())
                     .or_default()
                     .extend(list.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)));
-            } else if let Some(buckets) = metric["histogram"].as_array() {
+            } else if let Some(buckets) = metric[fields::HISTOGRAM].as_array() {
                 let h = self.histograms.entry(name.clone()).or_default();
                 for b in buckets {
                     let (Some(lower), Some(upper), Some(count)) =
@@ -1886,7 +1950,7 @@ impl Merged {
                 ));
             }
         }
-        if let Some(info) = case["info"].as_array() {
+        if let Some(info) = case[fields::INFO].as_array() {
             self.info.extend(info.iter().cloned());
         }
         Ok(())
@@ -1909,23 +1973,23 @@ impl Merged {
         let mut metrics = Map::new();
         for (name, stats) in &self.stats {
             let mut m = stats.to_json();
-            m["unit"] = json!(self.units.get(name));
-            m["resolution"] = json!(self.resolutions.get(name));
+            m[fields::UNIT] = json!(self.units.get(name));
+            m[fields::RESOLUTION] = json!(self.resolutions.get(name));
             m["source"] = json!(if self.samples.contains_key(name) {
                 fields::SAMPLES
             } else {
-                "histogram"
+                fields::HISTOGRAM
             });
             metrics.insert(name.clone(), m);
         }
         json!({
             "variant": self.variant,
-            "id": self.id,
-            "part": self.part,
+            fields::ID: self.id,
+            fields::PART: self.part,
             fields::CANDIDATE: self.candidate,
             fields::PARAMS: self.params,
-            "metrics": metrics,
-            "info": self.info,
+            fields::METRICS: metrics,
+            fields::INFO: self.info,
         })
     }
 }
@@ -2126,7 +2190,7 @@ const PAIRINGS: &[Pairing] = &[
     // Q-A1: the system's allocator against mimalloc 3, at 8 threads (A2: four pairs).
     pairing(
         "Q-A1",
-        "A1",
+        fields::A1,
         (fields::SYSTEM, fields::SYSTEM),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2134,7 +2198,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-A1",
-        "A2",
+        fields::A2,
         (fields::SYSTEM, fields::SYSTEM),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2142,7 +2206,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-A1",
-        "A3",
+        fields::A3,
         (fields::SYSTEM, fields::SYSTEM),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
@@ -2150,7 +2214,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-A1 (information)",
-        "A4",
+        fields::A4,
         (fields::SYSTEM, fields::SYSTEM),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
@@ -2159,7 +2223,7 @@ const PAIRINGS: &[Pairing] = &[
     // Q-A2: mimalloc 2 against mimalloc 3, at 8 threads.
     pairing(
         "Q-A2",
-        "A1",
+        fields::A1,
         (fields::MIMALLOC2, fields::MIMALLOC2),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2167,7 +2231,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-A2",
-        "A2",
+        fields::A2,
         (fields::MIMALLOC2, fields::MIMALLOC2),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2175,7 +2239,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-A2 (information)",
-        "A3",
+        fields::A3,
         (fields::MIMALLOC2, fields::MIMALLOC2),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
@@ -2184,7 +2248,7 @@ const PAIRINGS: &[Pairing] = &[
     // The references, against mimalloc 3, at every thread count: information.
     pairing(
         "A, references",
-        "A1",
+        fields::A1,
         (fields::SNMALLOC, fields::SNMALLOC),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2192,7 +2256,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "A, references",
-        "A2",
+        fields::A2,
         (fields::SNMALLOC, fields::SNMALLOC),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2200,7 +2264,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "A, references",
-        "A3",
+        fields::A3,
         (fields::SNMALLOC, fields::SNMALLOC),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
@@ -2208,7 +2272,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "A, references",
-        "A1",
+        fields::A1,
         (fields::JEMALLOC, fields::JEMALLOC),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2216,7 +2280,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "A, references",
-        "A2",
+        fields::A2,
         (fields::JEMALLOC, fields::JEMALLOC),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2224,7 +2288,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "A, references",
-        "A3",
+        fields::A3,
         (fields::JEMALLOC, fields::JEMALLOC),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
@@ -2233,7 +2297,7 @@ const PAIRINGS: &[Pairing] = &[
     // Q-B1 to Q-B3: every arena and witness against bumpalo.
     pairing(
         "Q-B1",
-        "B",
+        fields::B,
         (fields::MIMALLOC3, fields::BUMP_SCOPE),
         (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
@@ -2241,7 +2305,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-B1, Q-B2",
-        "B",
+        fields::B,
         (fields::MIMALLOC3, fields::BUMPALO_HERD),
         (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
@@ -2249,7 +2313,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-B1, Q-B2",
-        "B",
+        fields::B,
         (fields::MIMALLOC3, fields::BUMP_SCOPE_POOL),
         (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
@@ -2257,7 +2321,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-B1, Q-B2",
-        "B",
+        fields::B,
         (fields::MIMALLOC3, fields::BLINK_ALLOC),
         (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
@@ -2265,7 +2329,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-B3",
-        "B",
+        fields::B,
         (fields::MIMALLOC3, fields::KEPT_CAPACITY),
         (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
@@ -2273,7 +2337,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-B (heap witness)",
-        "B",
+        fields::B,
         (fields::MIMALLOC3, fields::HEAP_BOX),
         (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
@@ -2282,7 +2346,7 @@ const PAIRINGS: &[Pairing] = &[
     // Q-C1: the flat witness against slotmap; Q-C2: the blocks against the flat witness.
     pairing(
         "Q-C1",
-        "C",
+        fields::C,
         (fields::MIMALLOC3, fields::WITNESS_FLAT),
         (fields::MIMALLOC3, fields::SLOTMAP),
         C_OPS,
@@ -2290,7 +2354,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-C1",
-        "C",
+        fields::C,
         (fields::MIMALLOC3, fields::WITNESS_FLAT),
         (fields::MIMALLOC3, fields::SLOTMAP_DENSE),
         C_OPS,
@@ -2298,7 +2362,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-C (speed reference)",
-        "C",
+        fields::C,
         (fields::MIMALLOC3, fields::WITNESS_FLAT),
         (fields::MIMALLOC3, fields::SLAB),
         C_OPS,
@@ -2306,7 +2370,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-C (information)",
-        "C",
+        fields::C,
         (fields::MIMALLOC3, fields::WITNESS_FLAT),
         (fields::MIMALLOC3, fields::THUNDERDOME),
         C_OPS,
@@ -2314,7 +2378,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-C2",
-        "C",
+        fields::C,
         (fields::MIMALLOC3, fields::WITNESS_BLOCKS),
         (fields::MIMALLOC3, fields::WITNESS_FLAT),
         C_OPS,
@@ -2323,7 +2387,7 @@ const PAIRINGS: &[Pairing] = &[
     // Q-D1: quanta against std.
     pairing(
         "Q-D1",
-        "D1",
+        fields::D1,
         (fields::MIMALLOC3, fields::QUANTA),
         (fields::MIMALLOC3, fields::STD),
         &[fields::NS_PER_CALL],
@@ -2332,7 +2396,7 @@ const PAIRINGS: &[Pairing] = &[
     // Q-E: the cost of each counter, against the allocator it wraps.
     pairing(
         "Q-E1",
-        "A1",
+        fields::A1,
         (fields::COUNT_CAP, fields::COUNT_CAP),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2340,7 +2404,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-E1",
-        "A1",
+        fields::A1,
         (fields::COUNT_STATS_ALLOC, fields::COUNT_STATS_ALLOC),
         (fields::SYSTEM, fields::SYSTEM),
         A_TIME,
@@ -2348,7 +2412,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-E2",
-        "A1",
+        fields::A1,
         (
             fields::COUNT_ALLOCATION_COUNTER,
             fields::COUNT_ALLOCATION_COUNTER,
@@ -2360,7 +2424,7 @@ const PAIRINGS: &[Pairing] = &[
     // Q-F1: the three tables two by two.
     pairing(
         "Q-F1",
-        "F",
+        fields::F,
         (fields::MIMALLOC3, fields::HASHBROWN_FOLDHASH),
         (fields::MIMALLOC3, fields::STD_SIPHASH),
         F_OPS,
@@ -2368,7 +2432,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-F1",
-        "F",
+        fields::F,
         (fields::MIMALLOC3, fields::HASHBROWN_FOLDHASH),
         (fields::MIMALLOC3, fields::HASHBROWN_RUSTC_HASH),
         F_OPS,
@@ -2376,7 +2440,7 @@ const PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         "Q-F1",
-        "F",
+        fields::F,
         (fields::MIMALLOC3, fields::HASHBROWN_RUSTC_HASH),
         (fields::MIMALLOC3, fields::STD_SIPHASH),
         F_OPS,
@@ -2387,7 +2451,7 @@ const PAIRINGS: &[Pairing] = &[
     // over the oldest record of the full queue is made, and stays)...
     pairing(
         Q_G1,
-        "G",
+        fields::G,
         (fields::MIMALLOC3, fields::CROSSBEAM_SHARED_QUEUE),
         (fields::MIMALLOC3, fields::RTRB_RING_PER_WRITER),
         &[Q_G1_METRIC],
@@ -2396,7 +2460,7 @@ const PAIRINGS: &[Pairing] = &[
     // ...and, for information, per write of every packet, refusals included.
     pairing(
         "Q-G1 (information: every packet, refused writes included)",
-        "G",
+        fields::G,
         (fields::MIMALLOC3, fields::CROSSBEAM_SHARED_QUEUE),
         (fields::MIMALLOC3, fields::RTRB_RING_PER_WRITER),
         &[fields::WRITE_NS],
@@ -2420,7 +2484,7 @@ const Q_A3_BIS_COMPLEMENT: &str = "Q-A3 bis (complement 2)";
 const Q_A2_PAIRINGS: &[Pairing] = &[
     pairing(
         Q_A2_COMPLEMENT,
-        "A1",
+        fields::A1,
         (fields::MIMALLOC2, fields::MIMALLOC2),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2428,7 +2492,7 @@ const Q_A2_PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         Q_A2_COMPLEMENT,
-        "A2",
+        fields::A2,
         (fields::MIMALLOC2, fields::MIMALLOC2),
         (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
@@ -2441,7 +2505,7 @@ const Q_A2_PAIRINGS: &[Pairing] = &[
 const Q_A3_BIS_PAIRINGS: &[Pairing] = &[
     pairing(
         Q_A3_BIS_COMPLEMENT,
-        "A3",
+        fields::A3,
         (RETURN_VARIANT, RETURN_VARIANT),
         (RETURN_VARIANT, PURGE_ZERO_CANDIDATE),
         A_CYCLE,
@@ -2449,7 +2513,7 @@ const Q_A3_BIS_PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         Q_A3_BIS_COMPLEMENT,
-        "A4",
+        fields::A4,
         (RETURN_VARIANT, RETURN_VARIANT),
         (RETURN_VARIANT, PURGE_ZERO_CANDIDATE),
         A_CYCLE,
@@ -2481,12 +2545,12 @@ type Reading = (&'static str, &'static str, &'static [&'static str]);
 const COMPLEMENT_READINGS: &[Reading] = &[
     (
         "Q-A2 (complement 1, the condition on the memory), Q-A3 bis, Q-A4: memory given back after a release, by build and mode (A5); nudge_at_ms and nudge_us: the nudge of the mode nudge",
-        "A5",
+        fields::A5,
         &[],
     ),
-    ("A6: start of a process", "A6", &[]),
-    (A_FOOTPRINT_QUESTION, "A3", A_FOOTPRINT),
-    (A_FOOTPRINT_QUESTION, "A4", A_FOOTPRINT),
+    ("A6: start of a process", fields::A6, &[]),
+    (A_FOOTPRINT_QUESTION, fields::A3, A_FOOTPRINT),
+    (A_FOOTPRINT_QUESTION, fields::A4, A_FOOTPRINT),
 ];
 
 /// The readings this run publishes.
@@ -2501,13 +2565,13 @@ fn readings_of(p: &Params) -> &'static [Reading] {
 const READINGS: &[Reading] = &[
     (
         "Q-A1, Q-A3, Q-A4: memory given back after a release (A5)",
-        "A5",
+        fields::A5,
         &[],
     ),
-    ("A6: start of a process", "A6", &[]),
+    ("A6: start of a process", fields::A6, &[]),
     (
         "Q-B1: global allocations per frame once warm (counting builds)",
-        "B",
+        fields::B,
         &[
             fields::GLOBAL_ALLOCATIONS_PER_FRAME,
             fields::GLOBAL_BYTES_PER_FRAME,
@@ -2515,12 +2579,12 @@ const READINGS: &[Reading] = &[
     ),
     (
         "Q-B2: taking and giving back a member of a shared arena, per frame",
-        "B",
+        fields::B,
         &[fields::MEMBER_TAKE_AND_GIVE_BACK],
     ),
     (
         "Q-B: memory kept after the reset (live bytes: counting builds)",
-        "B",
+        fields::B,
         &[
             fields::FOOTPRINT_KEPT_AFTER_RESET,
             fields::RESIDENT_KEPT_AFTER_RESET,
@@ -2529,7 +2593,7 @@ const READINGS: &[Reading] = &[
     ),
     (
         "Q-C1, Q-C2: stale handles answered after reuse, growths, insertions that grew",
-        "C",
+        fields::C,
         &[
             fields::STALE_HANDLES_ANSWERED,
             fields::GROWTHS_PER_FILL,
@@ -2540,18 +2604,18 @@ const READINGS: &[Reading] = &[
     ),
     (
         "Q-D1: readings that went backwards, background threads",
-        "D1-monotony",
+        fields::D1_MONOTONY,
         &[],
     ),
-    ("Q-D2: one reading of the memory pressure", "D2", &[]),
+    ("Q-D2: one reading of the memory pressure", fields::D2, &[]),
     (
         "Q-E1, Q-E2: whether each counter counts right",
-        "E-exact",
+        fields::E_EXACT,
         &[],
     ),
     (
         "Q-G1: one write timed alone (99th centile; under two steps of the clock is its floor), records lost, reader throughput",
-        "G",
+        fields::G,
         &[
             fields::MADE_SINGLE_WRITE_NS,
             fields::REFUSED_SINGLE_WRITE_NS,
@@ -2562,11 +2626,11 @@ const READINGS: &[Reading] = &[
     ),
     (
         "Q-G1: cost of two clock readings around a write",
-        "G-clock",
+        fields::G_CLOCK,
         &[],
     ),
-    (A_FOOTPRINT_QUESTION, "A3", A_FOOTPRINT),
-    (A_FOOTPRINT_QUESTION, "A4", A_FOOTPRINT),
+    (A_FOOTPRINT_QUESTION, fields::A3, A_FOOTPRINT),
+    (A_FOOTPRINT_QUESTION, fields::A4, A_FOOTPRINT),
 ];
 
 /// The footprints of A3 and A4, read the same way in both.
@@ -2611,12 +2675,12 @@ fn readings(cases: &[&Merged], asked: &[Reading]) -> Vec<Value> {
                             "variant": c.variant,
                             fields::CANDIDATE: c.candidate,
                             fields::PARAMS: c.params,
-                            "metrics": picked,
+                            fields::METRICS: picked,
                         })
                     })
                 })
                 .collect();
-            json!({ "question": question, "part": part, "rows": rows })
+            json!({ "question": question, fields::PART: part, "rows": rows })
         })
         .collect()
 }
@@ -2661,7 +2725,7 @@ fn compare(cases: &[&Merged], pairings: &[&Pairing]) -> (Vec<Value>, Vec<Value>)
                 .collect();
             unanswered.push(json!({
                 "question": pairing.question,
-                "part": pairing.part,
+                fields::PART: pairing.part,
                 "a": format!("{}:{}", pairing.a.0, pairing.a.1),
                 "b": format!("{}:{}", pairing.b.0, pairing.b.1),
                 "only": only,
@@ -2800,7 +2864,7 @@ fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
     let last = a5_last(p);
     let rows: Vec<Value> = cases
         .iter()
-        .filter(|c| c.variant == Q_A4_VARIANT && c.part == "A5")
+        .filter(|c| c.variant == Q_A4_VARIANT && c.part == fields::A5)
         .map(|c| reusable_row(c, last, c.params[fields::MODE] == Q_A4_MODE).0)
         .collect();
     json!({
@@ -2863,7 +2927,7 @@ fn q_a2_case(c: &Value) -> (Value, Option<f64>, bool) {
     let ratio = readable.then(|| v2 / v3);
     let counted = if beyond { ratio } else { Some(1.0) };
     let row = json!({
-        "part": c["part"],
+        fields::PART: c[fields::PART],
         fields::PARAMS: c[fields::PARAMS],
         "median_v2": v2,
         "median_v3": v3,
@@ -2889,9 +2953,9 @@ fn in_q_a2_rule(c: &Value) -> bool {
         return false;
     }
     // A1 runs both orders of release and no other: every order is one of the rule's.
-    match c["part"].as_str() {
-        Some("A1") => at(fields::BATCH, Q_A2_RULE_A1_BATCH),
-        Some("A2") => at(fields::PAIRS, Q_A2_RULE_A2_PAIRS),
+    match c[fields::PART].as_str() {
+        Some(fields::A1) => at(fields::BATCH, Q_A2_RULE_A1_BATCH),
+        Some(fields::A2) => at(fields::PAIRS, Q_A2_RULE_A2_PAIRS),
         _ => false,
     }
 }
@@ -2961,7 +3025,7 @@ fn a5_case<'a>(cases: &[&'a Merged], variant: &str, mode: &str) -> Option<&'a Me
     cases
         .iter()
         .copied()
-        .find(|c| c.variant == variant && c.part == "A5" && c.params[fields::MODE] == mode)
+        .find(|c| c.variant == variant && c.part == fields::A5 && c.params[fields::MODE] == mode)
 }
 
 /// The condition of Q-A2 on the memory, as this bench reads it (written before the measure):
@@ -3037,7 +3101,7 @@ fn a3_a4_expected(p: &Params) -> Vec<(&'static str, String, u64)> {
     }
     let threads = p.wholes(fields::A_THREADS);
     let mut out = Vec::new();
-    for part in ["A3", "A4"] {
+    for part in [fields::A3, fields::A4] {
         for target in &targets {
             for &n in &threads {
                 out.push((part, target.clone(), n));
@@ -3110,20 +3174,20 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
             let slower: Vec<Value> = compared
                 .iter()
                 .filter(|c| c["verdict"] == "a faster")
-                .map(|c| json!({ "part": c["part"], fields::PARAMS: c[fields::PARAMS], "ratio_zero_over_default": c["ratio_b_over_a"] }))
+                .map(|c| json!({ fields::PART: c[fields::PART], fields::PARAMS: c[fields::PARAMS], "ratio_zero_over_default": c["ratio_b_over_a"] }))
                 .collect();
             let expected = a3_a4_expected(p);
             let missing: Vec<Value> = expected
                 .iter()
                 .filter(|(part, target, threads)| {
                     !compared.iter().any(|c| {
-                        c["part"] == *part
+                        c[fields::PART] == *part
                             && c[fields::PARAMS][fields::TARGET] == target.as_str()
                             && c[fields::PARAMS][fields::THREADS].as_u64() == Some(*threads)
                     })
                 })
                 .map(|(part, target, threads)| {
-                    json!({ "part": part, fields::TARGET: target, fields::THREADS: threads })
+                    json!({ fields::PART: part, fields::TARGET: target, fields::THREADS: threads })
                 })
                 .collect();
             // One slowing read is enough to fail; holding needs every expected case compared.
@@ -3215,7 +3279,7 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
     };
     json!({
         "question": question,
-        "part": a.part,
+        fields::PART: a.part,
         fields::PARAMS: a.params,
         "metric": metric,
         "a": format!("{}:{}", a.variant, a.candidate),

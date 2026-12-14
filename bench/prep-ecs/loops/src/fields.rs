@@ -126,3 +126,28 @@ pub const WORKERS_EMPTY: &str = "workers-empty";
 pub const WRITER_ALONE: &str = "writer-alone";
 pub const SCOPE_EMPTY_UNPOSED: &str = "scope-empty-unposed";
 pub const SLICES_RAW: &str = "slices-raw";
+
+// The other names both sides write, each held by a constant of its own name in capitals.
+pub const A: &str = "A";
+pub const A1: &str = "A1";
+pub const A2: &str = "A2";
+pub const A3: &str = "A3";
+pub const A4: &str = "A4";
+pub const A5: &str = "A5";
+pub const A6: &str = "A6";
+pub const A7: &str = "A7";
+pub const A8: &str = "A8";
+pub const B1: &str = "B1";
+pub const B2: &str = "B2";
+pub const C: &str = "C";
+pub const C1: &str = "C1";
+pub const C2: &str = "C2";
+pub const C3: &str = "C3";
+pub const E: &str = "E";
+pub const F: &str = "F";
+pub const WRITER_READER: &str = "writer+reader";
+
+/// The chunk of a case of part E run on one thread, named by the `label` of its form.
+pub fn one_thread_chunk(label: impl std::fmt::Display) -> String {
+    format!("1-thread@{label}")
+}

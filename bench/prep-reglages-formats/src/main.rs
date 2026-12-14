@@ -722,7 +722,7 @@ impl Bench for PrepReglagesFormats {
                 fields::LOADS,
                 &self.params()?.work_settings(1, 0),
             )
-            .arg("--folder")
+            .arg(fields::FOLDER_OPTION)
             .arg(&loads)
             .args([bench_runner::OUTPUT_OPTION, "-"]),
         )?;

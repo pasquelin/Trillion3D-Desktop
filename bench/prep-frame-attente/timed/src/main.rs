@@ -63,7 +63,7 @@ fn run() -> Result<(), String> {
         bench_runner::PART_OPTION,
         bench_runner::PARAMS,
         bench_runner::OUTPUT_OPTION,
-        "--raw",
+        fields::RAW_OPTION,
     ])?;
     // The sleeper answers on the standard input and output, as its bench speaks to it: no result
     // to write.
@@ -77,7 +77,7 @@ fn run() -> Result<(), String> {
             fields::MEMORY => memory::run(reader)?,
             part => return Err(bench_runner::unknown("part", part)),
         };
-        launch.write("--raw", &raw)?;
+        launch.write(fields::RAW_OPTION, &raw)?;
         Ok(summary)
     })
 }

@@ -31,3 +31,12 @@ pub const WARMUP_LIMIT_MS: &str = "warmup_limit_ms";
 pub const WARMUP_PASSES: &str = "warmup_passes";
 pub const WRITER: &str = "writer";
 pub const WRITERS: &str = "writers";
+
+// The other names both sides write, each held by a constant of its own name in capitals.
+pub const RAW_OPTION: &str = "--raw";
+pub const R0: &str = "R0";
+pub const R1: &str = "R1";
+pub const R2_ACQUIRE: &str = "R2-acquire";
+pub const R2_RELAXED: &str = "R2-relaxed";
+pub const R3: &str = "R3";
+pub const R4: &str = "R4";

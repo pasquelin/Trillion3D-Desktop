@@ -125,7 +125,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     }
     let servers = list_setting(
         SERVERS_VAR,
-        &SERVERS.join(","),
+        &SERVERS.join(bench_runner::LIST_SEPARATOR),
         &SERVERS,
         EmptyList::Refused,
     )?;
@@ -195,10 +195,19 @@ fn words(p: &Params, scratch: &Path, requests: u64, run: u64, output: &Path) -> 
     for (name, value) in [
         (fields::OUTPUT, output.display().to_string()),
         (fields::SCRATCH, scratch.display().to_string()),
-        (fields::SERVERS, p.servers.join(",")),
-        (fields::TRANSPORTS, p.transports.join(",")),
-        (fields::TOOLS, bench_runner::joined(&p.tools, ",")),
-        (fields::KINDS, p.kinds.join(",")),
+        (
+            fields::SERVERS,
+            p.servers.join(bench_runner::LIST_SEPARATOR),
+        ),
+        (
+            fields::TRANSPORTS,
+            p.transports.join(bench_runner::LIST_SEPARATOR),
+        ),
+        (
+            fields::TOOLS,
+            bench_runner::joined(&p.tools, bench_runner::LIST_SEPARATOR),
+        ),
+        (fields::KINDS, p.kinds.join(bench_runner::LIST_SEPARATOR)),
         (fields::REQUESTS, requests.to_string()),
         (fields::WARMUP, p.warmup.to_string()),
         (fields::PAGE_SIZE_OPTION, p.page_size.to_string()),

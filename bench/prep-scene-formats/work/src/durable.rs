@@ -30,8 +30,8 @@ const WAYS: [(&str, Way); 5] = [
     (fields::FULL, Way::Full),
     (fields::ONCE, Way::Once),
     (fields::NONE, Way::None),
-    ("full+folder", Way::FullAndFolder),
-    ("once+folder", Way::OnceAndFolder),
+    (fields::FULL_FOLDER, Way::FullAndFolder),
+    (fields::ONCE_FOLDER, Way::OnceAndFolder),
 ];
 
 impl Way {

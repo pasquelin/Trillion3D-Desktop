@@ -111,28 +111,3 @@ impl Bench for GpuPlan {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The paths the command reads are those the measured program prints.
-    #[test]
-    fn the_paths_read_are_those_of_the_measured_program() {
-        let program = include_str!("../timed/src/image.rs");
-        // Written in the program, or taken from the file both share.
-        let read = |before: &str, name: &str| {
-            program.contains(&format!("{before}\"{name}\""))
-                || program.contains(&format!(
-                    "{before}fields::{}",
-                    name.replace('-', "_").to_uppercase()
-                ))
-        };
-        for shape in settings::SHAPE_NAMES {
-            assert!(read("=> ", shape), "{shape}");
-        }
-        for stage in settings::STAGES {
-            assert!(read("path(", stage), "{stage}");
-        }
-    }
-}

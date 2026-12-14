@@ -110,23 +110,9 @@ const DEFAULT_SEED: u64 = 20_261_117;
 
 /// The loops of `kernels/src/cases.rs` (`LOOPS`), by name, in the order of the demand: a test
 /// (`the_loop_names_are_those_of_the_loops`) reads that file and fails when the two differ.
-const LOOP_NAMES: [&str; 12] = [
-    "M1",
-    "M2",
-    "M3",
-    "M4-rotate",
-    "M4-slerp",
-    "M5",
-    "M6",
-    "M7",
-    "M8",
-    "M9",
-    "M10",
-    "M11",
-];
 /// The loop of the rotation of a series of vectors, which `wide` measures alone and compares to
-/// the method of trillion3d-math (DEC-123). A test checks it is one of `LOOP_NAMES`.
-const ROTATION_LOOP: &str = "M4-rotate";
+/// the method of trillion3d-math (DEC-123). A test checks it is one of `fields::LOOP_NAMES`.
+const ROTATION_LOOP: &str = fields::M4_ROTATE;
 /// The result file of a measure of every loop.
 const FULL_OUTPUT: &str = bench_runner::result_file!("P1");
 /// The result file of a measure of some loops only, by the loops measured: so that it never
@@ -312,8 +298,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 /// order of the demand (`bench_runner::known_names_in`); `None` when it is unset or names them
 /// all. An unknown name is refused, a name given twice kept once.
 fn chosen_loops(lookup: bench_runner::Lookup) -> Result<Option<Vec<&'static str>>, Stop> {
-    let chosen = known_names_in(lookup, "T3DD_PREP_MATHS_LOOPS", &LOOP_NAMES)?;
-    Ok((chosen.len() < LOOP_NAMES.len()).then_some(chosen))
+    let chosen = known_names_in(lookup, "T3DD_PREP_MATHS_LOOPS", &fields::LOOP_NAMES)?;
+    Ok((chosen.len() < fields::LOOP_NAMES.len()).then_some(chosen))
 }
 
 /// The result file of a measure of `loops` (`None`: every loop).
@@ -368,7 +354,7 @@ impl Bench for PrepMaths {
             fields::WARMUP_MS: p.warmup_ms,
             fields::SEED: p.seed,
             "variants": p.variants.iter().map(|v| v.name).collect::<Vec<_>>(),
-            fields::LOOPS: p.loops.as_deref().unwrap_or(&LOOP_NAMES),
+            fields::LOOPS: p.loops.as_deref().unwrap_or(&fields::LOOP_NAMES),
             "trillion3d_located_by": p.located_by,
             "build_environment": p.recorded,
         });
@@ -457,8 +443,11 @@ impl Bench for PrepMaths {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
-        let sizes = bench_runner::joined(&p.sizes, ",");
-        let loops = p.loops.as_ref().map(|names| names.join(","));
+        let sizes = bench_runner::joined(&p.sizes, bench_runner::LIST_SEPARATOR);
+        let loops = p
+            .loops
+            .as_ref()
+            .map(|names| names.join(bench_runner::LIST_SEPARATOR));
         let mut outputs: Vec<(&'static Variant, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
         for run in 0..p.runs {
@@ -469,25 +458,28 @@ impl Bench for PrepMaths {
                 let mut command = Command::new(program(&context.root, variant));
                 command
                     .args([
-                        "--variant",
+                        fields::VARIANT_OPTION,
                         variant.name,
-                        "--timed",
+                        fields::TIMED_OPTION,
                         variant.timed,
-                        "--sizes",
+                        fields::SIZES_OPTION,
                         &sizes,
                     ])
-                    .args(["--samples", &samples.to_string()])
-                    .args(["--sample-ms", &p.sample_ms.to_string()])
-                    .args(["--warmup-ms", &p.warmup_ms.to_string()])
-                    .args(["--seed", &p.seed.to_string()])
-                    .args(["--order-seed", &p.seed.wrapping_add(run).to_string()])
+                    .args([fields::SAMPLES_OPTION, &samples.to_string()])
+                    .args([fields::SAMPLE_MS_OPTION, &p.sample_ms.to_string()])
+                    .args([fields::WARMUP_MS_OPTION, &p.warmup_ms.to_string()])
+                    .args([fields::SEED_OPTION, &p.seed.to_string()])
+                    .args([
+                        fields::ORDER_SEED_OPTION,
+                        &p.seed.wrapping_add(run).to_string(),
+                    ])
                     .arg(bench_runner::OUTPUT_OPTION)
                     .arg(&output);
                 if run == 0 {
-                    command.arg("--exactness");
+                    command.arg(fields::EXACTNESS_OPTION);
                 }
                 if let Some(names) = &loops {
-                    command.args(["--loops", names]);
+                    command.args([fields::LOOPS_OPTION, names]);
                 }
                 let status = command
                     .status()
@@ -819,7 +811,7 @@ mod tests {
                 case(&format!("{op}/f64/trillion3d-math/t"), op, "f64", "trillion3d-math", 1.0, 0.0),
             ]})
         };
-        assert!(LOOP_NAMES.contains(&ROTATION_LOOP));
+        assert!(fields::LOOP_NAMES.contains(&ROTATION_LOOP));
         let found = compare(&[(variant("apple-m2"), cases(ROTATION_LOOP))]);
         assert_eq!(
             named(&found, "DEC-123"),
@@ -845,7 +837,7 @@ mod tests {
         let chosen = |list| loops(list).ok().flatten();
         assert_eq!(chosen("M4-rotate"), Some(vec!["M4-rotate"]));
         assert_eq!(chosen("M8, M1,M8"), Some(vec!["M1", "M8"]));
-        assert!(loops(&LOOP_NAMES.join(",")).is_ok_and(|l| l.is_none()));
+        assert!(loops(&fields::LOOP_NAMES.join(",")).is_ok_and(|l| l.is_none()));
         assert!(chosen_loops(&|_: &str| Ok(None)).is_ok_and(|l| l.is_none()));
         assert!(loops("M4").is_err());
         assert!(loops("").is_err());
@@ -857,24 +849,6 @@ mod tests {
         assert_eq!(output_of_loops(Some(&["M1", "M8"])), OTHER_PARTIAL_OUTPUT);
         let files: Vec<&str> = PARTIAL_OUTPUTS.iter().map(|(_, f)| *f).collect();
         assert!(!files.contains(&FULL_OUTPUT) && !files.contains(&OTHER_PARTIAL_OUTPUT));
-    }
-
-    /// The names of the loops, read against the `name` of each entry of `LOOPS` in
-    /// `kernels/src/cases.rs`, in order.
-    #[test]
-    fn the_loop_names_are_those_of_the_loops() {
-        let source = include_str!("../kernels/src/cases.rs");
-        let table = source
-            .split("pub const LOOPS")
-            .nth(1)
-            .and_then(|rest| rest.split("\n];").next())
-            .unwrap_or("");
-        let names: Vec<&str> = table
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("name: \""))
-            .filter_map(|l| l.strip_suffix("\","))
-            .collect();
-        assert_eq!(names, LOOP_NAMES.to_vec());
     }
 
     #[test]

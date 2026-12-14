@@ -62,10 +62,10 @@ impl Load {
 
     fn name(self) -> &'static str {
         match self {
-            Load::D1 => "D1",
-            Load::D2 => "D2",
-            Load::D3 => "D3",
-            Load::D4 => "D4",
+            Load::D1 => fields::D1,
+            Load::D2 => fields::D2,
+            Load::D3 => fields::D3,
+            Load::D4 => fields::D4,
         }
     }
 }

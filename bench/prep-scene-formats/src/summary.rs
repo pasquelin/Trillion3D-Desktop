@@ -3,9 +3,9 @@
 //! décision »). The rules are the design's to apply: what is written here is a reading aid,
 //! the numbers next to the budget each rule names.
 
+use crate::PARSER_CASES;
 use crate::fields;
 use crate::forms::{self, FORMS, READ_CASES};
-use crate::{PARSER_CASES, form_of};
 use bench_runner::{Gap, noise_gap, noise_threshold, spread};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -164,11 +164,11 @@ fn q_sc1(raw: &Value, generated: &Value, comparisons: &mut Vec<Value>) -> Value 
     let mut entries: BTreeMap<(u64, String), Entry> = BTreeMap::new();
     for ((n, build, id), (samples, passes)) in &merged {
         let ns = spread(samples);
-        let bytes = bytes_of(generated, *n, form_of(id)).unwrap_or(f64::NAN);
+        let bytes = bytes_of(generated, *n, forms::form_of(id)).unwrap_or(f64::NAN);
         sizes.entry(*n).or_default().push(json!({
             "build": build,
             fields::CASE: id,
-            "form": form_of(id),
+            "form": forms::form_of(id),
             fields::BYTES: bytes,
             "ns_per_pass": ns,
             "mb_per_s": throughput(&ns, bytes),
@@ -401,7 +401,7 @@ fn q_sc3(raw: &Value, kdl_by_size: &Value, generated: &Value, largest: u64) -> V
         .iter()
         .map(|c| {
             let case = c[fields::CASE].as_str().unwrap_or("");
-            let form = form_of(case);
+            let form = forms::form_of(case);
             let file = bytes_of(generated, largest, form);
             let peak = median(&c["measured"]["footprint"]);
             let base = baseline(form);
@@ -478,7 +478,7 @@ fn q_sc4(floats: &Value, write: &Value, comparisons: &mut Vec<Value>) -> Value {
         }));
         files.insert(id, ns);
     }
-    let file = |name: &str| Entry::of(&files, &format!("toml-file/{name}"));
+    let file = |name: &str| Entry::of(&files, &forms::toml_file_case(name));
     for (a, b) in RULE4_PAIRS {
         if let (Some(ea), Some(eb)) = (file(a), file(b)) {
             comparisons.extend(compare("Q-SC4 rule 4: whole TOML file", &ea, &eb));
@@ -534,17 +534,17 @@ fn q_sc6(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
                 "Q-SC6 rule 6: once against full",
             ),
             (
-                "once+folder",
-                "full+folder",
+                fields::ONCE_FOLDER,
+                fields::FULL_FOLDER,
                 "Q-SC6 rule 6: once+folder against full+folder",
             ),
             (
-                "full+folder",
+                fields::FULL_FOLDER,
                 fields::FULL,
                 "Q-SC6: cost of making the folder durable after full",
             ),
             (
-                "once+folder",
+                fields::ONCE_FOLDER,
                 fields::ONCE,
                 "Q-SC6: cost of making the folder durable after once",
             ),

@@ -338,7 +338,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     // must share with its measure, but the reference and the control's file.
     let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
     for (variable, value) in [
-        (SHAPES, json!(shapes.join(","))),
+        (SHAPES, json!(shapes.join(bench_runner::LIST_SEPARATOR))),
         (BANDS, json!(bands)),
         (COPIES, json!(copies)),
         (PARTS, json!(parts)),

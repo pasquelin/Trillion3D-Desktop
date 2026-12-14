@@ -151,10 +151,10 @@ pub fn cases(
     label: &str,
     least_batches: &[usize],
 ) -> Result<Vec<Case>, String> {
-    let pop = Population::draw(n, seed, "A1");
+    let pop = Population::draw(n, seed, fields::A1);
     let mut cases = part_a::integration_cases(
-        "E",
-        "A1",
+        fields::E,
+        fields::A1,
         &pop,
         Shape::Moving,
         rule,
@@ -164,7 +164,7 @@ pub fn cases(
             t1b: false,
             libraries: false,
         },
-        &format!("1-thread@{label}"),
+        &fields::one_thread_chunk(label),
     )?;
     for case in &mut cases {
         case.config[fields::THREADS] = json!(1);
@@ -228,8 +228,8 @@ pub fn cases(
                 format!("{}-{}", spread.name(), probe.name())
             };
             cases.push(Case {
-                part: "E",
-                op: "A1",
+                part: fields::E,
+                op: fields::A1,
                 n,
                 candidate: fields::T1B,
                 form: format!("{form}@m{m}@{workers}-threads@{label}"),

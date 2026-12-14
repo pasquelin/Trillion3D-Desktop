@@ -33,9 +33,9 @@ pub fn chunk_size_cases(
     let mut cases = Vec::new();
     for size in sizes {
         let more = match op {
-            "A1" => part_a::integration_cases(
-                "B1",
-                "A1",
+            fields::A1 => part_a::integration_cases(
+                fields::B1,
+                fields::A1,
                 &pop,
                 Shape::Moving,
                 size.rule,
@@ -47,9 +47,9 @@ pub fn chunk_size_cases(
                 },
                 &size.label,
             )?,
-            "A2" => part_a::integration_cases(
-                "B1",
-                "A2",
+            fields::A2 => part_a::integration_cases(
+                fields::B1,
+                fields::A2,
                 &pop,
                 Shape::Tagged,
                 size.rule,
@@ -61,10 +61,18 @@ pub fn chunk_size_cases(
                 },
                 &size.label,
             )?,
-            "A3" => part_a::read_cases("B1", &pop, seed, size.rule, &size.label, false)?,
-            "A4" => {
-                part_a::change_cases("B1", &pop, fraction_a4, seed, size.rule, &size.label, false)?
+            fields::A3 => {
+                part_a::read_cases(fields::B1, &pop, seed, size.rule, &size.label, false)?
             }
+            fields::A4 => part_a::change_cases(
+                fields::B1,
+                &pop,
+                fraction_a4,
+                seed,
+                size.rule,
+                &size.label,
+                false,
+            )?,
             other => return Err(format!("B1: no load {other}")),
         };
         cases.extend(more);
@@ -306,7 +314,7 @@ impl Kernel for WriterReader {
         vec![
             Metric::new(fields::WRITER, "row", self.n),
             Metric::new(fields::READER, "row", self.n),
-            Metric::new("writer+reader", "row", self.n),
+            Metric::new(fields::WRITER_READER, "row", self.n),
         ]
     }
 
@@ -395,7 +403,8 @@ pub fn marking_cases(
     seed: u64,
     rule: ChunkRule,
 ) -> Result<Vec<Case>, String> {
-    let pop = Population::draw(n, seed, "B2").with_moving_fraction(fraction, seed, "B2 moving");
+    let pop =
+        Population::draw(n, seed, fields::B2).with_moving_fraction(fraction, seed, "B2 moving");
     let moving = pop
         .velocities
         .iter()
@@ -452,8 +461,8 @@ pub fn marking_cases(
             .map(t1::Column::rows_per_chunk)
             .ok_or("no column")?;
         cases.push(Case {
-            part: "B2",
-            op: "B2",
+            part: fields::B2,
+            op: fields::B2,
             n,
             candidate: fields::T1,
             form: format!("{}@{}%", form.name(), fraction * 100.0),

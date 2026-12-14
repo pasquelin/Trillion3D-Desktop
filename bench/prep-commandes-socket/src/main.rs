@@ -335,22 +335,34 @@ impl Bench for PrepCommandesSocket {
             };
             pair(fields::OUTPUT, output.display().to_string());
             pair(fields::SCRATCH, scratch.path().display().to_string());
-            pair(fields::FORMS, p.forms.join(","));
-            pair(fields::TRANSPORTS, p.transports.join(","));
-            pair(fields::SIZES, bench_runner::joined(&p.sizes, ","));
+            pair(fields::FORMS, p.forms.join(bench_runner::LIST_SEPARATOR));
+            pair(
+                fields::TRANSPORTS,
+                p.transports.join(bench_runner::LIST_SEPARATOR),
+            );
+            pair(
+                fields::SIZES,
+                bench_runner::joined(&p.sizes, bench_runner::LIST_SEPARATOR),
+            );
             pair(
                 fields::ROUND_TRIPS_OPTION,
                 bench_runner::share_of_run(p.round_trips, p.runs, run).to_string(),
             );
             pair(fields::WARMUP, p.warmup.to_string());
-            pair(fields::CLIENTS, bench_runner::joined(&p.clients, ","));
-            pair(fields::HOPS, bench_runner::joined(&p.hops, ","));
+            pair(
+                fields::CLIENTS,
+                bench_runner::joined(&p.clients, bench_runner::LIST_SEPARATOR),
+            );
+            pair(
+                fields::HOPS,
+                bench_runner::joined(&p.hops, bench_runner::LIST_SEPARATOR),
+            );
             pair(
                 fields::SATURATED_SIZES,
                 if p.saturated_sizes.is_empty() {
                     bench_runner::arguments::EMPTY_LIST.into()
                 } else {
-                    bench_runner::joined(&p.saturated_sizes, ",")
+                    bench_runner::joined(&p.saturated_sizes, bench_runner::LIST_SEPARATOR)
                 },
             );
             pair(

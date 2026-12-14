@@ -146,7 +146,7 @@ impl Plan {
             measured?;
         }
         if self.contention_threads > 0 && self.contention_calls > 0 {
-            for candidate in candidates.iter().filter(|c| *c != "T") {
+            for candidate in candidates.iter().filter(|c| *c != fields::T_WORD) {
                 series.push(self.contention(candidate)?);
             }
         }

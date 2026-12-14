@@ -765,7 +765,7 @@ impl PrepOrdonnanceur {
                 fields::SERVICE_SERIES_OPTION,
                 p.text(params::A_SERVICE_SERIES_SETTING).to_owned(),
             ),
-            (fields::IMAGE_PERIOD_US, format!("{}", p.image_period_us()?)),
+            (fields::IMAGE_PERIOD_US, p.image_period_us()?.to_string()),
             (
                 fields::IMAGING_SHARE,
                 p.text(params::A_IMAGING_SHARE_SETTING).to_owned(),
@@ -1024,7 +1024,7 @@ impl PrepOrdonnanceur {
     /// Part C4 or C5 (`load`): one launch of the probe.
     fn part_stealing(&self, context: &Context, p: &Params, load: &str) -> Result<Value, Stop> {
         let (frames, warmup, size) = match load {
-            "C4" => (
+            fields::C4 => (
                 params::C4_FRAMES_SETTING,
                 params::C4_WARMUP_FRAMES_SETTING,
                 (fields::BLOCKS, params::C4_BLOCKS_SETTING),
@@ -1294,7 +1294,7 @@ impl Bench for PrepOrdonnanceur {
                 "B" => self.part_b(context, p)?,
                 "B4" => self.part_b4(context, p, &conditions_before)?,
                 "C" => self.part_c(context, p)?,
-                "C4" | "C5" => self.part_stealing(context, p, part)?,
+                fields::C4 | fields::C5 => self.part_stealing(context, p, part)?,
                 "D" => self.part_d(context, p, false)?,
                 "D2nd" => self.part_d(context, p, true)?,
                 "E" => self.part_e(context, p, true)?,

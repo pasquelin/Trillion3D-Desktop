@@ -771,11 +771,11 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
     });
     match load {
         Load::FewTasks(blocks) => {
-            described[fields::LOAD] = json!("C4");
+            described[fields::LOAD] = json!(fields::C4);
             described[fields::BLOCKS_PER_PARTICIPANT] = json!(blocks);
         }
         Load::OneOwner(tasks) | Load::EveryOwner(tasks) => {
-            described[fields::LOAD] = json!("C5");
+            described[fields::LOAD] = json!(fields::C5);
             described[fields::WAY] = json!(load.way());
             described[fields::TASKS_PER_FRAME] = json!(tasks);
         }
@@ -820,7 +820,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
         }
     }
     let loads: Vec<Load> = match load {
-        "C4" => {
+        fields::C4 => {
             let blocks: Vec<u32> = args.values(fields::BLOCKS)?;
             let most_participants = participants.iter().max().copied().unwrap_or(1);
             for &b in &blocks {
@@ -837,7 +837,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
             }
             blocks.into_iter().map(Load::FewTasks).collect()
         }
-        "C5" => {
+        fields::C5 => {
             let tasks: u64 = args.value(fields::TASKS)?;
             if tasks == 0 || tasks > MOST_TASKS {
                 return Err(format!("tasks: from 1 to {MOST_TASKS}"));

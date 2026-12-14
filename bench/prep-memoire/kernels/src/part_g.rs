@@ -86,7 +86,7 @@ pub fn cases<'a>(p: &ParamsReader, t: &'a Timing) -> Result<Vec<(Record, Job<'a>
                 }
                 Ok(())
             });
-            out.push((Record::new("G", candidate, params), job));
+            out.push((Record::new(fields::G, candidate, params), job));
         }
     }
     let clock: Job<'a> = Box::new(move |record, _round| {
@@ -101,7 +101,7 @@ pub fn cases<'a>(p: &ParamsReader, t: &'a Timing) -> Result<Vec<(Record, Job<'a>
         record.resolution("clock_pair_ns", t.clock_step_ns);
         Ok(())
     });
-    out.push((Record::new("G-clock", fields::STD, json!({})), clock));
+    out.push((Record::new(fields::G_CLOCK, fields::STD, json!({})), clock));
     Ok(out)
 }
 

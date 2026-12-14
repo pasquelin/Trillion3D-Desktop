@@ -194,23 +194,23 @@ fn refuse_no_contention(threads: u64, needed_by: &[&str]) -> Result<(), Stop> {
 /// versions (README.md, « Verrou : lecture du source »), and where.
 fn lock_read_in_source(candidate: &str) -> (bool, &'static str) {
     match candidate {
-        "A1" => (
+        fields::A1 => (
             false,
             "std 1.99.1 (58cf8f9c35), library/std/src/sys/sync/thread_parking/darwin.rs, as read by the architect of commandes.md (§3.1.1): an atomic swap, then dispatch_semaphore_signal only if the thread sleeps; no lock. Read in 1.99.1 and not read again in 1.100.0, the toolchain of this bench (DEC-118): the source of the standard library is not installed on its machine",
         ),
-        "B1" => (
+        fields::B1 => (
             false,
             "mio 1.2.5, src/waker.rs:93 then src/sys/unix/selector/kqueue.rs:253-264: one kevent (EVFILT_USER, NOTE_TRIGGER); no lock in mio",
         ),
-        "C1" => (
+        fields::C1 => (
             false,
             "the standard library's write on a non-blocking socket of a pair: one system call, no lock in user space; the readiness reaches tokio through its kqueue",
         ),
-        "C2" => (
+        fields::C2 => (
             true,
             "tokio 1.54.1, src/sync/notify.rs:696: notify_one takes the mutex of the waiters when a task waits; then the task is scheduled from outside the runtime, src/runtime/scheduler/current_thread/mod.rs:736 -> src/runtime/scheduler/inject.rs:57, the mutex of the inject queue",
         ),
-        "C3" => (
+        fields::C3 => (
             true,
             "tokio 1.54.1, src/sync/mpsc/bounded.rs:925 (try_acquire, atomic), src/sync/mpsc/chan.rs:553 (push into a list of blocks, src/sync/mpsc/block.rs:358 allocates a block when one is full), then the receiving task scheduled from outside the runtime: the mutex of the inject queue (src/runtime/scheduler/inject.rs:57)",
         ),
@@ -296,7 +296,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let load_threads = bench_runner::derived_or_whole("T3DD_PREP_REVEIL_LOAD_THREADS")?;
     let series = list_setting(
         SERIES_VAR,
-        &DEFAULT_SERIES.join(","),
+        &DEFAULT_SERIES.join(bench_runner::LIST_SEPARATOR),
         &SERIES,
         EmptyList::Refused,
     )?;
@@ -332,7 +332,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     Ok(Params {
         candidates: list_setting(
             CANDIDATES_VAR,
-            &CANDIDATES.join(","),
+            &CANDIDATES.join(bench_runner::LIST_SEPARATOR),
             &CANDIDATES,
             EmptyList::Refused,
         )?,
@@ -438,8 +438,14 @@ impl RunArgs<'_> {
             fields::RUN,
             [
                 (fields::OUTPUT, output.display().to_string()),
-                (fields::CANDIDATES, self.candidates.join(",")),
-                (fields::RATES, bench_runner::joined(self.rates, ",")),
+                (
+                    fields::CANDIDATES,
+                    self.candidates.join(bench_runner::LIST_SEPARATOR),
+                ),
+                (
+                    fields::RATES,
+                    bench_runner::joined(self.rates, bench_runner::LIST_SEPARATOR),
+                ),
                 (
                     fields::WAKES,
                     bench_runner::share_of_run(self.wakes, self.runs, run).to_string(),
@@ -451,7 +457,7 @@ impl RunArgs<'_> {
                     if self.loads.is_empty() {
                         bench_runner::arguments::EMPTY_LIST.to_owned()
                     } else {
-                        self.loads.join(",")
+                        self.loads.join(bench_runner::LIST_SEPARATOR)
                     },
                 ),
                 (fields::LOAD_THREADS_OPTION, self.load_threads.to_string()),
@@ -945,7 +951,7 @@ fn control_needed(
         if !p.runs(switch) || !p.measures(load) {
             continue;
         }
-        for candidate in p.candidates.iter().filter(|c| *c != "T") {
+        for candidate in p.candidates.iter().filter(|c| *c != fields::T_WORD) {
             let rates: Vec<u64> = p
                 .rates
                 .iter()
@@ -1166,7 +1172,7 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
                 Value::Null
             }
         };
-        let set_aside = candidate == "T" || allocates == Some(true) || takes_lock;
+        let set_aside = candidate == fields::T_WORD || allocates == Some(true) || takes_lock;
         let holds = if set_aside || (idle_measured && !(cost_ok && latency_ok)) {
             json!(false)
         } else if allocates.is_none() {
@@ -1187,7 +1193,7 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
             "holds": holds,
             SATURATED_HELD: if saturated_measured { json!(saturated_ok) } else { Value::Null },
             "step_ns": step,
-            "control": if candidate == "T" { Value::Null } else { control_of(read, p, candidate, step) },
+            "control": if candidate == fields::T_WORD { Value::Null } else { control_of(read, p, candidate, step) },
         }));
     }
     out
@@ -1204,9 +1210,9 @@ fn allocates_in(counted: &Value) -> bool {
 
 fn form_of(candidate: &str) -> &'static str {
     match candidate {
-        "A1" => "A",
-        "B1" => "B",
-        "C1" | "C2" | "C3" => "C",
+        fields::A1 => "A",
+        fields::B1 => "B",
+        fields::C1 | fields::C2 | fields::C3 => "C",
         _ => "none",
     }
 }

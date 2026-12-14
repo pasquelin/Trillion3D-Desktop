@@ -313,7 +313,7 @@ pub fn rules(
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|c| c[fields::PART] == "F3" && c[fields::CANDIDATE] == KEPT)
+                .find(|c| c[fields::PART] == fields::F3 && c[fields::CANDIDATE] == KEPT)
                 .and_then(|c| c[fields::ID].as_str())
                 .unwrap_or("");
             against(r, id, BUDGET_F3_NS)
@@ -332,7 +332,7 @@ pub fn rules(
         .iter()
         .filter(|c| {
             c[fields::BUILD] == fields::BASE
-                && c[fields::PART] == "F1"
+                && c[fields::PART] == fields::F1
                 && c["b"].as_str().is_some_and(|b| b.ends_with("/toml"))
         })
         .collect();

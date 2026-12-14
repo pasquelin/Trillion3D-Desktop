@@ -54,10 +54,6 @@ struct Settings {
     edit_keys: usize,
 }
 
-/// The word of the launch that names the folder of the loads (the part, its settings and the
-/// output: `bench_runner`).
-const FOLDER: &str = "--folder";
-
 fn read_settings(s: &ParamsReader) -> Result<Settings, String> {
     Ok(Settings {
         seed: s.whole(fields::SEED)?,
@@ -184,7 +180,12 @@ fn measure(s: &Settings) -> Result<Value, String> {
     for (load, its_texts) in flats.iter().zip(&flat_texts) {
         for &(name, reader, positions, format) in &readers {
             let written = text_of(its_texts, format)?;
-            cases.push(reading("F1", load, written, (name, reader, positions)));
+            cases.push(reading(
+                fields::F1,
+                load,
+                written,
+                (name, reader, positions),
+            ));
         }
     }
     for &(name, reader, positions, format) in &readers {
@@ -223,7 +224,7 @@ fn measure(s: &Settings) -> Result<Value, String> {
         cases.push(Case::new(
             format!("F3/{}/{name}", load.name),
             json!({
-                fields::PART: "F3",
+                fields::PART: fields::F3,
                 fields::LOAD: load.name,
                 fields::VALUES: load.values(),
                 fields::BYTES: expected_len,
@@ -365,7 +366,7 @@ fn loads(s: &Settings, folder: &Path) -> Result<Value, String> {
 }
 
 fn run() -> Result<(), String> {
-    let launch = TimedLaunch::read(&[PART_OPTION, PARAMS, FOLDER, OUTPUT_OPTION])?;
+    let launch = TimedLaunch::read(&[PART_OPTION, PARAMS, fields::FOLDER_OPTION, OUTPUT_OPTION])?;
     let part = if launch.describes() {
         ""
     } else {
@@ -380,7 +381,7 @@ fn run() -> Result<(), String> {
     launch.answer(&describe, Some(OUTPUT_OPTION), &|reader| {
         let settings = read_settings(reader)?;
         match part {
-            fields::LOADS => loads(&settings, Path::new(launch.text(FOLDER)?)),
+            fields::LOADS => loads(&settings, Path::new(launch.text(fields::FOLDER_OPTION)?)),
             fields::MEASURE => measure(&settings),
             other => Err(format!(
                 "{PART_OPTION}: {}",

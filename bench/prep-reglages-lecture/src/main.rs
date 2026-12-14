@@ -218,7 +218,7 @@ impl PrepReading {
                 bench_runner::OUTPUT_OPTION,
             ])
             .arg(&output)
-            .arg("--raw")
+            .arg(fields::RAW_OPTION)
             .arg(&raw)
             .stderr(Stdio::piped())
             .spawn()

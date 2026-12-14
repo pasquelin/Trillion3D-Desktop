@@ -124,17 +124,50 @@ const CPU_SETTING: &str = "T3DD_PREP_ECS_CPU";
 
 /// The parts and loads the bench knows.
 const ALL_PARTS: &[&str] = &[
-    "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "B1", "B2", "C", "D", "E", "F",
+    fields::A1,
+    fields::A2,
+    fields::A3,
+    fields::A4,
+    fields::A5,
+    fields::A6,
+    fields::A7,
+    fields::A8,
+    fields::B1,
+    fields::B2,
+    fields::C,
+    "D",
+    fields::E,
+    fields::F,
 ];
 /// The parts run by default: those of the second round (DEC-128), whose result is the default
 /// output. A8, D and F are not measured again (the demand, « Ce qui ne se remesure pas »).
 /// C is measured again: DEC-130 reopens Q-ECS7 (the demand, « Ce qui se remesure »).
 const SECOND_ROUND_PARTS: &[&str] = &[
-    "A1", "A2", "A3", "A4", "A5", "A6", "A7", "B1", "B2", "C", "E",
+    fields::A1,
+    fields::A2,
+    fields::A3,
+    fields::A4,
+    fields::A5,
+    fields::A6,
+    fields::A7,
+    fields::B1,
+    fields::B2,
+    fields::C,
+    fields::E,
 ];
 /// The loads run by the main build, in this order.
 const MAIN_PARTS: [&str; 11] = [
-    "A1", "A2", "A3", "A4", "A5", "A6", "B1", "B2", "C", "E", "F",
+    fields::A1,
+    fields::A2,
+    fields::A3,
+    fields::A4,
+    fields::A5,
+    fields::A6,
+    fields::B1,
+    fields::B2,
+    fields::C,
+    fields::E,
+    fields::F,
 ];
 /// The candidates of A8.
 const MEMORY_CANDIDATES: [&str; 5] = [
@@ -375,7 +408,11 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         .chain((!A7_THREADS.contains(&fast)).then_some(fast))
         .map(|k| k.to_string())
         .collect();
-    let a7_threads = sorted_wholes_setting(A7_THREADS_VAR, &default_threads.join(","), 1)?;
+    let a7_threads = sorted_wholes_setting(
+        A7_THREADS_VAR,
+        &default_threads.join(bench_runner::LIST_SEPARATOR),
+        1,
+    )?;
     // The speedup of A7 is read over one thread.
     if !a7_threads.contains(&1) {
         return Err(Stop::Usage(format!(
@@ -570,13 +607,13 @@ impl PrepEcs {
     fn variants(&self) -> Result<Vec<&'static Variant>, Stop> {
         let p = self.params()?;
         let mut v: Vec<&'static Variant> = Vec::new();
-        if MAIN_PARTS.iter().any(|m| p.wants(m)) || p.wants("A8") {
+        if MAIN_PARTS.iter().any(|m| p.wants(m)) || p.wants(fields::A8) {
             v.push(&MAIN);
         }
-        if p.wants("A7") {
+        if p.wants(fields::A7) {
             v.push(&MULTI_THREADED);
         }
-        if p.wants("A4") || p.wants("A5") {
+        if p.wants(fields::A4) || p.wants(fields::A5) {
             v.push(&COUNTING);
         }
         Ok(v)
@@ -796,7 +833,7 @@ impl PrepEcs {
         if !main_parts.is_empty() {
             timed.push(Launch::Main);
         }
-        if p.wants("A7") {
+        if p.wants(fields::A7) {
             for k in p.loads["a7_threads"]
                 .as_array()
                 .into_iter()
@@ -815,7 +852,7 @@ impl PrepEcs {
         let seed = p.loads[fields::SEED].as_u64().unwrap_or(0);
         for run in 0..p.runs {
             let samples = bench_runner::share_of_run(p.samples, p.runs, run);
-            let memory_rounds = if p.wants("A8") {
+            let memory_rounds = if p.wants(fields::A8) {
                 bench_runner::share_of_run(p.a8_samples, p.runs, run)
             } else {
                 0
@@ -832,7 +869,7 @@ impl PrepEcs {
                     Launch::Parallel(k) => {
                         let mut v = base(samples, order_seed);
                         v[fields::MODE] = json!(fields::TIMED);
-                        v[fields::PARTS] = json!(["A7"]);
+                        v[fields::PARTS] = json!([fields::A7]);
                         v[fields::THREADS] = json!(k);
                         (&MULTI_THREADED, format!("a7-{k}-threads-run{run}"), v)
                     }
@@ -860,11 +897,11 @@ impl PrepEcs {
             }
         }
 
-        if p.wants("A4") || p.wants("A5") {
+        if p.wants(fields::A4) || p.wants(fields::A5) {
             let mut v = base(1, seed);
             v[fields::MODE] = json!(fields::ALLOCATIONS);
             v[fields::PARTS] = json!(
-                ["A4", "A5"]
+                [fields::A4, fields::A5]
                     .iter()
                     .filter(|x| p.wants(x))
                     .collect::<Vec<_>>()

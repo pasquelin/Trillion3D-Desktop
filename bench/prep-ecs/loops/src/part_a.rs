@@ -471,7 +471,7 @@ pub fn read_cases(
     let expected = order.iter().fold(0.0f32, |s, &i| s + pop.healths[i].0);
     let group = GroupFields {
         part,
-        op: "A3",
+        op: fields::A3,
         n,
         config: json!({ "shape": Shape::Tagged.name(), "order": "shuffled", fields::CHUNK: label, "chunk_layout": worlds::chunk_layout(rule, Shape::Tagged, false)?.json() }),
     };
@@ -745,7 +745,7 @@ pub fn change_cases(
     let picked = Rng::new(seed, "A4 picked").pick(n, count);
     let group = GroupFields {
         part,
-        op: "A4",
+        op: fields::A4,
         n,
         config: json!({
             "shape": Shape::Living.name(),
@@ -1011,8 +1011,8 @@ pub fn lifecycle_cases(
     let mut rng = Rng::new(seed, "A5 picks");
     let picks: Vec<u64> = (0..churn).map(|_| rng.next_u64()).collect();
     let group = GroupFields {
-        part: "A",
-        op: "A5",
+        part: fields::A,
+        op: fields::A5,
         n,
         config: json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn, "chunk_layout": worlds::chunk_layout(rule, Shape::Living, false)?.json() }),
     };
@@ -1360,8 +1360,8 @@ pub fn change_detection_cases(
     let writes = (n as f64 * fraction).round() as usize;
     let picked = Rng::new(seed, "A6 written").pick(n, writes);
     let group = GroupFields {
-        part: "A",
-        op: "A6",
+        part: fields::A,
+        op: fields::A6,
         n,
         config: json!({ "shape": Shape::Living.name(), fields::FRACTION_WRITTEN: fraction, "rows_written": writes, "chunk_layout": worlds::chunk_layout(rule, Shape::Living, false)?.json() }),
     };
@@ -1534,7 +1534,7 @@ fn resident() -> Result<usize, String> {
 /// candidate: the difference of the process's resident memory before and after they are
 /// created, the inputs already drawn. One launch, one candidate: a fresh process.
 pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<Value, String> {
-    let pop = Population::draw(n, seed, "A8");
+    let pop = Population::draw(n, seed, fields::A8);
     let before = resident()?;
     // The resident memory while `world` is alive (it is dropped after the read).
     fn resident_with<W>(world: &W) -> Result<usize, String> {

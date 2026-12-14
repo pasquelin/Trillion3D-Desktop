@@ -134,8 +134,8 @@ pub fn cases(
     let rows_per_batch = layout.rows_per_chunk.unwrap_or(n).min(n).max(1);
     let rows_per_thread = n.div_ceil(rows_per_batch).div_ceil(threads).max(1) * rows_per_batch;
     let group = GroupFields {
-        part: "A",
-        op: "A7",
+        part: fields::A,
+        op: fields::A7,
         n,
         config: json!({
             "shape": Shape::Moving.name(),

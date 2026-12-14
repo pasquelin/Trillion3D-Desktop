@@ -103,10 +103,10 @@ pub fn cases<'a>(p: &ParamsReader, timing: &'a Timing) -> Result<Vec<(Record, Jo
         for candidate in CANDIDATES {
             let params = json!({ fields::COUNT: n, "key": "u64" });
             let case = candidate_job(candidate, small.clone(), timing);
-            out.push((Record::new("F", candidate, params), case));
+            out.push((Record::new(fields::F, candidate, params), case));
             let params = json!({ fields::COUNT: n, "key": "32 bytes" });
             let case = candidate_job(candidate, wide.clone(), timing);
-            out.push((Record::new("F", candidate, params), case));
+            out.push((Record::new(fields::F, candidate, params), case));
         }
     }
     Ok(out)

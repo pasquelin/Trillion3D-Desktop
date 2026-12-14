@@ -741,46 +741,20 @@ pub fn read() -> Result<AllParts, Stop> {
 mod tests {
     use super::*;
 
-    /// The names of the paths are those of the measured program.
+    /// The paths read apart are in the lists of their parts (the names themselves, and those of
+    /// the measured program, are the constants of the file both share).
     #[test]
-    fn the_paths_are_those_of_the_measured_program() {
-        // Written in the program, or taken from the file both share.
-        let read = |file: &str, before: &str, name: &str| {
-            file.contains(&format!("{before}\"{name}\""))
-                || file.contains(&format!(
-                    "{before}fields::{}",
-                    name.replace('-', "_").to_uppercase()
-                ))
-        };
-        for (file, names) in [
-            (include_str!("../timed/src/fire.rs"), FIRE),
-            (include_str!("../timed/src/bound.rs"), BOUND),
-            (include_str!("../timed/src/steal.rs"), STEAL),
-        ] {
-            for path in names {
-                assert!(read(file, "=> ", path), "{path}");
-            }
-        }
+    fn the_paths_read_apart_are_in_their_lists() {
         assert_eq!(TASK_END_PATH, format!("{RETAKE_PREFIX}1"));
         assert!(FIRE.contains(&fields::ONE_SHOT));
         assert!(BOUND.contains(&fields::BOUND_NODES));
     }
 
-    /// Every part is a part of the measured program.
+    /// Every part has its own result file and is found by its name (the names the measured
+    /// program plays are the constants of the file both share).
     #[test]
-    fn the_parts_are_those_of_the_measured_program() {
-        let program = include_str!("../timed/src/main.rs");
+    fn each_part_has_its_result_and_its_name() {
         for part in Part::ALL {
-            // Written in the program, or taken from the file both share.
-            let timed = part.timed();
-            assert!(
-                program.contains(&format!("\"{timed}\" =>"))
-                    || program.contains(&format!(
-                        "fields::{} =>",
-                        timed.replace('-', "_").to_uppercase()
-                    )),
-                "{part:?}"
-            );
             assert!(
                 part.published()
                     .starts_with("bench/resultats/P1/ordonnanceur-"),

@@ -109,15 +109,6 @@ const PARSER_WINNOW: &str = "winnow@1.0.5";
 /// The start of the ids of the toml_parser cases.
 pub(crate) const PARSER_CASES: &str = "toml_parser/";
 
-pub(crate) fn form_of(case: &str) -> &'static str {
-    match case.split('/').next() {
-        Some("serde_json") => fields::JSONL,
-        Some(fields::RON) => fields::RON,
-        Some(fields::KDL) => fields::KDL,
-        _ => fields::TOML,
-    }
-}
-
 const PARTS: [&str; 7] = [
     fields::READ,
     fields::PEAK,
@@ -670,7 +661,7 @@ impl PrepSceneFormats {
                     "--dir".into(),
                     runner.data().display().to_string(),
                     "--sizes".into(),
-                    bench_runner::joined(&p.sizes, ","),
+                    bench_runner::joined(&p.sizes, bench_runner::LIST_SEPARATOR),
                     "--seed".into(),
                     p.seed.to_string(),
                 ],
@@ -695,7 +686,7 @@ impl PrepSceneFormats {
                     |form: &str| summary::bytes_of(&generated, n, form).unwrap_or(0.0) as u64;
                 let alongside: u64 = FORMS
                     .iter()
-                    .filter(|f| **f != form_of(forms::KDL_TREE))
+                    .filter(|f| **f != forms::form_of(forms::KDL_TREE))
                     .map(|f| bytes(f))
                     .sum();
                 let (alone, from) = match last {
@@ -704,7 +695,7 @@ impl PrepSceneFormats {
                         "kdl's peak measured at the size below, times the objects".to_owned(),
                     ),
                     None => (
-                        bytes(form_of(forms::KDL_TREE)).saturating_mul(p.kdl_first_factor),
+                        bytes(forms::form_of(forms::KDL_TREE)).saturating_mul(p.kdl_first_factor),
                         format!("the kdl file times {KDL_FIRST_FACTOR_VAR}"),
                     ),
                 };
@@ -758,7 +749,7 @@ impl PrepSceneFormats {
             let variants: Vec<&Variant> = p.variants().collect();
             let skip: Vec<String> = kdl_skipped
                 .iter()
-                .map(|n| format!("{}@{n}", forms::KDL_TREE))
+                .map(|n| forms::sized_case(forms::KDL_TREE, n))
                 .collect();
             // The toml_parser cases, the same list in both builds (rule 7 compares them), the
             // builds in turn; then the other cases, in the base build, in a launch of their own.
@@ -777,14 +768,14 @@ impl PrepSceneFormats {
                         "--dir".into(),
                         runner.data().display().to_string(),
                         "--sizes".into(),
-                        bench_runner::joined(&p.sizes, ","),
+                        bench_runner::joined(&p.sizes, bench_runner::LIST_SEPARATOR),
                         "--cases".into(),
-                        cases.join(","),
+                        cases.join(bench_runner::LIST_SEPARATOR),
                         "--skip".into(),
                         if skip.is_empty() {
                             bench_runner::arguments::EMPTY_LIST.into()
                         } else {
-                            skip.join(",")
+                            skip.join(bench_runner::LIST_SEPARATOR)
                         },
                         "--chunk".into(),
                         p.block_chunk.to_string(),
@@ -816,9 +807,9 @@ impl PrepSceneFormats {
                 "--objects".into(),
                 p.largest().to_string(),
                 "--chunks".into(),
-                bench_runner::joined(&p.chunks, ","),
+                bench_runner::joined(&p.chunks, bench_runner::LIST_SEPARATOR),
                 "--threads".into(),
-                bench_runner::joined(&p.threads, ","),
+                bench_runner::joined(&p.threads, bench_runner::LIST_SEPARATOR),
             ];
             args.extend(runner.timed(p.samples, p.seed));
             let value = runner.part(base, fields::PARALLEL, &args, fields::PARALLEL)?;
@@ -888,9 +879,9 @@ impl PrepSceneFormats {
                     .display()
                     .to_string(),
                 "--counts".into(),
-                bench_runner::joined(&p.durable_counts, ","),
+                bench_runner::joined(&p.durable_counts, bench_runner::LIST_SEPARATOR),
                 "--sizes".into(),
-                bench_runner::joined(&p.durable_bytes, ","),
+                bench_runner::joined(&p.durable_bytes, bench_runner::LIST_SEPARATOR),
                 "--warmup-rounds".into(),
                 p.durable_warmup_rounds.to_string(),
                 "--samples".into(),
@@ -1018,33 +1009,6 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
 mod tests {
     use super::*;
     use bench_runner::test_support::{self, pinned_profile_mismatch};
-
-    /// The form `form_of` gives each case is the one the measured program reads it in: the ids
-    /// are one source (`forms.rs`), the forms of its table are read here.
-    #[test]
-    fn each_read_case_has_the_form_of_the_measured_program() {
-        let source = include_str!("../work/src/read.rs");
-        let table = source
-            .split("pub const CASES")
-            .nth(1)
-            .and_then(|rest| rest.split("];").next())
-            .unwrap_or("");
-        // Each case's form, in the order of the table, without the spaces rustfmt puts.
-        let flat: String = table.split_whitespace().collect();
-        // Each form is a name of the file both share (`fields::JSONL`), or written (`"toml"`).
-        let found: Vec<String> = flat
-            .split("form:")
-            .skip(1)
-            .filter_map(|c| c.split(',').next())
-            .map(|c| {
-                c.trim_start_matches("fields::")
-                    .trim_matches('"')
-                    .to_lowercase()
-            })
-            .collect();
-        let ours: Vec<&str> = forms::READ_CASES.iter().map(|c| form_of(c)).collect();
-        assert_eq!(found, ours);
-    }
 
     #[test]
     fn the_parser_winnow_is_the_locked_one() {

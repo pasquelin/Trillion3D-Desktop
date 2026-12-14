@@ -378,7 +378,7 @@ impl Data {
     fn run(&mut self, pass: &str, threads: usize, plan: &Plan) -> Result<Timed, String> {
         let n = self.records.len();
         let split = ranges(n, threads);
-        if pass == "D1" {
+        if pass == fields::D1 {
             let mut columns: Vec<Vec<&mut [f32]>> = self
                 .out
                 .iter_mut()
@@ -435,7 +435,7 @@ fn bytes_per_second(bytes: u64, median_ns: f64) -> Value {
 
 /// Bytes read and written by one pass over one entity.
 fn bytes(pass: &str) -> (u64, u64) {
-    if pass == "D1" {
+    if pass == fields::D1 {
         (2 * STATE_BYTES, OUTPUT_BYTES)
     } else {
         (SOURCE_BYTES, RECORD_BYTES)
@@ -444,7 +444,7 @@ fn bytes(pass: &str) -> (u64, u64) {
 
 pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let passes = r.texts(fields::PASSES)?;
-    if let Some(bad) = passes.iter().find(|p| *p != "D1" && *p != "D2") {
+    if let Some(bad) = passes.iter().find(|p| *p != fields::D1 && *p != fields::D2) {
         return Err(bench_runner::unknown(fields::PASS, bad));
     }
     let sizes = r.counts(fields::SIZES)?;
@@ -554,7 +554,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     };
     Ok((
         json!({
-            "bytes_per_entity": { "D1": per_entity("D1"), "D2": per_entity("D2") },
+            "bytes_per_entity": { fields::D1: per_entity(fields::D1), fields::D2: per_entity(fields::D2) },
             "record_size": std::mem::size_of::<Record>(),
             "record_align": std::mem::align_of::<Record>(),
             fields::CLOCK_TICK_NS: tick,

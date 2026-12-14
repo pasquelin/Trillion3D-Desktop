@@ -123,7 +123,7 @@ pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
     let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
-    by_variable[SHAPES] = json!(shapes.join(","));
+    by_variable[SHAPES] = json!(shapes.join(bench_runner::LIST_SEPARATOR));
     by_variable[BANDS] = json!(bands);
     by_variable[PARTS] = json!(parts);
     by_variable[IMAGES] = json!(images);

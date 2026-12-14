@@ -332,8 +332,8 @@ pub fn cases(
                 None
             };
             cases.push(Case {
-                part: "F",
-                op: "F",
+                part: fields::F,
+                op: fields::F,
                 n,
                 candidate: "safe-rust",
                 form: format!("{}@{threads}-threads@{label}", sum.name()),

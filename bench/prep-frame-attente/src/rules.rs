@@ -173,8 +173,8 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
     };
     let at_most =
         |s: &Value, key: &str, limit: f64| f(&s[fields::LATENESS_NS][key]).map(|v| v <= limit);
-    let w1 = of("W1");
-    let w1_missing = missing(&all, "W1");
+    let w1 = of(fields::W1);
+    let w1_missing = missing(&all, fields::W1);
     // A load, a deadline or a grid missing, or a figure unknown (a 99.9th percentile under a
     // thousand waits, a grid with no drift verdict): not measured, unless a figure misses.
     let w1_holds = all_known(
@@ -200,7 +200,7 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
         .iter()
         .filter_map(|(_, s)| s[fields::FORM].as_str())
         .filter_map(|id| {
-            id.strip_prefix("W3-")
+            id.strip_prefix(fields::W3)
                 .and_then(|m| m.parse().ok())
                 .map(|m| (m, id.to_owned()))
         })
@@ -320,7 +320,7 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
 fn q_w2(a: &[Value]) -> Value {
     let full: Vec<(&str, &Value)> = a_series(a)
         .into_iter()
-        .filter(|(load, s)| *load == "A-charge-12" && s[fields::FORM] == "W1")
+        .filter(|(load, s)| *load == "A-charge-12" && s[fields::FORM] == fields::W1)
         .collect();
     let over: Vec<Value> = full
         .iter()
@@ -509,14 +509,14 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
     let flags: Vec<&Value> = all
         .iter()
         .copied()
-        .filter(|s| s[fields::WAKE] == "B1F")
+        .filter(|s| s[fields::WAKE] == fields::B1F)
         .collect();
     let per_round = |s: &Value| bench_runner::written_median_iqr(&s[fields::LATENCY_P99_PER_ROUND]);
     let latencies: Vec<(Value, Option<bool>)> = flags
         .iter()
         .filter(|s| s[fields::CONDUCTOR] == fields::ASLEEP)
         .map(|s| {
-            let one = same_states(all, "B1", s);
+            let one = same_states(all, fields::B1, s);
             let gap = match (one.and_then(per_round), per_round(s)) {
                 (Some(one), Some(flag)) => noise_gap(one, flag, tick),
                 _ => Gap::NotMeasured,
@@ -538,8 +538,8 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
     let costs: Vec<(Value, Option<bool>)> = flags
         .iter()
         .map(|s| {
-            let one = same_states(all, "B1", s).and_then(cost);
-            let store = same_states(all, "B1F-store", s).and_then(cost);
+            let one = same_states(all, fields::B1, s).and_then(cost);
+            let store = same_states(all, fields::B1F_STORE, s).and_then(cost);
             // A write cheaper than the empty pair of clock reads costs nothing: it never lowers
             // what B1 alone explains.
             let explained = one
@@ -600,15 +600,15 @@ fn q_w3(b: &Value) -> Value {
     // mean of 10^5) would otherwise decide the 50 ns gate. The mean of every call is published
     // beside it.
     let (kept_percent, share) = (&b["result"][fields::KEPT_PERCENT], kept_share(b));
-    let b1 = Gates::of(&all, "B1");
-    let flag_ran = all.iter().any(|s| s[fields::WAKE] == "B1F");
+    let b1 = Gates::of(&all, fields::B1);
+    let flag_ran = all.iter().any(|s| s[fields::WAKE] == fields::B1F);
     let (b1f, stops, holds, read_on) = if flag_ran {
-        let b1f = Gates::of(&all, "B1F");
+        let b1f = Gates::of(&all, fields::B1F);
         let stops = flag_stops(&all, &b1, &b1f, tick);
         let holds = b1f.holds();
-        (b1f.published(), stops, holds, "B1F")
+        (b1f.published(), stops, holds, fields::B1F)
     } else {
-        (Value::Null, Value::Null, b1.holds(), "B1")
+        (Value::Null, Value::Null, b1.holds(), fields::B1)
     };
     json!({
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure; once B1F (B1 on a flag, the engine's wait) ran, the rule is held or not by its figures, and its stops are read",
@@ -645,10 +645,10 @@ fn q_w4(b: &Value) -> Value {
     // never enters its comparison.
     for s in all
         .iter()
-        .filter(|s| s[fields::WAKE] != "B1" && s[fields::WAKE] != "B1F-store")
+        .filter(|s| s[fields::WAKE] != fields::B1 && s[fields::WAKE] != fields::B1F_STORE)
     {
         let Some(b1) = all.iter().find(|x| {
-            x[fields::WAKE] == "B1"
+            x[fields::WAKE] == fields::B1
                 && x[fields::WAKER] == s[fields::WAKER]
                 && x[fields::CONDUCTOR] == s[fields::CONDUCTOR]
         }) else {
@@ -742,7 +742,7 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
 
 /// Q-W6: the two strategies of W4 it sets against each other, yielding the core and the spin
 /// hint.
-const Q_W6_FORMS: [&str; 2] = ["W4-default", "W4-spin-hint"];
+const Q_W6_FORMS: [&str; 2] = [fields::W4_DEFAULT, fields::W4_SPIN_HINT];
 
 fn q_w6(a: &[Value]) -> Value {
     let all = a_series(a);
@@ -805,11 +805,11 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
     let per_second =
         |ns: Option<f64>| ns.map(|v| v * s.images_per_second as f64 / NANOS_PER_MILLI as f64);
     let d1 = |threads: Option<u64>| {
-        let ns = threads.and_then(|t| at("D1", t));
+        let ns = threads.and_then(|t| at(fields::D1, t));
         json!({ fields::THREADS: threads, "ns_per_pass_median": ns, "ms_per_second_at_image_rate": per_second(ns) })
     };
-    let publication = at("D2", s.frame_workers);
-    let d2_fastest = fastest("D2");
+    let publication = at(fields::D2, s.frame_workers);
+    let d2_fastest = fastest(fields::D2);
     json!({
         "rule": format!("the time of the 'processor at every image' path at 10^6 entities, times {} images per second (image_rate_hz; the demand says 120), is published; the publication of 10^6 entities must hold under 1.5 ms on all the frame workers, otherwise the design says so before the gate and proposes the 'double-buffered columns' amendment", s.images_per_second),
         "image_rate_hz": s.images_per_second,
@@ -817,11 +817,11 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
         "d1_processor_at_every_image": {
             "one_thread": d1(Some(1)),
             "frame_workers": d1(Some(s.frame_workers)),
-            "fastest": d1(fastest("D1")),
+            "fastest": d1(fastest(fields::D1)),
         },
         "d2_publication_on_the_frame_workers_ns": publication,
         "d2_publication_at_most_1_5_ms": publication.map(|v| v <= PUBLICATION_NS),
-        "d2_fastest": { fields::THREADS: d2_fastest, "ns_per_pass_median": d2_fastest.and_then(|t| at("D2", t)) },
+        "d2_fastest": { fields::THREADS: d2_fastest, "ns_per_pass_median": d2_fastest.and_then(|t| at(fields::D2, t)) },
     })
 }
 
@@ -963,7 +963,7 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
                     class_verdict(&x[fields::LATENESS_NS], &y[fields::LATENESS_NS], tick)
                 };
                 tally(&mut counts, verdict);
-                if x[fields::FORM] == "W1" {
+                if x[fields::FORM] == fields::W1 {
                     tally(&mut w1_counts, verdict);
                 }
                 pairs.push(json!({

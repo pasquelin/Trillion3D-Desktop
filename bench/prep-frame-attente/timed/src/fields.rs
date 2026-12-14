@@ -98,3 +98,18 @@ pub const WARMUP_WAKES: &str = "warmup_wakes";
 pub const UNSET: &str = "unset";
 /// The highest class of the platform.
 pub const CRITICAL: &str = "critical";
+
+// The other names both sides write, each held by a constant of its own name in capitals.
+pub const RAW_OPTION: &str = "--raw";
+pub const B1: &str = "B1";
+pub const B1F: &str = "B1F";
+pub const B1F_STORE: &str = "B1F-store";
+pub const B2: &str = "B2";
+pub const B3: &str = "B3";
+pub const D1: &str = "D1";
+pub const D2: &str = "D2";
+pub const W1: &str = "W1";
+pub const W2: &str = "W2";
+pub const W3: &str = "W3-";
+pub const W4_DEFAULT: &str = "W4-default";
+pub const W4_SPIN_HINT: &str = "W4-spin-hint";

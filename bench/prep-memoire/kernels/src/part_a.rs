@@ -37,7 +37,7 @@ pub fn cases<'a>(
     // Which launch: the loads of every allocator (`allocators`), or A1 at the threads of the
     // counting builds (`counting`), the same launch in each build Q-E compares.
     let set = p.text(fields::A_SET)?.to_owned();
-    if has("A1") {
+    if has(fields::A1) {
         for &batch in &p.counts(fields::A1_BATCHES)? {
             for &size in &p.counts(fields::A1_SIZES)? {
                 for order in [FreeOrder::Lifo, FreeOrder::Fifo] {
@@ -47,7 +47,7 @@ pub fn cases<'a>(
                             fields::SET: set, fields::THREADS: n,
                         });
                         out.push((
-                            Record::new("A1", candidate, params),
+                            Record::new(fields::A1, candidate, params),
                             a1(size, batch, order, n, timing),
                         ));
                     }
@@ -55,7 +55,7 @@ pub fn cases<'a>(
             }
         }
     }
-    if has("A2") {
+    if has(fields::A2) {
         let load = CrossLoad {
             capacity: p.count(fields::A2_QUEUE_CAPACITY)?,
             per_sample: p.count(fields::A2_OBJECTS_PER_SAMPLE)?,
@@ -65,7 +65,7 @@ pub fn cases<'a>(
             for &pairs in &p.counts(fields::A2_PAIRS)? {
                 let params = json!({ fields::BYTES: size, fields::PAIRS: pairs, fields::SET: set, fields::THREADS: 2 * pairs });
                 out.push((
-                    Record::new("A2", candidate, params),
+                    Record::new(fields::A2, candidate, params),
                     a2(size, pairs, load, timing),
                 ));
             }
@@ -76,7 +76,7 @@ pub fn cases<'a>(
         warmup: p.count(fields::A3_WARMUP_CYCLES)?,
         push_bytes: p.count(fields::A3_PUSH_BYTES)?.max(1),
     };
-    for (part, keep) in [("A3", false), ("A4", true)] {
+    for (part, keep) in [(fields::A3, false), (fields::A4, true)] {
         if !has(part) {
             continue;
         }
@@ -510,7 +510,7 @@ fn nudge_goes(when: Instant, now: Instant, due: Instant) -> bool {
 /// at the last instant once its readings are made: neither falls in a timing nor between two
 /// readings.
 pub fn a5(r: &Release) -> Record {
-    let mut record = Record::new("A5", global::ALLOCATOR, r.params());
+    let mut record = Record::new(fields::A5, global::ALLOCATOR, r.params());
     // Before `before`: what running `footprint` leaves in this process is in every reading.
     let kinds_before = r.kinds("before-allocation");
     let before = memory();

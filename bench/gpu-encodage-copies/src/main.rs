@@ -150,26 +150,3 @@ impl Bench for GpuCopies {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The shapes and paths the command reads are those the measured program plays.
-    #[test]
-    fn the_paths_read_are_those_of_the_measured_program() {
-        let program = include_str!("../timed/src/setup.rs");
-        // Written in the program, or taken from the file both share.
-        let read = |name: &str| {
-            program.contains(&format!("\"{name}\""))
-                || program.contains(&format!(
-                    "fields::{}",
-                    name.replace('-', "_").to_uppercase()
-                ))
-        };
-        for (shape, path) in SHAPE_PATHS {
-            assert!(read(shape), "{shape}");
-            assert!(read(path), "{path}");
-        }
-    }
-}

@@ -45,11 +45,11 @@ enum Mechanism {
 
 fn mechanism(id: &str) -> Result<Mechanism, String> {
     match id {
-        "B1" => Ok(Mechanism::Unpark),
-        "B2" => Ok(Mechanism::Channel),
-        "B3" => Ok(Mechanism::Condvar),
-        "B1F" => Ok(Mechanism::FlaggedUnpark),
-        "B1F-store" => Ok(Mechanism::FlagStore),
+        fields::B1 => Ok(Mechanism::Unpark),
+        fields::B2 => Ok(Mechanism::Channel),
+        fields::B3 => Ok(Mechanism::Condvar),
+        fields::B1F => Ok(Mechanism::FlaggedUnpark),
+        fields::B1F_STORE => Ok(Mechanism::FlagStore),
         _ => Err(bench_runner::unknown(fields::WAKE, id)),
     }
 }

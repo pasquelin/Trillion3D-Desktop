@@ -197,7 +197,12 @@ const RULE_MIN_TRIALS_VAR: &str = "T3DD_PREP_COMPILATION_RULE_MIN_TRIALS";
 const TRIALS_VAR: &str = "T3DD_PREP_COMPILATION_TRIALS";
 
 fn read_params(root: &Path) -> Result<Params, Stop> {
-    let leaves = list_setting(LEAVES_VAR, &LEAVES.join(","), &LEAVES, EmptyList::Refused)?;
+    let leaves = list_setting(
+        LEAVES_VAR,
+        &LEAVES.join(bench_runner::LIST_SEPARATOR),
+        &LEAVES,
+        EmptyList::Refused,
+    )?;
     // By default, the weighed leaves that are measured (none, when none is); a list given by
     // hand names only leaves measured.
     let release_leaves = list_setting(
@@ -268,7 +273,7 @@ fn default_release_leaves(leaves: &[String]) -> String {
         .copied()
         .filter(|w| leaves.iter().any(|l| l == w))
         .collect::<Vec<_>>()
-        .join(",")
+        .join(bench_runner::LIST_SEPARATOR)
 }
 
 impl PrepCommandesCompilation {

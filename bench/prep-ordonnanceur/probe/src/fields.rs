@@ -294,3 +294,11 @@ pub const AFTER_A_SHORT_SLEEP: &str = "after-a-short-sleep";
 pub const CROSSBEAM_DEQUE: &str = "crossbeam-deque";
 pub const ROUND_ROBIN_47: &str = "round-robin-47";
 pub const STD_PARK: &str = "std-park";
+
+// The other names both sides write, each held by a constant of its own name in capitals.
+pub const C4: &str = "C4";
+pub const C5: &str = "C5";
+pub const D1: &str = "D1";
+pub const D2: &str = "D2";
+pub const D3: &str = "D3";
+pub const D4: &str = "D4";

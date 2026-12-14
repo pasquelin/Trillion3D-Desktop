@@ -50,8 +50,11 @@ pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
         Ok(())
     });
     vec![
-        (Record::new("D1", fields::STD, json!({})), std_job),
-        (Record::new("D1", fields::QUANTA, json!({})), quanta_job),
+        (Record::new(fields::D1, fields::STD, json!({})), std_job),
+        (
+            Record::new(fields::D1, fields::QUANTA, json!({})),
+            quanta_job,
+        ),
     ]
 }
 
@@ -94,7 +97,11 @@ pub fn monotony(p: &ParamsReader) -> Result<Vec<Record>, String> {
             backwards
         })?;
         let elapsed = start.elapsed();
-        let mut record = Record::new("D1-monotony", clock, json!({ fields::THREADS: threads }));
+        let mut record = Record::new(
+            fields::D1_MONOTONY,
+            clock,
+            json!({ fields::THREADS: threads }),
+        );
         record.samples(
             "backward_readings",
             fields::COUNT,
@@ -174,7 +181,10 @@ pub fn pressure<'a>(
         record.timed_samples("us_per_read", "us", &taken, timing.clock_step_ns / 1e3);
         Ok(())
     });
-    Ok(vec![(Record::new("D2", fields::SYSCTL, json!({})), job)])
+    Ok(vec![(
+        Record::new(fields::D2, fields::SYSCTL, json!({})),
+        job,
+    )])
 }
 
 #[cfg(test)]

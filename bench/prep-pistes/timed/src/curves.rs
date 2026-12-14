@@ -3,6 +3,7 @@
 //! `f32` seconds and `f64` seconds (README.md, « Jeu de données »).
 
 use crate::fields;
+use crate::rate_text::{gcd, rate_parts};
 use bench_runner::SplitMix64;
 
 /// A rate, `num / den` frames per second, reduced; both at least 1. The text form is the one of
@@ -13,24 +14,12 @@ pub struct Rate {
     pub den: u32,
 }
 
-fn gcd(mut a: u32, mut b: u32) -> u32 {
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a
-}
-
 impl Rate {
     /// `num/den` or `num`, both whole numbers of one at least, reduced.
     pub fn parse(text: &str) -> Result<Rate, String> {
-        let (num, den) = text.split_once('/').unwrap_or((text, "1"));
-        let read = |part: &str| match part.trim().parse::<u32>() {
-            Ok(n) if n >= 1 => Ok(n),
-            _ => Err(format!(
-                "a rate is 'num/den' or 'num', whole numbers of one at least, not '{text}'"
-            )),
-        };
-        let (num, den) = (read(num)?, read(den)?);
+        let (num, den) = rate_parts(text).ok_or_else(|| {
+            format!("a rate is 'num/den' or 'num', whole numbers of one at least, not '{text}'")
+        })?;
         let common = gcd(num, den);
         Ok(Rate {
             num: num / common,

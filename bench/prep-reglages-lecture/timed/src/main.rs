@@ -274,11 +274,11 @@ fn run() -> Result<(), String> {
     let launch = bench_runner::TimedLaunch::read(&[
         bench_runner::PARAMS,
         bench_runner::OUTPUT_OPTION,
-        "--raw",
+        fields::RAW_OPTION,
     ])?;
     launch.answer(&compiled, Some(bench_runner::OUTPUT_OPTION), &|reader| {
         let (summary, raw) = measure(&Asked::read(reader)?)?;
-        launch.write("--raw", &raw)?;
+        launch.write(fields::RAW_OPTION, &raw)?;
         Ok(summary)
     })
 }

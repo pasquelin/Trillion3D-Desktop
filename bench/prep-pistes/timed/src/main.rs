@@ -15,6 +15,7 @@ mod eval;
 mod evaluate;
 mod fields;
 mod params;
+mod rate_text;
 mod roundtrip;
 
 use serde_json::{Value, json};

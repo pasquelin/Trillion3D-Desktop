@@ -299,7 +299,7 @@ fn variant_parts(p: &Params, read: &Value) -> Vec<String> {
     if p.summaries != DEFAULT_SUMMARIES {
         parts.push(format!("summaries-{}", fingerprint("summaries")));
     }
-    let designs = p.designs.join(",");
+    let designs = p.designs.join(bench_runner::LIST_SEPARATOR);
     if designs != DEFAULT_DESIGNS {
         parts.push(format!("designs-{}", fingerprint_of(designs.as_bytes())));
     }

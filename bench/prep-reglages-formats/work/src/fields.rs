@@ -55,3 +55,10 @@ pub const VALUES: &str = "values";
 
 // The other names both sides write, each held by a constant of its own name in capitals.
 pub const KDL_SPAN_OPTION: &str = "kdl-span";
+
+// The other names both sides write, each held by a constant of its own name in capitals.
+pub const F1: &str = "F1";
+pub const F3: &str = "F3";
+/// The word of the launch that names the folder of the loads (the part, its settings and the
+/// output: `bench_runner`).
+pub const FOLDER_OPTION: &str = "--folder";

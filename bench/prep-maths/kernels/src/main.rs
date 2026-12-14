@@ -62,24 +62,24 @@ struct Params {
 fn params() -> Result<Option<Params>, String> {
     let line = bench_runner::TimedLaunch::read_with_flags(
         &[
-            "--variant",
-            "--timed",
-            "--sizes",
-            "--samples",
-            "--sample-ms",
-            "--warmup-ms",
-            "--seed",
-            "--order-seed",
+            fields::VARIANT_OPTION,
+            fields::TIMED_OPTION,
+            fields::SIZES_OPTION,
+            fields::SAMPLES_OPTION,
+            fields::SAMPLE_MS_OPTION,
+            fields::WARMUP_MS_OPTION,
+            fields::SEED_OPTION,
+            fields::ORDER_SEED_OPTION,
             bench_runner::OUTPUT_OPTION,
-            "--loops",
+            fields::LOOPS_OPTION,
         ],
-        &["--exactness"],
+        &[fields::EXACTNESS_OPTION],
     )?;
     if line.describes() {
         return Ok(None);
     }
-    let timed = line.text("--timed")?;
-    let mut sizes = line.counts("--sizes")?;
+    let timed = line.text(fields::TIMED_OPTION)?;
+    let mut sizes = line.counts(fields::SIZES_OPTION)?;
     sizes.sort_unstable();
     sizes.dedup();
     // A count of elements past 64 bits, which no machine holds, is refused with the rest.
@@ -91,27 +91,27 @@ fn params() -> Result<Option<Params>, String> {
     {
         return Err(group::sizes_rule());
     }
-    let samples = line.count("--samples")?;
-    let sample_ms = line.whole("--sample-ms")?;
-    let warmup_ms = line.whole("--warmup-ms")?;
+    let samples = line.count(fields::SAMPLES_OPTION)?;
+    let sample_ms = line.whole(fields::SAMPLE_MS_OPTION)?;
+    let warmup_ms = line.whole(fields::WARMUP_MS_OPTION)?;
     if samples == 0 || sample_ms == 0 || warmup_ms == 0 {
         return Err("--samples, --sample-ms and --warmup-ms must be at least 1".into());
     }
-    let loops = match line.given("--loops") {
+    let loops = match line.given(fields::LOOPS_OPTION) {
         None => LOOPS.iter().collect(),
-        Some(_) => chosen_loops(&line.texts("--loops")?)?,
+        Some(_) => chosen_loops(&line.texts(fields::LOOPS_OPTION)?)?,
     };
     Ok(Some(Params {
-        variant: line.text("--variant")?.to_owned(),
+        variant: line.text(fields::VARIANT_OPTION)?.to_owned(),
         timed: Timed::parse(timed).ok_or(format!("--timed: unknown '{timed}'"))?,
         sizes,
         samples,
         sample_ms,
         warmup_ms,
-        seed: line.whole("--seed")?,
-        order_seed: line.whole("--order-seed")?,
+        seed: line.whole(fields::SEED_OPTION)?,
+        order_seed: line.whole(fields::ORDER_SEED_OPTION)?,
         output: line.text(bench_runner::OUTPUT_OPTION)?.into(),
-        exactness: line.flag("--exactness"),
+        exactness: line.flag(fields::EXACTNESS_OPTION),
         loops,
     }))
 }

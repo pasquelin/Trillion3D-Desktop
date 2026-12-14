@@ -401,13 +401,13 @@ fn library(c: &&Value) -> bool {
 fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
     let mut rows = Vec::new();
     let loads: [(&str, &str, bool); 7] = [
-        ("A1", fields::PASS, true),
-        ("A2", fields::PASS, true),
-        ("A3", fields::PASS, true),
-        ("A7", fields::PASS, true),
-        ("A4", fields::PASS, false),
-        ("A5", fields::CREATE, false),
-        ("A5", fields::DESTROY, false),
+        (fields::A1, fields::PASS, true),
+        (fields::A2, fields::PASS, true),
+        (fields::A3, fields::PASS, true),
+        (fields::A7, fields::PASS, true),
+        (fields::A4, fields::PASS, false),
+        (fields::A5, fields::CREATE, false),
+        (fields::A5, fields::DESTROY, false),
     ];
     let first = Q_ECS1_FIRST_ROUND_MARGINS;
     for (op, metric, hot) in loads {
@@ -416,9 +416,9 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
         } else {
             (margins.structure, first.structure)
         };
-        for n in c.sizes("A", op) {
+        for n in c.sizes(fields::A, op) {
             let mut threads: Vec<u64> = c
-                .of("A", op, Some(n))
+                .of(fields::A, op, Some(n))
                 .filter_map(|x| x[fields::CONFIG][fields::THREADS].as_u64())
                 .collect();
             threads.sort_unstable();
@@ -431,14 +431,17 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
             for k in thread_sets {
                 let same = |x: &&Value| k.is_none_or(|k| x[fields::CONFIG][fields::THREADS] == k);
                 let t1 = best(
-                    c.of("A", op, Some(n))
+                    c.of(fields::A, op, Some(n))
                         .filter(same)
                         .filter(|x| x[fields::CANDIDATE] == fields::T1),
                     metric,
                 );
-                let lib = best(c.of("A", op, Some(n)).filter(same).filter(library), metric);
+                let lib = best(
+                    c.of(fields::A, op, Some(n)).filter(same).filter(library),
+                    metric,
+                );
                 let admissible = best(
-                    c.of("A", op, Some(n))
+                    c.of(fields::A, op, Some(n))
                         .filter(same)
                         .filter(|x| x[fields::CANDIDATE] == ADMISSIBLE_LIBRARY),
                     metric,
@@ -471,7 +474,7 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
                     "first_round_margin": first_round_margin,
                     "within_the_first_round_margin": ratio <= 1.0 + first_round_margin,
                     "noise_against_the_first_round_margin": against_first_round,
-                    "every_form": c.of("A", op, Some(n)).filter(same).filter_map(|x| Some(json!({ "case": x[fields::ID], "stat": stat(x, metric)?.json() }))).collect::<Vec<_>>(),
+                    "every_form": c.of(fields::A, op, Some(n)).filter(same).filter_map(|x| Some(json!({ "case": x[fields::ID], "stat": stat(x, metric)?.json() }))).collect::<Vec<_>>(),
                 });
                 // DEC-128 read with DEC-130: the best form of T1 against the best of the
                 // admissible library, every form of it.
@@ -486,7 +489,7 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
                         "verdict": against_hecs(ts, hs, margin),
                     });
                 }
-                if let Some(k) = k.filter(|_| op == "A7") {
+                if let Some(k) = k.filter(|_| op == fields::A7) {
                     row["scope_threads_per_pass"] = scope_threads(c, n, k, metric);
                 }
                 rows.push(row);
@@ -646,7 +649,7 @@ const Q_ECS1_RUN_MARGIN_FIELDS: &str = "`margin`, `within_margin`, `noise_agains
 /// pose once, at their start).
 fn scope_threads(c: &Cases, n: u64, k: u64, metric: &str) -> Value {
     let witness = |form: &str| {
-        c.of("A", "A7", Some(n))
+        c.of(fields::A, fields::A7, Some(n))
             .find(|x| {
                 x[fields::CANDIDATE] == fields::OVERHEAD && x[fields::FORM] == format!("{form}@{k}")
             })
@@ -656,7 +659,7 @@ fn scope_threads(c: &Cases, n: u64, k: u64, metric: &str) -> Value {
     let pose = posed.zip(unposed).map(|(p, u)| p.minus(u));
     let per_pass = |s: Option<Stat>| s.map(|s| s.scaled(n as f64).json());
     let paid_by: Vec<&Value> = c
-        .of("A", "A7", Some(n))
+        .of(fields::A, fields::A7, Some(n))
         .filter(|x| {
             x[fields::CANDIDATE] != fields::OVERHEAD && x[fields::CONFIG][fields::THREADS] == k
         })
@@ -694,14 +697,14 @@ fn a7_scaling(c: &Cases) -> Vec<Value> {
     };
     let working = |x: &&Value| x[fields::CANDIDATE] != fields::OVERHEAD;
     let mut out = Vec::new();
-    for n in c.sizes("A", "A7") {
+    for n in c.sizes(fields::A, fields::A7) {
         let one_thread: Vec<(&Value, String, Stat)> = c
-            .of("A", "A7", Some(n))
+            .of(fields::A, fields::A7, Some(n))
             .filter(working)
             .filter(|x| x[fields::CONFIG][fields::THREADS] == 1)
             .filter_map(|x| Some((&x[fields::CANDIDATE], base_form(x)?, stat(x, fields::PASS)?)))
             .collect();
-        for x in c.of("A", "A7", Some(n)).filter(working) {
+        for x in c.of(fields::A, fields::A7, Some(n)).filter(working) {
             let (Some(form), Some(k), Some(tk)) = (
                 base_form(x),
                 x[fields::CONFIG][fields::THREADS].as_f64(),
@@ -739,11 +742,11 @@ fn a7_scaling(c: &Cases) -> Vec<Value> {
 fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
     let mut by_load: Map<String, Value> = Map::new();
     let mut every_form: Map<String, Value> = Map::new();
-    for op in ["A1", "A2", "A3", "A4"] {
+    for op in [fields::A1, fields::A2, fields::A3, fields::A4] {
         // The cases of T1, grouped by chunk size in one walk.
         let mut at_label: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for x in c
-            .of("B1", op, None)
+            .of(fields::B1, op, None)
             .filter(|x| x[fields::CANDIDATE] == fields::T1)
         {
             if let Some(label) = x[fields::CONFIG][fields::CHUNK].as_str() {
@@ -779,11 +782,15 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
             .filter_map(|(l, _)| at(op, l))
             .min_by(|a, b| a.median.total_cmp(&b.median))
     };
-    let (b1, b2, b4) = (best_of("A1"), best_of("A2"), best_of("A4"));
+    let (b1, b2, b4) = (
+        best_of(fields::A1),
+        best_of(fields::A2),
+        best_of(fields::A4),
+    );
     let rule_of = [
-        ("A1", b1, Q_ECS2_TRAVERSAL_FACTOR),
-        ("A2", b2, Q_ECS2_TRAVERSAL_FACTOR),
-        ("A4", b4, Q_ECS2_CHANGES_FACTOR),
+        (fields::A1, b1, Q_ECS2_TRAVERSAL_FACTOR),
+        (fields::A2, b2, Q_ECS2_TRAVERSAL_FACTOR),
+        (fields::A4, b4, Q_ECS2_CHANGES_FACTOR),
     ];
     let by_fraction: Vec<Value> = ordered
         .iter()
@@ -814,7 +821,7 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
     let mut unbeaten_by_load = Map::new();
     let mut on_every_load: Option<BTreeSet<&str>> =
         Some(ordered.iter().map(|(l, _)| l.as_str()).collect());
-    for op in ["A1", "A2", "A3", "A4"] {
+    for op in [fields::A1, fields::A2, fields::A3, fields::A4] {
         let stats: Vec<Option<Stat>> = ordered.iter().map(|(l, _)| at(op, l)).collect();
         if stats.iter().all(Option::is_none) {
             on_every_load = None;
@@ -850,14 +857,14 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
 fn q_ecs3(c: &Cases) -> Value {
     let mut rows = Vec::new();
     let mut fractions: Vec<f64> = c
-        .of("B2", "B2", None)
+        .of(fields::B2, fields::B2, None)
         .filter_map(|x| x[fields::CONFIG][fields::FRACTION_REALLY_CHANGED].as_f64())
         .collect();
     fractions.sort_by(f64::total_cmp);
     fractions.dedup();
     for f in fractions {
         let get = |writing: &str, metric: &str| {
-            c.of("B2", "B2", None)
+            c.of(fields::B2, fields::B2, None)
                 .find(|x| {
                     x[fields::CONFIG][fields::WRITING] == writing
                         && x[fields::CONFIG][fields::FRACTION_REALLY_CHANGED].as_f64() == Some(f)
@@ -880,7 +887,7 @@ fn q_ecs3(c: &Cases) -> Value {
                 json!({
                     fields::WRITER: get(w, fields::WRITER).map(Stat::json),
                     fields::READER: get(w, fields::READER).map(Stat::json),
-                    "writer+reader": get(w, "writer+reader").map(Stat::json),
+                    fields::WRITER_READER: get(w, fields::WRITER_READER).map(Stat::json),
                 }),
             );
         }
@@ -896,11 +903,14 @@ fn q_ecs3(c: &Cases) -> Value {
             fields::ROWS,
             fields::ENABLED_RUNS,
         ];
-        let sums: Vec<Option<Stat>> = marking.iter().map(|w| get(w, "writer+reader")).collect();
+        let sums: Vec<Option<Stat>> = marking
+            .iter()
+            .map(|w| get(w, fields::WRITER_READER))
+            .collect();
         let unbeaten_sums: Vec<&str> = unbeaten(&sums).into_iter().map(|i| marking[i]).collect();
         let tracked_vs_raw = match (
-            get(fields::TRACKED_SLICE, "writer+reader"),
-            get(fields::RAW_SLICE, "writer+reader"),
+            get(fields::TRACKED_SLICE, fields::WRITER_READER),
+            get(fields::RAW_SLICE, fields::WRITER_READER),
         ) {
             (Some(a), Some(b)) => {
                 json!({ "ratio": a.median / b.median, "tracked_iqr": a.iqr, "raw_iqr": b.iqr, "noise": noise(a, b) })
@@ -915,7 +925,7 @@ fn q_ecs3(c: &Cases) -> Value {
                 "tracked_against_raw_writer_plus_reader": tracked_vs_raw,
             },
             "tracked_writer_over_raw_writer": ratio(get(fields::TRACKED_SLICE, fields::WRITER), get(fields::RAW_SLICE, fields::WRITER), Q_ECS3_WRITER_FACTOR),
-            "tracked_sum_over_raw_sum": ratio(get(fields::TRACKED_SLICE, "writer+reader"), get(fields::RAW_SLICE, "writer+reader"), NO_MARGIN),
+            "tracked_sum_over_raw_sum": ratio(get(fields::TRACKED_SLICE, fields::WRITER_READER), get(fields::RAW_SLICE, fields::WRITER_READER), NO_MARGIN),
             "rows_writer_over_unmarked_writer": ratio(get(fields::ROWS, fields::WRITER), get(fields::UNMARKED, fields::WRITER), Q_ECS3_WRITER_FACTOR),
             "enabled_runs_writer_over_tracked_writer": ratio(get(fields::ENABLED_RUNS, fields::WRITER), get(fields::TRACKED_SLICE, fields::WRITER), NO_MARGIN),
             "pose_tracked_writer_over_pose_raw_writer": ratio(get(fields::POSE_TRACKED_SLICE, fields::WRITER), get(fields::POSE_RAW_SLICE, fields::WRITER), Q_ECS3_WRITER_FACTOR),
@@ -938,7 +948,7 @@ fn q_ecs3(c: &Cases) -> Value {
 /// summary tick.
 fn q_ecs4(c: &Cases) -> Value {
     let mut rows = Vec::new();
-    for case in c.of("A", "A6", None) {
+    for case in c.of(fields::A, fields::A6, None) {
         let (Some(s), Some(n)) = (stat(case, fields::READER), case[fields::N].as_f64()) else {
             continue;
         };
@@ -953,7 +963,7 @@ fn q_ecs4(c: &Cases) -> Value {
         }));
     }
     let pick = |candidate: &str, form: &str, f: f64| {
-        c.of("A", "A6", None).find(|x| {
+        c.of(fields::A, fields::A6, None).find(|x| {
             x[fields::CANDIDATE] == candidate
                 && x[fields::FORM]
                     .as_str()
@@ -982,7 +992,7 @@ fn q_ecs4(c: &Cases) -> Value {
         }))
     });
     let mut written: Vec<f64> = c
-        .of("A", "A6", None)
+        .of(fields::A, fields::A6, None)
         .filter_map(|x| x[fields::CONFIG][fields::FRACTION_WRITTEN].as_f64())
         .filter(|&f| f > 0.0)
         .collect();
@@ -1011,7 +1021,7 @@ fn q_ecs4(c: &Cases) -> Value {
 fn q_ecs5_6(c: &Cases) -> Value {
     let mut by_chunk = Vec::new();
     let mut labels: Vec<String> = c
-        .of("E", "A1", None)
+        .of(fields::E, fields::A1, None)
         .filter_map(|x| {
             x[fields::CONFIG][fields::CHUNK]
                 .as_str()
@@ -1022,24 +1032,24 @@ fn q_ecs5_6(c: &Cases) -> Value {
     labels.dedup();
     // The threads of the scheduler: the most among its cases.
     let k = c
-        .of("E", "A1", None)
+        .of(fields::E, fields::A1, None)
         .filter(|x| x[fields::CANDIDATE] == fields::T1B)
         .filter_map(|x| x[fields::CONFIG][fields::THREADS].as_u64())
         .max()
         .unwrap_or(1);
     for label in labels {
+        let one_thread = fields::one_thread_chunk(&label);
         let base = c
-            .of("E", "A1", None)
+            .of(fields::E, fields::A1, None)
             .find(|x| {
                 x[fields::CANDIDATE] == fields::T1
-                    && x[fields::CONFIG][fields::CHUNK].as_str()
-                        == Some(&format!("1-thread@{label}"))
+                    && x[fields::CONFIG][fields::CHUNK].as_str() == Some(one_thread.as_str())
             })
             .and_then(|x| stat(x, fields::PASS));
         let Some(base) = base else { continue };
         // The scheduler's case of `spread` and `probe` at `threads` and least batch `m`.
         let scheduler = |spread: &str, probe: &str, threads: u64, m: u64| {
-            c.of("E", "A1", None)
+            c.of(fields::E, fields::A1, None)
                 .find(|x| {
                     x[fields::CANDIDATE] == fields::T1B
                         && x[fields::CONFIG][fields::CHUNK] == label.as_str()
@@ -1051,7 +1061,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
                 .and_then(|x| stat(x, fields::PASS))
         };
         let mut batches: Vec<u64> = c
-            .of("E", "A1", None)
+            .of(fields::E, fields::A1, None)
             .filter(|x| {
                 x[fields::CANDIDATE] == fields::T1B
                     && x[fields::CONFIG][fields::CHUNK] == label.as_str()
@@ -1201,10 +1211,10 @@ fn q_ecs5_6(c: &Cases) -> Value {
 /// Q-ECS7: C, one column against three at each size, and double against single precision.
 fn q_ecs7(c: &Cases) -> Value {
     let mut rows = Vec::new();
-    for op in ["C1", "C2", "C3"] {
-        for n in c.sizes("C", op) {
+    for op in [fields::C1, fields::C2, fields::C3] {
+        for n in c.sizes(fields::C, op) {
             let get = |form: &str| {
-                c.of("C", op, Some(n))
+                c.of(fields::C, op, Some(n))
                     .find(|x| x[fields::FORM] == form)
                     .and_then(|x| stat(x, fields::PASS))
             };
@@ -1301,13 +1311,13 @@ const Q_ECS10_T1_FORM: &str = fields::SLICES_RAW;
 /// Q-ECS10: what the borrows of T1-B cost against T1, in A1 (one thread), A7, and B1.
 fn q_ecs10(c: &Cases) -> Value {
     let mut a1 = Vec::new();
-    for n in c.sizes("A", "A1") {
+    for n in c.sizes(fields::A, fields::A1) {
         let t1 = c
-            .of("A", "A1", Some(n))
+            .of(fields::A, fields::A1, Some(n))
             .find(|x| x[fields::CANDIDATE] == fields::T1 && x[fields::FORM] == Q_ECS10_T1_FORM)
             .and_then(|x| stat(x, fields::PASS));
         let t1b = c
-            .of("A", "A1", Some(n))
+            .of(fields::A, fields::A1, Some(n))
             .find(|x| x[fields::CANDIDATE] == fields::T1B)
             .and_then(|x| stat(x, fields::PASS));
         if let (Some(a), Some(b)) = (t1, t1b) {
@@ -1315,7 +1325,7 @@ fn q_ecs10(c: &Cases) -> Value {
         }
     }
     let mut a7 = Vec::new();
-    for x in c.of("A", "A7", None).filter(|x| {
+    for x in c.of(fields::A, fields::A7, None).filter(|x| {
         x[fields::CANDIDATE] == fields::T1B
             && x[fields::FORM]
                 .as_str()
@@ -1324,7 +1334,7 @@ fn q_ecs10(c: &Cases) -> Value {
         let k = &x[fields::CONFIG][fields::THREADS];
         // The pass of `candidate` at the same size and threads, in the form that starts so.
         let alongside = |candidate: &str, form: &str| {
-            c.of("A", "A7", x[fields::N].as_u64())
+            c.of(fields::A, fields::A7, x[fields::N].as_u64())
                 .find(|y| {
                     y[fields::CANDIDATE] == candidate
                         && y[fields::CONFIG][fields::THREADS] == *k
@@ -1353,14 +1363,14 @@ fn q_ecs10(c: &Cases) -> Value {
     }
     let mut b1 = Vec::new();
     for x in c
-        .of("B1", "A1", None)
+        .of(fields::B1, fields::A1, None)
         .filter(|x| x[fields::CANDIDATE] == fields::T1B)
     {
         let label = &x[fields::CONFIG][fields::CHUNK];
         // T1 in the same arrangement as T1-B: one allocation per chunk.
         let same_arrangement = label.as_str().map(|l| format!("{Q_ECS10_T1_FORM}@{l}"));
         let t1 = c
-            .of("B1", "A1", None)
+            .of(fields::B1, fields::A1, None)
             .find(|y| {
                 y[fields::CANDIDATE] == fields::T1
                     && y[fields::CONFIG][fields::CHUNK] == *label
@@ -1385,9 +1395,9 @@ fn q_ecs10(c: &Cases) -> Value {
 /// gap of (a) between chunk sizes, the cost of (b) over (a) on one thread, the errors.
 fn q_ecs11(c: &Cases) -> Value {
     let mut rows = Vec::new();
-    for n in c.sizes("F", "F") {
+    for n in c.sizes(fields::F, fields::F) {
         let of_sum = |sum: &str| {
-            c.of("F", "F", Some(n))
+            c.of(fields::F, fields::F, Some(n))
                 .filter(move |x| x[fields::CONFIG][fields::SUM] == sum)
                 .collect::<Vec<_>>()
         };
@@ -1449,7 +1459,7 @@ fn q_ecs11(c: &Cases) -> Value {
             })
             .collect();
         let errors: Vec<Value> = c
-            .of("F", "F", Some(n))
+            .of(fields::F, fields::F, Some(n))
             .map(|x| json!({ "case": x[fields::ID], fields::RELATIVE_ERROR: x[fields::FACTS][fields::RELATIVE_ERROR], fields::RESULT_BITS: x[fields::FACTS][fields::RESULT_BITS] }))
             .collect();
         let (pairwise_bits, sequential_bits) = (bits(&pairwise_all), bits(&seq));
@@ -1495,7 +1505,7 @@ pub fn thread_classes(cases: &[Value], runs: &[Value]) -> Value {
     };
     let mut every = true;
     let mut by_case = Vec::new();
-    for case in Cases(cases).of("A", "A7", None).filter(|x| {
+    for case in Cases(cases).of(fields::A, fields::A7, None).filter(|x| {
         x[fields::FORM]
             .as_str()
             .is_none_or(|f| !f.starts_with(UNPOSED_WITNESS))

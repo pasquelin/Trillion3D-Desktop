@@ -95,7 +95,7 @@ impl PrepFrame {
             .part_command(&context.root, part, params)
             .arg(bench_runner::OUTPUT_OPTION)
             .arg(&output)
-            .arg("--raw")
+            .arg(fields::RAW_OPTION)
             .arg(&raw)
             .status()
             .map_err(bench_runner::not_run(TIMED_PROGRAM))?;

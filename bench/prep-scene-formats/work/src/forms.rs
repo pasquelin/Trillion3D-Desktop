@@ -46,3 +46,23 @@ pub const VALUE_EVENTS: &str = "toml_parser/value-events";
 pub fn parallel_case(chunk: impl std::fmt::Display, threads: impl std::fmt::Display) -> String {
     format!("{VALUE_EVENTS}/parallel/{chunk}/{threads}")
 }
+
+/// The id of the case that writes the toml file with the float formatter `name`.
+pub fn toml_file_case(name: impl std::fmt::Display) -> String {
+    format!("toml-file/{name}")
+}
+
+/// The id of the case `case` at the size of `objects` objects, as the skipped cases are named.
+pub fn sized_case(case: impl std::fmt::Display, objects: impl std::fmt::Display) -> String {
+    format!("{case}@{objects}")
+}
+
+/// The file form a reading case reads, by the start of its id.
+pub fn form_of(case: &str) -> &'static str {
+    match case.split('/').next() {
+        Some("serde_json") => fields::JSONL,
+        Some(fields::RON) => fields::RON,
+        Some(fields::KDL) => fields::KDL,
+        _ => fields::TOML,
+    }
+}

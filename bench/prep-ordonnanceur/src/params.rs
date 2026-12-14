@@ -107,7 +107,20 @@ pub struct Setting {
 
 /// The parts, in the order a run takes them.
 pub const PARTS: [&str; 15] = [
-    "A", "Aservice", "Aprobe", "A5", "A5start", "B", "B4", "C", "C4", "C5", "D", "D2nd", "E", "F",
+    "A",
+    "Aservice",
+    "Aprobe",
+    "A5",
+    "A5start",
+    "B",
+    "B4",
+    "C",
+    fields::C4,
+    fields::C5,
+    "D",
+    "D2nd",
+    "E",
+    "F",
     "E2",
 ];
 
@@ -192,7 +205,7 @@ pub const SERVICE_SERIES: [&str; 3] = [fields::ECONOMY, fields::IDLE, fields::ID
 /// The parts of the second pass of the demand (« Seconde passe (2026-11-18) »): C4 and C5, and
 /// part D again with the candidates of the second pass. Run alone, they write a result of their
 /// own beside the main one; a measure runs the three together.
-pub const SECOND_PASS: [&str; 3] = ["C4", "C5", "D2nd"];
+pub const SECOND_PASS: [&str; 3] = [fields::C4, fields::C5, "D2nd"];
 /// The deque of Chase and Lev, the form C4 and C5 read the others against (T-NON-11).
 pub const CHASE_LEV: &str = fields::CROSSBEAM_DEQUE;
 /// The fixed-capacity stealing queue C4 reads against Chase and Lev.
@@ -234,7 +247,7 @@ pub const PAIRS: [&str; 3] = [
     fields::SERVICE_FRAME,
 ];
 /// The loads of part D.
-pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
+pub const LOADS: [&str; 4] = [fields::D1, fields::D2, fields::D3, fields::D4];
 
 /// The most means of packets of an outcome without bound of C2 and C3 on a thread
 /// (`C_PACKET_ROOM`): 2^20, eight megabytes a thread and an outcome, far above what a median
@@ -935,7 +948,7 @@ fn run_whole(p: &Params) -> Result<(), Stop> {
     if parts != own {
         return Err(Stop::Usage(format!(
             "{PREFIX}{PARTS_SETTING}: a measure of this run ({PREFIX}{RUN_SETTING}) runs {} (a trial may run fewer)",
-            own.join(",")
+            own.join(bench_runner::LIST_SEPARATOR)
         )));
     }
     Ok(())
@@ -967,7 +980,7 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
                 )));
             }
         }
-        Ok(list.join(","))
+        Ok(list.join(bench_runner::LIST_SEPARATOR))
     };
     match kind {
         Kind::Whole(least) => Ok(whole(text, least)?.to_string()),
@@ -991,7 +1004,7 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
         // In the order given, a number given twice kept twice (`B_WARMUP_WAKES`).
         Kind::Wholes(least) => Ok(bench_runner::joined(
             &bench_runner::listed_wholes_from(variable, text, least)?,
-            ",",
+            bench_runner::LIST_SEPARATOR,
         )),
         Kind::Real(least, most) => {
             let value: f64 = text
@@ -1047,7 +1060,7 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(list.join(","))
+            Ok(list.join(bench_runner::LIST_SEPARATOR))
         }
     }
 }
@@ -1062,7 +1075,7 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     if places.windows(2).any(|w| w[0] >= w[1]) {
         return Err(Stop::Usage(format!(
             "{PREFIX}{PARTS_SETTING}: each part once, in the order {}",
-            PARTS.join(",")
+            PARTS.join(bench_runner::LIST_SEPARATOR)
         )));
     }
     if parts.contains(&"E2") && parts.len() > 1 {
@@ -1253,9 +1266,13 @@ fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
             "Aservice",
             numbers(&[rules::MIX_SERVICE_THREADS]),
         ),
-        (C4_BLOCKS_SETTING, "C4", numbers(&rules::C4_RULE_BLOCKS)),
-        (C45_QUEUES_SETTING, "C4", names(&[CHASE_LEV])),
-        (C45_QUEUES_SETTING, "C5", names(&[CHASE_LEV])),
+        (
+            C4_BLOCKS_SETTING,
+            fields::C4,
+            numbers(&rules::C4_RULE_BLOCKS),
+        ),
+        (C45_QUEUES_SETTING, fields::C4, names(&[CHASE_LEV])),
+        (C45_QUEUES_SETTING, fields::C5, names(&[CHASE_LEV])),
         (
             D2ND_CANDIDATES_SETTING,
             "D2nd",

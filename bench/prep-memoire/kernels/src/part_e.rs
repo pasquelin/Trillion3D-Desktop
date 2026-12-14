@@ -146,11 +146,11 @@ pub fn exactness(p: &ParamsReader) -> Result<Vec<Record>, String> {
     // Once untimed and uncounted: any allocation made once by the first use of a path is done.
     known_work(blocks, grow_bytes, &mut holder);
 
-    let mut alone = Record::new("E-exact", counter, json!({ "other_threads": 0 }));
+    let mut alone = Record::new(fields::E_EXACT, counter, json!({ "other_threads": 0 }));
     let (known, count) = count_once(blocks, grow_bytes, &mut holder);
     record_verdict(&mut alone, known, count);
 
-    let mut crowded = Record::new("E-exact", counter, json!({ "other_threads": others }));
+    let mut crowded = Record::new(fields::E_EXACT, counter, json!({ "other_threads": others }));
     let stop = AtomicBool::new(false);
     let started = AtomicUsize::new(0);
     let (known, count) = std::thread::scope(|scope| {

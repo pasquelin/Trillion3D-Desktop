@@ -341,7 +341,7 @@ pub fn decide(parts: &Value, p: &Params) -> Result<Value, Stop> {
         "Q-S4_wake_policy": wake_policy(b),
         "Q-S9_calibration": calibration(&parts["B4"][fields::RESULT], b),
         "Q-S5_queues": queues(&parts["C"][fields::RESULT]),
-        "Q-S5_second_pass_stealing": stealing(&parts["C4"][fields::RESULT], &parts["C5"][fields::RESULT]),
+        "Q-S5_second_pass_stealing": stealing(&parts[fields::C4][fields::RESULT], &parts[fields::C5][fields::RESULT]),
         "Q-S6_speed_bar": speed_bar(&parts["D"][fields::RESULT], Some(AT_THREADS)),
         "Q-S6_speed_bar_second_pass": speed_bar_second_pass(&parts["D2nd"][fields::RESULT]),
         "Q-S7_reread_interval": reread(&parts["E"][fields::RESULT]),
@@ -2277,8 +2277,8 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
     let is_broken = |s: &Value| !posed(s) || s[fields::EVERY_ITEM_TAKEN_ONCE] != json!(true);
     let rows: Vec<Value> = c4_series
         .iter()
-        .map(|s| ("C4", s))
-        .chain(c5_series.iter().map(|s| ("C5", s)))
+        .map(|s| (fields::C4, s))
+        .chain(c5_series.iter().map(|s| (fields::C5, s)))
         .map(|(part, s)| {
             let mut row = stealing_row(part, s);
             row["set_apart"] = json!(is_broken(s));

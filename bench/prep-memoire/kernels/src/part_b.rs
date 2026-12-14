@@ -125,7 +125,7 @@ pub fn cases<'a>(
                     let job = with_words!(bytes / 8, W, {
                         job::<W>(candidate, plan, threads, frames, timing)
                     })?;
-                    out.push((Record::new("B", candidate, params), job));
+                    out.push((Record::new(fields::B, candidate, params), job));
                 }
             }
         }

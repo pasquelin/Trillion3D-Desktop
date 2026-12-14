@@ -193,7 +193,7 @@ impl Startup {
         if in_a5 {
             params[fields::MODE] = json!(p.text(fields::A5_MODE)?);
         }
-        let mut r = Record::new("A6", global::ALLOCATOR, params);
+        let mut r = Record::new(fields::A6, global::ALLOCATOR, params);
         let mib = harness::mib_or_nan;
         // From the start of the process to `main`: every allocator is set up there. One set up
         // by a constructor (mimalloc) before `main`; one set up at its first call (jemalloc,
@@ -258,20 +258,20 @@ enum Asked {
 
 fn arguments() -> Result<Asked, String> {
     let line = bench_runner::TimedLaunch::read(&[
-        "--sizes",
-        "--sysctl",
+        fields::SIZES_OPTION,
+        fields::SYSCTL_OPTION,
         bench_runner::PARAMS,
         bench_runner::OUTPUT_OPTION,
     ])?;
     match (
         line.describes(),
-        line.given("--sizes"),
-        line.given("--sysctl"),
+        line.given(fields::SIZES_OPTION),
+        line.given(fields::SYSCTL_OPTION),
         line.given(bench_runner::PARAMS),
         line.given(bench_runner::OUTPUT_OPTION),
     ) {
         (true, Some(_), Some(sysctl), None, None) => Ok(Asked::Describe {
-            sizes: line.counts("--sizes")?,
+            sizes: line.counts(fields::SIZES_OPTION)?,
             sysctl: sysctl.to_owned(),
         }),
         (false, None, None, Some(_), Some(output)) => {
@@ -335,7 +335,7 @@ fn run(started: Startup) -> Result<(), String> {
     let counting = global::COUNTER.is_some();
     let mut records: Vec<Record> = Vec::new();
 
-    if has("A5") {
+    if has(fields::A5) {
         // A process of its own: nothing else ran before its allocations.
         records.push(started.record(clock_step_ns, &p, true)?);
         records.push(part_a::a5(&part_a::Release::read(
@@ -343,13 +343,13 @@ fn run(started: Startup) -> Result<(), String> {
             &output,
             clock_step_ns,
         )?));
-    } else if has("A6") {
+    } else if has(fields::A6) {
         records.push(started.record(clock_step_ns, &p, false)?);
-    } else if has("D1-monotony") {
+    } else if has(fields::D1_MONOTONY) {
         // A process of its own, before any other thread is made: whether `quanta` starts one.
         records.extend(part_d::monotony(&p)?);
     } else {
-        if has("B") || has("G") {
+        if has(fields::B) || has(fields::G) {
             // What each of their threads writes sits on lines of its own: refused on a machine
             // whose line is wider (the command refuses it before any measure; a second net).
             let line = platform::cache_line_bytes();
@@ -361,31 +361,34 @@ fn run(started: Startup) -> Result<(), String> {
             records.extend(interleave(timing.rounds, order_seed, label, cases)?);
             Ok(())
         };
-        if ["A1", "A2", "A3", "A4"].iter().any(|x| has(x)) {
+        if [fields::A1, fields::A2, fields::A3, fields::A4]
+            .iter()
+            .any(|x| has(x))
+        {
             group("part A", part_a::cases(&p, &parts, &timing)?)?;
         }
-        if has("B") {
+        if has(fields::B) {
             // The bytes the slices of B are copied from: made once, lent to every case of B,
             // freed before the parts that follow.
             let source = part_b::source(&p)?;
             group("part B", part_b::cases(&p, &timing, &source, counting)?)?;
         }
-        if has("C") {
+        if has(fields::C) {
             group("part C", part_c::cases(&p, &timing)?)?;
         }
-        if has("D1") {
+        if has(fields::D1) {
             group("part D1", part_d::clock_cases(&timing))?;
         }
-        if has("D2") {
+        if has(fields::D2) {
             group("part D2", part_d::pressure(&p, &timing, counting)?)?;
         }
-        if has("F") {
+        if has(fields::F) {
             group("part F", part_f::cases(&p, &timing)?)?;
         }
-        if has("G") {
+        if has(fields::G) {
             group("part G", part_g::cases(&p, &timing)?)?;
         }
-        if has("E") {
+        if has(fields::E) {
             records.extend(part_e::exactness(&p)?);
         }
     }

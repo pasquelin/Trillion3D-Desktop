@@ -11,7 +11,14 @@ use serde_json::{Value, json};
 /// The forms of the read, in the order of the demand
 /// (`docs/plan/P1-bancs-preparatoires/reglages.md`, « Seconde passe », « Formes »): the control
 /// first, the published copy second, then its rivals (`rules.rs` reads them by these places).
-pub const FORMS: [&str; 6] = ["R0", "R1", "R2-relaxed", "R2-acquire", "R3", "R4"];
+pub const FORMS: [&str; 6] = [
+    fields::R0,
+    fields::R1,
+    fields::R2_RELAXED,
+    fields::R2_ACQUIRE,
+    fields::R3,
+    fields::R4,
+];
 /// The writers, in the order of the demand: none first, then once per step, without a stop
 /// (`rules.rs` reads them by these places).
 pub const WRITERS: [&str; 3] = [fields::NONE, fields::RATE, fields::CONTINUOUS];

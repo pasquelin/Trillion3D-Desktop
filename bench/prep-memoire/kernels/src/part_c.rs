@@ -228,7 +228,7 @@ pub fn cases<'a>(p: &ParamsReader, timing: &'a Timing) -> Result<Vec<(Record, Jo
                         _ => job::<W, BlockPool<Obj<W>>>(shape, orders, timing),
                     }
                 })?;
-                let mut record = Record::new("C", candidate, params);
+                let mut record = Record::new(fields::C, candidate, params);
                 if candidate == fields::WITNESS_BLOCKS {
                     let probe = with_words!(bytes / 8, W, {
                         BlockPool::<Obj<W>>::new(block_bytes, reserved).slots_per_block()

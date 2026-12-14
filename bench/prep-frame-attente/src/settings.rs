@@ -10,16 +10,28 @@ pub const PARTS: [&str; 4] = ["A", "B", "C", "D"];
 /// The loads of part A, by the demand's names.
 pub const LOADS: [&str; 3] = ["A-repos", "A-charge", "A-charge-12"];
 /// The forms of part A; `W3` stands for one form per margin.
-pub const FORMS: [&str; 5] = ["W1", "W2", "W3", "W4-default", "W4-spin-hint"];
+pub const FORMS: [&str; 5] = [
+    fields::W1,
+    fields::W2,
+    "W3",
+    fields::W4_DEFAULT,
+    fields::W4_SPIN_HINT,
+];
 /// The wakes of part B: B1 to B3, then B1 on a flag (`B1F`) and the write of the flag alone
 /// (`B1F-store`, read by no comparison of Q-W4), measured in the same launches as B1
 /// (`frame.md` amendment 32 point 3).
-pub const WAKES: [&str; 5] = ["B1", "B2", "B3", "B1F", "B1F-store"];
+pub const WAKES: [&str; 5] = [
+    fields::B1,
+    fields::B2,
+    fields::B3,
+    fields::B1F,
+    fields::B1F_STORE,
+];
 /// The states of the waker of part B: sleeping, or computing, between two wakes.
 pub const WAKER_STATES: [&str; 2] = [fields::IDLE, fields::COMPUTING];
 /// The states of the conductor of part B when the wake comes: in its wait, or spinning.
 pub const CONDUCTOR_STATES: [&str; 2] = [fields::ASLEEP, fields::AWAKE];
-pub const PASSES: [&str; 2] = ["D1", "D2"];
+pub const PASSES: [&str; 2] = [fields::D1, fields::D2];
 /// The classes of the waiting threads of part A, one thread each: none posed (the class of a new
 /// thread), or the highest of the platform (`frame.md` §3.5, Q-W2). Two classes are measured in
 /// the same launch, in turn, and read against each other (`rules.rs`, `conductor_class`).
@@ -206,7 +218,7 @@ fn classes_need_part_a(parts: &[&str], conductor_classes: &[&str]) -> Result<(),
         return Err(Stop::Usage(format!(
             "{A_CONDUCTOR_CLASSES_VAR}={} asks for part A, which \
              {PARTS_VAR} leaves out",
-            conductor_classes.join(",")
+            conductor_classes.join(bench_runner::LIST_SEPARATOR)
         )));
     }
     Ok(())

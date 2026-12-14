@@ -31,3 +31,32 @@ pub const WIDE: &str = "wide";
 
 // The other names both sides write, each held by a constant of its own name in capitals.
 pub const TRILLION3D_MATH: &str = "trillion3d-math";
+
+// The other names both sides write, each held by a constant of its own name in capitals.
+pub const EXACTNESS_OPTION: &str = "--exactness";
+pub const LOOPS_OPTION: &str = "--loops";
+pub const ORDER_SEED_OPTION: &str = "--order-seed";
+pub const SAMPLE_MS_OPTION: &str = "--sample-ms";
+pub const SAMPLES_OPTION: &str = "--samples";
+pub const SEED_OPTION: &str = "--seed";
+pub const SIZES_OPTION: &str = "--sizes";
+pub const TIMED_OPTION: &str = "--timed";
+pub const VARIANT_OPTION: &str = "--variant";
+pub const WARMUP_MS_OPTION: &str = "--warmup-ms";
+pub const M1: &str = "M1";
+pub const M10: &str = "M10";
+pub const M11: &str = "M11";
+pub const M2: &str = "M2";
+pub const M3: &str = "M3";
+pub const M4_SLERP: &str = "M4-slerp";
+pub const M5: &str = "M5";
+pub const M6: &str = "M6";
+pub const M7: &str = "M7";
+pub const M8: &str = "M8";
+pub const M9: &str = "M9";
+pub const M4_ROTATE: &str = "M4-rotate";
+
+/// The loops, in the order the measured program runs them and the command lists them.
+pub const LOOP_NAMES: [&str; 12] = [
+    M1, M2, M3, M4_ROTATE, M4_SLERP, M5, M6, M7, M8, M9, M10, M11,
+];
