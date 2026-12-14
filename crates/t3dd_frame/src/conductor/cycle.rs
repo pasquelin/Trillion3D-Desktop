@@ -1010,6 +1010,16 @@ fn image_input(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut ImageInpu
     carrier.as_mut()?.as_any_mut().downcast_mut::<ImageInput>()
 }
 
+/// The index of the steps a package of a consumer holds: the most steps a slot of a track of
+/// `tracks` holds (`frame.pipeline.max_pending_ticks`), so that an exchange never grows it.
+fn steps_room(tracks: &TrackTable) -> usize {
+    tracks
+        .iter()
+        .map(|(_, track)| room(track.clock.limits().max_pending_ticks))
+        .max()
+        .unwrap_or(0)
+}
+
 /// Takes the consumer at `at` out of `input` (`ConsumerHall::take_out`), says why
 /// (`frame.consumer_removed` `{output, consumer, generation, cause}`), and lets it fall here, on
 /// the conductor's thread, waiting for nothing. Off the image.
@@ -2745,7 +2755,7 @@ impl FrameConductor {
         let desk = board.consumers();
         self.consumers_leaving |= desk.take_leaving();
         let leaving = core::mem::take(&mut self.consumers_leaving);
-        let steps = self.steps_room();
+        let steps = steps_room(&self.tracks);
         for place in 0..self.stages.len() {
             let Some(stage) = held_at_mut(&mut self.stages, place) else {
                 continue;
@@ -2770,11 +2780,15 @@ impl FrameConductor {
                     }
                 }
             }
-            let settings = consumer_settings(&input.copies, &desk.settings);
-            for entry in &mut input.consumers {
-                if entry.short_now() {
-                    entry.grow(room(settings.reserve_margin_images), steps);
+            if input.consumers.iter_mut().any(|entry| entry.short_now()) {
+                // A reserve short: it grows by the margin, and the steps an image lends with it.
+                let margin = consumer_settings(&input.copies, &desk.settings).reserve_margin_images;
+                for entry in &mut input.consumers {
+                    if entry.short_now() {
+                        entry.grow(room(margin), steps);
+                    }
                 }
+                input.feed.reserve(input.taken.capacity(), steps);
             }
             let over = input.late.over();
             if over > 0 {
@@ -2857,10 +2871,15 @@ impl FrameConductor {
                 );
                 self.resume_for_a_consumer(tracks);
             }
-            Err((request, refused)) => {
+            Err(refused) => {
                 desk.desk.answer_refused(case, refused.code);
-                // The consumer falls here, on the conductor's thread.
-                drop(request);
+                t3dd_journal::journal!(
+                    info,
+                    "frame",
+                    "a consumer of the stage {} is refused: {}",
+                    output.0,
+                    refused.to_string().as_str()
+                );
             }
         }
     }
@@ -2883,21 +2902,12 @@ impl FrameConductor {
                 continue;
             }
             entry.resume = Some(PublishCursor::NEVER);
+            refresh_carry(entry);
             self.touched.track(id);
             if matches!(track.state, TrackState::Asleep { .. }) {
                 self.rest.wake(track, now);
             }
         }
-    }
-
-    /// The index of the steps a package of a consumer holds: the most steps a slot of a track
-    /// holds (`frame.pipeline.max_pending_ticks`), so that an exchange never grows it.
-    fn steps_room(&self) -> usize {
-        self.tracks
-            .iter()
-            .map(|(_, track)| room(track.clock.limits().max_pending_ticks))
-            .max()
-            .unwrap_or(0)
     }
 
     /// Removes the stage at `place` (`detach_stage`), then computes the order, the master and the
@@ -5082,6 +5092,13 @@ impl FrameConductor {
             // the one it had waits in `spare_taken`, dropped at the next track or stage added,
             // off the frame.
             core::mem::swap(&mut input.taken, &mut stage.spare_taken);
+            if !input.consumers.is_empty() {
+                // What its consumers are handed follows the slots it may take: off the image,
+                // once per track or stage added.
+                input
+                    .feed
+                    .reserve(input.taken.capacity(), steps_room(&self.tracks));
+            }
         }
         let image = input.image;
         if let Some(group) = stage

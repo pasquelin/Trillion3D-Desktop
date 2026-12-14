@@ -206,6 +206,8 @@ pub struct ConsumerReserve {
     makers: Vec<Option<LaneMaker>>,
     empty: Vec<Package>,
     held: Vec<Package>,
+    /// The slots an image takes, as its consumer said: what a margin of images is counted in.
+    slots_per_image: usize,
     /// The index of the steps each package holds.
     steps: usize,
     /// The images a package of it was lent at, its reserve short.
@@ -249,6 +251,7 @@ impl ConsumerReserve {
             makers,
             empty,
             held: Vec::with_capacity(packages),
+            slots_per_image: usize::try_from(slots_per_image.get()).unwrap_or(usize::MAX),
             steps: 0,
             short: 0,
             short_now: false,
@@ -358,12 +361,14 @@ impl ConsumerReserve {
         self.held.extend(packages);
     }
 
-    /// Grows the reserve by `more` packages, and gives each package an index of `steps` steps at
-    /// least: the room of both lists follows, so that moving a package never allocates. Off the
-    /// image: at the inscription of the consumer, and at the point of service of its stage after
-    /// an image found it short.
-    pub(crate) fn grow(&mut self, more: usize, steps: usize) {
+    /// Grows the reserve by the packages of `images` images more (the slots an image takes, as
+    /// its consumer said, per image), and gives each package an index of `steps` steps at least:
+    /// the room of both lists follows, so that moving a package never allocates. Off the image: at
+    /// the inscription of the consumer, and at the point of service of its stage after an image
+    /// found it short.
+    pub(crate) fn grow(&mut self, images: usize, steps: usize) {
         self.steps = self.steps.max(steps);
+        let more = images.saturating_mul(self.slots_per_image);
         let total = self.empty.len() + self.held.len() + more;
         self.empty.reserve(total.saturating_sub(self.empty.len()));
         self.held.reserve(total.saturating_sub(self.held.len()));

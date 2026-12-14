@@ -1,0 +1,1048 @@
+//! The consumers of the slots (`docs/design/frame.md` amendment 55): what a module inscribed on
+//! a stage receives at each image, without waiting, without allocating, without a record copied;
+//! the packages it holds until it gives them back; a reserve short that lends; one taking per
+//! key; a consumer added late that receives a complete publication; the channel presented late;
+//! the lease that takes the consumer out; what `frame.consumer.list` says.
+
+/// The host and the commands of the tests of the graph of a step, which its tracks use.
+#[expect(
+    dead_code,
+    reason = "the host and the commands of the tests of the graph of a step, shared whole: this program adds tracks only"
+)]
+#[path = "l3_cases/commands.rs"]
+mod commands;
+#[expect(
+    dead_code,
+    reason = "the helpers of the conductor's tests, shared whole: this program uses their scheduler, their conductor, their stages and their registry of settings only"
+)]
+mod l2_common;
+/// The worlds, systems and tracks of the tests of the graph of a step, shared whole.
+#[expect(
+    dead_code,
+    reason = "the worlds, systems and tracks of the tests of the graph of a step, shared whole: this program adds its own tracks through them"
+)]
+#[path = "l3_cases/trial.rs"]
+mod trial;
+
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::test_support::name_key;
+use t3dd_base::{FrameIndex, ModuleName, NanoDuration, Nanos, SimInstant, TrackId};
+use t3dd_command::test_support::{result_now, test_registry};
+use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::{
+    Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, ResourceRead,
+    TypeRegistry, World, component_set, system,
+};
+use t3dd_frame::clock::SimClock;
+use t3dd_frame::commands::{ConsumerList, FRAME_SET};
+use t3dd_frame::conductor::{ConsumerLease, ConsumerState, FrameSettings, OutputId, OutputRedraw};
+use t3dd_frame::interp::DisplayInstant;
+use t3dd_frame::publish::{
+    ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, DISPLAY_SET_TYPES,
+    SlotConsumer, SlotFeed, TransformRecord, flags,
+};
+use t3dd_frame::settings::PUBLISH_SETS;
+use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
+use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_reflect::Reflect;
+use t3dd_settings::SettingSetDecl;
+use t3dd_tasks::ExclusiveOutcome;
+
+use l2_common::settings::TrialSettings;
+use l2_common::{Rig, STEP_120, TestStage, graph_of, locked, within};
+use trial::{add_track_in, core, idle};
+
+/// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "consumers_test.hop")]
+struct Hop {
+    at: u64,
+}
+
+/// The types of the jumps.
+static HOP_TYPES: ComponentSet = component_set!(consumers_test: Hop);
+
+/// How far an entity jumps, at its one step.
+const HOP_METRES: f64 = 1_000.0;
+
+/// The step of the first jump.
+const FIRST_HOP: u64 = 4;
+
+/// The entities that never move, beside those that jump.
+const STILL: u32 = 32;
+
+/// The module of the consumers of the tests.
+const MODULE: ModuleName = ModuleName("consumers_test");
+
+/// Moves each entity whose step has come by `HOP_METRES`, once.
+#[system(module = "consumers_test", always)]
+fn hop(
+    clock: ResourceRead<'_, SimClock>,
+    mut rows: Query<'_, (&Hop, &mut Placement)>,
+) -> Result<(), EcsError> {
+    let tick = clock.tick.0;
+    rows.for_each_chunk(|view| {
+        let (hops, mut placements) = view.split();
+        placements.write_tracked_with(hops, |placement, hop| {
+            if hop.at != tick {
+                return *placement;
+            }
+            let [x, y, z] = placement.position.to_array();
+            Placement {
+                position: WorldPosition::from_array([x + HOP_METRES, y, z]),
+                ..*placement
+            }
+        });
+    })
+}
+
+/// A world that publishes: `STILL` entities that never move, then `hops` entities that each jump
+/// once, one per step from `FIRST_HOP`. The world, what it holds once every jump is played (the
+/// first coordinate of each entity, by its index), and its entities.
+fn scene(hops: u32) -> (World, BTreeMap<u32, f64>, Vec<EntityHandle>) {
+    let mut types = TypeRegistry::new();
+    types.declare(&SPATIAL_TYPES);
+    types.declare_resources(&SPATIAL_RESOURCES);
+    types.declare(&DISPLAY_SET_TYPES);
+    types.declare(&HOP_TYPES);
+    types.declare_resources(&STEP_RESOURCES);
+    let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
+    let sets: Vec<(&'static str, &'static SettingSetDecl)> =
+        PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
+    let copies = TrialSettings::of(&sets).track_born(TrackId::MAIN, "consumers_world");
+    assert!(world.install_settings(copies).is_ok());
+    let mut truth = BTreeMap::new();
+    let mut entities = Vec::new();
+    for rank in 0..STILL + hops {
+        let x = f64::from(rank);
+        let placed = Placement {
+            position: WorldPosition::from_array([x, 0.0, 0.0]),
+            ..Placement::default()
+        };
+        let global = GlobalPlacement::default();
+        let hop = Hop {
+            at: FIRST_HOP + u64::from(rank.saturating_sub(STILL)),
+        };
+        let made = if rank < STILL {
+            world.create_now(&mut ReflectedValues(&[
+                (Placement::DECL, &placed),
+                (GlobalPlacement::DECL, &global),
+            ]))
+        } else {
+            world.create_now(&mut ReflectedValues(&[
+                (Placement::DECL, &placed),
+                (GlobalPlacement::DECL, &global),
+                (Hop::DECL, &hop),
+            ]))
+        };
+        let Ok(entity) = made else {
+            panic!("an entity of the scene");
+        };
+        let moved = if rank < STILL { x } else { x + HOP_METRES };
+        truth.insert(entity.raw().index(), moved);
+        entities.push(entity);
+    }
+    (world, truth, entities)
+}
+
+/// The systems of the scene.
+fn systems() -> [StepSystem; 1] {
+    [core(&HOP)]
+}
+
+/// A rig whose one track plays `world`, paused or not: the rig, the track, and the instant the
+/// play starts at.
+fn rig_of(world: World, paused: bool) -> (Rig, TrackId, Nanos) {
+    rig_under(&FrameSettings::default(), world, paused)
+}
+
+/// `rig_of`, the conductor under `settings`.
+fn rig_under(settings: &FrameSettings, world: World, paused: bool) -> (Rig, TrackId, Nanos) {
+    let mut rig = Rig::new(2, settings);
+    let service = idle(&rig);
+    let (track, _) = add_track_in(
+        &mut rig,
+        "consumers.track",
+        StepTemplate::ordinary(),
+        &systems(),
+        paused,
+        service,
+        world,
+    );
+    let start = rig.conductor.time();
+    (rig, track, start)
+}
+
+/// Plays the steps `from..to` of the rig, each at its instant from `start`.
+fn play(rig: &mut Rig, start: Nanos, from: u64, to: u64) {
+    for step in from..to {
+        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
+    }
+}
+
+/// What the image node of a stage of these tests does besides feeding its consumers.
+#[derive(Default)]
+struct StageProbe {
+    /// The images drawn.
+    images: AtomicU64,
+    /// Whether the feeding is measured for its allocations.
+    measure: AtomicBool,
+    /// The allocations the feeding made while measured.
+    allocations: AtomicU64,
+    /// The slots the feeding took into packages, all images together.
+    taken: AtomicU64,
+    /// The address of each lane of the transforms of the slots of each image, as the steps
+    /// wrote them, read before the feeding.
+    written: Mutex<Vec<usize>>,
+    /// The records each image presents late.
+    late: Mutex<Vec<u32>>,
+    /// While set, the stage asks for no image.
+    stalled: Arc<AtomicBool>,
+}
+
+/// Adds a stage `name` at 120 images a second, that shows every step or may skip, drawn by
+/// `rule`, from `start`: its image applies its settings, presents late the records its probe
+/// names, then feeds its consumers. The stage, the generation of its place, and its probe.
+fn add_stage(
+    rig: &mut Rig,
+    name: &str,
+    every_step: bool,
+    rule: OutputRedraw,
+    start: Nanos,
+) -> (OutputId, u32, Arc<StageProbe>) {
+    let probe = Arc::new(StageProbe::default());
+    let seen = Arc::clone(&probe);
+    let graph = graph_of(&rig.scheduler, "consumers.image", move |_, input| {
+        let image = l2_common::image(input);
+        image.apply_settings();
+        if !seen.measure.load(Ordering::Acquire) {
+            let mut written = locked(&seen.written);
+            for slot in &image.taken {
+                for step in slot.steps() {
+                    written.extend(step.transforms.iter().map(|lane| lane.as_ptr().addr()));
+                }
+            }
+            for &instance in locked(&seen.late).iter() {
+                image.late_mut().push(TransformRecord::new(
+                    instance,
+                    flags::LATE_MEMBER,
+                    WorldPosition::from_array([f64::from(instance), 0.0, 0.0]),
+                    Quat::IDENTITY,
+                    Vec3::ONE,
+                ));
+            }
+        }
+        let instant = DisplayInstant {
+            tau: SimInstant(0),
+            fraction: 0.0,
+        };
+        let report = if seen.measure.load(Ordering::Acquire) {
+            let mut report = None;
+            let counted = allocation_counter::measure(|| {
+                report = Some(image.feed_consumers(instant));
+            });
+            seen.allocations
+                .fetch_add(counted.count_total, Ordering::AcqRel);
+            report.unwrap_or_default()
+        } else {
+            image.feed_consumers(instant)
+        };
+        seen.taken
+            .fetch_add(u64::from(report.slots_taken), Ordering::AcqRel);
+        seen.images.fetch_add(1, Ordering::AcqRel);
+        Ok(ExclusiveOutcome::Finish)
+    });
+    let mut stage = TestStage::new(graph, 120, start);
+    stage.stalled = Arc::clone(&probe.stalled);
+    stage.every_step = every_step;
+    stage.rule = rule;
+    stage.redraw = rule == OutputRedraw::Continuous;
+    let (output, generation) = rig
+        .try_add_stage(name_key(name), stage)
+        .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
+    (output, generation, probe)
+}
+
+/// One slot as a consumer of the tests saw it.
+#[derive(Clone, Debug, Default)]
+struct SlotSeen {
+    ticks: Vec<u64>,
+    completes: Vec<bool>,
+    already: bool,
+    held: bool,
+    lanes: Vec<usize>,
+    /// The instance and the flags of each record of each step, in their order.
+    records: Vec<Vec<(u32, u32)>>,
+}
+
+/// What a consumer of the tests saw.
+#[derive(Default)]
+struct Seen {
+    /// The image of each call, in order.
+    calls: Vec<u64>,
+    /// The slots it was given.
+    slots: Vec<SlotSeen>,
+    /// The first coordinate of each entity, as its publications gave it.
+    rows: BTreeMap<u32, f64>,
+    /// The complete publications it applied.
+    completes: u32,
+    /// The length and the version of the channel presented late at each call.
+    late: Vec<(usize, u64)>,
+    /// The packages given back at each call, and those the consumer expected.
+    given_back: Vec<(u32, u32)>,
+}
+
+/// A consumer of the tests: it gives back the packages of the images `lag` images before the one
+/// it receives, and records what it sees when `record`; otherwise it only counts its calls.
+struct TestConsumer {
+    wants: ConsumerWants,
+    reserve: ConsumerReserve,
+    lag: Option<u64>,
+    record: bool,
+    seen: Arc<Mutex<Seen>>,
+    calls: Arc<AtomicU64>,
+    dropped: Arc<AtomicBool>,
+    /// The slots taken at each image not given back yet, by image.
+    held: BTreeMap<u64, u32>,
+}
+
+impl Drop for TestConsumer {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+    }
+}
+
+impl SlotConsumer for TestConsumer {
+    fn wants(&self) -> &ConsumerWants {
+        &self.wants
+    }
+
+    fn reserve(&mut self) -> &mut ConsumerReserve {
+        &mut self.reserve
+    }
+
+    fn receive(&mut self, feed: &SlotFeed<'_>) {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let image = feed.image.0;
+        let given = self
+            .lag
+            .and_then(|lag| image.checked_sub(lag))
+            .map(|through| self.reserve.release_through(FrameIndex(through)));
+        if !self.record {
+            for slot in feed.taken() {
+                for step in slot.steps() {
+                    let _ = slot.placements(step).len();
+                }
+            }
+            return;
+        }
+        let mut seen = locked(&self.seen);
+        seen.calls.push(image);
+        seen.late.push((feed.late.len(), feed.late_version));
+        if let (Some(given), Some(lag)) = (given, self.lag) {
+            let through = image.saturating_sub(lag);
+            let expected: u32 = self.held.range(..=through).map(|(_, count)| count).sum();
+            self.held.retain(|&taken, _| taken > through);
+            seen.given_back.push((given, expected));
+        }
+        let mut taken_here = 0;
+        for slot in feed.taken() {
+            let mut saw = SlotSeen {
+                already: slot.already_taken(),
+                held: slot.held(),
+                ..SlotSeen::default()
+            };
+            if slot.held() {
+                taken_here += 1;
+            }
+            for step in slot.steps() {
+                saw.ticks.push(step.clock.tick.0);
+                saw.completes.push(step.complete);
+                if slot.already_taken() {
+                    continue;
+                }
+                if step.complete {
+                    seen.rows.clear();
+                    seen.completes += 1;
+                }
+                let mut records = Vec::new();
+                for lane in slot.placements(step) {
+                    saw.lanes.push(lane.as_ptr().addr());
+                    for record in lane.iter() {
+                        records.push((record.instance, record.flags));
+                        if record.has(flags::VANISHED) {
+                            seen.rows.remove(&record.instance);
+                        } else {
+                            let [x, _, _] = record.position().to_array();
+                            seen.rows.insert(record.instance, x);
+                        }
+                    }
+                }
+                saw.records.push(records);
+            }
+            seen.slots.push(saw);
+        }
+        if taken_here > 0 {
+            *self.held.entry(image).or_default() += taken_here;
+        }
+    }
+}
+
+/// What a test keeps of a consumer it inscribed.
+struct Inscribed {
+    lease: ConsumerLease,
+    seen: Arc<Mutex<Seen>>,
+    calls: Arc<AtomicU64>,
+    dropped: Arc<AtomicBool>,
+}
+
+impl Inscribed {
+    /// What it saw.
+    fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
+        locked(&self.seen)
+    }
+}
+
+/// The shape of a consumer of the tests.
+#[derive(Clone, Copy)]
+struct Shape {
+    key: &'static str,
+    placements: bool,
+    images: u32,
+    slots: u32,
+    lag: Option<u64>,
+    record: bool,
+}
+
+impl Shape {
+    /// A consumer of `key` that takes the lanes of the transforms of every track, its reserve
+    /// for three images of two slots, which gives back the packages of two images before.
+    const fn of(key: &'static str) -> Self {
+        Self {
+            key,
+            placements: true,
+            images: 3,
+            slots: 2,
+            lag: Some(2),
+            record: true,
+        }
+    }
+}
+
+/// Deposits a consumer of `shape` on the stage `output` of `generation`: its lease, and what it
+/// sees.
+fn deposit(rig: &Rig, output: OutputId, generation: u32, shape: Shape) -> Inscribed {
+    let wants = ConsumerWants {
+        key: ConsumerKey(name_key(shape.key)),
+        module: MODULE,
+        tracks: ConsumerTracks::All,
+        placements: shape.placements,
+        channels: ChannelRanks::new(),
+    };
+    let (Some(images), Some(slots)) = (NonZeroU32::new(shape.images), NonZeroU32::new(shape.slots))
+    else {
+        panic!("a reserve of images and slots");
+    };
+    let reserve = ConsumerReserve::new(&wants, images, slots)
+        .unwrap_or_else(|error| panic!("a reserve: {error}"));
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let calls = Arc::new(AtomicU64::new(0));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let consumer = TestConsumer {
+        wants,
+        reserve,
+        lag: shape.lag,
+        record: shape.record,
+        seen: Arc::clone(&seen),
+        calls: Arc::clone(&calls),
+        dropped: Arc::clone(&dropped),
+        held: BTreeMap::new(),
+    };
+    let Ok(lease) =
+        rig.conductor
+            .output_board()
+            .add_consumer(output, generation, Box::new(consumer))
+    else {
+        panic!("the board takes the consumer");
+    };
+    Inscribed {
+        lease,
+        seen,
+        calls,
+        dropped,
+    }
+}
+
+/// Inscribes a consumer of `shape` on the stage `output` of `generation`, the conductor cycled at
+/// `now` until it answers: added, or the test fails.
+fn inscribe(
+    rig: &mut Rig,
+    output: OutputId,
+    generation: u32,
+    shape: Shape,
+    now: Nanos,
+) -> Inscribed {
+    let mut inscribed = deposit(rig, output, generation, shape);
+    rig.settle(now);
+    assert_eq!(inscribed.lease.state(), ConsumerState::Added);
+    inscribed
+}
+
+#[test]
+fn consumer_receives_the_buffers_the_steps_wrote() {
+    within(|| {
+        let (world, _, _) = scene(16);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, probe) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        play(&mut rig, start, 0, 24);
+        let written = locked(&probe.written).clone();
+        let seen = consumer.seen();
+        let received: Vec<usize> = seen
+            .slots
+            .iter()
+            .flat_map(|slot| slot.lanes.iter().copied())
+            .collect();
+        assert!(!received.is_empty(), "the consumer received lanes");
+        assert!(
+            received.iter().all(|lane| written.contains(lane)),
+            "every lane received is the buffer a step wrote, never a copy"
+        );
+        assert!(
+            seen.slots.iter().all(|slot| slot.held),
+            "every slot was taken"
+        );
+    });
+}
+
+#[test]
+fn consumer_feed_allocates_nothing_once_warm() {
+    within(|| {
+        let (world, _, _) = scene(64);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, probe) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let shape = Shape {
+            record: false,
+            ..Shape::of("scene")
+        };
+        let consumer = inscribe(&mut rig, output, generation, shape, start);
+        // Warm: the packages went round once, the lanes of the slots have their room.
+        play(&mut rig, start, 0, 24);
+        probe.measure.store(true, Ordering::Release);
+        let taken = probe.taken.load(Ordering::Acquire);
+        let calls = consumer.calls.load(Ordering::Acquire);
+        play(&mut rig, start, 24, 60);
+        assert!(
+            consumer.calls.load(Ordering::Acquire) > calls,
+            "fed while measured"
+        );
+        assert!(
+            probe.taken.load(Ordering::Acquire) > taken,
+            "slots taken while measured"
+        );
+        assert_eq!(probe.allocations.load(Ordering::Acquire), 0);
+    });
+}
+
+#[test]
+fn consumer_is_called_once_per_image_even_without_a_slot() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        // A paused track plays no step: no image takes a slot.
+        let (mut rig, _, start) = rig_of(world, true);
+        let (output, generation, probe) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::Continuous,
+            start,
+        );
+        let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        let images = probe.images.load(Ordering::Acquire);
+        let calls = consumer.seen().calls.len();
+        play(&mut rig, start, 1, 13);
+        let drawn = probe.images.load(Ordering::Acquire) - images;
+        assert!(drawn >= 10, "the stage drew without a step: {drawn}");
+        let seen = consumer.seen();
+        let called = seen.calls.len() - calls;
+        assert_eq!(u64::try_from(called).unwrap_or(u64::MAX), drawn);
+        assert!(seen.slots.is_empty(), "no slot was taken");
+        let mut ordered = seen.calls.clone();
+        ordered.dedup();
+        assert_eq!(ordered, seen.calls, "once per image");
+    });
+}
+
+#[test]
+fn head_records_come_first_in_what_is_taken() {
+    within(|| {
+        let (world, _, entities) = scene(0);
+        let (mut rig, track, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        play(&mut rig, start, 0, 6);
+        // One entity destroyed, then one made, which takes its index again: one step publishes
+        // the disappearance of the index and the record of its new owner.
+        let Some(&gone) = entities.first() else {
+            panic!("an entity");
+        };
+        let lot = rig.home_lot(track);
+        assert!(lot.world.destroy_now(gone).is_ok());
+        let placed = Placement {
+            position: WorldPosition::from_array([-5.0, 0.0, 0.0]),
+            ..Placement::default()
+        };
+        let Ok(made) = lot.world.create_now(&mut ReflectedValues(&[
+            (Placement::DECL, &placed),
+            (GlobalPlacement::DECL, &GlobalPlacement::default()),
+        ])) else {
+            panic!("an entity made");
+        };
+        let index = gone.raw().index();
+        assert_eq!(made.raw().index(), index, "the index taken again");
+        play(&mut rig, start, 6, 10);
+        let seen = consumer.seen();
+        let step = seen
+            .slots
+            .iter()
+            .flat_map(|slot| slot.records.iter())
+            .find(|records| {
+                records
+                    .iter()
+                    .any(|&(instance, flags)| instance == index && flags & flags::VANISHED != 0)
+            })
+            .unwrap_or_else(|| panic!("a step says the disappearance"));
+        let vanished = step
+            .iter()
+            .position(|&(instance, flags)| instance == index && flags & flags::VANISHED != 0);
+        let owner = step
+            .iter()
+            .position(|&(instance, flags)| instance == index && flags & flags::VANISHED == 0);
+        assert!(
+            matches!((vanished, owner), (Some(vanished), Some(owner)) if vanished < owner),
+            "the disappearance comes before the new owner: {vanished:?} {owner:?}"
+        );
+        assert_eq!(seen.rows.get(&index), Some(&-5.0), "the new owner kept");
+    });
+}
+
+#[test]
+fn step_numbers_and_complete_flags_reach_the_consumer() {
+    within(|| {
+        let (world, truth, _) = scene(8);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        play(&mut rig, start, 0, 24);
+        let seen = consumer.seen();
+        let ticks: Vec<u64> = seen
+            .slots
+            .iter()
+            .flat_map(|slot| slot.ticks.iter().copied())
+            .collect();
+        let completes: Vec<bool> = seen
+            .slots
+            .iter()
+            .flat_map(|slot| slot.completes.iter().copied())
+            .collect();
+        assert!(ticks.len() > 16, "the steps reached it: {ticks:?}");
+        assert!(
+            ticks.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "each step once, in order: {ticks:?}"
+        );
+        assert_eq!(completes.first(), Some(&true), "the run opens complete");
+        assert_eq!(completes.iter().filter(|&&complete| complete).count(), 1);
+        assert_eq!(seen.rows, truth, "it holds the scene");
+    });
+}
+
+#[test]
+fn taken_buffers_come_back_only_through_the_image_given() {
+    within(|| {
+        let (world, _, _) = scene(48);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let shape = Shape {
+            lag: Some(3),
+            images: 4,
+            ..Shape::of("scene")
+        };
+        let consumer = inscribe(&mut rig, output, generation, shape, start);
+        play(&mut rig, start, 0, 40);
+        let seen = consumer.seen();
+        assert!(
+            seen.given_back.iter().any(|&(given, _)| given > 0),
+            "packages came back"
+        );
+        for &(given, expected) in &seen.given_back {
+            assert_eq!(
+                given, expected,
+                "only the packages of the images given back"
+            );
+        }
+    });
+}
+
+#[test]
+fn short_reserve_lends_without_waiting_and_counts() {
+    within(|| {
+        let (world, _, _) = scene(48);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, probe) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        // A consumer that never gives a package back: its reserve is short from the start.
+        let shape = Shape {
+            lag: None,
+            images: 1,
+            slots: 1,
+            ..Shape::of("scene")
+        };
+        let consumer = inscribe(&mut rig, output, generation, shape, start);
+        let images = probe.images.load(Ordering::Acquire);
+        play(&mut rig, start, 0, 40);
+        assert!(
+            probe.images.load(Ordering::Acquire) - images >= 30,
+            "no image waited"
+        );
+        let seen = consumer.seen();
+        assert!(
+            seen.slots
+                .iter()
+                .any(|slot| !slot.held && !slot.lanes.is_empty()),
+            "slots lent for the call, read in place"
+        );
+        drop(seen);
+        let registry = test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
+            .unwrap_or_else(|said| panic!("{said}"));
+        let lent = list
+            .outputs
+            .first()
+            .and_then(|stage| stage.consumers.first())
+            .map_or(0, |entry| entry.lent);
+        assert!(lent > 0, "the images it was lent at are counted");
+    });
+}
+
+#[test]
+fn a_second_stage_of_the_same_key_finds_the_steps_already_taken() {
+    within(|| {
+        let (world, _, _) = scene(16);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (first, first_generation, _) = add_stage(
+            &mut rig,
+            "consumers_first",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let (second, second_generation, _) = add_stage(
+            &mut rig,
+            "consumers_second",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let taker = inscribe(&mut rig, first, first_generation, Shape::of("scene"), start);
+        let follower = inscribe(
+            &mut rig,
+            second,
+            second_generation,
+            Shape::of("scene"),
+            start,
+        );
+        play(&mut rig, start, 0, 24);
+        let taken: Vec<u64> = taker
+            .seen()
+            .slots
+            .iter()
+            .flat_map(|slot| slot.ticks.clone())
+            .collect();
+        let follower = follower.seen();
+        assert!(
+            !follower.slots.is_empty(),
+            "the second stage read the slots"
+        );
+        assert!(
+            follower
+                .slots
+                .iter()
+                .all(|slot| slot.already && slot.lanes.is_empty()),
+            "taken already by its key, the numbers of its steps only"
+        );
+        let numbers: Vec<u64> = follower
+            .slots
+            .iter()
+            .flat_map(|slot| slot.ticks.clone())
+            .collect();
+        assert!(numbers.iter().all(|tick| taken.contains(tick)));
+    });
+}
+
+#[test]
+fn a_second_key_taking_the_same_lanes_is_refused() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let _scene = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        let mut other = deposit(&rig, output, generation, Shape::of("another_scene"));
+        rig.settle(start);
+        assert_eq!(
+            other.lease.state(),
+            ConsumerState::Refused(t3dd_frame::publish::codes::CONSUMER_CONFLICT)
+        );
+        assert!(
+            other.dropped.load(Ordering::Acquire),
+            "the consumer refused fell"
+        );
+        // A consumer of the same key is taken.
+        let _same = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+    });
+}
+
+#[test]
+fn a_consumer_added_late_gets_a_complete_publication() {
+    within(|| {
+        let (world, truth, _) = scene(8);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        play(&mut rig, start, 0, 30);
+        // Nothing moves any more: without a complete publication, a consumer added now would
+        // receive nothing of the scene.
+        let now = start.saturating_add(NanoDuration(30 * STEP_120));
+        let late = inscribe(&mut rig, output, generation, Shape::of("scene"), now);
+        play(&mut rig, start, 30, 40);
+        let seen = late.seen();
+        assert_eq!(seen.rows, truth, "it holds every row");
+        assert_eq!(seen.completes, 1, "one complete publication");
+    });
+}
+
+#[test]
+fn late_channel_is_handed_to_every_consumer() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, true);
+        let (output, generation, probe) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::Continuous,
+            start,
+        );
+        let render = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        let sound = inscribe(
+            &mut rig,
+            output,
+            generation,
+            Shape {
+                placements: false,
+                ..Shape::of("sound")
+            },
+            start,
+        );
+        *locked(&probe.late) = vec![3, 5, 7];
+        play(&mut rig, start, 1, 5);
+        locked(&probe.late).push(9);
+        play(&mut rig, start, 5, 9);
+        for consumer in [&render, &sound] {
+            let seen = consumer.seen();
+            let three = seen.late.iter().filter(|(len, _)| *len == 3).count();
+            let four = seen.late.iter().filter(|(len, _)| *len == 4).count();
+            assert!(three > 1 && four > 1, "both lengths seen: {:?}", seen.late);
+            // Here the records change only by their count: the version moves exactly then.
+            assert!(
+                seen.late
+                    .windows(2)
+                    .all(|pair| (pair[0].0 != pair[1].0) == (pair[0].1 != pair[1].1)),
+                "the version moves only when a record changes: {:?}",
+                seen.late
+            );
+        }
+        // The render was inscribed one image before the sound: at each image both are fed, the
+        // same channel to both.
+        let render = render.seen().late.clone();
+        let sound = sound.seen().late.clone();
+        let both = render.len().min(sound.len());
+        assert!(both > 4);
+        assert_eq!(
+            render.get(render.len() - both..),
+            sound.get(sound.len() - both..),
+            "the same channel to both"
+        );
+    });
+}
+
+#[test]
+fn dropped_consumer_lease_removes_it_between_cycles() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, true);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::Continuous,
+            start,
+        );
+        let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        play(&mut rig, start, 1, 4);
+        let Inscribed {
+            lease,
+            calls,
+            dropped,
+            ..
+        } = consumer;
+        assert!(calls.load(Ordering::Acquire) > 0);
+        drop(lease);
+        play(&mut rig, start, 4, 6);
+        assert!(dropped.load(Ordering::Acquire), "the consumer fell");
+        let after = calls.load(Ordering::Acquire);
+        play(&mut rig, start, 6, 10);
+        assert_eq!(calls.load(Ordering::Acquire), after, "never fed again");
+        let registry = test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
+            .unwrap_or_else(|said| panic!("{said}"));
+        assert!(list.outputs.is_empty(), "no consumer listed");
+    });
+}
+
+#[test]
+fn reserve_room_is_said_by_the_list() {
+    within(|| {
+        let (world, _, _) = scene(32);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let _consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        play(&mut rig, start, 0, 20);
+        let registry = test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
+            .unwrap_or_else(|said| panic!("{said}"));
+        let Some(entry) = list
+            .outputs
+            .first()
+            .and_then(|stage| stage.consumers.first())
+        else {
+            panic!("one consumer listed");
+        };
+        assert_eq!(entry.key, "scene");
+        assert_eq!(entry.module, MODULE.0);
+        assert!(entry.placements);
+        assert!(entry.images > 0 && entry.steps > 0);
+        assert!(entry.packages > 0, "it holds packages");
+        assert!(
+            entry.bytes >= entry.packages * 64,
+            "the bytes its reserve holds are said: {}",
+            entry.bytes
+        );
+        assert_eq!(list.requests_in_flight, 0, "its answer was read");
+    });
+}
+
+/// The placements part of the repair (`frame.md` amendment 55 point 6 (c)): a consumer of a stage
+/// that may skip, whose slots the lots took back while it drew nothing, holds every jump at its
+/// next image, the lots that took them back having published them again. The part of a module's
+/// channel waits for the parameter that writes it (amendment 56, draft).
+#[test]
+fn a_skipped_slot_is_repaired_for_the_consumer() {
+    within(|| {
+        let hops = 24;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_under(&settings, world, false);
+        let (_, _, _master) = add_stage(
+            &mut rig,
+            "consumers_master",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let (wall, generation, probe) = add_stage(
+            &mut rig,
+            "consumers_wall",
+            false,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let consumer = inscribe(&mut rig, wall, generation, Shape::of("wall"), start);
+        play(&mut rig, start, 0, FIRST_HOP);
+        probe.stalled.store(true, Ordering::Release);
+        let end = FIRST_HOP + u64::from(hops) + 4;
+        play(&mut rig, start, FIRST_HOP, end);
+        let taken_back = rig.conductor.steps_skipped(wall).unwrap_or(0);
+        assert!(taken_back > 0, "slots of the wall were taken back");
+        probe.stalled.store(false, Ordering::Release);
+        let images = probe.images.load(Ordering::Acquire);
+        play(&mut rig, start, end, end + 1);
+        assert_eq!(probe.images.load(Ordering::Acquire), images + 1);
+        assert_eq!(
+            consumer.seen().rows,
+            truth,
+            "the consumer holds what the slots taken back held"
+        );
+    });
+}

@@ -434,11 +434,10 @@ impl ConsumerEntry {
         self.consumer.reserve().short_now()
     }
 
-    /// Grows its reserve by `more` packages, each holding the index of `steps` steps: at its
-    /// inscription, and at the point of service of its stage after an image found it short. Off
-    /// the image.
-    pub(crate) fn grow(&mut self, more: usize, steps: usize) {
-        self.consumer.reserve().grow(more, steps);
+    /// Grows its reserve by the packages of `images` images, each holding the index of `steps`
+    /// steps: at the point of service of its stage after an image found it short. Off the image.
+    pub(crate) fn grow(&mut self, images: usize, steps: usize) {
+        self.consumer.reserve().grow(images, steps);
     }
 
     /// The bytes its reserve holds.
@@ -598,14 +597,15 @@ impl ConsumerHall {
     /// `frame.channels_full` when it wants more channels than a consumer takes, by
     /// `frame.channel_type_mismatch` when the lanes of its reserve are not those of the channels
     /// it wants, by `frame.consumer_conflict` when another key takes what it takes. Its place and
-    /// its generation, and the tracks it follows; the request comes back with its code. Off the
-    /// image, on the conductor's thread: it allocates (its reserve grows by the margin).
+    /// its generation, and the tracks it follows; refused, the consumer falls here, on the
+    /// conductor's thread, and the error says why. Off the image: it allocates (its reserve grows
+    /// by the margin).
     pub(crate) fn inscribe(
         &mut self,
         desk: &ConsumerDesk,
         request: ConsumerRequest,
         stage: StageOfRequest<'_>,
-    ) -> Result<(u16, u32, ConsumerTracks), (ConsumerRequest, FrameError)> {
+    ) -> Result<(u16, u32, ConsumerTracks), Box<FrameError>> {
         let StageOfRequest {
             input,
             registry,
@@ -615,19 +615,18 @@ impl ConsumerHall {
         let mut request = request;
         let wants = *request.consumer.wants();
         if input.consumers.len() >= input.consumers.capacity() {
-            return Err((request, consumers_full(input.consumers.capacity())));
+            return Err(Box::new(consumers_full(input.consumers.capacity())));
         }
-        let most = usize::try_from(settings.max_channels).unwrap_or(usize::MAX);
+        let most = room(settings.max_channels);
         if wants.channels.as_slice().len() > most {
-            return Err((request, too_many_channels(most)));
+            return Err(Box::new(too_many_channels(most)));
         }
         if let Some(rank) = request.consumer.reserve().lanes_unlike(registry) {
-            return Err((request, type_mismatch_of_rank(rank)));
+            return Err(Box::new(type_mismatch_of_rank(rank)));
         }
         if let Some(holder) = self.conflict(&wants) {
-            return Err((request, conflict(holder)));
+            return Err(Box::new(conflict(holder)));
         }
-        let key = self.key_of(wants.key);
         let view = ConsumerView {
             stage: input.output().to_raw(),
             module: wants.module.0,
@@ -637,10 +636,13 @@ impl ConsumerHall {
             channels: wants.channels,
         };
         let Some((place, generation)) = desk.take_place(view) else {
-            return Err((request, consumers_full(usize::from(u16::MAX) + 1)));
+            return Err(Box::new(consumers_full(usize::from(u16::MAX) + 1)));
         };
-        let margin = usize::try_from(settings.reserve_margin_images).unwrap_or(usize::MAX);
-        request.consumer.reserve().grow(margin, steps);
+        let key = self.key_of(wants.key);
+        request
+            .consumer
+            .reserve()
+            .grow(room(settings.reserve_margin_images), steps);
         input.feed.reserve(input.taken.capacity(), steps);
         self.claims.push(Claim {
             place,

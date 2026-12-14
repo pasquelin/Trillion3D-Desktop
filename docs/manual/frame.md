@@ -323,6 +323,82 @@ them:
 
 Nothing of this costs anything to a step where no display was added, skipped or taken back.
 
+## Slot consumers
+
+A module that draws what the steps published — the render, later the lights, the sound or the
+interface — does not read the slots itself: it inscribes a **consumer** on an output stage, and
+the head of each image of that stage hands it what it needs, without waiting, without
+allocating, and without copying a single record.
+
+- **Inscribing.** The module makes its consumer (`SlotConsumer`), says once what it wants
+  (`ConsumerWants`: its key — the scene it feeds —, its module, the tracks it follows, whether it
+  takes the lanes of the transforms, its channels), gives it a reserve (`ConsumerReserve`, made
+  for the images the graphics card holds in flight and the slots an image takes), and deposits
+  it on the board of the outputs (`OutputBoard::add_consumer`), from any thread, at its point of
+  service. The loop inscribes it between two cycles, once the image of the stage is home, never
+  during an image; the lease it gets back (`ConsumerLease`) says `Added`, or `Refused` with a
+  code. When the queue of requests is full (`frame.consumers.requests_max`, 16 by default), or
+  the loop closed, the consumer comes back whole: ask again at the next point of service.
+- **What it receives.** Once per image of its stage, even when the image takes no slot (the
+  instant shown and the channel presented late change at each image): the number of the image,
+  the instant shown, the channel presented late, and the slots taken — for each, its track and
+  its steps (the number of each step, whether it is a complete publication, which replaces the
+  whole state of the track, and its real anchor), the lanes of each step (the head lane first:
+  the disappearance of an index always comes before the record of its new owner) and the values
+  of each channel it wants, step by step.
+- **Nothing is copied.** The lanes the steps wrote are handed over whole: the vector of the
+  lanes of a slot is exchanged against an empty one of the reserve, three words whatever the
+  number of lanes. The consumer then holds them — its **packages** — until it gives them back
+  (`ConsumerReserve::release_through`, with the last image the graphics card finished): their
+  lanes are emptied and kept with their room, ready for the next exchange.
+- **A short reserve makes nothing wait.** When a reserve has no empty package (more images in
+  flight than it said), the slot is lent for the call only (`TakenSlot::held` is false): the
+  consumer copies what it keeps of it. It is counted, said once per image
+  (`frame.consumer_reserve_short`), and the reserve grows before the next image by
+  `frame.consumers.reserve_margin_images` packages (1 by default).
+- **One taking per key.** What a key took of a slot is no longer in it for the stages after: a
+  consumer of the same key on another stage of the same device receives the numbers of the steps
+  (`already_taken`) and nothing else, its scene having them already. Two different keys that
+  would take the same lanes on a track, or the same channel, are refused
+  (`frame.consumer_conflict`, the key that holds them named in the journal).
+- **A consumer added while the game runs** receives a complete publication of each track it
+  follows at the next step of that track, as a display just added; an asleep track wakes for it.
+- **The channel presented late** (`ImageInput::late_mut`) holds, at each image, a record per
+  entity the stage presents late, reserved when the stage is added
+  (`frame.consumers.late_reserve`, 16 records by default). Its version moves only when a record
+  changes, so that a consumer skips rewriting it otherwise. Past its reserve, the records in
+  excess are said (`frame.late_overflow`) and the reserve grows before the next image.
+- **Leaving.** Dropping the lease takes the consumer out between two cycles, once the image of
+  its stage is home; the consumer falls on the loop's thread, waiting for nothing. The stop of a
+  module, its panic and a host dropped without a stop all drop the lease. A stage removed takes
+  its consumers with it.
+
+A stage holds at most `frame.consumers.max_per_stage` consumers (8 by default), and a consumer
+takes at most `frame.consumers.max_channels` channels (8 by default); past them, the inscription
+is refused (`frame.consumers_full`, `frame.channels_full`).
+
+**Channels.** A module declares each channel it publishes beside the transforms once, by the
+registry of the channels (`OutputBoard::channels`, `ChannelRegistry::declare`): a name and the
+type of its values give a rank. The same name and type give the same rank again, so a module that
+starts again finds its channels; the same name with another type is refused
+(`frame.channel_type_mismatch`); past `frame.channels.max` ranks (64 by default), a channel is
+refused (`frame.channels_full`).
+
+| Command | What it tells |
+|---------|---------------|
+| `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds, and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled |
+| `frame.channel.list` | each channel of the registry: its rank, its name, the type of its values, the module that declared it, the consumers that take it, and whether none does (what its module writes is then thrown when its slot is free again) |
+
+Each consumer inscribed emits `frame.consumer_added {output, consumer, generation}`; each that
+leaves `frame.consumer_removed {output, consumer, generation, cause}`, its cause
+`lease_dropped` (0) or `stage_removed` (1); a reserve short at an image
+`frame.consumer_reserve_short {output, consumer, image}`; a channel presented late past its
+reserve `frame.late_overflow {output, image, records}`.
+
+Each costs, per image: nothing without a consumer but one read of a length; per consumer, one
+call; per slot taken, an exchange of three words for the lanes and one per channel wanted, and
+the copy of the index of its steps (a few numbers, never a record).
+
 ## Giving memory back
 
 A track gives memory back only at a lot of service whose demand carries a trim. Today one
@@ -350,7 +426,13 @@ step or an image, and never on the thread of the loop: everything below runs on 
   its room stands for it, so the default keeps all of it, and a lower share gives back down to
   that share of its room, 0 everything. Where memory given back never returns to the system
   (`memory.returns_to_system` false, the web), the slots keep their room: giving it would
-  return nothing.
+  return nothing. A lane a consumer took is an empty lane of another slot: its room stands for
+  its need.
+- **The reserves of the slot consumers** are not trimmed: they live with the stage, which only
+  the head of an image reaches. They hold at most as many vectors as the images in flight times
+  the slots an image takes, plus the margin, each of the size of the last lots; these vectors go
+  back to the slots at the next images, where the trim reaches them. `frame.consumer.list` shows
+  the bytes each reserve holds.
 
 The journal says, at each trim, what the stores, the world and the free slots gave back.
 
@@ -515,3 +597,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.conductor_closed` | the loop closed: the stage asked is refused, and every stage it held left |
 | `frame.board_of_another_wait` | the board of the outputs given to the loop was made with the wake of another wait: its requests would never wake the loop |
 | `frame.board_served` | the board of the outputs given to the loop was served by another loop already: a board serves one loop, its requests closed with it; make one board per loop |
+| `frame.consumer_conflict` | a consumer of another key already takes the same lanes on a track the consumer follows, or the same channel: the inscription is refused, and the journal names the key that holds them |
+| `frame.consumers_full` | the stage holds `frame.consumers.max_per_stage` consumers already, or every place of a consumer is held: the inscription is refused |
+| `frame.channels_full` | every rank of the registry of the channels is taken (`frame.channels.max`), or a consumer wants more channels than `frame.consumers.max_channels`, or a channel its reserve was not made for |
+| `frame.channel_type_mismatch` | a channel declared again under its name with another type, or the lanes a consumer gives for a channel not of the type it is declared with |
