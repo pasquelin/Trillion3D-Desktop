@@ -4,8 +4,6 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use t3dd_base::exit_status;
-
 use crate::build_time::{
     ALLOW_DEPENDENTS_ARGUMENT, BUILD_DIR_ARGUMENT, IGNORE_FILE, IGNORE_TEXT,
     MODIFIED_CRATE_ARGUMENT, TRIAL_TIMEOUT_ARGUMENT,
@@ -317,14 +315,14 @@ impl Error {
         }
     }
 
-    /// The exit status of [`Error::answer`]: the one set of statuses of the tooling, as the
-    /// terminal of the commands gives it.
+    /// The exit status of [`Error::answer`]: the statuses of the programs of the engine, as the
+    /// terminal of the commands gives them.
     #[cfg(test)]
     pub fn exit_status(&self) -> u8 {
         match self.answer() {
-            Answer::Invalid => exit_status::USAGE,
-            Answer::Refused { .. } => exit_status::REFUSED,
-            Answer::Failed => exit_status::FAILED,
+            Answer::Invalid => t3dd_base::exit_status::USAGE,
+            Answer::Refused { .. } => t3dd_base::exit_status::REFUSED,
+            Answer::Failed => t3dd_base::exit_status::FAILED,
         }
     }
 
