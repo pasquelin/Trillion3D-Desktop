@@ -318,7 +318,7 @@ static HANDED: Poster = Poster {
 static P_HANDED: PresentModule = present("bg_handed", &[], &HANDED);
 
 /// A work posted from a thread of the module ends: its end asks the service of the module, and
-/// the next service point hands it, `Finished`, the work its own result (faute posée : the push
+/// the next service point hands it, `Finished`, the work its own result (fault planted: the push
 /// without the wake; the wait for the hand ends at its deadline).
 #[test]
 fn a_finished_work_is_handed_at_the_next_service() -> Outcome {
@@ -356,8 +356,8 @@ static RESTING: Poster = Poster {
 static P_RESTING: PresentModule = present("bg_resting", &[], &RESTING);
 
 /// At rest, a work that ends wakes the conductor by the word of demand, once: one service point
-/// takes its end, and the host is at rest again — nobody asked the work whether it ended (faute
-/// posée : a wake by a question at each lot; the lots of service at rest are counted: one).
+/// takes its end, and the host is at rest again — nobody asked the work whether it ended (fault
+/// planted: a wake by a question at each lot; the lots of service at rest are counted: one).
 #[test]
 fn a_finished_work_wakes_a_resting_conductor() -> Outcome {
     let scheduler = scheduler()?;
@@ -417,7 +417,7 @@ static P_INSTALLED: PresentModule = present("bg_installed", &[], &INSTALLED);
 
 /// A work posted by the preparation ends before the installation, its module starting: nothing
 /// is asked then; the publication of the module on looks at its ends, and the pass that installs
-/// it hands the end, once (faute posée : the look at the queue at the passage on taken out).
+/// it hands the end, once (fault planted: the look at the queue at the passage on taken out).
 #[test]
 fn a_work_ended_during_installation_is_handed_once_running() -> Outcome {
     let scheduler = scheduler()?;
@@ -457,7 +457,7 @@ static P_BLOCKED: PresentModule = present("bg_blocked", &[], &BLOCKED);
 
 /// A work posted by a preparation that then says itself blocked ends while its module waits: its
 /// end asks nothing — asking the service of a module blocked would post its preparation again —;
-/// prepared again on its own request, the module runs and is handed the end, once (faute posée :
+/// prepared again on its own request, the module runs and is handed the end, once (fault planted:
 /// the end that raises the service of a module blocked and posts its preparation again).
 #[test]
 fn a_work_ended_while_blocked_is_handed_once_running() -> Outcome {
@@ -521,7 +521,7 @@ static P_STOPPING_TOP: PresentModule =
 
 /// A work ends while its module stops — its stop put off by a spent lot —: nothing is asked; a
 /// switch-on undoes the stop and the module is on again, a publication of its state on that is no
-/// installation: it looks at its ends, and the end is handed once (faute posée : the look made by
+/// installation: it looks at its ends, and the end is handed once (fault planted: the look made by
 /// the installation alone, never by the publication of the state; the end waits without a wake).
 #[test]
 fn a_work_ended_while_stopping_is_handed_once_on_again() -> Outcome {
@@ -610,7 +610,7 @@ static P_UNPLAYED: PresentModule = present("bg_unplayed", &[], &UNPLAYED);
 /// A work never stepped when its life ends — the one worker of service held — is let go by the
 /// scheduler unplayed, cancelled; its job pushes an end let go all the same, and its case comes
 /// back: the next life posts in the one case of its shelf (`core.md` amendment 86 point 6 (d);
-/// faute posée : the fall of a life ended that pushes nothing; the case stays taken and the next
+/// fault planted: the fall of a life ended that pushes nothing; the case stays taken and the next
 /// life is refused `module.background_busy`).
 #[test]
 fn a_work_cancelled_before_any_step_after_its_life_ended_gives_back_its_case() -> Outcome {
@@ -676,7 +676,7 @@ static P_ENDED_LIFE: PresentModule = present("bg_ended_life", &[], &ENDED_LIFE);
 
 /// A work whose step runs across the end of its life and the start of the next pushes the end
 /// of the life that posted it: node S3 gives its case back without handing it to the next life
-/// (faute posée : the comparison of the life taken out; the next life receives the end of the
+/// (fault planted: the comparison of the life taken out; the next life receives the end of the
 /// former).
 #[test]
 fn a_work_of_an_ended_life_is_never_handed() -> Outcome {
@@ -755,7 +755,7 @@ fn energy(thermal: ThermalLevel) -> EnergyState {
 
 /// The stop of a module cancels the works of its life: a work of priority `Background` paused
 /// for energy is resumed by its cancel, lets its case go, and the next life posts in the one case
-/// of its shelf, a list of the works running all along (faute posée : the walk of the cases taken
+/// of its shelf, a list of the works running all along (fault planted: the walk of the cases taken
 /// out, or a case a list holds passed; the work paused keeps its case, and the next life is
 /// refused `module.background_busy`).
 #[test]
@@ -830,7 +830,7 @@ static NEVER_FINISHED: Poster = Poster {
 static P_NEVER_FINISHED: PresentModule = present("bg_never_finished", &[], &NEVER_FINISHED);
 
 /// A work deaf to its cancel answers `Done` after it: its ticket cancelled, its end is
-/// `Cancelled`, never `Finished` (faute posée : `Done` after the cancel handed `Finished`).
+/// `Cancelled`, never `Finished` (fault planted: `Done` after the cancel handed `Finished`).
 #[test]
 fn a_cancelled_ticket_never_gives_finished() -> Outcome {
     let scheduler = scheduler()?;
@@ -882,8 +882,8 @@ static GIVES_BACK: Poster = Poster {
 static P_GIVES_BACK: PresentModule = present("bg_gives_back", &[], &GIVES_BACK);
 
 /// A work cancelled before its first step — the one worker of service held — is let go
-/// unplayed: its module takes it back whole in `Cancelled`, its value as it was given (faute
-/// posée : `Cancelled` without the box).
+/// unplayed: its module takes it back whole in `Cancelled`, its value as it was given (fault
+/// planted: `Cancelled` without the box).
 #[test]
 fn a_cancelled_work_gives_back_what_it_holds() -> Outcome {
     let scheduler = scheduler()?;
@@ -923,7 +923,7 @@ static FALLS_CANCELLED: Poster = Poster {
 static P_FALLS_CANCELLED: PresentModule = present("bg_falls_cancelled", &[], &FALLS_CANCELLED);
 
 /// A work that panics in the step that reads its cancel ends `Cancelled`, what it holds given
-/// back: the cancel wins over the panic for its module (faute posée : the panic that wins over
+/// back: the cancel wins over the panic for its module (fault planted: the panic that wins over
 /// the cancel).
 #[test]
 fn a_cancelled_work_that_panics_ends_cancelled() -> Outcome {
@@ -966,7 +966,7 @@ static FALLS: Poster = Poster {
 static P_FALLS: PresentModule = present("bg_falls", &[], &FALLS);
 
 /// A work whose step panics ends `Interrupted`: its job falls without its end and pushes one all
-/// the same, so that its case comes back; `module.status` counts it (faute posée : the fall
+/// the same, so that its case comes back; `module.status` counts it (fault planted: the fall
 /// without `Done` that pushes nothing; the case is never given back).
 #[test]
 fn a_panicking_work_gives_interrupted() -> Outcome {
@@ -1287,7 +1287,7 @@ static SPENT: Poster = Poster {
 static P_SPENT: PresentModule = present("bg_spent", &[], &SPENT);
 
 /// An end handed in a lot whose share runs out right after: the `serve` that follows a handed
-/// end comes at the next lot, never lost with the share (faute posée : the share spent after an
+/// end comes at the next lot, never lost with the share (fault planted: the share spent after an
 /// end asks the ends again alone; the next lot finds none and skips the `serve`).
 #[test]
 fn a_serve_after_an_end_handed_survives_a_spent_share() -> Outcome {
@@ -1327,7 +1327,7 @@ static P_DROPPED_HOST: PresentModule = present("bg_dropped_host", &[], &DROPPED_
 
 /// A host dropped without its stop cancels the works still running: a work that would go on for
 /// ever reads its cancel and ends, its job lets the board go, and the module is handed nothing
-/// (`core.md` amendment 88 point 5; faute posée : the close that only drops the ends waiting; the
+/// (`core.md` amendment 88 point 5; fault planted: the close that only drops the ends waiting; the
 /// work runs on and holds the board).
 #[test]
 fn a_host_dropped_cancels_its_works_running() -> Outcome {

@@ -1308,11 +1308,12 @@ fn wake_protocol_targeted_a_cleared_deadline_wakes_nobody() {
     });
 }
 
-/// The shelf of the indivisible steps without a worker of service (`core.md` amendment 88 point
-/// 1): an attached participant takes it only while no run of a frame band is open. A post pushes,
-/// passes a barrier and wakes it when no run is open (`notify_shelf`); the close of the last run
-/// passes a barrier and wakes it when the shelf holds a step (`close_frame_run`). It sleeps once
-/// as the engine does: its bit, a barrier, its last look (`sleeper_work`), then `park`.
+/// The shelf of the indivisible steps without a worker of service (`core.md` amendment 88, its
+/// first point): an attached participant takes it only while no run of a frame band is open. A
+/// post pushes, passes a barrier and wakes it when the engine's rule says someone takes the shelf
+/// (`indivisible_takeable_by`); the close of the last run passes a barrier and wakes it when the
+/// shelf holds a step (`close_frame_run`). It sleeps once as the engine does: its bit, a barrier,
+/// its last look by the same rule (`sleeper_work`), then `park`.
 struct Indivisible {
     shelf: AtomicU32,
     runs_open: AtomicU32,
@@ -1320,7 +1321,12 @@ struct Indivisible {
     stands: AtomicU32,
     release: AtomicBool,
     thread: OnceLock<Thread>,
+    /// The close leaves the shelf unread (fault planted: `ClosedWithoutLook`).
+    close_looks: bool,
 }
+
+/// Fixed (model): the workers of service of the scenario of the indivisible shelf: none.
+const NO_SERVICE_WORKER: u32 = 0;
 
 impl Indivisible {
     /// Wakes the participant asleep: its bit taken, then `unpark`.
@@ -1335,16 +1341,24 @@ impl Indivisible {
         }
     }
 
-    /// What it takes: a step, no run open.
+    /// Whether someone takes the shelf now, by the engine's rule.
+    fn takeable(&self) -> bool {
+        crate::participant::indivisible_takeable_by(
+            NO_SERVICE_WORKER,
+            self.runs_open.load(Ordering::SeqCst),
+        )
+    }
+
+    /// What it takes: a step, the shelf takeable.
     fn has_work(&self) -> bool {
-        self.shelf.load(Ordering::SeqCst) > 0 && self.runs_open.load(Ordering::SeqCst) == 0
+        self.shelf.load(Ordering::SeqCst) > 0 && self.takeable()
     }
 
     /// A post on the shelf (`notify_shelf`).
     fn post(&self) {
         self.shelf.fetch_add(1, Ordering::SeqCst);
         fence(Ordering::SeqCst);
-        if self.runs_open.load(Ordering::SeqCst) == 0 {
+        if self.takeable() {
             self.wake();
         }
     }
@@ -1353,7 +1367,7 @@ impl Indivisible {
     fn close_run(&self) {
         self.runs_open.store(0, Ordering::SeqCst);
         fence(Ordering::SeqCst);
-        if self.shelf.load(Ordering::SeqCst) > 0 {
+        if self.close_looks && self.shelf.load(Ordering::SeqCst) > 0 {
             self.wake();
         }
     }
@@ -1377,10 +1391,10 @@ impl Indivisible {
 
 /// An indivisible step posted while the attached participant falls asleep and the last run
 /// closes — the crossed wake of the post and of the close —: once the run closed, the participant
-/// that takes it is awake, or saw it before it parked.
-#[test]
-fn wake_protocol_targeted_the_indivisible_shelf_is_taken_once_the_run_closes() {
-    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
+/// that takes it is awake, or saw it before it parked. `close_looks` off reconstructs a close of
+/// the run that never looks at the shelf.
+fn indivisible_shelf_scenario(close_looks: bool) {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
         let world = Arc::new(Indivisible {
             shelf: AtomicU32::new(0),
             runs_open: AtomicU32::new(1),
@@ -1388,6 +1402,7 @@ fn wake_protocol_targeted_the_indivisible_shelf_is_taken_once_the_run_closes() {
             stands: AtomicU32::new(LOOKING),
             release: AtomicBool::new(false),
             thread: OnceLock::new(),
+            close_looks,
         });
         let sleeper = {
             let world = Arc::clone(&world);
@@ -1405,14 +1420,29 @@ fn wake_protocol_targeted_the_indivisible_shelf_is_taken_once_the_run_closes() {
         }
         let lost =
             world.stands.load(Ordering::SeqCst) == PARKED && world.asleep.load(Ordering::SeqCst);
-        assert!(
-            !lost,
-            "an indivisible step was left to nobody once the run closed"
-        );
         world.release.store(true, Ordering::SeqCst);
         if let Some(thread) = world.thread.get() {
             thread.unpark();
         }
         assert!(sleeper.join().is_ok());
+        assert!(
+            !lost,
+            "an indivisible step was left to nobody once the run closed"
+        );
     });
+}
+
+/// The post of an indivisible step and the close of the last run cross: the step is taken
+/// (`core.md` amendment 88, its first point).
+#[test]
+fn wake_protocol_targeted_the_indivisible_shelf_is_taken_once_the_run_closes() {
+    indivisible_shelf_scenario(true);
+}
+
+/// Fault planted: the close of the last run that never looks at the shelf of the indivisible
+/// steps — a step posted during the run is left to nobody.
+#[test]
+#[should_panic(expected = "an indivisible step was left to nobody once the run closed")]
+fn wake_protocol_targeted_a_close_without_its_look_is_found() {
+    indivisible_shelf_scenario(false);
 }

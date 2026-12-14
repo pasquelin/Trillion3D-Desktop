@@ -773,16 +773,15 @@ impl<K: ShelfKit> Shelf<K> {
         self.drop_ends(drop_end);
     }
 
-    /// Each work held, a copy each under the lock of its case, to `each` with its case. The lock
-    /// tried (`try_lock`), never waited for: a case a post, a cancel or node S3 holds at that
-    /// instant is not listed this time — a list never makes the end of a life wait, nor waits
-    /// itself (`core.md` amendment 88 point 3).
+    /// Each work held, a copy each under the lock of its case — held the time of the copy —, to
+    /// `each` with its case: every work, never one passed. Node S3 never waits for it: it only
+    /// tries a case (`take_end`, `end_lives`).
     pub(crate) fn each_held(&self, mut each: impl FnMut(u32, &Held<K::Job>, bool)) {
         for (at, case) in (0..).zip(&*self.cases) {
             let copy = case
                 .held
-                .try_with(|held| held.map(|work| (work, case.cancelled.load(Ordering::Acquire))));
-            if let Some(Some((work, cancelled))) = copy {
+                .with(|held| held.map(|work| (work, case.cancelled.load(Ordering::Acquire))));
+            if let Some((work, cancelled)) = copy {
                 each(at, &work, cancelled);
             }
         }

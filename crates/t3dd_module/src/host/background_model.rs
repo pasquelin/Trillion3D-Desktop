@@ -550,8 +550,8 @@ fn the_drain_crosses_an_end_pushed() {
     });
 }
 
-/// B8: a cancel holds the case of a work of the life while the life ends (a list copies with a
-/// try, as the walk does): the walk, which never
+/// B8: a list or a cancel holds the case of a work of the life while the life ends: the walk,
+/// which never
 /// waits, leaves the case to the next pass, which cancels the work.
 fn a_list_crosses_the_end_of_a_life(fault: Fault) {
     checker().check(move || {

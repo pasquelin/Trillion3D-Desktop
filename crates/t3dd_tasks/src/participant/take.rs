@@ -636,7 +636,18 @@ fn no_run_open(shared: &Shared) -> bool {
 /// (`indivisible_open`). Read by the post of such a step, after its barrier, and by the sleep.
 #[inline]
 pub(crate) fn indivisible_takeable(shared: &Shared) -> bool {
-    shared.family_size(Family::Service) > 0 || no_run_open(shared)
+    indivisible_takeable_by(
+        shared.family_size(Family::Service),
+        shared.runs_open.load(Ordering::SeqCst),
+    )
+}
+
+/// The rule of `indivisible_takeable` on the two values it reads — the workers of service, the
+/// runs of a frame band open —, written once: the engine reads them on its atomics, the model of
+/// the wakes (`wake_model.rs`) on the checker's.
+#[inline]
+pub(crate) const fn indivisible_takeable_by(service_workers: u32, runs_open: u32) -> bool {
+    service_workers > 0 || runs_open == 0
 }
 
 /// Whether the frame workers take background work now: allowed, and no run of a frame band
