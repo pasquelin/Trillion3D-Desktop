@@ -16,6 +16,8 @@
 //! the encoder, then put back as the clearing pass of the parts wants them (the first attachment
 //! cleared and stored, no texture held), so that a descriptor never keeps a texture past its pass.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTL4CommandBuffer, MTL4RenderCommandEncoder, MTL4RenderEncoderOptions, MTLBuffer,
@@ -24,6 +26,8 @@ use objc2_metal::{
     MTLRenderPassDepthAttachmentDescriptor, MTLRenderStages, MTLScissorRect, MTLSize,
     MTLStoreAction, MTLTexture, MTLViewport, MTLWinding,
 };
+
+use t3dd_alloc::zeroed_atomics_u64;
 
 use crate::BridgeError;
 use crate::access::AccessEntry;
@@ -308,30 +312,32 @@ impl Wanted {
 /// bits per rank of the table of the native objects, read and written, in words of
 /// [`RANKS_PER_WORD`] ranks; and the words it set, in the order set, so that it is cleared by
 /// what it set, never at the size of the table.
+///
+/// Nothing of it that follows the size of the table is written at its making: its words are asked
+/// of the allocator at zero (`t3dd_alloc::zeroed_atomics_u64`), a page given only once a rank of it
+/// is declared, and the room of its indexes is reserved, never written. Atomics only for the
+/// making at zero: every access goes through `&mut self` (`get_mut`) or a relaxed load, a plain
+/// read and write of the word.
 #[derive(Debug, Default)]
 struct DeclaredSet {
-    words: Box<[u64]>,
+    words: Box<[AtomicU64]>,
     /// The index of each word not zero, each once; never past the words.
     posed: Vec<u32>,
 }
 
 impl DeclaredSet {
     /// A set for a table of `ranks` ranks, empty (`gpu.processor_memory_refused` when the
-    /// allocator refuses): `⌈ranks / RANKS_PER_WORD⌉` words of 8 bytes and as many indexes of 4.
+    /// allocator refuses): `⌈ranks / RANKS_PER_WORD⌉` words of 8 bytes, at zero, and room for as
+    /// many indexes of 4.
     fn reserved(ranks: usize) -> Result<Self, BridgeError> {
         let count = ranks.div_ceil(RANKS_PER_WORD);
         let refused = || BridgeError::ProcessorMemoryRefused {
             bytes: (count * (size_of::<u64>() + size_of::<u32>())) as u64,
         };
-        let mut words = Vec::new();
-        words.try_reserve_exact(count).map_err(|_| refused())?;
-        words.resize(count, 0);
+        let words = zeroed_atomics_u64(count).map_err(|_| refused())?;
         let mut posed = Vec::new();
         posed.try_reserve_exact(count).map_err(|_| refused())?;
-        Ok(Self {
-            words: words.into_boxed_slice(),
-            posed,
-        })
+        Ok(Self { words, posed })
     }
 
     /// The word of `rank` and the bit of `wanted` in it; none past the table.
@@ -341,27 +347,33 @@ impl DeclaredSet {
         (word < self.words.len()).then_some((word, 1 << shift))
     }
 
+    /// The word of index `word`, read.
+    fn word(&self, word: usize) -> u64 {
+        self.words[word].load(Ordering::Relaxed)
+    }
+
     /// Sets the bit of `wanted` of `rank`; a word set first is noted, within the room reserved.
     fn pose(&mut self, rank: usize, wanted: Wanted) {
         if let Some((word, bit)) = self.place(rank, wanted) {
-            if self.words[word] == 0 {
+            let value = self.words[word].get_mut();
+            if *value == 0 {
                 // Each word once, and there are `words.len()` of them: never grows.
                 self.posed.push(word as u32);
             }
-            self.words[word] |= bit;
+            *value |= bit;
         }
     }
 
     /// Whether the bit of `wanted` of `rank` is set.
     fn holds(&self, rank: usize, wanted: Wanted) -> bool {
         self.place(rank, wanted)
-            .is_some_and(|(word, bit)| self.words[word] & bit != 0)
+            .is_some_and(|(word, bit)| self.word(word) & bit != 0)
     }
 
     /// Clears what was set, word by word as noted.
     fn clear(&mut self) {
         for word in self.posed.drain(..) {
-            self.words[word as usize] = 0;
+            *self.words[word as usize].get_mut() = 0;
         }
     }
 }
@@ -506,7 +518,7 @@ impl Declared {
             .armed
             .posed
             .iter()
-            .map(|word| self.armed.words[*word as usize].count_ones())
+            .map(|word| self.armed.word(*word as usize).count_ones())
             .sum();
         (bits, [self.armed.words.len(), self.held.words.len()])
     }

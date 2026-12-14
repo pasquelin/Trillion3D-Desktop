@@ -4994,29 +4994,39 @@ pub(crate) mod tests {
     }
 
     /// `opening_cost_follows_the_objects_made` (§6, §10 invariant 5; `docs/design/gpu.md`
-    /// amendment 20 line 9 (b)): the time of an opening then a closing of a device whose
-    /// `gpu.objects.*` are at their defaults is, at the median of 20, no more than that of a device
-    /// whose `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the larger
-    /// interquartile range of the series) and one allowance alone: what the flat table makes at
-    /// the opening, its places of 16 bytes written (a word and an empty object) and its arrays at
-    /// zero (`docs/design/gpu.md` amendment 33 line 6 (a), DEC-306). The allowance is measured, in
-    /// turn with the openings: the median of twenty makings and closings of the table itself, of
-    /// as many places as it holds more at the defaults, its spread counted in the noise. Anything
-    /// else that follows the capacity, out of the table, still fails: the capacity is a reserve of
-    /// names, never made. A cost added inside the table is excused here with it: openings made
-    /// one after another in one process pay for the arrays at zero too (measured in
-    /// `docs/design/gpu.md` amendment 35), so the allowance
-    /// cannot be its places alone; the measure of the layer (`t3dd_gpu_metal`,
-    /// `tests/opening_cost.rs`), each opening the first of a fresh process, excuses the places
-    /// alone and catches it. The medians and the ranges are said, for the report. Run in the step `bridge-alloc` of
-    /// `tools/check.sh`, without debug assertions, as a game shipped. Faults seen failing: at the chunks of the table before it was flat, every
+    /// amendment 20 line 9 (b), amendment 70): the time of an opening then a closing of a device
+    /// whose `gpu.objects.*` are at their defaults is no more than that of a device whose
+    /// `gpu.objects.*` are at their low bound, past the noise of DEC-103 (twice the larger
+    /// interquartile range of the series) and one allowance alone: what follows the capacity and
+    /// is made at the opening, the flat table, its places of 16 bytes written (a word and an empty
+    /// object) and its arrays at zero (amendment 33 line 6 (a), DEC-306), and the two sets of
+    /// declared resources of each set of batch parts the reservoirs of pools make at the opening,
+    /// their words asked of the allocator at zero (amendment 70). The allowance is measured, in
+    /// turn with the openings: the making and closing of a table of as many places as it holds
+    /// more at the defaults, and, for each set of declared resources the opening made, the memory
+    /// such a set of that size asks (its words at zero, the room of its indexes), asked and given
+    /// back: what the sets promise, not the sets themselves, so that a set that writes what it
+    /// was given at zero still fails. The series take their turns one round at a time, after one round
+    /// uncounted that pays what a first opening of the process pays alone, and the test compares
+    /// the median of the margin of each round (its opening at the defaults less its opening at
+    /// the low bound and its allowance), so that a load of the machine that comes and goes weighs
+    /// on the three terms of a round alike. Anything else that follows the capacity, out of the
+    /// table and the memory of the sets, still fails: the capacity is a reserve of names, never
+    /// made. A cost added inside the table is excused here with it: openings made one after
+    /// another in one process pay for the arrays at zero too (measured in `docs/design/gpu.md`
+    /// amendment 35), so the allowance cannot be the places alone; the measure of the layer
+    /// (`t3dd_gpu_metal`, `tests/opening_cost.rs`), each opening the first of a fresh process,
+    /// excuses the places alone and catches it. The medians and the ranges are said, for the
+    /// report. Run in the step `bridge-alloc` of `tools/check.sh`, without debug assertions, as a
+    /// game shipped. Faults seen failing: at the chunks of the table before it was flat, every
     /// chunk of the table made at the opening; flat, an array more that follows the capacity,
-    /// written at the opening out of the table.
+    /// written at the opening out of the table; the words of the sets of declared resources
+    /// written at zero by the bridge rather than asked at zero (amendment 70).
     #[test]
     #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
     fn opening_cost_follows_the_objects_made() {
-        /// The openings of each series.
-        const OPENINGS: usize = 20;
+        /// The rounds counted, each an opening of each series and the allowance.
+        const ROUNDS: usize = 20;
         /// The low bound of each of `gpu.objects.*` (`docs/design/gpu.md` §9).
         const LOW_BOUND: usize = 64;
         /// The snapshots of the epochs of the table timed for the allowance: any count, the table
@@ -5027,6 +5037,9 @@ pub(crate) mod tests {
         /// The default of `gpu.objects.max_heaps`, the budget over the size of a block: the
         /// blocks of a budget, `gpu.heap.blocks_per_budget` at its default (§9).
         const DEFAULT_HEAPS: usize = 64;
+        /// The sets of declared resources of one set of batch parts: the one armed and the one
+        /// held (`crate::draw::Declared`).
+        const SETS_PER_PARTS: usize = 2;
         if cfg!(debug_assertions) {
             eprintln!(
                 "skipped: objc2 checks every message under debug assertions, which allocates"
@@ -5055,49 +5068,88 @@ pub(crate) mod tests {
             max_heaps: LOW_BOUND,
             ..options(ApiPath::Metal3)
         };
-        // One opening and closing of each, in turn, so that a load of the machine falls on both.
         let timed = |options: &OpenOptions| {
             let began = std::time::Instant::now();
             drop(open(adapter.registry_id, options).must());
             began.elapsed()
         };
+        // The sets of batch parts the reservoirs made at the opening: one per pool they hold, each
+        // pool made with its parts (`ready_pool`).
+        let parts_made = {
+            let opened = open(adapter.registry_id, &defaults).must();
+            let pools = opened.device.pool_home();
+            (0..opened.device.queue_count())
+                .map(|index| {
+                    let queue = opened.device.queue(index).must();
+                    pools.len(queue, crate::pool::Reservoir::Spare)
+                        + pools.len(queue, crate::pool::Reservoir::Background)
+                })
+                .sum::<usize>()
+        };
+        assert!(parts_made > 0, "the reservoirs make parts at the opening");
         let places = |options: &OpenOptions| ObjectCounts::new(options).capacity().must();
         let more_places = places(&defaults) - places(&low);
+        let set_words = more_places.div_ceil(crate::draw::RANKS_PER_WORD);
         let table_epochs = crate::epoch::tests::epochs(1, SNAPSHOTS_OF_A_TABLE);
-        let written = || {
+        let allowance = || {
             let began = std::time::Instant::now();
             let table: NativeTable<NativeObject> =
                 NativeTable::new(Arc::clone(&table_epochs), more_places).must();
             drop(core::hint::black_box(table));
+            // What the sets promise, not the sets themselves: their memory asked of the
+            // allocator, the words at zero and the room of the indexes reserved, so that a set
+            // that writes what it was given at zero is not excused.
+            for _ in 0..parts_made * SETS_PER_PARTS {
+                let words = t3dd_alloc::zeroed_atomics_u64(set_words).must();
+                let mut indexes = Vec::<u32>::new();
+                indexes.try_reserve_exact(set_words).must();
+                drop(core::hint::black_box((words, indexes)));
+            }
             began.elapsed()
         };
-        let (mut low_times, mut default_times, mut written_times) =
+        // One round uncounted: what the first opening of a process pays, once, is no capacity's.
+        timed(&low);
+        timed(&defaults);
+        allowance();
+        let (mut low_times, mut default_times, mut allowance_times) =
             (Vec::new(), Vec::new(), Vec::new());
-        for _ in 0..OPENINGS {
-            low_times.push(timed(&low));
-            default_times.push(timed(&defaults));
-            written_times.push(written());
+        let mut margins = Vec::new();
+        for _ in 0..ROUNDS {
+            let low_time = timed(&low);
+            let default_time = timed(&defaults);
+            let allowance_time = allowance();
+            low_times.push(low_time);
+            default_times.push(default_time);
+            allowance_times.push(allowance_time);
+            // Signed, in nanoseconds: a round whose opening at the defaults costs less than the
+            // other two is a margin below zero.
+            let nanos = |time: Duration| i128::try_from(time.as_nanos()).must();
+            margins.push(nanos(default_time) - nanos(low_time) - nanos(allowance_time));
         }
         // The median and the interquartile range of a series.
         let spread = |times: &mut Vec<Duration>| {
             times.sort_unstable();
-            let quartile = |part: usize| times[(OPENINGS - 1) * part / 4];
+            let quartile = |part: usize| times[(ROUNDS - 1) * part / 4];
             (quartile(2), quartile(3).saturating_sub(quartile(1)))
         };
         let (low_median, low_range) = spread(&mut low_times);
         let (default_median, default_range) = spread(&mut default_times);
-        let (written_median, written_range) = spread(&mut written_times);
-        let noise = 2 * low_range.max(default_range).max(written_range);
+        let (allowance_median, allowance_range) = spread(&mut allowance_times);
+        let noise = 2 * low_range.max(default_range).max(allowance_range);
+        margins.sort_unstable();
+        let margin = margins[(ROUNDS - 1) / 2];
         eprintln!(
             "an opening and a closing: {default_median:?} at the defaults (range \
              {default_range:?}), {low_median:?} at the low bound (range {low_range:?}); the \
-             allowance, a table of {more_places} places made and closed, {written_median:?} (range \
-             {written_range:?}); noise {noise:?}"
+             allowance, a table of {more_places} places and {parts_made} sets of parts' declared \
+             resources made and closed, {allowance_median:?} (range {allowance_range:?}); the \
+             median margin of a round {margin} ns; noise {noise:?}"
         );
         assert!(
-            default_median <= low_median + written_median + noise,
-            "the opening follows the capacity: {default_median:?} against {low_median:?} and the \
-             allowance {written_median:?}"
+            margin <= i128::try_from(noise.as_nanos()).must(),
+            "the opening follows the capacity: a margin of {margin} ns a round past the noise \
+             {noise:?} ({default_median:?} against {low_median:?} and the allowance \
+             {allowance_median:?})"
         );
     }
 
