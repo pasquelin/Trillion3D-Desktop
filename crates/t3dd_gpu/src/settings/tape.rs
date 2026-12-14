@@ -106,8 +106,10 @@ pub(crate) const PER_QUEUE_HIGHEST: u32 = 1_048_576;
 /// guarantees.
 pub(crate) const PUSH_DATA_LOWEST: u64 = 128;
 /// Setting bound (gpu.push_data_bytes): `standard:` the largest root signature of Direct3D 12
-/// (64 words of 32 bits), which a larger block could not hold in root constants.
-pub(crate) const PUSH_DATA_HIGHEST: u64 = 256;
+/// (64 words of 32 bits), which a larger block could not hold in root constants. Public: the
+/// boundary of Metal bounds every block of push data by it, held equal at compile time
+/// (`t3dd_gpu_metal`, `bridge_codes.rs`).
+pub const PUSH_DATA_HIGHEST: u64 = 256;
 
 /// Setting bound (gpu.tape.reservoir_memory_permille): `reasoning:` a thousandth of the memory
 /// allowed.

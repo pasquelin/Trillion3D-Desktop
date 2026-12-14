@@ -178,9 +178,10 @@ impl PathId {
         panic!("a path is named in PATH_NAMES")
     }
 
-    /// Its name: for the commands, the messages and the settings.
-    pub fn name(self) -> &'static str {
-        PATH_NAMES[usize::from(self.0)]
+    /// Its name: for the commands, the messages and the settings. Constant: the names the
+    /// boundary of Metal writes are held equal to it at compile time (`t3dd_gpu_metal`).
+    pub const fn name(self) -> &'static str {
+        PATH_NAMES[self.0 as usize]
     }
 }
 

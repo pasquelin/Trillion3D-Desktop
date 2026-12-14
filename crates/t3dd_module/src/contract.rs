@@ -14,7 +14,8 @@
 //! - `trim`, `settings_changed`, `facts_changed`, `serve` and `stop` run in the service lot
 //!   too, on what the module owns; so does `settings_waiting`, which a module whose settings
 //!   take effect at the reload of one of its resources implements (`docs/design/core.md`
-//!   amendment 52).
+//!   amendment 52), and `background_done`, which takes back a work of the background the module
+//!   posted (`ModuleOpener::spawn_background`, amendment 86).
 //!
 //! What a module opens of the scheduler goes through its `ModuleOpener`, and the facts it
 //! gives through its `FactOutbox`: both given at its preparation, kept by the module, used
@@ -30,6 +31,7 @@ use t3dd_settings::{
     FactSet, FieldBits, FieldIndex, SettingSetDecl, SettingSetValue, SettingValue,
 };
 
+use crate::background::BackgroundDone;
 use crate::declarations::ModuleDeclarations;
 use crate::output::{StartOutput, StopContext};
 use crate::prepare::PrepareContext;
@@ -223,6 +225,17 @@ pub trait RunningModule: Send {
         ctx: &mut ServiceContext<'_>,
     ) {
         let _ = (changed, facts, ctx);
+    }
+
+    /// A work of the background it posted ended (`ModuleOpener::spawn_background`,
+    /// `docs/design/core.md` amendment 86): called at node S3 of the main track, before its
+    /// `serve`, once per end, for the life that posted it. `Finished` gives the work back, its
+    /// result in it — taken back in its own type by `Box<dyn Any>` and `downcast` —;
+    /// `Cancelled` gives back what it holds; `Interrupted` gives nothing. Everything a work may
+    /// not do is done here: post the next one, open, publish a fact. What the module does not
+    /// keep drops at the end of the call, at node S3, never in an image.
+    fn background_done(&mut self, done: BackgroundDone, ctx: &mut ServiceContext<'_>) {
+        let _ = (done, ctx);
     }
 
     /// Its service was asked (`ModuleOpener::request_service`, `ServiceRequester::request`):

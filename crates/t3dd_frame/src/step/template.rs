@@ -36,10 +36,11 @@ use super::reads::{BoundaryReadsNode, ReadsKeys};
 use super::state::{BoundaryCommands, BoundarySettingsReader};
 use super::variant::{SideNodes, StepVariant};
 use crate::clock::SimClock;
+use crate::conductor::OutputBoard;
 use crate::conductor::TrackHook;
 use crate::family::{Families, FamilyNode, FamilyNodes, FamilyReads, FamilySteps, unknown_family};
 use crate::idle::{AwakeSystems, SleepRule};
-use crate::publish::Publication;
+use crate::publish::{ChannelHost, Publication};
 use crate::track::FrameError;
 
 /// Fixed (structure): the graph of the steps among the graphs a world prepares
@@ -211,12 +212,14 @@ pub struct StepSystem {
 
 /// The template of the step, with the variant it is compiled in, the families its systems
 /// may be members of, when it plays the commands of its tracks, the registry of the
-/// commands and the reader of the settings of the boundary, and the cases of its publication.
+/// commands and the reader of the settings of the boundary, the cases of its publication, and the
+/// board of the outputs whose registry the channels its systems write are declared in.
 pub struct StepTemplate {
     variant: StepVariant,
     families: Families,
     commands: Option<BoundaryCommands>,
     publish_cases: NonZeroU32,
+    channels: Option<OutputBoard>,
 }
 
 impl StepTemplate {
@@ -227,6 +230,19 @@ impl StepTemplate {
             families: Families::new(),
             commands: None,
             publish_cases: NonZeroU32::MIN,
+            channels: None,
+        }
+    }
+
+    /// The same template, whose systems write the channels of their modules (`ChannelOut`,
+    /// `PublishSince`, `frame.md` amendment 57 point 3), declared in the registry of `board`, and
+    /// handed over by node 10 to the slots the consumers of `board` take. A template not given it
+    /// builds those parameters at rest: their systems never run (`frame.channel_out_idle`).
+    #[must_use]
+    pub fn with_channels(self, board: OutputBoard) -> Self {
+        Self {
+            channels: Some(board),
+            ..self
         }
     }
 
@@ -312,6 +328,7 @@ impl StepTemplate {
         let families = self.families;
         let commands = self.commands;
         let publish_cases = self.publish_cases;
+        let channels = self.channels;
         let source = commands.as_ref().map(BoundaryCommands::share);
         // The phases of every system first, then the families, then the constraints: a phase
         // unknown is said as such, never as a cycle.
@@ -351,6 +368,9 @@ impl StepTemplate {
         let mut written_ranks: Vec<u32> = Vec::new();
         let mut publication = Publication::of(target.types, id, publish, publish_cases)
             .map_err(|error| errors::of_code(error.code(), "the publication"))?;
+        // Lent to the building of each system: the writers of the channels join the feed of the
+        // publication, sealed into it after the last system.
+        let host = ChannelHost::new(publication.as_ref().map(Publication::feed), channels);
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
         let mut awake = AwakeSystems::default();
@@ -399,6 +419,7 @@ impl StepTemplate {
                 last_node: &mut last_node,
                 foreign: &foreign,
                 after_reads: reads_node.filter(|_| phase == PhaseName::Simulate),
+                host: &host,
             };
             for unit in &units {
                 placing.unit(unit)?;
@@ -426,6 +447,9 @@ impl StepTemplate {
         gathered
             .check()
             .map_err(|error| errors::of_code(error.code(), "the rules of the classes"))?;
+        // Every system built: the writers of the channels are sealed into the feed, in the order
+        // of the ranks of their nodes, then of the places of their parameters.
+        host.seal();
         // Node 10 takes the last rank: the graph's only sink, exclusive, so its final node.
         let count = rank_of(spec.nodes.len().saturating_add(1))?;
         // The nodes whose writes say whether the step wrote, made once: the systems placed,
@@ -834,6 +858,8 @@ struct Placing<'p, 't> {
     /// The place of node 2, which every system of the phase follows: the systems of `simulate`
     /// see the state its reads saw, and nothing writes while they run.
     after_reads: Option<usize>,
+    /// What the building of each system is lent: where the writers of the channels join.
+    host: &'p ChannelHost,
 }
 
 impl Placing<'_, '_> {
@@ -874,22 +900,34 @@ impl Placing<'_, '_> {
         let system = &index.systems[place];
         let at = self.spec.nodes.len();
         let rank = NodeRank(rank_of(at)?);
+        let host: &(dyn core::any::Any + Send + Sync) = self.host;
         let setup = SystemSetup::new(self.target.world, self.target.types, rank)
             .with_pass(pass)
             .with_passes(passes)
-            .with_authority(self.target.authority);
+            .with_authority(self.target.authority)
+            .with_host(host);
+        let mark = self.host.mark();
         let built = system
             .decl
             .build_for(&setup)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
+        let exclusive = built.is_exclusive();
+        // The systems of publication read the world as the step left it: none of the phase
+        // `publish` changes its structure during it. An exclusive system writes it at once; a
+        // change deferred by a system of the phase waits for a point of application, none of
+        // which comes in or after `publish` within the step (`frame.md` amendment 58 point 22).
+        if exclusive && PhaseName::of_system(system.decl.phase) == Some(PhaseName::Publish) {
+            return Err(errors::structure_in_publish(system.decl.name));
+        }
         self.gathered
             .add(rank, system.decl, &built)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
         self.awake.note(&built, system.presence.as_ref());
         if built.left_out() {
+            // No node, so no rank: the writers of its parameters never run.
+            self.host.take_back(mark);
             return Ok(None);
         }
-        let exclusive = built.is_exclusive();
         let mut node = built.into_node_spec();
         if exclusive {
             on_world(&mut node);

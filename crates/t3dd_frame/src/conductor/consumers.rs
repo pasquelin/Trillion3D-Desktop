@@ -26,7 +26,8 @@ use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_base::{EngineError, ErrorCode, FrameIndex, NameKey, message};
 
 use super::activity::{
-    CaseView, LeaseHold, PLACE_HELD, RequestDesk, left, place_generation, raise_leaving, room,
+    CaseView, LeaseHold, OutputBoard, PLACE_HELD, RequestDesk, left, place_generation,
+    raise_leaving, room,
 };
 use super::output::OutputId;
 use super::request::ImageRequests;
@@ -991,6 +992,24 @@ impl ConsumerHall {
 
 /// Fixed (format): the account of the channels presented late of the stages.
 pub(crate) const CONSUMERS_ACCOUNT: &str = "frame.consumers";
+
+/// Says each loss of a channel of the registry of `board` (`frame.md` amendment 57 point 6 (c)):
+/// one line of the journal per channel and per run of losses, with the values lost, written by the
+/// conductor between two cycles, never by node 10. One word read per cycle when nothing was lost.
+#[inline]
+pub(crate) fn say_channel_losses(board: &OutputBoard) {
+    board.channels().say_losses(&mut |channel, lost| {
+        t3dd_journal::journal!(
+            warn,
+            "frame",
+            "the writers of the channel {} (rank {}, module {}) lost {} values for want of room: the next step is a complete publication, in cases grown by what they missed",
+            channel.name.as_str(),
+            channel.rank,
+            channel.module.0,
+            lost
+        );
+    });
+}
 
 /// The account of the channels presented late refused (`memory.accounts_full`).
 pub(crate) fn account_refused(code: ErrorCode) -> FrameError {

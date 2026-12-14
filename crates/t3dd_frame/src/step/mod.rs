@@ -86,6 +86,10 @@ pub mod codes {
         pub TRACK_LOT_OUT = "frame.track_lot_out";
         /// A track whose graph of steps plays no command: its boundary has no table to open.
         pub TRACK_WITHOUT_COMMANDS = "frame.track_without_commands";
+        /// An exclusive system of the phase `publish`, which would change the structure of the
+        /// world at once, under what the systems of publication read in that phase. The graph is
+        /// refused at its assembly; a change deferred by a system of the phase is not.
+        pub STRUCTURE_IN_PUBLISH = "frame.structure_in_publish";
     }
 }
 
@@ -97,6 +101,16 @@ pub(crate) mod errors {
     use super::codes;
     use super::phase::PhaseName;
     use crate::track::FrameError;
+
+    /// The system `system`, of the phase `publish`, is exclusive: it would change the structure
+    /// of the world at once (`frame.md` amendment 58 point 22).
+    pub(crate) fn structure_in_publish(system: &'static str) -> FrameError {
+        EngineError::new(
+            codes::STRUCTURE_IN_PUBLISH,
+            message!("the system {system} of the phase publish is exclusive: it would change the world at once, under the systems of publication, which read it as the step left it", system = system;
+                     hint = "declare the system in the phase simulate or react, or make it a system with a deferred writer"),
+        )
+    }
 
     /// A system of a phase the template does not have.
     pub(crate) fn unknown_phase(system: &'static str, phase: &'static str) -> FrameError {
@@ -214,12 +228,13 @@ pub(crate) mod errors {
     static SYSTEM_REFUSED: MessageTemplate =
         MessageTemplate::checked("{what}", &["what"], None, None);
 
-    /// The template of the refusal of the declaration of a system when it is built, which only
-    /// the quota outside a family gives: the same text, with its hint.
+    /// The template of the refusal of the declaration of a system when it is built: the same
+    /// text, whose reason says what to change (`frame.md` amendment 57 point 11 (e)), and the hint
+    /// that sends the author to it.
     static DECLARATION_REFUSED: MessageTemplate = MessageTemplate::checked(
         "{what}",
         &["what"],
-        Some("declare the system in a family (family = \"…\"), or take the quota away"),
+        Some("the reason says what to change"),
         None,
     );
 
@@ -227,7 +242,7 @@ pub(crate) mod errors {
     /// the reason the world gives, whole, for the author of the system. Off the frame.
     pub(crate) fn of_system(error: EcsError, system: &'static str) -> FrameError {
         let template = match error {
-            EcsError::DeclarationRefused { .. } => &DECLARATION_REFUSED,
+            EcsError::DeclarationRefused { .. } | EcsError::Refused { .. } => &DECLARATION_REFUSED,
             _ => &SYSTEM_REFUSED,
         };
         let text = format!(

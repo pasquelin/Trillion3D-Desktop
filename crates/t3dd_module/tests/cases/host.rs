@@ -293,6 +293,7 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
     let blocking = JobTraits {
         priority: JobPriority::Normal,
         blocking: true,
+        indivisible: false,
     };
     scheduler.job_spawner().spawn_job(
         Box::new(HoldsTheWorker {
