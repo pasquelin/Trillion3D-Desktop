@@ -138,6 +138,12 @@ pub struct OutputImage {
     /// Whether each use of the form, by its rank in the form, was bound by a recording of its
     /// pass: what the point of service says of a use never bound (§3.6).
     bound_uses: Box<[AtomicBool]>,
+    /// Whether each use of the form names, at this image, an import whose producer is gone:
+    /// written by the plan, read by the recording.
+    lost_uses: Box<[AtomicBool]>,
+    /// The uses of the form that name an import of a version, each with the rank of the import:
+    /// what the plan reads the loss of.
+    import_uses: Box<[(usize, u32)]>,
     /// Whether each pass recorded once.
     recorded_once: Box<[AtomicBool]>,
     /// The label of the range of time of the card of each pass, by position: none when
@@ -255,6 +261,22 @@ impl OutputImage {
                 .collect(),
             bound_uses: (0..parts.form.uses.len())
                 .map(|_| AtomicBool::new(false))
+                .collect(),
+            lost_uses: (0..parts.form.uses.len())
+                .map(|_| AtomicBool::new(false))
+                .collect(),
+            import_uses: parts
+                .form
+                .uses
+                .iter()
+                .enumerate()
+                .filter(|(_, used)| {
+                    parts
+                        .form
+                        .resource(used.resource)
+                        .is_some_and(|resource| resource.version().is_some())
+                })
+                .map(|(at, used)| (at, used.resource))
                 .collect(),
             recorded_once: (0..passes).map(|_| AtomicBool::new(false)).collect(),
             labels: parts
@@ -494,6 +516,17 @@ impl OutputImage {
             }
         }
         drop(device);
+        // The imports whose producer is gone, read through the neutral texture at this image.
+        for &(at, resource) in &self.import_uses {
+            let lost = self
+                .form
+                .resource(resource)
+                .and_then(crate::compile::form::FormResource::version)
+                .is_some_and(|version| version.read() == crate::version::LOST);
+            if let Some(flag) = self.lost_uses.get(at) {
+                flag.store(lost, Ordering::Relaxed);
+            }
+        }
         let capacity = self.form.capacity();
         let asked = self.extent.read();
         let extent = [asked[0].min(capacity[0]), asked[1].min(capacity[1])];
@@ -693,6 +726,7 @@ impl OutputImage {
             read_block: Cell::new(false),
             refused: Cell::new(0),
             bound_uses: self.bound_uses.get(pass.uses.clone()).unwrap_or(&[]),
+            lost_uses: self.lost_uses.get(pass.uses.clone()).unwrap_or(&[]),
         };
         // The items of the unit: an even share of the items of the pass, contiguous.
         let items = u64::from(pass.items.max(1));

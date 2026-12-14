@@ -137,6 +137,8 @@ pub(crate) struct GraphUse {
     pub(crate) kind: UseKind,
     pub(crate) access: UseAccess,
     pub(crate) interval: Interval,
+    /// Kept even when the reflection proves it unused (`keep_declared`).
+    pub(crate) keep_declared: bool,
 }
 
 /// A pass of the output.
@@ -273,6 +275,7 @@ impl Graph {
                         kind: used.kind,
                         access: used.kind.access(used.full_write),
                         interval: Interval::of(used.range),
+                        keep_declared: used.keep_declared,
                     });
                 }
                 anchors.extend(pass.anchors.iter().map(|anchor| (index, *anchor)));

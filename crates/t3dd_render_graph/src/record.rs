@@ -140,6 +140,9 @@ pub struct PassContext<'r> {
     pub(crate) refused: Cell<u32>,
     /// Whether each use of the pass, at its rank, was bound: what says a use never bound.
     pub(crate) bound_uses: &'r [core::sync::atomic::AtomicBool],
+    /// Whether each use of the pass, at its rank, names an import whose producer is gone at this
+    /// image: read through the neutral texture (§3.6).
+    pub(crate) lost_uses: &'r [core::sync::atomic::AtomicBool],
 }
 
 impl core::fmt::Debug for PassContext<'_> {
@@ -182,26 +185,58 @@ impl<'r> PassContext<'r> {
     /// The index a shader reads the resource of `token` by, for this pass and this image: the
     /// one way to an index of a resource of the graph. A token of another pass gives the neutral
     /// index of the layer, counted.
+    ///
+    /// Nothing else gives an index: a resource named without the token of a use of the pass does
+    /// not compile (`undeclared_resource_cannot_be_bound`).
+    ///
+    /// ```compile_fail,E0308
+    /// fn bind_undeclared(
+    ///     ctx: &t3dd_render_graph::PassContext<'_>,
+    ///     texture: t3dd_render_graph::DeclaredTexture,
+    /// ) {
+    ///     let _ = ctx.bind(texture);
+    /// }
+    /// ```
     pub fn bind(&self, token: UseToken) -> BindIndex {
         match self.resolve(token) {
-            Some(Bound::Texture { index, .. } | Bound::Buffer { index, .. }) => index,
-            None => self.neutral,
+            Some(Bound::Texture { index, .. } | Bound::Buffer { index, .. })
+                if !self.lost(token) =>
+            {
+                index
+            }
+            Some(_) | None => self.neutral,
         }
+    }
+
+    /// Whether the use of `token` names an import whose producer is gone at this image.
+    fn lost(&self, token: UseToken) -> bool {
+        self.lost_uses
+            .get(usize::from(token.rank()))
+            .is_some_and(|flag| flag.load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// What `token` resolves to and its import has not lost its producer; a token of the other
+    /// kind counted, as one of another pass.
+    fn object(&self, token: UseToken) -> Option<Bound> {
+        self.resolve(token).filter(|_| !self.lost(token))
     }
 
     /// The texture of the card `token` names in this pass, for a copy; `None` for a token of
     /// another pass, counted, or of a buffer.
     pub fn texture(&self, token: UseToken) -> Option<TextureId> {
-        match self.resolve(token)? {
+        match self.object(token)? {
             Bound::Texture { texture, .. } => Some(texture),
-            Bound::Buffer { .. } => None,
+            Bound::Buffer { .. } => {
+                self.refuse();
+                None
+            }
         }
     }
 
     /// The buffer of the card `token` names in this pass, for a copy; `None` for a token of
     /// another pass, counted, or of a texture.
     pub fn buffer(&self, token: UseToken) -> Option<BufferId> {
-        match self.resolve(token)? {
+        match self.object(token)? {
             Bound::Buffer {
                 range:
                     BufferRange {
@@ -210,7 +245,11 @@ impl<'r> PassContext<'r> {
                     },
                 ..
             } => Some(buffer),
-            Bound::Buffer { .. } | Bound::Texture { .. } => None,
+            Bound::Buffer { .. } => None,
+            Bound::Texture { .. } => {
+                self.refuse();
+                None
+            }
         }
     }
 
@@ -222,9 +261,12 @@ impl<'r> PassContext<'r> {
     /// The buffer and the range of a read of a buffer; `None` for a token of another pass,
     /// counted.
     pub fn range(&self, token: BufferRead) -> Option<BufferRange> {
-        match self.resolve(token.token())? {
+        match self.object(token.token())? {
             Bound::Buffer { range, .. } => Some(range),
-            Bound::Texture { .. } => None,
+            Bound::Texture { .. } => {
+                self.refuse();
+                None
+            }
         }
     }
 

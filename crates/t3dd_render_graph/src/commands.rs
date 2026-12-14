@@ -73,6 +73,19 @@ fn key_of(text: &str) -> Result<NameKey, CommandError> {
     NameKey::new(text).map_err(|_| unknown_name())
 }
 
+/// The text of the use `used` of `form`: `resource:layout`, then `:kept` for a use kept even
+/// when the reflection proves it unused (`keep_declared`).
+pub(crate) fn use_text(
+    form: &crate::compile::CompiledRenderGraph,
+    used: &crate::compile::form::FormUse,
+) -> String {
+    let name = form
+        .resource(used.resource)
+        .map_or("", |entry| entry.name.as_str());
+    let kept = if used.keep_declared { ":kept" } else { "" };
+    format!("{name}:{:?}{kept}", used.access.layout)
+}
+
 /// The name of the kind of a pass.
 const fn kind_name(kind: t3dd_gpu::PassKind) -> &'static str {
     match kind {
@@ -109,6 +122,7 @@ mod set {
 
     use super::{
         ID_BYTES, NAME_BYTES, key_of, kind_name, output_of, refusal, role_name, unknown_name,
+        use_text,
     };
     use crate::codes::{NOT_OPTIONAL, UNKNOWN_OUTPUT, UNKNOWN_RESOURCE};
     use crate::compile::CutsMode;
@@ -251,7 +265,8 @@ mod set {
         pub position: u32,
         /// What the last image did with it.
         pub last: String,
-        /// Its uses, each `resource:access`.
+        /// Its uses, each `resource:layout`, then `:kept` for a use kept even when the
+        /// reflection proves it unused.
         pub uses: Vec<String>,
         /// The cuts at its entry and at its exit.
         pub cuts: Vec<String>,
@@ -297,12 +312,7 @@ mod set {
                 uses: form
                     .uses_at(position)
                     .iter()
-                    .map(|used| {
-                        let name = form
-                            .resource(used.resource)
-                            .map_or("", |entry| entry.name.as_str());
-                        format!("{name}:{:?}", used.access.layout)
-                    })
+                    .map(|used| use_text(form, used))
                     .collect(),
                 cuts: form
                     .entry_at(position)

@@ -33,6 +33,8 @@ use crate::version::VersionCell;
 
 /// Fixed (test): the cores of the machine of the scheduler.
 const CORES: u16 = 4;
+/// Fixed (test): the neutral index of the output images of the tests, apart from every view.
+const NEUTRAL: BindIndex = BindIndex(u32::MAX - 1);
 /// Fixed (test): the side of the output of the tests.
 const SIDE: u32 = 8;
 
@@ -368,6 +370,18 @@ fn output_image(
     claims: Arc<AtomicU64>,
     cuts: CutsMode,
 ) -> Arc<OutputImage> {
+    output_image_of(device, set, objects, claims, cuts, 4)
+}
+
+/// `output_image`, the long passes cut into at most `max_units` units.
+fn output_image_of(
+    device: &Arc<GpuDevice>,
+    set: crate::declare::PassSet,
+    objects: &[Vec<CardObject>],
+    claims: Arc<AtomicU64>,
+    cuts: CutsMode,
+    max_units: u32,
+) -> Arc<OutputImage> {
     let access = device
         .image_access()
         .unwrap_or_else(|error| panic!("the gate: {error}"));
@@ -385,7 +399,7 @@ fn output_image(
             warn_permille: 250,
             limit_passes: 64,
             limit_resources: 64,
-            max_units: 4,
+            max_units,
             block_align: 256,
         },
         &Flat,
@@ -402,7 +416,7 @@ fn output_image(
         claims,
         extent: OutputExtent::new([SIDE, SIDE]),
         images_in_flight: 1,
-        neutral: BindIndex(0),
+        neutral: NEUTRAL,
         switches: PlanSwitches {
             skip_unchanged: true,
             kept: true,
@@ -682,4 +696,362 @@ fn image_graph_allocates_nothing_once_warm() {
         counted.count_total, 0,
         "the nodes of an image allocate nothing"
     );
+}
+
+/// A window imported of a version, its object and its cell.
+fn versioned_window(
+    device: &GpuDevice,
+    builder: &mut PassSetBuilder,
+) -> (
+    crate::declare::DeclaredTexture,
+    Vec<CardObject>,
+    VersionCell,
+) {
+    let (texture, index) = target(device);
+    let version = VersionCell::new();
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: version.clone(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    (out, vec![CardObject::Texture { texture, index }], version)
+}
+
+/// A pass that binds the token it is given and keeps the index, and faults while `fault` is set.
+struct Binds {
+    token: std::sync::OnceLock<crate::declare::UseToken>,
+    seen: Arc<AtomicU64>,
+    fault: Arc<core::sync::atomic::AtomicBool>,
+    stamp: Arc<AtomicU64>,
+}
+
+impl PassRecord for Binds {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(self.stamp.load(Ordering::Relaxed))
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        if let Some(token) = self.token.get() {
+            self.seen
+                .store(u64::from(ctx.bind(*token).0), Ordering::Relaxed);
+        }
+        if self.fault.load(Ordering::Relaxed) {
+            return Err(RecordFault {
+                code: crate::codes::UNKNOWN_RESOURCE,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// A clear of a versioned window by a pass that binds its own target, and that faults on demand.
+fn binding_clear(
+    device: &Arc<GpuDevice>,
+) -> (
+    Arc<OutputImage>,
+    VersionCell,
+    Arc<AtomicU64>,
+    Arc<core::sync::atomic::AtomicBool>,
+    BindIndex,
+) {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let (out, objects, version) = versioned_window(device, &mut builder);
+    let seen = Arc::new(AtomicU64::new(u64::MAX));
+    let fault = Arc::new(core::sync::atomic::AtomicBool::new(false));
+    let record = Binds {
+        token: std::sync::OnceLock::new(),
+        seen: Arc::clone(&seen),
+        fault: Arc::clone(&fault),
+        stamp: Arc::new(AtomicU64::new(1)),
+    };
+    let mut pass = builder.pass(name_key("clear"));
+    let token = pass
+        .color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
+    let _ = record.token.set(token);
+    pass.record(Box::new(record));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let index = match objects.first() {
+        Some(CardObject::Texture { index, .. }) => *index,
+        _ => BindIndex(u32::MAX),
+    };
+    let image = output_image(device, set, &[objects], Arc::default(), CutsMode::Precise);
+    image.set_switches(PlanSwitches {
+        skip_unchanged: true,
+        kept: false,
+        split: true,
+    });
+    (image, version, seen, fault, index)
+}
+
+/// An import whose producer is gone is read through the neutral texture: no pass skipped, no
+/// image lost; once it is back, its own index again. Fault seen failing: the lost import bound
+/// by its own index, the pass reading an image of a process gone.
+#[test]
+fn a_lost_import_from_another_process_reads_the_neutral_texture() {
+    let (_scheduler, device) = reference();
+    let (image, version, seen, _fault, index) = binding_clear(&device);
+    let _ = play(&image, &device, false);
+    assert_eq!(seen.load(Ordering::Relaxed), u64::from(index.0));
+    version.mark_lost();
+    let _ = play(&image, &device, false);
+    assert_eq!(seen.load(Ordering::Relaxed), u64::from(NEUTRAL.0));
+    assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 0);
+    assert_eq!(image.decision(0), Some(crate::image::PassDecision::Record));
+    version.publish(2);
+    let _ = play(&image, &device, false);
+    assert_eq!(seen.load(Ordering::Relaxed), u64::from(index.0));
+}
+
+/// A recording that faults loses its image when what it writes leaves the graph, and that image
+/// only: the next one passes. Fault seen failing: the fault kept from one image to the next, or
+/// a pass at fault submitted half recorded.
+#[test]
+fn a_refused_tape_loses_one_image_at_most() {
+    let (_scheduler, device) = reference();
+    let (image, _version, _seen, fault, _index) = binding_clear(&device);
+    let _ = play(&image, &device, false);
+    fault.store(true, Ordering::Relaxed);
+    open_regions(&device);
+    assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+    let facts = image.facts();
+    for block in 0..image.unit_count() {
+        image.record(block, Some(&device), facts);
+    }
+    assert_eq!(
+        image.gather(),
+        ExclusiveOutcome::EndRun,
+        "the image is lost"
+    );
+    assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 1);
+    fault.store(false, Ordering::Relaxed);
+    open_regions(&device);
+    assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+    let facts = image.facts();
+    for block in 0..image.unit_count() {
+        image.record(block, Some(&device), facts);
+    }
+    assert_eq!(
+        image.gather(),
+        ExclusiveOutcome::Continue,
+        "the next one passes"
+    );
+    assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 1);
+}
+
+/// A long pass whose items record the ranges they were given.
+struct Ranges(Arc<Mutex<Vec<(u32, u32)>>>);
+
+impl PassRecord for Ranges {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(1)
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        if let Ok(mut ranges) = self.0.lock() {
+            ranges.push((items.start, items.end));
+        }
+        for _ in items {
+            ctx.recorder().draw(&t3dd_gpu::DrawArgs::default());
+        }
+        Ok(())
+    }
+}
+
+/// A long pass is cut into as many units as the participants of the machine allow, at most, its
+/// items shared contiguously in the order of submission whatever the order the units recorded in:
+/// at one participant one unit, at four four. Fault seen failing: the units cut without regard
+/// for the participants, the items of a unit taken by its rank of recording.
+#[test]
+fn recording_spreads_over_participants() {
+    let (_scheduler, device) = reference();
+    for (participants, units) in [(1u32, 1u32), (4, 4)] {
+        let (texture, index) = target(&device);
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let out = builder.import_texture(
+            name_key("window"),
+            ImportedTexture::Fixed {
+                texture,
+                version: VersionCell::new(),
+            },
+            Use::Undefined,
+            Use::Sampled(ReadStage::Fragment),
+        );
+        let mut pass = builder.pass(name_key("long"));
+        pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        pass.splittable(64);
+        pass.record(Box::new(Ranges(Arc::clone(&ranges))));
+        let set = builder
+            .finish()
+            .unwrap_or_else(|error| panic!("declared: {error}"));
+        let image = output_image_of(
+            &device,
+            set,
+            &[vec![CardObject::Texture { texture, index }]],
+            Arc::default(),
+            CutsMode::Precise,
+            participants,
+        );
+        image.set_switches(PlanSwitches {
+            skip_unchanged: true,
+            kept: false,
+            split: true,
+        });
+        let _ = play(&image, &device, false);
+        if let Ok(mut ranges) = ranges.lock() {
+            ranges.clear();
+        }
+        // The units recorded last first, as workers may take them.
+        open_regions(&device);
+        assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+        let facts = image.facts();
+        assert_eq!(image.unit_count(), units, "{participants} participants");
+        for block in (0..image.unit_count()).rev() {
+            image.record(block, Some(&device), facts);
+        }
+        let mut seen = ranges
+            .lock()
+            .map(|ranges| ranges.clone())
+            .unwrap_or_default();
+        seen.reverse();
+        let mut next = 0;
+        for (start, end) in &seen {
+            assert_eq!(*start, next, "{seen:?}");
+            next = *end;
+        }
+        assert_eq!(next, 64, "every item once: {seen:?}");
+        assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+    }
+}
+
+/// Every pass that reads the block of the camera is given the address the lock of the owner
+/// reads to rewrite it at the image: one address, whichever pass. Fault seen failing: each pass
+/// given an address of its own slice.
+#[test]
+fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
+    let (_scheduler, device) = reference();
+    let (texture, index) = target(&device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let camera = builder.image_block(name_key("camera"), 64);
+    let seen: Vec<Arc<AtomicU64>> = (0..2).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
+    for (rank, seen) in seen.iter().enumerate() {
+        let mut pass = builder.pass(name_key(&format!("reads{rank}")));
+        let load = if rank == 0 {
+            LoadAction::Clear([0.0; 4])
+        } else {
+            LoadAction::Load
+        };
+        pass.color(out, load, StoreAction::Store);
+        pass.record(Box::new(Clear {
+            log: Log::default(),
+            stamp: Arc::new(AtomicU64::new(1)),
+            block: Some((camera, Arc::clone(seen))),
+        }));
+    }
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let image = output_image(
+        &device,
+        set,
+        &[vec![CardObject::Texture { texture, index }]],
+        Arc::default(),
+        CutsMode::Precise,
+    );
+    let slot = image
+        .block_slot(name_key("camera"))
+        .unwrap_or_else(|| panic!("the camera has a slot"));
+    open_regions(&device);
+    assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+    let facts = image.facts();
+    for block in 0..image.unit_count() {
+        image.record(block, Some(&device), facts);
+    }
+    // What the lock of the owner reads, between the encoding and the submission.
+    let lock = image.block_address(slot);
+    for seen in &seen {
+        assert_eq!(seen.load(Ordering::Relaxed), lock.offset);
+    }
+    assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+}
+
+/// Once warm, the nodes allocate nothing either when the kept tapes are taken back and a pass
+/// reads the block of the image at each image. Fault seen failing: a kept tape taken back through
+/// a list made at each image.
+#[test]
+fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
+    let (_scheduler, device) = reference();
+    let (texture, index) = target(&device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let camera = builder.image_block(name_key("camera"), 64);
+    let mut pass = builder.pass(name_key("clear"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Quiet));
+    let mut pass = builder.pass(name_key("camera"));
+    pass.color(out, LoadAction::Load, StoreAction::Store);
+    pass.record(Box::new(FirstReads { block: camera }));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let image = output_image(
+        &device,
+        set,
+        &[vec![CardObject::Texture { texture, index }]],
+        Arc::default(),
+        CutsMode::Precise,
+    );
+    for _ in 0..4 {
+        let _ = play(&image, &device, false);
+    }
+    let mut total = 0;
+    for _ in 0..100 {
+        open_regions(&device);
+        let counted = allocation_counter::measure(|| {
+            assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+            let facts = image.facts();
+            for block in 0..image.unit_count() {
+                image.record(block, Some(&device), facts);
+            }
+            assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+        });
+        total += counted.count_total;
+    }
+    assert!(
+        image.counts.kept.load(Ordering::Relaxed) > 0,
+        "the clear taken back"
+    );
+    assert_eq!(total, 0, "the nodes of an image allocate nothing");
 }

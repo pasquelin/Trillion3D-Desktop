@@ -99,6 +99,9 @@ pub(crate) struct FormUse {
     pub(crate) kind: UseKind,
     pub(crate) access: UseAccess,
     pub(crate) interval: Interval,
+    /// Kept even when the reflection proves it unused (`keep_declared`): read once the
+    /// reflection of the pipelines is given (§3.6).
+    pub(crate) keep_declared: bool,
 }
 
 /// A resource of a form.
@@ -116,6 +119,23 @@ pub(crate) struct FormResource {
     pub(crate) shape: Option<ResourceShape>,
     /// Its first and last position, for a transient touched.
     pub(crate) life: Option<[u32; BOUNDS]>,
+}
+
+impl FormResource {
+    /// The cell of the version its owner publishes, for an import of one object.
+    pub(crate) fn version(&self) -> Option<&crate::version::VersionCell> {
+        match &self.origin {
+            ResourceOrigin::ImportedTexture(crate::declare::ImportedTexture::Fixed {
+                version,
+                ..
+            })
+            | ResourceOrigin::ImportedBuffer(crate::declare::ImportedBuffer::Fixed {
+                version,
+                ..
+            }) => Some(version),
+            _ => None,
+        }
+    }
 }
 
 /// The compiled form of an output: what every image of it reads, made once.
@@ -249,6 +269,7 @@ impl CompiledRenderGraph {
                     kind: used.kind,
                     access: used.access,
                     interval: used.interval,
+                    keep_declared: used.keep_declared,
                 }));
             let uses = uses_start..form.uses.len();
             let entry_start = form.cuts.len();

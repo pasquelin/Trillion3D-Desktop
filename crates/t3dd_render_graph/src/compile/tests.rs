@@ -1412,3 +1412,80 @@ fn an_arena_per_image_has_its_objects_per_case() -> Result<(), RenderGraphError>
     assert!(replay(&shared).is_empty(), "{:?}", replay(&shared));
     Ok(())
 }
+
+/// Every combination of the settings of shape — the order, the cuts, the sharing of memory, the
+/// scope of the arena — on every simulated column of capacities compiles forms the strict replay
+/// accepts. Fault seen failing: a combination of an arena per image and precise cuts leaving a
+/// transient of shared bytes without its cut of alias.
+#[test]
+fn every_setting_combination_compiles_the_strict_replay() -> Result<(), RenderGraphError> {
+    let mut draws = Draws(0x7233_d000_0002);
+    let sets: Vec<PassSet> = (0..12)
+        .map(|_| drawn(&mut draws))
+        .collect::<Result<_, _>>()?;
+    for set in &sets {
+        for api in [
+            ApiFamily::Metal,
+            ApiFamily::Vulkan,
+            ApiFamily::D3d12,
+            ApiFamily::Console,
+            ApiFamily::WebGpu,
+        ] {
+            for order in [OrderMode::Memory, OrderMode::Declared] {
+                for cuts in [CutsMode::Precise, CutsMode::Coarse] {
+                    for alias in [true, false] {
+                        for arena in [
+                            crate::policy::ArenaScope::Device,
+                            crate::policy::ArenaScope::Image,
+                        ] {
+                            let form = compile(
+                                core::slice::from_ref(set),
+                                &CompileInput {
+                                    order,
+                                    cuts,
+                                    alias,
+                                    arena,
+                                    ..input(api)
+                                },
+                                &Texels,
+                            )?;
+                            let findings = replay(&form);
+                            assert!(
+                                findings.is_empty(),
+                                "{api:?} {order:?} {cuts:?} alias {alias} {arena:?}: {findings:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// On one queue, two transients that share bytes never live at once: the placement keeps the
+/// lives of the occupants of a range apart, on drawn graphs. The form on two queues, its lives
+/// stretched to the point of synchronization, comes with the asynchronous queue. Fault seen
+/// failing: two transients placed on the same bytes while both live.
+#[test]
+fn aliased_transients_on_two_queues_never_overlap_in_time() -> Result<(), RenderGraphError> {
+    let mut draws = Draws(0x7233_d000_0003);
+    for _ in 0..24 {
+        let form = compiled(drawn(&mut draws)?, &input(ApiFamily::D3d12))?;
+        for (one, first) in form.resources.iter().enumerate() {
+            for second in form.resources.iter().skip(one + 1) {
+                if let (Some(a), Some(b), Some(life_a), Some(life_b)) =
+                    (first.placed, second.placed, first.life, second.life)
+                {
+                    assert!(
+                        !(a.overlaps(b) && crate::compile::memory::meet(life_a, life_b)),
+                        "{} and {} share bytes while both live",
+                        first.name.as_str(),
+                        second.name.as_str()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

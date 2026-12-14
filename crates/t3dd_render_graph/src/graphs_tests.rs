@@ -1212,3 +1212,288 @@ fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
     assert!(scene(0).is_some());
     assert_ne!(scene(0), scene(1), "each case its scene");
 }
+
+/// A compilation at the point of service leaves the graph in place running: its images keep
+/// leaving with the old form, nothing lost, until the owner takes the new one. Fault seen failing:
+/// the objects of the form in place destroyed by the compilation, its next image lost.
+#[test]
+fn compilation_never_stalls_the_image() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let old = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    // The new graph not taken: the stage still runs the old one.
+    for _ in 0..3 {
+        run_once(&mut me, slot);
+    }
+    assert_eq!(
+        old.counts
+            .images
+            .load(core::sync::atomic::Ordering::Relaxed),
+        4
+    );
+    // Its objects are held for it: none retires while its graph is in the stage.
+    let held = old.bound().case(0, 0).is_some_and(|case| {
+        case.bound.iter().all(|bound| match bound {
+            crate::record::Bound::Texture { texture, .. } => device
+                .resource(t3dd_gpu::DeviceObject::Texture(*texture))
+                .is_none_or(|entry| !entry.retiring),
+            crate::record::Bound::Buffer { .. } => true,
+        })
+    });
+    assert!(held, "the objects of the old form held");
+    assert_eq!(
+        old.counts
+            .images_lost
+            .load(core::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+/// The guard band of the reprojection enlarges the extent rendered on each side of each axis:
+/// the capacity of the form holds it. Fault seen failing: the band ignored, the image rendered at
+/// the extent of the surface, nothing for the reprojection to rotate in.
+#[test]
+fn guard_band_enlarges_the_rendered_extent() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = graphs
+        .open_output(
+            OutputDesc {
+                name: name_key("window"),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 1,
+                extent: [100, 50],
+                guard_band_permille: 100,
+                views: 1,
+            },
+            Box::new(Hooks(Arc::clone(&log))),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"));
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&scheduler.graph_compiler(), 0).compiled, 1);
+    assert_eq!(crate::output::rendered_extent([100, 50], 100), [120, 60]);
+    let capacity = graphs
+        .image(id)
+        .map(|image| image.form().capacity())
+        .unwrap_or_default();
+    assert!(capacity[0] >= 120 && capacity[1] >= 60, "{capacity:?}");
+}
+
+/// A new form records everything at its first image: the kept tapes of the form before do not
+/// survive it. Fault seen failing: the kept tapes of the old form taken back by the new one,
+/// naming its objects gone.
+#[test]
+fn kept_tapes_do_not_survive_a_new_form() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut me = attach(&scheduler);
+    let slot = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    let mut install_new = |graphs: &mut RenderGraphs| {
+        let graph = graphs
+            .take_ready_graph(id)
+            .unwrap_or_else(|| panic!("a graph"));
+        let _ = scheduler.clear_graph(slot);
+        if let Err(refused) = scheduler.install_graph(slot, graph) {
+            panic!("installed: {}", refused.error);
+        }
+    };
+    let records = |log: &Log| {
+        log.lock()
+            .map(|said| said.iter().filter(|what| **what == "record").count())
+            .unwrap_or_default()
+    };
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    install_new(&mut graphs);
+    run_once(&mut me, slot);
+    if let Ok(mut said) = log.lock() {
+        said.clear();
+    }
+    run_once(&mut me, slot);
+    assert_eq!(records(&log), 0, "the old form takes its tapes back");
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    install_new(&mut graphs);
+    if let Ok(mut said) = log.lock() {
+        said.clear();
+    }
+    run_once(&mut me, slot);
+    assert_eq!(records(&log), 2, "the new form records both passes");
+}
+
+/// A pass that binds the token of another pass of its own contribution gets the neutral index,
+/// counted: a resource it did not declare cannot be bound. Fault seen failing: the token of the
+/// pass before resolved by its rank of use alone.
+#[test]
+fn undeclared_resource_cannot_be_bound() {
+    use core::sync::atomic::Ordering;
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [8, 8], &log);
+    let (texture, _) = target(&device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let block = builder.image_block(name_key("block"), 16);
+    let mut pass = builder.pass(name_key("first"));
+    let foreign = pass
+        .color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
+    pass.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let seen = Arc::new(Seen::default());
+    let mut pass = builder.pass(name_key("second"));
+    let own = pass
+        .color(out, LoadAction::Load, StoreAction::Store)
+        .token();
+    pass.record(Box::new(Foreign {
+        foreign,
+        block,
+        own,
+        seen: Arc::clone(&seen),
+    }));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    assert!(graphs.sink().deposit(id, set).is_ok());
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let image = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    assert_eq!(
+        seen.foreign_index.load(Ordering::Relaxed),
+        u64::from(image.neutral().0)
+    );
+    assert_eq!(image.counts.tokens_refused.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        seen.own_texture
+            .lock()
+            .map(|texture| *texture)
+            .ok()
+            .flatten(),
+        Some(texture),
+        "its own token names the window"
+    );
+}
+
+/// A use a pass never binds is said once its window passed, never removed, and a use kept even
+/// when the reflection proves it unused is shown so by the commands. Fault seen failing: a use
+/// never bound removed from the form on the observation alone; `keep_declared` read by nothing.
+#[test]
+fn declared_unused_is_reported_and_dropped() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [8, 8], &log);
+    let (texture, _) = target(&device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let data = builder.buffer(
+        name_key("data"),
+        &crate::declare::DeclaredBufferDesc { bytes: 256 },
+    );
+    let mut pass = builder.pass(name_key("fill"));
+    let token = pass.storage_write_buffer(data, ReadStage::Compute).token();
+    pass.keep_declared(token);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let mut pass = builder.pass(name_key("draw"));
+    pass.storage_read_buffer(data, ReadStage::Fragment);
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    assert!(graphs.sink().deposit(id, set).is_ok());
+    let compiler = scheduler.graph_compiler();
+    let _ = graphs.serve(&compiler, 0);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let image = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let form = image.form();
+    let fill = form
+        .pass_names()
+        .position(|name| name == name_key("fill"))
+        .unwrap_or_else(|| panic!("the fill"));
+    let texts: Vec<String> = form
+        .uses_at(fill)
+        .iter()
+        .map(|used| crate::commands::use_text(form, used))
+        .collect();
+    assert_eq!(texts, ["data:General:kept"]);
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let _ = graphs.serve(&compiler, 100);
+    let _ = graphs.serve(&compiler, 2_000);
+    let unused = graphs
+        .take_said()
+        .filter(|said| matches!(said, crate::graphs::Said::Unused { .. }))
+        .count();
+    assert_eq!(unused, 2, "the buffer neither pass binds, said");
+    assert_eq!(
+        image.form().uses_at(fill).len(),
+        1,
+        "said only: the observation removes nothing"
+    );
+}
