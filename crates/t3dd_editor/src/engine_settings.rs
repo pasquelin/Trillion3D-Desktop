@@ -141,7 +141,7 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
 const APPLIED_MODULES: &[&str] = &[
     t3dd_settings::commands::SETTING_MODULE.0,
     t3dd_tasks::TASK_MODULE.0,
-    "engine",
+    t3dd_engine::settings::FACADE_MODULE.0,
     t3dd_command::grammar::EDITOR_MODULE.0,
     t3dd_controls::MODULE_NAME.0,
     "system_ui",
