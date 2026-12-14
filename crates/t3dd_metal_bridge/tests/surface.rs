@@ -878,7 +878,8 @@ mod apple {
         )?;
         check!(
             refused == Some(BridgeError::NotMainThread)
-                && refused.map(BridgeError::code) == Some("gpu.not_main_thread"),
+                && refused.map(BridgeError::code)
+                    == Some(t3dd_gpu_words::codes::NOT_MAIN_THREAD.as_str()),
             "another thread is refused by its name"
         )?;
         Ok(None)
@@ -2660,7 +2661,8 @@ mod apple {
         let refused = surface_with(device, &views[1], one_reserve(device)?, main).err();
         check!(
             refused == Some(BridgeError::PoolExhausted)
-                && refused.map(BridgeError::code) == Some("gpu.pool_exhausted"),
+                && refused.map(BridgeError::code)
+                    == Some(t3dd_gpu_words::codes::POOL_EXHAUSTED.as_str()),
             "reserves past the places are refused"
         )?;
         check!(
