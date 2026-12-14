@@ -1301,11 +1301,8 @@ impl Planner<'_> {
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
-            t3dd_journal::joined_text!(
-                crate::deferred::VALUE_REFUSED_LINE,
-                t3dd_journal::CODE_SEPARATOR,
-                "a value holds a reference to an entity deeper than a path to a field can name; its change was refused"
-            )
+            line = crate::deferred::VALUE_REFUSED_LINE,
+            "a value holds a reference to an entity deeper than a path to a field can name; its change was refused"
         );
     }
 
@@ -1384,11 +1381,8 @@ impl Planner<'_> {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                t3dd_journal::joined_text!(
-                    crate::deferred::AUTHORITY_REFUSED_LINE,
-                    t3dd_journal::CODE_SEPARATOR,
-                    "a change of an entity of another machine was refused"
-                )
+                line = crate::deferred::AUTHORITY_REFUSED_LINE,
+                "a change of an entity of another machine was refused"
             );
         }
         Ok(foreign)
@@ -1861,11 +1855,8 @@ impl Planner<'_> {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                t3dd_journal::joined_text!(
-                    crate::deferred::IDENTITY_REFUSED_LINE,
-                    t3dd_journal::CODE_SEPARATOR,
-                    "a stable identity already held was not given to a new entity"
-                )
+                line = crate::deferred::IDENTITY_REFUSED_LINE,
+                "a stable identity already held was not given to a new entity"
             );
         }
         self.st.report.created = self.st.report.created.saturating_add(1);
@@ -2014,11 +2005,8 @@ impl Planner<'_> {
                 t3dd_journal::journal!(
                     warn,
                     crate::CHANNEL,
-                    t3dd_journal::joined_text!(
-                        crate::deferred::IDENTITY_REFUSED_LINE,
-                        t3dd_journal::CODE_SEPARATOR,
-                        "a stable identity already held was not added"
-                    )
+                    line = crate::deferred::IDENTITY_REFUSED_LINE,
+                    "a stable identity already held was not added"
                 );
                 return Ok(());
             }

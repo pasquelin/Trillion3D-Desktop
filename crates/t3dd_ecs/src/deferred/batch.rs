@@ -1325,11 +1325,8 @@ fn apply_row<const COMPANIONS: bool>(
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
-            t3dd_journal::joined_text!(
-                crate::deferred::IDENTITY_REFUSED_LINE,
-                t3dd_journal::CODE_SEPARATOR,
-                "a row of a batch holds a stable identity already held"
-            )
+            line = crate::deferred::IDENTITY_REFUSED_LINE,
+            "a row of a batch holds a stable identity already held"
         );
         let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
         if span.reserved
@@ -1391,11 +1388,8 @@ fn apply_row<const COMPANIONS: bool>(
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
-            t3dd_journal::joined_text!(
-                crate::deferred::VALUE_REFUSED_LINE,
-                t3dd_journal::CODE_SEPARATOR,
-                "a row of a batch holds a reference to an entity deeper than a path to a field can name; it was refused"
-            )
+            line = crate::deferred::VALUE_REFUSED_LINE,
+            "a row of a batch holds a reference to an entity deeper than a path to a field can name; it was refused"
         );
         cells.entities_mut()?.release(handle)?;
         let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;

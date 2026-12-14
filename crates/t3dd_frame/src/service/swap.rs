@@ -154,11 +154,8 @@ impl ExclusiveTask for ServiceHookNode {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                t3dd_journal::joined_text!(
-                    RELOAD_OVERRAN_LINE,
-                    t3dd_journal::CODE_SEPARATOR,
-                    "the pause of the swap of the code lasted {} ns, past its cap of {} ns"
-                ),
+                line = RELOAD_OVERRAN_LINE,
+                "the pause of the swap of the code lasted {} ns, past its cap of {} ns",
                 pause,
                 pause_cap
             );
@@ -167,11 +164,8 @@ impl ExclusiveTask for ServiceHookNode {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                t3dd_journal::joined_text!(
-                    RELOAD_OVERRAN_LINE,
-                    t3dd_journal::CODE_SEPARATOR,
-                    "the photo of reload of the swap lasted {} ns, past its cap of {} ns"
-                ),
+                line = RELOAD_OVERRAN_LINE,
+                "the photo of reload of the swap lasted {} ns, past its cap of {} ns",
                 snapshot,
                 snapshot_cap
             );

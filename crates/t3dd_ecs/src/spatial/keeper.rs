@@ -302,11 +302,8 @@ impl StructureObserver for HierarchyKeeper {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                t3dd_journal::joined_text!(
-                    HIERARCHY_NOT_KEPT_LINE,
-                    t3dd_journal::CODE_SEPARATOR,
-                    "the table of the hierarchy could not read an application of changes of structure ({}); it is as it was before it"
-                ),
+                line = HIERARCHY_NOT_KEPT_LINE,
+                "the table of the hierarchy could not read an application of changes of structure ({}); it is as it was before it",
                 t3dd_base::HasErrorCode::code(&error)
             );
         }
@@ -323,11 +320,8 @@ impl StructureObserver for HierarchyKeeper {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                t3dd_journal::joined_text!(
-                    HIERARCHY_NOT_KEPT_LINE,
-                    t3dd_journal::CODE_SEPARATOR,
-                    "the table of the hierarchy could not follow the rows that changed place ({}); the propagation reads their former places until the next move"
-                ),
+                line = HIERARCHY_NOT_KEPT_LINE,
+                "the table of the hierarchy could not follow the rows that changed place ({}); the propagation reads their former places until the next move",
                 t3dd_base::HasErrorCode::code(&error)
             );
         }
