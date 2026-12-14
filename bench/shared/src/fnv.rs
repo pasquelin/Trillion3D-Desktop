@@ -1,6 +1,6 @@
 //! FNV-1a over 64 bits (Fowler, Noll and Vo): the short fingerprint of a content of the benches
 //! and of the tooling, written here once. It names a content; it does not guard against a
-//! forger. The engine has its own, in its layers (`t3dd_reflect::shape::Fnv`): no bench and no
+//! forger. The engine has its own, in its lowest layer (`t3dd_base::Fnv`): no bench and no
 //! tool depends on a crate of the engine.
 
 /// Fixed (standard): the offset basis of FNV-1a on 64 bits, the fingerprint of nothing.

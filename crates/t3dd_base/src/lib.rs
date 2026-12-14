@@ -26,6 +26,7 @@ mod error;
 mod extension;
 mod field_path;
 mod flags;
+mod fnv;
 mod handle;
 mod id;
 mod label;
@@ -61,6 +62,7 @@ pub use extension::{
     ExtensionApiVersion, ExtensionTrust,
 };
 pub use field_path::{FIELD_PATH_BYTES, FieldPath, FieldPathFull, FieldPathSteps};
+pub use fnv::Fnv;
 pub use handle::{RAW_HANDLE_TEXT_BYTES, RawHandle};
 pub use id::{
     ASSET_ID_TEXT_BYTES, AssetId, DisplayKey, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,

@@ -8,22 +8,14 @@
 //! the repository compare against them. A tag never changes, and a retired one is never
 //! reused.
 
-use t3dd_base::ColorSpace;
+use t3dd_base::{ColorSpace, Fnv};
 
 use crate::desc::{FieldDesc, TimecodeFormatSource, TypeKind, ValueKind, VariantDesc};
 use crate::unit::Unit;
 
-/// Fixed (standard): FNV-1a, 64 bits: the starting value (the offset basis of the published
-/// algorithm).
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-/// Fixed (standard): FNV-1a, 64 bits: the multiplier (the prime of the published algorithm).
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
 // Separators between the parts mixed, so that two different shapes never mix the same
 // bytes: each a mark of the frozen format of the fingerprint.
 
-/// Fixed (format): the mark of the end of a text.
-const END_OF_TEXT: u8 = 0;
 /// Fixed (format): the mark before a field.
 const FIELD_MARK: u8 = 0xf1;
 /// Fixed (format): the mark before a former name.
@@ -81,59 +73,6 @@ enum ValueKindTag {
     TextKey = 18,
 }
 
-/// The running hash: FNV-1a over 64 bits, also the fingerprint of an exported catalog. The
-/// one FNV-1a of the engine: what needs a short, stable fingerprint of a name computed at
-/// compile time calls it, never a copy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fnv(u64);
-
-impl Fnv {
-    /// The hash of nothing yet.
-    pub const fn start() -> Self {
-        Self(FNV_OFFSET_BASIS)
-    }
-
-    /// The hash so far.
-    pub const fn value(self) -> u64 {
-        self.0
-    }
-
-    /// The hash with `byte` mixed in.
-    pub const fn byte(self, byte: u8) -> Self {
-        Self((self.0 ^ byte as u64).wrapping_mul(FNV_PRIME))
-    }
-
-    /// The hash with the tag of a kind of value mixed in.
-    const fn tag(self, tag: ValueKindTag) -> Self {
-        self.byte(tag as u8)
-    }
-
-    /// The hash with the whole of `value` mixed in at once (a rank, a place), not byte by byte:
-    /// one step for a key read every frame.
-    pub const fn whole(self, value: u64) -> Self {
-        Self((self.0 ^ value).wrapping_mul(FNV_PRIME))
-    }
-
-    /// The hash with `bytes` mixed in, one by one.
-    pub const fn bytes(self, bytes: &[u8]) -> Self {
-        let mut hash = self;
-        let mut at = 0;
-        while at < bytes.len() {
-            hash = hash.byte(bytes[at]);
-            at += 1;
-        }
-        hash
-    }
-
-    pub(crate) const fn text(self, text: &str) -> Self {
-        self.bytes(text.as_bytes()).byte(END_OF_TEXT)
-    }
-
-    pub(crate) const fn word(self, word: u32) -> Self {
-        self.bytes(&word.to_le_bytes())
-    }
-}
-
 /// The stable tag of a shape.
 const fn type_kind_tag(kind: TypeKind) -> u8 {
     match kind {
@@ -147,34 +86,35 @@ const fn type_kind_tag(kind: TypeKind) -> u8 {
 /// Mixes the kind of a value: its stable tag and what it carries.
 const fn mix_value_kind(hash: Fnv, kind: ValueKind) -> Fnv {
     match kind {
-        ValueKind::Bool => hash.tag(ValueKindTag::Boolean),
-        ValueKind::Int { bits, signed } => {
-            hash.tag(ValueKindTag::Int).byte(bits).byte(signed as u8)
-        }
-        ValueKind::Float { bits } => hash.tag(ValueKindTag::Float).byte(bits),
-        ValueKind::Text => hash.tag(ValueKindTag::Text),
-        ValueKind::Name => hash.tag(ValueKindTag::Name),
-        ValueKind::StableId => hash.tag(ValueKindTag::StableId),
-        ValueKind::EntityHandle => hash.tag(ValueKindTag::EntityHandle),
-        ValueKind::WorldPosition => hash.tag(ValueKindTag::WorldPosition),
-        ValueKind::Composite => hash.tag(ValueKindTag::Composite),
+        ValueKind::Bool => hash.byte(ValueKindTag::Boolean as u8),
+        ValueKind::Int { bits, signed } => hash
+            .byte(ValueKindTag::Int as u8)
+            .byte(bits)
+            .byte(signed as u8),
+        ValueKind::Float { bits } => hash.byte(ValueKindTag::Float as u8).byte(bits),
+        ValueKind::Text => hash.byte(ValueKindTag::Text as u8),
+        ValueKind::Name => hash.byte(ValueKindTag::Name as u8),
+        ValueKind::StableId => hash.byte(ValueKindTag::StableId as u8),
+        ValueKind::EntityHandle => hash.byte(ValueKindTag::EntityHandle as u8),
+        ValueKind::WorldPosition => hash.byte(ValueKindTag::WorldPosition as u8),
+        ValueKind::Composite => hash.byte(ValueKindTag::Composite as u8),
         ValueKind::List { fixed } => match fixed {
             Some(count) => hash
-                .tag(ValueKindTag::List)
+                .byte(ValueKindTag::List as u8)
                 .byte(FIXED_COUNT_MARK)
                 .word(count),
-            None => hash.tag(ValueKindTag::List),
+            None => hash.byte(ValueKindTag::List as u8),
         },
-        ValueKind::Optional => hash.tag(ValueKindTag::Optional),
-        ValueKind::Relation => hash.tag(ValueKindTag::Relation),
-        ValueKind::AssetRef => hash.tag(ValueKindTag::AssetRef),
-        ValueKind::Rate => hash.tag(ValueKindTag::Rate),
+        ValueKind::Optional => hash.byte(ValueKindTag::Optional as u8),
+        ValueKind::Relation => hash.byte(ValueKindTag::Relation as u8),
+        ValueKind::AssetRef => hash.byte(ValueKindTag::AssetRef as u8),
+        ValueKind::Rate => hash.byte(ValueKindTag::Rate as u8),
         ValueKind::Timecode { format } => {
-            mix_format_source(hash.tag(ValueKindTag::Timecode), format)
+            mix_format_source(hash.byte(ValueKindTag::Timecode as u8), format)
         }
-        ValueKind::TimecodeFormat => hash.tag(ValueKindTag::TimecodeFormat),
-        ValueKind::CellKey => hash.tag(ValueKindTag::CellKey),
-        ValueKind::TextKey => hash.tag(ValueKindTag::TextKey),
+        ValueKind::TimecodeFormat => hash.byte(ValueKindTag::TimecodeFormat as u8),
+        ValueKind::CellKey => hash.byte(ValueKindTag::CellKey as u8),
+        ValueKind::TextKey => hash.byte(ValueKindTag::TextKey as u8),
     }
 }
 
@@ -258,7 +198,7 @@ pub const fn shape_hash(
         hash = mix_fields(hash, variant.fields);
         at += 1;
     }
-    hash.0
+    hash.value()
 }
 
 #[cfg(test)]
@@ -298,12 +238,5 @@ mod tests {
         for (tag, number) in types.into_iter().chain(values) {
             assert_eq!(tag, number);
         }
-    }
-
-    #[test]
-    fn fnv_matches_the_published_vectors() {
-        // FNV-1a 64 of the empty text and of "a", from the published test vectors.
-        assert_eq!(Fnv(FNV_OFFSET_BASIS).0, 0xcbf2_9ce4_8422_2325);
-        assert_eq!(Fnv(FNV_OFFSET_BASIS).byte(b'a').0, 0xaf63_dc4c_8601_ec8c);
     }
 }
