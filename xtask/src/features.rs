@@ -729,6 +729,7 @@ mod tests {
     use crate::crate_graph::read::ENGINE_DIRECTORY;
     use crate::rust_text::{INNER_ATTRIBUTE, LINE_COMMENT, Strings};
     use crate::test_support::{TemporaryDirectory, package_manifest};
+    use crate::workspace::MANIFEST;
 
     /// The list on a workspace written for the test: a feature tied to macOS is in the
     /// list of macOS only, and a workspace without features gives no argument.
@@ -736,7 +737,7 @@ mod tests {
     fn lists_the_features_permitted_on_each_system() -> Result<()> {
         let directory = TemporaryDirectory::create("features");
         directory.write(
-            crate::workspace::MANIFEST,
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"gpu\"]\n",
         );
         directory.write(
@@ -816,7 +817,7 @@ mod tests {
     ) -> Result<TargetReport> {
         let directory = TemporaryDirectory::create(label);
         directory.write(
-            crate::workspace::MANIFEST,
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"witness\"]\n",
         );
         directory.write(
@@ -1135,7 +1136,7 @@ mod tests {
         let started = std::time::SystemTime::now();
         let directory = TemporaryDirectory::create("apple-keep-going");
         directory.write(
-            crate::workspace::MANIFEST,
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"witness\", \"sound\", \"first\", \"second\"]\n",
         );
         // Each crate of the chain calls the next, so that none of them warns of a dependency
@@ -1604,7 +1605,7 @@ mod tests {
     fn the_apple_mobile_guard_sees_each_fault() -> Result<()> {
         let directory = TemporaryDirectory::create("apple-mobile-guard");
         directory.write(
-            crate::workspace::MANIFEST,
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
         );
         let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";
@@ -1712,7 +1713,7 @@ mod tests {
     fn the_apple_mobile_guard_reads_the_options_of_a_module() -> Result<()> {
         let directory = TemporaryDirectory::create("apple-mobile-options");
         directory.write(
-            crate::workspace::MANIFEST,
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
         );
         let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";

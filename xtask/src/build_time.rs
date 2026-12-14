@@ -876,6 +876,7 @@ mod tests {
     use crate::process;
     use crate::provenance;
     use crate::test_support::{self, TemporaryDirectory};
+    use crate::workspace::DEFAULT_BUILD_FOLDER;
 
     /// A path of the fixture, spelled the way the platform spells it.
     fn native(path: &str) -> String {
@@ -1232,12 +1233,7 @@ mod tests {
             Err(Error::NotALeaf { .. })
         ));
         // The refusal comes before anything is created.
-        assert!(
-            !directory
-                .path()
-                .join(crate::workspace::DEFAULT_BUILD_FOLDER)
-                .exists()
-        );
+        assert!(!directory.path().join(DEFAULT_BUILD_FOLDER).exists());
 
         options.allow_dependents = true;
         let result = measure(&directory, &options)?;
@@ -1438,9 +1434,7 @@ mod tests {
         ];
         let mut watch = Watch::start(&units);
         // The target is emptied: one file goes, the other survives, unchanged.
-        let target = directory
-            .path()
-            .join(crate::workspace::DEFAULT_BUILD_FOLDER);
+        let target = directory.path().join(DEFAULT_BUILD_FOLDER);
         layout::remove_if_present(&target)?;
         watch.rebuilt_since_last_look();
         // The build writes the first file again, and leaves the survivor alone.
@@ -1484,12 +1478,7 @@ mod tests {
             measure(&directory, &options),
             Err(Error::NotADefaultMember { .. })
         ));
-        assert!(
-            !directory
-                .path()
-                .join(crate::workspace::DEFAULT_BUILD_FOLDER)
-                .exists()
-        );
+        assert!(!directory.path().join(DEFAULT_BUILD_FOLDER).exists());
         Ok(())
     }
 
@@ -1698,11 +1687,7 @@ mod tests {
         // A build directory that holds the measure's own: the measure would delete it, and
         // copy its trees into themselves. Refused before anything is built.
         let mut holding = two_trials(Measure::FreshTree)?;
-        holding.seed = Seed::Clone(
-            directory
-                .path()
-                .join(crate::workspace::DEFAULT_BUILD_FOLDER),
-        );
+        holding.seed = Seed::Clone(directory.path().join(DEFAULT_BUILD_FOLDER));
         assert!(matches!(
             measure(&directory, &holding),
             Err(Error::Usage(message)) if message.contains("directory of the measure")

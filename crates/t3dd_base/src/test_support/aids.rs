@@ -397,15 +397,15 @@ pub fn lists_every_variant<T: Copy + PartialEq + Debug>(
 }
 
 /// Fixed (standard): the mark of a comment to the end of the line, in Rust.
-pub const LINE_COMMENT: &str = "//";
+const LINE_COMMENT: &str = "//";
 
-/// Whether `line`, of Rust, is a comment alone: it begins with [`LINE_COMMENT`], its indent
+/// Whether `line`, of Rust, is a comment alone: it begins with `//`, its indent
 /// aside. The one filter of the tests that read a crate's source without its comments.
 pub fn is_comment_line(line: &str) -> bool {
     line.trim_start().starts_with(LINE_COMMENT)
 }
 
-/// `line`, of Rust, without the comment that ends it: cut at the first [`LINE_COMMENT`] outside
+/// `line`, of Rust, without the comment that ends it: cut at the first `//` outside
 /// a string, never at one written inside a string.
 pub fn without_line_comment(line: &str) -> &str {
     let mut in_string = false;

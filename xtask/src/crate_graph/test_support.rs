@@ -135,7 +135,7 @@ mod tests {
     use crate::crate_graph::{Settings, verify_at};
     use crate::error::Result;
     use crate::test_support::{TemporaryDirectory, commit, package_manifest};
-    use crate::workspace::{Member, PathDependency, Workspace};
+    use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Member, PathDependency, Workspace};
 
     const ROOT: &str = "/w";
 
@@ -143,7 +143,7 @@ mod tests {
     fn package(name: &str, features: &[(&str, &[&str])], dependencies: Vec<Dependency>) -> Package {
         Package::of_test(
             name,
-            Path::new(ROOT).join(name).join(crate::workspace::MANIFEST),
+            Path::new(ROOT).join(name).join(MANIFEST),
             features,
             dependencies,
         )
@@ -404,7 +404,7 @@ mod tests {
         let directory = Path::new(ROOT).join(name);
         let member = Member {
             name: name.to_owned(),
-            manifest: directory.join(crate::workspace::MANIFEST),
+            manifest: directory.join(MANIFEST),
             declared_layer: None,
             targets: Vec::new(),
             path_dependencies: dependencies
@@ -424,7 +424,7 @@ mod tests {
         let (member, package) = on_itself("owner", dependencies);
         let workspace = Workspace::new(
             PathBuf::from(ROOT),
-            Path::new(ROOT).join(crate::workspace::DEFAULT_BUILD_FOLDER),
+            Path::new(ROOT).join(DEFAULT_BUILD_FOLDER),
             vec![member],
             Vec::new(),
         );
@@ -489,7 +489,7 @@ mod tests {
     fn the_check_of_a_workspace_on_disk_reads_the_rule() -> Result<()> {
         let directory = TemporaryDirectory::create("crate-graph-test-support");
         directory.write(
-            crate::workspace::MANIFEST,
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"tools/*\"]\n",
         );
         let member = |name: &str, tables: &str| {

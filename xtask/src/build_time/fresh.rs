@@ -299,6 +299,7 @@ fn copy_link(path: &Path, _target: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::test_support::TemporaryDirectory;
+    use crate::workspace::DEFAULT_BUILD_FOLDER;
 
     #[test]
     fn reads_and_writes_each_seed() {
@@ -344,9 +345,7 @@ mod tests {
         ));
         // A directory that holds the measure's, or lies in it, by any name of it.
         for holding in [
-            directory
-                .path()
-                .join(crate::workspace::DEFAULT_BUILD_FOLDER),
+            directory.path().join(DEFAULT_BUILD_FOLDER),
             directory.path().join("target/build/../build/fresh-tree"),
             directory
                 .path()

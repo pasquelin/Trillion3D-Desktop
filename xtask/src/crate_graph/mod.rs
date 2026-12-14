@@ -149,7 +149,7 @@ mod tests {
     use super::*;
     use crate::error::Error;
     use crate::test_support::{TemporaryDirectory, commit, package_manifest};
-    use crate::workspace::DependencyKind;
+    use crate::workspace::{DependencyKind, MANIFEST};
 
     /// The test of the work package: the crates of this very workspace keep every rule.
     #[test]
@@ -202,7 +202,7 @@ mod tests {
             package_manifest(name, &format!("{metadata}{dependencies}"))
         };
         directory.write(
-            crate::workspace::MANIFEST,
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"tool\"]\n",
         );
         directory.write(
@@ -309,7 +309,7 @@ mod tests {
             directory.write(&format!("crates/{name}/src/lib.rs"), "");
         };
         directory.write(
-            crate::workspace::MANIFEST,
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
         );
         crate_at(

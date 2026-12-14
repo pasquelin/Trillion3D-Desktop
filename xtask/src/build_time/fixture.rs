@@ -7,7 +7,7 @@ use std::path::Path;
 use super::{DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_PROFILE, Measure, Options, Seed};
 use crate::error::Result;
 use crate::test_support::{TemporaryDirectory, commit, package_manifest};
-use crate::workspace::Workspace;
+use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Workspace};
 
 /// What the library of the fixture crate `leaf` holds.
 pub(super) const LEAF_SOURCE: &str =
@@ -20,7 +20,7 @@ pub(super) fn fixture(label: &str) -> Result<TemporaryDirectory> {
     let directory = TemporaryDirectory::create(label);
     directory.write(t3dd_project::IGNORE_FILE, "/target/\n");
     directory.write(
-        crate::workspace::MANIFEST,
+        MANIFEST,
         "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"app\", \"tool\"]\n\
          default-members = [\"crates/*\", \"app\"]\n",
     );
@@ -58,9 +58,7 @@ pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
     commit(directory)?;
     Ok(Workspace::new(
         directory.path().to_path_buf(),
-        directory
-            .path()
-            .join(crate::workspace::DEFAULT_BUILD_FOLDER),
+        directory.path().join(DEFAULT_BUILD_FOLDER),
         Vec::new(),
         Vec::new(),
     ))
@@ -81,9 +79,7 @@ pub(super) fn options(measure: Measure) -> Result<Options> {
         // Named, relative to the fixture: never the default under the target directory, which
         // the environment of the check (`CARGO_TARGET_DIR`) or a configuration of Cargo may move
         // into one shared by every test, with one lock.
-        build_directory: Some(
-            Path::new(crate::workspace::DEFAULT_BUILD_FOLDER).join(DEFAULT_BUILD_SUBDIRECTORY),
-        ),
+        build_directory: Some(Path::new(DEFAULT_BUILD_FOLDER).join(DEFAULT_BUILD_SUBDIRECTORY)),
         keep_build_directory: false,
         cargo_color: settings.cargo_color.color(),
         trial_timeout: None,
