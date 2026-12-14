@@ -37,7 +37,12 @@ use crate::background::{BackgroundShelf, BackgroundTicket, Ended, look_at_ends_o
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
+use crate::depot::Depot;
 use crate::facts::{FactBoard, FactBox};
+use crate::loading::{
+    HoldWords, LoadingDepotRow, LoadingHoldRow, LoadingPhase, LoadingReport, LoadingWindow,
+    already_open,
+};
 use crate::state::ModuleState;
 
 /// The state of a module, as one byte: its place in `StateByte::ALL`.
@@ -87,6 +92,9 @@ pub(crate) struct DeclaredNames {
     pub(crate) accounts: Vec<DeclaredAccount>,
     /// Its error codes, list after list: what the commands name a failure of the module by.
     pub(crate) codes: Vec<&'static t3dd_base::ErrorCode>,
+    /// The depots of loading it posts in, and those it takes from.
+    pub(crate) depots_posted: Vec<&'static str>,
+    pub(crate) depots_taken: Vec<&'static str>,
 }
 
 impl DeclaredNames {
@@ -115,6 +123,8 @@ impl DeclaredNames {
                 .collect(),
             accounts: declarations.accounts().to_vec(),
             codes: declarations.codes().to_vec(),
+            depots_posted: declarations.depots_posted().to_vec(),
+            depots_taken: declarations.depots_taken().to_vec(),
         }
     }
 }
@@ -172,6 +182,8 @@ pub(crate) struct BoardEntry {
     /// The shelf of its works of the background (`docs/design/core.md` amendment 86), made at its
     /// first post and never again: a module that posts none pays an empty cell.
     pub(crate) background: OnceLock<BackgroundShelf>,
+    /// Its hold and its watch of the window of loading (`docs/design/core.md` amendment 90).
+    pub(crate) loading: HoldWords,
 }
 
 /// What a module waiting blocked misses, as the commands read it.
@@ -216,6 +228,7 @@ impl BoardEntry {
             dues_in_past: AtomicU64::new(0),
             reloads,
             background: OnceLock::new(),
+            loading: HoldWords::default(),
         }
     }
 
@@ -724,6 +737,10 @@ pub struct ModuleBoard {
     /// Raised once the host is gone: an end pushed from then on is dropped by its pusher, or by
     /// the close, whichever sees the other (`ModuleBoard::close_background`).
     background_closed: AtomicBool,
+    /// The window of loading (`docs/design/core.md` amendment 90).
+    pub(crate) loading: LoadingWindow,
+    /// The depots of loading the modules declared, by name, made once with the board.
+    pub(crate) depots: Box<[Depot]>,
 }
 
 /// What the shelves of the works of the background of the modules are made with: the cases of a
@@ -752,6 +769,7 @@ impl ModuleBoard {
         (switch, background): (SwitchBoard, BackgroundValues),
     ) -> Self {
         let reload_targets = every_target(entries.iter().map(|entry| &entry.reloads));
+        let depots = depots_of(&entries);
         Self {
             switches: switch.switches,
             outcomes: switch.outcomes,
@@ -779,6 +797,8 @@ impl ModuleBoard {
             background,
             tasks: OnceLock::new(),
             background_closed: AtomicBool::new(false),
+            loading: LoadingWindow::new(),
+            depots,
         }
     }
 
@@ -1885,6 +1905,202 @@ pub(crate) fn required_refused(name: &str, by: &[&str]) -> EngineError {
             hint = "switch them off first, or ask the cascade"
         ),
     )
+}
+
+/// The depots the modules of `entries` declared, each name once, in the order of the first
+/// module that names it: its taker and its posters by their places. A taker declared twice is
+/// refused before the board is made (`check_names`).
+fn depots_of(entries: &[BoardEntry]) -> Box<[Depot]> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for entry in entries {
+        for &name in entry
+            .declared
+            .depots_posted
+            .iter()
+            .chain(&entry.declared.depots_taken)
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let taker = entries
+                .iter()
+                .position(|entry| entry.declared.depots_taken.contains(&name));
+            let posters = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.declared.depots_posted.contains(&name))
+                .map(|(place, _)| place)
+                .collect();
+            Depot::new(name, taker, posters)
+        })
+        .collect()
+}
+
+impl ModuleBoard {
+    /// Opens a window of loading of `kind`, for `reason`, which the journal says
+    /// (`docs/design/core.md` amendment 90 point 2 (a)): its number. Every module that watches or
+    /// holds the window is woken, and so is the service point of the host, which says the window
+    /// open. From any thread; a few atomic operations and a walk of the modules present.
+    ///
+    /// # Errors
+    ///
+    /// `engine.loading_already_open` while a window is open.
+    pub fn open_loading(
+        &self,
+        reason: &str,
+        kind: t3dd_tasks::WindowKind,
+    ) -> Result<u64, EngineError> {
+        let now = self.background.clock.now();
+        let epoch = self.loading.open_next(kind, now).map_err(already_open)?;
+        t3dd_journal::journal!(
+            info,
+            "module",
+            "the window of loading {} opens: {}",
+            epoch,
+            reason
+        );
+        self.wake_loading_followers();
+        self.wake();
+        Ok(epoch)
+    }
+
+    /// Where the window of loading is: one atomic load.
+    pub fn loading_phase(&self) -> LoadingPhase {
+        self.loading.phase()
+    }
+
+    /// The window of loading, each hold and each depot, as `engine.loading.status` says them. Off
+    /// every image: it allocates its lists.
+    pub fn loading_report(&self) -> LoadingReport {
+        let phase = self.loading.phase();
+        let since = if self.loading.never_opened() {
+            t3dd_base::NanoDuration(0)
+        } else {
+            self.background
+                .clock
+                .now()
+                .saturating_since(self.loading.changed_at())
+        };
+        let holds = self
+            .entries
+            .iter()
+            .filter(|entry| entry.loading.holds(entry.living()))
+            .map(|entry| LoadingHoldRow {
+                module: entry.name,
+                done: entry.loading.done_epoch(),
+                pending: entry.loading.pending(),
+            })
+            .collect();
+        let depots = self
+            .depots
+            .iter()
+            .map(|depot| LoadingDepotRow {
+                name: depot.name,
+                posters: depot
+                    .posters
+                    .iter()
+                    .map(|&place| self.name_at(place))
+                    .collect(),
+                taker: depot.taker.map(|place| self.name_at(place)),
+                taken: depot.taker_life() != 0,
+                waiting: u64::try_from(depot.waiting()).unwrap_or(u64::MAX),
+                full: depot.full_count(),
+                foreign: depot.foreign_count(),
+            })
+            .collect();
+        LoadingReport {
+            phase,
+            kind: self.loading.kind(),
+            since,
+            holds,
+            depots,
+        }
+    }
+
+    /// Something of the window moved: its flag raised, then the service point of the host asked.
+    pub(crate) fn loading_moved(&self) {
+        self.loading.raise_moved();
+        self.wake();
+    }
+
+    /// Asks the service of every module whose living life watches or holds the window: at its
+    /// opening and its closing.
+    pub(crate) fn wake_loading_followers(&self) {
+        for (place, entry) in self.entries.iter().enumerate() {
+            let living = entry.living();
+            if entry.loading.follows(living) {
+                self.request_service(place, living);
+            }
+        }
+    }
+
+    /// Asks the service of the taker of each depot the module at `place` posts in, when it runs:
+    /// at each `done` of that module, the takers that waited for it are woken.
+    pub(crate) fn wake_takers_of(&self, place: usize) {
+        for depot in self.depots.iter() {
+            if let Some(taker) = depot.taker
+                && depot.posters.contains(&place)
+                && let Some(entry) = self.entries.get(taker)
+            {
+                self.request_service(taker, entry.living());
+            }
+        }
+    }
+
+    /// The life `instance` of the module at `place` starts taking from each depot it takes from,
+    /// each with `slots` places: the posters post for it from now on. Each poster is woken: it
+    /// reads the new life of its taker at its service, and posts again every value it keeps
+    /// living, even when nothing else asks it. At its installation, by the host.
+    pub(crate) fn start_taking(&self, place: usize, instance: u32, slots: NonZeroUsize) {
+        let name = self.name_at(place);
+        for depot in self.depots.iter() {
+            if depot.taker == Some(place) {
+                depot.start_taker(instance, slots, &mut |value| {
+                    drop_caught(&self.counts, name, value);
+                });
+                for &poster in &depot.posters {
+                    if let Some(entry) = self.entries.get(poster) {
+                        self.request_service(poster, entry.living());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The life `instance` of the module at `place` ended: it holds and watches nothing any more,
+    /// takes from no depot — the values left in them dropped —, and the host reads the window
+    /// again when it held it; nothing is asked otherwise.
+    pub(crate) fn loading_life_ended(&self, place: usize, instance: u32) {
+        let Some(entry) = self.entries.get(place) else {
+            return;
+        };
+        let held = entry.loading.end_life();
+        for depot in self.depots.iter() {
+            if depot.taker == Some(place) {
+                depot.end_taker(instance, &mut |value| {
+                    drop_caught(&self.counts, entry.name, value);
+                });
+            }
+        }
+        if held {
+            self.loading_moved();
+        }
+    }
+
+    /// Drops, caught, every value left in the depots of loading: as the host goes.
+    pub(crate) fn drop_depot_values(&self) {
+        for depot in self.depots.iter() {
+            let name = depot
+                .taker
+                .map_or(ModuleName(""), |place| self.name_at(place));
+            depot.drop_every_left(&mut |value| drop_caught(&self.counts, name, value));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -36,6 +36,8 @@ use crate::commands::ChangeSaid;
 use crate::commands::Ends;
 use crate::contract::{RunningModule, ServiceContext};
 use crate::declarations::ModuleDeclarations;
+use crate::depot::DEFAULT_LOADING_DEPOT_SLOTS;
+use crate::loading::{LoadingHeld, names as loading_names};
 use crate::offer::OfferPlace;
 use crate::opener::ModuleOpener;
 use crate::output::{LeftOver, StartOutput, StopContext};
@@ -715,7 +717,11 @@ impl ModuleHost {
         let threads_wait = !self.waiting.is_empty();
         // A due held, or a look at a switch-on that waits: the clock is read once, here, and
         // that reading is the instant of the pass; none held, no clock is read at rest.
-        let entered = self.nearest_due.or(self.wait_due).map(|_| self.clock.now());
+        let entered = self
+            .nearest_due
+            .or(self.wait_due)
+            .or(self.loading.late_due)
+            .map(|_| self.clock.now());
         let due_passed = self
             .nearest_due
             .zip(entered)
@@ -729,6 +735,12 @@ impl ModuleHost {
         if look_due {
             self.wait_due = None;
         }
+        // The window of loading open past its delay: said once, at this pass.
+        let late_due = self
+            .loading
+            .late_due
+            .zip(entered)
+            .is_some_and(|(due, now)| due <= now);
         let had_work = had_work || look_due || graph_waits || needs_met;
         // The core is told the facts moved, before the modules and whether a module reads one.
         if generation_moved
@@ -737,7 +749,14 @@ impl ModuleHost {
             sink.facts_moved(service.registry());
         }
         let waits_moved = module_waits || module_waits_missed;
-        if !(had_work || sets_changed || facts_moved || waits_moved || threads_wait || due_passed) {
+        if !(had_work
+            || sets_changed
+            || facts_moved
+            || waits_moved
+            || threads_wait
+            || due_passed
+            || late_due)
+        {
             return report;
         }
         // The reading of the clock at the entry of a pass that has something to do: the share
@@ -748,6 +767,9 @@ impl ModuleHost {
         self.keep_room();
         if due_passed {
             self.raise_passed_dues(now);
+        }
+        if late_due {
+            self.say_loading_late();
         }
         if had_work {
             self.end_lives_left();
@@ -811,6 +833,11 @@ impl ModuleHost {
             report.unfinished = true;
             self.board.wake();
         }
+        // The window of loading, once the starts and the services of the pass are done: the
+        // first window opened once every module of the start is installed, then the holds read
+        // when something moved — a `done` said at a service of this pass included —, and the
+        // window closed when they all said it done.
+        self.serve_loading(registry, now);
         if self.settings_owed
             && let Some(service) = settings
         {
@@ -2152,6 +2179,8 @@ impl ModuleHost {
             self.read_stop_wait(place, service.registry());
         }
         let registry = settings.as_deref().map(SettingsService::registry);
+        // The depots it takes from, made for this life with the places the settings give.
+        self.start_taking(place, registry);
         let facts = registry.map(SettingsRegistry::facts);
         let sets = self.modules[place].declarations.setting_sets().len();
         for set_at in 0..sets {
@@ -2459,6 +2488,10 @@ impl ModuleHost {
         if let Some(entry) = self.board.entries.get(place) {
             entry.end_life();
         }
+        // It holds and watches the window no more, takes from no depot: the host reads the window
+        // again (`docs/design/core.md` amendment 90 point 2 (h)).
+        let instance = self.modules.get(place).map_or(0, |module| module.instance);
+        self.board.loading_life_ended(place, instance);
         // Its works of the background, after the revocation and the box of its facts emptied:
         // each cancelled, the ends waiting dropped, their cases given back (amendment 86 point 6
         // (c)). Never a wait: what a list or a cancel held is tried again at the next pass.
@@ -2931,6 +2964,8 @@ impl ModuleHost {
         }
         // The values the program offered drop with the host, caught, after every module.
         self.drop_host_offers();
+        // The values left in the depots of loading, caught.
+        self.board.drop_depot_values();
     }
 
     /// Drops the values the program of the host offered its modules, each caught.
@@ -2938,6 +2973,172 @@ impl ModuleHost {
         for (_, place) in core::mem::take(&mut self.host_offers) {
             drop_host_offer(&self.board.counts, place);
         }
+    }
+}
+
+impl ModuleHost {
+    /// The window of loading at a pass that worked, at `now` (`docs/design/core.md` amendment 90
+    /// point 2): the first window opened once no module of the start prepares or waits for its
+    /// installation; then, when something moved, the window open said to the relay once, its
+    /// holds read — two words per module, no lock — and the window closed once each living hold
+    /// said it done, and each taker of a depot after every poster of it; a taker that said it too
+    /// early is asked again. At the closing, the relay is told and every module that watches or
+    /// holds is woken. At rest, the load of one flag; nothing allocated.
+    fn serve_loading(&mut self, registry: Option<&SettingsRegistry>, now: Nanos) {
+        if self.loading.first_armed
+            && !self
+                .modules
+                .iter()
+                .any(|module| matches!(module.phase, Phase::Preparing | Phase::Prepared(_)))
+        {
+            self.loading.first_armed = false;
+            // A window opened meanwhile, by a command or a module, stands for the first: the
+            // opening below is then refused, and nothing more is needed.
+            if self.board.loading.never_opened() {
+                let _first = self.board.open_loading(
+                    "the start of the engine",
+                    t3dd_tasks::WindowKind::LoadingScreen,
+                );
+            }
+        }
+        if !self.board.loading.take_moved() {
+            return;
+        }
+        let Some((epoch, open_rank)) = self.board.loading.open() else {
+            return;
+        };
+        let kind = self.board.loading.kind();
+        let opened_at = self.board.loading.changed_at();
+        if self.loading.said_open < epoch {
+            self.loading.said_open = epoch;
+            if let Some(relay) = &mut self.loading.relay {
+                let after = relay.opened(epoch, kind, registry);
+                self.loading.late_due = Some(opened_at.saturating_add(after));
+            }
+        }
+        if !self.loading_may_close(open_rank) || !self.board.loading.close(epoch, now) {
+            return;
+        }
+        self.loading.late_due = None;
+        if let Some(relay) = &mut self.loading.relay {
+            relay.closed(epoch, kind, now.saturating_since(opened_at));
+        }
+        self.board.wake_loading_followers();
+    }
+
+    /// Whether the window whose opening drew `open_rank` may close: each living hold said it
+    /// done, and the taker of each depot after every poster of it that holds. A taker that said
+    /// it before one of its posters is asked again, by its service.
+    fn loading_may_close(&self, open_rank: u64) -> bool {
+        let entries = &self.board.entries;
+        if entries.iter().any(|entry| {
+            entry.loading.holds(entry.living()) && entry.loading.done_rank(open_rank).is_none()
+        }) {
+            return false;
+        }
+        if let Some((taker, living)) = self.takers_too_early(open_rank).next() {
+            self.board.request_service(taker, living);
+            return false;
+        }
+        true
+    }
+
+    /// The takers of the depots, each with its living life, that hold the window and said it
+    /// done before one of their posters that holds it, for the window whose opening drew
+    /// `open_rank`. A walk of the depots, nothing allocated.
+    fn takers_too_early(&self, open_rank: u64) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let entries = &self.board.entries;
+        self.board.depots.iter().filter_map(move |depot| {
+            let taker = depot.taker?;
+            let entry = entries.get(taker)?;
+            let living = entry.living();
+            if !entry.loading.holds(living) {
+                return None;
+            }
+            let taker_rank = entry.loading.done_rank(open_rank)?;
+            depot
+                .posters
+                .iter()
+                .any(|&poster| {
+                    entries.get(poster).is_some_and(|poster| {
+                        poster.loading.holds(poster.living())
+                            && poster
+                                .loading
+                                .done_rank(open_rank)
+                                .is_none_or(|rank| rank >= taker_rank)
+                    })
+                })
+                .then_some((taker, living))
+        })
+    }
+
+    /// The window open lasts past its delay: the relay told once, with each module that holds it
+    /// and has not said it done, or said it before a poster of its depot. Allocates its list: at
+    /// that moment only.
+    fn say_loading_late(&mut self) {
+        self.loading.late_due = None;
+        let Some((epoch, open_rank)) = self.board.loading.open() else {
+            return;
+        };
+        let early: Vec<usize> = self
+            .takers_too_early(open_rank)
+            .map(|(taker, _)| taker)
+            .collect();
+        let held: Vec<LoadingHeld> = self
+            .board
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(place, entry)| {
+                entry.loading.holds(entry.living())
+                    && (entry.loading.done_rank(open_rank).is_none() || early.contains(place))
+            })
+            .map(|(_, entry)| LoadingHeld {
+                module: entry.name,
+                pending: entry.loading.pending(),
+            })
+            .collect();
+        if let Some(relay) = &mut self.loading.relay {
+            relay.late(epoch, &held);
+        }
+    }
+
+    /// The life of the module at `place`, just installed, starts taking from each depot it takes
+    /// from, each of `module.loading_depot_slots` places, read in `registry` when the host is lent
+    /// it, its declared default otherwise.
+    fn start_taking(&mut self, place: usize, registry: Option<&SettingsRegistry>) {
+        let Some(module) = self.modules.get(place) else {
+            return;
+        };
+        if module.declarations.depots_taken().is_empty() {
+            return;
+        }
+        let instance = module.instance;
+        let mut slots = u64::from(DEFAULT_LOADING_DEPOT_SLOTS);
+        if let Some(registry) = registry {
+            if self.loading.slots_key.is_none()
+                && let Lookup::Found { key, .. } = registry
+                    .decl_index()
+                    .lookup(loading_names::LOADING_DEPOT_SLOTS)
+            {
+                self.loading.slots_key = Some(key);
+            }
+            if let Some(key) = self.loading.slots_key
+                && let Some(SettingValue::Unsigned(value)) =
+                    registry.effective(key, Address::Common)
+            {
+                slots = *value;
+            }
+        }
+        let slots = [slots, u64::from(DEFAULT_LOADING_DEPOT_SLOTS)]
+            .into_iter()
+            .find_map(|slots| {
+                usize::try_from(slots)
+                    .ok()
+                    .and_then(core::num::NonZeroUsize::new)
+            })
+            .unwrap_or(core::num::NonZeroUsize::MIN);
+        self.board.start_taking(place, instance, slots);
     }
 }
 

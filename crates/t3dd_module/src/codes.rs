@@ -138,6 +138,30 @@ t3dd_base::error_codes! {
     /// `module.background_per_module` allows, posted and not taken back yet. Its ends come at its
     /// next service; or raise the setting. The work is dropped.
     pub BACKGROUND_BUSY = "module.background_busy";
+    /// A module asks a side of a depot of loading it did not declare
+    /// (`ModuleDeclarations::loading_depot_posts`, `loading_depot_takes`): the error names the
+    /// depot and the module.
+    pub LOADING_DEPOT_UNDECLARED = "module.loading_depot_undeclared";
+    /// A depot of loading gave a value back: its taker holds as many values as
+    /// `module.loading_depot_slots` allows, or no taker runs. The poster keeps the value and posts
+    /// it again at its next service point: it is never lost.
+    pub LOADING_DEPOT_FULL = "module.loading_depot_full";
+    /// The taker of a depot of loading took a value of another type than the one it waits for:
+    /// the value is dropped and counted, the journal names the depot.
+    pub LOADING_PAYLOAD_FOREIGN = "module.loading_payload_foreign";
+    /// A life of a module asks a second hold of the window of loading while it keeps the first:
+    /// one hold per module.
+    pub LOADING_HOLD_TWICE = "module.loading_hold_twice";
+}
+
+/// The codes of the window of loading in the domain `engine`, written by the board of the
+/// modules, which opens the window for the facade and for the modules.
+pub mod loading {
+    t3dd_base::error_codes! {
+        /// A window of loading is asked open while one is open: the window ends first, when
+        /// every hold said it done (`engine.loading.status` names who holds).
+        pub LOADING_ALREADY_OPEN = "engine.loading_already_open";
+    }
 }
 
 #[cfg(test)]
@@ -146,5 +170,11 @@ mod tests {
     #[test]
     fn codes_are_distinct_and_in_the_domain_module() {
         t3dd_base::test_support::codes_are_distinct_in(super::ALL, "module");
+    }
+
+    /// Each code of the window of loading is in the domain `engine`, and none is there twice.
+    #[test]
+    fn codes_of_the_loading_are_in_the_domain_engine() {
+        t3dd_base::test_support::codes_are_distinct_in(super::loading::ALL, "engine");
     }
 }

@@ -60,6 +60,7 @@ pub use switch_outcomes::{OutcomeRecord, SwitchOutcome};
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule, RunningModule};
 use crate::declarations::{ModuleDeclarations, declared_twice, declared_twice_by};
+use crate::loading::{HostLoading, LoadingRelay};
 use crate::offer::OfferPlace;
 use crate::order::place;
 use crate::output::{LeftOver, StartOutput};
@@ -321,6 +322,10 @@ pub struct ModuleHost {
     min_gap: Option<NanoDuration>,
     /// `module.start_wait_look_us` in force; `None`: one nominal step of the main track.
     wait_look: Option<NanoDuration>,
+    /// What the host keeps of the window of loading: its relay, the first window armed, the last
+    /// window said open, the instant past which the window open is said late
+    /// (`docs/design/core.md` amendment 90).
+    loading: HostLoading,
 }
 
 impl core::fmt::Debug for ModuleHost {
@@ -595,6 +600,7 @@ impl ModuleHost {
             main_step: None,
             min_gap: None,
             wait_look: None,
+            loading: HostLoading::default(),
         })
     }
 
@@ -603,10 +609,20 @@ impl ModuleHost {
     /// request; `None` for none. Node S3 writes it in the load of the main track at the end of
     /// each pass (`MainServiceLoad::modules_due`).
     pub fn service_due(&self) -> Option<Nanos> {
-        match (self.nearest_due, self.wait_due) {
-            (Some(due), Some(wait)) => Some(due.min(wait)),
-            (due, wait) => due.or(wait),
-        }
+        [self.nearest_due, self.wait_due, self.loading.late_due]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Gives the host the relay of the window of loading, `relay`, and arms the first window: it
+    /// opens, of the kind `LoadingScreen`, at the first service point after which every module of
+    /// the start is installed (`docs/design/core.md` amendment 90 point 2 (a)); the service point
+    /// is asked. By the facade at its start.
+    pub fn open_first_loading(&mut self, relay: Box<dyn LoadingRelay>) {
+        self.loading.relay = Some(relay);
+        self.loading.first_armed = true;
+        self.board.wake();
     }
 
     /// The nominal step of the main track, `step`: the default of the gap after the service of
@@ -1100,6 +1116,16 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
         for code in declared.codes() {
             if note("error code", code.as_str(), name)? {
                 return Err(declared_twice_by("error code", code.as_str(), name));
+            }
+        }
+        // One taker per depot of loading (`docs/design/core.md` amendment 90 point 3 (b)).
+        for depot in declared.depots_taken() {
+            if note("taker of a depot of loading", depot, name)? {
+                return Err(declared_twice_by(
+                    "taker of a depot of loading",
+                    depot,
+                    name,
+                ));
             }
         }
         for &capability in declared.capabilities() {

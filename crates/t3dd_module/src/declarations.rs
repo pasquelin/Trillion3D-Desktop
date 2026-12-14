@@ -85,6 +85,8 @@ pub struct ModuleDeclarations {
     offered: Vec<&'static str>,
     taken: Vec<(&'static str, &'static str)>,
     taken_from_host: Vec<&'static str>,
+    depots_posted: Vec<&'static str>,
+    depots_taken: Vec<&'static str>,
 }
 
 impl ModuleDeclarations {
@@ -226,6 +228,18 @@ impl ModuleDeclarations {
         self.taken_from_host.push(name);
     }
 
+    /// The depot of loading `name` it posts values in (`ModuleOpener::loading_depot`,
+    /// `docs/design/core.md` amendment 90 point 3): several modules may post in one depot.
+    pub fn loading_depot_posts(&mut self, name: &'static str) {
+        self.depots_posted.push(name);
+    }
+
+    /// The depot of loading `name` it takes values from (`ModuleOpener::loading_depot_intake`):
+    /// one taker per depot, two refused at the launch (`module.declared_twice`).
+    pub fn loading_depot_takes(&mut self, name: &'static str) {
+        self.depots_taken.push(name);
+    }
+
     /// The sets of commands, in the order declared.
     pub fn command_sets(&self) -> &[&'static CommandSet] {
         &self.commands
@@ -324,6 +338,16 @@ impl ModuleDeclarations {
         &self.taken_from_host
     }
 
+    /// The depots of loading it posts in, in the order declared.
+    pub fn depots_posted(&self) -> &[&'static str] {
+        &self.depots_posted
+    }
+
+    /// The depots of loading it takes from, in the order declared.
+    pub fn depots_taken(&self) -> &[&'static str] {
+        &self.depots_taken
+    }
+
     /// The capabilities it gives once installed, in the order declared.
     pub fn capabilities(&self) -> &[&'static str] {
         &self.capabilities
@@ -368,6 +392,8 @@ impl ModuleDeclarations {
             && self.offered == other.offered
             && self.taken == other.taken
             && self.taken_from_host == other.taken_from_host
+            && self.depots_posted == other.depots_posted
+            && self.depots_taken == other.depots_taken
             // The codes are those of the lists, list after list: the lists compared say both.
             && same_statics(&self.code_lists, &other.code_lists)
             && self.families.len() == other.families.len()
