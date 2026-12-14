@@ -10,6 +10,9 @@ pub const RUST_EXTENSION: &str = "rs";
 /// The extension of a file of Slang, the language of the shaders of the engine.
 pub const SLANG_EXTENSION: &str = "slang";
 
+/// The extension of a file of TOML, as a path gives it: the manifests and the configurations.
+pub const TOML_EXTENSION: &str = "toml";
+
 /// The end of the name of a file of Rust.
 pub const RUST_FILE_SUFFIX: &str = ".rs";
 

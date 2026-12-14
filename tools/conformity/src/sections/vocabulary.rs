@@ -31,7 +31,7 @@ use crate::words::{Words, identifiers};
 const CODE_EXTENSIONS: &[&str] = &[
     crate::layout::RUST_EXTENSION,
     crate::layout::SLANG_EXTENSION,
-    "toml",
+    crate::layout::TOML_EXTENSION,
 ];
 
 /// The user documentation, part of the engine; the rest of `docs/` is the development

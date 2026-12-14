@@ -151,10 +151,9 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     })
 }
 
-/// Two textures of the cases of texels, copied from and into, their uploads open: their format,
-/// their rows, the bytes of a row taken tight and its step in a reading the profile asks.
+/// Two textures of the cases of texels, copied from and into, their uploads open (of
+/// `COPIED_FORMAT`): their rows, the bytes of a row taken tight and its step in a reading the profile asks.
 struct CopiedPair {
-    format: TextureFormat,
     from: TextureId,
     to: TextureId,
     width: u32,
@@ -177,18 +176,16 @@ fn copied_texture(
 }
 
 /// Opens the uploads of `stage` and makes the two textures of a case of texels, of
-/// `TEXTURE_EXTENT` in `Rgba8Unorm`, each a source and a destination of copies.
+/// `TEXTURE_EXTENT` in `COPIED_FORMAT`, each a source and a destination of copies.
 fn copied_pair(stage: &mut Stage<'_>) -> Result<CopiedPair, CaseFailure> {
     stage.open_uploads()?;
-    let format = COPIED_FORMAT;
     let from = copied_texture(stage, TEXTURE_EXTENT)?;
     let to = copied_texture(stage, TEXTURE_EXTENT)?;
     let [width, height] = TEXTURE_EXTENT;
-    let row = u64::from(width) * format.texel_bytes();
+    let row = u64::from(width) * COPIED_FORMAT.texel_bytes();
     // The rows uploaded, each on the step of the rows of a reading the profile asks.
     let pitch = read_rows_step(stage, row);
     Ok(CopiedPair {
-        format,
         from,
         to,
         width,
@@ -201,7 +198,6 @@ fn copied_pair(stage: &mut Stage<'_>) -> Result<CopiedPair, CaseFailure> {
 /// Texels uploaded into a texture, copied into another, then read back row by row.
 pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let CopiedPair {
-        format,
         from,
         to,
         height,
@@ -220,7 +216,7 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
     let source = ReadSource::Texture {
         from: TextureRegion::corner(to),
         extent: TEXTURE_EXTENT,
-        format,
+        format: COPIED_FORMAT,
     };
     let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.cuts(&[
@@ -368,17 +364,16 @@ fn spaced(texels: &[u8], row: u64, pitch: u64, rows: u64) -> Result<Vec<u8>, Cas
 /// row i lies at i × that step, its texels right.
 pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let format = COPIED_FORMAT;
     let texture = copied_texture(stage, NARROW_EXTENT)?;
     let [width, height] = NARROW_EXTENT;
-    let row = u64::from(width) * format.texel_bytes();
+    let row = u64::from(width) * COPIED_FORMAT.texel_bytes();
     let pitch = read_rows_step(stage, row);
     let texels = pattern(row * u64::from(height));
     let sent = spaced(&texels, row, pitch, u64::from(height))?;
     let source = ReadSource::Texture {
         from: TextureRegion::corner(texture),
         extent: NARROW_EXTENT,
-        format,
+        format: COPIED_FORMAT,
     };
     let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.cuts(&[layout(texture, Layout::Undefined, Layout::CopyDestination)]);
@@ -418,12 +413,11 @@ pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOut
 /// A buffer of one byte less: the copy is skipped, `gpu.out_of_bounds`.
 pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let format = COPIED_FORMAT;
     let texture = copied_texture(stage, TEXTURE_EXTENT)?;
     let [width, height] = TEXTURE_EXTENT;
-    let row = u64::from(width) * format.texel_bytes();
+    let row = u64::from(width) * COPIED_FORMAT.texel_bytes();
     // A step past the row: the last row ends before a whole step.
-    let pitch = read_rows_step(stage, row + format.texel_bytes());
+    let pitch = read_rows_step(stage, row + COPIED_FORMAT.texel_bytes());
     let rows = u64::from(height);
     let packed = (rows - 1) * pitch + row;
     let texels = pattern(row * rows);
@@ -437,7 +431,7 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
     let source = ReadSource::Texture {
         from: TextureRegion::corner(texture),
         extent: TEXTURE_EXTENT,
-        format,
+        format: COPIED_FORMAT,
     };
     let rows_of = |buffer, bytes| BufferTexels {
         range: whole(buffer, bytes),
@@ -501,7 +495,6 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
 /// nothing is skipped, and the texels read back are the ones of the first copy.
 pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let CopiedPair {
-        format,
         from,
         to,
         width,
@@ -523,7 +516,7 @@ pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
     let source = ReadSource::Texture {
         from: TextureRegion::corner(from),
         extent: TEXTURE_EXTENT,
-        format,
+        format: COPIED_FORMAT,
     };
     let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.cuts(&[
@@ -563,7 +556,7 @@ pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
     let empty = ReadSource::Texture {
         from: TextureRegion::corner(from),
         extent: [width, 0],
-        format,
+        format: COPIED_FORMAT,
     };
     let (empty_tape, empty_ticket) = stage.copies_read(QueueRole::Main, empty, |_| Ok(()))?;
     // Every command encoded: an empty copy skipped fails the case here.
@@ -638,8 +631,7 @@ fn rows_at(bytes: &[u8], offset: u64, (row, pitch): (u64, u64)) -> Vec<u8> {
 pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
     let limits = stage.device.capabilities().profile().limits;
-    let format = COPIED_FORMAT;
-    let texel = format.texel_bytes();
+    let texel = COPIED_FORMAT.texel_bytes();
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * texel;
     let pitch = texel_rows_step(stage, row, texel);
@@ -741,7 +733,7 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     let read_of = |from: TextureId| ReadSource::Texture {
         from: TextureRegion::corner(from),
         extent: TEXTURE_EXTENT,
-        format,
+        format: COPIED_FORMAT,
     };
     let ring = &stage.ring;
     let (reads, (whole_out, read_first, read_second)) =

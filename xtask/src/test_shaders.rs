@@ -109,7 +109,8 @@ const OLD_SUFFIX: &str = "old";
 
 /// Fixed (format): what starts a line of the head of a source that names the capabilities it
 /// needs of the device, separated by commas (docs/design/workspace.md, amendment 50, point 6).
-const NEEDS_MARK: &str = "// t3dd-needs:";
+const NEEDS_MARK: &str =
+    t3dd_base::joined_text!(crate::rust_text::LINE_COMMENT, " ", NEEDS_WORD, ":");
 
 /// Fixed (format): the word of [`NEEDS_MARK`]: a line that holds it and cannot be read as one,
 /// or that lies past the head of its source, is refused.

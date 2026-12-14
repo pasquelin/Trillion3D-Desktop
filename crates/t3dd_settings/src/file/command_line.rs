@@ -11,7 +11,7 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_reflect::{TextSpan, ValueEvent};
 
 use crate::codes;
-use crate::commands::edit::{AUTHOR_EXTENSION, AUTHOR_EXTENSION_NAME};
+use crate::commands::edit::AUTHOR_EXTENSION_NAME;
 use crate::fact::fact_names::CPU_LEVELS;
 use crate::fact::{CpuLevel, FactValue};
 use crate::file::json::{self, JsonDocument, JsonKind};
@@ -115,7 +115,7 @@ pub fn settings_file_format(
             code: codes::FILE_FORMAT_UNKNOWN,
             argument,
             message: format!(
-                "{path}: a file of settings ends in {AUTHOR_EXTENSION} or .{JSON_EXTENSION}"
+                "{path}: a file of settings ends in .{AUTHOR_EXTENSION_NAME} or .{JSON_EXTENSION}"
             )
             .into_boxed_str(),
         }),
