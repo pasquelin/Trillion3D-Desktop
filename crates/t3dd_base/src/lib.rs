@@ -33,6 +33,7 @@ mod id;
 mod json_file;
 mod label;
 mod message;
+pub mod mix;
 mod module;
 pub mod noise;
 mod panic_text;
