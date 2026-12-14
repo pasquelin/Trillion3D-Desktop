@@ -2166,7 +2166,8 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
         &mut host,
         "setting.project.set",
         &format!(
-            r#"{{"name":"memory.pressure.available_critical_cap_bytes","value":"{}"}}"#,
+            r#"{{"name":"{}","value":"{}"}}"#,
+            MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
             cap + 2
         ),
     );
