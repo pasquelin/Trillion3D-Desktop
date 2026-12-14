@@ -70,6 +70,10 @@ impl LoadingRelay for LoadingTopics {
         self.warn_after
     }
 
+    /// Says the window late in one line of the journal naming every module that holds it: a
+    /// record of the journal takes a fixed number of arguments, so the names are written into one
+    /// text first — the one allocation of the window said late, once per window, out of the lists
+    /// of the host, which allocate nothing.
     fn late(&mut self, epoch: u64, held: &[LoadingHeld]) {
         let mut holders = String::new();
         for (at, hold) in held.iter().enumerate() {
@@ -93,6 +97,10 @@ impl LoadingRelay for LoadingTopics {
             LOADING_OPENED.name,
             [epoch, LATE, self.kind.word(), 0, 0, 0],
         );
+    }
+
+    fn late_after(&self) -> NanoDuration {
+        self.warn_after
     }
 
     fn closed(&mut self, epoch: u64, kind: WindowKind, lasted: NanoDuration) {

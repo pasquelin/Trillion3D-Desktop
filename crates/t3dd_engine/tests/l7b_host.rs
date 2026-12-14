@@ -366,6 +366,10 @@ fn the_foundation_commands_answer_in_every_host() {
         status["error"]["code"], "command.unavailable",
         "a host without a conductor has no window of loading: {status}"
     );
+    assert_eq!(
+        status["error"]["hint"], "start the engine with its frame loop",
+        "the refusal says what to do: {status}"
+    );
     assert!(
         answer(host.commands(), "engine.stop", "{}").is_none(),
         "engine.stop waits for the boundary"
