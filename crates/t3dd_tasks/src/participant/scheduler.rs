@@ -2382,9 +2382,7 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     if before == Ok(1)
         && shared.jobs.indivisible_live()
         && shared.family_size(Family::Service) == 0
-        && !shared
-            .globals
-            .is_empty(Shelf::Band(crate::queue::Band::Deferred))
+        && !shared.globals.is_empty(Shelf::Band(Band::Deferred))
     {
         notify(shared, Family::Service, 0);
     }

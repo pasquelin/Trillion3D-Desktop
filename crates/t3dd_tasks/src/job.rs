@@ -837,7 +837,7 @@ impl JobTable {
         self.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Whether an indivisible job holds a place now: one relaxed load.
+    /// Whether an indivisible job holds a place now: one load.
     #[inline]
     pub(crate) fn indivisible_live(&self) -> bool {
         self.indivisible_live.load(Ordering::Acquire) > 0
@@ -1250,7 +1250,8 @@ fn end(shared: &Shared, place: u32, ending: Ending) {
         return;
     };
     let generation = generation_of(held.word.load(Ordering::Acquire));
-    if held.indivisible.swap(false, Ordering::Relaxed) {
+    // Read, never reset: the next `claim` of the place writes it.
+    if held.indivisible.load(Ordering::Relaxed) {
         table.indivisible_live.fetch_sub(1, Ordering::AcqRel);
     }
     held.ended.store(

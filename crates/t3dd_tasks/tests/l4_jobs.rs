@@ -193,10 +193,7 @@ fn command_job_never_on_frame_worker() {
         assert!(until(|| COMMAND_STEPS.iter().all(|steps| steps
             .load(Ordering::Acquire)
             >= COMMAND_STEPS_EACH)));
-        let families = COMMAND_FAMILIES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let families = families_of(&COMMAND_FAMILIES);
         assert!(
             families.iter().all(|family| *family == "service"),
             "a step of a job of a command ran elsewhere: {families:?}"
@@ -305,10 +302,7 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
         assert!(until(
             || spawner.job_state(handle) == SteppedJobState::Finished
         ));
-        let families = families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let families = families_of(&families);
         assert!(
             families.iter().all(|family| *family == "service"),
             "a frame worker took a step while a run was open: {families:?}"
@@ -324,10 +318,7 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
         let ended = until(|| ran.load(Ordering::Acquire) == 50);
         drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
-        let families = families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let families = families_of(&families);
         assert!(ended, "the frame workers took no step between two runs");
         assert!(
             families.iter().all(|family| *family == "frame"),
@@ -538,10 +529,7 @@ fn blocking_write_never_runs_on_a_frame_worker() {
             .iter()
             .all(|handle| scheduler.is_finished(*handle))));
         assert!(until(|| ran.load(Ordering::Acquire) == 100));
-        let all = BLOCKING_FAMILIES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let all = families_of(&BLOCKING_FAMILIES);
         assert_eq!(all.len(), 1_100);
         assert!(
             all.iter().all(|family| *family == "service"),
@@ -945,10 +933,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
             "a blocking step was left for the workers of service gone"
         );
         // Every step ran on the attached participant: none was taken before the service went.
-        let families = families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let families = families_of(&families);
         assert!(
             families.len() == 5 && families.iter().all(|family| *family == "other"),
             "{families:?}"

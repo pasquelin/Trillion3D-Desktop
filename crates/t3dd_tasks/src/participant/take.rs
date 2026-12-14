@@ -142,18 +142,20 @@ impl Seeker {
             .or_else(|| self.band(shared, Band::Frame, false))
             .or_else(|| {
                 if serves_service() {
-                    // Read once the bands of a frame are empty: one load while no indivisible
-                    // job lives.
-                    let held_back = indivisible_held_back(shared);
+                    // Read only once the band of the service is empty too: one load while no
+                    // indivisible job lives.
                     self.band(shared, Band::Service, false)
-                        .or_else(|| self.band_with(shared, Band::Deferred, false, !held_back))
+                        .or_else(|| {
+                            let held_back = indivisible_held_back(shared);
+                            self.band_with(shared, Band::Deferred, false, !held_back)
+                        })
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                         // What was posted for the workers of service before they went
                         // (amendment 24 point 11), or what they leave waiting: never left
                         // waiting for them.
                         .or_else(|| self.blocking(shared, Band::Service, capped))
                         .or_else(|| {
-                            if held_back {
+                            if indivisible_held_back(shared) {
                                 return None;
                             }
                             waited_for_service(
@@ -734,11 +736,8 @@ fn sleeper_work_of(shared: &Shared, family: Family, held_back: bool) -> SleeperW
         Family::Service => {
             // The tasks of a frame it helps with first, in the order of `find` (amendment 11
             // point 2): one function says what a worker of service takes.
-            let deferred = if held_back {
-                band_queues_hold(shared, Band::Deferred, 1)
-            } else {
-                band_has(shared, Band::Deferred)
-            };
+            let deferred = band_queues_hold(shared, Band::Deferred, 1)
+                || (!held_back && !shared.globals.is_empty(Shelf::Band(Band::Deferred)));
             if service_helps_with_frame(shared) || band_has(shared, Band::Service) || deferred {
                 return SleeperWork::Anyone;
             }
