@@ -46,7 +46,9 @@ mod value;
 
 pub use address::{Address, AddressInvalid, TrackName, UserProfileId};
 pub use commands::SETTING_SETS;
-pub use commands::edit::{AUTHOR_EXTENSION, PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE};
+pub use commands::edit::{
+    AUTHOR_EXTENSION, PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE, SETTINGS_FOLDER,
+};
 pub use containers::{KeyedSetting, SettingList, key_template_parts};
 pub use decl::{
     BoundTexts, CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation,

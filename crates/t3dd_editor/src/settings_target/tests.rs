@@ -809,7 +809,7 @@ fn a_key_a_teammate_changed_on_disk_is_written_over_and_said() {
 fn a_project_file_that_cannot_be_written_says_so_on_the_line() {
     use std::os::unix::fs::PermissionsExt;
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
-    let folder = host.folder.project().join("settings");
+    let folder = host.folder.project().join(t3dd_settings::SETTINGS_FOLDER);
     let set = |mode: u32| {
         if let Err(error) = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode))
         {

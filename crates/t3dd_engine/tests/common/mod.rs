@@ -81,7 +81,7 @@ impl Project {
         let made = user_folders(project.root())
             .map(|(_, folder)| folder)
             .into_iter()
-            .chain([project.folder().join("settings")]);
+            .chain([project.folder().join(t3dd_settings::SETTINGS_FOLDER)]);
         for folder in made {
             if let Err(error) = std::fs::create_dir_all(&folder) {
                 panic!("the folder of a test is made: {error}");
