@@ -97,6 +97,16 @@ pub(super) fn listen(route: Arc<SignalRoute>) -> io::Result<Listener> {
     })
 }
 
+/// The stop signals the engine listens to in this process, as the first listening read them:
+/// `SIGTERM`, and `SIGINT` and `SIGHUP` unless the launcher ignores them; none before a host
+/// listened.
+pub(super) fn listened() -> Vec<i32> {
+    PROCESS
+        .get()
+        .map(|process| process.listened.clone())
+        .unwrap_or_default()
+}
+
 /// A host listens: counted, and the system's default put down.
 fn host_listens(process: &ProcessSignals) {
     let mut hosts = lock(&LISTENING_HOSTS);

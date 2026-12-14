@@ -19,6 +19,8 @@
 //! - [`UtcpSettings`]: the settings `utcp.*` (`utcp.templates`, `utcp.cli.program`,
 //!   `utcp.cli.inherited_variables`), declared here; the tool `t3dd` inscribes the set and makes
 //!   the endpoints of a manual from its values.
+//! - [`refusal_of`]: an error of a command made from a template, its marks filled in one pass;
+//!   the tool `t3dd` makes its refusals with it.
 //!
 //! No crate of UTCP (DEC-061). The specification publishes no schema of its manual: ours,
 //! written from the pages of version 1.1, is `schema/manual-1.1.schema.json`, against which
@@ -50,6 +52,7 @@ pub use endpoints::{
     UNIX_INHERITED_VARIABLES, UtcpEndpoints, WINDOWS_FOLDER_VARIABLES, WINDOWS_INHERITED_VARIABLES,
 };
 pub use manual::{STREAMED_COMMAND, TOKEN_VARIABLE, UTCP_VERSION, UtcpManual, utcp_manual};
+pub use refusal::refusal_of;
 pub use settings::{PROGRAM_BYTES_MOST, TEMPLATES_MOST, UtcpSettings};
 
 #[cfg(test)]
