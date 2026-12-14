@@ -703,8 +703,10 @@ impl fmt::Display for EcsError {
                 write!(f, "the stable identity is already held by {existing}")
             }
             Self::NotCopyable => f.write_str("the type is not `Clone`: its rows cannot be copied"),
-            Self::Full => f.write_str(
-                "the world is full: as many entities as `ecs.entity.max`, or no more room, the memory refused or a count at its bound",
+            Self::Full => write!(
+                f,
+                "the world is full: as many entities as `{setting}`, or no more room, the memory refused or a count at its bound",
+                setting = crate::settings::EcsEntitySettings::MAX_NAME
             ),
             Self::Busy => f.write_str(
                 "a cell of the world is borrowed elsewhere: a defect of ordering, refused without waiting",
@@ -997,7 +999,7 @@ mod tests {
             },
             EcsError::UiTypePredicted { ty: "ui.b" },
             EcsError::RulesOutOfRange {
-                setting: "ecs.chunk.min_rows",
+                setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
                 value: BoundValue(0.0),
                 min: BoundValue(1.0),
                 max: BoundValue(64.0),
@@ -1087,26 +1089,31 @@ mod tests {
         // A window a reader asks past the bound: under the code of the rules, and said as the
         // range of a request, not of the setting.
         let window = EcsError::WindowOutOfRange {
-            setting: "ecs.log.retained_ticks",
+            setting: crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
             value: BoundValue(65_537.0),
             min: BoundValue(0.0),
             max: BoundValue(65_536.0),
         };
         assert_eq!(window.code(), codes::RULES_OUT_OF_RANGE);
         let said = window.to_string();
-        for part in ["ecs.log.retained_ticks", "65537", "request", "65536"] {
+        for part in [
+            crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
+            "65537",
+            "request",
+            "65536",
+        ] {
             assert!(said.contains(part), "{said}");
         }
         // A refusal of the rules names the setting, the value received and the range.
         let said = EcsError::RulesOutOfRange {
-            setting: "ecs.chunk.min_rows",
+            setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
             value: BoundValue(65.0),
             min: BoundValue(1.0),
             max: BoundValue(64.0),
         }
         .to_string();
         for part in [
-            "ecs.chunk.min_rows",
+            crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
             "65",
             "1",
             "64",

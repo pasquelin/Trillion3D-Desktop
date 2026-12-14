@@ -24,7 +24,7 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::history::OpenDocuments;
 use crate::ids::{BatchId, StepGroup, StepScope};
 use crate::registry::Registry;
-use crate::settings::LiveSettings;
+use crate::settings::{LiveSettings, names};
 
 /// The name of the call by name, unwrapped by the gate.
 pub const CALL_BY_NAME: &str = "command.call";
@@ -423,7 +423,7 @@ pub(crate) fn check_batch(
     if args.steps.len() > usize::try_from(max).unwrap_or(usize::MAX) {
         return Err(CommandError::new(
             codes::LIMIT_EXCEEDED,
-            t3dd_base::message!("a batch holds at most command.batch_max_steps steps"; hint_command = "setting.get"),
+            t3dd_base::message!("a batch holds at most {setting} steps", setting = names::COMMAND_BATCH_MAX_STEPS; hint_command = "setting.get"),
         ));
     }
     let mut confirm = false;

@@ -1350,7 +1350,7 @@ pub(crate) mod tests {
             matches!(
                 refused,
                 Err(GpuError::TableFull {
-                    setting: "gpu.surface.max",
+                    setting: crate::GpuSurfaceSettings::MAX_NAME,
                     ..
                 })
             ),

@@ -183,10 +183,10 @@ pub static SHADOW_SET: SettingSetDecl = SettingSetDecl {
         SettingDecl {
             default: DefaultRule::Derived {
                 rule: atlas_edge_rule,
-                reads: &["memory.allowed_bytes"],
+                reads: &[t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES],
             },
             machine: MachineRule::Unstated,
-            origin: DefaultOrigin::Fact("memory.allowed_bytes"),
+            origin: DefaultOrigin::Fact(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES),
             takes_effect: TakesEffect::Reload {
                 target: ReloadTarget::Module,
                 reason: "the atlas is allocated when the module starts",

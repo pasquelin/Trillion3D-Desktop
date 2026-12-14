@@ -545,6 +545,7 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact_names;
 
     #[test]
     fn files_are_known_by_their_extension_only() {
@@ -626,7 +627,7 @@ mod tests {
                 ),
                 "level 0: `available`: a count of 32 bits, from 0",
             ),
-            (String::from("cpu.levels=[1, 2"), "cpu.levels"),
+            (String::from("cpu.levels=[1, 2"), CPU_LEVELS),
         ] {
             let error = read_fact(&wrong, 0).err();
             assert_eq!(
@@ -683,20 +684,20 @@ mod tests {
             cores_per_l2: 2,
         }]));
         for (name, value) in [
-            ("cpu.level_ratio", FactValue::Absent),
+            (fact_names::CPU_LEVEL_RATIO, FactValue::Absent),
             (CPU_LEVELS, FactValue::Absent),
             (CPU_LEVELS, levels),
-            ("power.low_power_mode", FactValue::Bool(true)),
+            (fact_names::POWER_LOW_POWER_MODE, FactValue::Bool(true)),
             (
-                "cpu.allowed_units",
+                fact_names::CPU_ALLOWED_UNITS,
                 FactValue::Unsigned(9_007_199_254_740_992),
             ),
-            ("cpu.quota", FactValue::Float(1.0)),
-            ("cpu.quota", FactValue::Float(0.1)),
-            ("os", FactValue::Text(Box::from("8"))),
-            ("os", FactValue::Text(Box::from("null"))),
+            (fact_names::CPU_QUOTA, FactValue::Float(1.0)),
+            (fact_names::CPU_QUOTA, FactValue::Float(0.1)),
+            (fact_names::OS, FactValue::Text(Box::from("8"))),
+            (fact_names::OS, FactValue::Text(Box::from("null"))),
             (
-                "os.user_config_dir",
+                fact_names::USER_CONFIG_DIR,
                 FactValue::Text(Box::from("a\\b\\Zoe\u{308}\n\"x\"")),
             ),
         ] {

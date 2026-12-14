@@ -18,10 +18,10 @@ use t3dd_module::{
 use t3dd_settings::{FactSet, FactValue};
 
 /// The fact the tests give: one whose provider, in the facts the engine knows, is `facade`.
-pub(super) const GIVEN: &str = "os";
+pub(super) const GIVEN: &str = t3dd_settings::fact_names::OS;
 
 /// A fact of the same provider the witness does not declare.
-const NOT_DECLARED: &str = "arch";
+const NOT_DECLARED: &str = t3dd_settings::fact_names::ARCH;
 
 /// The module a preparation was handed the opener of, and what its two publications answered.
 type Seen = (ModuleName, Result<(), EngineError>, Result<(), EngineError>);

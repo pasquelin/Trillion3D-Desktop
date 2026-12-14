@@ -303,5 +303,8 @@ fn a_refused_place_reads_the_default_all_projects_file() {
         Ok(_) => panic!("an absolute place refuses the start"),
         Err(error) => t3dd_engine::error_text(&error),
     };
-    assert!(refused.contains("setting.all_projects_file"), "{refused}");
+    assert!(
+        refused.contains(t3dd_settings::commands::FileSettings::ALL_PROJECTS_FILE_NAME),
+        "{refused}"
+    );
 }

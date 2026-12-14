@@ -579,7 +579,7 @@ label = "box"
         let expected = vec![
             Seen {
                 component: some("values"),
-                field: some("frame.sim.rate_hz"),
+                field: some(t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME),
                 before: some("60"),
                 after: some("30"),
                 ..bare(DiffEntryKind::SettingsChanged)

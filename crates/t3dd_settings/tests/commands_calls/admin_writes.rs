@@ -27,7 +27,7 @@ const SCOPES: &str = "gate.scopes";
 /// A setting marked `admin` of the project, its default derived from a fact.
 const FOLDER: &str = "gate.folder";
 /// The fact the default of [`FOLDER`] reads.
-const FOLDER_FACT: &str = "os.user_config_dir";
+const FOLDER_FACT: &str = t3dd_settings::fact_names::USER_CONFIG_DIR;
 /// An ordinary setting.
 const COUNT: &str = "calls.count";
 
@@ -429,7 +429,12 @@ fn dry_runs_say_the_values(host: &mut Host, calls: Vec<DryRun>) -> Outcome {
     let mut caller = agent();
     // Every setting marked `admin` these calls may cover: those of the tests, and those of the
     // settings whose default reads the same fact.
-    let marked = [SCOPES, FOLDER, "setting.dev_user_dir", "setting.user_file"];
+    let marked = [
+        SCOPES,
+        FOLDER,
+        t3dd_settings::commands::FileSettings::DEV_USER_DIR_NAME,
+        t3dd_settings::commands::FileSettings::USER_FILE_NAME,
+    ];
     for (name, args, setting, changes) in calls {
         let plan = planned(host, &mut caller, name, &args)?;
         let before = states(host, &marked)?;

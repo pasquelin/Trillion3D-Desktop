@@ -1185,7 +1185,10 @@ impl FacadeServices {
                     t3dd_journal::journal!(
                         error,
                         "engine",
-                        "the timer of the post again was refused twice ({}): what waits is posted at the next command, fact or outcome of a preparation; the table of the timers is full, task.max_timers",
+                        t3dd_base::joined_text!(
+                            "the timer of the post again was refused twice ({}): what waits is posted at the next command, fact or outcome of a preparation; the table of the timers is full, ",
+                            t3dd_tasks::TaskSettings::MAX_TIMERS_NAME
+                        ),
                         refused.to_string()
                     );
                 }
@@ -2053,7 +2056,7 @@ mod tests {
         fn write_post_retry(&mut self, us: u64) {
             let changed = self.pass(t3dd_settings::test_support::named_write(
                 Source::Session,
-                "engine.post_retry_us",
+                crate::settings::foundation::EngineSettings::POST_RETRY_US_NAME,
                 EntryValue::Value(SettingValue::Unsigned(us)),
             ));
             assert!(changed, "the write changed a set");
@@ -2174,7 +2177,10 @@ mod tests {
         let _waits = answer(
             commands,
             "setting.set",
-            &format!(r#"{{"name":"command.list_limit","value":"{LIST_LIMIT}"}}"#),
+            &format!(
+                r#"{{"name":"{}","value":"{LIST_LIMIT}"}}"#,
+                crate::settings::command::CommandSettings::LIST_LIMIT_NAME
+            ),
         );
     }
 

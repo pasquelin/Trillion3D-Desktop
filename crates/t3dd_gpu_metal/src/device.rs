@@ -10,8 +10,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
-    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, NativeQueue, ObjectSizes,
-    QueueMap, QueueRole,
+    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, GpuPoolSettings,
+    NativeQueue, ObjectSizes, QueueMap, QueueRole,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -222,7 +222,7 @@ pub(crate) fn open(
         bridge::BridgeError::TableFull => GpuError::TableFull {
             table: "command pools of a native queue",
             capacity: pools.max_per_queue.get(),
-            setting: "gpu.pools.max_per_queue",
+            setting: GpuPoolSettings::MAX_PER_QUEUE_NAME,
         },
         other => refusal(other),
     })?;

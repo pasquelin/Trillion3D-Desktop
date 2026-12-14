@@ -424,7 +424,11 @@ impl ThreadRegistry {
             .count();
         if dedicated >= usize::try_from(most).unwrap_or(usize::MAX) {
             return Err(TaskError::TooManyThreads {
-                places: "the dedicated threads (`task.max_dedicated_threads`)",
+                places: t3dd_base::joined_text!(
+                    "the dedicated threads (`",
+                    crate::TaskSettings::MAX_DEDICATED_THREADS_NAME,
+                    "`)"
+                ),
             });
         }
         self.take_free(
@@ -449,7 +453,11 @@ impl ThreadRegistry {
             .enumerate()
             .find(|(_, place)| place.is_none())
             .ok_or(TaskError::TooManyThreads {
-                places: "the threads of the scheduler (`task.threads.per_place`)",
+                places: t3dd_base::joined_text!(
+                    "the threads of the scheduler (`",
+                    crate::TaskThreadsSettings::PER_PLACE_NAME,
+                    "`)"
+                ),
             })?;
         *place = Some(listed);
         Ok(Enlisted {
@@ -988,7 +996,7 @@ mod enlist_tests {
     /// Whether `taken` is the refusal of the bound of the dedicated threads.
     fn past_the_bound(taken: Result<super::Enlisted, TaskError>) -> bool {
         matches!(taken, Err(TaskError::TooManyThreads { places })
-            if places.contains("task.max_dedicated_threads"))
+            if places.contains(crate::TaskSettings::MAX_DEDICATED_THREADS_NAME))
     }
 
     /// The bound of the dedicated threads is read where their place is taken: one taking past

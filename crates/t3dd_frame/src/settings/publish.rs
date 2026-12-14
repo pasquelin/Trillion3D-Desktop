@@ -7,6 +7,7 @@
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{CpuLevel, FactView, SettingValue, Settings, fact_names};
+use t3dd_tasks::TaskSettings;
 
 use crate::cadence::CadenceLock;
 use crate::interp::InterpolationMode;
@@ -106,7 +107,7 @@ pub struct FramePublishSettings {
     /// measured, the units of the fastest level of cores the process may use, bounded by the
     /// frame workers.
     #[reflect(range(1..=PUBLISH_THREADS_MOST), unit = "count(threads)")]
-    #[setting(default = derived(publish_threads_rule, reads = ["task.frame_workers", "memory.copy_saturation_threads", "cpu.levels"]),
+    #[setting(default = derived(publish_threads_rule, reads = [TaskSettings::FRAME_WORKERS_NAME, COPY_SATURATION_FACT, fact_names::CPU_LEVELS]),
               origin = "measure: bench/resultats/P1/prep-frame-attente.json, part D, on the machine of measure only (5 to 7 threads, a collapse at 11 and 12); the other platforms to measure",
               sources = "platform, session", writer = author)]
     pub threads: u32,
@@ -163,13 +164,10 @@ pub const PUBLISH_THREADS_MOST: u32 = *t3dd_tasks::TaskSettings::MAX_PARTICIPANT
 /// facts declare, never a copy of it.
 pub const COPY_SATURATION_FACT: &str = fact_names::MEMORY_COPY_SATURATION_THREADS;
 
-/// The frame workers the scheduler resolved.
-const FRAME_WORKERS: &str = "task.frame_workers";
-
 /// The rule of `frame.publish.threads` on what `view` reads.
 fn publish_threads_rule(view: &FactView<'_>) -> SettingValue {
     let workers = view
-        .setting(FRAME_WORKERS)
+        .setting(TaskSettings::FRAME_WORKERS_NAME)
         .and_then(SettingValue::as_unsigned)
         .and_then(|workers| u32::try_from(workers).ok());
     let saturation = view

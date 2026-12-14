@@ -575,7 +575,9 @@ mod tests {
         let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let registry = parts.service.registry();
-        let Lookup::Found { key, .. } = registry.decl_index().lookup("ecs.spatial.depth_passes")
+        let Lookup::Found { key, .. } = registry
+            .decl_index()
+            .lookup(t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME)
         else {
             panic!("the host inscribes the settings of the placement");
         };

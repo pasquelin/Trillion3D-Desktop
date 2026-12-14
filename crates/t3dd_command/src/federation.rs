@@ -41,6 +41,7 @@ use crate::grammar::{PROGRESS_PAIRS, check_command_name, domain_of, is_tool_doma
 use crate::ids::{InvocationId, JobId, SourceId};
 use crate::registry::{Registry, ServiceWaker};
 use crate::search::MoreDocuments;
+use crate::settings::names;
 
 /// The marker of the option, kept in the program that takes it (`core::hint::black_box`) and
 /// never in one that does not: what proves a shipped game holds nothing of the federation.
@@ -1757,7 +1758,7 @@ fn table_full(provider: &str, new: usize, federation: &Federation, used: usize) 
         vec![
             (
                 SETTING_DETAIL,
-                BuiltDetail::Text(COMMANDS_MAX_SETTING.to_owned()),
+                BuiltDetail::Text(names::COMMAND_PROVIDER_COMMANDS_MAX.to_owned()),
             ),
             (
                 VALUE_DETAIL,
@@ -1916,10 +1917,6 @@ const SETTING_DETAIL: &str = "setting";
 const VALUE_DETAIL: &str = "value";
 /// Fixed (format): the detail that says what a call cancelled wrote.
 const WRITTEN_DETAIL: &str = "written";
-/// The setting of the bytes read of an output.
-const READ_BYTES_MAX_SETTING: &str = "command.provider.read_bytes_max";
-/// The setting of the places of the table of the federated names.
-const COMMANDS_MAX_SETTING: &str = "command.provider.commands_max";
 
 /// An error with a built text and its details.
 fn refused_with(
@@ -1958,13 +1955,14 @@ fn too_large(provider: &str, bytes: usize, most: u64) -> CommandError {
     refused_with(
         codes::LIMIT_EXCEEDED,
         format!(
-            "the output of the provider {provider} passes {most} bytes (`{READ_BYTES_MAX_SETTING}`)"
+            "the output of the provider {provider} passes {most} bytes (`{setting}`)",
+            setting = names::COMMAND_PROVIDER_READ_BYTES_MAX
         ),
         vec![
             (PROVIDER_DETAIL, BuiltDetail::Text(provider.to_owned())),
             (
                 SETTING_DETAIL,
-                BuiltDetail::Text(READ_BYTES_MAX_SETTING.to_owned()),
+                BuiltDetail::Text(names::COMMAND_PROVIDER_READ_BYTES_MAX.to_owned()),
             ),
             (VALUE_DETAIL, BuiltDetail::Unsigned(most)),
             (

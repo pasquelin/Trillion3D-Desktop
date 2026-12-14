@@ -152,7 +152,7 @@ impl SubjectHandle for RawHandle {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! journal_site {
-    ($level:ident, $channel:expr, $format:literal $(, $value:expr)*) => {{
+    ($level:ident, $channel:expr, $format:expr $(, $value:expr)*) => {{
         const _: () = {
             let marks = $crate::format_marks($format);
             ::core::assert!(
