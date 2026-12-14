@@ -1317,3 +1317,45 @@ fn a_serve_after_an_end_handed_survives_a_spent_share() -> Outcome {
     assert!(end_of_test(host, &mut ctx, scheduler, &[&SPENT_SEEN]));
     Ok(())
 }
+
+static DROPPED_HOST_SEEN: Seen = Seen::new();
+static DROPPED_HOST: Poster = Poster {
+    seen: &DROPPED_HOST_SEEN,
+    at_prepare: AtPrepare::Nothing,
+};
+static P_DROPPED_HOST: PresentModule = present("bg_dropped_host", &[], &DROPPED_HOST);
+
+/// A host dropped without its stop cancels the works still running: a work that would go on for
+/// ever reads its cancel and ends, its job lets the board go, and the module is handed nothing
+/// (`core.md` amendment 88 point 5; faute posée : the close that only drops the ends waiting; the
+/// work runs on and holds the board).
+#[test]
+fn a_host_dropped_cancels_its_works_running() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_DROPPED_HOST], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    assert!(rest(&mut host, &mut ctx));
+    let opener = DROPPED_HOST_SEEN.opener.take()?;
+    opener.spawn_background(
+        Box::new(Waits {
+            gate: gate(),
+            value: 1,
+        }),
+        giving_way(JobPriority::Normal),
+    )?;
+    assert!(until(|| in_flight(&commands, "bg_dropped_host") == 1));
+    drop((opener, commands));
+    // Dropped without its stop: its works are cancelled, none handed.
+    assert!(
+        closed(host),
+        "a work running held the board of a host dropped"
+    );
+    assert_eq!(DROPPED_HOST_SEEN.handed(), 0);
+    scheduler.stop();
+    Ok(())
+}

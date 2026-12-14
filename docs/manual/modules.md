@@ -204,7 +204,11 @@ The work is its own result: you take it back in its type, without a copy.
 - **A work in steps or in one piece.** A work that gives way returns `Continue` when
   `should_yield` says so, and goes on at its next step from where it stopped. A calculation that
   cannot be cut is declared `indivisible`: it does everything in one step, and the engine plays
-  it only on its workers of service, never on a worker of the image.
+  it only on its workers of service, never on a worker of the image. When the engine runs
+  without workers of service (`task.service_workers = 0`), the thread of the conductor plays
+  it, between two runs of the image only. If the runs overlap without a gap, the step can wait
+  without end: `module.background.list` shows it `queued`, its age growing. A step already
+  begun when a run opens can delay the next image until it ends.
 - **Priority.** `Interactive` when a person waits for its end, `Normal` otherwise, `Background`
   for a work that may pause when the machine saves energy or heats. `blocking` for a work that
   reads or writes files.

@@ -181,9 +181,10 @@ struct Hosted {
     due: Option<Nanos>,
     /// The life whose due given already passed was said in the journal: once per life.
     past_due_said: u32,
-    /// A life that ended whose works of the background left a case a list or a cancel held: its
-    /// end is tried again at the next pass (`core.md` amendment 88 point 3).
-    works_left: Option<u32>,
+    /// Whether the end of a life left a case of its works of the background that a list or a
+    /// cancel held: the ends of every life but the living one are tried again at the next pass
+    /// (`core.md` amendment 88 point 3).
+    works_left: bool,
 }
 
 /// What the host took of the request of one place of the reserve: the use of the place, the word
@@ -410,7 +411,7 @@ impl ModuleHost {
                 offer_list: None,
                 due: None,
                 past_due_said: 0,
-                works_left: None,
+                works_left: false,
             });
         }
         check_names(&modules)?;
@@ -1377,7 +1378,8 @@ mod test_kit {
             switch_requests_per_module: 4,
             switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(63),
             blocked_reasons_kept: 16,
-            background_per_module: NonZeroUsize::MIN.saturating_add(15),
+            // The one copy of the default the facade declares, which its test keeps equal.
+            background_per_module: crate::test_support::host_values(1).background_per_module,
         }
     }
 

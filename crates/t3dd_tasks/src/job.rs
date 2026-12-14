@@ -94,13 +94,15 @@ pub struct JobTraits {
     /// `task.service.max_blocking` at once.
     pub blocking: bool,
     /// Its step does not give way (it never reads `should_yield`): a calculation of one piece,
-    /// such as a library that cannot be cut. Its steps go to the band `Deferred`, which only
-    /// the service family takes — never to the shelf of steps nor to a frame worker; without a
-    /// worker of service, the attached participant takes it only while no run of a frame band
-    /// is open. `Interactive`, it goes to the waited workers first, as any job a person waits
-    /// for, and to the band `Deferred` without one. Its step is not counted against the budget
-    /// of a step (`task.step_overran`), which guards the frame workers only (`ordonnanceur.md`
-    /// amendment 70).
+    /// such as a library that cannot be cut. Its steps go to the shelf of the indivisible steps
+    /// of the band `Deferred`, which the workers of service take — never to the shelf of steps
+    /// nor to a frame worker; without a worker of service, an attached participant takes it only
+    /// while no run of a frame band is open, and a thread that waits on the service likewise.
+    /// `Interactive`, it goes to the waited workers first while one lives, as any job a person
+    /// waits for — and waited workers live only beside workers of service —, to the shelf of the
+    /// indivisible steps otherwise. Its step is not counted against the budget of a step
+    /// (`task.step_overran`), which guards the frame workers only (`ordonnanceur.md` amendments
+    /// 70 and 71, `core.md` amendment 88).
     pub indivisible: bool,
 }
 

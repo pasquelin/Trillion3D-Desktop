@@ -1523,3 +1523,21 @@ fn job_state_says_queued_and_paused() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// Without a worker of service no waited worker starts, however many are asked
+/// (`ordonnanceur.md` amendment 42): the promise « `Interactive`: the waited workers first » has
+/// no waited worker to keep there, and an indivisible step a person waits for goes to the shelf of
+/// the indivisible steps, which an attached participant takes between two runs (`core.md`
+/// amendment 88 point 1). The premise the routing stands on, kept.
+#[test]
+fn no_waited_worker_lives_without_a_worker_of_service() {
+    within(|| {
+        let mut config = SchedulerConfig::for_tests(1, 0);
+        config.waited_workers = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let counts = scheduler.worker_counts();
+        assert_eq!((counts.service, counts.waited), (0, 0));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

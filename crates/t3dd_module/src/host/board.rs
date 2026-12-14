@@ -829,22 +829,18 @@ impl ModuleBoard {
         true
     }
 
-    /// Ends the works of the background of the life `instance` of the module at `place`, after
-    /// its revocation and the emptying of the box of its facts (`docs/design/core.md` amendment
-    /// 86 point 6 (c)): each work of that life cancelled in the scheduler by `opener`, then the
-    /// ends waiting dropped caught, their cases given back. Never a wait: a case a list or a
-    /// cancel holds is left — whether one was: the host tries again at its next pass.
-    pub(crate) fn end_life_works(
-        &self,
-        place: usize,
-        instance: u32,
-        opener: Option<&TaskOpener>,
-    ) -> bool {
+    /// Ends the works of the background of every life of the module at `place` but its living
+    /// one, after the revocation of the life that ended and the emptying of the box of its facts
+    /// (`docs/design/core.md` amendment 86 point 6 (c)): each work of such a life cancelled in the
+    /// scheduler by `opener`, then their ends waiting dropped caught, their cases given back.
+    /// Never a wait: a case a list or a cancel holds is left — whether one was: the host tries
+    /// again at its next pass, which covers every life left at once.
+    pub(crate) fn end_life_works(&self, place: usize, opener: Option<&TaskOpener>) -> bool {
         let Some((entry, shelf)) = self.shelf(place) else {
             return false;
         };
-        shelf.end_life(
-            instance,
+        shelf.end_lives(
+            entry.living(),
             |job| {
                 if let Some(opener) = opener {
                     opener.cancel_job(job);
@@ -867,14 +863,23 @@ impl ModuleBoard {
         self.background_closed.load(Ordering::SeqCst)
     }
 
-    /// The host is gone: no end is handed any more. The flag raised, a barrier, then every end
-    /// waiting on every shelf dropped caught; an end pushed after, its pusher reads the flag
-    /// after its own barrier and drops it (`BackgroundShelf::push_end_unless_closed`): what a work holds never stays on the
-    /// board, even a handle that holds the board itself.
+    /// The host is gone: no end is handed any more. The flag raised, then each work still held
+    /// cancelled — its flag raised, its job cancelled in the scheduler —, so that a work running
+    /// ends soon after rather than run on; then, after a barrier, every end waiting on every
+    /// shelf dropped caught; an end pushed after, its pusher reads the flag after its own barrier
+    /// and drops it (`BackgroundShelf::push_end_unless_closed`): what a work holds never stays on
+    /// the board, even a handle that holds the board itself. The module is handed none of these
+    /// ends: no `background_done` after its host is gone (`core.md` amendment 88 point 5).
     pub(crate) fn close_background(&self) {
         self.background_closed.store(true, Ordering::SeqCst);
+        let tasks = self.tasks.get();
         for place in 0..self.entries.len() {
             if let Some((entry, shelf)) = self.shelf(place) {
+                shelf.cancel_all(|job| {
+                    if let Some(tasks) = tasks {
+                        tasks.cancel_job(job);
+                    }
+                });
                 shelf.drop_ends_after_close(|ended| self.drop_end(entry.name, ended));
             }
         }

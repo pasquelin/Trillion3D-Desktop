@@ -148,18 +148,19 @@ impl Seeker {
                     self.band(shared, Band::Service, false)
                         .or_else(|| self.band(shared, Band::Deferred, false))
                         .or_else(|| {
-                            // The shelf looked at first: almost always empty, it costs two
-                            // loads, never the read of the runs nor the barrier of a pop. A
-                            // thread that waits on the service (`capped` off) takes every band
-                            // of the service, workers of service or not, out of a run only.
+                            // The shelf looked at first: almost always empty, it costs one load,
+                            // never the read of the runs nor the barrier of a pop. A thread that
+                            // waits on the service (`capped` off) takes every band of the
+                            // service, workers of service or not, out of a run only.
+                            if shared.globals.is_empty(Shelf::Indivisible) {
+                                return None;
+                            }
                             let open = if capped {
                                 indivisible_open(shared)
                             } else {
                                 no_run_open(shared)
                             };
-                            (!shared.globals.is_empty(Shelf::Indivisible) && open)
-                                .then(|| self.shelf(shared, Shelf::Indivisible))
-                                .flatten()
+                            open.then(|| self.shelf(shared, Shelf::Indivisible)).flatten()
                         })
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                         // What was posted for the workers of service before they went

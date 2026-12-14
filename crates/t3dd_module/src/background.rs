@@ -669,23 +669,25 @@ impl<K: ShelfKit> Shelf<K> {
         })
     }
 
-    /// The end of the life `instance`, at node S3, never a wait: each case tried
-    /// (`try_lock`). Free, the work of that life it holds is cancelled. Held by a post (its word
+    /// The end of every life but `living` (0: none lives), at node S3, never a wait: each case
+    /// tried (`try_lock`). Free, the work of a life that ended it holds is cancelled — of the life
+    /// that just ended, or of one an earlier pass left —. Held by a post (its word
     /// `posting`, read once the try failed): passed — that post reads the life again after it
     /// wrote its handle, and cancels its own work. Held by a list or a cancel, the time of a copy
     /// or a comparison: left for the next pass. Then the ends waiting taken out, each case tried:
-    /// free, given back, its end to `drop_end`; held, the end put back for the next pass. Whether
-    /// something was left: the caller tries again at its next pass, until nothing is.
-    pub(crate) fn end_life(
+    /// free, given back, its end to `drop_end`; held, the end put back for the next pass; an end
+    /// of `living` put back for its pass. Whether something was left: the caller tries again at
+    /// its next pass, until nothing is — one pass for every life left, never one overwritten.
+    pub(crate) fn end_lives(
         &self,
-        instance: u32,
+        living: u32,
         mut cancel_job: impl FnMut(K::Job),
         mut drop_end: impl FnMut(Ended),
     ) -> bool {
         let mut left = false;
         for case in &*self.cases {
             let tried = case.held.try_with(|held| match held {
-                Some(work) if work.instance == instance => {
+                Some(work) if work.instance != living => {
                     case.cancelled.store(true, Ordering::Release);
                     Some(work.job)
                 }
@@ -705,20 +707,38 @@ impl<K: ShelfKit> Shelf<K> {
                 break;
             };
             let case = self.case_of(ended.case);
-            if case
-                .held
-                .try_with(|held| self.give_back(ended.case, case, held))
-                .is_some()
-            {
+            let given = ended.instance != living
+                && case
+                    .held
+                    .try_with(|held| self.give_back(ended.case, case, held))
+                    .is_some();
+            if given {
                 drop_end(ended);
             } else {
-                // Its case is taken until this end gives it back: a list or a cancel holds it.
+                // An end of the living life waits for its pass; another's case is taken until its
+                // end gives it back: a list or a cancel holds it.
+                left |= ended.instance != living;
                 let back = self.ended.push(ended).is_ok();
                 debug_assert!(back, "an end goes back to the place it left");
-                left = true;
             }
         }
         left
+    }
+
+    /// Cancels every work held, of any life — its flag raised under the lock of its case, its job
+    /// to `cancel_job` —: once the host is gone, out of every image (`ModuleHost::drop`).
+    pub(crate) fn cancel_all(&self, mut cancel_job: impl FnMut(K::Job)) {
+        for case in &*self.cases {
+            let job = case.held.with(|held| {
+                held.map(|work| {
+                    case.cancelled.store(true, Ordering::Release);
+                    work.job
+                })
+            });
+            if let Some(job) = job {
+                cancel_job(job);
+            }
+        }
     }
 
     /// Takes every end waiting out, each to `drop_end`, its case left taken: once the host is
@@ -753,13 +773,16 @@ impl<K: ShelfKit> Shelf<K> {
         self.drop_ends(drop_end);
     }
 
-    /// Each work held, under the lock of its case, a copy each, to `each` with its case.
+    /// Each work held, a copy each under the lock of its case, to `each` with its case. The lock
+    /// tried (`try_lock`), never waited for: a case a post, a cancel or node S3 holds at that
+    /// instant is not listed this time — a list never makes the end of a life wait, nor waits
+    /// itself (`core.md` amendment 88 point 3).
     pub(crate) fn each_held(&self, mut each: impl FnMut(u32, &Held<K::Job>, bool)) {
         for (at, case) in (0..).zip(&*self.cases) {
             let copy = case
                 .held
-                .with(|held| held.map(|work| (work, case.cancelled.load(Ordering::Acquire))));
-            if let Some((work, cancelled)) = copy {
+                .try_with(|held| held.map(|work| (work, case.cancelled.load(Ordering::Acquire))));
+            if let Some(Some((work, cancelled))) = copy {
                 each(at, &work, cancelled);
             }
         }

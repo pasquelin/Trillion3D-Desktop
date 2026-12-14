@@ -1246,21 +1246,18 @@ impl ModuleHost {
         true
     }
 
-    /// Tries again the end of the works of each life whose end left a case a list or a cancel
-    /// held (`end_life`): a walk of the modules present, in a pass with work only; the next lot
-    /// asked while one is still left.
+    /// Tries again the end of the works of the lives that ended, for each module whose end of a
+    /// life left a case a list or a cancel held (`end_lives`): a walk of the modules present, in a
+    /// pass with work only; the next lot asked while one is still left.
     fn end_lives_left(&mut self) {
         for place in 0..self.modules.len() {
-            let Some(instance) = self.modules[place].works_left else {
+            if !self.modules[place].works_left {
                 continue;
-            };
-            let left = self
-                .board
-                .end_life_works(place, instance, self.opener.as_ref());
+            }
+            let left = self.board.end_life_works(place, self.opener.as_ref());
+            self.modules[place].works_left = left;
             if left {
                 self.board.wake();
-            } else {
-                self.modules[place].works_left = None;
             }
         }
     }
@@ -2479,15 +2476,13 @@ impl ModuleHost {
         // Its works of the background, after the revocation and the box of its facts emptied:
         // each cancelled, the ends waiting dropped, their cases given back (amendment 86 point 6
         // (c)). Never a wait: what a list or a cancel held is tried again at the next pass.
-        if let Some(module) = self.modules.get(place) {
-            let instance = module.instance;
-            let left = self
-                .board
-                .end_life_works(place, instance, self.opener.as_ref());
-            self.modules[place].works_left = left.then_some(instance);
-            if left {
-                self.board.wake();
-            }
+        // Every life left before is tried with it: none is ever overwritten.
+        let left = self.board.end_life_works(place, self.opener.as_ref());
+        if let Some(module) = self.modules.get_mut(place) {
+            module.works_left = left;
+        }
+        if left {
+            self.board.wake();
         }
         // The places of its offers go: a lease still out keeps its own, until it drops. The next
         // life starts as never blocked.
