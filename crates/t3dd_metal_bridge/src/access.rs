@@ -337,6 +337,15 @@ impl AccessTable {
         })
     }
 
+    /// The native queue that served the logical queue `queue`, plus one; zero for none yet; refused
+    /// past the four (`gpu.invalid_description`).
+    fn served(&self, queue: u8) -> Result<u8, BridgeError> {
+        self.queues
+            .get(usize::from(queue))
+            .map(|served| served.load(Ordering::Relaxed))
+            .ok_or(BridgeError::InvalidDescription)
+    }
+
     /// The bytes the table holds at most.
     fn bytes(&self) -> u64 {
         let words = (self.words.len() + self.saved_words.len()) * size_of::<AtomicU64>();
@@ -576,8 +585,9 @@ impl AccessHome {
 #[derive(Debug)]
 pub(crate) struct Judged<'t> {
     table: &'t AccessTable,
-    /// The logical queues of its passes, and the native queue that served them, plus one.
-    learned: [bool; LOGICAL_QUEUES],
+    /// The logical queues of its passes, one bit each, and the native queue that served them,
+    /// plus one.
+    learned: u8,
     native: u8,
 }
 
@@ -586,9 +596,9 @@ impl Judged<'_> {
     /// of its passes are known served by its native queue, and the token goes.
     pub(crate) fn commit(self, value: u64) {
         self.table.fill(value);
-        for (queue, learned) in self.table.queues.iter().zip(self.learned) {
-            if learned {
-                queue.store(self.native, Ordering::Relaxed);
+        for (queue, served) in self.table.queues.iter().enumerate() {
+            if self.learned & (1 << queue) != 0 {
+                served.store(self.native, Ordering::Relaxed);
             }
         }
         // `Drop` gives the token back; nothing is left to put back.
@@ -689,15 +699,11 @@ impl BridgeDevice {
         let served = u8::try_from(native + 1).map_err(|_| BridgeError::UnknownQueue)?;
         let mut judged = Judged {
             table,
-            learned: [false; LOGICAL_QUEUES],
+            learned: 0,
             native: served,
         };
         for wait in declared.waits {
-            let seen = table
-                .queues
-                .get(usize::from(wait.queue.0))
-                .ok_or(BridgeError::InvalidDescription)?
-                .load(Ordering::Relaxed);
+            let seen = table.served(wait.queue.0)?;
             let met = native_waits.iter().any(|native_wait| {
                 usize::from(seen) == native_wait.queue.index() + 1
                     && native_wait.value >= wait.value
@@ -711,11 +717,7 @@ impl BridgeDevice {
         table.serial.store(serial, Ordering::Relaxed);
         for (index, pass) in declared.passes.iter().enumerate() {
             let queue = pass.queue.0;
-            let seen = table
-                .queues
-                .get(usize::from(queue))
-                .ok_or(BridgeError::InvalidDescription)?
-                .load(Ordering::Relaxed);
+            let seen = table.served(queue)?;
             let empty_cut = pass
                 .cuts
                 .iter()
@@ -723,7 +725,7 @@ impl BridgeDevice {
             if (seen != 0 && seen != served) || empty_cut {
                 return Err(BridgeError::InvalidDescription);
             }
-            judged.learned[usize::from(queue)] = true;
+            judged.learned |= 1 << queue;
             let cut = JoinedCut::of(pass.cuts);
             // Every access of the pass judged against the state before it, nothing written yet.
             for (at, access) in pass.accesses.iter().enumerate() {
@@ -803,52 +805,42 @@ fn ordered(
     waits: &[WaitEntry],
 ) -> Result<(), LastAccess> {
     let (stages, accesses) = (access.stages.0, access.access.0);
-    // After a writer: the read after a write, and the write after a write with no reader since.
-    let after_writer = |writer: Writer| {
-        let held = if writer.queue == queue {
-            cut.covers(writer.stages, stages, Some((writer.access, accesses)))
+    // Ordered after `last`: by the cut on its queue, by a wait of the submission on another.
+    let after = |last: LastAccess| {
+        let held = if last.queue.0 == queue {
+            let written = last.write.then_some((last.access.0, accesses));
+            cut.covers(last.stages.0, stages, written)
         } else {
-            waited(waits, writer.queue, writer.value)
+            waited(waits, last.queue.0, last.value)
         };
-        if held {
-            Ok(())
-        } else {
-            Err(LastAccess {
+        if held { Ok(()) } else { Err(last) }
+    };
+    if !access.write || state.readers == 0 {
+        // A read is ordered after the last writer alone (two reads ask nothing), and so is a
+        // write that no read followed.
+        return state.writer.map_or(Ok(()), |writer| {
+            after(LastAccess {
                 queue: LogicalQueue(writer.queue),
                 value: writer.value,
                 stages: StageBits(writer.stages),
                 access: AccessBits(writer.access),
                 write: true,
             })
-        }
-    };
-    if !access.write || state.readers == 0 {
-        // A read is ordered after the last writer alone (two reads ask nothing), and so is a
-        // write that no read followed.
-        return state.writer.map_or(Ok(()), after_writer);
+        });
     }
     // A write after reads: ordered after each reading queue.
-    for reader in 0..LOGICAL_QUEUES as u8 {
-        if state.readers & (1 << reader) == 0 {
-            continue;
-        }
-        let (value, read_stages) = state.reads[usize::from(reader)];
-        let held = if reader == queue {
-            cut.covers(read_stages, stages, None)
-        } else {
-            waited(waits, reader, value)
-        };
-        if !held {
-            return Err(LastAccess {
+    (0..LOGICAL_QUEUES as u8)
+        .filter(|reader| state.readers & (1 << reader) != 0)
+        .try_for_each(|reader| {
+            let (value, read_stages) = state.reads[usize::from(reader)];
+            after(LastAccess {
                 queue: LogicalQueue(reader),
                 value,
                 stages: StageBits(read_stages),
                 access: AccessBits(0),
                 write: false,
-            });
-        }
-    }
-    Ok(())
+            })
+        })
 }
 
 /// Notes `access` of a pass of `queue` in `state`, with the value not yet known.

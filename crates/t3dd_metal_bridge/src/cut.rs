@@ -308,10 +308,9 @@ pub(crate) fn chain_waits() -> u64 {
 mod tests {
     use super::*;
     use crate::common::paths;
-    use crate::device::tests::open_on;
     use crate::encode::BufferFill;
     use crate::encode::tests::Stage;
-    use crate::memory::{BufferUsage, MemoryKind, TextureDesc, TextureFormat, TextureUsage};
+    use crate::memory::{MemoryKind, TextureDesc, TextureFormat, TextureUsage};
     use crate::queue::ApiPath;
     use crate::test_support::Must;
 
@@ -325,7 +324,7 @@ mod tests {
         /// The passes the batch opens.
         const PASSES: u64 = 3;
         for (_, api) in paths() {
-            let mut stage = Stage::over(open_on(api), BufferUsage::COPY_SOURCE);
+            let mut stage = Stage::new(api);
             let buffer = stage.buffer(64);
             let target = stage
                 .device()

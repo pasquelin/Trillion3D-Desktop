@@ -2766,7 +2766,7 @@ impl BridgeDevice {
     /// Submits `batches` as [`Self::submit`] says, `declared` judged first by the check of the
     /// declared accesses (§3.9, DEC-241; F18; amendment 62 lines 3 (f) and 4), before any native
     /// call: once the batches and the waits are checked, each access of each pass against the
-    /// record of its resource, refused by `gpu.cut_missing` (the pass, the resource) when neither
+    /// record of its resource, refused by `gpu.cut_missing` (the pass, the index of the access, the last access) when neither
     /// the cut at the border of its pass nor a wait of the submission orders it after the last
     /// one; the records written as they are judged, put back if the submission fails before its
     /// commit, and given the value signaled once it is committed. Nothing is judged for
@@ -3017,7 +3017,7 @@ pub(crate) mod tests {
     use crate::common::paths;
     use crate::cut::{Cut, PassStages};
     use crate::device::OpenedDevice;
-    use crate::device::tests::{open_on, send, wait_done};
+    use crate::device::tests::{open_on, send, send_declared, wait_done};
     use crate::memory::{BufferDesc, TextureDesc, TextureFormat};
     use crate::queue::ApiPath;
     use crate::readback::{ReadOutcome, ReadSlot};
@@ -3063,7 +3063,8 @@ pub(crate) mod tests {
     }
 
     impl Stage {
-        fn new(api: ApiPath) -> Self {
+        /// The bench of the path `api`, its ring a source of copies.
+        pub(crate) fn new(api: ApiPath) -> Self {
             Self::over(open_on(api), BufferUsage::COPY_SOURCE)
         }
 
@@ -3185,14 +3186,9 @@ pub(crate) mod tests {
         /// parts back to the pool.
         pub(crate) fn run_declared(&mut self, batch: NativeBatch, declared: &SubmitEntry<'_>) {
             let queue = batch.queue();
-            let mut batches = vec![batch];
-            let mut spent = Vec::with_capacity(1);
-            let value = self
-                .device()
-                .submit_declared(&mut batches, &[], declared, &mut spent)
-                .must();
-            wait_done(&self.opened, queue, value);
-            self.pool.recycle(spent.pop().must()).must();
+            let sent = send_declared(&self.opened.device, batch, &[], declared);
+            wait_done(&self.opened, queue, sent.value);
+            self.pool.recycle(sent.spent).must();
         }
 
         /// The bytes of `slot`, written by a batch the GPU is done with; the slot is free again.

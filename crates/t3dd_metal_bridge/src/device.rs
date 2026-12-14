@@ -1460,9 +1460,21 @@ pub(crate) mod tests {
 
     /// Submits one batch with `waits`, for the tests that need no list.
     pub(crate) fn send(device: &BridgeDevice, batch: NativeBatch, waits: &[NativeWait]) -> Sent {
+        send_declared(device, batch, waits, &crate::access::SubmitEntry::NONE)
+    }
+
+    /// Submits one batch with `waits` and what it `declared`, for the tests that need no list.
+    pub(crate) fn send_declared(
+        device: &BridgeDevice,
+        batch: NativeBatch,
+        waits: &[NativeWait],
+        declared: &crate::access::SubmitEntry<'_>,
+    ) -> Sent {
         let mut batches = vec![batch];
         let mut spent = Vec::with_capacity(1);
-        let value = device.submit(&mut batches, waits, &mut spent).must();
+        let value = device
+            .submit_declared(&mut batches, waits, declared, &mut spent)
+            .must();
         Sent {
             value,
             spent: spent.pop().must(),
