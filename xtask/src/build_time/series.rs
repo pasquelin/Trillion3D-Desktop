@@ -642,7 +642,9 @@ mod tests {
     }
 
     fn status(result: &Result<PathBuf>) -> u8 {
-        result.as_ref().map_or_else(Error::exit_status, |_| 0)
+        result
+            .as_ref()
+            .map_or_else(Error::exit_status, |_| exit_status::DONE)
     }
 
     fn refused_for(result: &Result<PathBuf>, why: &str) -> bool {
@@ -659,7 +661,7 @@ mod tests {
 
         // 0: measured, its two files written.
         let written = run_in(&asked, &workspace, &tools, &cargo);
-        assert_eq!(status(&written), 0, "{written:?}");
+        assert_eq!(status(&written), exit_status::DONE, "{written:?}");
         let result = json_of(&results.path().join("moteur-no-change.json"))?;
         // The file written, as the system resolves the folder of the results.
         assert!(
@@ -798,7 +800,12 @@ mod tests {
             let mut asked = series(measure.name(), measure, results.path())?;
             asked.trial = true;
             let written = run_in(&asked, &workspace, &tools, &cargo);
-            assert_eq!(status(&written), 0, "{}: {written:?}", measure.name());
+            assert_eq!(
+                status(&written),
+                exit_status::DONE,
+                "{}: {written:?}",
+                measure.name()
+            );
             let result = json_of(&results.path().join(format!("{}.json", measure.name())))?;
             assert_eq!(result["trial"], true, "{}", measure.name());
             assert_eq!(result["result"]["measure"], measure.name());

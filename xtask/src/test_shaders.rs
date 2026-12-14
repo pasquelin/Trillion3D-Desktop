@@ -885,18 +885,23 @@ fn sweep_beside_package(folder: &Path) {
     }
 }
 
+/// The file of the lock of the package `folder`, beside it: `<package>.lock`.
+fn lock_path(folder: &Path) -> PathBuf {
+    let mut name = folder
+        .file_name()
+        .unwrap_or(OsStr::new(LOCK_SUFFIX))
+        .to_owned();
+    name.push(format!(".{LOCK_SUFFIX}"));
+    folder.with_file_name(name)
+}
+
 /// The lock of the package `folder`, held until the file it gives back goes: a file beside it,
 /// `<package>.lock`, locked whole by the system, so that two seals never read, sweep, make or put
 /// the package in place at once. The second waits, then finds the package the first made.
 fn lock_package(folder: &Path) -> Result<fs::File> {
     let parent = folder.parent().unwrap_or(folder);
     fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
-    let mut name = folder
-        .file_name()
-        .unwrap_or(OsStr::new(LOCK_SUFFIX))
-        .to_owned();
-    name.push(format!(".{LOCK_SUFFIX}"));
-    let path = folder.with_file_name(name);
+    let path = lock_path(folder);
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1200,10 +1205,10 @@ mod tests {
         );
         let mut beside = names(&root.join(DEFAULT_BUILD_FOLDER))?;
         beside.sort();
-        let lock = format!("{PACKAGE_FOLDER}.{}", super::LOCK_SUFFIX);
+        let lock = super::lock_path(Path::new(PACKAGE_FOLDER));
         assert_eq!(
             beside,
-            [PACKAGE_FOLDER, lock.as_str()],
+            [Path::new(PACKAGE_FOLDER).as_os_str(), lock.as_os_str()],
             "the old package is removed"
         );
         Ok(())
@@ -1555,7 +1560,8 @@ mod tests {
         drop(lock);
         let mut left = names(folder.path()).unwrap_or_else(|error| panic!("{error}"));
         left.sort();
-        assert_eq!(left, ["other", "test-shaders.lock"]);
+        let lock = super::lock_path(Path::new("test-shaders"));
+        assert_eq!(left, [std::ffi::OsStr::new("other"), lock.as_os_str()]);
     }
 
     /// The signed table has the form its reader reads, and its signature verifies under the key

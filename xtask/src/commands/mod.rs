@@ -415,30 +415,16 @@ fn call_source() -> CallSource {
     )
 }
 
-/// The exit status of an envelope (docs/design/commandes.md §3.12.1).
-pub fn exit_status(envelope: &Envelope) -> u8 {
+/// The exit status of an envelope (docs/design/commandes.md §3.12.1). A call of the tool runs to
+/// its end before it answers: an answer still pending is a failure here, where the terminal reads
+/// it as a job accepted.
+pub fn envelope_status(envelope: &Envelope) -> u8 {
     match envelope.status {
         Status::Done | Status::Unchanged => exit_status::DONE,
         Status::Pending => exit_status::FAILED,
-        Status::Failed => match envelope.error_code() {
-            Some(code) if code == codes::INVALID_ARGUMENTS || code == codes::UNKNOWN_COMMAND => {
-                exit_status::USAGE
-            }
-            Some(code)
-                if [
-                    codes::PERMISSION_DENIED,
-                    codes::NEEDS_CONFIRMATION,
-                    codes::UNAVAILABLE,
-                    codes::UNSUPPORTED_IN_MODE,
-                    codes::MODULE_OFF,
-                    codes::MODULE_ABSENT,
-                ]
-                .contains(&code) =>
-            {
-                exit_status::REFUSED
-            }
-            _ => exit_status::FAILED,
-        },
+        Status::Failed => envelope.error_code().map_or(exit_status::FAILED, |code| {
+            codes::failure_exit_status(code.as_str())
+        }),
     }
 }
 
@@ -698,7 +684,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                     return exit_status::FAILED;
                 }
             };
-            let status = exit_status(&envelope);
+            let status = envelope_status(&envelope);
             // The error and the field are read in the envelope held here: never a text written
             // then read again, nothing built for them.
             if status != 0 {
