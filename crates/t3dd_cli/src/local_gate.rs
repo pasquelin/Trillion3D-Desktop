@@ -48,6 +48,16 @@ impl Shared {
         drop(state);
         self.told.notify_all();
     }
+
+    /// Counts a wake of the registry — an answer came to a source, or an event of a topic a
+    /// source follows — and tells every call that waits, and the pause of the terminal.
+    fn wake_by_the_registry(&self) {
+        let mut state = locked(&self.state);
+        state.wakes = state.wakes.wrapping_add(1);
+        state.registry_wakes = state.registry_wakes.wrapping_add(1);
+        drop(state);
+        self.told.notify_all();
+    }
 }
 
 /// The calls that wait, and what wakes them.
@@ -56,6 +66,9 @@ struct WaitState {
     /// Raised at each wake: a call that read it before looking sleeps only while it has not
     /// moved.
     wakes: u64,
+    /// Raised at each wake of the registry alone (`WakeTheCalls`), never when a call gives its
+    /// source back: what the pause of the terminal waits for ([`LocalGate::pause`]).
+    registry_wakes: u64,
     /// Closed: every call answered `link.interrupted`.
     closed: bool,
     /// The answer of each call that waits, once it came.
@@ -67,7 +80,7 @@ struct WakeTheCalls(Arc<Shared>);
 
 impl ServiceWaker for WakeTheCalls {
     fn wake(&self) {
-        self.0.wake();
+        self.0.wake_by_the_registry();
     }
 }
 
@@ -362,17 +375,31 @@ impl LocalGate {
         }
     }
 
-    /// Waits until an answer comes to a source of the gate, or a source is given back, `most` at
-    /// most: what the terminal waits for between two calls of `job.wait` or `event.read` to the
-    /// tool's registry, which a local source answers at once (the end of a job comes to its
-    /// source, and wakes it), so that it never calls again in a loop without a pause.
-    pub(crate) fn pause(&self, most: Duration) {
+    /// What the terminal reads before a call of `job.wait` or `event.read` to the tool's registry,
+    /// which a local source answers at once, and gives to [`Self::pause`] after it: the count of
+    /// the wakes of the registry, read first; then the queue of each source no call holds, so
+    /// that the wake of each source is asked again (the registry wakes a local source once
+    /// between two reads of its queue). A wake that comes after this read — the end of a job, an
+    /// event of a topic a source follows — ends the pause that follows, however early it came.
+    pub(crate) fn wakes_seen(&self) -> u64 {
+        let seen = locked(&self.shared.state).registry_wakes;
+        self.read_the_queues();
+        seen
+    }
+
+    /// Waits until the registry wakes a source of the gate after `seen` ([`Self::wakes_seen`],
+    /// read before the call), `most` at most, or the gate is closed: what the terminal waits for
+    /// between two calls of `job.wait` or `event.read` to the tool's registry, so that it never
+    /// calls again in a loop without a pause, and no wake is lost between the call and the
+    /// pause. A source given back is no wake here: every call gives its own back.
+    pub(crate) fn pause(&self, seen: u64, most: Duration) {
         let state = locked(&self.shared.state);
-        let seen = state.wakes;
         let _waited = self
             .shared
             .told
-            .wait_timeout_while(state, most, |state| state.wakes == seen && !state.closed)
+            .wait_timeout_while(state, most, |state| {
+                state.registry_wakes == seen && !state.closed
+            })
             .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
 
@@ -426,11 +453,11 @@ impl LocalGate {
 
 /// Fixed (format): the commands that settle a confirmation, and the field of their token, as the
 /// error of `needs_confirmation` gives it in its details.
-const APPROVE: &str = "confirmation.approve";
+pub(crate) const APPROVE: &str = "confirmation.approve";
 /// See [`APPROVE`].
 const REJECT: &str = "confirmation.reject";
 /// See [`APPROVE`].
-const TOKEN_FIELD: &str = "token";
+pub(crate) const TOKEN_FIELD: &str = "token";
 /// Fixed (format): the fields of an envelope written that hold the details of its error.
 pub(crate) const ERROR_FIELD: &str = "error";
 /// See [`ERROR_FIELD`].
@@ -664,6 +691,86 @@ mod tests {
             String::from_utf8_lossy(&refused)
         );
         assert_ne!(read(&refused).1, "command.needs_confirmation");
+        Ok(())
+    }
+
+    /// The pause of the terminal ends at a wake of the registry that came after the count was read
+    /// before the call, even before the pause begins: none is lost; a source given back, which
+    /// every call gives, ends no pause.
+    #[test]
+    fn a_wake_between_the_call_and_the_pause_is_not_lost() -> Outcome {
+        use t3dd_base::test_support::TEST_WAIT_LIMIT;
+        use t3dd_base::{TickIndex, TrackId};
+        let registry = Arc::new(t3dd_command::test_support::test_registry(
+            &[&t3dd_command::CORE_SET],
+            Vec::new(),
+        )?);
+        let mut sorter = registry.event_sorter().ok_or("the sorter")?;
+        let topic = registry.topic("job.finished").ok_or("the topic")?;
+        let gate = LocalGate::open(
+            Arc::clone(&registry),
+            CallOrigin::Local,
+            Arc::new(Grants::interface),
+            (AuthorKind::Person, 0),
+            1,
+        )?;
+        let followed = gate.call(&HostCall::new(
+            t3dd_command::EVENT_SUBSCRIBE,
+            r#"{"topics":["job.finished"]}"#,
+        ));
+        assert_eq!(
+            read(&followed).0,
+            "done",
+            "{}",
+            String::from_utf8_lossy(&followed)
+        );
+        // A call that gives its source back, and nothing of the registry: the pause runs out.
+        let seen = gate.wakes_seen();
+        let _listed = gate.call(&HostCall::new("command.list", "{}"));
+        let short = Duration::from_millis(20);
+        let started = std::time::Instant::now();
+        gate.pause(seen, short);
+        assert!(
+            started.elapsed() >= short,
+            "a source given back ended the pause"
+        );
+        // An event sorted after the count was read, before the pause: the pause ends at once.
+        let seen = gate.wakes_seen();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                registry.emit(
+                    topic,
+                    TrackId::MAIN,
+                    TickIndex(0),
+                    InvocationId::NONE,
+                    [0; 6],
+                );
+                registry.sort_events(&mut sorter);
+            });
+        });
+        let started = std::time::Instant::now();
+        gate.pause(seen, TEST_WAIT_LIMIT * 10);
+        assert!(started.elapsed() < TEST_WAIT_LIMIT, "the wake was lost");
+        // Its wake asked again by the next count: a second event ends the next pause too.
+        let seen = gate.wakes_seen();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                registry.emit(
+                    topic,
+                    TrackId::MAIN,
+                    TickIndex(0),
+                    InvocationId::NONE,
+                    [0; 6],
+                );
+                registry.sort_events(&mut sorter);
+            });
+        });
+        let started = std::time::Instant::now();
+        gate.pause(seen, TEST_WAIT_LIMIT * 10);
+        assert!(
+            started.elapsed() < TEST_WAIT_LIMIT,
+            "the second wake was lost"
+        );
         Ok(())
     }
 }

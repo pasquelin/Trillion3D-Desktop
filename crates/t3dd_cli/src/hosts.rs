@@ -198,8 +198,9 @@ impl LaunchedHost {
 }
 
 /// Stops `child` and its group (Unix: the group the child leads, while the child is not reaped,
-/// so that its number aims at no other process), then reaps it.
-fn stop_tree(child: &mut Child) {
+/// so that its number aims at no other process), then reaps it: its status, when the system gave
+/// it.
+fn stop_tree(child: &mut Child) -> Option<std::process::ExitStatus> {
     #[cfg(unix)]
     {
         // `ESRCH`, no one left in the group, changes nothing: the child is reaped below.
@@ -209,7 +210,26 @@ fn stop_tree(child: &mut Child) {
         );
     }
     let _stopped = child.kill();
-    let _awaited = child.wait();
+    child.wait().ok()
+}
+
+/// Whether `child` ended. Under Unix it is not reaped: its number, and the number of the group it
+/// leads, stay its own until [`stop_tree`] stops that group and reaps it. Elsewhere, where no
+/// group outlives it, it is reaped here when it ended.
+fn ended(child: &mut Child) -> bool {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        matches!(
+            waitid(
+                WaitId::Pid(Pid::from_child(child)),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            ),
+            Ok(Some(_))
+        )
+    }
+    #[cfg(not(unix))]
+    matches!(child.try_wait(), Ok(Some(_)))
 }
 
 /// Whether the process `pid` of an announcement is the host `child` launched: the child itself,
@@ -351,12 +371,15 @@ impl Launching {
                 announcement: host.announcement,
             }));
         }
-        if let Some(Ok(Some(status))) = self.child.as_mut().map(Child::try_wait) {
-            self.child = None;
-            return Err(not_launched(
-                &self.shown,
-                format!("it ended before it announced itself ({status})"),
-            ));
+        if let Some(mut child) = self.child.take_if(ended) {
+            // A launcher that ended may leave the host it started in its group: the group is
+            // stopped, the child not reaped yet keeping its number, then the child is reaped.
+            let status = stop_tree(&mut child);
+            let why = status.map_or_else(
+                || "it ended before it announced itself".to_owned(),
+                |status| format!("it ended before it announced itself ({status})"),
+            );
+            return Err(not_launched(&self.shown, why));
         }
         if self.started.elapsed() >= self.wait {
             self.stop();
@@ -613,6 +636,50 @@ mod tests {
             gone,
             "the host still answers once its launcher's group is stopped"
         );
+        Ok(())
+    }
+
+    /// A launcher that ends before the host announced itself, leaving a child in its group, is
+    /// refused, and its group stopped: the child it left does not live after (B5).
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_ended_before_the_announcement_leaves_no_child() -> Outcome {
+        use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+        let folder = TestFolder::new("cli-host-launcher-ended");
+        let left = folder.path().join("left.pid");
+        let words = [
+            OsString::from("-c"),
+            // A child left in the group of the shell, its number written, then the shell ends.
+            OsString::from(r#"sleep 600 & echo $! > "$0"; exit 0"#),
+            left.clone().into_os_string(),
+        ];
+        let refused = launch_host(
+            Path::new("/bin/sh"),
+            &words,
+            folder.path(),
+            TEST_WAIT_LIMIT,
+            Duration::from_millis(1),
+        );
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.code() == HOST_UNREACHABLE),
+            "{refused:?}"
+        );
+        let pid = std::fs::read_to_string(&left)?
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .ok_or("the number of the child left")?;
+        let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
+            rustix::process::test_kill_process(pid).is_err()
+        });
+        if !gone {
+            // Never left behind by the test itself.
+            let _stopped = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        assert!(gone, "the child the launcher left still lives");
         Ok(())
     }
 }

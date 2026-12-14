@@ -1447,8 +1447,10 @@ mod tests {
 
     /// The game of the workspace is read through the tool: built, launched without a window in
     /// folders of its own, asked `setting.coverage.check` by `t3dd`, then stopped, its folders
-    /// removed; the point passes, and gives the constants its declarations name.
+    /// removed; the point passes, and gives the constants its declarations name. It builds and
+    /// launches a game: run by the step settings-coverage, never by the suite.
     #[test]
+    #[ignore = "run by the settings-coverage step: builds and launches the game of the workspace"]
     fn the_game_is_read_through_the_tool_and_nothing_is_left() -> Result<()> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let point = point_of(&root, &[super::DEFAULT_GAME])?;

@@ -27,6 +27,9 @@ pub(crate) struct ToolContext {
     /// The private folder where the hosts announce themselves (`link.socket_dir`); `None` when
     /// the system gives none.
     pub(crate) private_dir: Option<PathBuf>,
+    /// The words of the command line of the tool that chose that folder (`--project`, `--fact
+    /// os.user_runtime_dir=…`): given again to a client of MCP (`mcp.get_client_config`).
+    pub(crate) private_folder_words: Vec<String>,
     /// `cli.*`, as the registry published it last.
     pub(crate) cli: Mutex<CliSettings>,
     /// `utcp.*`, as the registry published it last.
@@ -416,8 +419,10 @@ pub(crate) mod tool_commands {
         let context = context()?;
         let (wait, look) = context.launch_wait_and_look();
         if ctx.is_cancelled() {
-            // Its state goes with the job: the launch given up stops the program it launched.
-            return Ok(JobStep::Done);
+            // Never `Done`, which would end the job finished: the scheduler, which reads the
+            // cancellation before the next step, ends it cancelled, and its state goes with it —
+            // the launch given up stops the program it launched.
+            return Ok(JobStep::Continue);
         }
         let launching = ctx.state(|_| {
             let dir = private_dir(context)?;
@@ -644,7 +649,19 @@ pub(crate) mod tool_commands {
             drop(started);
             return unchanged(out);
         }
+        // Announced under the lock of the server: a client that finds it finds it on for
+        // `http.status`, and `http.disable` stops it.
+        let announced = started.announce();
         *running = Some(started);
+        if let Err(error) = announced {
+            *running = None;
+            drop(running);
+            return Err(refusal_of(
+                codes::IO_FAILED,
+                &NOT_STARTED,
+                vec![("why", error.to_string())],
+            ));
+        }
         drop(running);
         *out = http_state(context);
         Ok(Applied::Done)
@@ -677,6 +694,8 @@ pub(crate) mod tool_commands {
         let endpoints = locked(&context.utcp).endpoints(None, None)?;
         let program = endpoints.program().to_owned();
         let mut words = vec![crate::entry::MCP.to_owned()];
+        // The same private folder as this tool's: the client reaches the same hosts.
+        words.extend(context.private_folder_words.iter().cloned());
         if let Some(pid) = locked(&context.host)
             .upgrade()
             .and_then(|host| host.remote().map(|remote| remote.announcement().pid))

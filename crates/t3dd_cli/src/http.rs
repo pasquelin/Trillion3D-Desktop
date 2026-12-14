@@ -145,6 +145,8 @@ pub(crate) struct HttpRunning {
     shared: Arc<Shared>,
     /// Its announcement and the file of its token, removed when it stops.
     files: Vec<PathBuf>,
+    /// Its announcement and what it says, written by [`HttpRunning::announce`].
+    announcement: (PathBuf, String),
 }
 
 impl std::fmt::Debug for HttpRunning {
@@ -159,6 +161,16 @@ impl HttpRunning {
     /// Its address.
     pub(crate) fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Writes its announcement, last: its clients find it from now on.
+    ///
+    /// # Errors
+    ///
+    /// The announcement could not be written in the private folder.
+    pub(crate) fn announce(&self) -> io::Result<()> {
+        let (file, said) = &self.announcement;
+        write_by_rename(file, said.as_bytes(), true)
     }
 
     /// What it serves.
@@ -203,7 +215,9 @@ fn make_private_folder(dir: &Path) -> io::Result<()> {
 }
 
 /// Starts the server of `gate` on the port `port` of `127.0.0.1` (0: one the system gives), its
-/// token and then its announcement written in `dir`, last, once it listens.
+/// token written in `dir` once it listens; its announcement waits for [`HttpRunning::announce`],
+/// once the tool holds it as its server, so that no client finds it before `http.status` and
+/// `http.disable` do.
 pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<HttpRunning> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let address = listener.local_addr()?;
@@ -223,6 +237,15 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
         gate: Arc::clone(&gate),
         shared: Arc::clone(&shared),
         files: vec![announcement.clone(), token_file.clone()],
+        announcement: (
+            announcement,
+            serde_json::json!({
+                "pid": std::process::id(),
+                "address": address.to_string(),
+                "token_file": token_file.to_string_lossy(),
+            })
+            .to_string(),
+        ),
     };
     let served_token = Arc::new(token);
     let served = Served {
@@ -240,12 +263,6 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
         })?;
     make_private_folder(dir)?;
     write_by_rename(&token_file, served_token.to_text().as_bytes(), true)?;
-    let text = serde_json::json!({
-        "pid": std::process::id(),
-        "address": address.to_string(),
-        "token_file": token_file.to_string_lossy(),
-    });
-    write_by_rename(&announcement, text.to_string().as_bytes(), true)?;
     Ok(running)
 }
 
@@ -849,5 +866,60 @@ mod tests {
         assert_eq!(dry_run_of(Some("x=1&dry_run=true")), None);
         assert_eq!(dry_run_of(Some("dry_run=yes")), None);
         assert_eq!(dry_run_of(Some("dry_run")), None);
+    }
+
+    /// A server started is not announced before the tool holds it: no client finds it before
+    /// `http.status` says it on, or before `http.disable` can stop it; announced, its
+    /// announcement says its address, and it goes with the server.
+    #[test]
+    fn a_server_is_announced_only_once_held() -> t3dd_base::test_support::Outcome {
+        use t3dd_command::{AuthorKind, CallOrigin, Grants};
+        let folder = t3dd_base::test_support::TestFolder::new("cli-http-announced");
+        let registry = Arc::new(t3dd_command::test_support::test_registry(
+            &[&t3dd_command::CORE_SET],
+            Vec::new(),
+        )?);
+        let local = Arc::new(crate::local_gate::LocalGate::open(
+            Arc::clone(&registry),
+            CallOrigin::Link,
+            Arc::new(|| Grants::NONE),
+            (AuthorKind::Agent, 1),
+            1,
+        )?);
+        let host = Arc::new(ToolHost::new(
+            Box::new(crate::local_gate::SharedGate(Arc::clone(&local))),
+            registry,
+            None,
+            None,
+            &crate::settings::CliSettings::default(),
+            None,
+        ));
+        let mcp = McpServer::new(
+            Box::new(crate::local_gate::SharedGate(Arc::clone(&host))),
+            McpSettings::default(),
+        );
+        let inbox = mcp.settings_inbox();
+        let gate = Arc::new(HttpGate {
+            host,
+            local,
+            mcp: Mutex::new(mcp),
+            inbox,
+            max_message_bytes: AtomicU64::new(0),
+            settings: Arc::new(Mutex::new(HttpSettings::default())),
+            blocking_threads: 1,
+        });
+        let dir = folder.path().join("t3dd");
+        let running = start(gate, 0, &dir)?;
+        let announcement = dir.join(format!(
+            "{TOOL_FILE_PREFIX}{}{ANNOUNCEMENT_SUFFIX}",
+            std::process::id()
+        ));
+        assert!(!announcement.exists(), "announced before it is held");
+        running.announce()?;
+        let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&announcement)?)?;
+        assert_eq!(said["address"], running.address().to_string(), "{said}");
+        drop(running);
+        assert!(!announcement.exists(), "its announcement outlives it");
+        Ok(())
     }
 }

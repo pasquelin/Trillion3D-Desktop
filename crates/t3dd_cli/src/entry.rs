@@ -14,15 +14,15 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
 use std::time::Instant;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallSource, CommandError, Grants, JobState, Registry, ServiceWaker,
-    Status, WrittenEnvelope,
+    AuthorKind, CallOrigin, CallSource, CommandError, EVENT_SUBSCRIBE, Grants, JobState, Registry,
+    ServiceWaker, Status, WrittenEnvelope,
 };
 use t3dd_engine::{
     HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
@@ -66,7 +66,7 @@ pub(crate) struct HostFlag {
 pub(crate) static HOST_FLAGS: &[HostFlag] = &[
     HostFlag {
         id: "t3dd:project",
-        name: "project",
+        name: PROJECT_FLAG,
         value: "FOLDER",
         help: "The folder of the project",
     },
@@ -95,6 +95,46 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
         help: "A fact given (development)",
     },
 ];
+
+/// Fixed (structure): the argument of the facade that names the folder of the project, without its
+/// dashes.
+const PROJECT_FLAG: &str = "project";
+
+/// The words among `taken`, the words of the facade, that choose the private folder where the
+/// hosts announce themselves: `--project`, and the fact of the folder of run of the person
+/// (`--fact os.user_runtime_dir=…`), inline or not, in their order — what a client of MCP gives
+/// the tool to reach the hosts this tool reaches.
+pub(crate) fn private_folder_words(taken: &[String]) -> Vec<String> {
+    use t3dd_settings::fact_names::USER_RUNTIME_DIR;
+    let project = format!("--{PROJECT_FLAG}");
+    let runtime = format!("{USER_RUNTIME_DIR}=");
+    let mut chosen = Vec::new();
+    let mut words = taken.iter().peekable();
+    while let Some(word) = words.next() {
+        let inline = word
+            .strip_prefix(&project)
+            .is_some_and(|rest| rest.starts_with('='))
+            || word
+                .strip_prefix(FACT_FLAG)
+                .and_then(|rest| rest.strip_prefix('='))
+                .is_some_and(|fact| fact.starts_with(&runtime));
+        if inline {
+            chosen.push(word.clone());
+            continue;
+        }
+        let value = if *word == project {
+            words.next()
+        } else if word == FACT_FLAG {
+            words.next_if(|fact| fact.starts_with(&runtime))
+        } else {
+            None
+        };
+        if let Some(value) = value {
+            chosen.extend([word.clone(), value.clone()]);
+        }
+    }
+    chosen
+}
 
 /// Fixed (structure): the entry point that keeps the tool alive as a server.
 const SERVE: &str = "serve";
@@ -515,6 +555,7 @@ fn serve(served: &ServedBy, words: &[OsString], mode: Mode) -> u8 {
     let http: HttpSettings = resolved(served, HttpSettings::DECL);
     let context = CONTEXT.get_or_init(|| ToolContext {
         private_dir: link.socket_dir(),
+        private_folder_words: private_folder_words(&host_arguments(words).unwrap_or_default()),
         cli: Mutex::new(cli.clone()),
         utcp: Mutex::new(resolved(served, UtcpSettings::DECL)),
         http_settings: Arc::new(Mutex::new(http.clone())),
@@ -825,33 +866,105 @@ const QUESTION: &str = "confirm? [y/N] ";
 /// Fixed (format): the answers of a person that approve a confirmation, any case.
 const YES: [&str; 2] = ["y", "yes"];
 
+/// What the terminal hears while it waits for a person to answer a confirmation: the line read
+/// from the standard input, nothing read, or the stop of the tool.
+enum Heard {
+    /// The line the person wrote.
+    Line(String),
+    /// The standard input ended or failed: no answer.
+    Nothing,
+    /// The tool stops (a stop signal): its gate is closed already.
+    Stopped,
+}
+
 /// The decision of a person at the terminal on the confirmation `asked` (`needs_confirmation`,
-/// its message and its plan): asked on the error stream and read from the standard input when
-/// both are a terminal (§3.9.2); `None` otherwise — no one to ask.
-fn ask_a_person(asked: &serde_json::Value) -> Option<bool> {
+/// its message and its plan): asked on the error stream when the standard input and the error
+/// stream are a terminal (§3.9.2), its answer read on a thread of its own and told by `said`,
+/// whose first word `heard` waits for — a stop signal tells it too; `None` otherwise: no one to
+/// ask.
+fn ask_a_person(
+    asked: &serde_json::Value,
+    said: &mpsc::Sender<Heard>,
+    heard: &mpsc::Receiver<Heard>,
+) -> Option<bool> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return None;
     }
     let error = &asked[crate::local_gate::ERROR_FIELD];
-    let mut said = io::stderr().lock();
+    let mut question = io::stderr().lock();
     let _told = writeln!(
-        said,
+        question,
         "{}\nplan: {}",
         error["message"].as_str().unwrap_or_default(),
         error[crate::local_gate::DETAILS_FIELD]["plan"]
             .as_str()
             .unwrap_or_default()
     )
-    .and_then(|()| write!(said, "{QUESTION}"))
-    .and_then(|()| said.flush());
-    drop(said);
-    let mut line = String::new();
-    io::stdin().read_line(&mut line).ok()?;
-    Some(YES.contains(&line.trim().to_ascii_lowercase().as_str()))
+    .and_then(|()| write!(question, "{QUESTION}"))
+    .and_then(|()| question.flush());
+    drop(question);
+    let reader = said.clone();
+    let reading = std::thread::Builder::new()
+        .name(ANSWER_THREAD.to_owned())
+        .spawn(move || {
+            let mut line = String::new();
+            let read = match io::stdin().read_line(&mut line) {
+                Ok(0) | Err(_) => Heard::Nothing,
+                Ok(_) => Heard::Line(line),
+            };
+            let _told = reader.send(read);
+        });
+    if reading.is_err() {
+        return None;
+    }
+    decision_of(heard)
 }
 
-/// Fixed (format): what the terminal says when no person can confirm a call.
+/// The decision `heard` brings first: the line of a person, read as a yes or a no; `None` for no
+/// answer; `Some(false)` once the tool stops, whose gate, closed already, answers the refusal
+/// `link.interrupted`: the question is given up, and nothing waits for the person.
+fn decision_of(heard: &mpsc::Receiver<Heard>) -> Option<bool> {
+    match heard.recv() {
+        Ok(Heard::Line(line)) => Some(YES.contains(&line.trim().to_ascii_lowercase().as_str())),
+        Ok(Heard::Stopped) => Some(false),
+        Ok(Heard::Nothing) | Err(_) => None,
+    }
+}
+
+/// Fixed (format): the name of the thread that reads the answer of a person to a confirmation.
+const ANSWER_THREAD: &str = "t3dd-cli-answer";
+
+/// Fixed (format): what the terminal says when no person can confirm a call of the tool's
+/// registry.
 const NO_ONE_TO_ASK: &str = "this call waits for a person to confirm it, and no terminal is there to ask: run it from a terminal, which asks the question, or launch the tool with --grant <class> to grant its class";
+
+/// What the terminal says on its error stream of an answer `envelope` that waits for a person
+/// (`needs_confirmation`), `route` the registry that answered: the tool's asks the person at the
+/// terminal, so its answer says no one could be asked; a host keeps the call for a person to
+/// approve by its token, from a terminal attached to it (`attached`, its process). `None` for any
+/// other answer.
+fn confirmation_advice(route: Route, envelope: &[u8], attached: Option<u32>) -> Option<String> {
+    use crate::local_gate::{APPROVE, DETAILS_FIELD, ERROR_FIELD, TOKEN_FIELD};
+    let read: serde_json::Value = serde_json::from_slice(envelope).ok()?;
+    let error = &read[ERROR_FIELD];
+    if error["code"].as_str() != Some(t3dd_command::codes::NEEDS_CONFIRMATION.as_str()) {
+        return None;
+    }
+    let (Route::Host, Some(pid)) = (route, attached) else {
+        return Some(NO_ONE_TO_ASK.to_owned());
+    };
+    let token = error[DETAILS_FIELD][TOKEN_FIELD]
+        .as_str()
+        .unwrap_or_default();
+    // The words of the terminal for the approval (`confirm`), its shortcut.
+    let words = crate::terminal::SHORTCUTS
+        .iter()
+        .find(|shortcut| shortcut.command == APPROVE)
+        .map_or(APPROVE, |shortcut| shortcut.words);
+    Some(format!(
+        "this call waits for a person to confirm it on the host {pid}: confirm it from a terminal with {CLIENT_NAME} {words} {token} --{ATTACH} {pid}"
+    ))
+}
 
 /// One call of the terminal.
 fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolContext) -> u8 {
@@ -900,34 +1013,37 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
     let (closing, cutting) = (Arc::clone(&gate), Arc::clone(&host));
     let stopped = Arc::new(AtomicBool::new(false));
     let told = Arc::clone(&stopped);
+    // The answer of a person to a confirmation, read on a thread of its own: a stop signal gives
+    // the question up, once the gate is closed.
+    let (said, heard) = mpsc::channel();
+    let stop_said = said.clone();
     context.on_stop(Box::new(move || {
         told.store(true, Ordering::Release);
         closing.close();
         cutting.close();
+        let _told = stop_said.send(Heard::Stopped);
     }));
-    let pause = |route: Route| {
-        if route == Route::Tool {
-            gate.pause(std::time::Duration::from_millis(u64::from(
-                cli.longest_host_wait_ms(),
-            )));
-        }
-    };
+    let pause = ToolPause::new(&gate, &cli);
     let status = match cli_tree(catalog).try_get_matches_from(argv) {
         Ok(matches) => match follow_of(&matches) {
-            Some((topics, after)) => follow(&host, &topics, after, &cli, &stopped, &pause),
+            Some((topics, after)) => {
+                let following = Following {
+                    host: &host,
+                    pause: &pause,
+                    stopped: &stopped,
+                };
+                follow(&following, &topics, after, &cli, &mut io::stdout().lock())
+            }
             None => match call_of(&matches, catalog) {
                 Ok(Some(call)) => {
                     let asked_call = HostCall::new(&call.name, &call.args);
                     // A confirmation of the tool's registry is asked here.
                     let (route, envelope) = host.call_routed_with(&asked_call, &|call| {
-                        gate.call_confirmed(call, &ask_a_person)
+                        gate.call_confirmed(call, &|asked| ask_a_person(asked, &said, &heard))
                     });
-                    if WrittenEnvelope::read(&envelope)
-                        .and_then(|read| read.error_code().map(str::to_owned))
-                        .as_deref()
-                        == Some(t3dd_command::codes::NEEDS_CONFIRMATION.as_str())
-                    {
-                        eprintln!("{NO_ONE_TO_ASK}");
+                    let attached = host.remote().map(|remote| remote.announcement().pid);
+                    if let Some(advice) = confirmation_advice(route, &envelope, attached) {
+                        eprintln!("{advice}");
                     }
                     let (envelope, job_failed) =
                         waited(&host, route, envelope, &cli, &stopped, &pause);
@@ -982,6 +1098,39 @@ const JOB_GOES_ON: [&str; 3] = [
 /// Fixed (structure): the states of a job that ended without its effect.
 const JOB_FAILED: [&str; 2] = [JobState::Failed.as_str(), JobState::Cancelled.as_str()];
 
+/// How the terminal waits between two calls of `job.wait` or `event.read` that the tool's
+/// registry answers at once, its local source holding no wait: on the wakes of its gate, the
+/// longest wait of a host (`cli.call_timeout_ms` less `cli.timeout_margin_ms`) at most. A call a
+/// host answers waits there, within the `wait_ms` it asks, and is not paused again.
+struct ToolPause<'a> {
+    gate: &'a LocalGate,
+    most: std::time::Duration,
+}
+
+impl<'a> ToolPause<'a> {
+    /// The pause of `gate`, as `cli` bounds it.
+    fn new(gate: &'a LocalGate, cli: &CliSettings) -> Self {
+        Self {
+            gate,
+            most: std::time::Duration::from_millis(u64::from(cli.longest_host_wait_ms())),
+        }
+    }
+
+    /// Read before a call: what [`Self::after`] is given, so that a wake that comes between the
+    /// call and the pause ends the pause at once (`LocalGate::wakes_seen`).
+    fn before(&self) -> u64 {
+        self.gate.wakes_seen()
+    }
+
+    /// After a call answered by `route`, `seen` read before it: a pause until the tool's registry
+    /// wakes the gate; none after a host, which waited already.
+    fn after(&self, route: Route, seen: u64) {
+        if route == Route::Tool {
+            self.gate.pause(seen, self.most);
+        }
+    }
+}
+
 /// The answer a person waits for: a call answered `pending` with a job is waited for by
 /// `job.wait`, sent to the registry that answered (`route`: the tool's for a job of the tool or of
 /// the provider `dev`, the host's otherwise), again until the job ends; the last answer of
@@ -993,7 +1142,7 @@ fn waited(
     envelope: Vec<u8>,
     cli: &CliSettings,
     stopped: &AtomicBool,
-    pause: &dyn Fn(Route),
+    pause: &ToolPause<'_>,
 ) -> (Vec<u8>, bool) {
     let (command, id_field, wait_field, state_field) = JOB_WAIT;
     let read: serde_json::Value = serde_json::from_slice(&envelope).unwrap_or_default();
@@ -1006,6 +1155,7 @@ fn waited(
     let args =
         serde_json::json!({ id_field: job, wait_field: cli.longest_host_wait_ms() }).to_string();
     while !stopped.load(Ordering::Acquire) {
+        let seen = pause.before();
         let answer = host.call_on(route, &HostCall::new(command, &args));
         let read = WrittenEnvelope::read(&answer);
         let state = read
@@ -1016,7 +1166,7 @@ fn waited(
             return (answer, JOB_FAILED.contains(&state));
         }
         // The tool's registry answers a wait at once: the next call waits for a wake first.
-        pause(route);
+        pause.after(route, seen);
     }
     (host.interrupted(), false)
 }
@@ -1025,17 +1175,32 @@ fn waited(
 /// reads to follow the events.
 const EVENT_READ_FIELDS: (&str, &str, &str, &str) = ("topics", "after", "wait_ms", "last");
 
+/// What `t3dd events follow` reads through: the gate of the tool, how it pauses between two reads
+/// of the tool's registry, and the stop signal.
+struct Following<'a> {
+    host: &'a ToolHost,
+    pause: &'a ToolPause<'a>,
+    stopped: &'a AtomicBool,
+}
+
 /// `t3dd events follow`: `event.read` called again after the last number read, each event
-/// written as one line of JSON, until a stop signal (the status of the link: the following was
-/// cut) or a failure.
+/// written to `out` as one line of JSON, until a stop signal (the status of the link: the
+/// following was cut) or a failure, whose envelope is written to `out` as JSON. Read from the
+/// tool's registry, whose local source holds no wait, the topics are followed by that source
+/// (`event.subscribe`, given back with the source): an event of them wakes the pause between two
+/// reads, and comes as soon as it is sorted.
 fn follow(
-    host: &ToolHost,
+    following: &Following<'_>,
     topics: &[String],
     after: u64,
     cli: &CliSettings,
-    stopped: &AtomicBool,
-    pause: &dyn Fn(Route),
+    out: &mut dyn Write,
 ) -> u8 {
+    let Following {
+        host,
+        pause,
+        stopped,
+    } = *following;
     let (topics_field, after_field, wait_field, last_field) = EVENT_READ_FIELDS;
     let mut args = serde_json::json!({
         topics_field: topics,
@@ -1043,42 +1208,61 @@ fn follow(
         wait_field: cli.longest_host_wait_ms(),
     });
     let mut after = after;
+    let mut subscribed = false;
     while !stopped.load(Ordering::Acquire) {
         args[after_field] = after.into();
         let asked = args.to_string();
         let read_call = HostCall::new(FOLLOW.2, &asked);
+        let seen = pause.before();
         let (route, envelope) = host.call_routed(&read_call);
         let status = exit_status(&envelope);
         if status != STATUS_DONE {
             if stopped.load(Ordering::Acquire) {
                 break;
             }
-            Output {
-                json: true,
-                colour: false,
-            }
-            .write(&envelope);
+            write_line(out, &envelope);
             return status;
         }
         let read: serde_json::Value = serde_json::from_slice(&envelope).unwrap_or_default();
-        // One lock and one write to the system for each lot read, not for each event.
-        let mut out = io::BufWriter::new(io::stdout().lock());
+        // One write to the system for each lot read, not for each event.
+        let mut lot = io::BufWriter::new(&mut *out);
         let written = read["result"]["events"]
             .as_array()
             .into_iter()
             .flatten()
-            .try_for_each(|event| writeln!(out, "{event}"))
-            .and_then(|()| out.flush());
+            .try_for_each(|event| writeln!(lot, "{event}"))
+            .and_then(|()| lot.flush());
+        drop(lot);
         if written.is_err() {
             // The reader of the output left: nothing more to write to.
             return STATUS_DONE;
         }
         after = read["result"][last_field].as_u64().unwrap_or(after);
+        if route == Route::Tool && !subscribed {
+            // Made after `seen` was read: an event sorted once it is made ends the pause.
+            let followed = serde_json::json!({ topics_field: topics }).to_string();
+            let answer = host.call_on(route, &HostCall::new(EVENT_SUBSCRIBE, &followed));
+            let status = exit_status(&answer);
+            if status != STATUS_DONE {
+                write_line(out, &answer);
+                return status;
+            }
+            subscribed = true;
+        }
         // The tool's registry answers a read at once, events or none: the next read waits for a
         // wake first.
-        pause(route);
+        pause.after(route, seen);
     }
     STATUS_LINK
+}
+
+/// Writes `envelope` and an end of line to `out`: a closed output loses it, the status still says
+/// it.
+fn write_line(out: &mut dyn Write, envelope: &[u8]) {
+    let _written = out
+        .write_all(envelope)
+        .and_then(|()| out.write_all(b"\n"))
+        .and_then(|()| out.flush());
 }
 
 /// Stops `host`, which `t3dd mcp --launch` launched for its client, within what `run` waits for
@@ -1268,6 +1452,11 @@ fn serve_mcp(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use t3dd_base::test_support::Outcome;
+    use t3dd_base::{TickIndex, TrackId};
+    use t3dd_command::InvocationId;
     use t3dd_mcp::SettingsInbox;
 
     use super::*;
@@ -1463,10 +1652,179 @@ mod tests {
         assert_eq!(*locked(&cell), all);
     }
 
+    /// The words that choose the private folder are kept, inline or not, in their order; the
+    /// other words of the facade are not.
+    #[test]
+    fn the_words_of_the_private_folder_are_kept() {
+        let taken: Vec<String> = [
+            "--set",
+            "cli.output=json",
+            "--project",
+            "/p",
+            "--fact",
+            "os.user_config_dir=/c",
+            "--fact",
+            "os.user_runtime_dir=/r",
+            "--fact=os.user_runtime_dir=/s",
+            "--fact=os.user_cache_dir=/k",
+            "--project=/q",
+            "--grant=control",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            private_folder_words(&taken),
+            [
+                "--project",
+                "/p",
+                "--fact",
+                "os.user_runtime_dir=/r",
+                "--fact=os.user_runtime_dir=/s",
+                "--project=/q"
+            ]
+        );
+    }
+
     /// The names of the flags of the facade are those it reads.
     #[test]
     fn the_flags_of_the_facade_have_their_names() {
         let names: Vec<&str> = HOST_FLAGS.iter().map(|flag| flag.name).collect();
         assert_eq!(names, ["project", "grant", "set", "settings-file", "fact"]);
+    }
+
+    /// What `follow` writes, line by line, told to the test as it comes.
+    struct Lines(mpsc::Sender<Vec<u8>>);
+
+    impl Write for Lines {
+        fn write(&mut self, written: &[u8]) -> io::Result<usize> {
+            let _told = self.0.send(written.to_vec());
+            Ok(written.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// `t3dd events follow` without a host: an event of a topic followed comes as soon as it is
+    /// sorted, long before the end of the pause between two reads of the tool's registry, whose
+    /// local source holds no wait (its source follows the topic, whose event wakes the pause).
+    #[test]
+    fn an_event_followed_without_a_host_comes_before_the_end_of_the_pause() -> Outcome {
+        use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+        let registry = Arc::new(t3dd_command::test_support::test_registry(
+            &[&t3dd_command::CORE_SET],
+            Vec::new(),
+        )?);
+        let mut sorter = registry.event_sorter().ok_or("the sorter")?;
+        let topic = registry.topic("job.finished").ok_or("the topic")?;
+        let gate = Arc::new(LocalGate::open(
+            Arc::clone(&registry),
+            CallOrigin::Local,
+            Arc::new(Grants::interface),
+            (AuthorKind::Person, 0),
+            1,
+        )?);
+        let cli = CliSettings::default();
+        let host = ToolHost::new(
+            Box::new(SharedGate(Arc::clone(&gate))),
+            Arc::clone(&registry),
+            None,
+            None,
+            &cli,
+            None,
+        );
+        // A pause far longer than the wait of the test: an event that waited for its end would
+        // never come in time.
+        let pause = ToolPause {
+            gate: &gate,
+            most: TEST_WAIT_LIMIT * 10,
+        };
+        let stopped = AtomicBool::new(false);
+        let (said, heard) = mpsc::channel();
+        let status = std::thread::scope(|scope| {
+            let following = scope.spawn(|| {
+                let following = Following {
+                    host: &host,
+                    pause: &pause,
+                    stopped: &stopped,
+                };
+                follow(
+                    &following,
+                    &["job.finished".to_owned()],
+                    0,
+                    &cli,
+                    &mut Lines(said),
+                )
+            });
+            let subscribed = until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
+                registry.subscribers(topic) > 0
+            });
+            registry.emit(
+                topic,
+                TrackId::MAIN,
+                TickIndex(0),
+                InvocationId::NONE,
+                [7; 6],
+            );
+            registry.sort_events(&mut sorter);
+            let line = heard.recv_timeout(TEST_WAIT_LIMIT);
+            stopped.store(true, Ordering::Release);
+            gate.close();
+            let status = following.join();
+            (subscribed, line, status)
+        });
+        let (subscribed, line, status) = status;
+        assert!(subscribed, "the topic is never followed");
+        let line = line.map_err(|_| "the event did not come before the end of the pause")?;
+        let event: serde_json::Value = serde_json::from_slice(&line)?;
+        assert_eq!(event["topic"], "job.finished", "{event}");
+        assert_eq!(status.ok(), Some(STATUS_LINK));
+        Ok(())
+    }
+
+    /// A stop signal while the terminal waits for the answer of a person gives the question up:
+    /// the decision is a refusal, which the closed gate answers `link.interrupted`; a line read
+    /// is a yes or a no; no answer leaves the call.
+    #[test]
+    fn a_stop_gives_up_the_question_to_a_person() {
+        let (said, heard) = mpsc::channel();
+        let stopping = said.clone();
+        let stop = std::thread::spawn(move || stopping.send(Heard::Stopped));
+        assert_eq!(decision_of(&heard), Some(false));
+        assert!(stop.join().is_ok_and(|sent| sent.is_ok()));
+        for (line, decided) in [("Yes\n", Some(true)), ("n\n", Some(false))] {
+            assert!(said.send(Heard::Line(line.to_owned())).is_ok());
+            assert_eq!(decision_of(&heard), decided, "{line}");
+        }
+        assert!(said.send(Heard::Nothing).is_ok());
+        assert_eq!(decision_of(&heard), None);
+    }
+
+    /// An answer that waits for a person says how to give it: no one to ask, for the tool's
+    /// registry, which asks the person at the terminal; `t3dd confirm` with the token of the host,
+    /// attached to it, for a host; nothing for another answer.
+    #[test]
+    fn an_answer_waiting_for_a_person_says_how_to_confirm_it() {
+        let waiting = serde_json::json!({
+            "status": "failed",
+            "error": { "code": t3dd_command::codes::NEEDS_CONFIRMATION.as_str(),
+                       "details": { "token": "c42" } }
+        })
+        .to_string();
+        let waiting = waiting.as_bytes();
+        assert_eq!(
+            confirmation_advice(Route::Tool, waiting, Some(12)).as_deref(),
+            Some(NO_ONE_TO_ASK)
+        );
+        assert_eq!(
+            confirmation_advice(Route::Tool, waiting, None).as_deref(),
+            Some(NO_ONE_TO_ASK)
+        );
+        let advice = confirmation_advice(Route::Host, waiting, Some(12)).unwrap_or_default();
+        assert!(advice.contains("t3dd confirm c42 --attach 12"), "{advice}");
+        assert_eq!(
+            confirmation_advice(Route::Host, br#"{"status":"done"}"#, Some(12)),
+            None
+        );
     }
 }

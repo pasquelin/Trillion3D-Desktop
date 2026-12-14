@@ -434,6 +434,38 @@ fn alive(pid: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// The signal of `kill` that stops the tool as Ctrl-C does: `-INT`, unless the launcher of the
+/// tests ignores `SIGINT` (a command started in the background by a shell without a terminal,
+/// `nohup`) — every program it launches then keeps it ignored, the tool too by design, and no
+/// Ctrl-C reaches it —; `-TERM` then, which the tool always hears, by the same way. Read by a shell
+/// that sends `SIGINT` to itself: it ends by it, or lives on.
+#[cfg(unix)]
+fn ctrl_c_signal() -> std::io::Result<&'static str> {
+    let probe = Command::new("/bin/sh")
+        .args(["-c", "kill -INT $$; exit 0"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    Ok(if probe.success() { "-TERM" } else { "-INT" })
+}
+
+/// A process a test made, stopped when the test ends, whatever it gives: a test that fails leaves
+/// nothing running behind it.
+#[cfg(unix)]
+struct StoppedAtTheEnd(String);
+
+#[cfg(unix)]
+impl Drop for StoppedAtTheEnd {
+    fn drop(&mut self) {
+        if !self.0.is_empty() && alive(&self.0) {
+            let _stopped = Command::new("kill")
+                .args(["-KILL", &self.0])
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 /// Ctrl-C while a federated call runs: the tool closes the transport of its provider, waits for
 /// the end of the tree of the call, then ends; no process of the tree lives after it (core.md,
 /// amendment 74 point 14).
@@ -560,9 +592,10 @@ fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
         !grandchild.is_empty()
     });
     assert!(launched, "the provider never launched its grandchild");
-    assert!(alive(&grandchild));
+    let grandchild = StoppedAtTheEnd(grandchild);
+    assert!(alive(&grandchild.0));
     let interrupted = Command::new("kill")
-        .args(["-INT", &tool.id().to_string()])
+        .args([ctrl_c_signal()?, &tool.id().to_string()])
         .status()?;
     assert!(interrupted.success());
     let mut ended = None;
@@ -577,7 +610,7 @@ fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
     }
     // Ended once the tree ended: the grandchild is gone, or only waits for the system to reap it.
     let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        !alive(&grandchild)
+        !alive(&grandchild.0)
     });
     assert!(
         gone,
@@ -699,8 +732,9 @@ fn http_rejects_a_connection_past_its_rate() -> Outcome {
     Ok(())
 }
 
-/// `mcp.get_client_config` gives the entry a client of MCP takes: the tool and `mcp`, without
-/// `--attach` when no host is served.
+/// `mcp.get_client_config` gives the entry a client of MCP takes: the tool and `mcp`, with the
+/// words that chose the private folder of this tool (its project and the folder of run of the
+/// person), without `--attach` when no host is served.
 #[test]
 fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
     let folder = TestFolder::new("cli-terminal-client-config");
@@ -711,9 +745,14 @@ fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
     )?;
     assert_eq!(status(&output), Some(STATUS_DONE), "{output:?}");
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    let runtime = format!(
+        "--fact=os.user_runtime_dir={}",
+        folder.path().join("run").display()
+    );
+    let project = folder.path().join("project").display().to_string();
     assert_eq!(
         envelope["result"]["args"],
-        serde_json::json!(["mcp"]),
+        serde_json::json!(["mcp", "--project", project, runtime]),
         "{envelope}"
     );
     let config: Value =
