@@ -629,8 +629,9 @@ fn game_read(game: &str, result: &Value) -> Result<(GameRead, Vec<NamedConstant>
             .iter()
             .map(|row| {
                 format!(
-                    "{}: {}",
+                    "{}{}{}",
                     row[NAME_FIELD].as_str().unwrap_or_default(),
+                    t3dd_base::CODE_SEPARATOR,
                     shape
                         .strings(row, LACKS_FIELD)
                         .unwrap_or_default()

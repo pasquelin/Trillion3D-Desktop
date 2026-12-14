@@ -1912,7 +1912,12 @@ fn greying_follows_reason() -> Outcome {
     let error = refused.error.as_ref().ok_or("refused")?;
     assert_eq!(
         entry.reason,
-        format!("{}: {}", error.code().as_str(), error.0)
+        format!(
+            "{}{}{}",
+            error.code().as_str(),
+            t3dd_base::CODE_SEPARATOR,
+            error.0
+        )
     );
     Ok(())
 }
