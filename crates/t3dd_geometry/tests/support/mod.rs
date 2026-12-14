@@ -71,7 +71,7 @@ impl Draws {
 
     /// A value in [0, 1).
     pub fn unit(&mut self) -> f64 {
-        (self.0.number() >> 11) as f64 / (1_u64 << 53) as f64
+        t3dd_math::draw::unit_f64(self.0.number())
     }
 
     /// A value in [low, high).
