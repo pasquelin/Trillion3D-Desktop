@@ -302,13 +302,8 @@ pub(crate) const fn blocked(capability: &'static str) -> GpuError {
 ///
 /// The boundary gives each code the layer declares as its declaration itself (the constant of
 /// `t3dd_gpu_words::codes`, `docs/design/gpu.md` amendment 68); the codes it writes and the layer
-/// does not declare (`gpu.device_opens_exhausted`, `gpu.readback_unavailable`,
-/// `gpu.view_not_allowed`, `gpu.pool_busy`, `gpu.not_watch_thread`, `gpu.pool_mismatch`,
-/// `gpu.surface.button_row_invalid`, and those of the drawing, `gpu.cut_missing`,
-/// `gpu.access_records_full`, `gpu.access_undeclared`, `gpu.artifact_unsealed`,
-/// `gpu.artifact_needs_unsupported`, `gpu.stencil_or_samples_unsupported`, which `gpu-L5` and
-/// `metal-dessin` declare) are its own, written once, there: each is turned here into an error of
-/// the layer.
+/// does not declare are its own, written once, in `BridgeError::code`: each is turned here into an
+/// error of the layer.
 pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
     use bridge::BridgeError as B;
     match error {

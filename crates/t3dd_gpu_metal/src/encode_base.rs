@@ -416,13 +416,13 @@ const BATCH_ON_TWO_THREADS: GpuError = GpuError::UsageMismatch {
 };
 
 /// Fixed (structure): every sort of the passes this realization encodes, both sides of a head cut;
-/// compute and builds are of a later lot (`metal-dessin`).
-const EVERY_STAGE: PassKinds = PassKinds::COPY.with(PassKinds::RENDER);
+/// compute and builds are not encoded by this realization yet.
+const ENCODED_KINDS: PassKinds = PassKinds::COPY.with(PassKinds::RENDER);
 
-/// The sorts of `kinds` this realization encodes ([`EVERY_STAGE`]): the words of the layer, which
+/// The sorts of `kinds` this realization encodes ([`ENCODED_KINDS`]): the words of the layer, which
 /// the boundary takes as they are; a sort it does not encode yet is left out, never converted.
 const fn encoded_kinds(kinds: PassKinds) -> PassKinds {
-    kinds.without(PassKinds::ALL.without(EVERY_STAGE))
+    kinds.without(PassKinds::ALL.without(ENCODED_KINDS))
 }
 
 /// The sorts of the passes a mask of the layer names, through the sorts of passes that run them
@@ -964,7 +964,7 @@ impl MetalDevice {
             return;
         }
         let cut = bridge::Cut {
-            before: EVERY_STAGE,
+            before: ENCODED_KINDS,
             after,
         };
         match open.batch.cut(self.bridge(), &cut) {
