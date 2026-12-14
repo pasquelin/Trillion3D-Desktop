@@ -31,7 +31,13 @@ t3dd launch path/to/p1-simulation
 ```
 
 `launch` asks the scope `admin` (it runs a program you choose); it waits at most
-`cli.call_timeout_ms` for the host to announce itself, looking every `cli.launch_look_ms`.
+`cli.call_timeout_ms` for the host to announce itself, looking every `cli.launch_look_ms`. The
+host outlives the tool; while the tool runs, it waits for the end of each host it launched, so
+that none stays behind as a process of the tool's. A host started through another program (`cargo
+run …`) is not recognised yet: launch the program of the host itself.
+
+A private folder that cannot be read is said at once (`command.io_failed`), never taken for a
+folder without hosts.
 
 ## Call a command
 
@@ -53,6 +59,10 @@ t3dd call frame.step --args '{"steps": 4}'
 `--dry-run` says what a call would do and does nothing. `t3dd --help`, and `--help` after any
 subcommand, list what the catalogue offers; the commands of the host appear once a host answers.
 
+A field named like an option of the tool (`name`, `args`, `attach`, `json`, `project`, `set`…) is
+read from its own option when it has one, and never from the tool's: give it by `--args` when its
+name is one of the options every subcommand takes.
+
 A few words are shortcuts to commands of the catalogue:
 
 | Terminal | Command |
@@ -64,8 +74,10 @@ A few words are shortcuts to commands of the catalogue:
 | `t3dd script run <file>` | `script.run`, the text of the file as its script |
 
 A command that runs as a job (every command that writes files does) answers `pending` at once;
-the terminal then waits for the job with `job.wait` and writes its end. A job that fails or is
-cancelled exits with the status 1.
+the terminal then waits for the job with `job.wait`, asked of the registry that started it (the
+tool's for a job of the tool or of the tooling `dev`, the host's otherwise), and writes its end. A
+job that fails or is cancelled exits with the status 1; a wait cut by a stop signal exits with the
+status 4, never 0.
 
 ## Follow events
 
@@ -73,15 +85,20 @@ cancelled exits with the status 1.
 t3dd events follow --topics job.finished,engine.stopped_on_panic
 ```
 
-writes each event of those topics as one line of JSON, as they come, until you stop it (Ctrl-C).
-`--after <number>` starts after an event already read.
+writes each event of those topics as one line of JSON, as they come, until you stop it (Ctrl-C,
+which ends it with the status 4). `--after <number>` starts after an event already read.
 
 The commands of the domains of the tool (`host`, `utcp`, `cli`, `mcp`, `http`, `project`, and
-`dev` of the tooling) are served by the tool itself; every other command goes to the host.
+`dev` of the tooling) are served by the tool itself, and so are the commands `setting.*` that read
+or write only the settings of the tool (`cli.*`, `http.*`, `utcp.*`, `mcp.*`); every other command
+goes to the host. Without a host, a command the tool does not know answers `host.none`, with the
+status 4.
 
 ## Read the answer
 
-Written to a terminal, an answer is for a person: `key: value` lines, and a table for a list.
+Written to a terminal, an answer is for a person: `key: value` lines, and a table for a list;
+in colour by default (the error in red, the keys in bold), as `cli.color` says (`auto`: towards
+a terminal only, and never when the variable `NO_COLOR` is set; `always`; `never`).
 Written to a pipe or a file, it is the envelope `t3dd.result.v1`, as one line of JSON, for a
 program. `--json` always writes the envelope; the setting `cli.output` (`auto`, `json`, `human`)
 chooses the default.
@@ -92,13 +109,14 @@ The exit status says how the call ended:
 |:------:|---------|
 | 0 | done, or nothing to do |
 | 1 | the command failed |
-| 2 | the command line is not understood: an unknown command, invalid arguments |
+| 2 | the command line is not understood: an unknown command, invalid arguments, an argument of the launch that is not UTF-8 |
 | 3 | refused: a scope not granted, a confirmation needed, a module off or absent |
 | 4 | the link: no host, the link broke, no answer in time |
 | 5 | a batch went on past a failed step |
 
 A call waits at most `cli.call_timeout_ms` for its answer. Past it, the answer is `command.timeout`:
-the host may still apply the call; read its state before calling again.
+the host may still apply the call; read its state before calling again. A wait the tool asks of a
+host (`job.wait`, `event.read`) is that delay less `cli.timeout_margin_ms`, never under 100 ms.
 
 ## Serve an AI agent (MCP)
 
@@ -112,13 +130,20 @@ makes the standard input and output of the tool a channel of MCP. Configure your
 it as a local server. The agent sees the catalogue merged: the commands of the host and those of
 the tool.
 
-A stop signal (Ctrl-C) closes the tool's gate; the bridge ends when the agent closes its input.
+A stop signal (Ctrl-C, or `SIGTERM`) closes the tool's gate, cuts the calls it relays, and ends
+the bridge at once, whatever the agent still sends; a host it launched is asked to stop. A signal
+the launcher of the tool ignores (`nohup`) stays ignored.
 
-An agent is read-only by default: `mcp.grants` grants it `observe` only, and a call of another
-class is refused `command.permission_denied` before anything is sent to the host. Grant more by
-`mcp.grants`, or by `--grant` at the launch of the tool. A command that waits for the confirmation
-of a person (`mcp.confirm_classes`) is refused the same way: such a confirmation is not carried
-for an agent yet.
+An agent is read-only by default: `mcp.grants` grants it `observe` only. Every call is judged by
+these scopes, and so is every command a call holds: the command a `command.call` names, each step
+of a `command.run_batch`, each line of a script given to `script.run` in its text. A class not
+granted is refused `command.permission_denied`; a class under confirmation (`mcp.confirm_classes`)
+answers `command.needs_confirmation`, never an effect. Grant more by `mcp.grants`, or by `--grant`
+at the launch of the tool. For a command of the host, nothing is sent: the link carries no
+confirmation of the agent yet, so a person runs that command from a terminal attached to the host
+(`t3dd --attach <pid> call <command>`), which asks the confirmation there. A command the
+catalogue does not know (its class is not known) is refused, and so is a script named by its path
+(`path`), whose calls the tool cannot read: give its text in `script`.
 
 A message of the agent longer than `mcp.max_message_bytes` (its line break not counted) is
 refused with the error `-32600`. When that bound is above the one of the host
@@ -133,10 +158,14 @@ t3dd http on             # the same, from a running bridge (`t3dd mcp`)
 t3dd http status
 ```
 
+`t3dd serve --attach 4242` serves the host named; when it does not answer, the tool ends at once
+with the status 4. `t3dd serve --help` and `t3dd mcp --help` say their options.
+
 The server listens on `127.0.0.1` only, on `http.port` (0: a port the system gives). Every request
 carries the bearer token of the server: the tool writes it, with the address, in two files of
-your private folder, `t<pid>.http.json` and `t<pid>.http.token`, readable by you alone, removed
-when the server stops.
+your private folder, `t<pid>.http.json` and `t<pid>.http.token`, readable by you alone, written
+once the server listens (a file whole, or none), removed first when the server stops. In
+`t3dd mcp`, the server has its own connection to the host, made when it is switched on.
 
 ```
 curl -X POST -H "Authorization: Bearer $(cat …/t4242.http.token)" \
@@ -146,14 +175,21 @@ curl -X POST -H "Authorization: Bearer $(cat …/t4242.http.token)" \
 | Route | What it serves |
 |-------|----------------|
 | `POST /mcp` | MCP over HTTP |
-| `POST /v1/commands/<name>` | one command, its arguments as the body; `?dry_run=true` for a dry run |
+| `POST /v1/commands/<name>` | one command, its arguments as the body; `?dry_run=true` for a dry run (any other parameter, or another value, is refused `400`) |
 | `GET /utcp` | the manual of UTCP, its `http` template on this server |
 
 A request without the token is refused `401`; one whose `Host` is not the local loopback, or
-that comes from a web page (`Origin`) not listed in `http.allowed_origins`, `403`; past
-`http.max_requests_per_s` requests in a second on a connection, `429`. A connection of HTTP has
-the scopes of `http.grants` (by default every class but `destroy` and `external`); `http.enable`
-and `http.disable` ask `admin`. `t3dd serve` runs until a stop signal (Ctrl-C).
+that comes from a web page (`Origin`, compared without its case) not listed in
+`http.allowed_origins`, `403`; past `http.max_requests_per_s` requests in a second on a
+connection, `429`; a body that does not come within `http.idle_timeout_ms`, `408`; a request the
+tool fails to serve, `500` with an envelope of error. At most `http.max_connections` connections
+are served at once, the next one waiting; a connection silent for `http.idle_timeout_ms` is
+closed. A connection of HTTP has the scopes of `http.grants` (by default every class but
+`destroy` and `external`), judged as those of an agent are (see above), a class of
+`http.confirm_classes` answering `command.needs_confirmation`; `http.enable` and `http.disable`
+ask `admin`. `http.disable` called through the server itself ends: the files go, then the
+connections are cut, its own answer with them. `t3dd serve` runs until a stop signal (Ctrl-C)
+or `engine.stop`.
 
 ## The settings of the tool
 
@@ -168,15 +204,21 @@ The tool reads its settings from your user files and from its command line (`--s
 | `cli.timeout_margin_ms` | 1 000 | what the tool keeps of that wait to write and carry an answer |
 | `cli.catalog_cache_dir` | `t3dd/` in your cache folder | where the catalogues of hosts are kept by their fingerprints, so that a host's catalogue is read once; marked `admin` |
 | `cli.launch_look_ms` | 20 | how often `launch` looks for the announcement of the host it launched |
+| `cli.catalog_retry_ms` | 1 000 | how long the tool waits before it reads again a catalogue of a host it could not read (meanwhile it lists its own commands) |
 | `cli.provider.*` | — | the calls of the tooling of the repository, a child process each (`call_wait_ms`, `queue_capacity`, `error_tail_bytes`, `event_line_bytes`, `stopped_look_ms`) |
 | `http.port` | 0 | the port of the HTTP server on `127.0.0.1`; 0: one the system gives |
 | `http.allowed_origins` | none | the origins of a browser admitted |
 | `http.max_requests_per_s` | 200 | the requests of a connection in a second |
+| `http.max_connections` | 64 | the connections served at once |
+| `http.idle_timeout_ms` | 30 000 | how long a connection may stay silent: headers, a body, or between two requests |
+| `http.accept_retry_ms` | 1 000 | the pause after a connection the system refused to accept |
 | `http.grants`, `http.confirm_classes` | every class but `destroy` and `external`; `destroy`, `external` | the scopes of a connection of HTTP; marked `admin` |
-| `utcp.templates`, `utcp.cli.program`, `utcp.cli.inherited_variables` | `cli`, `http`; `t3dd`; the variables of your system | what the manual of UTCP offers its client (`t3dd utcp get_manual`, `t3dd utcp export_manual --path project:manual.json`) |
+| `utcp.templates`, `utcp.cli.program`, `utcp.cli.inherited_variables` | `cli`, `http`; `t3dd`; the variables of your system | what the manual of UTCP offers its client (`t3dd utcp get_manual`, `t3dd utcp export_manual --path project:manual.json`); a program that is not one plain word, a variable that is not a name, or a template asked twice is refused when it is set |
 
 The tool also reads `mcp.*` (see [Following the engine from an AI agent](mcp.md)), `link.socket_dir`
-(where it finds the hosts) and the settings `project.*` of the tools of a project.
+(where it finds the hosts) and the settings `project.*` of the tools of a project. A change of a
+setting made while the tool runs (`t3dd serve`, `t3dd mcp`) is read at the next call, but for
+`http.port`, `http.grants`, `http.confirm_classes` and `utcp.templates`, read when the server starts.
 
 ## The tooling of the repository
 
