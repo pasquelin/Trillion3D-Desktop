@@ -410,7 +410,7 @@ fn a_block_read_alone_equals_the_block_read_in_the_file() -> Outcome {
     Ok(())
 }
 
-use t3dd_base::test_support::scattered as next;
+use t3dd_base::mix::xorshift as next;
 
 /// Whether `text` holds a construct of TOML 1.1 that TOML 1.0 does not read: an inline
 /// table over several lines or with a trailing comma, the escapes `\e` and `\xHH`, a time

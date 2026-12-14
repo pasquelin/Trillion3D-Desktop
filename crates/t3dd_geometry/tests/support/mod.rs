@@ -62,15 +62,12 @@ pub struct Draws(u64);
 
 impl Draws {
     pub fn new(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+        Self(seed.wrapping_mul(t3dd_base::mix::GAMMA) | 1)
     }
 
     /// A value in [0, 1).
     pub fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+        (t3dd_base::mix::xorshift(&mut self.0) >> 11) as f64 / (1_u64 << 53) as f64
     }
 
     /// A value in [low, high).

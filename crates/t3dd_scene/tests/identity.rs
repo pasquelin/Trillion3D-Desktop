@@ -862,7 +862,7 @@ fn order_keys_total_and_stable() -> Outcome {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut key = String::new();
     for _ in 0..2_000 {
-        t3dd_base::test_support::scattered(&mut state);
+        t3dd_base::mix::xorshift(&mut state);
         let at = usize::try_from(state % (keys.len() as u64 + 1))?;
         let before = at
             .checked_sub(1)

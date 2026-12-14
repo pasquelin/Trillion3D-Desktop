@@ -349,7 +349,7 @@ mod tests {
         domain.insert(70, Ordering::SeqCst);
         domain.insert(5, Ordering::SeqCst);
         let mut seed = 0x1234_5678_9ABC_DEF1_u64;
-        let mut draw = || t3dd_base::test_support::scattered(&mut seed);
+        let mut draw = || t3dd_base::mix::xorshift(&mut seed);
         for _ in 0..64 {
             let starts = mask.random_starts(129, || Some(&domain), &mut draw);
             assert_eq!(starts.inside, Some(70));

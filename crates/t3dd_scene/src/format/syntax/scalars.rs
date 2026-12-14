@@ -304,7 +304,7 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "engine")]
-    use t3dd_base::test_support::scattered as next;
+    use t3dd_base::mix::xorshift as next;
 
     #[cfg(feature = "engine")]
     fn shaped(formatted: &str) -> String {
