@@ -874,7 +874,8 @@ mod set {
 
     /// Say the window of loading, the modules that hold it and the depots of loading.
     ///
-    /// The window: its number, open or closed, since when. A window closes once every module that holds it said it done; it never closes on a timer.
+    /// The window: its number, open or closed, since when. A window closes once every module that
+    /// holds it said it done; it never closes on a timer.
     /// `holds` names who holds it now, with the last window each said done and the count it says
     /// it waits for; `depots` gives, for each depot, its posters, its taker, the values waiting
     /// and the refusals counted.
@@ -915,9 +916,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<LoadingOpenResult, CommandError> {
         let board = board_of(ctx.registry())?;
-        let epoch = board
-            .open_loading(&args.reason, args.kind.unwrap_or_default())
-            .map_err(CommandError::from)?;
+        let epoch = board.open_loading(&args.reason, args.kind.unwrap_or_default())?;
         Ok(LoadingOpenResult { epoch })
     }
 
@@ -933,9 +932,9 @@ mod set {
                 format!("refused: the window of loading {epoch} is open")
             }
             t3dd_module::LoadingPhase::Closed { epoch } => format!(
-                "the window of loading {} opens, of the kind {:?}, for: {}",
+                "the window of loading {} opens, of the kind {}, for: {}",
                 epoch.saturating_add(1),
-                args.kind.unwrap_or_default(),
+                args.kind.unwrap_or_default().name(),
                 args.reason
             ),
         };

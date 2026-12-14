@@ -33,14 +33,6 @@ const fn kind_word(kind: WindowKind) -> u64 {
     }
 }
 
-/// The name of `kind`, as its argument writes it.
-const fn kind_name(kind: WindowKind) -> &'static str {
-    match kind {
-        WindowKind::LoadingScreen => "loading_screen",
-        WindowKind::InPlay => "in_play",
-    }
-}
-
 /// The relay of the window of loading of a host with a conductor: the registry its topics are
 /// emitted in, the delay past which a window is said late, as last read, and the kind of the
 /// window open.
@@ -118,7 +110,7 @@ impl LoadingRelay for LoadingTopics {
             "engine",
             "the window of loading {} ({}) closed after {} ms",
             epoch,
-            kind_name(kind),
+            kind.name(),
             lasted_ms
         );
         tell(

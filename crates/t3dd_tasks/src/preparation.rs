@@ -16,3 +16,13 @@ pub enum WindowKind {
     /// A window opened while the game plays: a progressive loading.
     InPlay,
 }
+
+impl WindowKind {
+    /// Its name, as the arguments of the commands write it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::LoadingScreen => "loading_screen",
+            Self::InPlay => "in_play",
+        }
+    }
+}
