@@ -206,11 +206,23 @@ pub(crate) struct Written {
 }
 
 impl Written {
-    /// `messages` of a cut, no wait of the chain.
-    pub(crate) fn cut(messages: u32) -> Self {
+    /// Metal 4: the barrier of `cut`, if any, written at the opening of the pass of `encoder`
+    /// ([`metal4_barrier`]); no wait of the chain.
+    pub(crate) fn metal4(
+        encoder: &ProtocolObject<dyn MTL4CommandEncoder>,
+        cut: Option<Cut>,
+    ) -> Self {
         Self {
-            cut: messages,
+            cut: cut.map_or(0, |cut| metal4_barrier(encoder, cut)),
             chain: 0,
+        }
+    }
+
+    /// Metal 3: the wait of the chain, and the cut, if `cut`, that wait orders.
+    fn chained(cut: bool) -> Self {
+        Self {
+            cut: u32::from(cut),
+            chain: 1,
         }
     }
 }
@@ -234,10 +246,7 @@ pub(crate) fn metal3_copy_opens(
     cut: bool,
 ) -> Written {
     encoder.waitForFence(fence);
-    Written {
-        cut: u32::from(cut),
-        chain: 1,
-    }
+    Written::chained(cut)
 }
 
 /// Metal 3: the pass of compute `encoder` updates `fence` at its end (the producing side, P139).
@@ -259,10 +268,7 @@ pub(crate) fn metal3_compute_opens(
     cut: bool,
 ) -> Written {
     encoder.waitForFence(fence);
-    Written {
-        cut: u32::from(cut),
-        chain: 1,
-    }
+    Written::chained(cut)
 }
 
 /// Metal 3: a cut inside the pass of compute `encoder`, before its next dispatch (§3.9; amendment 5
@@ -301,10 +307,7 @@ pub(crate) fn metal3_render_opens(
     cut: bool,
 ) -> Written {
     encoder.waitForFence_beforeStages(fence, RENDER_PASS_STAGES);
-    Written {
-        cut: u32::from(cut),
-        chain: 1,
-    }
+    Written::chained(cut)
 }
 
 #[cfg(test)]

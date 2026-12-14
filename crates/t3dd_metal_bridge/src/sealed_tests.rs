@@ -1112,16 +1112,10 @@ fn undeclared_target_or_arguments_are_refused() {
         let args = stage.buffer(DRAW_ARGUMENTS_BYTES, BufferUsage::INDIRECT);
         let triangle = stage.triangle(None, TRIANGLE_PUSH);
         stage.ready();
-        let entry = |resource, write| AccessEntry {
-            resource,
-            stages: STAGE_INDIRECT,
-            access: ACCESS_INDIRECT,
-            write,
-        };
         let mut batch = stage.batch();
         let device = stage.device();
         let undeclared = Err(BridgeError::AccessUndeclared { resource: target });
-        for declared in [&[][..], &[entry(target, false)]] {
+        for declared in [&[][..], &[declared(target, false)]] {
             batch.declare_pass(device, declared).must();
             assert_eq!(
                 batch.begin_render(
@@ -1143,7 +1137,7 @@ fn undeclared_target_or_arguments_are_refused() {
                 stage.api
             );
         }
-        batch.declare_pass(device, &[entry(target, true)]).must();
+        batch.declare_pass(device, &[declared(target, true)]).must();
         stage.begin(&mut batch, target, None);
         batch.set_render_pipeline(device, triangle, None).must();
         assert_eq!(
@@ -1154,7 +1148,7 @@ fn undeclared_target_or_arguments_are_refused() {
         );
         batch.end_render();
         batch
-            .declare_pass(device, &[entry(target, true), entry(args, false)])
+            .declare_pass(device, &[declared(target, true), declared(args, false)])
             .must();
         stage.begin(&mut batch, target, None);
         batch.set_render_pipeline(device, triangle, None).must();
@@ -1162,11 +1156,11 @@ fn undeclared_target_or_arguments_are_refused() {
         batch.end_render();
         // A declaration replaces the one before it, whatever their sizes: the arguments are no
         // longer held read.
-        let many = [entry(target, true); 40];
-        for before in [&[entry(target, true), entry(args, false)][..], &many] {
+        let many = [declared(target, true); 40];
+        for before in [&[declared(target, true), declared(args, false)][..], &many] {
             batch.declare_pass(device, before).must();
             batch.declare_pass(device, &many).must();
-            batch.declare_pass(device, &[entry(target, true)]).must();
+            batch.declare_pass(device, &[declared(target, true)]).must();
             stage.begin(&mut batch, target, None);
             batch.set_render_pipeline(device, triangle, None).must();
             assert_eq!(

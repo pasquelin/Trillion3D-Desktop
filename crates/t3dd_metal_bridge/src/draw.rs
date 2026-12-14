@@ -273,11 +273,10 @@ macro_rules! on_either_encoder {
 pub(crate) use on_either_encoder;
 
 /// What a declaration holds of one resource the encoding tests: a target (any texture that is a
-/// render target) or a buffer of indirect arguments, read and written as declared.
+/// render target) or a buffer of indirect arguments, written or read as declared.
 #[derive(Debug, Clone, Copy)]
 struct Tested {
     resource: NativeSlot,
-    read: bool,
     write: bool,
 }
 
@@ -286,8 +285,6 @@ struct Tested {
 pub(crate) enum Wanted {
     /// Written: a target of color, a target of depth cleared or written.
     Write,
-    /// A target of depth loaded and never written: declared read, or written.
-    DepthRead,
     /// Read: the arguments of an indirect draw or dispatch.
     Read,
 }
@@ -311,18 +308,11 @@ pub(crate) struct Declared {
 
 /// Whether `list` holds `resource` for `wanted`: `gpu.access_undeclared` otherwise.
 fn grants(list: &[Tested], resource: NativeSlot, wanted: Wanted) -> Result<(), BridgeError> {
-    let (read, write) = list
+    let write = wanted == Wanted::Write;
+    if list
         .iter()
-        .filter(|tested| tested.resource == resource)
-        .fold((false, false), |(read, write), tested| {
-            (read || tested.read, write || tested.write)
-        });
-    let granted = match wanted {
-        Wanted::Write => write,
-        Wanted::DepthRead => read || write,
-        Wanted::Read => read,
-    };
-    if granted {
+        .any(|tested| tested.resource == resource && tested.write == write)
+    {
         Ok(())
     } else {
         Err(BridgeError::AccessUndeclared { resource })
@@ -350,6 +340,31 @@ impl Declared {
         }
     }
 
+    /// Whether the pass about to open may write the target of depth `resource`, loaded: `true`
+    /// with no declaration armed or one that holds it written, `false` for one that holds it read
+    /// alone; `gpu.access_undeclared` for one that holds it neither way. One walk of the list.
+    fn armed_depth_writable(&self, resource: NativeSlot) -> Result<bool, BridgeError> {
+        if !self.is_armed {
+            return Ok(true);
+        }
+        let mut read = false;
+        for tested in self
+            .armed
+            .iter()
+            .filter(|tested| tested.resource == resource)
+        {
+            if tested.write {
+                return Ok(true);
+            }
+            read = true;
+        }
+        if read {
+            Ok(false)
+        } else {
+            Err(BridgeError::AccessUndeclared { resource })
+        }
+    }
+
     /// Nothing armed nor held: a batch begins, or the pass a declaration was armed for was
     /// refused.
     pub(crate) fn disarm(&mut self) {
@@ -371,6 +386,8 @@ impl Declared {
             device.table().same_generation(access.resource)?;
         }
         self.armed.clear();
+        // Room for the whole declaration at once: the list grows once, to the largest made.
+        self.armed.reserve(accesses.len());
         for access in accesses {
             let tested =
                 device
@@ -387,7 +404,6 @@ impl Declared {
             if tested {
                 self.armed.push(Tested {
                     resource: access.resource,
-                    read: !access.write,
                     write: access.write,
                 });
             }
@@ -534,9 +550,8 @@ impl BatchNative {
             } => buffer
                 .renderCommandEncoderWithDescriptor_options(pass, options)
                 .map(|encoder| {
-                    let written = crate::cut::Written::cut(cut.map_or(0, |cut| {
-                        crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
-                    }));
+                    let written =
+                        crate::cut::Written::metal4(ProtocolObject::from_ref(&*encoder), cut);
                     for (binding, _, address) in bindings {
                         pose(&tables.render, binding, address);
                     }
@@ -576,8 +591,8 @@ fn metal3_bind_render(
     // encoder; the buffer is the table of resources, the neutral buffer or the block of zeros of
     // the device, resident from the opening and alive with it, or, for a block of push data, any
     // live buffer of the device with the use of a shader read, ready (so resident, P180), read in
-    // the guard of the batch, the offset and the block inside it (checked by `bind`); P68 — alive until the GPU is done
-    // (invariant 1); the shader reads it as the form says, its contents the caller's (P47).
+    // the guard of the batch, the offset and the block inside it (checked by `bind`); P68 — alive
+    // until the GPU is done (invariant 1); the shader reads it as the form says, its contents the caller's (P47).
     unsafe { encoder.setVertexBuffer_offset_atIndex(Some(buffer), offset, binding.index()) };
     // SAFETY: P138, P19, P68 — the same buffer, binding and offset, for the stage of fragments.
     unsafe { encoder.setFragmentBuffer_offset_atIndex(Some(buffer), offset, binding.index()) };
@@ -651,15 +666,11 @@ impl NativeBatch {
             .and_then(|()| match &targets.depth {
                 // Loaded, the depth may be declared read alone, if no state posed writes it.
                 Some(target) if target.load == LoadOp::Load => {
-                    let written = native.declared.armed_allows(target.texture, Wanted::Write);
-                    if written.is_err() && native.declared.is_armed() {
+                    let writable = native.declared.armed_depth_writable(target.texture)?;
+                    if !writable {
                         depth_read_only = Some(target.texture);
                     }
-                    written.or_else(|_| {
-                        native
-                            .declared
-                            .armed_allows(target.texture, Wanted::DepthRead)
-                    })
+                    Ok(())
                 }
                 Some(target) => native.declared.armed_allows(target.texture, Wanted::Write),
                 None => Ok(()),

@@ -305,9 +305,9 @@ pub enum BridgeError {
 }
 
 /// Fixed (structure): the most bytes a refusal of the boundary takes. Every result of the boundary
-/// carries a `BridgeError`, a value copied, never boxed: its largest case, `CutMissing` (two indexes
-/// and a `LastAccess` of a value of 64 bits, two masks, a queue and a flag, the compiler packing
-/// its fields), sets it; a case larger would be refused here before it costs every call.
+/// carries a `BridgeError`, a value copied, never boxed: its largest case, `CutMissing` (two
+/// indexes and a `LastAccess` of a value of 64 bits, two masks, a queue and a flag, the compiler
+/// packing its fields), sets it; a case larger would be refused here before it costs every call.
 const BRIDGE_ERROR_MOST_BYTES: usize = 40;
 
 const _: () = assert!(size_of::<BridgeError>() <= BRIDGE_ERROR_MOST_BYTES);

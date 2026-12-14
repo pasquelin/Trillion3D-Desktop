@@ -1573,9 +1573,7 @@ impl BatchNative {
         // At most one encoder per pass, nothing per command (P181).
         let made = self.open_encoder(PassStages::COPY, |parts, cut| match parts {
             Parts::Metal4 { buffer, .. } => buffer.computeCommandEncoder().map(|encoder| {
-                let written = crate::cut::Written::cut(cut.map_or(0, |cut| {
-                    crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
-                }));
+                let written = crate::cut::Written::metal4(ProtocolObject::from_ref(&*encoder), cut);
                 (CopyEncoder::Metal4(encoder), written)
             }),
             Parts::Metal3 {
@@ -1861,9 +1859,8 @@ impl BatchNative {
             Parts::Metal4 { buffer, pass, .. } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| {
-                    let written = crate::cut::Written::cut(cut.map_or(0, |cut| {
-                        crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
-                    }));
+                    let written =
+                        crate::cut::Written::metal4(ProtocolObject::from_ref(&*encoder), cut);
                     (RenderEncoder::Metal4(encoder), written)
                 }),
             Parts::Metal3 {

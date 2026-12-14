@@ -60,8 +60,8 @@ pub(crate) fn metal3_bind(
     // encoder; the buffer is the table of resources, the neutral buffer or the block of zeros of
     // the device, resident from the opening and alive with it, or, for a block of push data, any
     // live buffer of the device with the use of a shader read, ready (so resident, P180), read in
-    // the guard of the batch, the offset and the block inside it (checked by `bind`); P68 — alive until the GPU is done
-    // (invariant 1); the shader reads it as the form says, its contents the caller's.
+    // the guard of the batch, the offset and the block inside it (checked by `bind`); P68 — alive
+    // until the GPU is done (invariant 1); the shader reads it as the form says, its contents the caller's.
     unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), offset, binding.index()) };
 }
 
@@ -111,9 +111,7 @@ impl NativeBatch {
         let bindings = device.bind_table().pass_bindings();
         let made = native.open_encoder(PassStages::COMPUTE, |parts, cut| match parts {
             Parts::Metal4 { buffer, tables, .. } => buffer.computeCommandEncoder().map(|encoder| {
-                let written = crate::cut::Written::cut(cut.map_or(0, |cut| {
-                    crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
-                }));
+                let written = crate::cut::Written::metal4(ProtocolObject::from_ref(&*encoder), cut);
                 for (binding, _, address) in bindings {
                     pose(&tables.compute, binding, address);
                 }
