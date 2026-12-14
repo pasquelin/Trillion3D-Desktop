@@ -34,17 +34,17 @@
 //! asked, a claim refused for want of a free case, a value not submitted or not reached) is
 //! refused, and the shape stops on it.
 
+use crate::fields;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use t3dd_alloc::declare_account;
-use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_base::NanoDuration;
 use t3dd_collections::intern;
 use t3dd_gpu::reference::{ALL_LINKS, ReferenceBackend, simulated_adapter, simulated_profile};
 use t3dd_gpu::{
     AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferId, BufferRange, BufferRef, BufferUsage,
     DeviceOptions, FloorVerdict, GpuDevice, GpuSystem, ImageTape, ImageTapes, KeptTape, MemoryKind,
-    PassHeader, PassRegion,
 };
 use t3dd_topology::CpuTopology;
 use timed_gpu::{
@@ -56,20 +56,11 @@ use bench_runner::ParamsReader;
 
 /// The account of the buffer the tapes fill.
 const ACCOUNT: &str = "bench.gpu_plan";
-/// The names of the graph of an image: the module of its nodes, the graph, the role of the thread
-/// of the program attached to the scheduler.
-const NAMES: GraphNames = GraphNames {
-    module: ModuleName("bench.gpu_plan"),
-    graph: "bench.gpu_plan.image",
-    attached: "bench.gpu_plan",
-};
+/// The names of the graph of an image.
+const NAMES: GraphNames = timed_gpu::graph_names!("bench.gpu_plan");
 
 /// Fixed (structure): the one adapter the reference backend lists, opened by every shape.
 const ADAPTER: AdapterId = AdapterId(1);
-/// Fixed (structure): the bytes of the word each band fills.
-const WORD_BYTES: u64 = 4;
-/// Fixed (structure): the first number of pass: a pass is numbered from 1, one per band.
-const FIRST_PASS: u32 = 1;
 /// Fixed (structure): one reading of the clock for the value of a plan or of a submission: the
 /// graph runs each node once per image (`timed_gpu::ONE_PER_IMAGE`).
 const ONE_PLAN: u64 = ONE_PER_IMAGE;
@@ -89,8 +80,8 @@ impl Shape {
     /// Its name, as the settings and the result write it.
     pub fn name(self) -> &'static str {
         match self {
-            Shape::Plain => "plain",
-            Shape::Kept => "kept",
+            Shape::Plain => fields::PLAIN,
+            Shape::Kept => fields::KEPT,
         }
     }
 
@@ -105,9 +96,7 @@ struct Setup {
     shapes: Vec<Shape>,
     bands: u32,
     parts: u32,
-    images: u64,
-    lots: u64,
-    warmup_lots: u64,
+    counts: LotCounts,
     wait_limit: NanoDuration,
     clock_step_changes: u64,
 }
@@ -115,33 +104,31 @@ struct Setup {
 impl Setup {
     fn read(params: &ParamsReader) -> Result<Setup, String> {
         let mut shapes = Vec::new();
-        for name in params.texts("shapes")? {
-            shapes.push(Shape::named(&name).ok_or_else(|| format!("unknown shape '{name}'"))?);
+        for name in params.texts(fields::SHAPES)? {
+            shapes.push(Shape::named(&name).ok_or_else(|| bench_runner::unknown("shape", &name))?);
         }
+        let bands = params.whole_u32(fields::BANDS)?;
+        let parts = params.whole_u32(fields::PARTS)?;
         let setup = Setup {
             // In the order of `Shape::ALL`, each once.
             shapes: Shape::ALL
                 .into_iter()
                 .filter(|s| shapes.contains(s))
                 .collect(),
-            bands: params.whole_u32("bands")?,
-            parts: params.whole_u32("parts")?,
-            images: params.whole("images")?,
-            lots: params.whole("lots")?,
-            warmup_lots: params.whole("warmup_lots")?,
-            wait_limit: NanoDuration(params.millis_as_nanos("wait_limit_ms")?),
+            bands,
+            parts,
+            counts: LotCounts::read(params, parts)?,
+            wait_limit: NanoDuration(params.millis_as_nanos(fields::WAIT_LIMIT_MS)?),
             clock_step_changes: params.whole("clock_step_changes")?,
         };
-        if setup.shapes.is_empty() || setup.bands == 0 || setup.parts == 0 || setup.images == 0 {
+        if setup.shapes.is_empty()
+            || setup.bands == 0
+            || setup.parts == 0
+            || setup.counts.images == 0
+        {
             return Err("--params: a shape, a band, a part and an image at least".to_owned());
         }
-        if !setup.bands.is_multiple_of(setup.parts) {
-            return Err(format!(
-                "--params: the parts ({}) must divide the bands ({}): the plan shares equal bands \
-                 in as many blocks as parts only then",
-                setup.parts, setup.bands
-            ));
-        }
+        timed_gpu::parts_divide_bands(setup.parts, setup.bands)?;
         Ok(setup)
     }
 }
@@ -244,15 +231,12 @@ fn band_tape(
     target: BufferId,
     band: u32,
 ) -> Result<t3dd_gpu::CommandTape, String> {
-    let header = PassHeader::main(FIRST_PASS.saturating_add(band), PassRegion::without());
-    let mut pass = device
-        .begin_copy(&header)
-        .map_err(|e| format!("a pass: {e}"))?;
+    let mut pass = timed_gpu::band_pass(device, band)?;
     pass.fill_buffer(
         BufferRange {
             buffer: BufferRef::Buffer(target),
-            offset: u64::from(band) * WORD_BYTES,
-            bytes: WORD_BYTES,
+            offset: u64::from(band) * bench_runner::WORD_BYTES,
+            bytes: bench_runner::WORD_BYTES,
         },
         band,
     );
@@ -310,7 +294,7 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
     let target = device
         .create_buffer(
             &BufferDesc {
-                bytes: u64::from(setup.bands) * WORD_BYTES,
+                bytes: u64::from(setup.bands) * bench_runner::WORD_BYTES,
                 kind: MemoryKind::Device,
                 usage: BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
                 account,
@@ -347,9 +331,9 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
     let played = lots(&mut stage, setup);
     let defaults = DeviceOptions::default();
     let table = json!({
-        "bands": setup.bands,
+        fields::BANDS: setup.bands,
         "parts_asked": setup.parts,
-        "images_per_lot": setup.images,
+        "images_per_lot": setup.counts.images,
         "image_cases_default": defaults.tapes.pools.image_cases,
         "image_cases_opened": options.tapes.pools.image_cases,
         "max_per_queue_default": defaults.tapes.pools.max_per_queue,
@@ -378,13 +362,7 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
 /// is 0, so the plan shares the bands of the main queue in as many blocks as parts.
 fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
     let mut out = Lots::default();
-    let counts = LotCounts {
-        images: setup.images,
-        warmup_lots: setup.warmup_lots,
-        lots: setup.lots,
-        blocks: u64::from(setup.parts),
-    };
-    out.refused = play_lots(&mut || stage.image(), &counts, &mut out)?;
+    out.refused = play_lots(&mut || stage.image(), &setup.counts, &mut out)?;
     Ok(out)
 }
 
@@ -405,19 +383,19 @@ impl Played {
             };
             json!({
                 "path": format!("{}-{stage}", self.shape.name()),
-                "units_per_lot": images,
+                fields::UNITS_PER_LOT: images,
                 "values": values,
-                "readings_per_unit": readings,
-                "participants_seen": lots.participants,
-                "refused": refused,
-                "table": self.table,
-                "scheduler_config": self.scheduler_config,
+                fields::READINGS_PER_UNIT: readings,
+                fields::PARTICIPANTS_SEEN: lots.participants,
+                fields::REFUSED: refused,
+                fields::TABLE: self.table,
+                fields::SCHEDULER_CONFIG: self.scheduler_config,
             })
         };
         vec![
-            path("plan", &lots.plan, ONE_PLAN),
-            path("parts", &lots.parts, lots.most_part_calls),
-            path("submit", &lots.submit, ONE_PLAN),
+            path(fields::PLAN, &lots.plan, ONE_PLAN),
+            path(fields::PARTS, &lots.parts, lots.most_part_calls),
+            path(fields::SUBMIT, &lots.submit, ONE_PLAN),
         ]
     }
 }
@@ -431,14 +409,9 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
     let mut paths = Vec::new();
     for &shape in &setup.shapes {
         let played = play(shape, &setup, &topology)?;
-        paths.extend(played.written(setup.images));
+        paths.extend(played.written(setup.counts.images));
     }
-    let step = bench_runner::clock_step_ns(setup.clock_step_changes)
-        .ok_or("the step of the clock was not read: no change asked")?;
-    for path in &mut paths {
-        path["resolution_ns"] = json!(step);
-    }
-    Ok(json!({ "paths": paths, "clock_step_ns": step }))
+    timed_gpu::with_clock_step(paths, setup.clock_step_changes)
 }
 
 #[cfg(test)]

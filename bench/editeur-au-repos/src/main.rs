@@ -20,10 +20,10 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 /// The folder the editor is built into, relative to the root.
-const BUILD_FOLDER: &str = "target/bench/editeur-au-repos-editor";
+const BUILD_FOLDER: &str = bench_runner::timed_build_folder!("editor");
 
 /// The result of a measure.
-const OUTPUT: &str = "bench/resultats/P3b/editeur-au-repos.json";
+const OUTPUT: &str = bench_runner::result_file!("P3b");
 
 /// Setting default (bench.editeur_au_repos.settle_s): 10 s, the opening done and the first images
 /// shown before the rest is measured (the opening takes under a second; the readout's last wake
@@ -55,9 +55,6 @@ pub const REST_RUNS_LEAST: u64 = 1;
 /// Setting bound (bench.editeur_au_repos.settle_s): one second of opening at least, the first image
 /// shown before the rest.
 pub const SETTLE_S_LEAST: u64 = 1;
-
-/// Fixed (math): the median of a series.
-const MEDIAN: f64 = 0.5;
 
 /// Fixed (format): the seconds of a minute, and the minutes of an hour, as `ps` writes a time.
 const SIXTY: f64 = 60.0;
@@ -133,7 +130,7 @@ fn cpu_step_ms() -> Result<f64, Stop> {
 fn cpu_time(pid: u32, step_ms: f64) -> Result<CpuTime, Stop> {
     let path = format!("/proc/{pid}/stat");
     // Read in bytes: the name of the program may hold bytes that are not text.
-    let stat = std::fs::read(&path).map_err(|error| Stop::Failed(format!("{path}: {error}")))?;
+    let stat = std::fs::read(&path).map_err(bench_runner::failed_on(Path::new(&path)))?;
     let ticks = proc_stat_ticks(&stat)
         .ok_or_else(|| Stop::Failed(format!("{path}: {:?}", String::from_utf8_lossy(&stat))))?;
     Ok(CpuTime {
@@ -184,6 +181,10 @@ fn ps_time(text: &str) -> Option<CpuTime> {
     })
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `cpu_most_ms`.
+const CPU_MOST_MS_VAR: &str = "T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS";
+
 /// The step `step_ms` the processor time is read to, refused when it is not finer than `most_ms`,
 /// the bound of C-5 it is held to: a reading as coarse as the bound could not tell a program
 /// asleep from one that is not.
@@ -191,7 +192,7 @@ fn fine_enough(step_ms: f64, most_ms: u64) -> Result<(), Stop> {
     if step_ms >= most_ms as f64 {
         return Err(Stop::Refused(format!(
             "the time of the processor is read to {step_ms} ms here, not finer than the bound of \
-             C-5, {most_ms} ms (T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS)"
+             C-5, {most_ms} ms ({CPU_MOST_MS_VAR})"
         )));
     }
     Ok(())
@@ -219,7 +220,7 @@ fn rest_of(journal: &str, (from_ms, to_ms): (f64, f64)) -> (usize, usize, Option
     let mut wakes = 0;
     let mut last_image = None;
     for (at, fact) in facts(journal) {
-        let image = fact.starts_with("main: image by ");
+        let image = fact.starts_with(editor_run::IMAGE_FACT);
         if image && at < from_ms {
             last_image = Some(at);
         }
@@ -233,20 +234,9 @@ fn rest_of(journal: &str, (from_ms, to_ms): (f64, f64)) -> (usize, usize, Option
 }
 
 impl Bench for AtRest {
-    fn name(&self) -> &'static str {
-        "editeur-au-repos"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        &[EDITOR]
+    bench_runner::bench_identity! {
+        default_output: OUTPUT,
+        programs: &[EDITOR],
     }
 
     fn settings(&mut self, _root: &Path, _trial: bool) -> Result<Value, Stop> {
@@ -256,8 +246,7 @@ impl Bench for AtRest {
             SETTLE_S_LEAST,
         )?;
         let rest_s = whole_setting("T3DD_EDITEUR_AU_REPOS_REST_S", REST_S_DEFAULT, REST_S_LEAST)?;
-        let cpu_most_ms =
-            whole_setting("T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS", CPU_MOST_MS_DEFAULT, 0)?;
+        let cpu_most_ms = whole_setting(CPU_MOST_MS_VAR, CPU_MOST_MS_DEFAULT, 0)?;
         // The step the processor time is read to, checked before anything is launched.
         let cpu_step_ms = cpu_step_ms()?;
         fine_enough(cpu_step_ms, cpu_most_ms)?;
@@ -289,8 +278,8 @@ impl Bench for AtRest {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let settings = *bench_runner::read_before(&self.settings, "the settings")?;
-        let editor = bench_runner::read_before(&self.editor, "the build of the editor")?;
+        let settings = *bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)?;
+        let editor = bench_runner::read_before(&self.editor, editor_run::THE_EDITOR_BUILD)?;
         let (settle, rest) = (
             Duration::from_secs(settings.settle_s),
             Duration::from_secs(settings.rest_s),
@@ -346,11 +335,11 @@ impl Bench for AtRest {
                 "cpu_in_the_rest_ms": cpu_rest_ms,
                 "cpu_step_ms": cpu_step,
                 "end_lines": run.stdout,
-                "machine_not_at_rest": context.not_at_rest_around("the launch", &before, &after),
+                "machine_not_at_rest": context.not_at_rest_around(bench_runner::THE_LAUNCH, &before, &after),
             }));
         }
         cpu_rests.sort_by(f64::total_cmp);
-        let cpu_median = bench_runner::quantile(&cpu_rests, MEDIAN);
+        let cpu_median = bench_runner::quantile(&cpu_rests, bench_runner::MEDIAN);
         Ok(json!({
             "build": { "replay": editor.replay, "cpu_level": editor.cpu.level },
             "command": format!("{} --full-screen {} --events-log <raw>/journal-<run>.txt", editor.program.display(), args.join(" ")),

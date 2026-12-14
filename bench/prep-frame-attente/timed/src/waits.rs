@@ -10,6 +10,8 @@
 //! pressure of the machine is read before and after each series, so that a series that ran on a
 //! hotter machine shows it.
 
+use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
+use crate::fields;
 use crate::stats;
 use crate::{class, load, thread_cpu};
 use bench_runner::NANOS_PER_SECOND;
@@ -39,17 +41,17 @@ enum Form {
 /// A form by its name: `W1`, `W2`, `W3-<margin in µs>`, `W4-default`, `W4-spin-hint`.
 fn form(id: &str) -> Result<Form, String> {
     match id {
-        "W1" => Ok(Form::Park),
-        "W2" => Ok(Form::Sleep),
-        "W4-default" => Ok(Form::SpinSleep(SpinSleeper::default())),
-        "W4-spin-hint" => Ok(Form::SpinSleep(
+        fields::W1 => Ok(Form::Park),
+        fields::W2 => Ok(Form::Sleep),
+        fields::W4_DEFAULT => Ok(Form::SpinSleep(SpinSleeper::default())),
+        fields::W4_SPIN_HINT => Ok(Form::SpinSleep(
             SpinSleeper::default().with_spin_strategy(SpinStrategy::SpinLoopHint),
         )),
         _ => {
             let margin_us: u64 = id
-                .strip_prefix("W3-")
+                .strip_prefix(fields::W3)
                 .and_then(|m| m.parse().ok())
-                .ok_or(format!("unknown form '{id}'"))?;
+                .ok_or_else(|| bench_runner::unknown(fields::FORM, id))?;
             Ok(Form::ParkThenSpin {
                 margin: Duration::from_micros(margin_us),
             })
@@ -137,20 +139,20 @@ impl Series {
         let mut lateness = stats::durations(&mut self.lateness);
         let under_sampled = (self.lateness.len() as u64) < least;
         if under_sampled {
-            lateness["p99_9"] = Value::Null;
+            lateness[fields::P99_9] = Value::Null;
         }
         let wall = self.wall.as_secs_f64();
         let mut out = json!({
-            "form": id,
-            "waits": self.lateness.len(),
+            fields::FORM: id,
+            fields::WAITS: self.lateness.len(),
             "under_sampled_for_p99_9": under_sampled,
-            "lateness_ns": lateness,
+            fields::LATENESS_NS: lateness,
             "early_returns": self.tally.early,
             "earliness_ns": stats::durations(&mut self.tally.earliness),
             "calls": self.tally.calls,
             "thread_cpu_ns": whole_nanos(self.cpu),
             "wall_ns": whole_nanos(self.wall),
-            "cpu_share_of_a_core": if wall > 0.0 { self.cpu.as_secs_f64() / wall } else { 0.0 },
+            fields::CPU_SHARE_OF_A_CORE: if wall > 0.0 { self.cpu.as_secs_f64() / wall } else { 0.0 },
             "spin_share": if spins && wall > 0.0 { json!(self.tally.spin.as_secs_f64() / wall) } else { Value::Null },
         });
         if let (Some(out), Value::Object(more)) = (out.as_object_mut(), more) {
@@ -184,26 +186,26 @@ struct Params {
 
 fn params(r: &ParamsReader) -> Result<Params, String> {
     let forms = r
-        .texts("forms")?
+        .texts(fields::FORMS)?
         .into_iter()
         .map(|id| form(&id).map(|f| (id, f)))
         .collect::<Result<Vec<_>, _>>()?;
     let p = Params {
-        load: r.text("load")?.to_owned(),
-        load_threads: r.whole("load_threads")?,
-        conductor_classes: r.texts("conductor_classes")?,
+        load: r.text(fields::LOAD)?.to_owned(),
+        load_threads: r.whole(fields::LOAD_THREADS)?,
+        conductor_classes: r.texts(fields::CONDUCTOR_CLASSES)?,
         forms,
-        deadlines_ns: r.wholes("deadlines_ns")?,
-        waits: r.whole("waits")?,
-        series_limit_ns: r.whole("series_limit_ns")?,
-        round_waits: r.whole("round_waits")?,
-        grid_hz: r.wholes("grid_hz")?,
-        grid_seconds: r.whole("grid_seconds")?,
-        warmup_waits: r.whole("warmup_waits")?,
-        settle_ms: r.whole("settle_ms")?,
-        p99_9_least_waits: r.whole("p99_9_least_waits")?,
-        tick_changes: r.whole("tick_changes")?,
-        seed: r.whole("seed")?,
+        deadlines_ns: r.wholes(fields::DEADLINES_NS)?,
+        waits: r.whole(fields::WAITS)?,
+        series_limit_ns: r.whole(fields::SERIES_LIMIT_NS)?,
+        round_waits: r.whole(fields::ROUND_WAITS)?,
+        grid_hz: r.wholes(fields::GRID_HZ)?,
+        grid_seconds: r.whole(fields::GRID_SECONDS)?,
+        warmup_waits: r.whole(fields::WARMUP_WAITS)?,
+        settle_ms: r.whole(fields::SETTLE_MS)?,
+        p99_9_least_waits: r.whole(fields::P99_9_LEAST_WAITS)?,
+        tick_changes: r.whole(fields::TICK_CHANGES)?,
+        seed: r.whole(fields::SEED)?,
     };
     if p.forms.is_empty() || p.round_waits == 0 || p.waits == 0 || p.conductor_classes.is_empty() {
         return Err("part A needs forms, classes, waits and round waits".into());
@@ -258,12 +260,13 @@ impl<'a> Waiter<'a> {
 
     /// Runs `task` on this waiting thread, and waits for its series.
     fn run(&self, task: Task<'a>) -> Result<Series, String> {
-        self.tasks
-            .send(task)
-            .map_err(|e| format!("the waiting thread of the class {}: {e}", self.class))?;
-        self.done
-            .recv()
-            .map_err(|e| format!("the waiting thread of the class {}: {e}", self.class))?
+        self.tasks.send(task).map_err(|e| self.failed(e))?;
+        self.done.recv().map_err(|e| self.failed(e))?
+    }
+
+    /// The refusal of this waiting thread, `e` what failed.
+    fn failed(&self, e: impl std::fmt::Display) -> String {
+        format!("the waiting thread of the class {}: {e}", self.class)
     }
 }
 
@@ -284,7 +287,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
             .collect::<Result<Vec<_>, _>>()?;
         born = waiters
             .iter()
-            .map(|w| json!({ "class": w.class, "born": w.born }))
+            .map(|w| json!({ fields::CLASS: w.class, fields::BORN: w.born }))
             .collect();
         for k in 0..p.load_threads {
             let stop = &stop;
@@ -300,14 +303,14 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     outcome?;
     Ok((
         json!({
-            "load": p.load,
-            "load_threads": p.load_threads,
-            "conductor_classes": born,
+            fields::LOAD: p.load,
+            fields::LOAD_THREADS: p.load_threads,
+            fields::CONDUCTOR_CLASSES: born,
             "class_alternation": "relative deadlines: each form runs a round in each class in turn, the class that goes first turning at every round (A-B, B-A, A-B...), from a first class drawn from the seed for the series (first_class); grids: each form runs its whole grid in each class in turn, the class that goes first drawn from the seed once for the launch, then moved on by the index of the form (in the setting, not in the shuffled order it runs in) and by the rate, so that every form alternates from one rate to the next (first_class); a pair of grids not run under the same thermal pressure is given no verdict",
-            "clock_tick_ns": tick,
-            "load_rounds_per_look": load::ROUNDS_PER_LOOK,
-            "settle_ms": p.settle_ms,
-            "series": series,
+            fields::CLOCK_TICK_NS: tick,
+            "load_rounds_per_look": bench_runner::ROUNDS_PER_LOOK,
+            fields::SETTLE_MS: p.settle_ms,
+            fields::SERIES: series,
         }),
         json!(raw),
     ))
@@ -450,18 +453,18 @@ fn measure<'a>(
                     *form,
                     p.p99_9_least_waits,
                     json!({
-                        "kind": "relative",
-                        "deadline_ns": deadline_ns,
-                        "class": waiter.class,
-                        "first_class": waiters[firsts[k]].class,
+                        fields::KIND: fields::RELATIVE,
+                        fields::DEADLINE_NS: deadline_ns,
+                        fields::CLASS: waiter.class,
+                        fields::FIRST_CLASS: waiters[firsts[k]].class,
                     }),
                 );
                 series.push(out);
-                raw.push(json!({ "form": id, "class": waiter.class, "deadline_ns": deadline_ns, "lateness_ns": samples }));
+                raw.push(json!({ fields::FORM: id, fields::CLASS: waiter.class, fields::DEADLINE_NS: deadline_ns, fields::LATENESS_NS: samples }));
             }
         }
     }
-    let mut pressure = thermal_pressure();
+    let mut pressure = bench_runner::notified_thermal_level();
     // A grid runs in one piece: its classes follow one another. The class that goes first is
     // drawn once for the launch, then turns with the index of the form (in the setting, not in
     // the shuffled order) and with the rate (`grid_first`): every form, W1 included, goes first
@@ -484,45 +487,32 @@ fn measure<'a>(
                 let missed = s.lateness.iter().filter(|&&l| l >= step_ns).count();
                 let drift = drift(&s.lateness, hz, tick);
                 // Read once the series is over, outside the timed waits.
-                let before = std::mem::replace(&mut pressure, thermal_pressure());
+                let before =
+                    std::mem::replace(&mut pressure, bench_runner::notified_thermal_level());
                 let (out, samples) = s.finish(
                     id,
                     form,
                     p.p99_9_least_waits,
                     json!({
-                        "kind": "grid",
-                        "grid_hz": hz,
-                        "grid_seconds": p.grid_seconds,
-                        "step_ns": step_ns,
-                        "class": waiter.class,
-                        "first_class": waiters[first].class,
+                        fields::KIND: fields::GRID,
+                        fields::GRID_HZ: hz,
+                        fields::GRID_SECONDS: p.grid_seconds,
+                        fields::STEP_NS: step_ns,
+                        fields::CLASS: waiter.class,
+                        fields::FIRST_CLASS: waiters[first].class,
                         "position_at_this_rate": position,
                         "missed_deadlines": missed,
-                        "drift": drift,
-                        "thermal_pressure_level_before": before,
-                        "thermal_pressure_level_after": pressure,
+                        fields::DRIFT: drift,
+                        fields::THERMAL_BEFORE: before,
+                        fields::THERMAL_AFTER: pressure,
                     }),
                 );
                 series.push(out);
-                raw.push(json!({ "form": id, "class": waiter.class, "grid_hz": hz, "lateness_ns": samples }));
+                raw.push(json!({ fields::FORM: id, fields::CLASS: waiter.class, fields::GRID_HZ: hz, fields::LATENESS_NS: samples }));
             }
         }
     }
     Ok(())
-}
-
-/// The thermal pressure level of the machine (0: nominal), as the system notifies it; `None`
-/// where it cannot be read. The same reading as the conditions of the bench's command.
-fn thermal_pressure() -> Option<u64> {
-    let out = std::process::Command::new("notifyutil")
-        .args(["-g", "com.apple.system.thermalpressurelevel"])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .last()?
-        .parse()
-        .ok()
 }
 
 /// The offset of deadline `n` of a grid at `hz` from its start, in whole nanoseconds:
@@ -551,7 +541,7 @@ fn drift(lateness: &[u64], hz: u64, tick: Option<f64>) -> Value {
     let part = |slice: &[u64]| {
         let mut sorted: Vec<f64> = slice.iter().map(|&x| x as f64).collect();
         sorted.sort_by(f64::total_cmp);
-        stats::median_iqr(&sorted)
+        bench_runner::median_iqr(&sorted)
     };
     let (first, first_iqr) = part(&lateness[..tenth]);
     let (last, last_iqr) = part(&lateness[lateness.len() - tenth..]);
@@ -570,11 +560,11 @@ fn drift(lateness: &[u64], hz: u64, tick: Option<f64>) -> Value {
         "first_tenth_iqr_ns": first_iqr,
         "last_tenth_median_ns": last,
         "last_tenth_iqr_ns": last_iqr,
-        "verdict": match bench_runner::noise_gap((first, first_iqr), (last, last_iqr), tick) {
-            Gap::FirstLower => "delays grow",
-            Gap::SecondLower => "delays shrink",
+        fields::VERDICT: match bench_runner::noise_gap((first, first_iqr), (last, last_iqr), tick) {
+            Gap::FirstLower => DELAYS_GROW,
+            Gap::SecondLower => DELAYS_SHRINK,
             Gap::InTheNoise | Gap::BelowTheClock => "no accumulation",
-            Gap::NotMeasured => bench_runner::GAP_NOT_MEASURED,
+            Gap::NotMeasured => bench_runner::NOT_MEASURED,
         },
         "slope_ns_per_second": if den > 0.0 { num / den } else { 0.0 },
     })
@@ -659,7 +649,7 @@ mod tests {
         let flat: Vec<u64> = (0..100).map(|i| 1000 + i % 3).collect();
         assert_eq!(drift(&flat, 100, None)["verdict"], "no accumulation");
         let growing: Vec<u64> = (0..100).map(|i| 1000 + 100 * i).collect();
-        assert_eq!(drift(&growing, 100, None)["verdict"], "delays grow");
+        assert_eq!(drift(&growing, 100, None)["verdict"], DELAYS_GROW);
         let slope = drift(&growing, 100, None)["slope_ns_per_second"]
             .as_f64()
             .unwrap_or(0.0);

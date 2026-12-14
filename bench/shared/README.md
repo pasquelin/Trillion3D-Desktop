@@ -19,7 +19,10 @@ qui a besoin d'y changer quelque chose le lui demande.
 1. Son projet dépend d'elle par chemin : `bench-runner = { path = "../shared" }`.
 2. Son programme implémente le trait `Bench` (nom, fichier de résultat par défaut, commande
    de lancement, dossier de son manifeste, noms des programmes qu'il mesure, `settings`,
-   `build`, `run`) et appelle `bench_runner::main(&mut mon_banc)`.
+   `build`, `run`) et appelle `bench_runner::main(&mut mon_banc)` ; le nom, le dossier du
+   manifeste, les programmes et, s'il ne dépend pas des réglages, le fichier de résultat
+   s'écrivent par `bench_runner::bench_identity!` (voir « Ce qu'un banc n'écrit plus
+   lui-même »).
 3. Il se lance depuis la racine du dépôt :
    `cargo run --locked --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> -- [--trial] [--output <fichier>]`.
 
@@ -632,23 +635,118 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `T3DD_PREP_COMMANDES_CPU` : un niveau donné, sur l'hôte lu, avec ses propres extensions lues
   par `named`, sans écart ; son refus nomme le réglage et garde son statut).
 
+## Ce qu'un banc n'écrit plus lui-même (lot `doublons-42-bancs`)
+
+Ce que plusieurs bancs écrivaient chacun, écrit une fois ici (`docs/design/workspace.md`,
+amendement 52) :
+
+- **Le nom d'un banc vient de son paquet.** `bench_identity!` écrit les méthodes de `Bench`
+  qui ne font que nommer le banc : `name` (`env!("CARGO_PKG_NAME")`, que `main` tient égal au
+  nom de son programme et `dev.bench.check` au nom de son dossier), `manifest_dir`
+  (`env!("CARGO_MANIFEST_DIR")`, lus là où la macro est écrite : une fonction de cette crate
+  ne les lirait pas), `programs`, et `default_output` quand le fichier ne dépend pas des
+  réglages lus. `timed_program!(partie, paquets)` écrit le programme mesuré d'un banc
+  (`bench/<banc>/<partie>`, `target/bench/<banc>-<partie>`, `<banc>-<partie>`), chaque nom par sa
+  macro (`timed_folder!`, `timed_build_folder!`, `timed_program_name!`), que prennent aussi le
+  `Frame` d'un banc à deux bâtis, `timed_build!` de `prep-commandes-common` pour ses builds, le
+  dossier du build WebAssembly de `prep-pistes`, les témoins et les données d'un banc (le
+  témoin de `prep-ordonnanceur`, le crate de `prep-ecs/derive`, le programme minimal de
+  `prep-reglages-formats`, les feuilles de `prep-commandes-compilation`, le serveur d'écho,
+  `ECHO_FOLDER` de `prep-commandes-common`, les données de `prep-commandes-recherche`) et le
+  build de l'éditeur des bancs de l'éditeur ; un programme mesuré se nomme par
+  `env!("CARGO_PKG_NAME")`. `result_file!(chantier)` et `result_file!(chantier, fin)` écrivent le
+  fichier de résultat d'un banc (`bench/resultats/<chantier>/<banc><fin>.json`), `say!(…)` la
+  tête d'une ligne de progrès (`<paquet>: …`), d'un banc comme d'un programme mesuré. `TimedProgram::part_command(racine, partie, réglages)` lance une
+  partie du programme bâti ; `add_part(commande, partie, réglages)` ajoute la partie et ses
+  réglages à toute autre commande (une variante, un programme sous un lanceur). `preparatory_cpu_level!` écrit `PREPARATORY_CPU_LEVEL` en texte, pour
+  un nom de variante qui en est tiré (`prep-maths`).
+- **Les règles des échantillons** : `least_in(essai, mesure)` (un dans un essai, `mesure` sinon :
+  le seul choix entre les deux), `least_samples(essai)` (dix dans une mesure : médiane et
+  intervalle interquartile), `LEAST_P99_SAMPLES` (100 : une valeur au moins au-delà d'un 99ᵉ
+  centile ; la borne des lots d'un banc à deux bâtis et des séries des bancs de commandes) ;
+  `quartiles(triées)` et `median_iqr(triées)` (les trois quartiles, la médiane et l'écart
+  interquartile, une seule lecture pour tous les résumés) ; `written_median_iqr(résumé)` et
+  `written_p50_iqr(résumé)` (la médiane et l'écart interquartile qu'un résumé écrit, sous
+  `median` ou sous `p50`), `written_numbers(liste)` (les nombres d'une liste d'un résultat) ;
+  `derived_or_whole(réglage)` (« auto » ou un entier d'un au moins).
+- **Les mots des résultats et des lancements** : `NOT_MEASURED` (« not measured », l'ancien
+  `GAP_NOT_MEASURED`), `BLOCKED_HERE` (« blocked here », interne au crate : `machine_blocked_here`
+  l'écrit), `DESIGNED_NOT_MEASURED_HERE` (le champ d'un résultat qui liste ce que le design nomme
+  et que la machine ne mesure pas), `THE_LAUNCH`, `DERIVED` (« auto » : une valeur lue sur la
+  machine ou choisie par le banc), `PARAMS`, `OUTPUT_OPTION`, `PART_OPTION`, `DESCRIBE_OPTION`, `CARGO`,
+  `PREPARATORY_CPU_LEVEL` (le niveau que nomment les demandes des bancs préparatoires),
+  `GAME_RELEASE`, `PINNED_DEV`, `REPOSITORY_CARGO_CONFIG`, `WORD_BYTES` (le mot des bancs de
+  `t3dd_gpu`, qu'un essai de `bench/timed-gpu` tient égal à `FILL_ALIGN` de `t3dd_gpu`, sur
+  l'arbre courant seul), `P10`, `MEDIAN`, `LOWER_QUARTILE`, `UPPER_QUARTILE`, `P90`, `P95`, `P99`, `P999`, `WHOLE_PERCENT`, `SECONDS_PER_DAY`, `SECONDS_PER_HOUR`,
+  `SECONDS_PER_MINUTE`, `PERFORMANCE_CORES_KEY` (la clé de `sysctl` des cœurs physiques du
+  niveau le plus rapide) ; `case_not_measured(cas, pourquoi)` et `machine_blocked_here(machine,
+  pourquoi)` (ce que le design nomme et que ce lancement ne mesure pas).
+- **Les refus** : `unknown(sorte, nom)` et `unknown_among(sorte, nom, connus)` (« unknown part
+  'x'; known: … »), `unknown_in_program(sorte, nom)` (« unknown part 'x'; see the head of
+  src/main.rs », le refus d'un programme mesuré, qui liste ses mots en tête de son source), `read_before(case, THE_SETTINGS)` et `read_before(niveau, THE_CPU_LEVEL)`,
+  `not_run(programme)` (un programme qui ne se lance pas), `failed_on(fichier)` partout, et
+  `io_failed_on(fichier)` pour ce qui répond par des mots (un programme mesuré),
+  `clock_step_or_refusal(changements)` (le pas de l'horloge, refusé sans changement demandé).
+- **Les pièces** : `TimedBuild::with_build_environment` (sans rien garder), `cpu_level` et `result_with` (les
+  champs d'un build d'un programme mesuré en tête du résultat), `timed_cargo` (le chronométrage
+  d'un build de Cargo), `compiled_crates` (les crates d'un journal de Cargo), `paired_cases`
+  (les cas de deux courses d'un même build appariés), `busy_rounds` et `ROUNDS_PER_LOOK` (le
+  tronçon d'un fil de charge entre deux regards sur son arrêt), `CpuLevel::written_given` (le
+  niveau écrit d'un niveau donné par un réglage, avec la façon dont son nom et ses traits ont été
+  lus), `notified_thermal_level` (la pression thermique que publie macOS, lue d'un coup, pour un
+  programme mesuré qui la lit entre ses séries : la même lecture que les conditions d'un
+  lancement) ; dans `bench/timed-gpu`, `with_clock_step` (le pas de l'horloge lu une fois après
+  les lots, donné à chaque chemin comme sa résolution, et écrit à côté).
+- **Le cadre des bancs à deux bâtis** (`pair`) : `Session::open` (la tête, la référence, la
+  ligne principale, le dossier de travail, le commit du banc), `Session::by_variable`,
+  `Session::written`, `Session::same_crate` et `Session::control`, `Counts::read` (les lots, la
+  chauffe, les lancements et la règle de la queue) avec `Counts::differing`,
+  `Counts::write_by_variable`, `Counts::write_params` et `Counts::write_defaults` (les trois
+  comptes écrits par le cadre, à leur place, avec les défauts du banc), `parts_fit` (qui lit
+  lui-même les unités de la machine), `units_or_one` (les unités de la machine, une quand le
+  système ne les dit pas : les fils qu'un banc prend quand on lui demande de les lire),
+  `noise_rule(propre)` (la règle d'un banc à deux bâtis : le texte commun, ce qui est propre au
+  banc, puis la lecture des deux bâtis à p50 et à p99, écrite une fois),
+  `DEFAULT_MAINLINE`, `LEAST_BANDS`, `LEAST_PARTS`, `LEAST_IMAGES`, `LEAST_WAIT_LIMIT_MS` ;
+  `DEFAULT_EXECUTIONS` reste public dans `pair::settings`, sans être repris par `pair` : seul
+  `Counts` l'écrit, mais la règle des valeurs en dur veut public le défaut d'un réglage ; dans `bench/timed-gpu`,
+  `LotCounts::read` (les comptes d'un lot lus des réglages d'un programme mesuré) ; un `Frame` nomme aussi la variable de
+  son dossier de travail (`work`) et celle de sa chauffe (`warmup_lots`) ; il ne nomme plus la
+  marque de ses dossiers de lancement, tirée de son nom (`RunFolder::make_marked`).
+- **Retirés** : `listed_in_source` et `string_in_source` (les listes qu'un banc tenait égales à
+  celles de son programme mesuré par un essai sont désormais un seul fichier pris des deux
+  côtés par `#[path]` : les candidats de `prep-commandes-reveil`, les serveurs de
+  `prep-commandes-mcp-liste`, les classes de `prep-commandes-common`, les formes de
+  `prep-scene-formats`, les noms des courses de la partie A de `prep-ordonnanceur`, les
+  options de mimalloc de `prep-memoire`, les verdicts de dérive de `prep-frame-attente` ; et,
+  du même geste, les noms des champs qu'un programme mesuré écrit et que son banc relit, les
+  options qu'un banc donne à sa sonde et les identifiants des séries : `fields.rs`,
+  `counters.rs`, `resources.rs`, `verdicts.rs`, `expected.rs`, `probe_options.rs`,
+  `candidates.rs`, `series_ids.rs`),
+  `busy_round` public (`busy_rounds` le prend), `pair::revisions`, `pair::bench_commit`,
+  `pair::enough_for_a_tail` et `pair::CHECKED_BY_THE_TAIL` publics (pris par `Session::open`
+  et `Counts::read`), `given_folder` public, `settings_read_before` (`read_before(case,
+  THE_SETTINGS)` le remplace), le champ `TimedBuild::environment` (lu par personne),
+  `LEAST_SAMPLES` et `LEAST_TRIAL_SAMPLES` publics (pris par `least_in` et `least_samples`).
+
 ## Le dossier de travail hors du dépôt
 
 Un banc qui écrit hors du dépôt (des builds, des fichiers de mesure) prend son dossier d'un
 réglage et passe par ce qui suit, la seule source de ce garde et de ce nettoyage pour les
 bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
 
-- `given_folder(réglage)` lit le dossier donné : le texte du réglage, ou le dossier temporaire
-  du système quand il n'est pas posé, rendu absolu contre le dossier courant.
-- `bench_folder(racine, réglage, donné, nom)` rend le dossier propre du banc, `<donné>/<nom>`,
-  résolu par `resolved` et refusé par `in_repository` s'il est dans le dépôt : c'est ce
-  dossier-là qui est contrôlé, celui que le banc crée et où il travaille (un lien de ce nom
-  posé dans le dossier donné pourrait mener dans le dépôt).
-- `RunFolder::make_marked(dossier du banc, préfixe, marque, banc)` crée le dossier du banc, y
-  efface les dossiers de lancement qu'un lancement interrompu a laissés — ceux dont le nom
-  commence par `préfixe` et qui tiennent le fichier `marque` (jamais un dossier d'un autre nom,
-  ni un dossier sans marque) —, puis crée le dossier de lancement `<préfixe><numéro du
-  processus>` et y écrit la marque dans la même étape : aucun dossier de lancement non marqué ne
+- `bench_folder(racine, réglage, banc)` rend le dossier propre du banc, `<donné>/t3dd-<banc>`
+  (`own_folder_name(banc)`, la seule écriture de ce nom, que `prep-commandes-common` prend
+  aussi pour son dossier temporaire), le dossier donné lu par `given_folder` (interne) : le
+  texte du réglage, ou le dossier temporaire du système quand il n'est pas posé, rendu absolu
+  contre le dossier courant ; résolu par `resolved` et refusé par `in_repository` s'il est
+  dans le dépôt : c'est ce dossier-là qui est contrôlé, celui que le banc crée et où il
+  travaille (un lien de ce nom posé dans le dossier donné pourrait mener dans le dépôt).
+- `RunFolder::make_marked(dossier du banc, banc)` crée le dossier du banc, y efface les
+  dossiers de lancement qu'un lancement interrompu a laissés — ceux dont le nom commence par
+  `run-` et qui tiennent le fichier `.<banc>-run` (jamais un dossier d'un autre nom, ni un
+  dossier sans marque) —, puis crée le dossier de lancement `run-<numéro du processus>` et y
+  écrit la marque dans la même étape : aucun dossier de lancement non marqué ne
   peut rester. Il est tenu dès le début : quelle que soit l'étape qui échoue, ce qui a été créé
   est effacé quand il est lâché. Lâché (`Drop`), il efface le dossier de lancement, puis les
   dossiers que la création a faits (`Resolved::remove_made`), dossier du banc compris s'il en

@@ -13,6 +13,7 @@
 
 mod cost;
 mod drift;
+mod fields;
 mod forms;
 mod params;
 mod span;
@@ -23,14 +24,15 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     bench_runner::program_exit(
-        "prep-temps-rationnel-timed",
-        bench_runner::printed_launch(&["--part", "--params"], &|launch, reader| match launch
-            .text("--part")?
-        {
-            "cost" => cost::run(reader),
-            "drift" => drift::run(reader),
-            "timecode" => timecode::run(reader),
-            part => Err(format!("unknown part '{part}'")),
-        }),
+        env!("CARGO_PKG_NAME"),
+        bench_runner::printed_launch(
+            &[bench_runner::PART_OPTION, bench_runner::PARAMS],
+            &|launch, reader| match launch.text(bench_runner::PART_OPTION)? {
+                fields::COST => cost::run(reader),
+                fields::DRIFT => drift::run(reader),
+                fields::TIMECODE => timecode::run(reader),
+                part => Err(bench_runner::unknown(fields::PART, part)),
+            },
+        ),
     )
 }

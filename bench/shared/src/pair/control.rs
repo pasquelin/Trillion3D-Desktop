@@ -313,7 +313,7 @@ fn read(
 /// The control of a run of `frame`: this run when its two builds hold the same crates, every
 /// crate of the frame (`same_crate`), else the file `named` read and judged (`read`). A measure
 /// without a passed control is warned of at once: it will decide nothing.
-pub fn of_the_run(
+pub(crate) fn of_the_run(
     frame: &Frame,
     same_crate: bool,
     named: Option<&str>,
