@@ -37,3 +37,22 @@ impl VersionCell {
         self.0.load(Ordering::Acquire)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{LOST, VersionCell};
+
+    /// A version published is read as it was; the value of a lost producer is never published
+    /// as a version, only by `mark_lost`. Fault seen failing: a version equal to the loss read as
+    /// a producer gone.
+    #[test]
+    fn a_version_published_is_never_read_as_lost() {
+        let cell = VersionCell::new();
+        cell.publish(7);
+        assert_eq!(cell.read(), 7);
+        cell.publish(LOST);
+        assert_ne!(cell.read(), LOST);
+        cell.mark_lost();
+        assert_eq!(cell.read(), LOST);
+    }
+}

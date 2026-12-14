@@ -1047,9 +1047,12 @@ impl RenderGraphs {
             u64::from(settings.limit_resources),
             u64::from(settings.timing),
         ];
-        words
-            .iter()
-            .fold(0, |key, &word| crate::image::mix(key, word))
+        // The content hash of the foundation (§3.7): a key of shape is computed off the image.
+        let mut hasher = t3dd_collections::ContentHasher::new();
+        for word in words {
+            hasher.update(&word.to_le_bytes());
+        }
+        hasher.finish().head_word()
     }
 
     /// The generation of the arena of the device `group`.

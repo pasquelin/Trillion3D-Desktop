@@ -1,0 +1,43 @@
+//! The one fast mixer of 64 bits of the engine: the finaliser of SplitMix64 (Steele, Lea and
+//! Flood, *Fast splittable pseudorandom number generators*, OOPSLA 2014), its constants its
+//! definition. A few nanoseconds, never a content hash: equal inputs give equal outputs, a
+//! changed input changes the output with a high probability, nothing more is promised. What
+//! names a content uses the content hash of `t3dd_collections`.
+
+/// Fixed (math): the increment of SplitMix64, the fractional part of the golden ratio in 64
+/// bits.
+const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+/// Fixed (math): the first multiplier of the finaliser of SplitMix64.
+const FIRST: u64 = 0xBF58_476D_1CE4_E5B9;
+/// Fixed (math): the second multiplier of the finaliser of SplitMix64.
+const SECOND: u64 = 0x94D0_49BB_1331_11EB;
+/// Fixed (math): the shifts of the finaliser of SplitMix64.
+const SHIFTS: [u32; 3] = [30, 27, 31];
+
+/// One step of SplitMix64 from `value`: `value` advanced by its increment, then finalised.
+#[must_use]
+pub const fn split_mix(value: u64) -> u64 {
+    let mut value = value.wrapping_add(GAMMA);
+    value = (value ^ (value >> SHIFTS[0])).wrapping_mul(FIRST);
+    value = (value ^ (value >> SHIFTS[1])).wrapping_mul(SECOND);
+    value ^ (value >> SHIFTS[2])
+}
+
+/// Mixes `value` into `state`: one step of SplitMix64 from their sum.
+#[must_use]
+pub const fn mix_into(state: u64, value: u64) -> u64 {
+    split_mix(state.wrapping_add(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mix_into, split_mix};
+
+    /// The first output of SplitMix64 from the seed 0, as its authors publish it: the mixer is
+    /// the one named. Fault seen failing: a shift of the finaliser changed.
+    #[test]
+    fn split_mix_is_the_published_one() {
+        assert_eq!(split_mix(0), 0xE220_A839_7B1D_CDAF);
+        assert_ne!(mix_into(1, 2), mix_into(2, 2));
+    }
+}

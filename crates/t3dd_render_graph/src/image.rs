@@ -14,6 +14,8 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use t3dd_base::mix::mix_into as mix;
+
 use crate::compile::CompiledRenderGraph;
 use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin};
 use crate::record::{ImageFacts, Stamp};
@@ -24,24 +26,6 @@ use crate::version::LOST;
 const UNIT_BITS: u32 = u16::BITS;
 /// Fixed (structure): the mask of a unit or of a count in that word.
 const UNIT_MASK: u64 = u16::MAX as u64;
-
-/// Fixed (math): the odd constant of the golden ratio over 2^64, the step of the mixer.
-const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
-/// Fixed (math): the first multiplier of the finalizer of SplitMix64.
-const MIX_ONE: u64 = 0xbf58_476d_1ce4_e5b9;
-/// Fixed (math): the second multiplier of the finalizer of SplitMix64.
-const MIX_TWO: u64 = 0x94d0_49bb_1331_11eb;
-/// Fixed (math): the shifts of the finalizer of SplitMix64.
-const SHIFTS: [u32; 3] = [30, 27, 31];
-
-/// Mixes `value` into `state`: SplitMix64's finalizer over their sum, 64 bits, a few
-/// nanoseconds. Equal inputs give equal outputs; a changed input changes the output.
-pub(crate) const fn mix(state: u64, value: u64) -> u64 {
-    let mut mixed = state.wrapping_add(value).wrapping_add(GOLDEN);
-    mixed = (mixed ^ (mixed >> SHIFTS[0])).wrapping_mul(MIX_ONE);
-    mixed = (mixed ^ (mixed >> SHIFTS[1])).wrapping_mul(MIX_TWO);
-    mixed ^ (mixed >> SHIFTS[2])
-}
 
 /// What the image does with one pass.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

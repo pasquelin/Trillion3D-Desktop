@@ -1489,3 +1489,110 @@ fn aliased_transients_on_two_queues_never_overlap_in_time() -> Result<(), Render
     }
     Ok(())
 }
+
+/// The uses of buffers — an import, an export, indirect arguments, vertices, a storage read and
+/// written — and a read of a target at the same pixel each give their access, and their form
+/// replays right. Fault seen failing: a buffer imported or exported refused, an indirect read
+/// waiting at the shaders rather than at the reading of the arguments.
+#[test]
+fn the_uses_of_buffers_and_of_a_local_read_give_their_access() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let args = builder.import_buffer(
+        name_key("args"),
+        crate::declare::ImportedBuffer::Fixed {
+            buffer: t3dd_gpu::BufferId::from_raw(t3dd_base::RawHandle::new(
+                3,
+                core::num::NonZeroU32::MIN,
+            )),
+            version: VersionCell::new(),
+        },
+        Use::IndirectArgs,
+        Use::IndirectArgs,
+    );
+    let vertices = builder.buffer(
+        name_key("vertices"),
+        &crate::declare::DeclaredBufferDesc { bytes: 1_024 },
+    );
+    builder.export_buffer(vertices, Use::VertexIndex)?;
+    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
+    let mut fill = builder.pass(name_key("fill"));
+    fill.storage_rw_buffer(vertices, ReadStage::Compute);
+    fill.record(Box::new(Nothing));
+    let mut draw = builder.pass(name_key("draw"));
+    draw.indirect_args(args);
+    draw.vertex_or_index(vertices);
+    draw.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    draw.record(Box::new(Nothing));
+    let mut shade = builder.pass(name_key("shade"));
+    shade.local_read(scene);
+    shade.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    shade.record(Box::new(Nothing));
+    let set = builder.finish();
+    // A buffer written read and written at its first pass, never initialized: refused.
+    assert!(matches!(
+        set.and_then(|set| compiled(set, &input(ApiFamily::Vulkan))),
+        Err(RenderGraphError::AliasedReadUninitialized { .. })
+            | Err(RenderGraphError::ReadBeforeWrite { .. })
+    ));
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let args = builder.import_buffer(
+        name_key("args"),
+        crate::declare::ImportedBuffer::Fixed {
+            buffer: t3dd_gpu::BufferId::from_raw(t3dd_base::RawHandle::new(
+                3,
+                core::num::NonZeroU32::MIN,
+            )),
+            version: VersionCell::new(),
+        },
+        Use::IndirectArgs,
+        Use::IndirectArgs,
+    );
+    let vertices = builder.buffer(
+        name_key("vertices"),
+        &crate::declare::DeclaredBufferDesc { bytes: 1_024 },
+    );
+    builder.export_buffer(vertices, Use::VertexIndex)?;
+    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
+    let mut fill = builder.pass(name_key("fill"));
+    fill.storage_write_buffer(vertices, ReadStage::Compute);
+    fill.record(Box::new(Nothing));
+    let mut grow = builder.pass(name_key("grow"));
+    grow.storage_rw_buffer(vertices, ReadStage::Compute);
+    grow.record(Box::new(Nothing));
+    let mut draw = builder.pass(name_key("draw"));
+    draw.indirect_args(args);
+    draw.vertex_or_index(vertices);
+    draw.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    draw.record(Box::new(Nothing));
+    let mut shade = builder.pass(name_key("shade"));
+    shade.local_read(scene);
+    shade.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    shade.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let draw = position(&form, "draw");
+    let stages: Vec<StageMask> = form
+        .uses_at(draw)
+        .iter()
+        .map(|used| used.access.stages)
+        .collect();
+    assert!(stages.contains(&StageMask::INDIRECT), "{stages:?}");
+    assert!(stages.contains(&StageMask::VERTEX), "{stages:?}");
+    let shade = position(&form, "shade");
+    assert!(
+        form.uses_at(shade)
+            .iter()
+            .any(|used| used.access.layout == Layout::ColorTarget
+                && used.access.reads
+                && !used.access.writes)
+    );
+    let exported = form
+        .resources
+        .iter()
+        .find(|resource| resource.name == name_key("vertices"))
+        .map(|resource| (resource.leave, resource.exits));
+    assert_eq!(exported, Some((Some(Use::VertexIndex), true)));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}

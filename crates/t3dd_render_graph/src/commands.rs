@@ -181,8 +181,8 @@ mod set {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
             let mut result = StatusResult {
                 blocked: vec![
-                    "the footprints of the device (gpu.md demand G6): a form with resources of its own is refused by its budget".to_owned(),
-                    "the measures of the table of policy (lot graphe-politiques): every card unmeasured".to_owned(),
+                    "the footprints of the resources are not read from the card yet: a form with resources of its own is refused by its budget".to_owned(),
+                    "the table of policy is not measured yet: every card takes its unmeasured lines".to_owned(),
                 ],
                 ..StatusResult::default()
             };
@@ -575,7 +575,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TimingResult {
         /// The times of the card per pass, in nanoseconds; empty until the ranges of time of the
-        /// card are read (`gpu-L7`).
+        /// card are read back.
         pub card_ns: Vec<u64>,
         /// Why there are none, when there are none.
         pub why: String,
@@ -591,7 +591,7 @@ mod set {
             output_of(state, &args.output)?;
             Ok(TimingResult {
                 card_ns: Vec::new(),
-                why: "the ranges of time of the card wait for the lot gpu-L7".to_owned(),
+                why: "the ranges of time of the card are posed, not read back yet".to_owned(),
             })
         })?
     }

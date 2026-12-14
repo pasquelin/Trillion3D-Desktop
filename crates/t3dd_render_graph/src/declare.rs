@@ -18,8 +18,9 @@ use crate::error::RenderGraphError;
 use crate::record::PassRecord;
 use crate::version::VersionCell;
 
-/// Fixed (structure): the bits of the rank of a use inside the word of a token, the low half of
-/// its 32 bits (§9, the size of a token).
+/// Fixed (structure): the bits of the rank of a use in the word of a token: the low half of the
+/// word of 32 bits that holds the ranks of the pass and of the use, beside the identifier of the
+/// contribution (amendment 1 point 21).
 const USE_BITS: u32 = u16::BITS;
 
 /// Fixed (structure): the fewest layers of a history: the layer of the image before and the

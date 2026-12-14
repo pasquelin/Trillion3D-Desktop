@@ -1928,21 +1928,10 @@ fn fit_to_blocks(fit: f64) -> u32 {
     fit.clamp(1.0, f64::from(MOST_BLOCKS)) as u32
 }
 
-/// Fixed (math): the increment of SplitMix64, the fractional part of the golden ratio in 64
-/// bits.
-const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
-/// Fixed (math): the first multiplier of the finaliser of SplitMix64.
-const SPLITMIX_FIRST: u64 = 0xBF58_476D_1CE4_E5B9;
-/// Fixed (math): the second multiplier of the finaliser of SplitMix64.
-const SPLITMIX_SECOND: u64 = 0x94D0_49BB_1331_11EB;
-
-/// A step of a mixer of 64 bits (the finaliser of SplitMix64, its constants are its
-/// definition): the mixed orders of `task.test.shuffle_seed`.
+/// A step of a mixer of 64 bits, the one of the foundation (`t3dd_base::mix`): the mixed orders
+/// of `task.test.shuffle_seed`.
 fn mix(value: u64) -> u64 {
-    let mut value = value.wrapping_add(SPLITMIX_GAMMA);
-    value = (value ^ (value >> 30)).wrapping_mul(SPLITMIX_FIRST);
-    value = (value ^ (value >> 27)).wrapping_mul(SPLITMIX_SECOND);
-    value ^ (value >> 31)
+    t3dd_base::mix::split_mix(value)
 }
 
 #[cfg(test)]

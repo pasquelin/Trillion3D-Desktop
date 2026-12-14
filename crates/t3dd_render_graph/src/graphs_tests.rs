@@ -1316,7 +1316,7 @@ fn kept_tapes_do_not_survive_a_new_form() {
     let slot = scheduler
         .reserve_graph_slot()
         .unwrap_or_else(|error| panic!("a slot: {error}"));
-    let mut install_new = |graphs: &mut RenderGraphs| {
+    let install_new = |graphs: &mut RenderGraphs| {
         let graph = graphs
             .take_ready_graph(id)
             .unwrap_or_else(|| panic!("a graph"));

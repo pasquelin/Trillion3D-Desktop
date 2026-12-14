@@ -1982,7 +1982,9 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     la carte passée (à la reprise des bandes, ou au service de `gpu`), ce qui retirerait cette demande
     par image. Une image perdue après la prise de ses cases rend sa prise (`claims`) : l'image suivante
     reprend la même région, dans l'ordre ; les réserves prises restent à la région, libres pour son
-    image suivante (`gpu.md` §3.10, vérifié dans `t3dd_gpu`).
+    image suivante (`gpu.md` §3.10, vérifié dans `t3dd_gpu`). Cette demande de service par image
+    relève de l'écart du §13.1 « La garde des bandes qui lisent un bloc de l'image attend la racine
+    d'image (G1) » : **à porter au mainteneur avec G9**.
 32. **Les réglages et leur lecteur** : `render_graph.unused.window_ms` est lu par l'observation des
     usages jamais liés (§3.6), écrite dans ce lot avec l'événement `render_graph.declared_unused` (une
     cible, posée par le graphe lui-même, n'est jamais dite ; la fenêtre d'une passe part de son premier
@@ -2030,6 +2032,56 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     s'emploie entière, jusqu'à ce que sa déclaration les porte.
 41. **Une image perdue rend sa prise** seulement si aucune autre prise n'est venue entre-temps
     (`compare_exchange`) ; sinon rien n'est défait, le tour avance.
+
+42. **Les essais du §12** (critère de fin) :
+    - écrits dans ce lot : `compilation_never_stalls_the_image` (la compilation tourne au point de
+      service, point 11 : l'essai montre l'ancienne forme qui continue, ses objets tenus, jusqu'à la
+      prise du nouveau graphe), `guard_band_enlarges_the_rendered_extent`,
+      `recording_spreads_over_participants` (à un et quatre participants, les unités et leurs
+      éléments dans l'ordre de soumission, enregistrées dans le désordre),
+      `every_setting_combination_compiles_the_strict_replay` (ordre, coupures, alias, portée, sur
+      les cinq colonnes simulées), `kept_tapes_do_not_survive_a_new_form`,
+      `a_refused_tape_loses_one_image_at_most`, la forme à une file de
+      `aliased_transients_on_two_queues_never_overlap_in_time`, `undeclared_resource_cannot_be_bound`
+      (avec son essai de non-compilation), `lock_node_rewrites_the_camera_block_seen_by_every_pass`,
+      `declared_unused_is_reported_and_dropped` (sa voie de l'observation),
+      `a_lost_import_from_another_process_reads_the_neutral_texture` (une importation perdue est
+      liée à la texture neutre, à chaque image, jusqu'à son retour) ;
+    - **ne peuvent pas encore s'écrire**, chacun avec ce qui le portera :
+      `memory_and_declared_orders_give_the_same_image` — comparer deux images au pixel près demande
+      des passes qui dessinent (pipelines, `gpu-L6`) et la relecture d'une ressource du graphe
+      (`render_graph.resource.export`, lot `graphe-diagnostic`) ; avec des effacements et des copies
+      seuls, l'égalité est vraie par construction ; il part avec `graphe-diagnostic` ;
+      `binding_a_removed_token_gives_the_neutral_index_and_recompiles` et la voie de retrait de
+      `declared_unused_is_reported_and_dropped` — aucun jeton n'est retiré sans la réflexion des
+      pipelines (`shaders-et-pipelines.md`, demande S1) ; ils partent avec son premier lot ;
+      `a_texture_awaiting_residency_reads_the_neutral_texture_and_keeps_the_image` — la couche ne
+      publie que le compte des ressources en attente (`awaiting_residency`), pas l'état d'une
+      ressource : **demande G10 à `gpu.md`** (l'état de résidence d'une texture importée, lu par
+      le plan) ; il part avec elle ; `pipeline_not_ready_skips_its_group` et
+      `recompiling_the_graph_compiles_no_pipeline` — la couche n'a pas encore d'état des pipelines
+      ni le compteur de C-3 (`gpu-L6`) ; `pass_timings_are_read_without_serializing` — les portées
+      de temps sont posées (point 32), leur relecture attend `gpu-L7` ; la forme à deux files de
+      `aliased_transients_on_two_queues_never_overlap_in_time` part avec `graphe-politiques` ;
+    - la valeur vue par chaque passe dans `lock_node_rewrites_the_camera_block_seen_by_every_pass` :
+      l'essai vérifie que chaque passe lit l'adresse que le verrou réécrit ; la réécriture elle-même
+      (`rewrite_before_submit`, P166) n'est pas publique dans la couche : la valeur lue part avec le
+      lot de `gpu.md` qui la publie.
+43. **Le poids du module dans un jeu livré** (§12, « Module au choix ») se mesure au lot
+    `graphe-sortie`, quand `examples/p2-fenetre` passe par le graphe.
+44. **`keep_declared`** est tenu par chaque usage et montré par `render_graph.pass.get`
+    (`ressource:disposition:kept`) ; son lecteur, le retrait sur preuve de la réflexion, attend la
+    réflexion des shaders (point 42).
+45. **Un réglage sans lecteur encore** (`render_graph.stats.history_ms`,
+    `render_graph.policy.measure_on_first_open`) le dit dans sa description (« not read yet: it
+    arrives with … ») ; l'avertissement de `setting.set` qu'exige REG-14 n'a pas de voie dans le
+    registre des réglages : **demande R1 à `reglages.md`** — une déclaration « pas encore lu » d'un
+    réglage, que `setting.set` rend en avertissement.
+46. **Les empreintes de l'image** prennent le mélangeur unique du socle (`t3dd_base::mix`, la
+    finalisation de SplitMix64, aussi pris par `t3dd_tasks`) ; la clé de forme, le hachage de contenu
+    de `t3dd_collections` (§3.7). Un jeton d'une autre sorte donné à `texture`, `buffer` ou `range`
+    est compté comme un refus. Une unité et un compte d'unités tiennent seize bits : le nombre
+    d'unités d'une passe y est borné à la compilation.
 
 ## 16. Validation
 

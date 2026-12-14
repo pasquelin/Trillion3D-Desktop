@@ -139,7 +139,8 @@ pub struct RenderGraphArenaSettings {
 #[reflect(name = "render_graph.policy_settings", version = 1, default)]
 #[settings(domain = "render_graph.policy", group = none)]
 pub struct RenderGraphPolicySettings {
-    /// Whether a card never measured is measured at its first opening.
+    /// Whether a card never measured is measured at its first opening. Not read yet: it arrives
+    /// with the measures of the table of policy.
     #[setting(default = false, machine = none,
               origin = "reasoning: a measure in the background never starts without being asked",
               sources = "project, platform, user, session", writer = author)]
@@ -228,7 +229,8 @@ pub struct RenderGraphUnusedSettings {
 #[reflect(name = "render_graph.stats_settings", version = 1, default)]
 #[settings(domain = "render_graph.stats", group = none)]
 pub struct RenderGraphStatsSettings {
-    /// How long the times of the passes are kept.
+    /// How long the times of the passes are kept. Not read yet: it arrives with the reading back
+    /// of the times of the card.
     #[reflect(range(100..=60_000), unit = "ms")]
     #[setting(default = 2_000, machine = none,
               origin = "reasoning: two seconds of times per pass",

@@ -310,3 +310,26 @@ impl<'r> PassContext<'r> {
         &self.facts
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ImageFacts;
+
+    /// The facts of an image give what the plan wrote: the layer of the histories, the case,
+    /// the region, the extent. Fault seen failing: the layer read from the case of the image.
+    #[test]
+    fn the_facts_give_what_the_plan_wrote() {
+        let facts = ImageFacts {
+            image: 9,
+            extent: [4, 2],
+            region: 1,
+            case: 0,
+            layer: 3,
+        };
+        assert_eq!(facts.history_layer(), 3);
+        assert_eq!(facts.case(), 0);
+        assert_eq!(facts.region(), 1);
+        assert_eq!(facts.extent(), [4, 2]);
+        assert_eq!(facts.image(), 9);
+    }
+}

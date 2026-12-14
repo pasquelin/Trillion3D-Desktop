@@ -290,7 +290,12 @@ impl CompiledRenderGraph {
             form.groups
                 .extend(group.iter().filter_map(|&member| position_of(member)));
             let kept_places = Self::places_of(&graph, pass, input);
-            let max_units = entry.items.clamp(1, input.max_units.max(1));
+            // At most what the word of a unit of the plan holds (16 bits each for the unit and the
+            // count): a unit is always under its count, and both fit it.
+            let max_units = entry
+                .items
+                .clamp(1, input.max_units.max(1))
+                .min(u32::from(u16::MAX));
             form.passes.push(FormPass {
                 name: entry.name,
                 contribution: entry.contribution,
