@@ -761,7 +761,7 @@ pub(crate) fn export_png(
     })
 }
 
-#[t3dd_command::command_set(module = "gpu")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan, Prepared};
 

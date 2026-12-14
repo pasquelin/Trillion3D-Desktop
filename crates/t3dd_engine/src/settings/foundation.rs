@@ -525,7 +525,7 @@ pub const FOUNDATION_CHANNELS: [(&str, &str); 8] = [
     ("engine", super::FACADE_MODULE.0),
     ("frame", t3dd_frame::step::FRAME_MODULE.0),
     ("task", t3dd_tasks::TASK_MODULE.0),
-    ("ecs", t3dd_ecs::MODULE_NAME.0),
+    (t3dd_ecs::CHANNEL, t3dd_ecs::MODULE_NAME.0),
     ("setting", t3dd_settings::commands::SETTING_MODULE.0),
     ("command", "command"),
     ("module", "module"),

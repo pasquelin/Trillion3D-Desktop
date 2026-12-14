@@ -83,13 +83,13 @@ static INPUT: PresentModule = PresentModule::new(
 );
 static WINDOW: PresentModule = PresentModule::new(
     t3dd_platform::MODULE_NAME,
-    &["input"],
+    &[t3dd_input::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_platform::MODULE,
 );
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
-    &["gpu"],
+    &[t3dd_gpu::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );

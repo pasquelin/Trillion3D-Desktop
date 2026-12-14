@@ -4872,9 +4872,6 @@ fn give_up_imposed_before(context: &mut Context, leaving: &mut Vec<SettingValue>
 const SHAPE_NOT_COMPILED_MESSAGE: &str =
     "the shape of the file was not compiled by the task that reads the files";
 
-/// The facts of accessibility of the platform, the starting values of a user profile.
-const PLATFORM_FACTS: &str = "platform.a11y.";
-
 /// What a check of a value needs of its setting, read once from what the registry knows.
 struct ValuePlan {
     kind: crate::registry::kind::SettingKind,
@@ -5356,9 +5353,9 @@ fn check_clear_source(source: Source) -> Result<(), Refusal> {
 /// Whether the default of `decl` is a rule on the facts of accessibility of the platform.
 fn reads_platform(decl: &crate::decl::SettingDecl) -> bool {
     match decl.default {
-        DefaultRule::Derived { reads, .. } => {
-            reads.iter().any(|read| read.starts_with(PLATFORM_FACTS))
-        }
+        DefaultRule::Derived { reads, .. } => reads
+            .iter()
+            .any(|read| read.starts_with(crate::fact_names::PLATFORM_A11Y_PREFIX)),
         _ => false,
     }
 }

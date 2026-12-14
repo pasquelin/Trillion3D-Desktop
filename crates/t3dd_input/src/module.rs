@@ -103,6 +103,19 @@ impl core::fmt::Debug for InputModule {
 /// (`[package.metadata.t3dd.module]` of `t3dd_input`).
 pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("input");
 
+/// What every refusal of a preparation of the module begins with, its name the declaration's.
+const PREPARATION_FAILED: &str = t3dd_base::joined_text!(
+    "the preparation of the module ",
+    MODULE_NAME.0,
+    " could not "
+);
+/// What every refusal of the state of the module by the world begins with.
+const NOT_IN_WORLD: &str = t3dd_base::joined_text!(
+    "the state of the module ",
+    MODULE_NAME.0,
+    " does not enter the world: "
+);
+
 /// The module `input`, which the generated list of a game names: no kit of a console.
 pub static MODULE: InputModule = InputModule::new(&[]);
 
@@ -224,16 +237,18 @@ fn unnamed(error: &NameError) -> EngineError {
     let message = match *error {
         NameError::TooLong { bytes, max_bytes } => t3dd_base::message!(
             t3dd_base::joined_text!(
-                "the preparation of the module input could not name an injected device: its name of {bytes} bytes is longer than ",
+                PREPARATION_FAILED,
+                "name an injected device: its name of {bytes} bytes is longer than ",
                 t3dd_collections::settings::names::NAME_MAX_BYTES,
                 " ({max_bytes})"
             ),
             bytes = bytes,
             max_bytes = max_bytes
         ),
-        NameError::TableFull => t3dd_base::message!(
-            "the preparation of the module input could not name an injected device: every 32-bit name number is taken"
-        ),
+        NameError::TableFull => t3dd_base::message!(t3dd_base::joined_text!(
+            PREPARATION_FAILED,
+            "name an injected device: every 32-bit name number is taken"
+        )),
     };
     EngineError::new(error.code(), message)
 }
@@ -243,7 +258,7 @@ fn unnamed(error: &NameError) -> EngineError {
 fn not_attached(error: InputError) -> EngineError {
     let message = if error == InputError::DeviceTableFull {
         t3dd_base::message!(
-            "the preparation of the module input could not attach the injected devices: the table of the devices has no slot for them";
+            t3dd_base::joined_text!(PREPARATION_FAILED, "attach the injected devices: the table of the devices has no slot for them");
             hint = t3dd_base::joined_text!(
                 "give ",
                 InputDevicesSettings::MAX_NAME,
@@ -253,9 +268,10 @@ fn not_attached(error: InputError) -> EngineError {
             )
         )
     } else {
-        t3dd_base::message!(
-            "the preparation of the module input could not attach the injected devices: the door of the injection refused them; its code says why"
-        )
+        t3dd_base::message!(t3dd_base::joined_text!(
+            PREPARATION_FAILED,
+            "attach the injected devices: the door of the injection refused them; its code says why"
+        ))
     };
     EngineError::new(error.code(), message)
 }
@@ -268,7 +284,7 @@ fn thread_refused(error: &TaskError) -> EngineError {
     let message = match *error {
         TaskError::TooManyThreads { .. } => t3dd_base::message!(
             t3dd_base::joined_text!(
-                "the preparation of the module input could not start the thread of a producer of the kit: every place for the dedicated threads is taken (",
+                PREPARATION_FAILED, "start the thread of a producer of the kit: every place for the dedicated threads is taken (",
                 TaskSettings::MAX_DEDICATED_THREADS_NAME,
                 ")"
             );
@@ -279,12 +295,16 @@ fn thread_refused(error: &TaskError) -> EngineError {
             )
         ),
         TaskError::ThreadSpawnFailed { reason } => t3dd_base::message!(
-            "the preparation of the module input could not start the thread of a producer of the kit: the system or the provider refused a new thread: {reason}",
+            t3dd_base::joined_text!(
+                PREPARATION_FAILED,
+                "start the thread of a producer of the kit: the system or the provider refused a new thread: {reason}"
+            ),
             reason = reason
         ),
-        _ => t3dd_base::message!(
-            "the preparation of the module input could not start the thread of a producer of the kit: the scheduler refused it; its code says why"
-        ),
+        _ => t3dd_base::message!(t3dd_base::joined_text!(
+            PREPARATION_FAILED,
+            "start the thread of a producer of the kit: the scheduler refused it; its code says why"
+        )),
     };
     EngineError::new(error.code(), message)
 }
@@ -477,15 +497,17 @@ impl OverflowReport {
 fn not_in_world(error: &EcsError) -> EngineError {
     let message = match *error {
         EcsError::UnknownType => t3dd_base::message!(
-            "the state of the module input does not enter the world: the world does not know its type";
+            t3dd_base::joined_text!(NOT_IN_WORLD, "the world does not know its type");
             hint = "make the world with the types of the resources the modules present declare"
         ),
-        EcsError::Busy => t3dd_base::message!(
-            "the state of the module input does not enter the world: its place is borrowed"
-        ),
-        _ => t3dd_base::message!(
-            "the state of the module input does not enter the world: the world refused it; its code says why"
-        ),
+        EcsError::Busy => t3dd_base::message!(t3dd_base::joined_text!(
+            NOT_IN_WORLD,
+            "its place is borrowed"
+        )),
+        _ => t3dd_base::message!(t3dd_base::joined_text!(
+            NOT_IN_WORLD,
+            "the world refused it; its code says why"
+        )),
     };
     EngineError::new(error.code(), message)
 }
@@ -505,15 +527,18 @@ enum OpenedOnce {
 /// the fixed text of each case, never in an argument, which a message cuts.
 fn open_twice(what: OpenedOnce) -> EngineError {
     let message = match what {
-        OpenedOnce::InjectionDoor => t3dd_base::message!(
-            "the preparation of the module input could not make the door of the injection"
-        ),
-        OpenedOnce::WindowRing => t3dd_base::message!(
-            "the preparation of the module input could not make the ring of the window"
-        ),
-        OpenedOnce::KitRing => t3dd_base::message!(
-            "the preparation of the module input could not make the ring of a producer of the kit"
-        ),
+        OpenedOnce::InjectionDoor => t3dd_base::message!(t3dd_base::joined_text!(
+            PREPARATION_FAILED,
+            "make the door of the injection"
+        )),
+        OpenedOnce::WindowRing => t3dd_base::message!(t3dd_base::joined_text!(
+            PREPARATION_FAILED,
+            "make the ring of the window"
+        )),
+        OpenedOnce::KitRing => t3dd_base::message!(t3dd_base::joined_text!(
+            PREPARATION_FAILED,
+            "make the ring of a producer of the kit"
+        )),
     };
     EngineError::new(t3dd_module::codes::OFFER_TWICE, message)
 }

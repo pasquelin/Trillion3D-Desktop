@@ -122,7 +122,7 @@ fn unknown_capability(name: &str) -> CommandError {
 // would say only how to switch it on, while each of them, finding no state, says where a
 // switch-on that failed is (`refusal_for`); none acts without the state, which only a module on
 // installs.
-#[t3dd_command::command_set(module = "gpu")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,

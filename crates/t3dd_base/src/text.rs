@@ -160,8 +160,11 @@ macro_rules! decimal_text {
 macro_rules! named_below {
     ($($declared:expr => $below:expr),+ $(,)?) => {
         $(
+            // The pair is said as an argument, never as the format: an expression with braces
+            // (a value built in place) is said as written.
             const _: () = ::core::assert!(
                 $crate::same_text($declared.as_bytes(), $below.as_bytes()),
+                "{}",
                 ::core::concat!(
                     ::core::stringify!($declared),
                     " differs from ",

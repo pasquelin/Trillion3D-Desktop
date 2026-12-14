@@ -237,8 +237,9 @@ pub enum BridgeError {
 }
 
 impl BridgeError {
-    /// The stable code of the refusal.
-    pub fn code(self) -> &'static str {
+    /// The stable code of the refusal; constant, so that the backend, which sees the codes the
+    /// layer declares, checks each one at compile time against its declaration.
+    pub const fn code(self) -> &'static str {
         match self {
             Self::WrongDevice => "gpu.wrong_device",
             Self::StaleHandle => "gpu.stale_handle",

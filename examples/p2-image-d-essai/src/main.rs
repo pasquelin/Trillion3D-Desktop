@@ -496,7 +496,11 @@ impl RunningModule for Drawing {
                 if self.asked.elapsed() < order.wait {
                     self.opener.request_service();
                 } else {
-                    self.give_up("the module gpu opened no device within the wait");
+                    self.give_up(t3dd_base::joined_text!(
+                        "the module ",
+                        t3dd_gpu::MODULE_NAME.0,
+                        " opened no device within the wait"
+                    ));
                 }
             }
             return;
@@ -626,9 +630,11 @@ fn draw_and_tell(
 /// until the texture drawn is given back: through the whole loan when the test pattern is lent.
 /// An error once the device is closed.
 fn held(device: &Weak<GpuDevice>) -> Outcome<Arc<GpuDevice>> {
-    Ok(device
-        .upgrade()
-        .ok_or("the device of the module gpu is closed")?)
+    Ok(device.upgrade().ok_or(t3dd_base::joined_text!(
+        "the device of the module ",
+        t3dd_gpu::MODULE_NAME.0,
+        " is closed"
+    ))?)
 }
 
 /// Gives `texture` back to `device`.

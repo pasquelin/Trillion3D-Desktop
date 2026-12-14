@@ -169,8 +169,8 @@ pub struct UploadFull {
 }
 
 impl UploadFull {
-    /// The stable code of the refusal.
-    pub fn code(&self) -> &'static str {
+    /// The stable code of the refusal; constant, checked by the backend against its declaration.
+    pub const fn code(&self) -> &'static str {
         "gpu.upload_full"
     }
 }

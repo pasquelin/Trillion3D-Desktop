@@ -39,7 +39,11 @@ const OFF_DETAIL: &str = t3dd_base::joined_text!(
 
 /// Fixed (format): why the state of the module reaches no device once the module that owned it
 /// is gone: what `gpu.status` says then, and what the commands of the device refuse with.
-pub(crate) const CLOSED_DETAIL: &str = "the device of the module gpu is closed";
+pub(crate) const CLOSED_DETAIL: &str = t3dd_base::joined_text!(
+    "the device of the module ",
+    crate::MODULE_NAME.0,
+    " is closed"
+);
 /// Fixed (format): what `gpu.status` says of a fact `os.version` absent.
 const OS_VERSION_ABSENT: &str = "absent";
 /// Fixed (format): the verdict of an adapter at the floor, and under it.

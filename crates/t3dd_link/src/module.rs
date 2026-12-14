@@ -116,7 +116,9 @@ pub(crate) fn settings_of(copy: Option<&dyn SettingSetValue>) -> LinkSettings {
         warn,
         crate::CHANNEL,
         t3dd_base::joined_text!(
-            "the module link opens without the copy of its settings: ",
+            "the module ",
+            crate::MODULE_NAME.0,
+            " opens without the copy of its settings: ",
             LinkSettings::SOCKET_DIR_NAME,
             ", ",
             LinkSettings::LOCAL_TRANSPORT_NAME,
@@ -141,6 +143,10 @@ fn serve(endpoint: Endpoint) {
     }
 }
 
+/// What every refusal of a start of the module begins with, its name the declaration's.
+const NOT_STARTING: &str =
+    t3dd_base::joined_text!("the module ", crate::MODULE_NAME.0, " does not start: ");
+
 /// The refusal of a preparation of the module by `error`: its code kept, its cause in the fixed
 /// text of each case, never in an argument, which a message cuts; the whole of it, the path of
 /// a folder included, in the journal.
@@ -148,25 +154,25 @@ fn refused(error: &LinkError) -> EngineError {
     t3dd_journal::journal!(
         warn,
         crate::CHANNEL,
-        "the module link does not start: {}",
+        t3dd_base::joined_text!(NOT_STARTING, "{}"),
         error.to_string().as_str()
     );
     let message = match error {
         LinkError::UnsafeDir { .. } => t3dd_base::message!(
-            "the module link does not start: its private folder is not the user's alone; the journal names it";
+            t3dd_base::joined_text!(NOT_STARTING, "its private folder is not the user's alone; the journal names it");
             hint = t3dd_base::joined_text!(OWN_DIR_HINT, ", in 0700")
         ),
         LinkError::NoPrivateDir => t3dd_base::message!(
-            "the module link does not start: the system gives no private folder of the user";
+            t3dd_base::joined_text!(NOT_STARTING, "the system gives no private folder of the user");
             hint = OWN_DIR_HINT
         ),
         LinkError::SocketPathTooLong { .. } => t3dd_base::message!(
-            "the module link does not start: the path of its socket is too long for the system, and so is its fallback";
+            t3dd_base::joined_text!(NOT_STARTING, "the path of its socket is too long for the system, and so is its fallback");
             hint = SHORTER_DIR_HINT
         ),
         LinkError::LocalTransportUnavailable { .. } => t3dd_base::message!(
             t3dd_base::joined_text!(
-                "the module link does not start: the socket of the Unix domain asked by ",
+                NOT_STARTING, "the socket of the Unix domain asked by ",
                 LinkSettings::LOCAL_TRANSPORT_NAME,
                 " is not available"
             );
@@ -177,15 +183,17 @@ fn refused(error: &LinkError) -> EngineError {
             )
         ),
         LinkError::WakerTaken => t3dd_base::message!(
-            "the module link does not start: the registry of the commands holds the waker of another entry point";
+            t3dd_base::joined_text!(NOT_STARTING, "the registry of the commands holds the waker of another entry point");
             hint = "one host serves its answers through one entry point"
         ),
-        LinkError::LoopLent => t3dd_base::message!(
-            "the module link does not start: the thread of its life before still holds its loop"
-        ),
-        _ => t3dd_base::message!(
-            "the module link does not start: the system refused its loop, its token, its socket or its files; the journal says why"
-        ),
+        LinkError::LoopLent => t3dd_base::message!(t3dd_base::joined_text!(
+            NOT_STARTING,
+            "the thread of its life before still holds its loop"
+        )),
+        _ => t3dd_base::message!(t3dd_base::joined_text!(
+            NOT_STARTING,
+            "the system refused its loop, its token, its socket or its files; the journal says why"
+        )),
     };
     EngineError::new(error.code(), message)
 }
@@ -196,19 +204,23 @@ fn thread_refused(error: &TaskError) -> EngineError {
     let message = match *error {
         TaskError::TooManyThreads { .. } => t3dd_base::message!(
             t3dd_base::joined_text!(
-                "the module link does not start: every place for the dedicated threads is taken (",
+                NOT_STARTING, "every place for the dedicated threads is taken (",
                 TaskSettings::MAX_DEDICATED_THREADS_NAME,
                 ")"
             );
             hint = t3dd_base::joined_text!("raise ", TaskSettings::MAX_DEDICATED_THREADS_NAME)
         ),
         TaskError::ThreadSpawnFailed { reason } => t3dd_base::message!(
-            "the module link does not start: the system refused the thread of its entry point: {reason}",
+            t3dd_base::joined_text!(
+                NOT_STARTING,
+                "the system refused the thread of its entry point: {reason}"
+            ),
             reason = reason
         ),
-        _ => t3dd_base::message!(
-            "the module link does not start: the scheduler refused the thread of its entry point; its code says why"
-        ),
+        _ => t3dd_base::message!(t3dd_base::joined_text!(
+            NOT_STARTING,
+            "the scheduler refused the thread of its entry point; its code says why"
+        )),
     };
     EngineError::new(error.code(), message)
 }

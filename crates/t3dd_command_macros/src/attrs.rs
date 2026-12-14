@@ -154,11 +154,18 @@ pub(crate) struct ExampleAttr {
     pub(crate) result: Option<LitStr>,
 }
 
+/// How a set names its module: its name written, or the path of the constant that declares
+/// it (`module = crate::MODULE_NAME`, a `ModuleName`), so that the name is written once.
+pub(crate) enum ModuleAttr {
+    Text(LitStr),
+    Declared(Path),
+}
+
 /// What the attributes of a set say.
 #[derive(Default)]
 pub(crate) struct SetAttrs {
     /// The module whose commands these are; none for the foundation and the tool.
-    pub(crate) module: Option<LitStr>,
+    pub(crate) module: Option<ModuleAttr>,
 }
 
 /// What the attribute of a command says.
@@ -432,10 +439,17 @@ impl SetAttrs {
         let mut read = Self::default();
         let parser = syn::meta::parser(|meta| {
             if meta.path.is_ident("module") {
-                set_once(&mut read.module, text_value(&meta)?, &meta)
+                let value = meta.value()?;
+                let module = if value.peek(LitStr) {
+                    ModuleAttr::Text(value.parse()?)
+                } else {
+                    ModuleAttr::Declared(value.parse()?)
+                };
+                set_once(&mut read.module, module, &meta)
             } else {
                 Err(meta.error(
-                    "a set takes `module = \"<name>\"`, or nothing for the foundation and the tool",
+                    "a set takes `module = \"<name>\"` or `module = <path of its ModuleName>`, \
+                     or nothing for the foundation and the tool",
                 ))
             }
         });

@@ -138,3 +138,8 @@ pub use stage::support as __support;
 /// Fixed (format): the module of the world, which its nodes belong to and whose sets the facade
 /// inscribes.
 pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("ecs");
+
+/// Fixed (format): the channel of the journal of the world, which its crate writes and the facade
+/// lists with its owner: another name than `MODULE_NAME`, a channel of the journal, that happens
+/// to be the same word; one may change without the other.
+pub const CHANNEL: &str = "ecs";

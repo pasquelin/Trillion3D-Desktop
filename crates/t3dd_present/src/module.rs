@@ -60,7 +60,8 @@ const OUTPUT_NAME: &str = "present.output";
 /// Fixed (format): the account of the memory of the outputs.
 const ACCOUNT: &str = "present.outputs";
 
-/// Fixed (format): the journal channel of the module.
+/// Fixed (format): the journal channel of the module: another name than `MODULE_NAME`, a channel
+/// of the journal, that happens to be the same word; one may change without the other.
 pub(crate) const PRESENT_CHANNEL: &str = "present";
 
 /// Setting default (journal.level.present): what the module says of its outputs, their
@@ -456,7 +457,11 @@ fn refused(code: t3dd_base::ErrorCode) -> EngineError {
     EngineError::new(
         code,
         t3dd_base::message!(
-            "the module present could not take what it needs: {code}",
+            t3dd_base::joined_text!(
+                "the module ",
+                crate::MODULE_NAME.0,
+                " could not take what it needs: {code}"
+            ),
             code = code.as_str()
         ),
     )

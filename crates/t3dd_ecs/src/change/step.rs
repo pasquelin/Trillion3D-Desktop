@@ -833,7 +833,7 @@ impl World {
             self.tail_fragmented_warnings = self.tail_fragmented_warnings.saturating_add(1);
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 t3dd_base::joined_text!(
                     "{}: the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them and at least {} bytes (",
                     crate::settings::EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,

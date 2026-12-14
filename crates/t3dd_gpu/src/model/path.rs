@@ -10,7 +10,7 @@ use core::fmt;
 use t3dd_base::{is_name_segment, same_text};
 
 use crate::model::identity::ApiFamily;
-use crate::settings::base::PathForceChoice;
+use crate::settings::base::{GpuPathSettings, PathForceChoice};
 
 /// A path: the rank of its name in `PATH_NAMES`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -351,11 +351,23 @@ impl PathRow {
     }
 }
 
-/// Fixed (format): the keyed setting that forces the rows without a setting of their own.
-pub(crate) const PATH_FORCE_SETTING: &str = "gpu.path.force";
-/// Fixed (format): what joins the setting and the capability, its key, in the refusal of a
-/// value of `gpu.path.force` outside its row.
-const REFUSAL_KEY_DOT: &str = ".";
+/// The template of `gpu.path.force.*`, by its declaration, around its key: the name of the
+/// setting of one capability is the first part (its dot last), the capability, then the second.
+const PATH_FORCE_PARTS: (&str, &str) =
+    t3dd_settings::key_template_parts(GpuPathSettings::FORCE_NAME);
+/// The keyed setting that forces the rows without a setting of their own, as the rows and the
+/// cause of a refusal name it: the first part of its template, less the dot that leads to the key.
+pub(crate) const PATH_FORCE_SETTING: &str = {
+    let head = PATH_FORCE_PARTS.0;
+    let (setting, dot) = head.split_at(head.len() - KEY_DOT.len());
+    assert!(
+        same_text(dot.as_bytes(), KEY_DOT.as_bytes()),
+        "the key of a setting per key is its last segment"
+    );
+    setting
+};
+/// Fixed (format): the separator of the segments of a name, before the key of a setting per key.
+const KEY_DOT: &str = ".";
 /// Fixed (format): what follows the capability in that refusal.
 const REFUSAL_TAKES: &str = " takes: ";
 /// Fixed (format): what separates two values in that refusal.
@@ -363,8 +375,10 @@ const REFUSAL_SEPARATOR: &str = ", ";
 
 /// The length of the refusal of `capability`, which takes `values`.
 const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
-    let mut len =
-        PATH_FORCE_SETTING.len() + REFUSAL_KEY_DOT.len() + capability.len() + REFUSAL_TAKES.len();
+    let mut len = PATH_FORCE_PARTS.0.len()
+        + capability.len()
+        + PATH_FORCE_PARTS.1.len()
+        + REFUSAL_TAKES.len();
     let mut at = 0;
     while at < values.len() {
         if at > 0 {
@@ -380,9 +394,9 @@ const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
 /// `gpu.path.force.<capability> takes: auto, ...`. Built at compile time.
 const fn refusal_bytes<const N: usize>(capability: &str, values: &[PathForceChoice]) -> [u8; N] {
     let mut out = [0; N];
-    let mut end = t3dd_base::put_text(&mut out, 0, PATH_FORCE_SETTING);
-    end = t3dd_base::put_text(&mut out, end, REFUSAL_KEY_DOT);
+    let mut end = t3dd_base::put_text(&mut out, 0, PATH_FORCE_PARTS.0);
     end = t3dd_base::put_text(&mut out, end, capability);
+    end = t3dd_base::put_text(&mut out, end, PATH_FORCE_PARTS.1);
     end = t3dd_base::put_text(&mut out, end, REFUSAL_TAKES);
     let mut at = 0;
     while at < values.len() {

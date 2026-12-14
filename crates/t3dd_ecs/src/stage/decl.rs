@@ -158,7 +158,7 @@ pub struct SystemDecl {
     /// then the declaration is trusted.
     pub destroys_with: Option<&'static [&'static ComponentDecl]>,
     /// The key of the setting that gives the count of passes the system is compiled in
-    /// (`#[system(passes = "ecs.spatial.depth_passes")]`, docs/design/ecs.md amendment 27
+    /// (`#[system(passes = EcsSpatialSettings::DEPTH_PASSES_NAME)]`, docs/design/ecs.md amendment 27
     /// points 2 and 22 (b)): one node per pass, built with `SystemSetup::pass` from 0, in the
     /// order of the passes, without a part of the step, a budget nor a quota; the count read
     /// when the graph is compiled, a change of it compiling the graph again. `None`: one node.

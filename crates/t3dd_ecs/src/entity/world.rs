@@ -550,7 +550,7 @@ impl World {
         if !rules.chunk_rule_read_the_cache() {
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 t3dd_base::joined_text!(
                     "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, {}; the rule takes {} bytes for the cache (",
                     crate::settings::EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
