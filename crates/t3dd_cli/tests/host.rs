@@ -264,3 +264,41 @@ fn a_host_launched_by_a_launcher_is_found_and_stopped_with_its_group() -> Outcom
     );
     Ok(())
 }
+
+/// A host `t3dd mcp --launch` launched for its client is stopped when the client leaves, before
+/// the tool ends: no host of the bridge outlives it (point 1 of the second review).
+#[test]
+fn a_host_launched_for_the_bridge_ends_with_it() -> Outcome {
+    let folder = TestFolder::new("cli-host-launched-bridge");
+    let program = host_program()?.display().to_string();
+    let host_words = arguments(folder.path(), &[])?;
+    let mut words = vec!["mcp", "--launch", program.as_str(), "--"];
+    words.extend(host_words.iter().map(String::as_str));
+    let mut child = Command::new(PROGRAM)
+        .args(arguments(folder.path(), &words)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        for line in opening() {
+            input.write_all(line.as_bytes())?;
+            input.write_all(b"\n")?;
+        }
+        input.write_all(call(1, "session.info", &serde_json::json!({})).as_bytes())?;
+        input.write_all(b"\n")?;
+    }
+    let output = child.wait_with_output()?;
+    let info = answer(&output, 1).ok_or("no answer from the host launched")?;
+    assert_eq!(
+        info["result"]["structuredContent"]["status"], "done",
+        "{info}"
+    );
+    let dir = folder.path().join("run").join("t3dd");
+    let answering = t3dd_cli::announced_hosts(&dir)?
+        .into_iter()
+        .filter(|host| host.reachable)
+        .count();
+    assert_eq!(answering, 0, "a host of the bridge outlives the tool");
+    Ok(())
+}

@@ -177,6 +177,21 @@ impl Drop for HttpRunning {
     }
 }
 
+/// Makes `dir`, the private folder, its parents first, then the folder itself in 0700 when it is
+/// missing; an existing folder that is not the user's alone in 0700 is refused, the message
+/// saying which folder and why (the token is never written there).
+fn make_private_folder(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    t3dd_link::make_private(dir).map_err(|refused| {
+        io::Error::other(format!(
+            "the private folder {} is not used for the token of the server: {refused}",
+            dir.display()
+        ))
+    })
+}
+
 /// Starts the server of `gate` on the port `port` of `127.0.0.1` (0: one the system gives), its
 /// token and then its announcement written in `dir`, last, once it listens.
 pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<HttpRunning> {
@@ -213,7 +228,7 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
             // Its connections and the calls they wait for are let go, never waited for.
             runtime.shutdown_background();
         })?;
-    t3dd_link::make_private(dir).map_err(io::Error::other)?;
+    make_private_folder(dir)?;
     write_by_rename(&token_file, served_token.to_text().as_bytes(), true)?;
     let text = serde_json::json!({
         "pid": std::process::id(),
@@ -610,6 +625,31 @@ async fn serve_mcp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A private folder whose parents are missing is made; one open to others is refused, the
+    /// message naming it (point 4 of the second review).
+    #[cfg(unix)]
+    #[test]
+    fn the_private_folder_is_made_or_refused_by_name() -> t3dd_base::test_support::Outcome {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = t3dd_base::test_support::TestFolder::new("cli-http-private");
+        let deep = folder.path().join("a").join("b").join("t3dd");
+        make_private_folder(&deep)?;
+        assert!(deep.is_dir());
+        let open = folder.path().join("open");
+        std::fs::create_dir(&open)?;
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755))?;
+        let refused = make_private_folder(&open)
+            .err()
+            .map(|error| error.to_string());
+        assert!(
+            refused.as_deref().is_some_and(
+                |said| said.contains(&open.display().to_string()) && said.contains("0700")
+            ),
+            "{refused:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn only_the_local_loopback_at_its_port_is_a_host() {

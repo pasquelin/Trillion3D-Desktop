@@ -46,7 +46,9 @@ mod tasks;
 pub mod test_support;
 mod working;
 
-pub use boot::error::{EngineError, said as error_text};
+pub use boot::error::{
+    ARGUMENT_INVALID, EngineError, FACT_INVALID, FILE_REFUSED, said as error_text,
+};
 pub use boot::{
     BootStep, HostLaunch, MachineReads, MainTrackHolder, ProgramCommands, RunningHost, start,
     start_declaring,

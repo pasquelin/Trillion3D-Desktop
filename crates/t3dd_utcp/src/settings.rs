@@ -99,7 +99,7 @@ pub struct UtcpSettings {
     #[setting(default = default_templates(), machine = none,
               origin = "standard: utcp 1.2.0, plain HTTP only towards a literal local loopback; reasoning: cli works without a server",
               sources = "user", writer = author,
-              takes_effect = reload(host, reason = "the manual is written for the templates the tool offers when it starts"))]
+              takes_effect = next_boundary)]
     #[reflect(length(0..=TEMPLATES_MOST))]
     templates: SettingList<Template>,
 

@@ -74,15 +74,27 @@ impl ToolContext {
     }
 
     /// The tool stops: every action given runs, once.
+    /// The server of HTTP goes too, its files first: `http.enable` refuses to start it again
+    /// once the tool stops.
     pub(crate) fn stop(&self) {
         let actions = {
             let mut stops = locked(&self.stops);
             stops.stopped = true;
             std::mem::take(&mut stops.actions)
         };
+        // Taken after the mark is raised: an `http.enable` that holds the server now reads the
+        // mark before it keeps a server it started.
+        if let Some(running) = locked(&self.http).take() {
+            drop(running);
+        }
         for action in actions {
             action();
         }
+    }
+
+    /// Whether the tool stops.
+    pub(crate) fn stopped(&self) -> bool {
+        locked(&self.stops).stopped
     }
 
     /// How long `host.launch` waits for the announcement of the host it launched, and how often
@@ -476,6 +488,14 @@ pub mod tool_commands {
         None,
     );
 
+    /// The refusal of a server of HTTP asked while the tool stops.
+    static STOPPING: MessageTemplate = MessageTemplate::checked(
+        "the tool stops: its server of HTTP is not started again",
+        &[],
+        None,
+        None,
+    );
+
     /// The refusal of a server of HTTP that does not start.
     static NOT_STARTED: MessageTemplate = MessageTemplate::checked(
         "the server of HTTP does not start: {why}",
@@ -531,16 +551,22 @@ pub mod tool_commands {
             .get()
             .ok_or_else(|| refusal_of(codes::UNAVAILABLE, &NO_SERVER, Vec::new()))?;
         let dir = private_dir(context)?;
-        let mut running = locked(&context.http);
-        if running.is_some() {
-            drop(running);
+        let unchanged = |out: &mut HttpState| {
             *out = http_state(context);
-            return Ok(Applied::Unchanged);
+            Ok(Applied::Unchanged)
+        };
+        if context.stopped() {
+            return Err(refusal_of(codes::UNAVAILABLE, &STOPPING, Vec::new()));
+        }
+        if locked(&context.http).is_some() {
+            return unchanged(out);
         }
         let port = match u16::try_from(args.port) {
             Ok(0) | Err(_) => locked(&context.http_settings).port(),
             Ok(port) => port,
         };
+        // Made and started without the lock of the server held: `http.status` and the stop of the
+        // tool read it meanwhile.
         let started = crate::http::start(make()?, port, dir).map_err(|error| {
             refusal_of(
                 codes::IO_FAILED,
@@ -548,6 +574,19 @@ pub mod tool_commands {
                 vec![("why", error.to_string())],
             )
         })?;
+        let mut running = locked(&context.http);
+        if context.stopped() {
+            // Stopped meanwhile: the server started goes, its files with it.
+            drop(running);
+            drop(started);
+            return Err(refusal_of(codes::UNAVAILABLE, &STOPPING, Vec::new()));
+        }
+        if running.is_some() {
+            // Another call started one meanwhile: it is the server.
+            drop(running);
+            drop(started);
+            return unchanged(out);
+        }
         *running = Some(started);
         drop(running);
         *out = http_state(context);

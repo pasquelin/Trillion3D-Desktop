@@ -230,6 +230,10 @@ impl ProviderSettings {
     }
 }
 
+/// Setting bound (http.local_sources): the places of local sources a registry may have
+/// (`command.local.sources_max`, at most).
+pub const LOCAL_SOURCES_MOST: u32 = t3dd_command::settings::bounds::LOCAL_SOURCES_MAX_MOST;
+
 /// Setting bound (http.port): the highest port of TCP.
 pub const PORT_MOST: u32 = u16::MAX as u32;
 
@@ -245,7 +249,7 @@ pub struct HttpSettings {
     #[setting(default = 0, machine = none,
               origin = "reasoning: the system gives a free port, two tools never stand in each other's way",
               sources = "user, session", writer = author,
-              takes_effect = reload(host, reason = "the port is taken when the server starts"))]
+              takes_effect = reload(host, reason = "the port is taken at each start of the server (http.enable)"))]
     port: u32,
 
     /// The origins of a browser admitted; a request that carries another `Origin` is refused.
@@ -269,7 +273,7 @@ pub struct HttpSettings {
               machine = none,
               origin = "reasoning: what an agent may do without a person (§3.9.2); what is destroyed or leaves the machine waits for one",
               sources = "user, session", writer = author, admin,
-              takes_effect = reload(host, reason = "the scopes of a connection are set when the server starts"))]
+              takes_effect = reload(host, reason = "the scopes of a connection are read at each start of the server (http.enable)"))]
     #[reflect(length(0..=GRANTED_SCOPE_CHOICES))]
     grants: SettingList<GrantedScope>,
 
@@ -278,7 +282,7 @@ pub struct HttpSettings {
               machine = none,
               origin = "reasoning: what takes the work of a person away in a block, or leaves the machine, waits for a person (§3.9.2)",
               sources = "user, session", writer = author, admin,
-              takes_effect = reload(host, reason = "the scopes of a connection are set when the server starts"))]
+              takes_effect = reload(host, reason = "the scopes of a connection are read at each start of the server (http.enable)"))]
     #[reflect(length(0..=CONFIRMED_CLASS_CHOICES))]
     confirm_classes: SettingList<ConfirmedClass>,
 
@@ -304,6 +308,15 @@ pub struct HttpSettings {
               origin = "reasoning: the descriptors come back as connections close, within a second; trying again at once would only spin",
               sources = "user", writer = author, takes_effect = next_boundary)]
     accept_retry_ms: u32,
+
+    /// The sources of the tool's registry the server holds at most, opened as calls come: a slow
+    /// call holds one, the others go on by the others.
+    #[reflect(range(1..=LOCAL_SOURCES_MOST), unit = "count(sources)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: a slow call (a manual read from a host) and the others beside it; the registry has four places for every local source of the process",
+              sources = "user", writer = author,
+              takes_effect = reload(host, reason = "the sources of the server are opened when it starts (http.enable)"))]
+    local_sources: u32,
 }
 
 impl HttpSettings {
@@ -333,6 +346,11 @@ impl HttpSettings {
     /// `http.idle_timeout_ms`.
     pub fn idle_timeout(&self) -> Duration {
         Duration::from_millis(u64::from(self.idle_timeout_ms))
+    }
+
+    /// `http.local_sources`.
+    pub fn local_sources(&self) -> usize {
+        usize::try_from(self.local_sources).unwrap_or(usize::MAX)
     }
 
     /// `http.accept_retry_ms`.

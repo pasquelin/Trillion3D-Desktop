@@ -135,7 +135,7 @@ the tool.
 
 A stop signal (Ctrl-C, or `SIGTERM`) closes the tool's gate, cuts the calls it relays, and ends
 the bridge at once, whatever the agent still sends; a host it launched is asked to stop, and
-stopped with its launcher's group when it does not answer. A signal
+stopped with its launcher's group when it has not ended within `cli.call_timeout_ms`. A signal
 the launcher of the tool ignores (`nohup`) stays ignored.
 
 An agent is read-only by default: `mcp.grants` grants it `observe` only. Every call is judged by
@@ -147,7 +147,8 @@ at the launch of the tool. For a command of the host, nothing is sent: the link 
 confirmation of the agent yet, so a person runs that command from a terminal attached to the host
 (`t3dd --attach <pid> call <command>`), which asks the confirmation there. A command the
 catalogue does not know (its class is not known) is refused, and so is a script named by its path
-(`path`), whose calls the tool cannot read: give its text in `script`.
+(`path`), whose calls the tool cannot read: give its text in `script`; a script the tool cannot
+read is refused too (`command.invalid_arguments`).
 
 A message of the agent longer than `mcp.max_message_bytes` (its line break not counted) is
 refused with the error `-32600`. When that bound is above the one of the host
@@ -163,7 +164,10 @@ t3dd http status
 ```
 
 `t3dd serve --attach 4242` serves the host named; when it does not answer, the tool ends at once
-with the status 4. `t3dd serve --help` and `t3dd mcp --help` say their options.
+with the status 4. `t3dd serve --help` and `t3dd mcp --help` say their options; a misspelt option of either ends
+with the status 2. `t3dd serve --http --json` writes the answer of `http.enable` as JSON. The
+server is not started again once the tool stops. A private folder for the token that is not
+yours alone (0700) is refused, the message naming it.
 
 The server listens on `127.0.0.1` only, on `http.port` (0: a port the system gives). Every request
 carries the bearer token of the server: the tool writes it, with the address, in two files of
@@ -216,13 +220,16 @@ The tool reads its settings from your user files and from its command line (`--s
 | `http.max_connections` | 64 | the connections served at once |
 | `http.idle_timeout_ms` | 30 000 | how long a connection may stay silent: headers, a body, or between two requests |
 | `http.accept_retry_ms` | 1 000 | the pause after a connection the system refused to accept |
+| `http.local_sources` | 2 | the calls of HTTP to the tool's own commands served at once: a slow one does not hold the others |
 | `http.grants`, `http.confirm_classes` | every class but `destroy` and `external`; `destroy`, `external` | the scopes of a connection of HTTP; marked `admin` |
 | `utcp.templates`, `utcp.cli.program`, `utcp.cli.inherited_variables` | `cli`, `http`; `t3dd`; the variables of your system | what the manual of UTCP offers its client (`t3dd utcp get_manual`, `t3dd utcp export_manual --path project:manual.json`); a program that is not one plain word, a variable that is not a name, or a template asked twice is refused when it is set |
 
 The tool also reads `mcp.*` (see [Following the engine from an AI agent](mcp.md)), `link.socket_dir`
 (where it finds the hosts) and the settings `project.*` of the tools of a project. A change of a
 setting made while the tool runs (`t3dd serve`, `t3dd mcp`) is read at the next call, but for
-`http.port`, `http.grants`, `http.confirm_classes` and `utcp.templates`, read when the server starts.
+`http.port`, `http.grants`, `http.confirm_classes` and `http.local_sources`, read at each start of
+the server (`http.enable`): narrowing the scopes takes effect at the next `http on`. The templates
+of `utcp.templates` are read at each manual written.
 
 ## The tooling of the repository
 

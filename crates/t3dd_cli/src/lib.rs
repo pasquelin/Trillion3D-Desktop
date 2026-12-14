@@ -39,8 +39,8 @@ pub use hosts::{AnnouncedHost, LaunchedHost, announced_hosts, choose_host, launc
 pub use relay::ToolHost;
 pub use remote::RemoteHost;
 pub use settings::{
-    CliSettings, ColorMode, HttpSettings, OutputMode, PATH_BYTES_MOST, PORT_MOST, ProviderSettings,
-    TIMEOUT_MARGIN_MS_LEAST, TOOL_SETS,
+    CliSettings, ColorMode, HttpSettings, LOCAL_SOURCES_MOST, OutputMode, PATH_BYTES_MOST,
+    PORT_MOST, ProviderSettings, TIMEOUT_MARGIN_MS_LEAST, TOOL_SETS,
 };
 pub use terminal::{
     ALIASES, FILE_FIELDS, FOLLOW, PROCESS_ENTRY_POINTS, ProcessEntryPoint, SHORTCUTS, STATUS_DONE,

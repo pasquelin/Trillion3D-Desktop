@@ -179,6 +179,14 @@ static SCRIPT_UNREAD: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
+/// The refusal of a script the tool cannot read, whose calls it cannot judge.
+static SCRIPT_NOT_READ: MessageTemplate = MessageTemplate::checked(
+    "the script given to script.run is not read, so its calls cannot be judged: {why}",
+    &["why"],
+    Some("give a script t3dd.script.v1: its header, then one call per line"),
+    None,
+);
+
 /// The refusal of a call with no answer in time.
 static NO_ANSWER: MessageTemplate = MessageTemplate::checked(
     "the host gave no answer to {command} within cli.call_timeout_ms; it may still apply it",
@@ -314,12 +322,17 @@ fn reached_names(name: &str, args: &Value, names: &mut Vec<String>) -> Result<()
                     vec![("path", path.to_owned())],
                 ));
             }
-            // A script the reader refuses is refused by the host the same way.
-            if let Ok(script) = Script::parse(text) {
-                for line in &script.lines {
-                    if let ScriptLine::Call(call) = line {
-                        reached_names_in_text(&call.name, &call.args, names)?;
-                    }
+            // A script the tool cannot read is refused here, never relayed unjudged.
+            let script = Script::parse(text).map_err(|why| {
+                refusal_of(
+                    codes::INVALID_ARGUMENTS,
+                    &SCRIPT_NOT_READ,
+                    vec![("why", why.to_string())],
+                )
+            })?;
+            for line in &script.lines {
+                if let ScriptLine::Call(call) = line {
+                    reached_names_in_text(&call.name, &call.args, names)?;
                 }
             }
         }
@@ -832,6 +845,14 @@ mod tests {
         assert!(lines.iter().any(|name| name == "scene.clear"), "{lines:?}");
         let by_path = serde_json::json!({ "path": "project:a.jsonl" });
         assert!(reached_names(SCRIPT_RUN, &by_path, &mut Vec::new()).is_err());
+        // A script the tool cannot read is refused, never relayed unjudged.
+        let unread = serde_json::json!({ "script": "not a script" });
+        assert_eq!(
+            reached_names(SCRIPT_RUN, &unread, &mut Vec::new())
+                .err()
+                .map(|error| error.code()),
+            Some(codes::INVALID_ARGUMENTS)
+        );
         Ok(())
     }
 
