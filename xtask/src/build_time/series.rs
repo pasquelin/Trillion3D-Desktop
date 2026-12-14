@@ -765,7 +765,13 @@ mod tests {
             assert_eq!(status(&refused), EXIT_USAGE, "{refused:?}");
         }
         release(held, &lock)?;
-        assert!(!workspace.path().join("target/xtask").exists());
+        assert!(
+            !workspace
+                .path()
+                .join(crate::workspace::DEFAULT_BUILD_FOLDER)
+                .join("xtask")
+                .exists()
+        );
 
         // Nothing of a refused series is left.
         let left: Vec<_> = fs::read_dir(results.path())

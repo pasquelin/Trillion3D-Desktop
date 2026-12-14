@@ -1151,7 +1151,10 @@ mod tests {
         let first = passed(sealed(&root, &settings, &data, false), "the first seal");
         assert!(first.resealed);
         assert_eq!(first.skipped, None);
-        assert_eq!(first.package_dir, root.join("target/test-shaders"));
+        assert_eq!(
+            first.package_dir,
+            root.join(DEFAULT_BUILD_FOLDER).join("test-shaders")
+        );
         assert_eq!(first.artifacts.len(), 1);
         assert_eq!(first.artifacts[0].source, "shaders/triangle.slang");
         assert_eq!(first.artifacts[0].bytes, 8);

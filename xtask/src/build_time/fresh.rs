@@ -299,6 +299,7 @@ fn copy_link(path: &Path, _target: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::test_support::TemporaryDirectory;
+    use crate::build_time::layout::TARGET_DIRECTORY;
     use crate::workspace::DEFAULT_BUILD_FOLDER;
 
     #[test]
@@ -325,11 +326,13 @@ mod tests {
     fn refuses_a_seed_that_cannot_prepare_a_tree() -> Result<()> {
         let directory = TemporaryDirectory::create("seed-check");
         directory.write("elsewhere/built/x", "");
-        directory.write("target/build/fresh-tree/fresh/1/target/x", "");
+        let measure = format!("{DEFAULT_BUILD_FOLDER}/build/fresh-tree");
+        let trial_build = format!("{measure}/fresh/1/{TARGET_DIRECTORY}");
+        directory.write(&format!("{trial_build}/x"), "");
         let resolved = fs::canonicalize(directory.path()).map_err(Error::io("resolve", "x"))?;
         let measures = [
-            resolved.join("target/build/fresh-tree"),
-            resolved.join("target/build/fresh-tree.deleting"),
+            resolved.join(&measure),
+            resolved.join(format!("{measure}.deleting")),
         ];
         let unset = |_: &str| false;
         let check = |seed: Seed| seed.check(&[], &unset, &measures);
@@ -346,10 +349,10 @@ mod tests {
         // A directory that holds the measure's, or lies in it, by any name of it.
         for holding in [
             directory.path().join(DEFAULT_BUILD_FOLDER),
-            directory.path().join("target/build/../build/fresh-tree"),
             directory
                 .path()
-                .join("target/build/fresh-tree/fresh/1/target"),
+                .join(format!("{DEFAULT_BUILD_FOLDER}/build/../build/fresh-tree")),
+            directory.path().join(&trial_build),
         ] {
             assert!(
                 matches!(check(Seed::Clone(holding.clone())), Err(Error::Usage(message)) if message.contains("directory of the measure")),

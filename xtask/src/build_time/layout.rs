@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use super::{BUILD_DIR_ARGUMENT, DEFAULT_BUILD_SUBDIRECTORY, MEASURE_COMMAND, Options};
 use crate::error::{Error, Result};
 use crate::process;
-use crate::workspace::{MANIFEST, Workspace, repository_files};
+use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Workspace, repository_files};
 
 /// File that marks a directory as created by a measure. Only a directory that holds it,
 /// or an empty one, is ever taken over. It is written first and deleted last.
@@ -42,8 +42,9 @@ const DELETION_SUFFIX: &str = ".deleting";
 /// Directory, in the directory of a measure, of the copy of the workspace.
 const SNAPSHOT_DIRECTORY: &str = "workspace";
 
-/// Directory, in the directory of a measure, where the measured builds put their files.
-const TARGET_DIRECTORY: &str = "target";
+/// Directory, in the directory of a measure, where the measured builds put their files: named as
+/// Cargo names its own beside a workspace.
+pub(super) const TARGET_DIRECTORY: &str = DEFAULT_BUILD_FOLDER;
 
 /// Directory, in the directory of a measure, of what each build printed.
 const LOG_DIRECTORY: &str = "logs";
@@ -551,7 +552,6 @@ mod tests {
     use crate::build_time::Measure;
     use crate::build_time::fixture::{described, fixture, options};
     use crate::test_support::{self, TemporaryDirectory};
-    use crate::workspace::DEFAULT_BUILD_FOLDER;
 
     /// A build directory that is a file, or under one, or not text, is an option to correct
     /// (status 2), refused before anything is written.
@@ -603,11 +603,11 @@ mod tests {
             layout.main_tree().manifest,
             layout.measure.join("workspace").join(MANIFEST)
         );
-        assert_eq!(layout.target, layout.measure.join("target"));
+        assert_eq!(layout.target, layout.measure.join(TARGET_DIRECTORY));
         assert!(layout.path(&layout.build).is_dir());
         // Git ignores the build directory, and with it everything a measure puts there.
         assert_eq!(
-            directory.read("target/xtask/build-time/.gitignore")?,
+            directory.read(&format!("{DEFAULT_BUILD_FOLDER}/{DEFAULT_BUILD_SUBDIRECTORY}/.gitignore"))?,
             IGNORE_TEXT
         );
         assert!(crate::provenance::tree_changes(directory.path())?.is_empty());
@@ -771,7 +771,7 @@ mod tests {
         assert!(!measure.exists());
 
         // Under the other name, a directory a measure did not create is left alone.
-        directory.write("target/xtask/build-time/cold.deleting/mine", "");
+        directory.write(&format!("{DEFAULT_BUILD_FOLDER}/{DEFAULT_BUILD_SUBDIRECTORY}/cold.deleting/mine"), "");
         assert!(matches!(
             layout.claim(),
             Err(Error::ForeignDirectory { .. })
@@ -849,7 +849,7 @@ mod tests {
         let removed = root.join("notes/removed.txt");
         fs::remove_file(&removed).map_err(Error::io("delete", &removed))?;
         directory.write("notes/untracked.txt", "kept");
-        directory.write("target/ignored.txt", "left out");
+        directory.write(&format!("{DEFAULT_BUILD_FOLDER}/ignored.txt"), "left out");
 
         let mut options = options(Measure::Cold)?;
         options.build_directory = Some(PathBuf::from("measures"));
