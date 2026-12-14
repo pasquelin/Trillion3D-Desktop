@@ -183,7 +183,7 @@ pub(crate) struct Placed {
 
 impl Placed {
     /// The byte past its last.
-    const fn end(self) -> u64 {
+    pub(crate) const fn end(self) -> u64 {
         self.offset.saturating_add(self.bytes)
     }
 
@@ -250,8 +250,8 @@ pub(crate) const fn meet(one: [u32; BOUNDS], other: [u32; BOUNDS]) -> bool {
 ///
 /// # Errors
 ///
-/// `render_graph.memory_over_budget` when the arena and the kept resources pass the budget of
-/// the device.
+/// `render_graph.memory_over_budget` when the arenas, one per region of the upload ring for an
+/// arena per image in flight, and the kept resources pass the budget of the device.
 pub(crate) fn place(
     graph: &Graph,
     lives: &Lives,
@@ -349,10 +349,14 @@ pub(crate) fn place(
         worst = worst.max(live);
     }
     placement.lower_bound = u64::try_from(worst).unwrap_or(u64::MAX);
+    // One arena per region of the upload ring for an arena per image in flight: each counts.
+    let cases = u64::from(crate::compile::form::arena_cases(input));
     let total = placement
         .arena
         .iter()
-        .fold(placement.kept, |total, &bytes| total.saturating_add(bytes));
+        .fold(placement.kept, |total, &bytes| {
+            total.saturating_add(bytes.saturating_mul(cases))
+        });
     if total > input.budget_bytes {
         return Err(RenderGraphError::MemoryOverBudget { bytes: total });
     }

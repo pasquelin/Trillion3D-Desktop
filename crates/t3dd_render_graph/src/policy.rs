@@ -37,8 +37,9 @@ impl PolicyChoice {
 pub enum ArenaScope {
     /// One arena per device, shared by every output and every image in flight.
     Device,
-    /// One arena per case of image in flight of each output: its transients are its own, so
-    /// that an image never waits at its entry for the image before.
+    /// One arena per image in flight of the device for each output, taken by the region of the
+    /// upload ring of the image: its transients are its own, so that an image never waits at its
+    /// entry for the image before.
     Image,
 }
 

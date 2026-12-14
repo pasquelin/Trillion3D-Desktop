@@ -14,8 +14,10 @@
 //!   sized at the largest form in place on it; one that must grow is made anew, its generation
 //!   raised, and every output of the device is bound again: their kept tapes do not survive it.
 //!   The heaps replaced are given back once every output of the device took its new graph. With
-//!   `render_graph.arena.scope = image`, each output has a set of heaps per case of image in
-//!   flight, and each transient an object in each: no image waits at its entry for another.
+//!   `render_graph.arena.scope = image`, each output has a set of heaps per region of the upload
+//!   ring of its device, and each transient an object in each: an image takes the one of the
+//!   region the device gave it, which no image before on it still uses, so that no image waits
+//!   at its entry for another.
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -400,7 +402,7 @@ struct Output {
     made: Made,
     /// The objects of the forms replaced, given back once the owner took the new graph.
     retiring: Made,
-    /// Its own heaps, one set per case of image in flight, when its arena is one per image in
+    /// Its own heaps, one set per region of the upload ring, when its arena is one per image in
     /// flight (`render_graph.arena.scope = image`); none otherwise.
     heaps: Vec<Heaps>,
     /// The scope of the arena of the form in place.
@@ -1195,6 +1197,7 @@ impl RenderGraphs {
             arena: scope,
             capacity,
             images_in_flight: output.desc.images_in_flight,
+            regions: device.upload_ring().regions(),
             budget_bytes: profile.memory.budget_bytes,
             warn_permille: self.settings.warn_permille,
             limit_passes: self.settings.limit_passes,
@@ -1208,10 +1211,10 @@ impl RenderGraphs {
         };
         let form = compile(&output.sets, &input, footprints)?;
         let own = output.heaps.clone();
-        let cases = usize::try_from(output.desc.images_in_flight.max(1)).unwrap_or(1);
+        let cases = usize::try_from(form.arena_cases()).unwrap_or(1);
         let account = self.account;
-        // The heaps the form is placed in: the arena of the device, or one arena per case of
-        // image in flight of the output, each grown only when the form needs more than it holds.
+        // The heaps the form is placed in: the arena of the device, or one arena per region of the
+        // upload ring for the output, each grown only when the form needs more than it holds.
         let arena = self.arena_of(&access);
         let neutral = arena.neutral(&device, account)?;
         let (heaps, fresh_own, arena_made) = match scope {
@@ -1263,6 +1266,8 @@ impl RenderGraphs {
             service: Arc::clone(&self.service),
             switched_off: &output.switched_off,
             timing: self.settings.timing,
+            // Its own heaps kept from the form before: each transient takes their bytes over.
+            takes_over: scope == ArenaScope::Image && !fresh_own && !heaps.is_empty(),
         });
         let graph = match image_graph(compiler, &image, output.hooks.as_ref(), self.module) {
             Ok(graph) => graph,
@@ -1331,7 +1336,7 @@ impl RenderGraphs {
     }
 
     /// The objects of the card of every resource of `form`, by rank, each noted in `made`; a
-    /// transient once per set of `heaps` (one per case of image in flight for an arena per
+    /// transient once per set of `heaps` (one per region of the upload ring for an arena per
     /// image, one for the arena of the device), at its offset in each.
     fn objects(
         &self,

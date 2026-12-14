@@ -30,6 +30,7 @@ use t3dd_module::ServiceRequester;
 
 use crate::bind::BoundForm;
 use crate::compile::CompiledRenderGraph;
+use crate::compile::form::FormPass;
 use crate::error::RenderGraphError;
 use crate::image::{ImagePlan, PassDecision, PlanSwitches};
 use crate::output::{OutputExtent, OutputHooks};
@@ -146,6 +147,12 @@ pub struct OutputImage {
     import_uses: Box<[(usize, u32)]>,
     /// Whether each pass recorded once.
     recorded_once: Box<[AtomicBool]>,
+    /// Whether each case of each pass, by its rank in the bound form, still has to run once
+    /// with its cuts of alias on heaps a form before used: set for a form placed in the heaps
+    /// of its output's form before, cleared by the gathering of the image that submits it.
+    taking_over: Box<[AtomicBool]>,
+    /// Whether a case of `taking_over` is still set: what spares the gathering its loop.
+    takes_over: AtomicBool,
     /// The label of the range of time of the card of each pass, by position: none when
     /// `render_graph.timing.per_pass` is off.
     labels: Box<[Option<TimingLabel>]>,
@@ -201,6 +208,9 @@ pub struct OutputImageParts<'a> {
     /// `render_graph.timing.per_pass`: whether each pass has a range of time of the card, named
     /// by the name of the pass.
     pub timing: bool,
+    /// Whether the form is placed in the heaps the form before of its output used: each
+    /// transient then takes its bytes over, at the first image of each case, by a cut of alias.
+    pub takes_over: bool,
 }
 
 impl OutputImage {
@@ -224,6 +234,9 @@ impl OutputImage {
             .iter()
             .map(|pass| pass.max_units)
             .fold(0u32, u32::saturating_add);
+        let taking_over: Box<[AtomicBool]> = (0..parts.bound.case_count())
+            .map(|rank| AtomicBool::new(parts.takes_over && parts.bound.takes_over(rank)))
+            .collect();
         Arc::new(Self {
             bound: parts.bound,
             access: parts.access,
@@ -279,6 +292,10 @@ impl OutputImage {
                 .map(|(at, used)| (at, used.resource))
                 .collect(),
             recorded_once: (0..passes).map(|_| AtomicBool::new(false)).collect(),
+            takes_over: AtomicBool::new(
+                taking_over.iter().any(|flag| flag.load(Ordering::Relaxed)),
+            ),
+            taking_over,
             labels: parts
                 .form
                 .passes
@@ -325,6 +342,21 @@ impl OutputImage {
     #[cfg(test)]
     pub(crate) fn take_tape(&self, block: u32) -> Option<CommandTape> {
         self.tapes.write(block, Option::take).ok().flatten()
+    }
+
+    /// The cuts the tape of the unit `block` of this image poses, read in place.
+    #[cfg(test)]
+    pub(crate) fn tape_cuts(&self, block: u32) -> Vec<t3dd_gpu::SyncCut> {
+        self.tapes
+            .write(block, |case| {
+                case.as_ref().map_or_else(Vec::new, |tape| {
+                    tape.read()
+                        .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::Cuts)
+                        .flat_map(|(_, words)| t3dd_gpu::read_cuts(words))
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
     }
 
     /// The units to record at this image.
@@ -678,7 +710,7 @@ impl OutputImage {
         let pass = self.form.pass_at(position)?;
         let case = self
             .bound
-            .case(position, ImagePlan::case_of(pass.kept_places, &facts))?;
+            .case(position, ImagePlan::case_of(pass, &facts))?;
         let header = PassHeader {
             pass: t3dd_base::noise::saturated_u32(position),
             queue: QueueRole::Main,
@@ -702,7 +734,15 @@ impl OutputImage {
         };
         let mut recorder = recorder.ok()?;
         if first {
-            recorder.cuts(case.entry());
+            let taking_over = self
+                .taking_over
+                .get(case.rank)
+                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+            recorder.cuts(if taking_over {
+                case.taking_over
+            } else {
+                case.entry()
+            });
         }
         let label = self.labels.get(position).copied().flatten();
         if let Some(label) = label {
@@ -825,10 +865,12 @@ impl OutputImage {
                             .read_blocks
                             .get(position)
                             .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                        // A tape that took heaps over carries cuts its next images need not.
                         let keeps = kept_on
                             && state.plan.stamped(position)
                             && !reads_block
-                            && !tape.writes_readback();
+                            && !tape.writes_readback()
+                            && !self.taking_over_at(pass, position, &facts);
                         if keeps {
                             match tape.keep() {
                                 Ok(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
@@ -845,6 +887,10 @@ impl OutputImage {
                 };
                 if !pushed {
                     lost |= pass.writes_root;
+                    // Not submitted: what took heaps over is taken over again.
+                    if let Some(flag) = state.broken.get_mut(position) {
+                        *flag = true;
+                    }
                 }
             }
         }
@@ -852,7 +898,43 @@ impl OutputImage {
         if lost {
             return self.lose();
         }
+        if self.takes_over.load(Ordering::Relaxed) {
+            self.took_over(state, &facts);
+        }
         ExclusiveOutcome::Continue
+    }
+
+    /// Whether the pass `pass` at `position` takes, at the image `facts`, the heaps of the form
+    /// before over: its case has not run yet.
+    fn taking_over_at(&self, pass: &FormPass, position: usize, facts: &ImageFacts) -> bool {
+        self.takes_over.load(Ordering::Relaxed)
+            && self
+                .bound
+                .case(position, ImagePlan::case_of(pass, facts))
+                .and_then(|case| self.taking_over.get(case.rank))
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    /// Clears the cases that took the heaps of the form before over at the image `facts`, now
+    /// submitted: each pass recorded and not broken. Off once none is left.
+    fn took_over(&self, state: &ImageState, facts: &ImageFacts) {
+        for (position, pass) in self.form.passes.iter().enumerate() {
+            let submitted = state.plan.decision(position) == Some(PassDecision::Record)
+                && !state.broken.get(position).copied().unwrap_or(true);
+            if let Some(flag) = self
+                .bound
+                .case(position, ImagePlan::case_of(pass, facts))
+                .and_then(|case| self.taking_over.get(case.rank))
+                .filter(|_| submitted)
+            {
+                flag.store(false, Ordering::Relaxed);
+            }
+        }
+        let left = self
+            .taking_over
+            .iter()
+            .any(|flag| flag.load(Ordering::Relaxed));
+        self.takes_over.store(left, Ordering::Relaxed);
     }
 }
 

@@ -32,6 +32,15 @@ fn least_common_multiple(one: u32, other: u32) -> u32 {
     (one.max(1) / a).saturating_mul(other.max(1))
 }
 
+/// The arenas of the transients of a form compiled under `input`: one per region of the upload
+/// ring for an arena per image in flight, the one an image takes being its region; else one.
+pub(crate) fn arena_cases(input: &CompileInput) -> u32 {
+    match input.arena {
+        ArenaScope::Image => input.regions.max(1),
+        ArenaScope::Device => 1,
+    }
+}
+
 /// A pass of a form, at its position in the order of submission.
 #[derive(Clone)]
 pub(crate) struct FormPass {
@@ -55,9 +64,12 @@ pub(crate) struct FormPass {
     pub(crate) writes_root: bool,
     /// Its first place in the table of kept tapes.
     pub(crate) kept_place: u32,
-    /// Its places there: one per case of image in flight when it touches a varying import, one
-    /// per layer when it touches a history, else one.
+    /// Its places there: its cycle, times the regions of the upload ring when it touches a
+    /// transient of an arena per image in flight.
     pub(crate) kept_places: u32,
+    /// Its cycle of images: one per case of image in flight when it touches a varying import,
+    /// one per layer when it touches a history, else one; the least common multiple of both.
+    pub(crate) cycle: u32,
     /// The most units the pass is cut into: one, or for a pass of items, at most as many as
     /// its items and the participants of the machine; its places of kept tapes are this many per
     /// case.
@@ -150,6 +162,9 @@ pub struct CompiledRenderGraph {
     pub(crate) consumers: Vec<u32>,
     pub(crate) groups: Vec<u32>,
     pub(crate) arena: [u64; CLASSES],
+    /// The arenas of its transients: one per region of the upload ring for an arena per image in
+    /// flight, else one.
+    pub(crate) arena_cases: u32,
     pub(crate) lower_bound: u64,
     pub(crate) sum: u64,
     pub(crate) kept_bytes: u64,
@@ -235,6 +250,7 @@ impl CompiledRenderGraph {
             consumers: Vec::new(),
             groups: Vec::new(),
             arena: placement.arena,
+            arena_cases: arena_cases(input),
             lower_bound: placement.lower_bound,
             sum: placement.sum,
             kept_bytes: placement.kept,
@@ -289,7 +305,8 @@ impl CompiledRenderGraph {
             let group = groups.get(to_index(pass)).map_or(&[][..], Vec::as_slice);
             form.groups
                 .extend(group.iter().filter_map(|&member| position_of(member)));
-            let kept_places = Self::places_of(&graph, pass, input);
+            let (cycle, turns) = Self::places_of(&graph, pass, input);
+            let kept_places = cycle.saturating_mul(turns);
             // At most what the word of a unit of the plan holds (16 bits each for the unit and the
             // count): a unit is always under its count, and both fit it.
             let max_units = entry
@@ -311,6 +328,7 @@ impl CompiledRenderGraph {
                 writes_root: graph.writes_root(pass),
                 kept_place: form.kept_places,
                 kept_places,
+                cycle,
                 max_units,
                 pipelines,
                 record: Arc::clone(&entry.record),
@@ -340,15 +358,18 @@ impl CompiledRenderGraph {
         form
     }
 
-    /// The places of kept tapes the pass `pass` needs (§6): one per case of image in flight when
-    /// it touches a varying import, one per layer when it touches a history, else one; the least
-    /// common multiple of both when it touches both, so that the image `n` takes the place
-    /// `n mod places` and each object its own turn `n mod count` within it. A transient in an
-    /// arena per image in flight has one object per case: it counts as a varying import.
-    fn places_of(graph: &Graph, pass: u32, input: &CompileInput) -> u32 {
+    /// The places of kept tapes the pass `pass` needs (§6), as its cycle and its turns: the
+    /// image `n` on the region `r` takes the place `n mod cycle + cycle × (r mod turns)`. The cycle
+    /// is one per case of image in flight when it touches a varying import, one per layer when it
+    /// touches a history, else one; the least common multiple of both when it touches both, each
+    /// object taking its own turn `n mod count` within it. The turns are the regions of the upload
+    /// ring when it touches a transient of an arena per image in flight, whose object is the one
+    /// of the region of the image, else one.
+    fn places_of(graph: &Graph, pass: u32, input: &CompileInput) -> (u32, u32) {
         let images_in_flight = input.images_in_flight;
         let per_image = input.arena == ArenaScope::Image;
-        graph
+        let mut turns = 1;
+        let cycle = graph
             .uses_of(pass)
             .iter()
             .filter_map(|used| graph.resource(used.resource))
@@ -362,11 +383,13 @@ impl CompiledRenderGraph {
                 ResourceOrigin::Texture(_) | ResourceOrigin::Buffer(_)
                     if per_image && resource.role == ResourceRole::Transient =>
                 {
-                    images_in_flight.max(1)
+                    turns = input.regions.max(1);
+                    1
                 }
                 _ => 1,
             })
-            .fold(1, least_common_multiple)
+            .fold(1, least_common_multiple);
+        (cycle, turns)
     }
 
     /// Every pipeline its passes declare: what the pipelines prepare at the loading (§3.6, D6).
@@ -399,9 +422,19 @@ impl CompiledRenderGraph {
         &self.culled
     }
 
-    /// The bytes of the arena of its transients, every class of heap together.
+    /// The bytes of the arenas of its transients, every class of heap and every case of an
+    /// arena per image in flight together.
     pub fn arena_bytes(&self) -> u64 {
-        self.arena.iter().sum()
+        self.arena
+            .iter()
+            .sum::<u64>()
+            .saturating_mul(u64::from(self.arena_cases))
+    }
+
+    /// The arenas of its transients: one per region of the upload ring for an arena per image
+    /// in flight, else one.
+    pub(crate) fn arena_cases(&self) -> u32 {
+        self.arena_cases
     }
 
     /// The sum of the sizes live at its worst pass: no placement of its order goes under it;

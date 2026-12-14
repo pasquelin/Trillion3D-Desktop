@@ -239,6 +239,7 @@ impl Rig {
                 arena: crate::policy::ArenaScope::Device,
                 capacity: [SIDE, SIDE],
                 images_in_flight: 1,
+                regions: 2,
                 budget_bytes: u64::MAX,
                 warn_permille: 250,
                 limit_passes: 64,
@@ -270,6 +271,7 @@ impl Rig {
             service: Arc::default(),
             switched_off: &[],
             timing: true,
+            takes_over: false,
         });
         let graph = image_graph(
             &scheduler.graph_compiler(),
@@ -395,6 +397,7 @@ fn output_image_of(
             arena: crate::policy::ArenaScope::Device,
             capacity: [SIDE, SIDE],
             images_in_flight: 1,
+            regions: 2,
             budget_bytes: u64::MAX,
             warn_permille: 250,
             limit_passes: 64,
@@ -425,6 +428,7 @@ fn output_image_of(
         service: Arc::default(),
         switched_off: &[],
         timing: false,
+        takes_over: false,
     })
 }
 

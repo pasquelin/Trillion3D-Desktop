@@ -17,6 +17,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::mix::mix_into as mix;
 
 use crate::compile::CompiledRenderGraph;
+use crate::compile::form::FormPass;
 use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin};
 use crate::record::{ImageFacts, Stamp};
 use crate::version::LOST;
@@ -185,11 +186,16 @@ impl ImagePlan {
         self.counts
     }
 
-    /// The case a pass of `places` places of kept tapes takes at the image `facts`: the number
-    /// of the image modulo its places, which are the least common multiple of the cases of
-    /// image in flight and of the layers it names; each object then takes its own turn in it.
-    pub fn case_of(places: u32, facts: &ImageFacts) -> u32 {
-        u32::try_from(facts.image % u64::from(places.max(1))).unwrap_or(0)
+    /// The case the pass `pass` takes at the image `facts`: the number of the image modulo its
+    /// cycle, each object of a varying import or a history taking its own turn in it, plus the
+    /// cycle times its turn of region, the region of the image the device gave it: the case of
+    /// a transient of an arena per image in flight, whose object no image before on the same
+    /// region still uses.
+    pub(crate) fn case_of(pass: &FormPass, facts: &ImageFacts) -> u32 {
+        let cycle = pass.cycle.max(1);
+        let turns = (pass.kept_places / cycle).max(1);
+        let within = u32::try_from(facts.image % u64::from(cycle)).unwrap_or(0);
+        within.saturating_add(cycle.saturating_mul(facts.region % turns))
     }
 
     /// The place of the kept tape of the unit `unit` of the pass at `position` for the image
@@ -203,9 +209,7 @@ impl ImagePlan {
         let pass = form.pass_at(position)?;
         Some(
             pass.kept_place
-                .saturating_add(
-                    Self::case_of(pass.kept_places, facts).saturating_mul(pass.max_units),
-                )
+                .saturating_add(Self::case_of(pass, facts).saturating_mul(pass.max_units))
                 .saturating_add(unit.min(pass.max_units.saturating_sub(1))),
         )
     }

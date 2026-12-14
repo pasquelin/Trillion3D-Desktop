@@ -14,7 +14,7 @@ use t3dd_gpu::{
 };
 
 use crate::compile::CompiledRenderGraph;
-use crate::compile::cuts::{FormCut, entering_access, has_layouts, origin_levels};
+use crate::compile::cuts::{FormCut, aliased, entering_access, has_layouts, origin_levels};
 use crate::compile::graph::ResourceRole;
 use crate::declare::{ResourceOrigin, UseKind};
 use crate::error::RenderGraphError;
@@ -76,8 +76,13 @@ impl CardObject {
 /// case.
 #[derive(Clone, Copy, Debug)]
 pub struct BoundCase<'a> {
+    /// Its rank among the cases of every pass of its form.
+    pub(crate) rank: usize,
     pub(crate) bound: &'a [Bound],
     entry: &'a [SyncCut],
+    /// The cuts at its entry the first time it runs on heaps a form before used: those of
+    /// `entry`, a cut of alias added for each transient it touches first that has none.
+    pub(crate) taking_over: &'a [SyncCut],
     exit: &'a [SyncCut],
     accesses: &'a [DeclaredAccess],
     /// The colour targets of a render pass, in the order of their declaration.
@@ -108,6 +113,9 @@ impl<'a> BoundCase<'a> {
 struct CaseRanges {
     bound: Range<usize>,
     entry: Range<usize>,
+    /// The cuts at its entry on heaps a form before used; `entry` when it touches first no
+    /// transient without a cut of alias.
+    taking_over: Range<usize>,
     exit: Range<usize>,
     accesses: Range<usize>,
     colors: Range<usize>,
@@ -131,28 +139,43 @@ impl BoundForm {
     /// What the pass at `position` reads at the case `case` (modulo its cases).
     pub fn case(&self, position: usize, case: u32) -> Option<BoundCase<'_>> {
         let &(first, count) = self.passes.get(position)?;
-        let ranges = self
-            .cases
-            .get(first.checked_add(usize::try_from(case % count).ok()?)?)?;
+        let rank = first.checked_add(usize::try_from(case % count).ok()?)?;
+        let ranges = self.cases.get(rank)?;
         Some(BoundCase {
+            rank,
             bound: self.bound.get(ranges.bound.clone())?,
             entry: self.cuts.get(ranges.entry.clone())?,
+            taking_over: self.cuts.get(ranges.taking_over.clone())?,
             exit: self.cuts.get(ranges.exit.clone())?,
             accesses: self.accesses.get(ranges.accesses.clone())?,
             colors: self.colors.get(ranges.colors.clone())?,
             depth: ranges.depth,
         })
     }
+
+    /// The cases of every pass of the form.
+    pub(crate) fn case_count(&self) -> usize {
+        self.cases.len()
+    }
+
+    /// Whether the case of rank `rank` has cuts of its own on heaps a form before used.
+    pub(crate) fn takes_over(&self, rank: usize) -> bool {
+        self.cases
+            .get(rank)
+            .is_some_and(|ranges| ranges.taking_over != ranges.entry)
+    }
 }
 
-/// The object of `resource` of `form` at the case `case` of a pass of `cases` cases: the one of
-/// the case of image in flight for a varying import, the layer of this image or of the one before
-/// for a history, the one object otherwise.
+/// The object of `resource` of `form` at the case `case` of a pass of cycle `cycle`: within the
+/// cycle, the one of the case of image in flight for a varying import, the layer of this image or
+/// of the one before for a history; past the cycle, the object of the region of the image for a
+/// transient of an arena per image in flight; the one object otherwise.
 fn object_at(
     form: &CompiledRenderGraph,
     objects: &[Vec<CardObject>],
     resource: u32,
     case: u32,
+    cycle: u32,
 ) -> Result<CardObject, RenderGraphError> {
     let list = objects
         .get(usize::try_from(resource).unwrap_or(usize::MAX))
@@ -160,10 +183,17 @@ fn object_at(
         .ok_or(RenderGraphError::UnknownResource)?;
     // Never empty, by the filter above.
     let count = u32::try_from(list.len()).unwrap_or(u32::MAX);
-    let pick = match form.resource(resource).map(|entry| &entry.origin) {
+    let cycle = cycle.max(1);
+    let (within, turn) = (case % cycle, case / cycle);
+    let pick = match form
+        .resource(resource)
+        .map(|entry| (&entry.origin, entry.role))
+    {
         // The layer of the image before: one behind the layer of this image.
-        Some(ResourceOrigin::HistoryPrevious(..)) => (case % count + count - 1) % count,
-        _ => case % count,
+        Some((ResourceOrigin::HistoryPrevious(..), _)) => (within % count + count - 1) % count,
+        // One object per region of the upload ring: the one of the region of the image.
+        Some((_, ResourceRole::Transient)) => turn % count,
+        _ => within % count,
     };
     list.get(usize::try_from(pick).unwrap_or(usize::MAX))
         .copied()
@@ -176,7 +206,7 @@ fn card_cut(
     form: &CompiledRenderGraph,
     objects: &[Vec<CardObject>],
     cut: FormCut,
-    case: u32,
+    (case, cycle): (u32, u32),
 ) -> Result<Option<SyncCut>, RenderGraphError> {
     Ok(match cut {
         FormCut::Stages {
@@ -195,7 +225,7 @@ fn card_cut(
             range,
             from,
             to,
-        } => match object_at(form, objects, resource, case)? {
+        } => match object_at(form, objects, resource, case, cycle)? {
             CardObject::Texture { texture, .. } => Some(SyncCut::Layout {
                 texture,
                 range,
@@ -206,11 +236,11 @@ fn card_cut(
         },
         FormCut::Alias { before, after } => Some(SyncCut::Alias {
             before: before
-                .map(|before| object_at(form, objects, before, case).map(CardObject::device))
+                .map(|before| object_at(form, objects, before, case, cycle).map(CardObject::device))
                 .transpose()?,
-            after: object_at(form, objects, after, case)?.device(),
+            after: object_at(form, objects, after, case, cycle)?.device(),
         }),
-        FormCut::Discard { resource } => match object_at(form, objects, resource, case)? {
+        FormCut::Discard { resource } => match object_at(form, objects, resource, case, cycle)? {
             CardObject::Texture { texture, .. } => Some(SyncCut::Discard { texture }),
             CardObject::Buffer { .. } => None,
         },
@@ -267,6 +297,59 @@ pub(crate) fn first_layouts(
     (cuts, accesses)
 }
 
+/// The cuts at the entry of the pass at `position`, at `case` of its cycle `cycle`, the first time
+/// it runs on heaps a form before used: the cuts of stages of its entry `entry` (a range of
+/// `cuts`), a cut of alias from « everything before » for each transient it touches first that
+/// has none (its bytes held, at the image before, by an object of the form before), then the rest
+/// of its entry, pushed on `cuts`: their range. `entry` itself when there is no such transient.
+fn taking_over(
+    form: &CompiledRenderGraph,
+    objects: &[Vec<CardObject>],
+    needs_alias: &[bool],
+    (position, case, cycle): (usize, u32, u32),
+    entry: Range<usize>,
+    cuts: &mut Vec<SyncCut>,
+) -> Result<Range<usize>, RenderGraphError> {
+    let here = u32::try_from(position).unwrap_or(u32::MAX);
+    let first_here = |resource: u32| {
+        let index = usize::try_from(resource).unwrap_or(usize::MAX);
+        !needs_alias.get(index).copied().unwrap_or(true)
+            && form.resource(resource).is_some_and(|entry| {
+                entry.placed.is_some() && entry.life.map(|life| life[0]) == Some(here)
+            })
+    };
+    let uses = form.uses_at(position);
+    if !uses.iter().any(|used| first_here(used.resource)) {
+        return Ok(entry);
+    }
+    let start = cuts.len();
+    let is_stages = |cut: &SyncCut| matches!(cut, SyncCut::Stages { .. });
+    for at in entry.clone() {
+        if let Some(&cut) = cuts.get(at).filter(|cut| is_stages(cut)) {
+            cuts.push(cut);
+        }
+    }
+    for used in uses.iter().filter(|used| first_here(used.resource)) {
+        let after = object_at(form, objects, used.resource, case, cycle)?.device();
+        let posed = cuts.get(start..).is_some_and(|mine| {
+            mine.iter()
+                .any(|cut| matches!(cut, SyncCut::Alias { after: other, .. } if *other == after))
+        });
+        if !posed {
+            cuts.push(SyncCut::Alias {
+                before: None,
+                after,
+            });
+        }
+    }
+    for at in entry {
+        if let Some(&cut) = cuts.get(at).filter(|cut| !is_stages(cut)) {
+            cuts.push(cut);
+        }
+    }
+    Ok(start..cuts.len())
+}
+
 /// Binds `form` to `objects`, the objects of the card of each of its resources by rank: one for
 /// a resource of one object, one per case of image in flight for a varying import, one per layer
 /// for the two resources of a history (the same list for both).
@@ -282,6 +365,10 @@ pub fn bind(
         passes: Vec::with_capacity(form.passes.len()),
         ..BoundForm::default()
     };
+    let needs_alias = aliased(
+        form.resources.iter().map(|resource| resource.placed),
+        form.scope,
+    );
     for (position, pass) in form.passes.iter().enumerate() {
         let places = pass.kept_places.max(1);
         bound.passes.push((bound.cases.len(), places));
@@ -292,7 +379,7 @@ pub fn bind(
             let colors_start = bound.colors.len();
             let mut depth = None;
             for used in uses {
-                let object = object_at(form, objects, used.resource, case)?;
+                let object = object_at(form, objects, used.resource, case, pass.cycle)?;
                 bound.bound.push(object.bound());
                 if let CardObject::Texture { texture, .. } = object {
                     let target = TextureRegion::corner(texture);
@@ -333,16 +420,30 @@ pub fn bind(
             }
             let entry_start = bound.cuts.len();
             for &cut in form.entry_at(position) {
-                bound.cuts.extend(card_cut(form, objects, cut, case)?);
+                bound
+                    .cuts
+                    .extend(card_cut(form, objects, cut, (case, pass.cycle))?);
             }
             let exit_start = bound.cuts.len();
             for &cut in form.exit_at(position) {
-                bound.cuts.extend(card_cut(form, objects, cut, case)?);
+                bound
+                    .cuts
+                    .extend(card_cut(form, objects, cut, (case, pass.cycle))?);
             }
+            let exit_end = bound.cuts.len();
+            let taking_over = taking_over(
+                form,
+                objects,
+                &needs_alias,
+                (position, case, pass.cycle),
+                entry_start..exit_start,
+                &mut bound.cuts,
+            )?;
             bound.cases.push(CaseRanges {
                 bound: bound_start..bound.bound.len(),
                 entry: entry_start..exit_start,
-                exit: exit_start..bound.cuts.len(),
+                taking_over,
+                exit: exit_start..exit_end,
                 accesses: accesses_start..bound.accesses.len(),
                 colors: colors_start..bound.colors.len(),
                 depth,
@@ -442,6 +543,7 @@ mod tests {
                 arena: crate::policy::ArenaScope::Device,
                 capacity: [8, 8],
                 images_in_flight: 2,
+                regions: 2,
                 budget_bytes: u64::MAX,
                 warn_permille: 250,
                 limit_passes: 64,
@@ -517,6 +619,7 @@ mod tests {
                 arena: crate::policy::ArenaScope::Device,
                 capacity: [8, 8],
                 images_in_flight: 3,
+                regions: 2,
                 budget_bytes: u64::MAX,
                 warn_permille: 250,
                 limit_passes: 64,
@@ -533,14 +636,17 @@ mod tests {
             vec![texture(10), texture(11), texture(12)],
         ];
         let bound = bind(&form, &objects)?;
-        let places = form.passes.first().map_or(0, |pass| pass.kept_places);
-        assert_eq!(places, 6);
+        let pass = form
+            .passes
+            .first()
+            .ok_or(RenderGraphError::UnknownResource)?;
+        assert_eq!(pass.kept_places, 6);
         for image in 0..12u64 {
             let facts = crate::record::ImageFacts {
                 image,
                 ..crate::record::ImageFacts::default()
             };
-            let case = crate::image::ImagePlan::case_of(places, &facts);
+            let case = crate::image::ImagePlan::case_of(pass, &facts);
             let case = bound
                 .case(0, case)
                 .ok_or(RenderGraphError::UnknownResource)?;
@@ -592,6 +698,7 @@ mod tests {
             arena: crate::policy::ArenaScope::Device,
             capacity: [8, 8],
             images_in_flight: 2,
+            regions: 2,
             budget_bytes: u64::MAX,
             warn_permille: 250,
             limit_passes: 64,

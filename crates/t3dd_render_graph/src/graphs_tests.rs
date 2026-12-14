@@ -1160,7 +1160,8 @@ fn the_window_of_an_unbound_use_begins_at_its_first_recording() {
 }
 
 /// An output whose arena is one per image in flight makes a set of heaps and an object of each
-/// transient per case: the image of one case never waits for the image of another. Fault seen
+/// transient per region of the upload ring: the image of one region never waits for the image
+/// of another. Fault seen
 /// failing: one arena for the output, the transients of two images in flight on the same bytes.
 #[test]
 fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
@@ -1199,7 +1200,11 @@ fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
             .is_ok()
     );
     assert_eq!(graphs.serve(&scheduler.graph_compiler(), 0).compiled, 1);
-    assert_eq!(live_heaps(&device), 2, "one set of heaps per case");
+    assert_eq!(
+        live_heaps(&device),
+        usize::try_from(device.upload_ring().regions()).unwrap_or(0),
+        "one set of heaps per region of the upload ring"
+    );
     let image = graphs.image(id).unwrap_or_else(|| panic!("a form"));
     let scene = |case| {
         image.bound().case(0, case).and_then(|case| {
@@ -1495,5 +1500,254 @@ fn declared_unused_is_reported_and_dropped() {
         image.form().uses_at(fill).len(),
         1,
         "said only: the observation removes nothing"
+    );
+}
+
+/// What a pass saw at each image it recorded: the region of the image and the object of its
+/// token.
+type Sightings = Arc<std::sync::Mutex<Vec<(u32, Option<t3dd_gpu::TextureId>)>>>;
+
+/// A pass that notes the region of each image it records and the texture of its token.
+struct Sees {
+    token: crate::declare::UseToken,
+    seen: Sightings,
+}
+
+impl crate::record::PassRecord for Sees {
+    fn record(
+        &self,
+        ctx: &mut crate::record::PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), crate::record::RecordFault> {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.push((ctx.facts().region(), ctx.texture(self.token)));
+        }
+        Ok(())
+    }
+}
+
+/// The scene of `contribution`, its drawing noting in `seen` the region of each image and the
+/// scene it drew into.
+fn seen_scene(device: &GpuDevice, log: &Log, seen: &Sightings) -> PassSet {
+    let (texture, _) = target(device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let scene = builder.texture(
+        name_key("scene"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    let mut pass = builder.pass(name_key("draw"));
+    let token = pass
+        .color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
+    pass.record(Box::new(Sees {
+        token,
+        seen: Arc::clone(seen),
+    }));
+    let mut pass = builder.pass(name_key("show"));
+    pass.copy_from(DeclaredResource::Texture(scene));
+    pass.copy_to(DeclaredResource::Texture(out));
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// The outputs of the tests, their transients in an arena per image in flight.
+fn graphs_per_image() -> RenderGraphs {
+    RenderGraphs::new(
+        ModuleName("render_graph"),
+        GraphSettings {
+            arena: Some(crate::policy::ArenaScope::Image),
+            ..settings()
+        },
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        Some(Box::new(Generous)),
+    )
+}
+
+/// Two outputs on one device, each of one image in flight, their transients in an arena per
+/// image in flight: an image draws into the scene of the region the device gave it, one per
+/// region, never the scene of another region, which an image of the output may still use. Fault
+/// seen failing: the case of an image taken as its number modulo the images in flight of its
+/// output, one scene for every image of the output, whatever region the device gave it.
+#[test]
+fn an_arena_per_image_follows_the_region_of_the_image() {
+    let (scheduler, device) = reference();
+    let regions = device.upload_ring().regions();
+    assert!(regions > 1, "the device has {regions} regions");
+    let log: Log = Arc::default();
+    let mut graphs = graphs_per_image();
+    let seen: Sightings = Arc::default();
+    let one = open(&mut graphs, &device, "one", [16, 16], &log);
+    let two = open(&mut graphs, &device, "two", [16, 16], &log);
+    let sink = graphs.sink();
+    assert!(sink.deposit(one, seen_scene(&device, &log, &seen)).is_ok());
+    assert!(
+        sink.deposit(two, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 2);
+    let mut me = attach(&scheduler);
+    let slot_one = install(
+        &scheduler,
+        graphs
+            .take_ready_graph(one)
+            .unwrap_or_else(|| panic!("a graph")),
+    );
+    let slot_two = install(
+        &scheduler,
+        graphs
+            .take_ready_graph(two)
+            .unwrap_or_else(|| panic!("a graph")),
+    );
+    // The two in turn: the claims of the device alternate, the images of the first output take
+    // every region.
+    let turns = usize::try_from(regions).unwrap_or(0) * 2;
+    for _ in 0..turns {
+        run_once(&mut me, slot_one);
+        run_once(&mut me, slot_two);
+    }
+    let seen = seen.lock().map(|seen| seen.clone()).unwrap_or_default();
+    assert_eq!(seen.len(), turns);
+    let mut scenes: Vec<(u32, Option<t3dd_gpu::TextureId>)> = seen.clone();
+    scenes.sort_by_key(|&(region, _)| region);
+    scenes.dedup();
+    assert_eq!(
+        scenes.len(),
+        usize::try_from(regions).unwrap_or(0),
+        "one scene per region, the same at each image of it: {seen:?}"
+    );
+    for pair in scenes.windows(2) {
+        if let [(_, first), (_, second)] = pair {
+            assert_ne!(first, second, "each region its scene: {seen:?}");
+        }
+    }
+}
+
+/// One image of `image` played node by node: the objects its tapes give bytes to by a cut of
+/// alias, read before the gathering submits them.
+fn aliases(image: &crate::nodes::OutputImage, device: &GpuDevice) -> Vec<t3dd_gpu::DeviceObject> {
+    for region in 0..device.upload_ring().regions() {
+        let _ = device.begin_upload_region(region);
+    }
+    assert_eq!(image.plan(None), t3dd_tasks::ExclusiveOutcome::Continue);
+    let facts = image.facts();
+    let units = image.unit_count();
+    let mut aliases = Vec::new();
+    for block in 0..units {
+        image.record(block, Some(device), facts);
+        aliases.extend(
+            image
+                .tape_cuts(block)
+                .into_iter()
+                .filter_map(|cut| match cut {
+                    t3dd_gpu::SyncCut::Alias { after, .. } => Some(after),
+                    _ => None,
+                }),
+        );
+    }
+    assert_eq!(image.gather(), t3dd_tasks::ExclusiveOutcome::Continue);
+    aliases
+}
+
+/// A new form placed in the heaps of its output's form before takes their bytes over: at the
+/// first image of each region, its transient carries a cut of alias, which the images after do
+/// not repeat. Fault seen failing: a transient alone in its bytes left without a cut of alias at
+/// the first image of a new form, its bytes those of an object of the form before.
+#[test]
+fn a_new_form_on_the_heaps_of_the_one_before_takes_them_over() {
+    let (scheduler, device) = reference();
+    let regions = usize::try_from(device.upload_ring().regions()).unwrap_or(0);
+    let log: Log = Arc::default();
+    let mut graphs = graphs_per_image();
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let first = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    for _ in 0..regions {
+        assert!(
+            aliases(&first, &device).is_empty(),
+            "a first form on heaps of its own: nothing to take over"
+        );
+    }
+    let heaps = live_heaps(&device);
+    // A smaller scene: the heaps in place hold it.
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let _ = graphs.serve(&compiler, 0);
+    assert_eq!(live_heaps(&device), heaps, "the heaps in place kept");
+    let second = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    for region in 0..regions {
+        let taken = aliases(&second, &device);
+        assert_eq!(
+            taken.len(),
+            1,
+            "the scene takes the bytes of region {region} over"
+        );
+    }
+    for _ in 0..regions {
+        assert!(aliases(&second, &device).is_empty(), "taken over once");
+    }
+}
+
+/// The heaps of every case of an arena per image in flight are given back: those of a form
+/// replaced by a larger one once its owner took the new graph, and those in place when the
+/// output closes. Fault seen failing: the heaps of the first case alone given back, the others
+/// held for the life of the module.
+#[test]
+fn the_heaps_of_every_case_are_given_back() {
+    let (scheduler, device) = reference();
+    let regions = usize::try_from(device.upload_ring().regions()).unwrap_or(0);
+    let log: Log = Arc::default();
+    let mut graphs = graphs_per_image();
+    let id = open(&mut graphs, &device, "window", [128, 128], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert!(graphs.take_ready_graph(id).is_some());
+    assert_eq!(live_heaps(&device), regions, "one set per region");
+    // A larger scene: a set of larger heaps per region, those before given back once the new
+    // graph is taken.
+    assert!(sink.deposit(id, contribution(&device, &log, 2_000)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(live_heaps(&device), regions * 2, "the old graph still runs");
+    assert!(graphs.take_ready_graph(id).is_some());
+    assert_eq!(
+        live_heaps(&device),
+        regions,
+        "the heaps replaced, every case"
+    );
+    assert!(graphs.close_output(id).is_ok());
+    assert_eq!(
+        live_heaps(&device),
+        0,
+        "every case given back at the closing"
     );
 }

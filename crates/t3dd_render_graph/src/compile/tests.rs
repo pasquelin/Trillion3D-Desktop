@@ -78,6 +78,7 @@ fn input(api: ApiFamily) -> CompileInput {
         arena: crate::policy::ArenaScope::Device,
         capacity: CAPACITY,
         images_in_flight: 2,
+        regions: 2,
         budget_bytes: u64::MAX,
         warn_permille: 250,
         limit_passes: 4_096,
@@ -1358,16 +1359,17 @@ fn a_range_on_an_import_is_refused() {
 }
 
 /// In an arena per image in flight, which no other image touches, a transient alone in its bytes
-/// carries no cut of alias and its passes keep a tape per case of image in flight (each case its
-/// own objects); one whose bytes another of the image shares carries its cut. Fault seen
-/// failing: the transients of an arena per image named alike at every case, a tape kept for the
-/// objects of another case.
+/// carries no cut of alias and its passes keep a tape per region of the upload ring (each region
+/// its own objects, whatever the images in flight of the output); one whose bytes another of the
+/// image shares carries its cut. Fault seen failing: the transients of an arena per image named
+/// alike at every case, a tape kept for the objects of another case.
 #[test]
 fn an_arena_per_image_has_its_objects_per_case() -> Result<(), RenderGraphError> {
     let per_image = CompileInput {
         arena: crate::policy::ArenaScope::Image,
         alias: false,
-        images_in_flight: 3,
+        images_in_flight: 2,
+        regions: 3,
         ..input(ApiFamily::D3d12)
     };
     let form = compiled(chain(ReadStage::Fragment), &per_image)?;
@@ -1595,4 +1597,89 @@ fn the_uses_of_buffers_and_of_a_local_read_give_their_access() -> Result<(), Ren
     assert_eq!(exported, Some((Some(Use::VertexIndex), true)));
     assert!(replay(&form).is_empty(), "{:?}", replay(&form));
     Ok(())
+}
+
+/// An arena per image in flight weighs one arena per region of the upload ring: its bytes, its
+/// budget and its warning count each. Fault seen failing: the arena of one case alone counted,
+/// a form three times its arena found under the budget, its warning silent.
+#[test]
+fn an_arena_per_image_counts_every_case_against_the_budget() -> Result<(), RenderGraphError> {
+    let shared = compiled(chain(ReadStage::Fragment), &input(ApiFamily::D3d12))?;
+    let one = shared.arena_bytes();
+    let kept = shared.kept_bytes();
+    assert!(one > 0, "the chain has transients");
+    let regions = 3;
+    let per_image = |budget_bytes, warn_permille| CompileInput {
+        arena: crate::policy::ArenaScope::Image,
+        regions,
+        budget_bytes,
+        warn_permille,
+        ..input(ApiFamily::D3d12)
+    };
+    let every = one * u64::from(regions) + kept;
+    let form = compiled(chain(ReadStage::Fragment), &per_image(u64::MAX, 250))?;
+    assert_eq!(form.arena_bytes(), one * u64::from(regions));
+    assert!(matches!(
+        compiled(chain(ReadStage::Fragment), &per_image(every - 1, 250)),
+        Err(RenderGraphError::MemoryOverBudget { bytes }) if bytes == every
+    ));
+    // A warning past half of a budget four times what one case weighs: silent for one case,
+    // said for every case.
+    assert!(one > kept, "the transients weigh more than what is kept");
+    let budget = (one + kept) * 4;
+    let warned = compiled(chain(ReadStage::Fragment), &per_image(budget, 500))?;
+    assert!(warned.warns(), "{every} bytes against {budget}");
+    Ok(())
+}
+
+/// The transients whose bytes another shares, found by one sort and one sweep, are those every
+/// pair would find: a range nested under a longer one, a chain of ranges each meeting the next,
+/// ranges of another class at the same offsets, a resource not placed.
+/// Fault seen failing: a sweep that compared each range with the one before it only, a range
+/// nested under a longer one past its neighbour left without its cut.
+#[test]
+fn aliased_ranges_are_found_by_one_sweep() {
+    use crate::compile::cuts::aliased;
+    use crate::compile::memory::Placed;
+    use crate::policy::ArenaScope;
+    let at = |class, offset, bytes| {
+        Some(Placed {
+            class,
+            offset,
+            bytes,
+        })
+    };
+    let slots = [
+        // A long range, then two under it that do not meet each other.
+        at(0, 0, 100),
+        at(0, 10, 10),
+        at(0, 50, 10),
+        // A chain: each meets the next.
+        at(0, 200, 20),
+        at(0, 210, 20),
+        at(0, 225, 20),
+        // Alone, right past the chain.
+        at(0, 245, 5),
+        // Another class at the same offsets: alone in its class.
+        at(1, 0, 100),
+        None,
+    ];
+    let pairs: Vec<bool> = slots
+        .iter()
+        .enumerate()
+        .map(|(one, slot)| {
+            slot.is_some_and(|mine| {
+                slots.iter().enumerate().any(|(other, slot)| {
+                    other != one && slot.is_some_and(|theirs| theirs.overlaps(mine))
+                })
+            })
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        [true, true, true, true, true, true, false, false, false]
+    );
+    assert_eq!(aliased(slots.iter().copied(), ArenaScope::Image), pairs);
+    let placed: Vec<bool> = slots.iter().map(Option::is_some).collect();
+    assert_eq!(aliased(slots.iter().copied(), ArenaScope::Device), placed);
 }

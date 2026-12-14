@@ -152,6 +152,11 @@ pub struct CompileInput {
     pub capacity: [u32; t3dd_gpu::EXTENT_AXES],
     /// The images in flight: the cases of a varying import.
     pub images_in_flight: u32,
+    /// The regions of the upload ring of the device: the cases of an arena per image in flight.
+    /// An image takes the case of the region the device gave it (`claim_image_cases`), which it
+    /// gives only once the image before on it ended, every output of the device together: no
+    /// image waits at its entry for another, however many outputs share the device.
+    pub regions: u32,
     /// The budget of memory of the device, in bytes.
     pub budget_bytes: u64,
     /// `render_graph.memory.warn_permille`.

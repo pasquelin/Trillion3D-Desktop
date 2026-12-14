@@ -206,8 +206,7 @@ impl Replayed {
 pub fn replay(form: &CompiledRenderGraph) -> Vec<ReplayFinding> {
     let mut findings = Vec::new();
     let layouts = has_layouts(form.api);
-    let slots: Vec<_> = form.resources.iter().map(|entry| entry.placed).collect();
-    let needs_alias = aliased(&slots, form.scope);
+    let needs_alias = aliased(form.resources.iter().map(|entry| entry.placed), form.scope);
     let mut state = Replayed {
         posed: Vec::new(),
         maps: Vec::with_capacity(form.resources.len()),

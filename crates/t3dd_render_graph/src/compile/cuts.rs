@@ -244,23 +244,50 @@ fn push_layout_cuts(
     );
 }
 
-/// Which transients carry a cut of alias at their first pass, by resource: every one placed in
-/// the arena of the device, whose bytes every image in flight of every output of it shares; in
-/// an arena per image in flight, which no other image touches, those whose bytes another
-/// transient of the image shares.
-pub(crate) fn aliased(placement: &[Option<Placed>], scope: ArenaScope) -> Vec<bool> {
-    placement
-        .iter()
+/// Which transients carry a cut of alias at their first pass, by resource, of the placements
+/// `slots` in the order of the resources: every one placed in the arena of the device, whose bytes
+/// every image in flight of every output of it shares; in an arena per image in flight, which no
+/// other image touches, those whose bytes another transient of the image shares.
+///
+/// Those found by one sort by class and offset, then one sweep that keeps the highest end of
+/// the run so far: a range that starts under it meets the range that holds it, both marked;
+/// one that starts past it begins a new run (O(T log T) rather than every pair).
+pub(crate) fn aliased(
+    slots: impl ExactSizeIterator<Item = Option<Placed>>,
+    scope: ArenaScope,
+) -> Vec<bool> {
+    let mut marks = vec![false; slots.len()];
+    let mut placed: Vec<(Placed, usize)> = slots
         .enumerate()
-        .map(|(resource, slot)| {
-            slot.is_some_and(|at| {
-                scope == ArenaScope::Device
-                    || placement.iter().enumerate().any(|(other, slot)| {
-                        other != resource && slot.is_some_and(|other| other.overlaps(at))
-                    })
-            })
-        })
-        .collect()
+        .filter_map(|(resource, slot)| slot.map(|at| (at, resource)))
+        .collect();
+    if scope == ArenaScope::Device {
+        for &(_, resource) in &placed {
+            if let Some(mark) = marks.get_mut(resource) {
+                *mark = true;
+            }
+        }
+        return marks;
+    }
+    placed.sort_unstable_by_key(|&(at, resource)| (at.class, at.offset, resource));
+    // The range of the run so far that ends the highest: its end, its resource, its class.
+    let mut highest: Option<(u8, u64, usize)> = None;
+    for &(at, resource) in &placed {
+        match highest {
+            Some((class, end, holder)) if class == at.class && at.offset < end => {
+                for marked in [holder, resource] {
+                    if let Some(mark) = marks.get_mut(marked) {
+                        *mark = true;
+                    }
+                }
+                if at.end() > end {
+                    highest = Some((at.class, at.end(), resource));
+                }
+            }
+            _ => highest = Some((at.class, at.end(), resource)),
+        }
+    }
+    marks
 }
 
 /// Step 10: the cuts of `graph` in `order`, its transients placed by `placement`, under `input`.
@@ -304,7 +331,7 @@ pub(crate) fn cuts(
     // The first and the last position of every resource, once: what the cuts of alias, of
     // discard and of leave read at each use.
     let spans = spans(graph, order, |_| true);
-    let aliased = aliased(&placement.slots, input.arena);
+    let aliased = aliased(placement.slots.iter().copied(), input.arena);
     let span_of = |resource: u32| spans.get(to_index(resource)).copied().flatten();
     let placed = |resource: u32| placement.slots.get(to_index(resource)).copied().flatten();
     let mut entry: Vec<FormCut> = Vec::new();
