@@ -232,7 +232,7 @@ fn make(shape: &ShapeDesc, max_triangles: u32) -> Result<ShapeMesh, GeometryErro
         } => {
             positive(&[radius, height])?;
             let around = ring_segments(segments)?;
-            let slope = length2(height, radius);
+            let slope = Vec3::new(height, radius, 0.0).length();
             let normal = [height / slope, radius / slope];
             let half_height = height * t3dd_math::HALF;
             let side = [
@@ -328,11 +328,6 @@ fn ring_segments(segments: u16) -> Result<u16, GeometryError> {
         return Err(GeometryError::ShapeInvalid);
     }
     Ok(segments)
-}
-
-/// The length of the vector (`a`, `b`).
-fn length2(a: f32, b: f32) -> f32 {
-    (a * a + b * b).sqrt()
 }
 
 /// The rings of an arc of a circle of radius `radius` centred at height `centre`, from the angle

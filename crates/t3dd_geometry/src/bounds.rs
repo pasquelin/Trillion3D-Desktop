@@ -3,9 +3,9 @@
 //! triangles, both rounded outward when they are written.
 
 use crate::format::{CONE_AXIS_CODE_BITS, CONE_SINE_CODE_TOP, TRIANGLE_CORNERS};
+use t3dd_math::double::{Double3 as Point64, distance, dot, lerp, midpoint};
 use t3dd_math::octahedral;
-use t3dd_math::triangle::unit_normal_wide;
-use t3dd_math::wide::{Wide as Point64, distance, dot};
+use t3dd_math::triangle::unit_normal_double;
 
 /// A bounding sphere, as a header writes it.
 pub(crate) struct WrittenSphere {
@@ -21,8 +21,7 @@ pub(crate) struct WrittenSphere {
 /// stays inside.
 pub(crate) fn sphere(points: &[Point64], extent: (Point64, Point64)) -> WrittenSphere {
     let (low, high) = extent;
-    let boxed: Point64 =
-        core::array::from_fn(|axis| (low[axis] + high[axis]) * t3dd_math::HALF_WIDE);
+    let boxed = midpoint(low, high);
     let grown = grown_centre(points);
     let candidates = [boxed, grown].map(|centre| {
         let center = centre.map(|value| value as f32);
@@ -61,16 +60,14 @@ fn grown_centre(points: &[Point64]) -> Point64 {
     };
     let one = farthest_point(points, first);
     let other = farthest_point(points, one);
-    let mut centre: Point64 =
-        core::array::from_fn(|axis| (one[axis] + other[axis]) * t3dd_math::HALF_WIDE);
+    let mut centre = midpoint(one, other);
     let mut radius = distance(one, other) * t3dd_math::HALF_WIDE;
     for &point in points {
         let reach = distance(point, centre);
         if reach > radius {
             let grown = (radius + reach) * t3dd_math::HALF_WIDE;
             let shift = (grown - radius) / reach;
-            centre =
-                core::array::from_fn(|axis| centre[axis] + (point[axis] - centre[axis]) * shift);
+            centre = lerp(centre, point, shift);
             radius = grown;
         }
     }
@@ -142,7 +139,7 @@ pub(crate) fn cone(
     normals.clear();
     normals.extend(
         triangles.iter().filter_map(|triangle| {
-            unit_normal_wide(triangle.map(|corner| points[corner as usize]))
+            unit_normal_double(triangle.map(|corner| points[corner as usize]))
         }),
     );
     let sum: Point64 = core::array::from_fn(|axis| normals.iter().map(|normal| normal[axis]).sum());

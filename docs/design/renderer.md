@@ -2476,10 +2476,10 @@ chiffrée avec le moteur étudié.
     octaédrique (`t3dd_math::octahedral`, `crates/t3dd_math/src/octahedral.rs`, déplacé de
     `t3dd_geometry` avec ses essais), la normale et l'aire d'un triangle (`t3dd_math::triangle`,
     `src/triangle.rs`, et la dimension `TRIANGLE_CORNERS` dans `src/fixed.rs`, que
-    `t3dd_geometry` réexporte), les vecteurs en 64 bits (`t3dd_math::wide`, `src/wide.rs` ; la
+    `t3dd_geometry` réexporte), les vecteurs en 64 bits (`t3dd_math::double`, `src/double.rs` ; la
     décomposition polaire de `src/stored.rs` prend son produit scalaire, sa copie privée
     retirée). `t3dd_geometry` n'écrit plus aucune de ces maths. **`f16`** : pas stable dans Rust
-    1.100.0 (E0658 ; https://github.com/rust-lang/rust/issues/116909, ouvert le 2026-12-14) ; la
+    1.100.0 (E0658 ; https://github.com/rust-lang/rust/issues/116909, encore ouvert, lu le 2026-12-14) ; la
     crate `half` 2.7.1 (MIT OR Apache-2.0) n'apporte que de la vitesse, hors de tout chemin d'image,
     au prix d'une dépendance : notre conversion, essayée au bit près, est gardée, `t3dd_math::half`
     restant la seule porte (raison complète : `core.md` amendement 84, point 1).
@@ -2514,7 +2514,7 @@ chiffrée avec le moteur étudié.
     et le maillage construit tient alors en moins d'un Gio. Essai
     `shapes_too_finely_cut_are_refused_before_anything_is_allocated`.
 16. **Les vecteurs en 64 bits** : la demande à `core.md` qu'écrivait ce point est sans objet. Les
-    opérations sont dans `t3dd_math::wide`, par l'exception du point 13 et `core.md` amendement 84 ;
+    opérations sont dans `t3dd_math::double`, par l'exception du point 13 et `core.md` amendement 84 ;
     `src/vector.rs` est retiré de `t3dd_geometry`.
 17. **Les bornes comme la carte les lit** : sphères, cônes et boîte du maillage sont calculés sur la
     position que la carte décode, `(origine + décalage) × pas` en simple précision. (Une coordonnée
@@ -2573,6 +2573,14 @@ chiffrée avec le moteur étudié.
     | ⊕ `render.mesh.max_shape_triangles` | entier | 2²⁴ ; deux écrans 4K à un triangle par pixel (point 15) | 12 (une boîte) à 2³² − 1 | triangles | projet | immédiat (la forme suivante) | — |
 
     Ces deux réglages sont déclarés par `rendu-L1`, qui les lit et les passe à `BuildParams`.
+
+    Ligne `geometrie-L1` du §14 (✎) : dans la colonne du contenu, « codage octaédrique » se lit
+    « codage octaédrique **par `t3dd_math::octahedral`** », et « manifeste `kind = "library"` »
+    disparaît (point 19) ; la colonne des fichiers par exception gagne ceux du point 13 :
+    `crates/t3dd_math/src/{half,octahedral,triangle,double}.rs`, `crates/t3dd_math/src/lib.rs`,
+    `fixed.rs` et `stored.rs`, `crates/t3dd_gpu/Cargo.toml`,
+    `crates/t3dd_gpu/src/reference/execute.rs` et `execute/tests.rs`, `docs/design/core.md`
+    (amendement 84) et `docs/design/gpu.md` (amendement 63).
 
 ## 16. Validation
 

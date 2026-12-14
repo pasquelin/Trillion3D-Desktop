@@ -1,6 +1,8 @@
 //! The format of a built mesh: the limits of a meshlet, the packed words of its header, the
 //! records of its vertices, and the set of attributes a mesh carries (renderer.md §3.7).
 
+use t3dd_math::octahedral::CodeBits;
+
 use crate::shaders::generated::MeshletHeader;
 
 /// Fixed (format): the version of the format of a built mesh (the header of a meshlet, the
@@ -26,11 +28,11 @@ pub use t3dd_math::TRIANGLE_CORNERS;
 pub const MAX_UV_SETS: usize = u8::BITS as usize;
 
 /// Fixed (format): the bits per coordinate of the octahedral code of a normal or a tangent.
-pub(crate) const DIRECTION_CODE_BITS: u32 = u16::BITS;
+pub(crate) const DIRECTION_CODE_BITS: CodeBits = CodeBits::SIXTEEN;
 
 /// Fixed (format): the bits per coordinate of the octahedral code of the axis of the cone of a
 /// meshlet.
-pub(crate) const CONE_AXIS_CODE_BITS: u32 = u8::BITS;
+pub(crate) const CONE_AXIS_CODE_BITS: CodeBits = CodeBits::EIGHT;
 
 /// Fixed (format): the largest code of the sine bound of the cone of a meshlet; the bound is that
 /// code over this one, and this one says the meshlet is never back-facing as a whole.

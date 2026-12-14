@@ -7,8 +7,8 @@
 //! square, the one whose decoded direction is nearest to the direction given, so that the error
 //! is the smallest the code can give, not the error of a rounding.
 
+use crate::double::{dot, normalized};
 use crate::fixed::{AXES, HALF, HALF_WIDE, PAIR_PARTS};
-use crate::wide::{dot, normalized};
 
 /// Fixed (math): the number of the codes around a point of the square, a lower and an upper value
 /// on each of its two coordinates.
@@ -17,10 +17,23 @@ const NEIGHBOUR_CODES: usize = 4;
 /// Fixed (math): the sign of a value below zero.
 const NEGATIVE: f64 = -1.0;
 
+/// The bits per coordinate of an octahedral code, held by the type: a coordinate on a byte or on
+/// two, the only ones made, so that no code is ever asked on zero bits (a division by zero), on
+/// more than sixteen (cut silently to the 16 bits of a coordinate), or on 32 (an overflow).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeBits(u32);
+
+impl CodeBits {
+    /// Fixed (format): a coordinate on a byte, 8 bits.
+    pub const EIGHT: Self = Self(u8::BITS);
+    /// Fixed (format): a coordinate on two bytes, 16 bits, the most a coordinate holds.
+    pub const SIXTEEN: Self = Self(u16::BITS);
+}
+
 /// The octahedral code of the direction `direction` (of any length above zero) on `bits` bits per
-/// coordinate (2 to 16), the coordinates in the low and the high half of the pair.
+/// coordinate, the two coordinates in a pair.
 #[must_use]
-pub fn encode(direction: [f64; AXES], bits: u32) -> [u16; PAIR_PARTS] {
+pub fn encode(direction: [f64; AXES], bits: CodeBits) -> [u16; PAIR_PARTS] {
     let square = fold(direction);
     let top = f64::from(code_top(bits));
     let scaled = square.map(|value| (value + 1.0) * HALF_WIDE * top);
@@ -53,7 +66,7 @@ pub fn encode(direction: [f64; AXES], bits: u32) -> [u16; PAIR_PARTS] {
 /// The unit direction of the octahedral code `code` on `bits` bits per coordinate, computed in
 /// single precision, as a shader decodes it.
 #[must_use]
-pub fn decode(code: [u16; PAIR_PARTS], bits: u32) -> [f32; AXES] {
+pub fn decode(code: [u16; PAIR_PARTS], bits: CodeBits) -> [f32; AXES] {
     let top = code_top(bits) as f32;
     let x = (f32::from(code[0]) / top - HALF) / HALF;
     let y = (f32::from(code[1]) / top - HALF) / HALF;
@@ -67,8 +80,8 @@ pub fn decode(code: [u16; PAIR_PARTS], bits: u32) -> [f32; AXES] {
 }
 
 /// The largest code on `bits` bits.
-fn code_top(bits: u32) -> u32 {
-    (1 << bits) - 1
+fn code_top(bits: CodeBits) -> u32 {
+    (1 << bits.0) - 1
 }
 
 /// The point of the square [-1, 1]² of the direction `direction`.
@@ -90,7 +103,7 @@ fn sign(value: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, encode};
+    use super::{CodeBits, code_top, decode, encode};
 
     /// The angle, in radians, between `a` and `b`, well conditioned near zero.
     fn angle(a: [f64; 3], b: [f32; 3]) -> f64 {
@@ -133,9 +146,15 @@ mod tests {
     #[test]
     fn octahedral_code_holds_its_precision() {
         for direction in directions() {
-            let fine = angle(direction, decode(encode(direction, 16), 16));
+            let fine = angle(
+                direction,
+                decode(encode(direction, CodeBits::SIXTEEN), CodeBits::SIXTEEN),
+            );
             assert!(fine < 5.0e-5, "{direction:?}: {fine}");
-            let coarse = angle(direction, decode(encode(direction, 8), 8));
+            let coarse = angle(
+                direction,
+                decode(encode(direction, CodeBits::EIGHT), CodeBits::EIGHT),
+            );
             assert!(coarse < 2.0e-2, "{direction:?}: {coarse}");
         }
     }
@@ -144,8 +163,8 @@ mod tests {
     #[test]
     fn precise_code_beats_rounding() {
         for direction in directions() {
-            let code = encode(direction, 8);
-            let chosen = angle(direction, decode(code, 8));
+            let code = encode(direction, CodeBits::EIGHT);
+            let chosen = angle(direction, decode(code, CodeBits::EIGHT));
             let [x, y, z] = direction;
             let sum = x.abs() + y.abs() + z.abs();
             let (mut u, mut v) = (x / sum, y / sum);
@@ -158,7 +177,20 @@ mod tests {
                 ((u + 1.0) * 0.5 * 255.0).round() as u16,
                 ((v + 1.0) * 0.5 * 255.0).round() as u16,
             ];
-            assert!(chosen <= angle(direction, decode(rounded, 8)) + 1.0e-12);
+            assert!(chosen <= angle(direction, decode(rounded, CodeBits::EIGHT)) + 1.0e-12);
+        }
+    }
+
+    /// The two widths made fill a byte and two bytes exactly: every code fits its coordinate, and
+    /// the corners of the square decode to the poles of the octahedron.
+    #[test]
+    fn code_bits_fill_their_coordinate() {
+        assert_eq!(code_top(CodeBits::EIGHT), u32::from(u8::MAX));
+        assert_eq!(code_top(CodeBits::SIXTEEN), u32::from(u16::MAX));
+        for bits in [CodeBits::EIGHT, CodeBits::SIXTEEN] {
+            let top = code_top(bits) as u16;
+            assert_eq!(decode([top, top], bits), [0.0, 0.0, -1.0]);
+            assert!(decode(encode([0.0, 0.0, 1.0], bits), bits)[2] > 0.9999);
         }
     }
 }

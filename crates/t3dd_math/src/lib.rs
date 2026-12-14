@@ -75,11 +75,12 @@
 //! # Directions, triangles and double precision
 //!
 //! [`octahedral`] is the one code of a unit direction on two whole numbers (normals, tangents,
-//! the axis of a cone); [`triangle`] gives the normal and the area of a triangle; [`wide`] holds
+//! the axis of a cone); [`triangle`] gives the normal and the area of a triangle; [`double`] holds
 //! the operations on points and directions of three floats of 64 bits, as arrays.
 
 mod aligned;
 pub mod color;
+pub mod double;
 pub mod draw;
 mod fixed;
 pub mod half;
@@ -94,7 +95,6 @@ mod test_values;
 pub mod transcendental;
 pub mod triangle;
 mod volume;
-pub mod wide;
 mod world;
 
 pub use aligned::{Affine, Vec3A};

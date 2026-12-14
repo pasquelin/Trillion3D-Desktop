@@ -3,10 +3,10 @@
 use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 use crate::aligned::Vec3A;
+use crate::double::{self, Double3, difference, dot as double_dot};
 use crate::fixed::{AXES, HALF, MAT3_TERMS, MAT4_TERMS, QUAT_PARTS, VEC4_AXES};
 use crate::packed::{self, Lane};
 use crate::transcendental;
-use crate::wide::{Wide, dot as wide_dot};
 
 /// A vector of three `f32`, as stored: no SIMD alignment, 12 bytes.
 ///
@@ -736,24 +736,18 @@ const JACOBI_PAIRS: [(usize, usize); AXES] = [(0, 1), (0, 2), (1, 2)];
 const DIRECTION_FLOOR: f64 = f32::EPSILON as f64;
 
 /// Fixed (math): the identity, by columns, in `f64`.
-const WIDE_IDENTITY: [Wide; AXES] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-
-/// `a` scaled by `s`.
-#[inline]
-fn wide_scaled(a: Wide, s: f64) -> Wide {
-    a.map(|part| part * s)
-}
+const DOUBLE_IDENTITY: [Double3; AXES] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// A unit vector orthogonal to the unit vector `u`: its cross product with the axis of the
 /// smallest part of `u`.
-fn orthogonal_to(u: Wide) -> Wide {
+fn orthogonal_to(u: Double3) -> Double3 {
     let magnitudes = u.map(f64::abs);
     let axis = if magnitudes[0] <= magnitudes[1] && magnitudes[0] <= magnitudes[2] {
-        WIDE_IDENTITY[0]
+        DOUBLE_IDENTITY[0]
     } else if magnitudes[1] <= magnitudes[2] {
-        WIDE_IDENTITY[1]
+        DOUBLE_IDENTITY[1]
     } else {
-        WIDE_IDENTITY[2]
+        DOUBLE_IDENTITY[2]
     };
     packed::unit_by_reciprocal(packed::cross(u, axis))
 }
@@ -770,21 +764,21 @@ fn orthogonal_to(u: Wide) -> Wide {
 fn polar_scale_rotation(m: Mat3, shear_tolerance: f64) -> ScaleRotation {
     let wide = |axis: Vec3| {
         let a = axis.to_array().map(f64::from);
-        if wide_dot(a, a).is_finite() {
+        if double_dot(a, a).is_finite() {
             a
         } else {
             [0.0; AXES]
         }
     };
     let mut axes = [wide(m.x_axis), wide(m.y_axis), wide(m.z_axis)];
-    let mirrored = wide_dot(axes[0], packed::cross(axes[1], axes[2])) < 0.0;
+    let mirrored = double_dot(axes[0], packed::cross(axes[1], axes[2])) < 0.0;
     if mirrored {
         axes[0] = axes[0].map(|part| -part);
     }
     // `a = MᵀM`, by rows; `v`, its eigenvectors by columns.
-    let mut a: [Wide; AXES] =
-        core::array::from_fn(|i| core::array::from_fn(|j| wide_dot(axes[i], axes[j])));
-    let mut v = WIDE_IDENTITY;
+    let mut a: [Double3; AXES] =
+        core::array::from_fn(|i| core::array::from_fn(|j| double_dot(axes[i], axes[j])));
+    let mut v = DOUBLE_IDENTITY;
     for _ in 0..POLAR_SWEEPS {
         for (p, q) in JACOBI_PAIRS {
             let apq = a[p][q];
@@ -817,20 +811,20 @@ fn polar_scale_rotation(m: Mat3, shear_tolerance: f64) -> ScaleRotation {
     let mut order: [usize; AXES] = core::array::from_fn(|axis| axis);
     order.sort_by(|&i, &j| a[j][j].total_cmp(&a[i][i]));
     let column = |k: usize| [v[0][k], v[1][k], v[2][k]];
-    let image = |e: Wide| -> Wide {
+    let image = |e: Double3| -> Double3 {
         core::array::from_fn(|r| axes[0][r] * e[0] + axes[1][r] * e[1] + axes[2][r] * e[2])
     };
     let (v1, v2) = (column(order[0]), column(order[1]));
     let b1 = image(v1);
-    let n1 = wide_dot(b1, b1);
-    let rotation_columns: [Wide; AXES] = if n1 > 0.0 {
-        let u1 = wide_scaled(b1, 1.0 / n1.sqrt());
+    let n1 = double_dot(b1, b1);
+    let rotation_columns: [Double3; AXES] = if n1 > 0.0 {
+        let u1 = double::scaled(b1, 1.0 / n1.sqrt());
         let b2 = image(v2);
-        let along = wide_dot(u1, b2);
-        let w: Wide = core::array::from_fn(|r| b2[r] - along * u1[r]);
-        let n2 = wide_dot(w, w);
+        let along = double_dot(u1, b2);
+        let w = difference(b2, double::scaled(u1, along));
+        let n2 = double_dot(w, w);
         let u2 = if n2 > DIRECTION_FLOOR * DIRECTION_FLOOR * n1 {
-            wide_scaled(w, 1.0 / n2.sqrt())
+            double::scaled(w, 1.0 / n2.sqrt())
         } else {
             orthogonal_to(u1)
         };
@@ -842,13 +836,13 @@ fn polar_scale_rotation(m: Mat3, shear_tolerance: f64) -> ScaleRotation {
             core::array::from_fn(|r| u1[r] * v1[j] + u2[r] * v2[j] + u3[r] * v3[j])
         })
     } else {
-        WIDE_IDENTITY
+        DOUBLE_IDENTITY
     };
     // The narrowing is the point: each value of the rotation and of the scale, rounded once
     // to the nearest `f32`.
-    let narrow = |c: Wide| Vec3::from_array(c.map(|part| part as f32));
+    let narrow = |c: Double3| Vec3::from_array(c.map(|part| part as f32));
     let scale: [f32; AXES] =
-        core::array::from_fn(|j| wide_dot(rotation_columns[j], axes[j]) as f32);
+        core::array::from_fn(|j| double_dot(rotation_columns[j], axes[j]) as f32);
     let first = if mirrored { -scale[0] } else { scale[0] };
     ScaleRotation {
         scale: Vec3::new(first, scale[1], scale[2]),
@@ -1082,22 +1076,22 @@ mod tests {
     }
 
     /// The columns of `m`, in `f64`.
-    fn columns_wide(m: Mat3) -> [Wide; AXES] {
+    fn columns_double(m: Mat3) -> [Double3; AXES] {
         [m.x_axis, m.y_axis, m.z_axis].map(|c| c.to_array().map(f64::from))
     }
 
     /// The rotation nearest a matrix of positive determinant, by the iteration of Newton
     /// `X ← (X + X⁻ᵀ)/2`, run far past its convergence: the reference of the polar factor.
-    fn nearest_rotation_by_newton(columns: [Wide; AXES]) -> [Wide; AXES] {
+    fn nearest_rotation_by_newton(columns: [Double3; AXES]) -> [Double3; AXES] {
         let mut x = columns;
         for _ in 0..100 {
-            let det = wide_dot(x[0], packed::cross(x[1], x[2]));
+            let det = double_dot(x[0], packed::cross(x[1], x[2]));
             let inverse_transposed = [
                 packed::cross(x[1], x[2]),
                 packed::cross(x[2], x[0]),
                 packed::cross(x[0], x[1]),
             ]
-            .map(|c| wide_scaled(c, 1.0 / det));
+            .map(|c| double::scaled(c, 1.0 / det));
             x = core::array::from_fn(|j| {
                 core::array::from_fn(|r| (x[j][r] + inverse_transposed[j][r]) * 0.5)
             });
@@ -1160,13 +1154,13 @@ mod tests {
             assert!(found.sheared);
             // The reference: Newton's iteration on the matrix, its first axis turned for a
             // negative determinant, as the decomposition does.
-            let mut columns = columns_wide(m);
-            let mirrored = wide_dot(columns[0], packed::cross(columns[1], columns[2])) < 0.0;
+            let mut columns = columns_double(m);
+            let mirrored = double_dot(columns[0], packed::cross(columns[1], columns[2])) < 0.0;
             if mirrored {
-                columns[0] = wide_scaled(columns[0], -1.0);
+                columns[0] = double::scaled(columns[0], -1.0);
             }
             let reference = nearest_rotation_by_newton(columns);
-            let shown = columns_wide(Mat3::from_quat(found.rotation));
+            let shown = columns_double(Mat3::from_quat(found.rotation));
             for j in 0..AXES {
                 for r in 0..AXES {
                     worst = worst.max((shown[j][r] - reference[j][r]).abs());
@@ -1175,7 +1169,7 @@ mod tests {
             // The scale is the diagonal of `S = Rᵀ·M`, and carries the mirror on its first
             // axis.
             for j in 0..AXES {
-                let mut diagonal = wide_dot(reference[j], columns[j]);
+                let mut diagonal = double_dot(reference[j], columns[j]);
                 if mirrored && j == 0 {
                     diagonal = -diagonal;
                 }

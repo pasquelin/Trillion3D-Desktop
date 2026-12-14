@@ -15,8 +15,8 @@ use crate::format::{
 use crate::grid::{Grid, least_exponent_for, power_of_two};
 use crate::input::{BuildParams, CheckedMesh, MeshData};
 use crate::shaders::generated::MeshletHeader;
+use t3dd_math::double::Double3 as Point64;
 use t3dd_math::octahedral;
-use t3dd_math::wide::Wide as Point64;
 
 /// Fixed (format): the bytes of a word of the packed triangles.
 const WORD_BYTES: usize = (u32::BITS / u8::BITS) as usize;
