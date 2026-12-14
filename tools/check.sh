@@ -99,11 +99,15 @@ unsealed_steps="fmt conformity deny advisories release shipped-build"
 sealed_crates="t3dd_metal_bridge t3dd_gpu_metal"
 
 # What the seal gave: empty until it ran, then `passed` or `failed`; the code of its failure; why
-# it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled, read from the word
-# `skipped` of its event `dev.test_shaders.sealed` (1 and 2).
+# it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled, read from its result.
 seal_state=""
 seal_failure=""
 seal_skipped=""
+
+# The file of `mktemp` where the seal keeps what it says, while it runs; removed when the script
+# ends, however it ends.
+seal_said=""
+trap '[ -z "$seal_said" ] || rm -f "$seal_said"' EXIT
 
 # The measures `build-time-tool` runs, one trial each, as the argument `mode` of
 # `dev.build_time.measure` names them. Their results are not measures.
@@ -340,33 +344,40 @@ needs_seal() {
 }
 
 # Seals the test shaders once (`dev.test_shaders.generate`), in one call: the text of its field
-# `shell_exports`, the two lines `export` of the public key and of the folder of the package,
-# each value quoted for a shell by the tool, is evaluated, never parsed here; why nothing was
-# compiled, from the word `skipped` of its event, on its error stream, shown as it is. A failed
-# call writes its envelope there: its code, a word of letters, dots and `_`, is kept in
-# `seal_failure`. The key is empty only on a system without Metal where it could not be drawn,
-# which signs nothing (amendment 50, point 10).
+# `shell_exports` (`--result-text`), the two lines `export` of the folder of the package and of
+# the public key, each value quoted for a shell by the tooling, is evaluated here, never parsed;
+# its third line, when nothing was compiled, a comment `# skipped: <reason>`, gives the reason.
+# What the call says on its error stream is shown as it comes and kept in a file of `mktemp`,
+# which the trap of the script removes whatever happens: a failed call writes its envelope there,
+# whose code, a word of letters, dots and `_`, is kept in `seal_failure`. The key is empty only on
+# a system without Metal where it could not be drawn, which signs nothing (amendment 50,
+# point 10).
 seal_test_shaders() {
-    local said status exports
-    said="$(mktemp "${system_temporary%/}/t3dd-seal.XXXXXX")" || {
+    local status exports
+    seal_said="$(mktemp "${system_temporary%/}/t3dd-seal.XXXXXX")" || {
+        seal_said=""
         seal_failure="no temporary file for what the seal says"
         return 1
     }
-    exports="$(cargo xtask call dev.test_shaders.generate --result-text shell_exports 2>"$said")"
+    # Its output is captured through the descriptor 3; its error stream goes through `tee`, shown
+    # and kept; `pipefail` gives the status of the call, not that of `tee`, which ends before the
+    # capture does, so that the file is whole when it is read.
+    exports="$(
+        set -o pipefail
+        { cargo xtask call dev.test_shaders.generate --result-text shell_exports 2>&1 1>&3 \
+            | tee "$seal_said" >&2; } 3>&1
+    )"
     status=$?
-    cat "$said" >&2
-    case "$(sed -n 's/^dev\.test_shaders\.sealed .* skipped=\([0-9]*\)$/\1/p' "$said")" in
-        1) seal_skipped=not_apple ;;
-        2) seal_skipped=no_slangc ;;
-        *) seal_skipped="" ;;
-    esac
     if [ "$status" -ne 0 ]; then
-        seal_failure="$(sed -nE 's/.*"error":\{"code":"([a-z_.]+)".*/\1/p' "$said")"
+        seal_failure="$(sed -nE 's/.*"error":\{"code":"([a-z_.]+)".*/\1/p' "$seal_said")"
         seal_failure="${seal_failure:-the tooling did not run (status $status)}"
-        rm -f "$said"
+        rm -f "$seal_said"
+        seal_said=""
         return 1
     fi
-    rm -f "$said"
+    rm -f "$seal_said"
+    seal_said=""
+    seal_skipped="$(printf '%s\n' "$exports" | sed -n 's/^# skipped: \([a-z_]*\)$/\1/p')"
     unset T3DD_GPU_SHADER_TRUST_KEY T3DD_TEST_SHADERS
     eval "$exports"
     if [ -z "${T3DD_TEST_SHADERS:-}" ]; then
@@ -374,7 +385,8 @@ seal_test_shaders() {
         return 1
     fi
     if [ -n "$seal_skipped" ]; then
-        printf 'test shaders: nothing compiled (%s); the key is exported all the same\n' "$seal_skipped"
+        printf 'test shaders: nothing compiled (%s); the key is exported all the same\n' \
+            "$seal_skipped"
     fi
 }
 
@@ -398,7 +410,8 @@ sealed_for_steps() {
 sealed_draw() {
     local crate listed count output status
     if [ "$seal_skipped" = no_slangc ]; then
-        printf 'sealed-draw: not run, slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)\n'
+        printf '%s %s\n' 'sealed-draw: not run, slangc is missing on this Apple host' \
+            '(install it, or set dev.test_shaders.slangc)'
         return 0
     fi
     for crate in $sealed_crates; do
@@ -408,10 +421,12 @@ sealed_draw() {
             printf 'sealed-draw: %s has no sealed test yet\n' "$crate"
             continue
         fi
-        output="$(cargo test -p "$crate" --lib -- --ignored --test-threads=1 --show-output sealed_tests:: 2>&1)"
+        output="$(cargo test -p "$crate" --lib -- --ignored --test-threads=1 --show-output \
+            sealed_tests:: 2>&1)"
         status=$?
         printf '%s\n' "$output"
-        if [ "$status" -ne 0 ] || ! printf '%s\n' "$output" | grep -q "^test result: ok\. $count passed"; then
+        if [ "$status" -ne 0 ] \
+            || ! printf '%s\n' "$output" | grep -q "^test result: ok\. $count passed"; then
             printf 'sealed-draw: %s: its %s sealed tests did not all pass\n' "$crate" "$count" >&2
             return 1
         fi

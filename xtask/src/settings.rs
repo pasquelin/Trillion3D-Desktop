@@ -188,9 +188,9 @@ pub struct TestShadersSettings {
               sources = "project, session", writer = author)]
     pub target_dir: String,
 
-    /// The compiler of the shaders, `slangc`, by its path, relative to the root of the repository
-    /// when it is relative; empty: the variable `T3DD_SLANGC`, then the first `slangc` of the
-    /// `PATH`. A path named that is not a file fails the seal.
+    /// The compiler of the shaders, `slangc`, by its path; empty: the variable `T3DD_SLANGC`;
+    /// either read from the root of the repository when it is relative; neither: the first
+    /// `slangc` of the `PATH`. A path named that is not a file fails the seal.
     #[reflect(length(0..=PATH_MOST_BYTES), path)]
     #[setting(default = String::new(), machine = none,
               origin = "reasoning: each machine installs slangc where it likes; the variable, then the PATH, find it without a value (docs/design/workspace.md, amendment 49, point 2)",

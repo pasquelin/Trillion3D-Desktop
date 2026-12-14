@@ -84,7 +84,8 @@ pub struct SealResult {
     /// The folder of the package, whole.
     #[reflect(untrusted)]
     pub package_dir: String,
-    /// The public key of development of the machine, 64 hexadecimal digits.
+    /// The public key of development of the machine, 64 hexadecimal digits; empty only on a
+    /// system without Metal where it could not be drawn, which signs nothing.
     #[reflect(trusted)]
     pub trust_key: String,
     /// The path of `slangc` and its version, as `slangc -v` writes it; absent when it was not
@@ -96,7 +97,8 @@ pub struct SealResult {
     /// The artifacts, by source: none when there is no source yet.
     pub artifacts: Vec<ArtifactEntry>,
     /// The two lines `export` a launch of the tests by hand takes again, one text, which
-    /// `tools/check.sh` evaluates.
+    /// `tools/check.sh` evaluates; when nothing was compiled, a third, a comment, `# skipped:
+    /// <reason>`, which the script reads.
     #[reflect(untrusted)]
     pub shell_exports: String,
 }
@@ -149,8 +151,13 @@ pub mod commands {
         pub KEY_UNREADABLE = "dev.test_shaders.key_unreadable"
     );
     t3dd_base::error_code!(
-        /// The package could not be written.
+        /// The package could not be written, or its lock not taken.
         pub WRITE_FAILED = "dev.test_shaders.write_failed"
+    );
+    t3dd_base::error_code!(
+        /// The setting `dev.test_shaders.target_dir` names no folder under the target directory:
+        /// `..`, an absolute path, or nothing.
+        pub TARGET_DIR_REFUSED = "dev.test_shaders.target_dir_refused"
     );
     t3dd_base::error_code!(
         /// A source could not be read, two make one artifact, or a line `// t3dd-needs:` of its
@@ -185,9 +192,10 @@ pub mod commands {
     ///
     /// Draws the key of development of the machine at its first call, kept in the folder of data
     /// of the person (`t3dd/dev-shader-key/seed`, `0600` in a folder `0700`). On a system with
-    /// Metal and with `slangc` (the setting `dev.test_shaders.slangc`, relative to the root of
-    /// the repository, then `T3DD_SLANGC`, then the `PATH`), compiles each source of `dev.test_shaders.sources` with `slangc -target
-    /// metallib`, writes the table of their BLAKE3 hashes, signed, in the folder of
+    /// Metal and with `slangc` (the setting `dev.test_shaders.slangc`, then `T3DD_SLANGC`, each
+    /// relative to the root of the repository, then the `PATH`), compiles each source of
+    /// `dev.test_shaders.sources` with `slangc -target metallib`, writes the table of their
+    /// BLAKE3 hashes and of what each needs, signed, in the folder of
     /// `dev.test_shaders.target_dir` under the target directory; made again only when a source,
     /// the version of `slangc` or the key changed, or with `force`. Without Metal or without
     /// `slangc` found it compiles nothing and says why (`skipped`); without Metal, a key that
@@ -196,15 +204,17 @@ pub mod commands {
     /// `dev.test_shaders.compile_failed` when `slangc` refuses a source,
     /// `dev.test_shaders.key_unreadable` when the folder or the file of the key is unreadable,
     /// damaged or open to others, `dev.test_shaders.write_failed` when the package cannot be
-    /// written, `dev.test_shaders.sources_invalid` when a source cannot be read or is refused,
+    /// written, `dev.test_shaders.target_dir_refused` when `dev.test_shaders.target_dir` names
+    /// no folder under the target directory, `dev.test_shaders.sources_invalid` when a source
+    /// cannot be read or is refused,
     /// `dev.test_shaders.slangc_missing` when the `slangc` named is not a file,
     /// `dev.test_shaders.workspace_unreadable` when Cargo does not give the workspace,
     /// `dev.settings.project_file_invalid` when the project file does not read. Its event,
     /// `dev.test_shaders.sealed`.
     #[command(name = "dev.test_shaders.generate", effect = persist, phase = immediate,
               scope = global,
-              errors(COMPILE_FAILED, KEY_UNREADABLE, WRITE_FAILED, SOURCES_INVALID, SLANGC_MISSING,
-                     WORKSPACE_UNREADABLE, PROJECT_FILE_INVALID),
+              errors(COMPILE_FAILED, KEY_UNREADABLE, WRITE_FAILED, TARGET_DIR_REFUSED,
+                     SOURCES_INVALID, SLANGC_MISSING, WORKSPACE_UNREADABLE, PROJECT_FILE_INVALID),
               example(args = r#"{"force": false}"#))]
     pub fn generate(args: &SealArgs, ctx: &mut PersistCtx<'_>) -> Result<SealResult, CommandError> {
         let (root, held, workspace) = asked(args)?;
@@ -223,6 +233,7 @@ pub mod commands {
             SealError::Compile(error) => command_error(&error, COMPILE_FAILED),
             SealError::Key(error) => command_error(&error, KEY_UNREADABLE),
             SealError::Write(error) => command_error(&error, WRITE_FAILED),
+            SealError::TargetDir(error) => command_error(&error, TARGET_DIR_REFUSED),
             SealError::Sources(error) => command_error(&error, SOURCES_INVALID),
             SealError::Slangc(error) => command_error(&error, SLANGC_MISSING),
         })?;
@@ -238,7 +249,8 @@ pub mod commands {
         if sealed.skipped.is_none() && sealed.artifacts.is_empty() {
             let _said = writeln!(
                 io::stderr(),
-                "dev.test_shaders.generate: no source of test shaders in {}: the package holds none",
+                "dev.test_shaders.generate: no source of test shaders in {}: the package holds \
+                 none",
                 settings::texts(&held.sources).join(", ")
             )
             .is_ok();
@@ -271,7 +283,7 @@ pub mod commands {
     pub fn generate_plan(args: &SealArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let (root, held, workspace) = asked(args)?;
         let package = test_shaders::package_dir(&workspace.target_directory, &held)
-            .map_err(|error| command_error(&error, WRITE_FAILED))?;
+            .map_err(|error| command_error(&error, TARGET_DIR_REFUSED))?;
         // The paths only: a dry run reads no source.
         let sources = test_shaders::listed_sources(&root, &settings::texts(&held.sources))
             .map_err(|error| command_error(&error, SOURCES_INVALID))?;

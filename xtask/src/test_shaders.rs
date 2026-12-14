@@ -1,5 +1,5 @@
-//! The seal of the test shaders, `dev.test_shaders.generate` (docs/design/workspace.md, amendment 49;
-//! docs/design/gpu.md §3.14 and amendment 62, lines 7 and 13).
+//! The seal of the test shaders, `dev.test_shaders.generate` (docs/design/workspace.md,
+//! amendments 49 and 50; docs/design/gpu.md §3.14 and amendment 62, lines 7 and 13).
 //!
 //! The boundary of a graphics API takes only sealed artifacts: a table of the BLAKE3 hashes of
 //! the artifacts of a package, signed with Ed25519 by a private key that never enters the
@@ -111,8 +111,19 @@ const OLD_SUFFIX: &str = "old";
 /// needs of the device, separated by commas (docs/design/workspace.md, amendment 50, point 6).
 const NEEDS_MARK: &str = "// t3dd-needs:";
 
+/// Fixed (format): the word of [`NEEDS_MARK`]: a line that holds it and cannot be read as one,
+/// or that lies past the head of its source, is refused.
+const NEEDS_WORD: &str = "t3dd-needs";
+
+/// Fixed (format): the mark of the order of the bytes a source may start with, skipped.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// Fixed (structure): what is added to the name of the package for the file whose lock a seal
+/// holds while it reads, sweeps, makes and puts the package in place.
+const LOCK_SUFFIX: &str = "lock";
+
 /// Fixed (format): what starts a line of comment of a source: the head of a source is its first
-/// lines of comment.
+/// lines of comment, the empty lines among them skipped.
 const COMMENT_MARK: &str = "//";
 
 /// Fixed (format): what separates two capabilities on a line [`NEEDS_MARK`] starts.
@@ -182,6 +193,8 @@ pub enum SealError {
     Key(Error),
     /// The package could not be written.
     Write(Error),
+    /// The setting `dev.test_shaders.target_dir` names no folder under the target directory.
+    TargetDir(Error),
     /// A source could not be read, two make one artifact, or a line of its head that names
     /// capabilities is refused.
     Sources(Error),
@@ -253,7 +266,7 @@ pub struct SealRequest<'a> {
 
 /// One source of a shader.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Source {
+struct Source {
     /// Its path, relative to the root of the repository, with `/`.
     pub shown: String,
     /// Its path.
@@ -491,11 +504,11 @@ pub fn development_public_key(data: Option<&Path>) -> Option<String> {
         .map(|key| hex(key.pk.as_ref()))
 }
 
-/// The compiler of the shaders: the path the setting `setting` names, relative to the root of
-/// the repository `root` when it is relative, as the sources are; when it is empty, the one the
-/// variable `T3DD_SLANGC` names (`variable`); when that is not set, the first `slangc` of the
-/// folders of `path`. A path named that is not a file is an error: only when nothing is named is
-/// a missing `slangc` a reason to compile nothing (`None`).
+/// The compiler of the shaders: the path the setting `setting` names; when it is empty, the one
+/// the variable `T3DD_SLANGC` names (`variable`), either read from the root of the repository
+/// `root` when it is relative, as the sources are; when neither names one, the first `slangc` of
+/// the folders of `path`. A path named that is not a file is an error: only when nothing is named
+/// is a missing `slangc` a reason to compile nothing (`None`).
 fn find_slangc(
     root: &Path,
     setting: &str,
@@ -505,7 +518,7 @@ fn find_slangc(
     let named = if setting.is_empty() {
         variable
             .filter(|named| !named.is_empty())
-            .map(|named| (PathBuf::from(named), SLANGC_VARIABLE))
+            .map(|named| (root.join(named), SLANGC_VARIABLE))
     } else {
         Some((root.join(setting), TestShadersSettings::SLANGC.name()))
     };
@@ -569,19 +582,28 @@ pub fn version_numbers(version: &str) -> [u64; VERSION_NUMBERS] {
 }
 
 /// The capabilities the head of `text`, a source, says it needs: each line [`NEEDS_MARK`] starts
-/// among its first lines of comment, its names separated by commas. A name that is not one
-/// segment of a name of the engine (`[a-z][a-z0-9_]*`, [`t3dd_base::is_name_segment`]) is
-/// refused; a name said twice is kept once.
+/// among its first lines of comment (a mark of the order of the bytes and the empty lines
+/// skipped), its names separated by commas. A name that is not one segment of a name of the
+/// engine (`[a-z][a-z0-9_]*`, [`t3dd_base::is_name_segment`]) is refused; a name said twice is
+/// kept once. A line that holds [`NEEDS_WORD`] and is not read as one, in the head or past it, is
+/// refused: a need never goes unseen. Whether the engine knows each name is the boundary's to
+/// judge: its list lives in `t3dd_gpu`, which the tooling does not take
+/// (docs/design/workspace.md, amendment 50, point 14).
 fn needs_of(shown: &str, text: &str) -> Result<Vec<String>> {
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     let mut needs: Vec<String> = Vec::new();
-    for line in text
-        .lines()
-        .map(str::trim)
-        .take_while(|line| line.starts_with(COMMENT_MARK))
-    {
-        let Some(names) = line.strip_prefix(NEEDS_MARK) else {
+    let mut in_head = true;
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        in_head = in_head && line.starts_with(COMMENT_MARK);
+        if !line.contains(NEEDS_WORD) {
             continue;
-        };
+        }
+        let names = line.strip_prefix(NEEDS_MARK).filter(|_| in_head).ok_or_else(|| {
+            failed(format!(
+                "{shown}: `{line}` names `{NEEDS_WORD}` but is not read as `{NEEDS_MARK} <name>, \
+                 <name>` among the first lines of comment of the source: write it so, at the head"
+            ))
+        })?;
         for name in names.split(NEEDS_SEPARATOR).map(str::trim) {
             if !t3dd_base::is_name_segment(name) {
                 return Err(failed(format!(
@@ -641,7 +663,7 @@ pub fn listed_sources(root: &Path, entries: &[String]) -> Result<Vec<(String, Pa
 
 /// The sources [`listed_sources`] gives, each read once: the hash of its bytes, the capabilities
 /// its head needs.
-pub fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
+fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
     listed_sources(root, entries)?
         .into_iter()
         .map(|(shown, path, stem)| {
@@ -854,6 +876,49 @@ fn make_package(
     }
 }
 
+/// Removes the folders a stopped call left beside the package `folder`, made (`.new-*`) or set
+/// aside (`.old-*`): called under the lock of the package, while no other call makes one.
+fn sweep_beside_package(folder: &Path) {
+    let Some(parent) = folder.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let made = beside_prefix(folder, MADE_SUFFIX);
+    let old = beside_prefix(folder, OLD_SUFFIX);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.as_encoded_bytes();
+        if name.starts_with(made.as_encoded_bytes()) || name.starts_with(old.as_encoded_bytes()) {
+            // One that cannot be removed now is tried again by the next seal.
+            let _removed = fs::remove_dir_all(entry.path()).is_ok();
+        }
+    }
+}
+
+/// The lock of the package `folder`, held until the file it gives back goes: a file beside it,
+/// `<package>.lock`, locked whole by the system, so that two seals never read, sweep, make or put
+/// the package in place at once. The second waits, then finds the package the first made.
+fn lock_package(folder: &Path) -> Result<fs::File> {
+    let parent = folder.parent().unwrap_or(folder);
+    fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
+    let mut name = folder
+        .file_name()
+        .unwrap_or(OsStr::new(LOCK_SUFFIX))
+        .to_owned();
+    name.push(format!(".{LOCK_SUFFIX}"));
+    let path = folder.with_file_name(name);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(Error::io("open", &path))?;
+    file.lock().map_err(Error::io("lock", &path))?;
+    Ok(file)
+}
+
 /// Puts the package made in `made` at `folder`: the old one set aside, the new one renamed, the
 /// old one removed. When the rename fails because another call put a whole package there in the
 /// meantime, what `theirs` reads of it is given back, `made` left to its caller; otherwise the
@@ -907,12 +972,16 @@ pub fn package_dir(target_directory: &Path, settings: &TestShadersSettings) -> R
 }
 
 /// Seals the test shaders as `request` asks (docs/design/workspace.md, amendment 49, points 1 to
-/// 4): the key drawn if it is not there, even when the seal does nothing, so that the builds stay
-/// the same from one day to the next; then, on a system with Metal and with `slangc`, the
-/// package made again when what makes it changed, or when asked.
+/// 4; amendment 50): the key drawn if it is not there, even when the seal does nothing, so that
+/// the builds stay the same from one day to the next. Without Metal, nothing is compiled
+/// (`not_apple`), and a key that cannot be drawn is said in `key_failure`, its `trust_key` empty,
+/// never a failure. With Metal: the key must be drawn; a `slangc` named that is not a file fails;
+/// none named nor found compiles nothing (`no_slangc`); otherwise the sources are read, then,
+/// under the lock of the package, what stopped calls left beside it is swept, and the package is
+/// made again when what makes it changed, or when asked.
 pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError> {
     let package_dir =
-        package_dir(request.target_directory, request.settings).map_err(SealError::Write)?;
+        package_dir(request.target_directory, request.settings).map_err(SealError::TargetDir)?;
     let skipped = |skipped: Skipped, trust_key: String, key_failure: Option<String>| Sealed {
         skipped: Some(skipped),
         package_dir: package_dir.clone(),
@@ -946,6 +1015,8 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
     let sources = sources_of(request.root, &entries).map_err(SealError::Sources)?;
     let version = slangc_version(&slangc).map_err(SealError::Compile)?;
     let record = record_of(&version, &trust_key, &sources);
+    let _lock = lock_package(&package_dir).map_err(SealError::Write)?;
+    sweep_beside_package(&package_dir);
     let kept = (!request.force)
         .then(|| whole_package(&package_dir, &record, &key.pk, &sources))
         .flatten();
@@ -970,14 +1041,23 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
     })
 }
 
+/// Fixed (format): what starts the line of comment of [`shell_exports`] that says why nothing
+/// was compiled; `tools/check.sh` reads it.
+const SKIPPED_LINE: &str = "# skipped: ";
+
 /// The two lines a launch of the tests by hand takes again, and `tools/check.sh` evaluates:
-/// `export` of the two variables, each value quoted for a shell, one text.
+/// `export` of the two variables, each value quoted for a shell, one text; when nothing was
+/// compiled, a third, a comment a shell passes over, `# skipped: <reason>`.
 pub fn shell_exports(sealed: &Sealed) -> String {
-    format!(
+    let mut exports = format!(
         "export {TRUST_KEY_VARIABLE}={}\nexport {PACKAGE_VARIABLE}={}",
         bench_runner::quote(&sealed.trust_key),
         bench_runner::quote(&sealed.package_dir.to_string_lossy())
-    )
+    );
+    if let Some(skipped) = sealed.skipped {
+        exports.push_str(&format!("\n{SKIPPED_LINE}{}", skipped.name()));
+    }
+    exports
 }
 
 #[cfg(test)]
@@ -1085,10 +1165,7 @@ mod tests {
     fn seal_makes_the_package_once() -> Outcome {
         let folder = TestFolder::new("seal-once");
         let root = folder.path().join("repository");
-        write_file(
-            &root.join("shaders/triangle.slang"),
-            "// A triangle.\n// t3dd-needs: mesh_shader\nshader",
-        );
+        write_file(&root.join("shaders/triangle.slang"), "triangle");
         write_file(&root.join("shaders/notes.txt"), "not a source");
         let tools = TemporaryDirectory::create("seal-once-tools");
         let settings = settings_of(&["shaders"], &fake_slangc(&tools, "2026.24")?);
@@ -1099,6 +1176,7 @@ mod tests {
         assert_eq!(first.package_dir, root.join("target/test-shaders"));
         assert_eq!(first.artifacts.len(), 1);
         assert_eq!(first.artifacts[0].source, "shaders/triangle.slang");
+        assert_eq!(first.artifacts[0].bytes, 8);
         assert_eq!(runs(tools.path()), 1);
         let second = passed(sealed(&root, &settings, &data, false), "the second seal");
         assert!(!second.resealed);
@@ -1106,7 +1184,7 @@ mod tests {
         assert_eq!(runs(tools.path()), 1, "nothing changed: slangc is not run");
         write_file(
             &root.join("shaders/triangle.slang"),
-            "// t3dd-needs: mesh_shader\nshader, changed",
+            "\u{feff}// A triangle.\n\n// t3dd-needs: mesh_shader\nshader, changed",
         );
         let changed = passed(
             sealed(&root, &settings, &data, false),
@@ -1136,9 +1214,11 @@ mod tests {
                 needs: vec!["mesh_shader".to_owned()]
             }])?
         );
+        let mut beside = names(&root.join("target"))?;
+        beside.sort();
         assert_eq!(
-            names(&root.join("target"))?,
-            ["test-shaders"],
+            beside,
+            ["test-shaders", "test-shaders.lock"],
             "the old package is removed"
         );
         Ok(())
@@ -1249,9 +1329,13 @@ mod tests {
             seal(&request(&root, &target, &settings, None, true, false)),
             Err(SealError::Key(_))
         ));
-        // Not found in a PATH without it.
+        // Not found in a PATH without it; an empty variable names nothing.
         assert_eq!(
             super::find_slangc(&root, "", None, Some(folder.path().as_os_str())).ok(),
+            Some(None)
+        );
+        assert_eq!(
+            super::find_slangc(&root, "", Some(std::ffi::OsStr::new("")), None).ok(),
             Some(None)
         );
     }
@@ -1277,6 +1361,11 @@ mod tests {
         assert!(matches!(seal(&by_variable), Err(SealError::Slangc(_))));
         assert_eq!(
             super::find_slangc(&root, "tools/slangc", None, None).ok(),
+            Some(Some(root.join("tools/slangc")))
+        );
+        // A relative variable is read from the root too.
+        assert_eq!(
+            super::find_slangc(&root, "", Some(std::ffi::OsStr::new("tools/slangc")), None).ok(),
             Some(Some(root.join("tools/slangc")))
         );
         assert!(super::find_slangc(&root, "tools", None, None).is_err());
@@ -1399,6 +1488,25 @@ mod tests {
         Ok(())
     }
 
+    /// What stopped calls left beside the package, made or set aside, is swept by the next seal,
+    /// under the lock of the package; any other folder stays. Fault posed: the sweep taken away,
+    /// the folders stay.
+    #[test]
+    fn folders_left_beside_the_package_are_swept() {
+        let folder = TestFolder::new("seal-sweep-package");
+        let package = folder.path().join("test-shaders");
+        write_file(&folder.path().join("test-shaders.new-1-2/table"), "made");
+        write_file(&folder.path().join("test-shaders.old-1-3/table"), "old");
+        write_file(&folder.path().join("other/table"), "kept");
+        let lock = super::lock_package(&package)
+            .unwrap_or_else(|error| panic!("the lock of the package is taken: {error}"));
+        super::sweep_beside_package(&package);
+        drop(lock);
+        let mut left = names(folder.path()).unwrap_or_else(|error| panic!("{error}"));
+        left.sort();
+        assert_eq!(left, ["other", "test-shaders.lock"]);
+    }
+
     /// The signed table has the form its reader reads, and its signature verifies under the key
     /// that signed it only, for those bytes only.
     #[test]
@@ -1473,16 +1581,31 @@ mod tests {
             super::needs_of(
                 "a",
                 "// A shader.\n// t3dd-needs: mesh_shader, atomics_64\n\
-                 // t3dd-needs: mesh_shader\nshader\n// t3dd-needs: ignored"
+                 // t3dd-needs: mesh_shader\nshader"
             )
             .ok(),
             Some(vec!["mesh_shader".to_owned(), "atomics_64".to_owned()])
+        );
+        // The mark of the order of the bytes and the empty lines of the head are skipped.
+        assert_eq!(
+            super::needs_of(
+                "a",
+                "\u{feff}\n// A shader.\n\n  // t3dd-needs: mesh_shader\nshader"
+            )
+            .ok(),
+            Some(vec!["mesh_shader".to_owned()])
         );
         assert_eq!(super::needs_of("a", "shader").ok(), Some(Vec::new()));
         for refused in [
             "// t3dd-needs: Mesh",
             "// t3dd-needs: mesh,",
             "// t3dd-needs:",
+            // Not read as the mark: refused, never passed over.
+            "// t3dd-needs mesh_shader",
+            "//t3dd-needs: mesh_shader",
+            "/* t3dd-needs: mesh_shader */",
+            // Past the head of the source.
+            "// A shader.\nshader\n// t3dd-needs: mesh_shader",
         ] {
             assert!(super::needs_of("a", refused).is_err(), "{refused}");
         }
