@@ -3990,10 +3990,7 @@ mod tests {
             harness: &mut Harness,
             owner: RunOwner,
             outcome: RunOutcome,
-        ) -> (
-            Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]>,
-            Option<crate::ExitCause>,
-        ) {
+        ) -> (Vec<t3dd_command::EventPayload>, Option<crate::ExitCause>) {
             harness.services.run_failed(owner, outcome);
             let told = self
                 .heard
@@ -4521,7 +4518,7 @@ mod tests {
     fn heard_words(
         heard: &mut t3dd_command::test_support::Heard,
         commands: &t3dd_command::Registry,
-    ) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+    ) -> Vec<t3dd_command::EventPayload> {
         heard
             .all(commands, TRACK_EVENTS_READ_AT_MOST)
             .into_iter()

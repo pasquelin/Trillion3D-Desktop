@@ -1240,30 +1240,18 @@ mod set {
         })
     }
 
-    /// The words of an event of the domain `gpu`, six, those not said 0: for
-    /// `gpu.memory.pressure_changed`, `{pressure, budget_bytes, bytes, used_read, 0, 0}`, the
-    /// pressure 0 normal, 1 warning, 2 critical, `bytes` the memory in use as the system says
-    /// it when `used_read` is 1, else what the engine took itself; for `gpu.memory.trimmed`,
-    /// `{given_back_bytes, refused_blocks, by_command, 0, 0, 0}`, `by_command` 0 for the trim of
-    /// a critical pressure and 1 for the trims of `gpu.memory.trim`; for `gpu.epoch_stalled`,
-    /// `{epoch, open_batches, open_background, held_ms, kind, 0}`, `kind` 0 for a delay of the
-    /// batches of an image and 1 for a delay of background batches.
-    #[t3dd_command::command_result]
-    #[reflect(name = "gpu.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct GpuEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// The pressure of the memory of the device changed.
     ///
     /// Classed at a service point of the module against `gpu.memory.warning_permille` and
     /// `gpu.memory.critical_permille`, once per change: the new pressure, the budget read, and
     /// what classed it — the memory in use as the system says it, or, while it does not, what
     /// the engine took itself; `gpu.memory.status` says the same at any time.
+    ///
+    /// Its words: `{pressure, budget_bytes, bytes, used_read, 0, 0}`, the pressure 0 normal, 1
+    /// warning, 2 critical, `bytes` the memory in use as the system says it when `used_read` is
+    /// 1, else what the engine took itself.
     #[event_topic(name = "gpu.memory.pressure_changed")]
-    pub(crate) type PressureChanged = GpuEventWords;
+    pub(crate) type PressureChanged;
 
     /// Empty blocks of the device's own heaps, or the bytes of its grown upload ring, were given
     /// back.
@@ -1276,8 +1264,11 @@ mod set {
     /// brought back to the size of its setting at this service point; that return sends the
     /// event even when no block was given back, and a return the realization refused counts
     /// nothing.
+    ///
+    /// Its words: `{given_back_bytes, refused_blocks, by_command, 0, 0, 0}`, `by_command` 0 for
+    /// the trim of a critical pressure and 1 for the trims of `gpu.memory.trim`.
     #[event_topic(name = "gpu.memory.trimmed")]
-    pub(crate) type Trimmed = GpuEventWords;
+    pub(crate) type Trimmed;
 
     /// An epoch of the device was held past its delay.
     ///
@@ -1288,8 +1279,11 @@ mod set {
     /// that hold it, how long, and the sort of the delay. A service point follows at most
     /// `gpu.epoch.stall_ms` after another while images pass, with or without a destruction
     /// waiting; `gpu.status` says the same under `epochs`.
+    ///
+    /// Its words: `{epoch, open_batches, open_background, held_ms, kind, 0}`, `kind` 0 for a
+    /// delay of the batches of an image and 1 for a delay of background batches.
     #[event_topic(name = "gpu.epoch_stalled")]
-    pub(crate) type EpochStalled = GpuEventWords;
+    pub(crate) type EpochStalled;
 
     /// Give back now the empty blocks of the device's own heaps; answers what was given back.
     ///

@@ -145,10 +145,10 @@ pub use context::{
 pub use decl::{
     Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
     ControlFn, Deprecation, DestroyFn, EditFn, Effect, Ending, EndingAnswer, EndingDecl, Entry,
-    Example, ExternalFn, GateCheckFn, HandlerResult, JobFn, JobPriority, JobStep, ObserveFn,
-    PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind,
-    PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand, UndoKind,
-    WhenModuleOff,
+    EventWords, Example, ExternalFn, GateCheckFn, HandlerResult, JobFn, JobPriority, JobStep,
+    ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs, PlayFn, PlayInput,
+    PlayKind, PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand,
+    UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants, KeyTaking, LocalSource, ReserveCounts};
 pub use envelope::{
@@ -157,7 +157,8 @@ pub use envelope::{
 };
 pub use error::{CommandError, RegistrationError};
 pub use events::{
-    EVENT_PAYLOAD_WORDS, EventRecord, EventSorter, EventsRead, SubscriptionId, TopicId,
+    EVENT_PAYLOAD_WORDS, EventPayload, EventRecord, EventSorter, EventsRead, SubscriptionId,
+    TopicId,
 };
 #[cfg(feature = "federation")]
 pub use federation::{

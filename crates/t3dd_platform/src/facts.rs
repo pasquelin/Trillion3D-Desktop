@@ -2,7 +2,7 @@
 //! `display.*` the registry of the settings takes (`reglages.md` §3.6), pushed only when the list
 //! of the displays changed, and the words of the events of the windows.
 
-use t3dd_command::EVENT_PAYLOAD_WORDS;
+use t3dd_command::{EVENT_PAYLOAD_WORDS, EventPayload};
 use t3dd_math::PAIR_PARTS;
 use t3dd_settings::FactValue;
 use t3dd_settings::fact_names::{
@@ -92,12 +92,9 @@ t3dd_base::define_choice_table!(pub(crate) Topic {
     SurfaceReleaseSlow
 });
 
-/// The words of an event of the domain.
-pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];
-
 /// The words of an event of the window `id`: its slot and its generation, then `second`, what the
 /// event says (a size, a position packed, a flag), then zeros.
-pub(crate) fn window_words(id: WindowId, second: u64) -> Words {
+pub(crate) fn window_words(id: WindowId, second: u64) -> EventPayload {
     let raw = id.raw();
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     words[0] = u64::from(raw.index());
@@ -107,7 +104,7 @@ pub(crate) fn window_words(id: WindowId, second: u64) -> Words {
 }
 
 /// The words of an event of the displays: how many changed, then how many are read now.
-pub(crate) fn count_words(changed: u32, now: usize) -> Words {
+pub(crate) fn count_words(changed: u32, now: usize) -> EventPayload {
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     words[0] = u64::from(changed);
     words[1] = u64::try_from(now).unwrap_or(u64::MAX);

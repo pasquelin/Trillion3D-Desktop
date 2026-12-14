@@ -7,7 +7,7 @@
 use t3dd_base::test_support::name_key;
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
 use t3dd_command::test_support::{HeldJobs, listen, test_registry};
-use t3dd_command::{CallSource, CommandSet, Registry};
+use t3dd_command::{CallSource, CommandSet, EventPayload, Registry};
 use t3dd_reflect::Reflect;
 use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::SettingSetValue as _;
@@ -916,7 +916,7 @@ fn saves_source() -> CallSource {
 
 /// The words of the events of `topic` emitted since `after`, and the number to read after;
 /// once per registry of commands.
-fn events_of(commands: &Registry, topic: &str, after: u64) -> (Vec<[u64; 6]>, u64) {
+fn events_of(commands: &Registry, topic: &str, after: u64) -> (Vec<EventPayload>, u64) {
     let Some(topic) = commands.topic(topic) else {
         panic!("{topic} is registered");
     };
