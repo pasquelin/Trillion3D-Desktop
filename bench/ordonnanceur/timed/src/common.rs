@@ -17,7 +17,8 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
-    AttachedThread, GraphSlot, NodeSpec, Scheduler, SchedulerConfig, TaskContext, TaskPayload,
+    AttachedRole, AttachedThread, CoreOccupancy, GraphSlot, NodeSpec, Scheduler, SchedulerConfig,
+    TaskContext, TaskPayload,
 };
 use t3dd_topology::CpuTopology;
 
@@ -152,9 +153,10 @@ pub struct Lots {
 impl Lots {
     /// Read from `params`.
     pub fn read(params: &ParamsReader) -> Result<Lots, String> {
+        let (kept, warmup) = bench_runner::pair::read_lots(params)?;
         Ok(Lots {
-            kept: params.whole("lots")?,
-            warmup: params.whole("warmup_lots")?,
+            kept,
+            warmup,
             wait_limit: params.millis("wait_limit_ms")?,
         })
     }
@@ -309,6 +311,17 @@ pub fn result(changes: u64, mut played: Vec<Value>) -> Result<Value, String> {
         path["resolution_ns"] = json!(step.max(within));
     }
     Ok(json!({ "paths": played, "clock_step_ns": step }))
+}
+
+/// The thread of the conductor, this one, attached to `scheduler` as `role` for the time of a
+/// frame; why not, the one writing of that refusal for every path.
+pub fn attach_conductor(
+    scheduler: &Scheduler,
+    role: AttachedRole,
+) -> Result<AttachedThread, String> {
+    scheduler
+        .attach_current_thread(role, CoreOccupancy::DuringFrame)
+        .map_err(|e| format!("attaching the conductor: {e}"))
 }
 
 #[cfg(test)]

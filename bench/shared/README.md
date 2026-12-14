@@ -646,32 +646,48 @@ amendement 52) :
   (`env!("CARGO_MANIFEST_DIR")`, lus là où la macro est écrite : une fonction de cette crate
   ne les lirait pas), `programs`, et `default_output` quand le fichier ne dépend pas des
   réglages lus. `timed_program!(partie, paquets)` écrit le programme mesuré d'un banc
-  (`bench/<banc>/<partie>`, `target/bench/<banc>-<partie>`, `<banc>-<partie>`), comme
-  `timed_build!` de `prep-commandes-common` pour ses builds ; un programme mesuré se nomme
-  par `env!("CARGO_PKG_NAME")`.
-- **Les règles des échantillons** : `LEAST_SAMPLES` (10 : médiane et intervalle interquartile),
-  `LEAST_TRIAL_SAMPLES` (1), `least_samples(essai)`.
+  (`bench/<banc>/<partie>`, `target/bench/<banc>-<partie>`, `<banc>-<partie>`), chaque nom par sa
+  macro (`timed_folder!`, `timed_build_folder!`, `timed_program_name!`), que prennent aussi le
+  `Frame` d'un banc à deux bâtis, `timed_build!` de `prep-commandes-common` pour ses builds et le
+  dossier du build WebAssembly de `prep-pistes` ; un programme mesuré se nomme par
+  `env!("CARGO_PKG_NAME")`. `TimedProgram::part_command(racine, partie, réglages)` lance une
+  partie du programme bâti. `preparatory_cpu_level!` écrit `PREPARATORY_CPU_LEVEL` en texte, pour
+  un nom de variante qui en est tiré (`prep-maths`).
+- **Les règles des échantillons** : `least_in(essai, mesure)` (un dans un essai, `mesure` sinon :
+  le seul choix entre les deux), `least_samples(essai)` (dix dans une mesure : médiane et
+  intervalle interquartile), `LEAST_P99_SAMPLES` (100 : une valeur au moins au-delà d'un 99ᵉ
+  centile ; la borne des lots d'un banc à deux bâtis et des séries des bancs de commandes) ;
+  `quartiles(triées)` et `median_iqr(triées)` (les trois quartiles, la médiane et l'écart
+  interquartile, une seule lecture pour tous les résumés) ; `derived_or_whole(réglage)` (« auto »
+  ou un entier d'un au moins).
 - **Les mots des résultats et des lancements** : `NOT_MEASURED` (« not measured », l'ancien
   `GAP_NOT_MEASURED`), `BLOCKED_HERE`, `THE_LAUNCH`, `DERIVED` (« auto » : une valeur lue sur la
   machine), `PARAMS`, `OUTPUT_OPTION`, `PART_OPTION`, `DESCRIBE_OPTION`, `CARGO`,
   `PREPARATORY_CPU_LEVEL` (le niveau que nomment les demandes des bancs préparatoires),
   `GAME_RELEASE`, `PINNED_DEV`, `REPOSITORY_CARGO_CONFIG`, `WORD_BYTES` (le mot des bancs de
-  `t3dd_gpu`), `MEDIAN`, `P99`, `WHOLE_PERCENT`,
-  `SECONDS_PER_DAY`, `SECONDS_PER_MINUTE`.
+  `t3dd_gpu`, que `bench/timed-gpu` tient égal à `FILL_ALIGN` de `t3dd_gpu` dès sa
+  compilation), `MEDIAN`, `P95`, `P99`, `WHOLE_PERCENT`, `SECONDS_PER_DAY`, `SECONDS_PER_HOUR`,
+  `SECONDS_PER_MINUTE` ; `case_not_measured(cas, pourquoi)` et `machine_blocked_here(machine,
+  pourquoi)` (ce que le design nomme et que ce lancement ne mesure pas).
 - **Les refus** : `unknown(sorte, nom)` et `unknown_among(sorte, nom, connus)` (« unknown part
-  'x'; known: … »), `settings_read_before` et `cpu_level_read_before` (sur `read_before`),
-  `not_run(programme)` (un programme qui ne se lance pas), `failed_on(fichier)` partout,
+  'x'; known: … »), `read_before(case, THE_SETTINGS)` et `cpu_level_read_before`,
+  `not_run(programme)` (un programme qui ne se lance pas), `failed_on(fichier)` partout, et
+  `io_failed_on(fichier)` pour ce qui répond par des mots (un programme mesuré),
   `clock_step_or_refusal(changements)` (le pas de l'horloge, refusé sans changement demandé).
-- **Les pièces** : `TimedBuild::with_build_environment`, `cpu_level` et `result_with` (les
+- **Les pièces** : `TimedBuild::with_build_environment` (sans rien garder), `cpu_level` et `result_with` (les
   champs d'un build d'un programme mesuré en tête du résultat), `timed_cargo` (le chronométrage
   d'un build de Cargo), `compiled_crates` (les crates d'un journal de Cargo), `paired_cases`
   (les cas de deux courses d'un même build appariés), `busy_rounds` et `ROUNDS_PER_LOOK` (le
   tronçon d'un fil de charge entre deux regards sur son arrêt).
 - **Le cadre des bancs à deux bâtis** (`pair`) : `Session::open` (la tête, la référence, la
   ligne principale, le dossier de travail, le commit du banc), `Session::by_variable`,
-  `Session::written` et `Session::same_crate`, `Counts::read` (les lots, la chauffe, les
-  lancements et la règle de la queue), `DEFAULT_MAINLINE`, `DEFAULT_EXECUTIONS`, `LEAST_BANDS`,
-  `LEAST_PARTS`, `LEAST_IMAGES`, `LEAST_WAIT_LIMIT_MS` ; un `Frame` nomme aussi la variable de
+  `Session::written`, `Session::same_crate` et `Session::control`, `Counts::read` (les lots, la
+  chauffe, les lancements et la règle de la queue) avec `Counts::differing`,
+  `Counts::write_by_variable`, `Counts::write_params` et `Counts::write_defaults` (les trois
+  comptes écrits par le cadre, à leur place, avec les défauts du banc), `parts_fit` (qui lit
+  lui-même les unités de la machine), `DEFAULT_MAINLINE`, `DEFAULT_EXECUTIONS`, `LEAST_BANDS`,
+  `LEAST_PARTS`, `LEAST_IMAGES`, `LEAST_WAIT_LIMIT_MS` ; dans `bench/timed-gpu`,
+  `LotCounts::read` (les comptes d'un lot lus des réglages d'un programme mesuré) ; un `Frame` nomme aussi la variable de
   son dossier de travail (`work`) et celle de sa chauffe (`warmup_lots`) ; il ne nomme plus la
   marque de ses dossiers de lancement, tirée de son nom (`RunFolder::make_marked`).
 - **Retirés** : `listed_in_source` et `string_in_source` (les listes qu'un banc tenait égales à
@@ -682,7 +698,9 @@ amendement 52) :
   options de mimalloc de `prep-memoire`, les verdicts de dérive de `prep-frame-attente`),
   `busy_round` public (`busy_rounds` le prend), `pair::revisions`, `pair::bench_commit`,
   `pair::enough_for_a_tail` et `pair::CHECKED_BY_THE_TAIL` publics (pris par `Session::open`
-  et `Counts::read`), `given_folder` public.
+  et `Counts::read`), `given_folder` public, `settings_read_before` (`read_before(case,
+  THE_SETTINGS)` le remplace), le champ `TimedBuild::environment` (lu par personne),
+  `LEAST_SAMPLES` et `LEAST_TRIAL_SAMPLES` publics (pris par `least_in` et `least_samples`).
 
 ## Le dossier de travail hors du dépôt
 

@@ -6,6 +6,7 @@
 //! issues a plain `fsync`.
 
 use crate::data::Rng;
+use bench_runner::io_failed_on;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -38,10 +39,6 @@ impl Way {
     }
 }
 
-fn io(path: &Path, e: std::io::Error) -> String {
-    format!("{}: {e}", path.display())
-}
-
 /// The extensions of a file of a save: written under the first, renamed to the second.
 const TEMPORARY: &str = "tmp";
 const SAVED: &str = "toml";
@@ -58,26 +55,26 @@ fn save(dir: &Path, way: Way, count: usize, content: &[u8]) -> Result<f64, Strin
     let last: Vec<PathBuf> = (0..count).map(|k| slice(dir, k, SAVED)).collect();
     let start = Instant::now();
     for (k, path) in temporary.iter().enumerate() {
-        let mut file = File::create(path).map_err(|e| io(path, e))?;
-        file.write_all(content).map_err(|e| io(path, e))?;
+        let mut file = File::create(path).map_err(io_failed_on(path))?;
+        file.write_all(content).map_err(io_failed_on(path))?;
         match way {
-            Way::Full | Way::FullAndFolder => file.sync_all().map_err(|e| io(path, e))?,
+            Way::Full | Way::FullAndFolder => file.sync_all().map_err(io_failed_on(path))?,
             Way::Once | Way::OnceAndFolder => {
-                rustix::fs::fsync(&file).map_err(|e| io(path, e.into()))?;
+                rustix::fs::fsync(&file).map_err(|e| io_failed_on(path)(e.into()))?;
                 // The last file is made durable in full: the barrier for the plain `fsync`s
                 // before it.
                 if k + 1 == count {
-                    file.sync_all().map_err(|e| io(path, e))?;
+                    file.sync_all().map_err(io_failed_on(path))?;
                 }
             }
             Way::None => {}
         }
     }
     for (from, to) in temporary.iter().zip(&last) {
-        fs::rename(from, to).map_err(|e| io(from, e))?;
+        fs::rename(from, to).map_err(io_failed_on(from))?;
     }
     if way.folder() {
-        sync_folder(dir).map_err(|e| io(dir, e))?;
+        sync_folder(dir).map_err(io_failed_on(dir))?;
     }
     let elapsed = start.elapsed().as_nanos() as f64;
     Ok(elapsed)
@@ -105,16 +102,16 @@ const WITNESS_BYTE: &[u8] = b"\n";
 fn clean_up(dir: &Path, count: usize, folder_syncs: bool, witness: &File) -> Result<(), String> {
     for k in 0..count {
         let path = slice(dir, k, SAVED);
-        fs::remove_file(&path).map_err(|e| io(&path, e))?;
+        fs::remove_file(&path).map_err(io_failed_on(&path))?;
     }
     rustix::fs::sync();
     if folder_syncs {
-        sync_folder(dir).map_err(|e| io(dir, e))?;
+        sync_folder(dir).map_err(io_failed_on(dir))?;
     }
     witness
         .write_all_at(WITNESS_BYTE, 0)
         .and_then(|()| witness.sync_all())
-        .map_err(|e| io(&dir.join(WITNESS), e))
+        .map_err(io_failed_on(&dir.join(WITNESS)))
 }
 
 pub fn durable(
@@ -125,12 +122,12 @@ pub fn durable(
     samples: usize,
     order_seed: u64,
 ) -> Result<Value, String> {
-    fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    fs::create_dir_all(dir).map_err(io_failed_on(dir))?;
     // Whether the folder can be made durable at all: when it cannot, the ways (iv) are left
     // out and the result says why.
     let folder = sync_folder(dir);
     let witness_path = dir.join(WITNESS);
-    let witness = File::create(&witness_path).map_err(|e| io(&witness_path, e))?;
+    let witness = File::create(&witness_path).map_err(io_failed_on(&witness_path))?;
     let ways: Vec<(&str, Way)> = WAYS
         .iter()
         .copied()
@@ -162,7 +159,7 @@ pub fn durable(
         }
     }
     drop(witness);
-    fs::remove_file(&witness_path).map_err(|e| io(&witness_path, e))?;
+    fs::remove_file(&witness_path).map_err(io_failed_on(&witness_path))?;
     Ok(json!({
         "folder": dir.display().to_string(),
         "folder_sync": match &folder { Ok(()) => json!("ok"), Err(e) => json!(e.to_string()) },

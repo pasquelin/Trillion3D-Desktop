@@ -130,7 +130,7 @@ pub fn reference_timecode_of_frame(frame: u64, format: Format) -> Result<Code, R
     // images under the images of a second.
     Ok(Code {
         days,
-        hours: (seconds / (bench_runner::SECONDS_PER_MINUTE * MINUTES_PER_HOUR)) as u8,
+        hours: (seconds / bench_runner::SECONDS_PER_HOUR) as u8,
         minutes: (seconds / bench_runner::SECONDS_PER_MINUTE % MINUTES_PER_HOUR) as u8,
         seconds: (seconds % bench_runner::SECONDS_PER_MINUTE) as u8,
         frames: (label % format.nominal) as u16,

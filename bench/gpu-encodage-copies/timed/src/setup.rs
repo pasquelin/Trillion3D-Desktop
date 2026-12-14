@@ -3,6 +3,7 @@
 //! each gives.
 
 use bench_runner::ParamsReader;
+use timed_gpu::LotCounts;
 
 /// A shape the program plays (README.md of the bench, « Ce que le banc mesure »).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,14 +59,11 @@ pub struct Setup {
     pub copy_bytes: u64,
     /// The texels of a row copied.
     pub row_texels: u32,
-    /// R, the images of a lot of an encoding shape.
-    pub images: u64,
+    /// R, the images of a lot of an encoding shape, the lots kept and the lots of warm-up; the
+    /// blocks, the parts.
+    pub counts: LotCounts,
     /// The turns of a lot of the surface.
     pub turns: u64,
-    /// The lots kept.
-    pub lots: u64,
-    /// The lots of warm-up.
-    pub warmup_lots: u64,
     /// The most the wait for a value lasts, in milliseconds.
     pub wait_limit_ms: u64,
     /// The side of the window, in pixels.
@@ -90,6 +88,7 @@ impl Setup {
             named.push(Shape::named(&name).ok_or_else(|| bench_runner::unknown("shape", &name))?);
         }
         let link_latency = params.whole("link_latency")?;
+        let parts = params.whole_u32("parts")?;
         let setup = Setup {
             shapes: Shape::ALL
                 .into_iter()
@@ -97,13 +96,11 @@ impl Setup {
                 .collect(),
             bands: params.whole_u32("bands")?,
             copies: params.whole_u32("copies")?,
-            parts: params.whole_u32("parts")?,
+            parts,
             copy_bytes: params.whole("copy_bytes")?,
             row_texels: params.whole_u32("row_texels")?,
-            images: params.whole("images")?,
+            counts: LotCounts::read(params, parts)?,
             turns: params.whole("turns")?,
-            lots: params.whole("lots")?,
-            warmup_lots: params.whole("warmup_lots")?,
             wait_limit_ms: params.whole("wait_limit_ms")?,
             side: params.whole_u32("side")?,
             rate_hz: params.whole_u32("rate_hz")?,
@@ -119,7 +116,7 @@ impl Setup {
             ("a copy", u64::from(setup.copies)),
             ("a part", u64::from(setup.parts)),
             ("a row texel", u64::from(setup.row_texels)),
-            ("an image", setup.images),
+            ("an image", setup.counts.images),
             ("a turn", setup.turns),
             ("a pixel of side", u64::from(setup.side)),
             ("a hertz", u64::from(setup.rate_hz)),

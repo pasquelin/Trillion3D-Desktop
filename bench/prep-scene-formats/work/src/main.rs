@@ -88,7 +88,7 @@ fn compiled() -> Value {
 
 /// The scene files at each size, the expected checksums, and what each form weighs (Q-SC7).
 fn generate(dir: &Path, sizes: &[usize], seed: u64) -> Result<Value, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(bench_runner::io_failed_on(dir))?;
     let mut out = Vec::new();
     for &n in sizes {
         eprintln!("prep-scene-formats-work: generating {n} objects");
@@ -108,7 +108,7 @@ fn generate(dir: &Path, sizes: &[usize], seed: u64) -> Result<Value, String> {
                 _ => data::write_kdl(&scene, &order, &mut text),
             }
             let path = read::file(dir, n, form);
-            std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::write(&path, &text).map_err(bench_runner::io_failed_on(&path))?;
             bytes.insert(form.to_owned(), json!(text.len()));
         }
         bench_runner::write_json(&read::expected_file(dir, n), &expected.to_json())?;

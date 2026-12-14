@@ -17,6 +17,7 @@
 //! recalls the rule in its own words reads its factors here ([`noise_iqrs`], `ONE_STEP_FACTOR`).
 
 use crate::clock::ONE_STEP_FACTOR;
+use serde_json::{Value, json};
 
 /// Setting default (dev.bench.noise_iqr_permille): the factor of the rule DEC-103 sets for
 /// every verdict a bench publishes, in thousandths: a gap is read only past twice the larger
@@ -76,6 +77,25 @@ pub const NOT_MEASURED: &str = "not measured";
 /// The words a result writes of a case the design names that this machine cannot measure, the
 /// matter blocked only where the machine lacks it (DEC-142): another machine measures it.
 pub const BLOCKED_HERE: &str = "blocked here";
+
+/// What a result writes of a matter the design names that a run does not measure (DEC-142,
+/// DEC-148): `{ <kind>: <named>, "status": <status>, "why": <why> }`, in that order; the one
+/// writing of it, under [`case_not_measured`] and [`machine_blocked_here`].
+fn said_not_measured(kind: &str, named: &str, status: &str, why: &str) -> Value {
+    json!({ kind: named, "status": status, "why": why })
+}
+
+/// A case the design names that this run does not measure, and why: `case`, then `status`
+/// [`NOT_MEASURED`], then `why`.
+pub fn case_not_measured(case: &str, why: &str) -> Value {
+    said_not_measured("case", case, NOT_MEASURED, why)
+}
+
+/// A machine the design names that this one cannot measure for (DEC-142), and why: `machine`,
+/// then `status` [`BLOCKED_HERE`], then `why`.
+pub fn machine_blocked_here(machine: &str, why: &str) -> Value {
+    said_not_measured("machine", machine, BLOCKED_HERE, why)
+}
 
 /// The threshold of the rule between two values of interquartile ranges `iqr_a` and `iqr_b`:
 /// [`noise_iqrs`] times the larger. A gap at or under it is in the noise; a result publishes it

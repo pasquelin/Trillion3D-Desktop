@@ -18,8 +18,8 @@ use std::time::Instant;
 
 use serde_json::json;
 use t3dd_tasks::{
-    AttachedRole, Choice, CoreOccupancy, FrameTask, NodeKind, NodeSpec, PlanInput, SchedulerConfig,
-    TaskContext, TaskFault, TaskSettings, WorkPlan,
+    AttachedRole, Choice, FrameTask, NodeKind, NodeSpec, PlanInput, SchedulerConfig, TaskContext,
+    TaskFault, TaskSettings, WorkPlan,
 };
 use t3dd_topology::CpuTopology;
 
@@ -103,12 +103,8 @@ pub fn play(grain: &Grain, topology: &CpuTopology) -> Result<Played, String> {
     let scheduler = common::started(&config, topology, grain.workers, FINE_GRAIN)?;
     let scheduler_config = format!("{config:?}");
     let played = (|| {
-        let mut conductor = scheduler
-            .attach_current_thread(
-                AttachedRole::Participant(CONDUCTOR),
-                CoreOccupancy::DuringFrame,
-            )
-            .map_err(|e| format!("attaching the conductor: {e}"))?;
+        let mut conductor =
+            common::attach_conductor(&scheduler, AttachedRole::Participant(CONDUCTOR))?;
         let slot = common::install(
             &scheduler,
             vec![NodeSpec::new(

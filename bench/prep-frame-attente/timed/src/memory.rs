@@ -502,7 +502,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
             raw.push(json!({ "pass": pass, "n": n, "threads": t, "ns_per_pass": ns }));
             ns.sort_by(f64::total_cmp);
             let summary = stats::summary(&ns);
-            let (median, iqr) = stats::median_iqr(&ns);
+            let (median, iqr) = bench_runner::median_iqr(&ns);
             medians.push((median, iqr));
             let (read, written) = bytes(pass);
             out.push(json!({

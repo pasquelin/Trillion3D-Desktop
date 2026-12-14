@@ -85,9 +85,10 @@ pub const DEFAULT_PARTS: u64 = 1;
 /// Setting default (bench.gpu_copies.copy_bytes): the bytes of one copy of buffer, 256: a small
 /// copy, whose cost on the card stays far under its encoding.
 pub const DEFAULT_COPY_BYTES: u64 = 256;
-/// Setting bound (bench.gpu_copies.copy_bytes): one word of four bytes at least; a copy holds
-/// whole words (`FILL_ALIGN` of `t3dd_gpu`, which the measured program checks again).
-pub const LEAST_COPY_BYTES: u64 = 4;
+/// Setting bound (bench.gpu_copies.copy_bytes): one word at least, four bytes; a copy holds
+/// whole words (`bench_runner::WORD_BYTES`, which the measured program holds equal to
+/// `FILL_ALIGN` of `t3dd_gpu` when it compiles).
+pub const LEAST_COPY_BYTES: u64 = bench_runner::WORD_BYTES;
 /// Setting default (bench.gpu_copies.row_texels): the texels of one row copied, 64 (256 bytes of
 /// `Rgba8Unorm`), the size of a copy of buffer.
 pub const DEFAULT_ROW_TEXELS: u64 = 64;
@@ -177,12 +178,6 @@ fn paths_of(shapes: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Refuses parts that do not divide the bands, or more busy threads than units
-/// (`bench_runner::pair::parts_fit`).
-fn parts_fit(bands: u64, parts: u64, units: u64) -> Result<(), Stop> {
-    pair::parts_fit((BANDS, bands), (PARTS, parts), units)
-}
-
 /// Refuses a destination of the shape `buffer`, the bytes of a copy times the bands times the
 /// copies, past what 64 bits hold: its bytes are a count of the layer (`BufferDesc::bytes`).
 fn bytes_fit(copy_bytes: u64, bands: u64, copies: u64) -> Result<(), Stop> {
@@ -237,7 +232,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let copies = bounded_whole_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES, MOST_COUNT)?;
     rows_fit(bands, copies)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, pair::LEAST_PARTS)?;
-    parts_fit(bands, parts, pair::units().unwrap_or(u64::MAX))?;
+    pair::parts_fit((BANDS, bands), (PARTS, parts))?;
     let copy_bytes = whole_words(bounded_whole_setting(
         COPY_BYTES,
         DEFAULT_COPY_BYTES,
@@ -249,11 +244,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         bounded_whole_setting(ROW_TEXELS, DEFAULT_ROW_TEXELS, LEAST_ROW_TEXELS, MOST_COUNT)?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, pair::LEAST_IMAGES)?;
     let turns = whole_setting(TURNS, DEFAULT_TURNS, LEAST_TURNS)?;
-    let Counts {
-        lots,
-        warmup_lots,
-        executions,
-    } = Counts::read(&FRAME, (DEFAULT_LOTS, DEFAULT_WARMUP_LOTS), trial)?;
+    let counts = Counts::read(&FRAME, (DEFAULT_LOTS, DEFAULT_WARMUP_LOTS), trial)?;
     let wait_limit_ms = whole_setting(
         WAIT_LIMIT_MS,
         DEFAULT_WAIT_LIMIT_MS,
@@ -281,28 +272,24 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let control_named = setting_text(CONTROL)?;
 
     let same_crate = session.same_crate();
-    let variant = pair::variant_parts(
-        shapes.len() == names.len(),
-        &shapes,
-        &pair::differing(&[
-            ("bands", bands, DEFAULT_BANDS),
-            ("copies", copies, DEFAULT_COPIES),
-            ("parts", parts, DEFAULT_PARTS),
-            ("bytes", copy_bytes, DEFAULT_COPY_BYTES),
-            ("texels", row_texels, DEFAULT_ROW_TEXELS),
-            ("images", images, DEFAULT_IMAGES),
-            ("turns", turns, DEFAULT_TURNS),
-            ("lots", lots, DEFAULT_LOTS),
-            ("warmup", warmup_lots, DEFAULT_WARMUP_LOTS),
-            ("executions", executions, pair::DEFAULT_EXECUTIONS),
-            ("side", side, DEFAULT_SIDE),
-            ("hz", rate_hz, DEFAULT_RATE_HZ),
-            ("latency", link_latency, DEFAULT_LINK_LATENCY),
-            ("linkcalls", most_link_calls, DEFAULT_MOST_LINK_CALLS),
-        ]),
-        same_crate,
-    );
-    let params = json!({
+    let mut differing = pair::differing(&[
+        ("bands", bands, DEFAULT_BANDS),
+        ("copies", copies, DEFAULT_COPIES),
+        ("parts", parts, DEFAULT_PARTS),
+        ("bytes", copy_bytes, DEFAULT_COPY_BYTES),
+        ("texels", row_texels, DEFAULT_ROW_TEXELS),
+        ("images", images, DEFAULT_IMAGES),
+        ("turns", turns, DEFAULT_TURNS),
+    ]);
+    differing.extend(pair::differing(&counts.differing()));
+    differing.extend(pair::differing(&[
+        ("side", side, DEFAULT_SIDE),
+        ("hz", rate_hz, DEFAULT_RATE_HZ),
+        ("latency", link_latency, DEFAULT_LINK_LATENCY),
+        ("linkcalls", most_link_calls, DEFAULT_MOST_LINK_CALLS),
+    ]));
+    let variant = pair::variant_parts(shapes.len() == names.len(), &shapes, &differing, same_crate);
+    let mut params = json!({
         "shapes": shapes,
         "bands": bands,
         "copies": copies,
@@ -311,15 +298,18 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "row_texels": row_texels,
         "images": images,
         "turns": turns,
-        "lots": lots,
-        "warmup_lots": warmup_lots,
-        "wait_limit_ms": wait_limit_ms,
-        "side": side,
-        "rate_hz": rate_hz,
-        "link_latency": link_latency,
-        "update_limit_ms": update_limit_ms,
-        "most_link_calls": most_link_calls,
     });
+    counts.write_params(&mut params);
+    for (key, value) in [
+        ("wait_limit_ms", wait_limit_ms),
+        ("side", side),
+        ("rate_hz", rate_hz),
+        ("link_latency", link_latency),
+        ("update_limit_ms", update_limit_ms),
+        ("most_link_calls", most_link_calls),
+    ] {
+        params[key] = json!(value);
+    }
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
     let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
@@ -332,22 +322,24 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         (ROW_TEXELS, json!(row_texels)),
         (IMAGES, json!(images)),
         (TURNS, json!(turns)),
-        (LOTS, json!(lots)),
-        (WARMUP_LOTS, json!(warmup_lots)),
-        (EXECUTIONS, json!(executions)),
-        (WAIT_LIMIT_MS, json!(wait_limit_ms)),
-        (SIDE, json!(side)),
-        (RATE_HZ, json!(rate_hz)),
-        (LINK_LATENCY, json!(link_latency)),
-        (UPDATE_LIMIT_MS, json!(update_limit_ms)),
-        (MOST_LINK_CALLS, json!(most_link_calls)),
     ] {
         by_variable[variable] = value;
     }
+    counts.write_by_variable(&FRAME, &mut by_variable);
+    for (variable, value) in [
+        (WAIT_LIMIT_MS, wait_limit_ms),
+        (SIDE, side),
+        (RATE_HZ, rate_hz),
+        (LINK_LATENCY, link_latency),
+        (UPDATE_LIMIT_MS, update_limit_ms),
+        (MOST_LINK_CALLS, most_link_calls),
+    ] {
+        by_variable[variable] = json!(value);
+    }
     let control = session.control(&FRAME, control_named.as_deref(), &by_variable)?;
-    let mut written = session.written(&FRAME, &control, &by_variable, executions);
+    let mut written = session.written(&FRAME, &control, &by_variable, counts.executions);
     written["params"] = params.clone();
-    written["defaults"] = json!({
+    let mut defaults = json!({
         "mainline": pair::DEFAULT_MAINLINE,
         "shapes": names,
         "bands": DEFAULT_BANDS,
@@ -357,20 +349,23 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "row_texels": DEFAULT_ROW_TEXELS,
         "images": DEFAULT_IMAGES,
         "turns": DEFAULT_TURNS,
-        "lots": DEFAULT_LOTS,
-        "warmup_lots": DEFAULT_WARMUP_LOTS,
-        "executions": pair::DEFAULT_EXECUTIONS,
-        "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
-        "side": DEFAULT_SIDE,
-        "rate_hz": DEFAULT_RATE_HZ,
-        "link_latency": DEFAULT_LINK_LATENCY,
-        "update_limit_ms": DEFAULT_UPDATE_LIMIT_MS,
-        "most_link_calls": DEFAULT_MOST_LINK_CALLS,
     });
+    counts.write_defaults(&mut defaults);
+    for (key, value) in [
+        ("wait_limit_ms", DEFAULT_WAIT_LIMIT_MS),
+        ("side", DEFAULT_SIDE),
+        ("rate_hz", DEFAULT_RATE_HZ),
+        ("link_latency", DEFAULT_LINK_LATENCY),
+        ("update_limit_ms", DEFAULT_UPDATE_LIMIT_MS),
+        ("most_link_calls", DEFAULT_MOST_LINK_CALLS),
+    ] {
+        defaults[key] = json!(value);
+    }
+    written["defaults"] = defaults;
     Ok(Settings {
         common: PairSettings {
             session,
-            executions,
+            executions: counts.executions,
             paths: paths_of(&shapes),
             params,
             control,

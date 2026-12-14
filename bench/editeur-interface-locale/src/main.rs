@@ -269,7 +269,7 @@ impl Bench for LocalChange {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let settings = *bench_runner::settings_read_before(&self.settings)?;
+        let settings = *bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)?;
         let editor = bench_runner::read_before(&self.editor, editor_run::THE_EDITOR_BUILD)?;
         let (many, few) = settings.in_flight;
         // The sweeps once each; the turns of the camera, each count of images in flight

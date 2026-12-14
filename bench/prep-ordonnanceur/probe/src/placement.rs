@@ -116,11 +116,11 @@ impl Kernel {
         match name {
             "chain" => Ok(Some(Kernel::Chain)),
             "throughput" => Ok(Some(Kernel::Throughput)),
-            "auto" => Ok(None),
+            bench_runner::DERIVED => Ok(None),
             other => Err(bench_runner::unknown_among(
                 "kernel",
                 other,
-                "chain, throughput, auto",
+                &format!("chain, throughput, {}", bench_runner::DERIVED),
             )),
         }
     }

@@ -43,8 +43,8 @@ pub use reading::{
 };
 pub use settings::{
     Counts, DEFAULT_EXECUTIONS, DEFAULT_MAINLINE, LEAST_BANDS, LEAST_IMAGES, LEAST_PARTS,
-    LEAST_WAIT_LIMIT_MS, PROGRAM_THREADS, Revision, Session, differing, parts_fit, units,
-    variant_parts,
+    LEAST_WAIT_LIMIT_MS, PROGRAM_THREADS, Revision, Session, differing, parts_fit, read_lots,
+    units, variant_parts,
 };
 
 /// The build folder, at the root of a copy.
@@ -450,7 +450,7 @@ impl Pair {
             copy.build(frame, &cpu)?;
             let compiled = crate::checked_build::described_build(
                 &copy.program(frame),
-                &["--describe"],
+                &[crate::DESCRIBE_OPTION],
                 &cpu.build_named(&format!("the build of the {}", copy.build.name())),
                 &|compiled| frame.built_as_asked(compiled, &cpu),
             )?;
@@ -473,7 +473,7 @@ impl Pair {
         let copy = self.copy_of(build)?;
         let printed = output_of(
             frame.program,
-            Command::new(copy.program(frame)).args(["--params", &params.to_string()]),
+            Command::new(copy.program(frame)).args([crate::PARAMS, &params.to_string()]),
         )
         .map_err(Stop::Failed)?;
         let raw = context

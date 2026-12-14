@@ -35,8 +35,8 @@ use std::time::Instant;
 use serde_json::json;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedId, AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, ExclusiveTask,
-    FrameTask, GraphSlot, NodeKind, NodeSpec, OrderConstraint, PlanInput, RunInput, Scheduler,
+    AttachedId, AttachedRole, AttachedThread, Band, ExclusiveOutcome, ExclusiveTask, FrameTask,
+    GraphSlot, NodeKind, NodeSpec, OrderConstraint, PlanInput, RunInput, Scheduler,
     SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, TaskSettings, WorkPlan,
 };
 use t3dd_topology::CpuTopology;
@@ -177,10 +177,8 @@ pub fn play(path: Path, bound: &Bound, topology: &CpuTopology) -> Result<Played,
     let config = config(path, bound);
     let scheduler = common::started(&config, topology, bound.workers, path.name())?;
     let written = format!("{config:?}");
-    let played = scheduler
-        .attach_current_thread(AttachedRole::Main, CoreOccupancy::DuringFrame)
-        .map_err(|e| format!("attaching the conductor: {e}"))
-        .and_then(|conductor| match path {
+    let played =
+        common::attach_conductor(&scheduler, AttachedRole::Main).and_then(|conductor| match path {
             Path::BoundNodes => bound_nodes(&scheduler, conductor, bound, written),
             Path::InboxWaiting | Path::InboxAway => {
                 inbox_posts(&scheduler, conductor, path, bound, written)

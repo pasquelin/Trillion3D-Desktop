@@ -29,7 +29,7 @@ use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput
 use serde_json::{Map, Value, json};
 use settings::Settings;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 /// The timed program, its folders and the packages its result records.
 const TIMED_BUILD: TimedProgram<'static> =
@@ -64,34 +64,31 @@ fn main() -> ExitCode {
 fn designed_not_measured_here(arch: &str, os: &str) -> Vec<Value> {
     let mut blocked = Vec::new();
     if arch != "x86_64" {
-        blocked.push(json!({
-            "machine": "x86-64",
-            "status": bench_runner::BLOCKED_HERE,
-            "why": "not this machine's architecture; the same bench, run on an x86-64 machine, \
+        blocked.push(bench_runner::machine_blocked_here(
+            "x86-64",
+            "not this machine's architecture; the same bench, run on an x86-64 machine, \
                     measures it (its 128-bit division also goes through a function of the \
                     compiler's library, of another cost)",
-        }));
+        ));
     }
     if !matches!(os, "android" | "ios") {
-        blocked.push(json!({
-            "machine": "the slower cores of a phone (Android, iOS)",
-            "status": bench_runner::BLOCKED_HERE,
-            "why": "no phone here; the timed program, built for the phone and run on it, \
+        blocked.push(bench_runner::machine_blocked_here(
+            "the slower cores of a phone (Android, iOS)",
+            "no phone here; the timed program, built for the phone and run on it, \
                     measures it",
-        }));
+        ));
     }
-    blocked.push(json!({
-        "machine": "wasm32, the web export (P8b)",
-        "status": bench_runner::BLOCKED_HERE,
-        "why": "this bench builds no web target and has no runner for one; the cost there is \
+    blocked.push(bench_runner::machine_blocked_here(
+        "wasm32, the web export (P8b)",
+        "this bench builds no web target and has no runner for one; the cost there is \
                 measured with the web export, P8b",
-    }));
+    ));
     blocked
 }
 
 impl PrepTime {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::settings_read_before(&self.settings)
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
     }
 }
 
@@ -104,12 +101,7 @@ fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop
     eprintln!("prep-temps-rationnel: part {part}");
     let read = bench_runner::printed_json(
         &format!("{TIMED_PROGRAM} part {part}"),
-        Command::new(TIMED_BUILD.program_path(&context.root)).args([
-            bench_runner::PART_OPTION,
-            timed_part,
-            bench_runner::PARAMS,
-            &params.to_string(),
-        ]),
+        &mut TIMED_BUILD.part_command(&context.root, timed_part, params),
     )?;
     Ok(json!({
         "part": part,
@@ -127,7 +119,7 @@ impl Bench for PrepTime {
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
         OUTPUT.name(&settings::variant_parts(&s.parts, &s.coverage));
-        let written = self.built.with_build_environment(s.written())?;
+        let written = TimedBuild::with_build_environment(s.written())?;
         self.settings = Some(s);
         Ok(written)
     }

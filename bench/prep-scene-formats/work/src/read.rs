@@ -103,7 +103,7 @@ pub fn expected_file(dir: &Path, objects: usize) -> PathBuf {
 }
 
 pub fn load(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::read_to_string(path).map_err(bench_runner::io_failed_on(path))
 }
 
 /// The expected checksum written by the generation.

@@ -12,9 +12,9 @@ use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE, WARM
 /// The crate measured, relative to the root of the repository.
 pub const TASKS_CRATE: &str = "crates/t3dd_tasks";
 /// The measured program, relative to the root.
-pub const TIMED: &str = "bench/ordonnanceur/timed";
+const TIMED: &str = bench_runner::timed_folder!("timed");
 /// The measured program, as `ps` names it.
-pub const TIMED_PROGRAM: &str = "ordonnanceur-timed";
+pub const TIMED_PROGRAM: &str = bench_runner::timed_program_name!("timed");
 
 /// The frame of the two builds of this bench.
 pub static FRAME: Frame = Frame {

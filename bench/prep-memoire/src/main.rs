@@ -729,7 +729,7 @@ fn main() -> ExitCode {
 
 impl PrepMemoire {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::settings_read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 }
 
@@ -1932,11 +1932,12 @@ impl Stats {
         let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
             return Some(Self::nothing(failed));
         };
+        let (q1, median, q3) = bench_runner::quartiles(&sorted);
         Some(Self {
-            median: quantile(&sorted, 0.5),
-            q1: quantile(&sorted, 0.25),
-            q3: quantile(&sorted, 0.75),
-            p99: quantile(&sorted, 0.99),
+            median,
+            q1,
+            q3,
+            p99: quantile(&sorted, bench_runner::P99),
             min: first,
             max: last,
             count: sorted.len() as u64,

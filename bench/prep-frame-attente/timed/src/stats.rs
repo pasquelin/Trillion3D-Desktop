@@ -3,17 +3,8 @@
 //! step of the clock it reads are bench/shared's (`quantile`, `mean`, `noise_gap`,
 //! `clock_step_ns`).
 
-use bench_runner::{mean, quantile};
+use bench_runner::{P99, mean, quantile, quartiles};
 use serde_json::{Value, json};
-
-/// The median and the interquartile range of sorted values, the two numbers the noise rule
-/// reads.
-pub fn median_iqr(sorted: &[f64]) -> (f64, f64) {
-    (
-        quantile(sorted, 0.5),
-        quantile(sorted, 0.75) - quantile(sorted, 0.25),
-    )
-}
 
 /// The summary of durations in nanoseconds: count, mean, p50, p90, p99, p99.9, maximum, and
 /// the quartiles. The samples are sorted in place.
@@ -27,22 +18,20 @@ pub fn durations(samples: &mut [u64]) -> Value {
 /// `null`.
 pub fn summary(sorted: &[f64]) -> Value {
     let q = |p| quantile(sorted, p);
+    let (q1, p50, q3) = quartiles(sorted);
     json!({
         "count": sorted.len(),
         "mean": mean(sorted),
-        "p50": q(0.5),
+        "p50": p50,
         "p90": q(0.9),
-        "p99": q(0.99),
+        "p99": q(P99),
         "p99_9": q(0.999),
         "max": sorted.last().copied().unwrap_or(f64::NAN),
-        "q1": q(0.25),
-        "q3": q(0.75),
-        "iqr": q(0.75) - q(0.25),
+        "q1": q1,
+        "q3": q3,
+        "iqr": q3 - q1,
     })
 }
-
-/// A share in percent is at most the whole.
-pub const WHOLE_PERCENT: usize = 100;
 
 /// The mean of the lowest `kept_percent` % of sorted durations (the count kept rounded up, one
 /// at least when there is any): the mean less the rare long calls a preemption makes, which a
@@ -53,8 +42,10 @@ pub const WHOLE_PERCENT: usize = 100;
 /// every call reads within one tick (the call of a conductor awake), more when they spread
 /// wider. Not a number when none is kept, as [`mean`]: a result writes it `null` (not
 /// measured), never a figure of 0, which the rules would read as under the clock's resolution.
-pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
-    let kept = (sorted.len() * kept_percent.min(WHOLE_PERCENT)).div_ceil(WHOLE_PERCENT);
+pub fn lowest_mean(sorted: &[u64], kept_percent: u64) -> f64 {
+    let whole = bench_runner::WHOLE_PERCENT;
+    // At most the count of `sorted`, a `usize` already: the conversion drops nothing.
+    let kept = (sorted.len() as u64 * kept_percent.min(whole)).div_ceil(whole) as usize;
     if kept == 0 {
         return f64::NAN;
     }

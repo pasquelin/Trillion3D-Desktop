@@ -72,7 +72,7 @@ fn main() -> ExitCode {
 
 impl PrepFrame {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::settings_read_before(&self.settings)
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
     }
 
     /// Runs one launch of the timed program; its summary.
@@ -85,14 +85,9 @@ impl PrepFrame {
     ) -> Result<Value, Stop> {
         let output = context.raw.join(format!("{name}.json"));
         let raw = context.raw.join(format!("{name}-samples.json"));
-        let status = Command::new(TIMED_BUILD.program_path(&context.root))
-            .args([
-                bench_runner::PART_OPTION,
-                part,
-                bench_runner::PARAMS,
-                &params.to_string(),
-                bench_runner::OUTPUT_OPTION,
-            ])
+        let status = TIMED_BUILD
+            .part_command(&context.root, part, params)
+            .arg(bench_runner::OUTPUT_OPTION)
             .arg(&output)
             .arg("--raw")
             .arg(&raw)
@@ -133,13 +128,8 @@ fn tell(to: &mut ChildStdin, word: &str) -> Result<(), Stop> {
 /// Part C for one period: the sleeper started, counted from `start` to `stop`, watched by
 /// `top` in between.
 fn sleeper(context: &Context, s: &Settings, period_ns: u64) -> Result<Value, Stop> {
-    let mut child = Command::new(TIMED_BUILD.program_path(&context.root))
-        .args([
-            bench_runner::PART_OPTION,
-            "sleeper",
-            bench_runner::PARAMS,
-            &json!({ "period_ns": period_ns }).to_string(),
-        ])
+    let mut child = TIMED_BUILD
+        .part_command(&context.root, "sleeper", &json!({ "period_ns": period_ns }))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -214,7 +204,9 @@ fn seconds_of_day(time: &str) -> Option<u64> {
         .map(|p| p.parse().ok())
         .collect::<Option<_>>()?;
     match parts[..] {
-        [h, m, s] if h < 24 && m < 60 && s < 61 => Some(h * 3600 + m * 60 + s),
+        [h, m, s] if h < 24 && m < 60 && s < 61 => {
+            Some(h * bench_runner::SECONDS_PER_HOUR + m * bench_runner::SECONDS_PER_MINUTE + s)
+        }
         _ => None,
     }
 }
@@ -305,7 +297,7 @@ impl Bench for PrepFrame {
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
         OUTPUT.name(&s.variant_parts());
-        let written = self.built.with_build_environment(s.written())?;
+        let written = TimedBuild::with_build_environment(s.written())?;
         self.settings = Some(s);
         Ok(written)
     }

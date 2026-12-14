@@ -56,26 +56,23 @@ fn main() -> ExitCode {
 /// What the design names that this run does not measure (DEC-142, DEC-148), each said and why.
 fn designed_not_measured_here() -> Vec<Value> {
     vec![
-        json!({
-            "case": "a kept form chosen",
-            "status": bench_runner::NOT_MEASURED,
-            "why": "forms are made at the service point of the module alone, which no public call \
+        bench_runner::case_not_measured(
+            "a kept form chosen",
+            "forms are made at the service point of the module alone, which no public call \
                     of t3dd_gpu reaches outside the module; the bands kept here have their part \
                     and their form asked, never made, and the reads of line 8 are the same \
                     instructions whether the form is chosen or not (README.md)",
-        }),
-        json!({
-            "case": "the plan under a realization of a card",
-            "status": bench_runner::NOT_MEASURED,
-            "why": "the plan is the same code above every backend, measured on the reference \
+        ),
+        bench_runner::case_not_measured(
+            "the plan under a realization of a card",
+            "the plan is the same code above every backend, measured on the reference \
                     backend; a realization changes the parts and the submission, not the plan",
-        }),
-        json!({
-            "case": "the cost of the flag line 7 adds to the submission",
-            "status": bench_runner::NOT_MEASURED,
-            "why": "the submission on the reference backend runs every command of the image on the processor, so a path `*-submit` holds that execution: it does not show the cost of the flag line 7 adds (`round_taken`, set by `fill_lists`, which no public call times alone), and it is worth nothing for a card; the paths `*-submit` are read by the rule as any other, a loss there an \
-                    issue 2"
-        }),
+        ),
+        bench_runner::case_not_measured(
+            "the cost of the flag line 7 adds to the submission",
+            "the submission on the reference backend runs every command of the image on the processor, so a path `*-submit` holds that execution: it does not show the cost of the flag line 7 adds (`round_taken`, set by `fill_lists`, which no public call times alone), and it is worth nothing for a card; the paths `*-submit` are read by the rule as any other, a loss there an \
+                    issue 2",
+        ),
     ]
 }
 

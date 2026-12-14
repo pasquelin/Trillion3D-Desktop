@@ -46,10 +46,6 @@ struct Case {
     step: Option<f64>,
 }
 
-fn median_iqr(stats: &Value) -> Option<(f64, f64)> {
-    Some((stats["median"].as_f64()?, stats["iqr"].as_f64()?))
-}
-
 /// The cases of a group, read from the timed program's samples (ns per pass, a pass being one
 /// image of `curves` curves).
 fn cases(group: &Value, curves: f64, clock_step_ns: Option<f64>, period_ns: f64) -> Vec<Case> {
@@ -83,7 +79,10 @@ fn cases(group: &Value, curves: f64, clock_step_ns: Option<f64>, period_ns: f64)
 
 /// The ticks against one float form, in one reading: the gap and the comparison as written.
 fn compare(ticks: &Case, float: &Case) -> Option<(Gap, Value)> {
-    let (a, b) = (median_iqr(&ticks.per_curve)?, median_iqr(&float.per_curve)?);
+    let (a, b) = (
+        bench_runner::written_median_iqr(&ticks.per_curve)?,
+        bench_runner::written_median_iqr(&float.per_curve)?,
+    );
     let step = ticks.step.zip(float.step).map(|(x, y)| x.max(y));
     let gap = noise_gap(a, b, step);
     let verdict = gap.words("ticks lower", "float seconds lower");

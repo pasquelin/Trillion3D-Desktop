@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 use super::{Control, Fields, Launch, Pair, Run, Session, TickRule, Words};
-use crate::{Context, CpuLevel, Stop, VariantOutput, settings_read_before};
+use crate::{Context, CpuLevel, Stop, THE_SETTINGS, VariantOutput, read_before};
 
 /// The settings of a run that the frame uses, as a bench read them.
 pub struct PairSettings {
@@ -90,7 +90,7 @@ impl PairCommand {
     ///
     /// The settings not read, or what `Pair::build` refused.
     pub fn build(&mut self, root: &Path) -> Result<(), Stop> {
-        let s = settings_read_before(&self.settings)?;
+        let s = read_before(&self.settings, THE_SETTINGS)?;
         self.pair.build(root, &s.session)
     }
 
@@ -105,7 +105,7 @@ impl PairCommand {
         rules: &Rules,
         own: &dyn Fn(&[Launch], &CpuLevel) -> Fields,
     ) -> Result<Value, Stop> {
-        let s = settings_read_before(&self.settings)?;
+        let s = read_before(&self.settings, THE_SETTINGS)?;
         let run = Run {
             executions: s.executions,
             params: &s.params,

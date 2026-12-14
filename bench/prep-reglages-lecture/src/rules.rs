@@ -13,7 +13,7 @@ use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_thresho
 use serde_json::{Value, json};
 
 /// What a reading says when one of its two series, or one of its figures, is absent.
-const NOT_MEASURED: &str = "not measured: a series or its figures absent";
+const NOT_MEASURED_SERIES_ABSENT: &str = "not measured: a series or its figures absent";
 
 /// What `r1_costs_one_load_only` says when R1 is cheaper than R0 beyond the noise somewhere: the
 /// control is off, and nothing is read against it.
@@ -71,7 +71,7 @@ fn median_and_range(series: &Value, figure: &str) -> Option<(f64, f64)> {
 /// two verdicts that tell: the verdict on the medians of the time of a pass, with the step of
 /// the clock in their unit; the figures per read as the timed program wrote them (`read_ns`,
 /// the time of a pass over the length of the column: the same verdict on them). The words of
-/// [`NOT_MEASURED`] when a series lacks its figures.
+/// [`NOT_MEASURED_SERIES_ABSENT`] when a series lacks its figures.
 fn compare(
     first: &Value,
     second: &Value,
@@ -88,7 +88,7 @@ fn compare(
         ))
     };
     let Some((a, b, read_a, read_b)) = figures() else {
-        return json!(NOT_MEASURED);
+        return json!(NOT_MEASURED_SERIES_ABSENT);
     };
     let gap = noise_gap(a, b, step);
     json!({
@@ -121,7 +121,7 @@ pub fn read(launches: &[Value]) -> Value {
                 continue;
             };
             let reading = control.map_or_else(
-                || json!(NOT_MEASURED),
+                || json!(NOT_MEASURED_SERIES_ABSENT),
                 |r0| {
                     compare(
                         r1,
@@ -299,7 +299,10 @@ mod tests {
             json!(bench_runner::NOT_MEASURED)
         );
         assert_eq!(reading["control_holds"], json!(bench_runner::NOT_MEASURED));
-        assert_eq!(reading["r1_against_r0"][0]["reading"], json!(NOT_MEASURED));
+        assert_eq!(
+            reading["r1_against_r0"][0]["reading"],
+            json!(NOT_MEASURED_SERIES_ABSENT)
+        );
     }
 
     /// A series without its figures: the same words in every reading.
@@ -317,9 +320,12 @@ mod tests {
         ])]);
         assert_eq!(
             reading["rivals_against_r1"][0]["reading"],
-            json!(NOT_MEASURED)
+            json!(NOT_MEASURED_SERIES_ABSENT)
         );
-        assert_eq!(reading["writer_effect"][0]["reading"], json!(NOT_MEASURED));
+        assert_eq!(
+            reading["writer_effect"][0]["reading"],
+            json!(NOT_MEASURED_SERIES_ABSENT)
+        );
     }
 
     /// The places the rules read the forms and the writers by.

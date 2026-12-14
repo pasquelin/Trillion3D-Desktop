@@ -213,11 +213,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_REGLAGES_FORMATS_RUNS ({runs}) must not exceed T3DD_PREP_REGLAGES_FORMATS_SAMPLES ({samples})"
         )));
     }
-    let least_builds = if trial {
-        bench_runner::LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_BUILD_SAMPLES
-    };
+    let least_builds = bench_runner::least_in(trial, LEAST_BUILD_SAMPLES);
     // The bench's own folder in the scratch folder, resolved and compared with the repository
     // (bench/shared, `bench_folder`).
     let own = bench_folder(root, SCRATCH_SETTING, BENCH)?;
@@ -401,7 +397,7 @@ fn timed_build(folder: &Path, args: &[String]) -> Result<(f64, String), Stop> {
 
 impl PrepReglagesFormats {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::settings_read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 
     fn run_folder(&self) -> Result<&Path, Stop> {

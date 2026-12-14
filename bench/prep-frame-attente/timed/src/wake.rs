@@ -275,7 +275,7 @@ struct Params {
     /// The changes of the clock whose mean step gives the step of the clock.
     tick_changes: u64,
     /// The share of the cheapest calls, in percent, whose mean Q-W3 reads (`lowest_mean`).
-    kept_percent: usize,
+    kept_percent: u64,
     seed: u64,
 }
 
@@ -304,7 +304,7 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
         timeout: r.millis("timeout_ms")?,
         clock_pairs: r.whole("clock_pairs")?,
         tick_changes: r.whole("tick_changes")?,
-        kept_percent: r.count("kept_percent")?,
+        kept_percent: r.whole("kept_percent")?,
         seed: r.whole("seed")?,
     };
     if p.mechanisms.is_empty() || p.wakes == 0 || p.round_wakes == 0 || p.channel_capacity == 0 {
@@ -312,11 +312,11 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
             "part B needs mechanisms, wakes, round wakes and a channel of one at least".into(),
         );
     }
-    if !(1..=stats::WHOLE_PERCENT).contains(&p.kept_percent) {
+    if !(1..=bench_runner::WHOLE_PERCENT).contains(&p.kept_percent) {
         return Err(format!(
             "part B: kept_percent is {}, not a share of 1 to {} %",
             p.kept_percent,
-            stats::WHOLE_PERCENT
+            bench_runner::WHOLE_PERCENT
         ));
     }
     Ok(p)
@@ -481,7 +481,7 @@ fn latency_p99_per_round(latencies: &[u64], round_ends: &[usize]) -> Value {
     }
     let mut sorted = p99s.clone();
     sorted.sort_unstable_by(f64::total_cmp);
-    let (median, iqr) = stats::median_iqr(&sorted);
+    let (median, iqr) = bench_runner::median_iqr(&sorted);
     json!({ "rounds": p99s.len(), "median": median, "iqr": iqr, "p99s": p99s })
 }
 

@@ -48,6 +48,12 @@ pub struct Level {
 }
 
 impl Level {
+    /// The level of the build, which the settings read: [`bench_runner::read_before`], named as
+    /// every bench names it ([`bench_runner::THE_CPU_LEVEL`]).
+    pub fn read_before(slot: &Option<Level>) -> Result<&Level, Stop> {
+        bench_runner::read_before(slot, bench_runner::THE_CPU_LEVEL)
+    }
+
     /// Reads the level with the toolchain of the repository at `root`: the machine's by
     /// `bench_runner::machine_cpu`; a level given by [`CPU_SETTING`], by `CpuLevel::named`, the
     /// one read of a level a bench names: refused when `rustc` does not know it or when it is
@@ -124,10 +130,27 @@ pub struct Ground {
 impl Ground {
     /// The folder of the temporary files under `root`'s rules, then the environment of the builds.
     pub fn read(root: &Path) -> Result<Self, Stop> {
+        Self::with_environment(temporary_folder(root)?)
+    }
+
+    /// The folder of the temporary files `temporary`, read before ([`temporary_folder`]), then
+    /// the environment of the builds, read here: for a bench that reads other settings between
+    /// the two, in that order.
+    pub fn with_environment(temporary: PathBuf) -> Result<Self, Stop> {
         Ok(Self {
-            temporary: temporary_folder(root)?,
+            temporary,
             recorded: bench_runner::rust_build_environment_or_stop()?,
         })
+    }
+
+    /// A ground for the tests of the benches of commands: the folder `/tmp`, read nowhere, and no
+    /// environment recorded.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn for_tests() -> Self {
+        Self {
+            temporary: PathBuf::from("/tmp"),
+            recorded: Map::new(),
+        }
     }
 
     /// Writes both in the settings of a result, `written`, after its own fields.
@@ -148,10 +171,10 @@ macro_rules! timed_build {
     ($name:literal, $features:expr $(,)?) => {
         $crate::Build {
             name: $name,
-            manifest: concat!("bench/", env!("CARGO_PKG_NAME"), "/timed/Cargo.toml"),
-            folder: concat!("target/bench/", env!("CARGO_PKG_NAME"), "-", $name),
+            manifest: concat!(::bench_runner::timed_folder!("timed"), "/Cargo.toml"),
+            folder: ::bench_runner::timed_build_folder!($name),
             features: $features,
-            program: concat!(env!("CARGO_PKG_NAME"), "-timed"),
+            program: ::bench_runner::timed_program_name!("timed"),
         }
     };
 }
@@ -256,7 +279,7 @@ const TEMPORARY_FOLDER_SETTING: &str = "T3DD_PREP_COMMANDES_TMPDIR";
 
 /// The folder `T3DD_PREP_COMMANDES_TMPDIR` names, or `$TMPDIR`, or `/tmp`: absolute, existing,
 /// and outside the repository at `root`.
-fn temporary_folder(root: &Path) -> Result<PathBuf, Stop> {
+pub fn temporary_folder(root: &Path) -> Result<PathBuf, Stop> {
     // Set but empty, it is left out, as `TMPDIR` is.
     let given = match setting_text(TEMPORARY_FOLDER_SETTING)?.filter(|p| !p.is_empty()) {
         Some(path) => PathBuf::from(path),
@@ -593,11 +616,7 @@ pub fn summary(values: &mut [f64]) -> Value {
         return json!({ "count": 0 });
     }
     values.sort_by(f64::total_cmp);
-    let (q1, p50, q3) = (
-        quantile(values, 0.25),
-        quantile(values, 0.5),
-        quantile(values, 0.75),
-    );
+    let (q1, p50, q3) = bench_runner::quartiles(values);
     json!({
         "count": values.len(),
         "min": values[0],
@@ -605,7 +624,7 @@ pub fn summary(values: &mut [f64]) -> Value {
         "q1": q1,
         "q3": q3,
         "iqr": q3 - q1,
-        "p99": quantile(values, 0.99),
+        "p99": quantile(values, bench_runner::P99),
         "p999": quantile(values, 0.999),
         "max": values[values.len() - 1],
         "mean": mean(values),

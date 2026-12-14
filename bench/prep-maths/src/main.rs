@@ -40,10 +40,14 @@
 //! | `T3DD_PREP_MATHS_LOOPS` | all twelve | the loops to measure, by name, separated by commas; a part of them writes its own result file by default ([`PARTIAL_OUTPUTS`]) |
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
+// The widest group of a loop, one file for the command and the loops.
+#[path = "../kernels/src/group.rs"]
+mod group;
+
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Replays, Stop, TimedProgram, git,
     known_names_in, machine_cpu, names_given_in, noise_gap, noise_rule_text, noise_threshold,
-    quantile, recorded_versions, setting_text, sorted_wholes_setting, whole_setting,
+    recorded_versions, setting_text, sorted_wholes_setting, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -62,14 +66,14 @@ struct Variant {
 const VARIANTS: [Variant; 3] = [
     // Every case, at the level of the measuring machine.
     Variant {
-        name: "apple-m2",
+        name: bench_runner::preparatory_cpu_level!(),
         cpu: bench_runner::PREPARATORY_CPU_LEVEL,
         features: "",
         timed: "all",
     },
     // glam without its SIMD paths (Q-M5).
     Variant {
-        name: "apple-m2-glam-scalar",
+        name: concat!(bench_runner::preparatory_cpu_level!(), "-glam-scalar"),
         cpu: bench_runner::PREPARATORY_CPU_LEVEL,
         features: "glam-scalar",
         timed: "glam",
@@ -131,9 +135,6 @@ const PARTIAL_OUTPUTS: [(&[&str], &str); 1] = [(
 )];
 /// The result file of a measure of any other part of the loops.
 const OTHER_PARTIAL_OUTPUT: &str = "bench/resultats/P1/prep-maths-partial.json";
-/// The widest group of a structure-of-arrays loop (`WIDEST_GROUP` of `kernels/src/main.rs`):
-/// every size is a multiple of it, and holds at least two groups.
-const WIDEST_GROUP: u64 = 8;
 
 /// The program the bench runs and measures, as `ps` names it.
 const KERNELS_PROGRAM: &str = KERNELS_BUILD.program;
@@ -181,7 +182,7 @@ fn main() -> ExitCode {
 
 impl PrepMaths {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::settings_read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 
     fn package_state(motor: &Path) -> Result<PackageState, Stop> {
@@ -251,11 +252,15 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
-    let sizes = sorted_wholes_setting("T3DD_PREP_MATHS_SIZES", DEFAULT_SIZES, 2 * WIDEST_GROUP)?;
-    if sizes.iter().any(|n| n % WIDEST_GROUP != 0) {
+    let sizes = sorted_wholes_setting(
+        "T3DD_PREP_MATHS_SIZES",
+        DEFAULT_SIZES,
+        2 * group::WIDEST_GROUP,
+    )?;
+    if sizes.iter().any(|n| n % group::WIDEST_GROUP != 0) {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_MATHS_SIZES: every size must be a multiple of {WIDEST_GROUP}, at least {}",
-            2 * WIDEST_GROUP
+            "T3DD_PREP_MATHS_SIZES: {}",
+            group::sizes_rule()
         )));
     }
     let least_samples = bench_runner::least_samples(trial);
@@ -627,11 +632,7 @@ fn summarise(result: &mut Value) {
         if samples.is_empty() {
             continue;
         }
-        let (q1, median, q3) = (
-            quantile(&samples, 0.25),
-            quantile(&samples, 0.5),
-            quantile(&samples, 0.75),
-        );
+        let (q1, median, q3) = bench_runner::quartiles(&samples);
         timing["ns_per_element"] = json!({ "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1 });
     }
 }
@@ -719,11 +720,9 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
             continue;
         };
         let sa = &at["ns_per_element"];
-        let (Some(ma), Some(mb), Some(ia), Some(ib)) = (
-            sa["median"].as_f64(),
-            sb["median"].as_f64(),
-            sa["iqr"].as_f64(),
-            sb["iqr"].as_f64(),
+        let (Some((ma, ia)), Some((mb, ib))) = (
+            bench_runner::written_median_iqr(sa),
+            bench_runner::written_median_iqr(sb),
         ) else {
             continue;
         };

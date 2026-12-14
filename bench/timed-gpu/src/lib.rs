@@ -18,6 +18,9 @@ mod lots;
 
 pub use graph::{Bands, GraphNames, ImageGraph, push};
 pub use lots::{LotCounts, LotSums, Refused, play_lots};
+/// The name of a module, as [`graph_names!`] writes the module of a program's nodes: taken here, so
+/// that a program that writes the macro needs no path of its own to it.
+pub use t3dd_base::ModuleName;
 /// The topology of the machine, read on it: that of every measured program of the scheduler
 /// (`bench/timed-tasks`).
 pub use timed_tasks::machine;
@@ -28,7 +31,6 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::ModuleName;
 use t3dd_gpu::{
     DeviceOptions, GpuDevice, GpuError, GpuPoolSettings, NativeEncodeTask, PassHeader,
     PassRecorder, PassRegion, SubmitTask,
@@ -37,6 +39,14 @@ use t3dd_tasks::{
     Choice, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSlot, NodeKind, NodeSpec, PlanInput,
     RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault, WorkPlan,
 };
+
+// The word the commands of the benches check their settings with (`bench_runner::WORD_BYTES`)
+// is the word of a fill and of a copy of the crate this program is built against: a measured
+// program that would not hold it does not compile.
+const _: () = assert!(
+    bench_runner::WORD_BYTES == t3dd_gpu::FILL_ALIGN,
+    "bench_runner::WORD_BYTES differs from t3dd_gpu::FILL_ALIGN"
+);
 
 /// Fixed (structure): one plan and one submission per image: the graph runs each node once.
 pub const ONE_PER_IMAGE: u64 = 1;

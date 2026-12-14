@@ -258,7 +258,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     )?;
     let topology = topology();
     let (readers, readers_from) = readers_in(setting_text(READERS)?.as_deref(), topology.fastest)?;
-    let least_passes = if trial { 1 } else { LEAST_PASSES };
+    let least_passes = bench_runner::least_in(trial, LEAST_PASSES);
     let passes = whole_setting(
         "T3DD_PREP_REGLAGES_LECTURE_PASSES",
         DEFAULT_PASSES,

@@ -328,16 +328,10 @@ fn read_level_ratio(durations: &mut [f64], tick: Option<f64>) -> (Option<f64>, V
             }),
         );
     }
-    // The first quartile, the median and the third quartile of a group.
-    let quartiles = |group: &[f64]| {
-        [
-            quantile(group, 0.25),
-            quantile(group, 0.5),
-            quantile(group, 0.75),
-        ]
-    };
-    let ([fast_q1, fast_median, fast_q3], [slow_q1, slow_median, slow_q3]) =
-        (quartiles(faster), quartiles(slower));
+    let ((fast_q1, fast_median, fast_q3), (slow_q1, slow_median, slow_q3)) = (
+        bench_runner::quartiles(faster),
+        bench_runner::quartiles(slower),
+    );
     let gap = noise_gap(
         (fast_median, fast_q3 - fast_q1),
         (slow_median, slow_q3 - slow_q1),
@@ -837,10 +831,7 @@ fn measure_starts(
 /// The median and the interquartile range of `values` (sorted here).
 fn median_and_range(values: &mut [f64]) -> (f64, f64) {
     values.sort_by(f64::total_cmp);
-    (
-        quantile(values, 0.5),
-        quantile(values, 0.75) - quantile(values, 0.25),
-    )
+    bench_runner::median_iqr(values)
 }
 
 /// The long measure, `long` (its two medians and its ratio), against the starts that measured,

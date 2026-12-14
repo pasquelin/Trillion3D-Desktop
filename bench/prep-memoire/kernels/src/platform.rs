@@ -158,7 +158,7 @@ pub fn kinds(file: &Path) -> Result<Kinds, String> {
             stderr.lines().next().unwrap_or("")
         ));
     }
-    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let text = std::fs::read_to_string(file).map_err(bench_runner::io_failed_on(file))?;
     let json: Value = serde_json::from_str(&text).map_err(|e| format!("footprint: {e}"))?;
     kinds_of(&json, pid)
 }

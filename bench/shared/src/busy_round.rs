@@ -23,7 +23,7 @@ fn busy_round(x: u64) -> u64 {
 /// read often enough to matter.
 pub const ROUNDS_PER_LOOK: u32 = 4096;
 
-/// [`ROUNDS_PER_LOOK`] rounds of [`busy_round`] from `x`, the result kept from the compiler: the
+/// [`ROUNDS_PER_LOOK`] rounds of `busy_round` from `x`, the result kept from the compiler: the
 /// stretch a load thread runs between two looks at its stop flag or at the clock.
 #[inline]
 pub fn busy_rounds(mut x: u64) -> u64 {

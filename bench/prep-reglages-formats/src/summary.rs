@@ -56,14 +56,10 @@ pub fn statistics(samples: &[f64]) -> Value {
     }
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let (q1, median, q3) = (
-        quantile(&sorted, 0.25),
-        quantile(&sorted, 0.5),
-        quantile(&sorted, 0.75),
-    );
+    let (q1, median, q3) = bench_runner::quartiles(&sorted);
     json!({
         "median": median,
-        "p95": quantile(&sorted, 0.95),
+        "p95": quantile(&sorted, bench_runner::P95),
         "q1": q1,
         "q3": q3,
         "iqr": q3 - q1,
@@ -105,11 +101,9 @@ pub fn compare(build: &str, result: &Value) -> Vec<Value> {
                 && c["form"] == a["form"]
         }) {
             let (sa, sb) = (&a["ns_per_pass"], &b["ns_per_pass"]);
-            let (Some(ma), Some(mb), Some(ia), Some(ib)) = (
-                sa["median"].as_f64(),
-                sb["median"].as_f64(),
-                sa["iqr"].as_f64(),
-                sb["iqr"].as_f64(),
+            let (Some((ma, ia)), Some((mb, ib))) = (
+                bench_runner::written_median_iqr(sa),
+                bench_runner::written_median_iqr(sb),
             ) else {
                 continue;
             };

@@ -27,6 +27,7 @@
 mod cases;
 mod data;
 mod exact;
+mod group;
 mod kernel;
 mod model;
 
@@ -38,10 +39,6 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-
-/// The widest group of elements a structure-of-arrays loop takes at once: every size is a
-/// multiple of it, and holds at least two groups.
-const WIDEST_GROUP: usize = 8;
 
 struct Params {
     variant: String,
@@ -84,15 +81,14 @@ fn params() -> Result<Option<Params>, String> {
     let mut sizes = line.counts("--sizes")?;
     sizes.sort_unstable();
     sizes.dedup();
+    // A count of elements, a `usize`: never past 64 bits, the conversion drops nothing.
     if sizes.is_empty()
         || sizes
             .iter()
-            .any(|n| *n < 2 * WIDEST_GROUP || n % WIDEST_GROUP != 0)
+            .map(|&n| n as u64)
+            .any(|n| n < 2 * group::WIDEST_GROUP || n % group::WIDEST_GROUP != 0)
     {
-        return Err(format!(
-            "every size must be a multiple of {WIDEST_GROUP}, at least {}",
-            2 * WIDEST_GROUP
-        ));
+        return Err(group::sizes_rule());
     }
     let samples = line.count("--samples")?;
     let sample_ms = line.whole("--sample-ms")?;

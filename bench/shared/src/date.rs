@@ -13,7 +13,7 @@ use crate::Stop;
 /// not.
 pub const SECONDS_PER_DAY: u64 = 86_400;
 /// Fixed (math): seconds in an hour.
-const SECONDS_PER_HOUR: u64 = 3_600;
+pub const SECONDS_PER_HOUR: u64 = 3_600;
 /// Fixed (math): seconds in a minute.
 pub const SECONDS_PER_MINUTE: u64 = 60;
 

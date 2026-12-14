@@ -195,7 +195,7 @@ fn relay_error_output(from: impl Read) -> Vec<String> {
 
 impl PrepReading {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::settings_read_before(&self.settings)
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
     }
 
     /// Runs one launch of the timed program, for `readers` readers; its summary. What the program
@@ -252,7 +252,7 @@ impl Bench for PrepReading {
         // for. A line wider than the alignment needs the build's word (`--describe`), below.
         line_read(&s.topology.cache_line).map_err(Stop::Usage)?;
         OUTPUT.name(&s.variant_parts());
-        let written = self.built.with_build_environment(s.written())?;
+        let written = TimedBuild::with_build_environment(s.written())?;
         self.settings = Some(s);
         Ok(written)
     }

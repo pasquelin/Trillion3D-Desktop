@@ -97,11 +97,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
 
     let all = parts::read()?;
     let part = &all.played;
-    let Counts {
-        lots,
-        warmup_lots,
-        executions,
-    } = Counts::read(&FRAME, (DEFAULT_LOTS, DEFAULT_WARMUP_LOTS), trial)?;
+    let counts = Counts::read(&FRAME, (DEFAULT_LOTS, DEFAULT_WARMUP_LOTS), trial)?;
     let pump_budget_ns = whole_setting(PUMP_BUDGET_NS, DEFAULT_PUMP_BUDGET_NS, 1)?;
     let cycle_mhz = whole_setting(CYCLE_MHZ, DEFAULT_CYCLE_MHZ, 1)?;
     let cycle = cycle_provenance(
@@ -155,26 +151,19 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         trial,
     )?;
     let mut differing = part.differing.clone();
-    differing.extend(pair::differing(&[
-        ("lots", lots, DEFAULT_LOTS),
-        ("warmup", warmup_lots, DEFAULT_WARMUP_LOTS),
-        ("executions", executions, pair::DEFAULT_EXECUTIONS),
-    ]));
+    differing.extend(pair::differing(&counts.differing()));
     let variant = pair::variant_parts(part.all_paths, &part.paths, &differing, same_crate);
     let mut params = part.params.clone();
     // The part as the result names it, and the part of the measured program that plays it, apart:
     // `task-end` plays the chain of `retake`.
     params["part"] = json!(part.part.name());
     params[PROGRAM_PART] = json!(part.part.timed());
-    params["lots"] = json!(lots);
-    params["warmup_lots"] = json!(warmup_lots);
+    counts.write_params(&mut params);
     params["pump_budget_ns"] = json!(pump_budget_ns);
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
     let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
-    by_variable[LOTS] = json!(lots);
-    by_variable[WARMUP_LOTS] = json!(warmup_lots);
-    by_variable[EXECUTIONS] = json!(executions);
+    counts.write_by_variable(&FRAME, &mut by_variable);
     by_variable[PUMP_BUDGET_NS] = json!(pump_budget_ns);
     by_variable[CYCLE_MHZ] = json!(cycle_mhz);
     for (variable, value) in &all.by_variable {
@@ -183,12 +172,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let control = session.control(&FRAME, control_named.as_deref(), &by_variable)?;
     let mut defaults = all.defaults.clone();
     defaults["mainline"] = json!(pair::DEFAULT_MAINLINE);
-    defaults["lots"] = json!(DEFAULT_LOTS);
-    defaults["warmup_lots"] = json!(DEFAULT_WARMUP_LOTS);
-    defaults["executions"] = json!(pair::DEFAULT_EXECUTIONS);
+    counts.write_defaults(&mut defaults);
     defaults["pump_budget_ns"] = json!(DEFAULT_PUMP_BUDGET_NS);
     defaults["cycle_mhz"] = json!(DEFAULT_CYCLE_MHZ);
-    let mut written = session.written(&FRAME, &control, &by_variable, executions);
+    let mut written = session.written(&FRAME, &control, &by_variable, counts.executions);
     written["part"] = json!(part.part.name());
     written["params"] = params.clone();
     written["cycle_mhz"] = json!(cycle_mhz);
@@ -198,7 +185,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     Ok(Settings {
         common: PairSettings {
             session,
-            executions,
+            executions: counts.executions,
             paths: part.paths.clone(),
             params,
             control,

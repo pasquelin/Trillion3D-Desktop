@@ -105,13 +105,10 @@ mod platform {
     use super::Pressure;
     use std::path::Path;
 
-    /// Where Linux mounts its folder of devices.
-    const DEVICES_ROOT: &str = "/sys";
-
     pub(super) type Started = Pressure;
 
     pub(super) fn start() -> Started {
-        super::sysfs::pressure_under(Path::new(DEVICES_ROOT))
+        super::sysfs::pressure_under(Path::new(crate::DEVICES_ROOT))
     }
 
     pub(super) fn finish(read: Started) -> Pressure {

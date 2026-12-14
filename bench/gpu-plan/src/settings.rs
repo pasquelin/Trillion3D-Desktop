@@ -76,12 +76,6 @@ fn paths_of(shapes: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Refuses parts that do not divide the bands, or more busy threads than units
-/// (`bench_runner::pair::parts_fit`).
-fn parts_fit(bands: u64, parts: u64, units: u64) -> Result<(), Stop> {
-    pair::parts_fit((BANDS, bands), (PARTS, parts), units)
-}
-
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
 /// measure.
 pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
@@ -94,7 +88,7 @@ pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
         .collect();
     let bands = whole_setting(BANDS, DEFAULT_BANDS, pair::LEAST_BANDS)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, pair::LEAST_PARTS)?;
-    parts_fit(bands, parts, pair::units().unwrap_or(u64::MAX))?;
+    pair::parts_fit((BANDS, bands), (PARTS, parts))?;
     let images = whole_setting(IMAGES, DEFAULT_IMAGES, pair::LEAST_IMAGES)?;
     let counts = Counts::read(&FRAME, (DEFAULT_LOTS, DEFAULT_WARMUP_LOTS), trial)?;
     let wait_limit_ms = whole_setting(
@@ -105,28 +99,26 @@ pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
     let control_named = setting_text(CONTROL)?;
 
     let same_crate = session.same_crate();
+    let mut differing = pair::differing(&[
+        ("bands", bands, DEFAULT_BANDS),
+        ("parts", parts, DEFAULT_PARTS),
+        ("images", images, DEFAULT_IMAGES),
+    ]);
+    differing.extend(pair::differing(&counts.differing()));
     let variant = pair::variant_parts(
         shapes.len() == SHAPE_NAMES.len(),
         &shapes,
-        &pair::differing(&[
-            ("bands", bands, DEFAULT_BANDS),
-            ("parts", parts, DEFAULT_PARTS),
-            ("images", images, DEFAULT_IMAGES),
-            ("lots", counts.lots, DEFAULT_LOTS),
-            ("warmup", counts.warmup_lots, DEFAULT_WARMUP_LOTS),
-            ("executions", counts.executions, pair::DEFAULT_EXECUTIONS),
-        ]),
+        &differing,
         same_crate,
     );
-    let params = json!({
+    let mut params = json!({
         "shapes": shapes,
         "bands": bands,
         "parts": parts,
         "images": images,
-        "lots": counts.lots,
-        "warmup_lots": counts.warmup_lots,
-        "wait_limit_ms": wait_limit_ms,
     });
+    counts.write_params(&mut params);
+    params["wait_limit_ms"] = json!(wait_limit_ms);
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
     let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
@@ -134,24 +126,21 @@ pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
     by_variable[BANDS] = json!(bands);
     by_variable[PARTS] = json!(parts);
     by_variable[IMAGES] = json!(images);
-    by_variable[LOTS] = json!(counts.lots);
-    by_variable[WARMUP_LOTS] = json!(counts.warmup_lots);
-    by_variable[EXECUTIONS] = json!(counts.executions);
+    counts.write_by_variable(&FRAME, &mut by_variable);
     by_variable[WAIT_LIMIT_MS] = json!(wait_limit_ms);
     let control = session.control(&FRAME, control_named.as_deref(), &by_variable)?;
     let mut written = session.written(&FRAME, &control, &by_variable, counts.executions);
     written["params"] = params.clone();
-    written["defaults"] = json!({
+    let mut defaults = json!({
         "mainline": pair::DEFAULT_MAINLINE,
         "shapes": SHAPE_NAMES,
         "bands": DEFAULT_BANDS,
         "parts": DEFAULT_PARTS,
         "images": DEFAULT_IMAGES,
-        "lots": DEFAULT_LOTS,
-        "warmup_lots": DEFAULT_WARMUP_LOTS,
-        "executions": pair::DEFAULT_EXECUTIONS,
-        "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
     });
+    counts.write_defaults(&mut defaults);
+    defaults["wait_limit_ms"] = json!(DEFAULT_WAIT_LIMIT_MS);
+    written["defaults"] = defaults;
     Ok(PairSettings {
         session,
         executions: counts.executions,

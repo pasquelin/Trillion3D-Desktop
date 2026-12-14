@@ -488,7 +488,7 @@ fn rank_tables(inputs: &Inputs, p: &Params) -> Result<Map<String, Value>, Stop> 
 impl PrepCommandesRecherche {
     fn ready(&self) -> Result<(&Params, &Inputs), Stop> {
         Ok((
-            bench_runner::settings_read_before(&self.params)?,
+            bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)?,
             bench_runner::read_before(&self.inputs, "the inputs")?,
         ))
     }
@@ -729,7 +729,7 @@ impl Bench for PrepCommandesRecherche {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = bench_runner::cpu_level_read_before(&self.level)?;
+        let level = prep_commandes_common::Level::read_before(&self.level)?;
         self.toolchain = level.cpu.toolchain()?;
         self.builds = vec![TIMED.run(context, level)?];
         Ok(())

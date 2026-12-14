@@ -20,9 +20,9 @@ const MEASURED_CRATES: &[&str] = &[
     "crates/t3dd_metal_bridge",
 ];
 /// The measured program, relative to the root.
-const TIMED: &str = "bench/gpu-encodage-copies/timed";
+const TIMED: &str = bench_runner::timed_folder!("timed");
 /// The measured program, as `ps` names it.
-pub const TIMED_PROGRAM: &str = "gpu-encodage-copies-timed";
+pub const TIMED_PROGRAM: &str = bench_runner::timed_program_name!("timed");
 
 /// The frame of the two builds of this bench.
 pub static FRAME: Frame = Frame {
@@ -63,7 +63,7 @@ mod tests {
     }
 
     /// Every crate the frame puts back is built into the measured program: its lock file holds
-    /// each; and the frame names the program's folder.
+    /// each.
     #[test]
     fn the_measured_program_holds_every_crate_put_back() {
         let lock = include_str!("../timed/Cargo.lock");
@@ -71,6 +71,5 @@ mod tests {
             let name = dir.rsplit('/').next().unwrap_or(dir);
             assert!(lock.contains(&format!("name = \"{name}\"")), "{name}");
         }
-        assert!(TIMED.ends_with(&format!("{}/timed", FRAME.bench)));
     }
 }

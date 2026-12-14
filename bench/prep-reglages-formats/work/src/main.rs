@@ -361,7 +361,7 @@ fn loads(s: &Settings, folder: &Path) -> Result<Value, String> {
     for format in Format::ALL {
         let path = folder.join(format!("{}.{}", load.name, format.name()));
         let text = write_text(&load, format).text;
-        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(&path, &text).map_err(bench_runner::io_failed_on(&path))?;
         files.insert(format.name().to_owned(), json!(text.len()));
     }
     Ok(json!({ "load": load.name, "values": load.values(), "bytes": files }))

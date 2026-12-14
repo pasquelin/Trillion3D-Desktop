@@ -98,7 +98,7 @@ fn main() -> ExitCode {
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
-    let least = if trial { 1 } else { 100 };
+    let least = bench_runner::least_in(trial, bench_runner::LEAST_P99_SAMPLES);
     let runs = whole_setting("T3DD_PREP_MCP_LISTE_RUNS", 3, 1)?;
     let requests = whole_setting("T3DD_PREP_MCP_LISTE_REQUESTS", 1000, least)?;
     if runs > requests {
@@ -169,7 +169,7 @@ fn order_warning(runs: u64, servers: usize) -> Option<String> {
 
 impl PrepCommandesMcpListe {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::settings_read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 }
 
@@ -227,7 +227,7 @@ impl Bench for PrepCommandesMcpListe {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = bench_runner::cpu_level_read_before(&self.level)?;
+        let level = common::Level::read_before(&self.level)?;
         self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
@@ -500,7 +500,6 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn params(kinds: &[&str]) -> Params {
         Params {
@@ -516,10 +515,7 @@ mod tests {
             runs: 1,
             alloc_requests: 1,
             seed: 0,
-            ground: common::Ground {
-                temporary: PathBuf::from("/tmp"),
-                recorded: Map::new(),
-            },
+            ground: common::Ground::for_tests(),
         }
     }
 

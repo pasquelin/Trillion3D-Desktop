@@ -42,9 +42,7 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
-use bench_runner::{
-    Bench, Context, Gap, Stop, VariantOutput, noise_rule_text, setting_text, whole_setting,
-};
+use bench_runner::{Bench, Context, Gap, Stop, VariantOutput, noise_rule_text, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, list_setting, metric,
     numbers_setting,
@@ -160,20 +158,8 @@ fn refuse_removed_setting(set: bool) -> Result<(), Stop> {
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     refuse_removed_setting(std::env::var_os(REMOVED_CHECK_SETTING).is_some())?;
-    let least = if trial { 1 } else { 100 };
-    let load_threads = match setting_text("T3DD_PREP_SOCKET_LOAD_THREADS")?.as_deref() {
-        None | Some(bench_runner::DERIVED) => None,
-        Some(text) => Some(
-            text.parse::<u64>()
-                .ok()
-                .filter(|n| *n >= 1)
-                .ok_or_else(|| {
-                    Stop::Usage(format!(
-                        "T3DD_PREP_SOCKET_LOAD_THREADS: 'auto' or a whole number, not '{text}'"
-                    ))
-                })?,
-        ),
-    };
+    let least = bench_runner::least_in(trial, bench_runner::LEAST_P99_SAMPLES);
+    let load_threads = bench_runner::derived_or_whole("T3DD_PREP_SOCKET_LOAD_THREADS")?;
     let max_connections = whole_setting("T3DD_PREP_SOCKET_MAX_CONNECTIONS", 4, 1)?;
     let clients = numbers_setting("T3DD_PREP_SOCKET_CLIENTS", "1,4", 1, EmptyList::Refused)?;
     if clients.iter().any(|c| *c > max_connections) {
@@ -218,8 +204,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_SOCKET_RUNS must not exceed the round trips".into(),
         ));
     }
-    let ground = common::Ground::read(root)?;
-    common::socket_room(&ground.temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
+    let temporary = common::temporary_folder(root)?;
+    common::socket_room(&temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
     Ok(Params {
         forms: list_setting(
             "T3DD_PREP_SOCKET_FORMS",
@@ -252,13 +238,13 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         runs,
         seed: whole_setting("T3DD_PREP_SOCKET_SEED", 20_261_117, 0)?,
         rate_hz: whole_setting(common::SIM_RATE_SETTING, common::DEFAULT_SIM_RATE_HZ, 1)?,
-        ground,
+        ground: common::Ground::with_environment(temporary)?,
     })
 }
 
 impl PrepCommandesSocket {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::settings_read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 }
 
@@ -303,7 +289,7 @@ impl Bench for PrepCommandesSocket {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = bench_runner::cpu_level_read_before(&self.level)?;
+        let level = common::Level::read_before(&self.level)?;
         self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
@@ -702,8 +688,6 @@ fn form_comparisons(series: &[Value], p: &Params) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Map;
-    use std::path::PathBuf;
 
     fn series(id: &str, p50: f64, p99: f64, iqr: f64) -> Value {
         json!({ "id": id, "metrics": { "round_trip_ns": { "p50": p50, "p99": p99, "iqr": iqr } } })
@@ -732,10 +716,7 @@ mod tests {
             runs: 1,
             seed: 0,
             rate_hz: 120,
-            ground: common::Ground {
-                temporary: PathBuf::from("/tmp"),
-                recorded: Map::new(),
-            },
+            ground: common::Ground::for_tests(),
         }
     }
 

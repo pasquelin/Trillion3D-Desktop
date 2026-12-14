@@ -38,7 +38,7 @@ use std::process::{Command, ExitCode};
 
 /// The folder and the program of `TIMED_PROGRAM`, and the build folder of its WebAssembly build.
 const TIMED: &str = TIMED_PROGRAM.folder;
-const WASM_BUILD_FOLDER: &str = "target/bench/prep-pistes-timed-wasm";
+const WASM_BUILD_FOLDER: &str = concat!(bench_runner::timed_build_folder!("timed"), "-wasm");
 const PROGRAM: &str = TIMED_PROGRAM.program;
 /// The architecture a WebAssembly build says it was compiled for.
 const WASM_ARCH: &str = "wasm32";
@@ -225,20 +225,15 @@ fn period_ns(rate: &str) -> f64 {
 
 impl PrepPistes {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::settings_read_before(&self.settings)
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
     }
 
     /// Runs `part` of the native build with `params`; its output in the raw folder under `part`.
     fn run_part(&self, context: &Context, part: &str, params: &Value) -> Result<Value, Stop> {
         let output = context.raw.join(format!("{part}.json"));
-        let status = Command::new(TIMED_PROGRAM.program_path(&context.root))
-            .args([
-                bench_runner::PART_OPTION,
-                part,
-                bench_runner::PARAMS,
-                &params.to_string(),
-                bench_runner::OUTPUT_OPTION,
-            ])
+        let status = TIMED_PROGRAM
+            .part_command(&context.root, part, params)
+            .arg(bench_runner::OUTPUT_OPTION)
             .arg(&output)
             .status()
             .map_err(bench_runner::not_run(PROGRAM))?;
@@ -299,7 +294,7 @@ impl Bench for PrepPistes {
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
         OUTPUT.name(&s.variant_parts());
-        let written = self.built.with_build_environment(s.written())?;
+        let written = TimedBuild::with_build_environment(s.written())?;
         self.settings = Some(s);
         Ok(written)
     }

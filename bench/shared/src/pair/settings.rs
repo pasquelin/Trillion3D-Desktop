@@ -19,15 +19,15 @@ pub const DEFAULT_EXECUTIONS: u64 = 10;
 /// Setting bound (bench.*.lots): the lots kept in a launch of every bench of two builds, 100 lots kept at least
 /// in a launch of a measure, a bound of structure: the 99th percentile is read in each launch, and
 /// a lot at least must lie past it.
-const LEAST_LOTS: u64 = 100;
+pub(crate) const LEAST_LOTS: u64 = crate::LEAST_P99_SAMPLES;
 /// Setting bound (bench.*.executions): the launches of each build of every bench of two builds, four launches at least
 /// of each build in a measure, a bound of structure: the 99th percentiles of the launches are
 /// compared by their median and their interquartile range, whose quartiles fall between distinct
 /// values only from four of them.
-const LEAST_EXECUTIONS: u64 = 4;
+pub(crate) const LEAST_EXECUTIONS: u64 = 4;
 /// Setting bound (bench.*.warmup_lots): the lots of warm-up of every bench of two builds, one lot at least set aside in
 /// a measure; none in a trial.
-const LEAST_WARMUP_LOTS: u64 = 1;
+pub(crate) const LEAST_WARMUP_LOTS: u64 = 1;
 /// Setting bound (bench.*.bands): the bands of an image of a bench of `t3dd_gpu`, one band at least.
 pub const LEAST_BANDS: u64 = 1;
 /// Setting bound (bench.*.parts): the parts an image of a bench of `t3dd_gpu` is encoded in, one part at least.
@@ -59,7 +59,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// The session of a run of `frame`: the head, the reference and the mainline ([`revisions`]),
+    /// The session of a run of `frame`: the head, the reference and the mainline (`revisions`),
     /// the bench's own folder in the folder `frame.work` gives (`crate::bench_folder`), and the
     /// bench's commit, read in that order.
     pub fn open(frame: &Frame, root: &Path) -> Result<Self, Stop> {
@@ -93,7 +93,7 @@ impl Session {
         })
     }
 
-    /// The control of this run of `frame` ([`super::control::of_the_run`]): this run when its two
+    /// The control of this run of `frame` (`of_the_run`): this run when its two
     /// builds hold the same crates, else the file `control_named` read and judged against the
     /// settings `by_variable`.
     pub fn control(
@@ -136,7 +136,9 @@ impl Session {
 }
 
 /// The counts of a run of a bench of two builds: the lots kept in a launch, the lots of warm-up
-/// set aside and the launches of each build.
+/// set aside and the launches of each build; with the bench's defaults of the first two, so that
+/// the three are written by their variable, in the settings of the measured program, in the
+/// defaults and in the name of a variant by these counts alone, the same way for every bench.
 #[derive(Clone, Copy, Debug)]
 pub struct Counts {
     /// The lots kept in a launch, for each path.
@@ -145,12 +147,16 @@ pub struct Counts {
     pub warmup_lots: u64,
     /// The launches of each build.
     pub executions: u64,
+    /// The bench's default of the lots kept in a launch.
+    default_lots: u64,
+    /// The bench's default of the lots of warm-up.
+    default_warmup_lots: u64,
 }
 
 impl Counts {
     /// The counts of a run of `frame`, their defaults when unset (`default_lots`,
     /// `default_warmup_lots`, and [`DEFAULT_EXECUTIONS`]), read in that order: the lots and the
-    /// launches bounded by [`enough_for_a_tail`] alone, with their true bound; a lot of warm-up at
+    /// launches bounded by `enough_for_a_tail` alone, with their true bound; a lot of warm-up at
     /// least in a measure, none needed in a trial.
     pub fn read(
         frame: &Frame,
@@ -166,8 +172,62 @@ impl Counts {
             lots,
             warmup_lots,
             executions,
+            default_lots,
+            default_warmup_lots,
         })
     }
+
+    /// The three counts as [`differing`] reads them, each `(name, value, default)`: `lots`,
+    /// `warmup`, `executions`, in that order.
+    pub fn differing(&self) -> [(&'static str, u64, u64); COUNTS] {
+        [
+            ("lots", self.lots, self.default_lots),
+            ("warmup", self.warmup_lots, self.default_warmup_lots),
+            ("executions", self.executions, DEFAULT_EXECUTIONS),
+        ]
+    }
+
+    /// Adds the three counts to `by_variable`, each under its variable of `frame`, after what it
+    /// holds.
+    pub fn write_by_variable(&self, frame: &Frame, by_variable: &mut Value) {
+        by_variable[frame.lots] = json!(self.lots);
+        by_variable[frame.warmup_lots] = json!(self.warmup_lots);
+        by_variable[frame.executions] = json!(self.executions);
+    }
+
+    /// Adds the lots and the lots of warm-up to `params`, the settings of the measured program,
+    /// after what it holds: `lots`, `warmup_lots`, which the program reads back by [`read_lots`].
+    pub fn write_params(&self, params: &mut Value) {
+        params[LOTS_KEY] = json!(self.lots);
+        params[WARMUP_LOTS_KEY] = json!(self.warmup_lots);
+    }
+
+    /// Adds the defaults of the three counts to `defaults`, after what it holds: `lots`,
+    /// `warmup_lots`, `executions`.
+    pub fn write_defaults(&self, defaults: &mut Value) {
+        defaults[LOTS_KEY] = json!(self.default_lots);
+        defaults[WARMUP_LOTS_KEY] = json!(self.default_warmup_lots);
+        defaults["executions"] = json!(DEFAULT_EXECUTIONS);
+    }
+}
+
+/// Fixed (structure): the counts of a run: the lots kept, the lots of warm-up, the launches.
+const COUNTS: usize = 3;
+/// Fixed (format): the key of the lots kept in the settings of a measured program and in the
+/// defaults of a result.
+const LOTS_KEY: &str = "lots";
+/// Fixed (format): the key of the lots of warm-up, the same way.
+const WARMUP_LOTS_KEY: &str = "warmup_lots";
+
+/// The lots kept and the lots of warm-up a measured program reads from its settings `params`, in
+/// that order, as [`Counts::write_params`] writes them: the one reading of them for every measured
+/// program of a bench of two builds.
+///
+/// # Errors
+///
+/// A count absent from `params`, or not a whole number.
+pub fn read_lots(params: &crate::ParamsReader) -> Result<(u64, u64), String> {
+    Ok((params.whole(LOTS_KEY)?, params.whole(WARMUP_LOTS_KEY)?))
 }
 
 /// A revision named, and the commit it is.
@@ -306,12 +366,18 @@ pub(crate) fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), St
 pub const PROGRAM_THREADS: u64 = 1;
 
 /// Refuses, for a bench whose image is shared in parts, parts that do not divide the bands, or
-/// more busy threads — the parts and the thread of the measured program — than `units`, the units
-/// the system lets this process run on: the plan shares equal bands in as many blocks as parts
-/// only when they divide them, and a thread that waits for a core measures the system (DEC-148:
-/// the units read, never assumed). Each count is given with the variable that sets it. The
-/// measured program checks the units again on the topology it reads at each launch.
-pub fn parts_fit(
+/// more busy threads — the parts and the thread of the measured program — than the units the
+/// system lets this process run on ([`units`], read here; the check of the units passed over when
+/// the system does not say them): the plan shares equal bands in as many blocks as parts only when
+/// they divide them, and a thread that waits for a core measures the system (DEC-148: the units
+/// read, never assumed). Each count is given with the variable that sets it. The measured program
+/// checks the units again on the topology it reads at each launch.
+pub fn parts_fit(bands: (&str, u64), parts: (&str, u64)) -> Result<(), Stop> {
+    parts_fit_in(bands, parts, units().unwrap_or(u64::MAX))
+}
+
+/// [`parts_fit`] on `units` units.
+fn parts_fit_in(
     (bands_name, bands): (&str, u64),
     (parts_name, parts): (&str, u64),
     units: u64,
@@ -343,8 +409,6 @@ pub fn units() -> Option<u64> {
 /// Fixed (structure): the least a count of lots or of launches is read with before
 /// [`enough_for_a_tail`], which checks it with its true bound, refusing a lesser one once.
 const CHECKED_BY_THE_TAIL: u64 = 0;
-/// Fixed (structure): the least lots and launches of a trial: one of each proves the bench runs.
-const LEAST_IN_A_TRIAL: u64 = 1;
 
 /// Refuses, in a measure of `frame`, fewer lots kept in a launch than [`LEAST_LOTS`] or fewer
 /// launches of each build than [`LEAST_EXECUTIONS`]: under them, the 99th percentile of a launch,
@@ -357,11 +421,9 @@ fn enough_for_a_tail(
     trial: bool,
 ) -> Result<(), Stop> {
     // A trial lowers both to one lot and one launch: it proves the bench runs.
-    let (least_lots, least_executions, what) = if trial {
-        (LEAST_IN_A_TRIAL, LEAST_IN_A_TRIAL, "a trial")
-    } else {
-        (LEAST_LOTS, LEAST_EXECUTIONS, "a measure")
-    };
+    let least_lots = crate::least_in(trial, LEAST_LOTS);
+    let least_executions = crate::least_in(trial, LEAST_EXECUTIONS);
+    let what = if trial { "a trial" } else { "a measure" };
     if lots < least_lots {
         return Err(Stop::Usage(format!(
             "{} must be at least {least_lots} in {what}, not {lots}: the 99th percentile of a \
@@ -409,7 +471,7 @@ mod tests {
     /// Parts that do not divide the bands, none, or more busy threads than units are refused.
     #[test]
     fn parts_that_do_not_fit_are_refused() {
-        let fit = |bands, parts, units| parts_fit(("B", bands), ("P", parts), units);
+        let fit = |bands, parts, units| parts_fit_in(("B", bands), ("P", parts), units);
         assert!(fit(64, 8, 12).is_ok());
         assert!(matches!(fit(64, 7, 12), Err(Stop::Usage(_))));
         assert!(matches!(fit(64, 0, 12), Err(Stop::Usage(_))));

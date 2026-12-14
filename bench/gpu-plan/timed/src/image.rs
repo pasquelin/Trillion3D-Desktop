@@ -95,9 +95,7 @@ struct Setup {
     shapes: Vec<Shape>,
     bands: u32,
     parts: u32,
-    images: u64,
-    lots: u64,
-    warmup_lots: u64,
+    counts: LotCounts,
     wait_limit: NanoDuration,
     clock_step_changes: u64,
 }
@@ -108,21 +106,25 @@ impl Setup {
         for name in params.texts("shapes")? {
             shapes.push(Shape::named(&name).ok_or_else(|| bench_runner::unknown("shape", &name))?);
         }
+        let bands = params.whole_u32("bands")?;
+        let parts = params.whole_u32("parts")?;
         let setup = Setup {
             // In the order of `Shape::ALL`, each once.
             shapes: Shape::ALL
                 .into_iter()
                 .filter(|s| shapes.contains(s))
                 .collect(),
-            bands: params.whole_u32("bands")?,
-            parts: params.whole_u32("parts")?,
-            images: params.whole("images")?,
-            lots: params.whole("lots")?,
-            warmup_lots: params.whole("warmup_lots")?,
+            bands,
+            parts,
+            counts: LotCounts::read(params, parts)?,
             wait_limit: NanoDuration(params.millis_as_nanos("wait_limit_ms")?),
             clock_step_changes: params.whole("clock_step_changes")?,
         };
-        if setup.shapes.is_empty() || setup.bands == 0 || setup.parts == 0 || setup.images == 0 {
+        if setup.shapes.is_empty()
+            || setup.bands == 0
+            || setup.parts == 0
+            || setup.counts.images == 0
+        {
             return Err("--params: a shape, a band, a part and an image at least".to_owned());
         }
         timed_gpu::parts_divide_bands(setup.parts, setup.bands)?;
@@ -330,7 +332,7 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
     let table = json!({
         "bands": setup.bands,
         "parts_asked": setup.parts,
-        "images_per_lot": setup.images,
+        "images_per_lot": setup.counts.images,
         "image_cases_default": defaults.tapes.pools.image_cases,
         "image_cases_opened": options.tapes.pools.image_cases,
         "max_per_queue_default": defaults.tapes.pools.max_per_queue,
@@ -359,13 +361,7 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
 /// is 0, so the plan shares the bands of the main queue in as many blocks as parts.
 fn lots(stage: &mut Stage, setup: &Setup) -> Result<Lots, String> {
     let mut out = Lots::default();
-    let counts = LotCounts {
-        images: setup.images,
-        warmup_lots: setup.warmup_lots,
-        lots: setup.lots,
-        blocks: u64::from(setup.parts),
-    };
-    out.refused = play_lots(&mut || stage.image(), &counts, &mut out)?;
+    out.refused = play_lots(&mut || stage.image(), &setup.counts, &mut out)?;
     Ok(out)
 }
 
@@ -412,7 +408,7 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
     let mut paths = Vec::new();
     for &shape in &setup.shapes {
         let played = play(shape, &setup, &topology)?;
-        paths.extend(played.written(setup.images));
+        paths.extend(played.written(setup.counts.images));
     }
     let step = bench_runner::clock_step_or_refusal(setup.clock_step_changes)?;
     for path in &mut paths {

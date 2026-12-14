@@ -172,11 +172,8 @@ mod platform {
     use super::CoreLevels;
     use std::path::Path;
 
-    /// Where Linux mounts its folder of devices.
-    const DEVICES_ROOT: &str = "/sys";
-
     pub(super) fn core_levels(same_level_percent: u64) -> CoreLevels {
-        super::sysfs::levels_under(Path::new(DEVICES_ROOT), same_level_percent)
+        super::sysfs::levels_under(Path::new(crate::DEVICES_ROOT), same_level_percent)
     }
 }
 

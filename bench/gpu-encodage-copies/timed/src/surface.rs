@@ -41,8 +41,8 @@ use t3dd_collections::intern;
 use t3dd_gpu::{
     AccessMask, DeviceOptions, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalPath,
     FinalStep, FrameRateRange, GpuDevice, GpuSurface, Layout, MainThreadToken, OutputLastWrite,
-    StageMask, SubresourceRange, SurfaceColorSpace, SurfaceDesc, SurfaceTarget, SurfaceWindow,
-    SyncCut, TextureFormat, TextureId, TimelinePoint,
+    StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget, SurfaceWindow, SyncCut,
+    TextureFormat, TextureId, TimelinePoint,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -64,13 +64,6 @@ const NO_WAIT: NanoDuration = NanoDuration(0);
 /// Fixed (structure): the reading of the clock of a turn around its acquisition and its present,
 /// added to those of its calls of `link_update`.
 const PRESENT_READING: u64 = 1;
-/// Fixed (structure): the first level and layer, the only ones of the output.
-const FIRST_LEVEL: SubresourceRange = SubresourceRange {
-    first_mip: 0,
-    mips: 1,
-    first_layer: 0,
-    layers: 1,
-};
 /// Fixed (format): the final step of the presents: on `copy`, from an output last written as the
 /// destination of a copy, its layout changed so before the first turn, and given back so by each
 /// present.
@@ -229,8 +222,8 @@ impl Presenter {
 
     /// The first turn, the warm-up, then the lots kept.
     fn lots(&mut self, surface: &mut GpuSurface) -> Result<Lots, String> {
-        let (warmup_lots, turns) = (self.setup.warmup_lots, self.setup.turns);
-        let all = warmup_lots.saturating_add(self.setup.lots);
+        let (warmup_lots, turns) = (self.setup.counts.warmup_lots, self.setup.turns);
+        let all = warmup_lots.saturating_add(self.setup.counts.lots);
         let mut out = Lots::default();
         if let Err(why) = self.turn(surface)? {
             out.refused = Some(json!({ "lot": null, "turn": 0, "why": why }));
@@ -350,7 +343,7 @@ impl OnMain {
         device::run_outside(&device, limit, |pass| {
             pass.cuts(&[SyncCut::Layout {
                 texture: output,
-                range: FIRST_LEVEL,
+                range: device::FIRST_LEVEL,
                 from: Layout::Undefined,
                 to: Layout::CopyDestination,
             }]);

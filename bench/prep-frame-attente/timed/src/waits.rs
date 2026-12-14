@@ -552,7 +552,7 @@ fn drift(lateness: &[u64], hz: u64, tick: Option<f64>) -> Value {
     let part = |slice: &[u64]| {
         let mut sorted: Vec<f64> = slice.iter().map(|&x| x as f64).collect();
         sorted.sort_by(f64::total_cmp);
-        stats::median_iqr(&sorted)
+        bench_runner::median_iqr(&sorted)
     };
     let (first, first_iqr) = part(&lateness[..tenth]);
     let (last, last_iqr) = part(&lateness[lateness.len() - tenth..]);

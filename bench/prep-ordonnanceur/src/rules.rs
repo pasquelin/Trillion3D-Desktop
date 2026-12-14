@@ -1422,7 +1422,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             .filter_map(|v| v["value_ns"].as_f64())
             .collect();
         found.sort_by(f64::total_cmp);
-        let median = quantile(&found, 0.5);
+        let (median, iqr) = bench_runner::median_iqr(&found);
         let p10_gap = b1_median.map(|m| {
             values
                 .iter()
@@ -1440,7 +1440,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             "share_using_the_fallback_percentile": fallback as f64 / total.max(1) as f64,
             "value_ns": {
                 "p50": median,
-                "iqr": quantile(&found, 0.75) - quantile(&found, 0.25),
+                "iqr": iqr,
                 "min": found.first(),
                 "max": found.last(),
             },

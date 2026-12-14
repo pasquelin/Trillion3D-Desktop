@@ -130,15 +130,10 @@ fn names(name: &str, default: &[&str], known: &[&'static str]) -> Result<Vec<&'s
 
 /// A count that is `auto` by default: read on the machine.
 fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
-    match setting_text(name)?.as_deref() {
-        None | Some(DERIVED) => Ok((auto, DERIVED.to_owned())),
-        Some(text) => match text.parse::<u64>() {
-            Ok(n) if n >= 1 => Ok((n, "set".to_owned())),
-            _ => Err(Stop::Usage(format!(
-                "{name} must be '{DERIVED}' or a whole number of one at least, not '{text}'"
-            ))),
-        },
-    }
+    Ok(match bench_runner::derived_or_whole(name)? {
+        None => (auto, DERIVED.to_owned()),
+        Some(n) => (n, "set".to_owned()),
+    })
 }
 
 /// `T3DD_PREP_FRAME_B_KEPT_PERCENT` as read, refused past the whole.
@@ -252,7 +247,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             }
         })
         .collect();
-    let least_waits = if trial { 1 } else { LEAST_WAITS };
+    let least_waits = bench_runner::least_in(trial, LEAST_WAITS);
     let conductor_classes = names(
         "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES",
         &DEFAULT_CONDUCTOR_CLASSES,
@@ -279,7 +274,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     });
 
     // Part B.
-    let least_wakes = if trial { 1 } else { LEAST_B_WAKES };
+    let least_wakes = bench_runner::least_in(trial, LEAST_B_WAKES);
     let kept_percent = at_most_whole(whole_setting(
         "T3DD_PREP_FRAME_B_KEPT_PERCENT",
         DEFAULT_B_KEPT_PERCENT,
@@ -361,8 +356,8 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     )?;
     if frame_workers_from == DERIVED {
         frame_workers_from = match performance {
-            Some(_) => "auto: hw.perflevel0.logicalcpu".to_owned(),
-            None => "auto: available parallelism".to_owned(),
+            Some(_) => format!("{DERIVED}: hw.perflevel0.logicalcpu"),
+            None => format!("{DERIVED}: available parallelism"),
         };
     }
     // Q-W7 reads the publication on the frame workers: their count is always measured.
@@ -376,7 +371,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             "T3DD_PREP_FRAME_D_SIZES: {big} is above {LARGEST_D_SIZE}"
         )));
     }
-    let least_samples = if trial { 1 } else { LEAST_D_SAMPLES };
+    let least_samples = bench_runner::least_in(trial, LEAST_D_SAMPLES);
     let samples = whole_setting(
         "T3DD_PREP_FRAME_D_SAMPLES",
         DEFAULT_D_SAMPLES,

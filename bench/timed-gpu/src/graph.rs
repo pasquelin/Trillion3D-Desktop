@@ -46,7 +46,7 @@ pub struct GraphNames {
 macro_rules! graph_names {
     ($module:literal) => {
         $crate::GraphNames {
-            module: ::t3dd_base::ModuleName($module),
+            module: $crate::ModuleName($module),
             graph: concat!($module, ".image"),
             attached: $module,
         }

@@ -33,7 +33,10 @@ mod count;
 // The names of the runs of part A, one file for both.
 #[path = "../probe/src/mixes.rs"]
 mod mixes;
+// The percentiles of a summary, one file for both.
 mod params;
+#[path = "../probe/src/percentiles.rs"]
+mod percentiles;
 mod rules;
 mod weight;
 
@@ -189,7 +192,7 @@ impl PrepOrdonnanceur {
     }
 
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::settings_read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 
     /// Whether the low power mode read in `state` is the one this command measures with; when

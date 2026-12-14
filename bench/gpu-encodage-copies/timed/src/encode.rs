@@ -32,13 +32,12 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use t3dd_gpu::{
     BufferCopy, BufferId, BufferRange, BufferRef, BufferTexels, CommandTape, DeviceOptions,
-    GpuDevice, ImageTape, ImageTapes, Layout, ReadSource, SubresourceRange, SyncCut, TextureCopy,
-    TextureFormat, TextureId, TextureRegion,
+    GpuDevice, ImageTape, ImageTapes, Layout, ReadSource, SyncCut, TextureCopy, TextureFormat,
+    TextureId, TextureRegion,
 };
 use t3dd_topology::CpuTopology;
 use timed_gpu::{
-    Bands, GraphNames, ImageGraph, LotCounts, LotSums, Reading, Refused, options_for, play_lots,
-    push,
+    Bands, GraphNames, ImageGraph, LotSums, Reading, Refused, options_for, play_lots, push,
 };
 
 use crate::device::{self, Maker};
@@ -58,13 +57,6 @@ const CLEARED_WORD: u32 = 0;
 const ONE: u64 = 1;
 /// Fixed (structure): the one case of the ring of the check.
 const ONE_CASE: u32 = 1;
-/// Fixed (structure): the first level and layer, the only ones of the texture of the rows.
-const FIRST_LEVEL: SubresourceRange = SubresourceRange {
-    first_mip: 0,
-    mips: 1,
-    first_layer: 0,
-    layers: 1,
-};
 
 /// The objects of a shape: the source, the destination, and the place and the step of each copy.
 #[derive(Clone, Copy)]
@@ -229,13 +221,7 @@ impl LotSums for Lots {
 /// plan are the parts asked: the parts divide the bands.
 fn lots(stage: &mut Stage<'_>, setup: &Setup) -> Result<Lots, String> {
     let mut out = Lots::default();
-    let counts = LotCounts {
-        images: setup.images,
-        warmup_lots: setup.warmup_lots,
-        lots: setup.lots,
-        blocks: u64::from(setup.parts),
-    };
-    out.refused = play_lots(&mut || stage.image(), &counts, &mut out)?;
+    out.refused = play_lots(&mut || stage.image(), &setup.counts, &mut out)?;
     Ok(out)
 }
 
@@ -314,7 +300,7 @@ fn make(
             ),
             Destination::Rows(texture) => pass.cuts(&[SyncCut::Layout {
                 texture,
-                range: FIRST_LEVEL,
+                range: device::FIRST_LEVEL,
                 from: Layout::Undefined,
                 to: Layout::CopyDestination,
             }]),
@@ -354,7 +340,7 @@ fn check(
         device::run_outside(device, limit, |pass| {
             pass.cuts(&[SyncCut::Layout {
                 texture,
-                range: FIRST_LEVEL,
+                range: device::FIRST_LEVEL,
                 from: Layout::CopyDestination,
                 to: Layout::CopySource,
             }]);
@@ -420,7 +406,7 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
         "bands": setup.bands,
         "copies_per_band": setup.copies,
         "parts_asked": setup.parts,
-        "images_per_lot": setup.images,
+        "images_per_lot": setup.counts.images,
         "bytes_per_copy": match objects.destination {
             Destination::Buffer(_) => objects.copy,
             Destination::Rows(_) => u64::from(setup.row_texels) * ROWS_FORMAT.texel_bytes(),
@@ -445,7 +431,7 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
     };
     Ok(json!({
         "path": shape.path(),
-        "units_per_lot": setup.images,
+        "units_per_lot": setup.counts.images,
         "values": played.values,
         "readings_per_unit": readings,
         "commands_per_unit": setup.commands_per_image(),

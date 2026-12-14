@@ -86,19 +86,14 @@ fn main() -> ExitCode {
 fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
     let mut blocked = Vec::new();
     if arch != "x86_64" {
-        blocked.push(json!({
-            "machine": "x86-64",
-            "status": bench_runner::BLOCKED_HERE,
-            "why": "not this machine's architecture; the same bench, run on an x86-64 machine, \
+        blocked.push(bench_runner::machine_blocked_here(
+            "x86-64",
+            "not this machine's architecture; the same bench, run on an x86-64 machine, \
                     measures it (docs/design/ordonnanceur.md, amendment 34, point 31)",
-        }));
+        ));
     }
     if let Some(why) = part.not_measured() {
-        blocked.push(json!({
-            "case": part.name(),
-            "status": bench_runner::NOT_MEASURED,
-            "why": why,
-        }));
+        blocked.push(bench_runner::case_not_measured(part.name(), why));
     }
     blocked
 }
@@ -124,7 +119,7 @@ impl Bench for Ordonnanceur {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let part = bench_runner::settings_read_before(&self.part)?.to_owned();
+        let part = bench_runner::read_before(&self.part, bench_runner::THE_SETTINGS)?.to_owned();
         let paths: &[String] = self.command.read().map_or(&[], |s| s.paths.as_slice());
         let rules = Rules {
             rule: rules::RULE,

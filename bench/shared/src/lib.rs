@@ -97,7 +97,9 @@ pub use clock::{
 pub use cpu::{
     CpuLevel, PREPARATORY_CPU_LEVEL, check_no_debug_assertions, machine_cpu, named_level,
 };
-pub use date::{SECONDS_PER_DAY, SECONDS_PER_MINUTE, rfc3339_utc, utc_now, utc_stamp};
+pub use date::{
+    SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, rfc3339_utc, utc_now, utc_stamp,
+};
 pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
 pub use launch::{
     DESCRIBE_OPTION, PART_OPTION, TimedLaunch, checked_program_exit, printed_launch, program_exit,
@@ -109,8 +111,9 @@ pub use load_limit::{
 };
 pub use noise::{
     BELOW_THE_CLOCK, BLOCKED_HERE, DEFAULT_NOISE_IQR_PERMILLE, Gap, IN_THE_NOISE,
-    LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, NOT_MEASURED, noise_gap, noise_gap_of_means,
-    noise_iqrs, noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
+    LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, NOT_MEASURED, case_not_measured,
+    machine_blocked_here, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
+    noise_rule_text_with_the_clock, noise_threshold,
 };
 pub use params_reader::{
     MILLIS_PER_SECOND, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_SECOND, PARAMS, ParamsReader,
@@ -267,8 +270,9 @@ pub fn launch_line(name: &str) -> String {
 
 /// Fixed (format): the bytes of the word of four bytes the benches of `t3dd_gpu` fill and copy: a
 /// band fills one, and a copy of buffer holds whole ones (`FILL_ALIGN` of `t3dd_gpu`, which their
-/// measured programs check again on the crate they are built against); the command, which never
-/// links the crate, checks its settings with it.
+/// measured programs hold equal to this one when they compile, against the crate they are built
+/// with: `bench/timed-gpu`); the command, which never links the crate, checks its settings with
+/// it.
 pub const WORD_BYTES: u64 = 4;
 
 /// Fixed (structure): the folder of the benches, under the root of the repository: the one of
@@ -775,13 +779,11 @@ pub fn build_environment_or_stop(
     environment_or_stop(variables::process_environment(), refuses, records, what)
 }
 
-/// What a bench that builds one timed program keeps between its steps: the environment its
-/// build sees, the versions and the toolchain it was built with, the CPU level of the machine
-/// (read in its build) and what the program says it was compiled for.
+/// What a bench that builds one timed program keeps between its steps: the versions and the
+/// toolchain it was built with, the CPU level of the machine (read in its build) and what the
+/// program says it was compiled for.
 #[derive(Default)]
 pub struct TimedBuild {
-    /// The environment of the build, refused or recorded ([`rust_build_environment_or_stop`]).
-    pub environment: Map<String, Value>,
     /// The versions of what the program is built with.
     pub versions: Value,
     /// The toolchain of the build.
@@ -806,11 +808,45 @@ macro_rules! timed_program {
     ($part:literal, $recorded:expr $(,)?) => {
         $crate::TimedProgram {
             bench: env!("CARGO_PKG_NAME"),
-            folder: concat!("bench/", env!("CARGO_PKG_NAME"), "/", $part),
-            build_folder: concat!("target/bench/", env!("CARGO_PKG_NAME"), "-", $part),
+            folder: $crate::timed_folder!($part),
+            build_folder: $crate::timed_build_folder!($part),
             recorded_packages: $recorded,
-            program: concat!(env!("CARGO_PKG_NAME"), "-", $part),
+            program: $crate::timed_program_name!($part),
         }
+    };
+}
+
+/// The folder of the timed program `part` (a text written in the source) of the bench whose crate
+/// writes the macro, relative to the root of the repository: `bench/<bench>/<part>`
+/// ([`BENCH_FOLDER`]), the bench named by its package (`env!("CARGO_PKG_NAME")`). The one writing
+/// of it, in a constant (`concat!`), for [`timed_program!`] and the frame of a bench of two
+/// builds (`pair::Frame`).
+#[macro_export]
+macro_rules! timed_folder {
+    ($part:literal) => {
+        concat!("bench/", env!("CARGO_PKG_NAME"), "/", $part)
+    };
+}
+
+/// The build folder of the timed program `part` (a text written in the source) of the bench whose
+/// crate writes the macro, relative to the root of the repository: `target/bench/<bench>-<part>`
+/// ([`BENCH_TARGET`]), named after its program ([`timed_program_name!`]). The one writing of it, in
+/// a constant (`concat!`); a build of the same program in another form adds its own end to it.
+#[macro_export]
+macro_rules! timed_build_folder {
+    ($part:literal) => {
+        concat!("target/bench/", $crate::timed_program_name!($part))
+    };
+}
+
+/// The program of the timed program `part` (a text written in the source) of the bench whose crate
+/// writes the macro, as Cargo builds it and `ps` names it: `<bench>-<part>`, the bench named by its
+/// package. The one writing of it, in a constant (`concat!`), for [`timed_program!`] and the frame
+/// of a bench of two builds (`pair::Frame`).
+#[macro_export]
+macro_rules! timed_program_name {
+    ($part:literal) => {
+        concat!(env!("CARGO_PKG_NAME"), "-", $part)
     };
 }
 
@@ -839,6 +875,15 @@ impl TimedProgram<'_> {
     /// The program built, under the root `root`.
     pub fn program_path(&self, root: &Path) -> PathBuf {
         released_program(&root.join(self.build_folder), self.program)
+    }
+
+    /// The command that launches the program built under `root` on its part `part`, given
+    /// `params` ([`PART_OPTION`], [`PARAMS`]): the one writing of a launch of a part; the caller
+    /// adds what else it gives.
+    pub fn part_command(&self, root: &Path, part: &str, params: &Value) -> Command {
+        let mut command = Command::new(self.program_path(root));
+        command.args([PART_OPTION, part, PARAMS, &params.to_string()]);
+        command
     }
 
     /// The arguments of `cargo`, run in the folder of the program, that build its variant
@@ -873,11 +918,10 @@ const TIMED_CPU_READ_IN: &str = "the folder of the timed program (its toolchain)
 
 impl TimedBuild {
     /// `written`, the settings of the bench as its result writes them, with the environment its
-    /// build will see (`build_environment`), read and kept here: refused when a variable would
-    /// change the build ([`rust_build_environment_or_stop`]).
-    pub fn with_build_environment(&mut self, mut written: Value) -> Result<Value, Stop> {
-        self.environment = rust_build_environment_or_stop()?;
-        written["build_environment"] = json!(self.environment);
+    /// build will see (`build_environment`): refused when a variable would change the build
+    /// ([`rust_build_environment_or_stop`]).
+    pub fn with_build_environment(mut written: Value) -> Result<Value, Stop> {
+        written["build_environment"] = json!(rust_build_environment_or_stop()?);
         Ok(written)
     }
 
@@ -932,7 +976,7 @@ impl TimedBuild {
             log: &context.raw.join("build.log"),
             what: &cpu.build_named("the build"),
             program: &timed.program_path(&context.root),
-            describe: &["--describe"],
+            describe: &[DESCRIBE_OPTION],
         }
         .run(&|compiled| cpu.check_release_described(compiled))?;
         let compiled = built.compiled;
@@ -2014,15 +2058,15 @@ fn variables_named(
 /// `text` into a file that does not exist yet: never over a file that appeared meanwhile.
 pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
     if let Some(folder) = target.parent() {
-        fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        fs::create_dir_all(folder).map_err(io_failed_on(folder))?;
     }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)
-        .map_err(|e| format!("{}: {e}", target.display()))?;
+        .map_err(io_failed_on(target))?;
     file.write_all(text.as_bytes())
-        .map_err(|e| format!("{}: {e}", target.display()))
+        .map_err(io_failed_on(target))
 }
 
 /// Writes `value` to `path`, one field per line, ending with a line break, in place of what was
@@ -2031,7 +2075,7 @@ pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
 pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     File::create(path)
         .and_then(|mut file| stream_json(&mut file, value, true))
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(io_failed_on(path))
 }
 
 /// The JSON of `file`, or why it is not read, the file named: the one reading of a JSON file of
@@ -2041,7 +2085,7 @@ pub fn read_json(file: &Path) -> Result<Value, String> {
     std::fs::read_to_string(file)
         .map_err(|e| e.to_string())
         .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
-        .map_err(|e| format!("{}: {e}", file.display()))
+        .map_err(|e| said_on(file, &e))
 }
 
 /// Writes `value` to `out`, one field per line when `pretty`, ending with a line break: streamed
@@ -2754,13 +2798,13 @@ pub fn stat_fields_after_name(line: &[u8]) -> Option<(u32, std::str::SplitWhites
 /// its file is not listed.
 #[cfg(any(target_os = "linux", test))]
 fn proc_lineage(folder: &Path) -> Result<Vec<Lineage>, String> {
-    let entries = fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let entries = fs::read_dir(folder).map_err(io_failed_on(folder))?;
     let mut members = Vec::new();
     // One path and one buffer, reused for every process.
     let mut path = folder.to_path_buf();
     let mut bytes = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
+        let entry = entry.map_err(io_failed_on(folder))?;
         let name = entry.file_name();
         if name.to_str().and_then(|n| n.parse::<u32>().ok()).is_none() {
             continue;
@@ -3365,18 +3409,15 @@ pub fn read_before<'a, T>(slot: &'a Option<T>, what: &str) -> Result<&'a T, Stop
     slot.as_ref().ok_or_else(|| not_read_before(what))
 }
 
-/// What names the settings of a bench in the refusal of [`read_before`].
-const THE_SETTINGS: &str = "the settings";
-/// What names the CPU level of a build in the refusal of [`read_before`].
-const THE_CPU_LEVEL: &str = "the CPU level";
-
-/// The settings of a bench, which [`Bench::settings`] read: [`read_before`] for every bench.
-pub fn settings_read_before<T>(slot: &Option<T>) -> Result<&T, Stop> {
-    read_before(slot, THE_SETTINGS)
-}
+/// What names the settings of a bench, which [`Bench::settings`] read, in the refusal of
+/// [`read_before`]: the one name of them for every bench.
+pub const THE_SETTINGS: &str = "the settings";
+/// What names the CPU level of a build in the refusal of [`read_before`]: the one name of it for
+/// every bench.
+pub const THE_CPU_LEVEL: &str = "the CPU level";
 
 /// The CPU level of a build, which the build read: [`read_before`] for every bench.
-pub fn cpu_level_read_before<T>(slot: &Option<T>) -> Result<&T, Stop> {
+pub fn cpu_level_read_before(slot: &Option<CpuLevel>) -> Result<&CpuLevel, Stop> {
     read_before(slot, THE_CPU_LEVEL)
 }
 
@@ -3447,9 +3488,7 @@ pub fn compiled_crates(log: &str) -> impl Iterator<Item = &str> {
 /// it said; refused when it does not start. The one timing of a build of Cargo of the benches.
 pub fn timed_cargo(command: &mut Command) -> Result<(f64, std::process::Output), Stop> {
     let started = Instant::now();
-    let output = command
-        .output()
-        .map_err(not_run(CARGO))?;
+    let output = command.output().map_err(not_run(CARGO))?;
     Ok((started.elapsed().as_secs_f64(), output))
 }
 
@@ -3480,9 +3519,21 @@ pub fn not_run(program: &str) -> impl FnOnce(std::io::Error) -> Stop + '_ {
     move |e| Stop::Failed(format!("{program}: {e}"))
 }
 
+/// The words of the failure `e` on the file `path`, which name it: `<path>: <e>`, the one writing
+/// of them ([`failed_on`], [`io_failed_on`]).
+fn said_on(path: &Path, e: &dyn std::fmt::Display) -> String {
+    format!("{}: {e}", path.display())
+}
+
 /// The refusal of a failure on the file `path`, which names it.
 pub fn failed_on<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> Stop + '_ {
-    move |e| Stop::Failed(format!("{}: {e}", path.display()))
+    move |e| Stop::Failed(said_on(path, &e))
+}
+
+/// The words of a failure of the system on the file `path`, which name it, for what answers with
+/// words rather than a [`Stop`] (a measured program, a step that reads its own folder).
+pub fn io_failed_on(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
+    move |e| said_on(path, &e)
 }
 
 /// The order of `count` variants in run `run`: A, B, C, then B, C, A… so that no variant
@@ -3566,8 +3617,7 @@ pub(crate) fn hidden_json(value: &Value) -> Result<String, String> {
 
 /// Writes `value` to `path` as a result writes it (`hidden_json`), in place of what was there.
 pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
-    hidden_json(value)
-        .and_then(|text| std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display())))
+    hidden_json(value).and_then(|text| std::fs::write(path, text).map_err(io_failed_on(path)))
 }
 
 /// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
@@ -3755,6 +3805,11 @@ fn given_folder(setting: &str) -> Result<PathBuf, Stop> {
         .join(given))
 }
 
+/// Fixed (structure): where Linux mounts its folder of devices, read for the levels of the cores
+/// (`load_limit`) and the thermal zones (`thermal`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const DEVICES_ROOT: &str = "/sys";
+
 /// Fixed (structure): what starts the name of a bench's own folder outside the repository, the
 /// name of the bench following ([`own_folder_name`]).
 const OWN_FOLDER_PREFIX: &str = "t3dd-";
@@ -3766,8 +3821,8 @@ pub fn own_folder_name(bench: &str) -> String {
 }
 
 /// The own folder of the bench `bench` ([`own_folder_name`]) in the folder the setting `setting`
-/// gives ([`given_folder`]: the system's temporary folder by default), resolved and refused
-/// inside the repository at `root` ([`bench_folder_in`]).
+/// gives (`given_folder`: the system's temporary folder by default), resolved and refused
+/// inside the repository at `root` (`bench_folder_in`).
 pub fn bench_folder(root: &Path, setting: &str, bench: &str) -> Result<Resolved, Stop> {
     bench_folder_in(
         root,
@@ -3813,9 +3868,9 @@ pub struct RunFolder {
 impl RunFolder {
     /// Makes the bench's folder, removes there the run folders an interrupted run left, then
     /// makes the run folder of this process and marks it, the same step: the run folder is
-    /// [`RUN_PREFIX`] then the number of the process, and its mark the empty file `.<who>-run` in
+    /// `RUN_PREFIX` then the number of the process, and its mark the empty file `.<who>-run` in
     /// it, `who` the bench, which a message names too. A left run folder is one whose name starts
-    /// with [`RUN_PREFIX`] and that holds the mark: never a folder of another name, nor one
+    /// with `RUN_PREFIX` and that holds the mark: never a folder of another name, nor one
     /// without the mark. The bench holds the machine's lock ([`main`]), so no other run of it is
     /// going on. Gives the folder and the names removed.
     pub fn make_marked(
@@ -4036,17 +4091,37 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
 
 /// Fixed (structure): the least samples of a measure: a median and an interquartile range are read on
 /// ten at least (the demands of the preparatory benches of P1), the noise rule reading quartiles.
-pub const LEAST_SAMPLES: u64 = 10;
-/// Fixed (structure): the least samples of a trial, which proves that the bench runs and measures
-/// nothing: one.
-pub const LEAST_TRIAL_SAMPLES: u64 = 1;
+const LEAST_SAMPLES: u64 = 10;
+/// Fixed (structure): the least of a count in a trial, which proves that the bench runs and
+/// measures nothing: one.
+const LEAST_IN_A_TRIAL: u64 = 1;
+/// Fixed (structure): the least values a 99th percentile is read on in a measure, 100: one value
+/// at least lies past it.
+pub const LEAST_P99_SAMPLES: u64 = 100;
 
-/// The least samples of a run: [`LEAST_TRIAL_SAMPLES`] in a trial, [`LEAST_SAMPLES`] in a measure.
+/// The least of a count of a run: one in a trial, `measure` in a measure; the one choice between
+/// the two for every bench.
+pub fn least_in(trial: bool, measure: u64) -> u64 {
+    if trial { LEAST_IN_A_TRIAL } else { measure }
+}
+
+/// The least samples of a run ([`least_in`]): ten in a measure.
 pub fn least_samples(trial: bool) -> u64 {
-    if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
+    least_in(trial, LEAST_SAMPLES)
+}
+
+/// The count of the setting `name`, a whole number of one at least, or `None` when it is unset or
+/// [`DERIVED`], the count then read on the machine by the bench: the one reading of such a
+/// setting.
+pub fn derived_or_whole(name: &str) -> Result<Option<u64>, Stop> {
+    match setting_text(name)?.as_deref() {
+        None | Some(DERIVED) => Ok(None),
+        Some(text) => match text.parse::<u64>() {
+            Ok(n) if n >= 1 => Ok(Some(n)),
+            _ => Err(Stop::Usage(format!(
+                "{name} must be '{DERIVED}' or a whole number of one at least, not '{text}'"
+            ))),
+        },
     }
 }
 
@@ -4057,13 +4132,32 @@ pub(crate) const LOWER_QUARTILE: f64 = 0.25;
 /// Fixed (math): the quantile of the upper quartile.
 pub(crate) const UPPER_QUARTILE: f64 = 0.75;
 /// Fixed (math): the quantile of the 95th percentile.
-const P95: f64 = 0.95;
+pub const P95: f64 = 0.95;
 /// Fixed (math): the quantile of the 99th percentile.
 pub const P99: f64 = 0.99;
 
-/// Fixed (math): the ranks of the first quartile, the median, the third quartile and the 95th
-/// percentile, as fractions of the sorted samples.
-const SPREAD_RANKS: [f64; 4] = [LOWER_QUARTILE, MEDIAN, UPPER_QUARTILE, P95];
+/// The first quartile, the median and the third quartile of `sorted` values ([`quantile`]), in
+/// that order: the one reading of the three for every summary of the benches.
+pub fn quartiles(sorted: &[f64]) -> (f64, f64, f64) {
+    (
+        quantile(sorted, LOWER_QUARTILE),
+        quantile(sorted, MEDIAN),
+        quantile(sorted, UPPER_QUARTILE),
+    )
+}
+
+/// The median and the interquartile range of `sorted` values ([`quartiles`]): the two numbers the
+/// noise rule reads.
+pub fn median_iqr(sorted: &[f64]) -> (f64, f64) {
+    let (q1, median, q3) = quartiles(sorted);
+    (median, q3 - q1)
+}
+
+/// The median and the interquartile range a summary writes (its fields `median` and `iqr`, as
+/// [`spread`] writes them), when it holds both as numbers: the one reading of them.
+pub fn written_median_iqr(summary: &Value) -> Option<(f64, f64)> {
+    Some((summary["median"].as_f64()?, summary["iqr"].as_f64()?))
+}
 
 /// The spread of `samples`: median, quartiles, interquartile range, 95th percentile, extremes and
 /// count ([`quantile`]); `null` when there is none.
@@ -4073,13 +4167,13 @@ pub fn spread(samples: &[f64]) -> Value {
     }
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let [q1, median, q3, p95] = SPREAD_RANKS.map(|rank| quantile(&sorted, rank));
+    let (q1, median, q3) = quartiles(&sorted);
     json!({
         "median": median,
         "q1": q1,
         "q3": q3,
         "iqr": q3 - q1,
-        "p95": p95,
+        "p95": quantile(&sorted, P95),
         "min": sorted[0],
         "max": sorted[sorted.len() - 1],
         "count": sorted.len(),

@@ -151,7 +151,7 @@ struct Params {
     merge_added: u64,
     merge_changed: u64,
     merge_threads: u64,
-    merge_threads_from: &'static str,
+    merge_threads_from: String,
     durable_counts: Vec<u64>,
     durable_bytes: Vec<u64>,
     durable_samples: u64,
@@ -227,13 +227,16 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     }
     let (merge_threads, merge_threads_from) =
         match setting_text("T3DD_PREP_SCENE_FORMATS_MERGE_THREADS")?.as_deref() {
-            None | Some("auto") => (
-                std::thread::available_parallelism().map_or(1, |n| n.get() as u64),
-                "auto: std::thread::available_parallelism",
+            None | Some(bench_runner::DERIVED) => (
+                bench_runner::pair::units().unwrap_or(1),
+                format!(
+                    "{}: std::thread::available_parallelism",
+                    bench_runner::DERIVED
+                ),
             ),
             Some(_) => (
                 whole_setting("T3DD_PREP_SCENE_FORMATS_MERGE_THREADS", 1, 1)?,
-                "set",
+                "set".to_owned(),
             ),
         };
     Ok(Params {
@@ -369,7 +372,7 @@ fn peak_of(report: &str) -> Option<(u64, u64)> {
 
 impl PrepSceneFormats {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::settings_read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 }
 

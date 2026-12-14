@@ -275,7 +275,7 @@ impl Bench for AtRest {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let settings = *bench_runner::settings_read_before(&self.settings)?;
+        let settings = *bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)?;
         let editor = bench_runner::read_before(&self.editor, editor_run::THE_EDITOR_BUILD)?;
         let (settle, rest) = (
             Duration::from_secs(settings.settle_s),

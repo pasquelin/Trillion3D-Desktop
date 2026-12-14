@@ -263,20 +263,8 @@ fn main() -> ExitCode {
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
-    let least = if trial { 1 } else { 100 };
-    let load_threads = match setting_text("T3DD_PREP_REVEIL_LOAD_THREADS")?.as_deref() {
-        None | Some(bench_runner::DERIVED) => None,
-        Some(text) => Some(
-            text.parse::<u64>()
-                .ok()
-                .filter(|n| *n >= 1)
-                .ok_or_else(|| {
-                    Stop::Usage(format!(
-                        "T3DD_PREP_REVEIL_LOAD_THREADS: 'auto' or a whole number, not '{text}'"
-                    ))
-                })?,
-        ),
-    };
+    let least = bench_runner::least_in(trial, bench_runner::LEAST_P99_SAMPLES);
+    let load_threads = bench_runner::derived_or_whole("T3DD_PREP_REVEIL_LOAD_THREADS")?;
     let series = list_setting(
         "T3DD_PREP_REVEIL_SERIES",
         &DEFAULT_SERIES.join(","),
@@ -306,8 +294,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_REVEIL_REST_CONNECTIONS: more than T3DD_PREP_REVEIL_MAX_CONNECTIONS".into(),
         ));
     }
-    let ground = common::Ground::read(root)?;
-    common::socket_room(&ground.temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
+    let temporary = common::temporary_folder(root)?;
+    common::socket_room(&temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
     refuse_no_control_class(setting_text("T3DD_PREP_REVEIL_CONTROL_CLASS")?.as_deref())?;
     // The contention series, and the counting build, which counts the allocations under
     // contention too.
@@ -381,14 +369,14 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         rest_runs: whole_setting("T3DD_PREP_REVEIL_REST_RUNS", 3, 1)?,
         max_connections,
         rate_hz: whole_setting(common::SIM_RATE_SETTING, common::DEFAULT_SIM_RATE_HZ, 1)?,
-        ground,
+        ground: common::Ground::with_environment(temporary)?,
         series,
     })
 }
 
 impl PrepCommandesReveil {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::settings_read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 }
 
@@ -512,7 +500,7 @@ impl Bench for PrepCommandesReveil {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = bench_runner::cpu_level_read_before(&self.level)?;
+        let level = common::Level::read_before(&self.level)?;
         self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
@@ -1231,7 +1219,6 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn the_locks_read_are_those_the_demand_expects() {
@@ -1272,10 +1259,7 @@ mod tests {
             rest_runs: 1,
             max_connections: 4,
             rate_hz: 120,
-            ground: common::Ground {
-                temporary: PathBuf::from("/tmp"),
-                recorded: Map::new(),
-            },
+            ground: common::Ground::for_tests(),
         }
     }
 

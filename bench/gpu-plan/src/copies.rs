@@ -12,9 +12,9 @@ use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE, WARM
 /// The crate measured, relative to the root of the repository.
 const GPU_CRATE: &str = "crates/t3dd_gpu";
 /// The measured program, relative to the root.
-const TIMED: &str = "bench/gpu-plan/timed";
+const TIMED: &str = bench_runner::timed_folder!("timed");
 /// The measured program, as `ps` names it.
-pub const TIMED_PROGRAM: &str = "gpu-plan-timed";
+pub const TIMED_PROGRAM: &str = bench_runner::timed_program_name!("timed");
 
 /// The frame of the two builds of this bench.
 pub static FRAME: Frame = Frame {

@@ -25,8 +25,7 @@ fn of(group: &Value, form: &str) -> Option<(f64, f64)> {
         .as_array()?
         .iter()
         .find(|f| f["form"] == form)?;
-    let ns = &timed["ns_per_call"];
-    Some((ns["median"].as_f64()?, ns["iqr"].as_f64()?))
+    bench_runner::written_median_iqr(&timed["ns_per_call"])
 }
 
 /// One case of rule 2: a whole rate in a family of the demand, its three forms read.

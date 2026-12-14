@@ -60,43 +60,44 @@ fn main() -> ExitCode {
     bench_runner::main(&mut GpuCopies::default())
 }
 
+/// `case` said not measured by default: a run that sets its setting measures it.
+fn not_measured_by_default(mut case: Value) -> Value {
+    case["status"] = json!("not measured by default");
+    case
+}
+
 /// What the design names that this run does not measure (DEC-142, DEC-148), each said and why.
 fn designed_not_measured_here() -> Vec<Value> {
     vec![
-        json!({
-            "case": "the attachments of a render pass (line 1 (c), the reading of `is_ready` of \
+        bench_runner::case_not_measured(
+            "the attachments of a render pass (line 1 (c), the reading of `is_ready` of \
                      the bridge)",
-            "status": bench_runner::NOT_MEASURED,
-            "why": "the paths encode passes of copies only, as the design names the bench (copies \
+            "the paths encode passes of copies only, as the design names the bench (copies \
                     of buffer and copies of rows); a pass of rendering asks a pipeline and its \
                     shaders, which the bench does not build",
-        }),
-        json!({
-            "case": "the reads of back, the fills and the copies of texture to texture or to \
+        ),
+        bench_runner::case_not_measured(
+            "the reads of back, the fills and the copies of texture to texture or to \
                      buffer",
-            "status": bench_runner::NOT_MEASURED,
-            "why": "the design names two commands for this bench; each other command finds its \
+            "the design names two commands for this bench; each other command finds its \
                     resources by the same `named`, `buffer` and `texture` of the realization",
-        }),
-        json!({
-            "case": "an encoding in several parts on the threads of the machine",
-            "status": "not measured by default",
-            "why": "one part by default, the cost per command without the threads of a machine \
-                    (DEC-148); a run sets T3DD_GPU_COPIES_PARTS, named apart",
-        }),
-        json!({
-            "case": "another backend than Metal (Vulkan, D3D12)",
-            "status": bench_runner::NOT_MEASURED,
-            "why": "the lines measured are the realization of Metal and its boundary; the other \
+        ),
+        not_measured_by_default(bench_runner::case_not_measured(
+            "an encoding in several parts on the threads of the machine",
+            "one part by default, the cost per command without the threads of a machine \
+             (DEC-148); a run sets T3DD_GPU_COPIES_PARTS, named apart",
+        )),
+        bench_runner::case_not_measured(
+            "another backend than Metal (Vulkan, D3D12)",
+            "the lines measured are the realization of Metal and its boundary; the other \
                     backends are designed without being measured on this machine (DEC-142)",
-        }),
-        json!({
-            "case": "the latency or the cadence of the display",
-            "status": bench_runner::NOT_MEASURED,
-            "why": "a turn of the surface reads the time of the processor in the layer (the calls \
+        ),
+        bench_runner::case_not_measured(
+            "the latency or the cadence of the display",
+            "a turn of the surface reads the time of the processor in the layer (the calls \
                     of link_update, the acquisition and the present); the cadence of the screen \
                     paces the turns outside every time read",
-        }),
+        ),
     ]
 }
 

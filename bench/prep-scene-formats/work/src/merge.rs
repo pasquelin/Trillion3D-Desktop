@@ -387,7 +387,7 @@ pub fn merge(p: &Params) -> Result<Value, String> {
                 let count = names.len();
                 scope.spawn(move || {
                     let dir = p.scratch.join(format!("worker-{worker}"));
-                    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                    std::fs::create_dir_all(&dir).map_err(bench_runner::io_failed_on(&dir))?;
                     let mut tallies = Tallies::new(count);
                     loop {
                         let number = next.fetch_add(1, Ordering::Relaxed);

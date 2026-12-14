@@ -22,7 +22,16 @@ use std::path::{Path, PathBuf};
 /// builds, the level of the measuring machine they were written for (an M2 Max): a name the
 /// compiler checks against the machine that runs them ([`CpuLevel::named`]), never a trait of a
 /// machine assumed (DEC-148).
-pub const PREPARATORY_CPU_LEVEL: &str = "apple-m2";
+pub const PREPARATORY_CPU_LEVEL: &str = crate::preparatory_cpu_level!();
+
+/// [`PREPARATORY_CPU_LEVEL`] as a text written in the source, the one writing of it: for a name
+/// built from it in a constant (`concat!`), as the variants of a bench named after their level.
+#[macro_export]
+macro_rules! preparatory_cpu_level {
+    () => {
+        "apple-m2"
+    };
+}
 
 /// How each part of a [`CpuLevel`] is read, written in a result with it.
 const HOST_READ_WITH: &str = "rustc -vV (the line host:)";

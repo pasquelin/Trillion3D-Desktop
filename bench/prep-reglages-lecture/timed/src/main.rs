@@ -160,7 +160,7 @@ impl Pooled {
             .map(|k| {
                 let mut own: Vec<f64> = k.ns.iter().map(|&n| n as f64).collect();
                 own.sort_by(f64::total_cmp);
-                bench_runner::quantile(&own, 0.5)
+                bench_runner::quantile(&own, bench_runner::MEDIAN)
             })
             .collect();
         let counts = self.readers.iter().flat_map(|k| k.allocations.iter());

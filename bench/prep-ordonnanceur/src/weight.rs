@@ -10,8 +10,9 @@
 //! sources of the dependencies were fetched before the measure; the builds run `--offline`.
 
 use crate::params::Params;
+use crate::percentiles::add_percentiles;
 use bench_runner::{Context, PINNED_RELEASE, Stop, config_args};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 /// The witness, relative to the root.
@@ -87,22 +88,17 @@ fn build(folder: &Path, features: &str, release: bool, log: &Path) -> Result<f64
 fn statistics(values: &[f64]) -> Value {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let q = |p: f64| bench_runner::quantile(&sorted, p);
-    json!({
-        "count": sorted.len(),
-        "samples": values,
-        "mean": bench_runner::mean(values),
-        "min": sorted.first(),
-        "p10": q(0.10),
-        "q1": q(0.25),
-        "p50": q(0.50),
-        "q3": q(0.75),
-        "p90": q(0.90),
-        "p99": q(0.99),
-        "p999": q(0.999),
-        "max": sorted.last(),
-        "iqr": q(0.75) - q(0.25),
-    })
+    let mut out = Map::new();
+    out.insert("count".into(), json!(sorted.len()));
+    out.insert("samples".into(), json!(values));
+    out.insert("mean".into(), json!(bench_runner::mean(values)));
+    out.insert("min".into(), json!(sorted.first()));
+    add_percentiles(
+        &mut out,
+        &|p| bench_runner::quantile(&sorted, p),
+        json!(sorted.last()),
+    );
+    Value::Object(out)
 }
 
 pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {

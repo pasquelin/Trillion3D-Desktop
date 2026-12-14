@@ -330,7 +330,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         .map(str::to_owned)
         .collect();
     let seed = whole_setting("T3DD_PREP_TEMPS_SEED", DEFAULT_SEED, 0)?;
-    let least = |measure: u64| if trial { 1 } else { measure };
+    let least = |measure: u64| bench_runner::least_in(trial, measure);
     let samples = whole_setting(
         "T3DD_PREP_TEMPS_SAMPLES",
         DEFAULT_SAMPLES,

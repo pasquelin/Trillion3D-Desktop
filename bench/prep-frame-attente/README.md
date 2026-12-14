@@ -691,7 +691,7 @@ constantes »).
 
 | Constante | Valeur | Écrite dans | Pourquoi cette valeur |
 |-----------|--------|-------------|-----------------------|
-| `ROUNDS_PER_LOOK` (`timed/src/load.rs`) | 4 096 pas | `result.a[].result.load_rounds_per_look`, `result.b.result.load_rounds_per_look` | quelques microsecondes de calcul entre deux regards sur le drapeau d'arrêt ou l'horloge : un arrêt se voit aussitôt, et l'horloge n'est pas lue assez souvent pour peser |
+| `ROUNDS_PER_LOOK` (`bench/shared/`, lu par `timed/src/load.rs` au travers de `busy_rounds`) | 4 096 pas | `result.a[].result.load_rounds_per_look`, `result.b.result.load_rounds_per_look` | quelques microsecondes de calcul entre deux regards sur le drapeau d'arrêt ou l'horloge : un arrêt se voit aussitôt, et l'horloge n'est pas lue assez souvent pour peser |
 | `POSITION_HALF_RANGE_M` (`timed/src/memory.rs`) | ±10 km | `result.d.result.constants.position_half_range_m` | un monde de 20 km, où un `f32` seul perd le millimètre : la découpe en partie haute et basse de D2 y a un sens |
 | `SCALE_RANGE` | [0,5 ; 2] | `result.d.result.constants.scale_range` | des objets réduits et grandis, aucun aplati |
 | `INTERPOLATION_T` | 0,375 | `result.d.result.constants.interpolation_t` | ni l'un ni l'autre bout (aucun raccourci sur un des deux états), et une fraction exacte en binaire, la même à chaque passe |
@@ -705,7 +705,7 @@ Figées par le commit, comme celles de la charge.
 | `DRIFT_PARTS` (`timed/src/waits.rs`) | 10 : la dérive compare le premier et le dernier dixième des échéances d'une grille | nommée par les champs de `drift` (`first_tenth_median_ns`, `last_tenth_median_ns`…) | défaut de l'auteur du banc (la demande n'en fixe pas) : 6 s à chaque bout d'une grille de 60 s, assez d'échéances pour une médiane et son écart interquartile, et les deux bouts loin l'un de l'autre ; une grille de moins de 10 échéances n'a pas de verdict de dérive |
 | `C5_PERIOD_NS` (`src/rules.rs`) | 1 s | `result.questions` (Q-W5 : `process_cpu_ns_per_second_at_one_wake_per_second`) | un réveil par seconde, le plus que C-5 permet à tout le processus (`frame.md` §3.10) : la période où Q-W5 lit le seuil en temps ; celle de la demande, comme les seuils |
 | `NANOS_PER_SECOND`, `NANOS_PER_MILLI`, `NANOS_PER_MICRO` (`bench/shared/`) | 10⁹ ; 10⁶ ; 10³ | — | les conversions d'unités, une constante par conversion pour tous les bancs, la commande et le programme chronométré compris |
-| `WHOLE_PERCENT` (`src/settings.rs` ; `timed/src/stats.rs`) | 100 ; 100 | — | le tout, en pour cent : la borne haute de `T3DD_PREP_FRAME_B_KEPT_PERCENT`, vérifiée par la commande et par le programme mesuré, une constante dans chacun des deux projets (comme les `NS_PER_*`) |
+| `WHOLE_PERCENT` (`bench/shared/`) | 100 | — | le tout, en pour cent : la borne haute de `T3DD_PREP_FRAME_B_KEPT_PERCENT`, vérifiée par la commande et par le programme mesuré, une seule constante pour les deux (comme les `NANOS_PER_*`) |
 
 La commande **tourne sous macOS seulement** : elle compile ailleurs, mais ses relevés
 (`top -c e`, `sysctl hw.perflevel0.logicalcpu`, `pmset`, `notifyutil`) n'y existent pas. Le

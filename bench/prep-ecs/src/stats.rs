@@ -6,7 +6,6 @@
 
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, IN_THE_NOISE, noise_gap, noise_iqrs, noise_rule_text_with_the_clock,
-    quantile,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,11 +115,7 @@ const POSED_AT_EACH_PASS: &str = "at each pass";
 pub fn summary(samples: &[f64]) -> Value {
     let mut sorted: Vec<f64> = samples.iter().copied().filter(|x| x.is_finite()).collect();
     sorted.sort_by(f64::total_cmp);
-    let (q1, median, q3) = (
-        quantile(&sorted, 0.25),
-        quantile(&sorted, 0.5),
-        quantile(&sorted, 0.75),
-    );
+    let (q1, median, q3) = bench_runner::quartiles(&sorted);
     json!({ "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1, "samples": sorted.len() })
 }
 
