@@ -438,27 +438,43 @@ impl PublishFeed {
         step: Option<VersionRange>,
     ) -> Result<u64, OutputError> {
         let before = self.cursor();
-        let sheared = self.hand_placements(slot.as_deref_mut(), step)?;
-        self.rounds.hand_over(slot, step, (before, self.cursor()));
+        let (sheared, placed) = self.hand_placements(slot.as_deref_mut(), step)?;
+        let channels = self.rounds.hand_over(slot.as_deref_mut(), step);
+        // The slot holds every change after the oldest cursor of its rounds, up to this one:
+        // what a stage that may skip reads to know whether it goes on from where it was. Noted
+        // once, through the older of the cursors of the placements and of the channels, so that a
+        // resume read from the slot is never later than what the channels published (`frame.md`
+        // amendment 58 point 13).
+        let noted = match channels {
+            Some((channels_before, channels_after)) => Some((
+                PublishCursor::older(before, channels_before),
+                PublishCursor::older(self.cursor(), channels_after),
+            )),
+            None => placed.map(|through| (before, through)),
+        };
+        if let (Some((after, through)), Some(slot)) = (noted, slot) {
+            slot.publication_mut().note_published(after, through);
+        }
         Ok(sheared)
     }
 
-    /// The placements part of `hand_over`.
+    /// The placements part of `hand_over`: the rows published sheared, and the cursor the
+    /// placements published through when they handed a round over, for the slot to note.
     #[inline]
     fn hand_placements(
         &self,
         slot: Option<&mut FrameSlot>,
         step: Option<VersionRange>,
-    ) -> Result<u64, OutputError> {
+    ) -> Result<(u64, Option<PublishCursor>), OutputError> {
         let parts = self.output.cases();
         if parts == 0 {
-            return Ok(0);
+            return Ok((0, None));
         }
         let planned = WorldVersion(self.planned.load(Ordering::Relaxed));
         let Some(slot) = slot.filter(|_| step.is_some_and(|step| step.contains(planned))) else {
             // Nothing given, the cursor where it was; the round closed.
             self.throw_round(parts)?;
-            return Ok(0);
+            return Ok((0, None));
         };
         let round = self.round.load(Ordering::Relaxed);
         let mut carried = if round & ROUND_CARRIES == 0 {
@@ -486,12 +502,9 @@ impl PublishFeed {
         if round & ROUND_COMPLETE != 0 {
             publication.mark_complete();
         }
-        // The slot holds every change after the oldest cursor of its rounds, up to this one:
-        // what a stage that may skip reads to know whether it goes on from where it was.
         let through = PublishCursor::at(planned);
-        publication.note_published(self.cursor(), through);
         self.move_cursor(through);
-        Ok(sheared)
+        Ok((sheared, Some(through)))
     }
 
     /// Throws the first `parts` cases of a round never handed over, notices included: their

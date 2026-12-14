@@ -154,13 +154,7 @@ impl<T: Send> BlockOutput<T> {
     ///
     /// `NeedsGrowth` past the capacity; `Busy` when a case is still borrowed.
     pub fn begin(&self, cases: u32) -> Result<(), OutputError> {
-        let capacity = self.capacity();
-        if cases > capacity {
-            return Err(OutputError::NeedsGrowth {
-                wanted: cases,
-                capacity,
-            });
-        }
+        self.check_room(cases)?;
         // Every case checked before any is marked: a refused round leaves the last one whole.
         let round = self.cases.get(..cases as usize).unwrap_or(&[]);
         if round
@@ -202,13 +196,10 @@ impl<T: Send> BlockOutput<T> {
             .extend((have..wanted).map(|_| Case::aligned(make())));
     }
 
-    /// Starts a round of `cases` cases, all marked not written, by whoever holds the output in
-    /// `&mut`: no borrow of a case is checked, none can be held. Without allocation.
-    ///
-    /// # Errors
-    ///
-    /// `NeedsGrowth` past the capacity.
-    pub fn begin_exclusive(&mut self, cases: u32) -> Result<(), OutputError> {
+    /// `NeedsGrowth` when a round of `cases` cases passes the capacity: what both ways of
+    /// starting a round check first.
+    #[inline]
+    fn check_room(&self, cases: u32) -> Result<(), OutputError> {
         let capacity = self.capacity();
         if cases > capacity {
             return Err(OutputError::NeedsGrowth {
@@ -216,6 +207,17 @@ impl<T: Send> BlockOutput<T> {
                 capacity,
             });
         }
+        Ok(())
+    }
+
+    /// Starts a round of `cases` cases, all marked not written, by whoever holds the output in
+    /// `&mut`: no borrow of a case is checked, none can be held. Without allocation.
+    ///
+    /// # Errors
+    ///
+    /// `NeedsGrowth` past the capacity.
+    pub fn begin_exclusive(&mut self, cases: u32) -> Result<(), OutputError> {
+        self.check_room(cases)?;
         for case in self.cases.iter_mut().take(cases as usize) {
             *case.0.written.get_mut() = false;
         }

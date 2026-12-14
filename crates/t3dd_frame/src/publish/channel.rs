@@ -163,9 +163,9 @@ pub(crate) struct LaneEnds {
 trait ChannelLane: Any + Send {
     /// Where the lanes in use end, in each family.
     fn ends(&self) -> LaneEnds;
-    /// Whether a lane in use past `before` holds a value: a step that opened a lane and wrote
-    /// nothing in it changed nothing.
-    fn holds_values_after(&self, before: LaneEnds) -> bool;
+    /// Whether a lane in use from `before` to `ends` holds a value: a step that opened a lane and
+    /// wrote nothing in it changed nothing.
+    fn holds_values_between(&self, before: LaneEnds, ends: LaneEnds) -> bool;
     /// Starts both families again, their lanes kept with their capacity.
     fn recycle(&mut self);
     /// Empties every lane and gives back its capacity above what `share` keeps of it; returns the
@@ -183,10 +183,10 @@ impl<T: Send + 'static> ChannelLane for ChannelFamilies<T> {
         }
     }
 
-    fn holds_values_after(&self, before: LaneEnds) -> bool {
+    fn holds_values_between(&self, before: LaneEnds, ends: LaneEnds) -> bool {
         let held = |lanes: &[FrameBuffer<T>]| lanes.iter().any(|lane| !lane.is_empty());
-        held(self.head.segment(before.head..self.head.used()))
-            || held(self.blocks.segment(before.blocks..self.blocks.used()))
+        held(self.head.segment(before.head..ends.head))
+            || held(self.blocks.segment(before.blocks..ends.blocks))
     }
 
     fn recycle(&mut self) {
@@ -453,8 +453,10 @@ impl SlotChannels {
     }
 
     /// Closes the step under way: the end of its lanes in the two families of each channel, and
-    /// whether the step wrote a lane in any of them (its ends past those of the step before).
-    /// Within the steps the slot holds, which its index never passes: no allocation.
+    /// whether the step wrote a value in any of them (a lane past the ends of the step before that
+    /// holds one; the lanes are walked only for a channel whose ends moved, and only until a
+    /// value is found). Within the steps the slot holds, which its index never passes: no
+    /// allocation.
     #[inline]
     pub(crate) fn close_step(&mut self) -> bool {
         if self.closed >= self.steps {
@@ -464,9 +466,8 @@ impl SlotChannels {
         let mut wrote = false;
         for kept in self.lanes.iter_mut().flatten() {
             let ends = kept.values.ends();
-            wrote |= kept
-                .values
-                .holds_values_after(kept.ends.last().copied().unwrap_or_default());
+            let before = kept.ends.last().copied().unwrap_or_default();
+            wrote = wrote || (ends != before && kept.values.holds_values_between(before, ends));
             kept.ends.push(ends);
         }
         wrote
@@ -516,6 +517,21 @@ mod tests {
         lanes.values().copied().collect()
     }
 
+    /// The channel `bones` of `u32`, the only one of its registry, under the account `account`.
+    fn bones(account: &'static str) -> PublishChannel<u32> {
+        let Ok(account) = declare_account(account) else {
+            panic!("an account");
+        };
+        let Ok(bones) = ChannelRegistry::new(1).declare::<u32>(
+            name_key("bones"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ) else {
+            panic!("a channel");
+        };
+        bones
+    }
+
     #[test]
     fn a_channel_reads_what_it_wrote_and_nothing_of_another() {
         let Ok(account) = declare_account("test.frame.channels") else {
@@ -552,17 +568,7 @@ mod tests {
     /// closed wrote nothing, and their mark; the lanes taken keep the values and their ends.
     #[test]
     fn a_lane_taken_leaves_an_empty_lane_and_its_mark() {
-        let Ok(account) = declare_account("test.frame.channel_take") else {
-            panic!("an account");
-        };
-        let registry = ChannelRegistry::new(1);
-        let Ok(bones) = registry.declare::<u32>(
-            name_key("bones"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        ) else {
-            panic!("a channel");
-        };
+        let bones = bones("test.frame.channel_take");
         let mut slot = SlotChannels::new(4);
         if let Some(lane) = slot.lane_mut(bones) {
             lane.push(7);
@@ -632,17 +638,7 @@ mod tests {
     /// so that no stage draws again for it; a value in it does.
     #[test]
     fn a_lane_opened_without_a_value_writes_nothing() {
-        let Ok(account) = declare_account("test.frame.channel_empty_lane") else {
-            panic!("an account");
-        };
-        let registry = ChannelRegistry::new(1);
-        let Ok(bones) = registry.declare::<u32>(
-            name_key("bones"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        ) else {
-            panic!("a channel");
-        };
+        let bones = bones("test.frame.channel_empty_lane");
         let mut slot = SlotChannels::new(3);
         assert!(slot.lane_mut(bones).is_some(), "the lane opened");
         assert!(!slot.close_step(), "an empty lane writes nothing");
@@ -656,34 +652,18 @@ mod tests {
     /// consumer returns from a function that took them.
     #[test]
     fn the_values_of_a_step_outlive_their_lanes() {
-        fn every(slot: &SlotChannels, channel: PublishChannel<u32>) -> Vec<&u32> {
-            let lanes = slot.of_step(channel, 0);
-            let values = lanes.values();
-            values.collect()
-        }
         fn values_of_step(
             slot: &SlotChannels,
             channel: PublishChannel<u32>,
         ) -> impl Iterator<Item = &u32> {
             slot.of_step(channel, 0).values()
         }
-        let Ok(account) = declare_account("test.frame.channel_outlive") else {
-            panic!("an account");
-        };
-        let registry = ChannelRegistry::new(1);
-        let Ok(bones) = registry.declare::<u32>(
-            name_key("bones"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        ) else {
-            panic!("a channel");
-        };
+        let bones = bones("test.frame.channel_outlive");
         let mut slot = SlotChannels::new(1);
         if let Some(lane) = slot.lane_mut(bones) {
             lane.push(9);
         }
         slot.close_step();
-        assert_eq!(every(&slot, bones), [&9]);
         assert!(values_of_step(&slot, bones).eq([&9]));
     }
 }

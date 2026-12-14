@@ -28,8 +28,7 @@ use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, FrameBuffer, MemoryAccount};
-use t3dd_base::HasErrorCode;
-use t3dd_base::{ModuleName, NameKey};
+use t3dd_base::{HasErrorCode, ModuleName, NameKey};
 use t3dd_ecs::change::{RemovalsAfter, VersionRange, WorldVersion};
 use t3dd_ecs::{EcsError, NeedBuild, NeedPlan, RunCtx, StorageShare, StructureRecord, SystemNeed};
 use t3dd_tasks::{BlockOutput, OutputError};
@@ -117,12 +116,15 @@ impl<T> ChannelCase<T> {
         true
     }
 
-    /// Gives back the room past `keep` values, its values emptied: at the first plan after a trim
-    /// of the world, off the image.
+    /// Gives back the room past `keep` values plus what it missed at its last round, its values
+    /// emptied: what `reserve` asks for `keep` stays, never given back to grow again at once. At
+    /// the first plan after a trim of the world, off the image.
     #[cold]
     fn give_room_back(&mut self, keep: usize) {
         self.values.recycle();
-        let _ = self.values.release_capacity(keep);
+        let _ = self
+            .values
+            .release_capacity(keep.saturating_add(self.missed));
     }
 
     /// The case, for a filling of the round `round`: emptied first when it was last filled in
@@ -494,23 +496,22 @@ impl ChannelRounds {
     /// Node 10 of the step `step`: with the step open, hands the cases of each writer whose round
     /// is of the step over to the slot, then moves the cursor just before the version of the
     /// first writer of the graph — or, when a writer lost a value, to « never », a round owed, so
-    /// that the next step is a complete publication — and notes the rounds handed over. The slot
-    /// then notes the publication of the step after and through the older of the two cursors,
-    /// those of the placements (`placed`, before and after their node 10) and of the channels:
-    /// a resume read from the slot is never later than what the channels published
-    /// (`frame.md` amendment 58 point 13). A step not open reads one word.
+    /// that the next step is a complete publication — and notes the rounds handed over. Returns
+    /// the cursor before and after, for the slot to note the publication of the step through the
+    /// older of the cursors of the placements and of the channels (`PublishFeed::hand_over`,
+    /// `frame.md` amendment 58 point 13); none when nothing was handed over. A step not open
+    /// reads one word.
     #[inline]
     pub(crate) fn hand_over(
         &self,
         slot: Option<&mut FrameSlot>,
         step: Option<VersionRange>,
-        placed: (PublishCursor, PublishCursor),
-    ) {
+    ) -> Option<(PublishCursor, PublishCursor)> {
         if !self.open.load(Ordering::Relaxed) {
-            return;
+            return None;
         }
         let (Some(sealed), Some(slot), Some(step)) = (self.sealed.get(), slot, step) else {
-            return;
+            return None;
         };
         let before = self.cursor();
         let registry = sealed.board.channels();
@@ -553,11 +554,7 @@ impl ChannelRounds {
         self.handed
             .store(self.opened.load(Ordering::Relaxed), Ordering::Relaxed);
         self.handed_once.store(true, Ordering::Relaxed);
-        let (placed_before, placed_after) = placed;
-        slot.publication_mut().note_published(
-            PublishCursor::older(placed_before, before),
-            PublishCursor::older(placed_after, cursor),
-        );
+        Some((before, cursor))
     }
 }
 
@@ -1039,15 +1036,15 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
             (trims != link.trims).then(|| rounds.trim_keep_permille.load(Ordering::Relaxed));
         // The rounds owed are kept, and the trim noted, only once every case is reserved: a plan
         // that fails runs again, and reserves again what its cases missed.
-        let grown = reserve_blocks::<C>(&link.cases, plan, blocks, trimmed)?
+        let grown = reserve_blocks::<C>(&link.cases, plan, blocks, trimmed.is_some())?
             + reserve_head::<C>(link, state.watch.removals, trimmed)?;
         link.trims = trims;
         link.cases.round.store(version, Ordering::Relaxed);
         rounds.opened.fetch_max(version, Ordering::Relaxed);
-        if grown > 0 {
-            link.board.channels().note_grown(rank, grown);
-        }
         let registry = link.board.channels();
+        if grown > 0 {
+            registry.note_grown(rank, grown);
+        }
         if state.watch.keep_owed(owed) {
             registry.note_redone(rank);
         }
@@ -1123,16 +1120,16 @@ fn channel_refused(refused: &crate::track::FrameError) -> EcsError {
 /// Reserves the cases of the blocks of a run (`frame.md` amendment 57 point 4 (d)): the output
 /// grown to `blocks` cases, each case of a block reserved for the rows of a block of its own
 /// archetype times the values a row gives at most, plus what it missed at its last round. After
-/// a trim of the world (`trimmed`, the thousandths kept), the cases past `blocks` give their room
-/// back, and the others the room past that share of their need (`frame.md` amendment 58 point
-/// 14). Held alone between node 10 of the step before and the tasks of this one: the cases are
+/// a trim of the world (`trimmed`), the cases past `blocks` give their room back, and the others
+/// the room past their need: any share of it would grow again at this plan (`frame.md` amendment
+/// 58 point 14). Held alone between node 10 of the step before and the tasks of this one: the cases are
 /// walked without a borrow each, a case whose room suffices costs one read. The cases grown. At
 /// the plan, the only moment a case allocates.
 fn reserve_blocks<C: ChannelValue>(
     cases: &WriterCases<C::Value>,
     plan: &NeedPlan<'_>,
     blocks: u32,
-    trimmed: Option<u32>,
+    trimmed: bool,
 ) -> Result<u64, EcsError> {
     let account = cases.channel.account();
     let mut output = cases.blocks.try_borrow_mut().map_err(|_| EcsError::Busy)?;
@@ -1143,25 +1140,23 @@ fn reserve_blocks<C: ChannelValue>(
     let per_row = usize::try_from(C::MOST_PER_ROW).unwrap_or(usize::MAX);
     // The need of each block, archetype by archetype in the order of the query: the runs cover
     // the blocks of the plan, in order.
-    let mut needs = plan.block_runs().iter().flat_map(|run| {
+    let needs = plan.block_runs().iter().flat_map(|run| {
         let need = usize::try_from(run.rows_per_block)
             .unwrap_or(usize::MAX)
             .saturating_mul(per_row);
         run.blocks.clone().map(move |_| need)
     });
+    let mut cases = output.cases_mut().map(|(_, case)| case);
     let mut grown = 0_u64;
-    for (_, case) in output.cases_mut() {
-        let need = needs.next();
-        // A case keeps its need, what it is reserved for at once: any share of it would grow
-        // again at this plan.
-        if trimmed.is_some() {
-            case.give_room_back(need.unwrap_or(0));
+    for (need, case) in needs.zip(cases.by_ref()) {
+        if trimmed {
+            case.give_room_back(need);
         }
-        match need {
-            Some(need) => grown += u64::from(case.reserve(need)),
-            None if trimmed.is_some() => {}
-            None => break,
-        }
+        grown += u64::from(case.reserve(need));
+    }
+    // After a trim, the cases past the blocks of the plan give all their room back.
+    if trimmed {
+        cases.for_each(|case| case.give_room_back(0));
     }
     Ok(grown)
 }
@@ -1549,6 +1544,27 @@ mod tests {
         }
     }
 
+    /// The graph of `template` with `systems`, assembled, compiled, bound for `world` and
+    /// installed on `test`: its slot and its feed.
+    fn install(
+        test: &TestScheduler,
+        template: StepTemplate,
+        world: &mut World,
+        systems: &[StepSystem],
+    ) -> Outcome<(GraphSlot, Arc<PublishFeed>)> {
+        let graph = template.assemble(&StepTarget::of(world), systems)?;
+        let feed = Arc::clone(graph.publication().ok_or("a world that publishes")?);
+        let bound = graph
+            .compile(&test.0, None)?
+            .bind(world)
+            .map_err(|refused| refused.error.to_string())?;
+        let slot = test.0.reserve_graph_slot()?;
+        if test.0.install_graph(slot, bound).is_err() {
+            return Err("the graph was not installed".into());
+        }
+        Ok((slot, feed))
+    }
+
     /// A graph of steps with channels on the test's thread, and the lot it plays.
     struct Bench {
         test: TestScheduler,
@@ -1588,16 +1604,7 @@ mod tests {
             };
             let test = scheduler()?;
             let base = world.version().0;
-            let graph = template.assemble(&StepTarget::of(&world), systems)?;
-            let feed = Arc::clone(graph.publication().ok_or("a world that publishes")?);
-            let bound = graph
-                .compile(&test.0, None)?
-                .bind(&mut world)
-                .map_err(|refused| refused.error.to_string())?;
-            let slot = test.0.reserve_graph_slot()?;
-            if test.0.install_graph(slot, bound).is_err() {
-                return Err("the graph was not installed".into());
-            }
+            let (slot, feed) = install(&test, template, &mut world, systems)?;
             Ok(Self {
                 test,
                 graph: slot,
@@ -1702,20 +1709,9 @@ mod tests {
         /// of `systems`, compiled and bound for the world of its lot, as the conductor installs a
         /// graph that takes the place of another: a new feed, the lot kept.
         fn replace(&mut self, systems: &[StepSystem]) -> Outcome {
-            let board = self.board.clone();
+            let template = StepTemplate::ordinary().with_channels(self.board.clone());
             let lot = lot_in(&mut **self.input.as_mut().ok_or("the lot is home")?)?;
-            let graph = StepTemplate::ordinary()
-                .with_channels(board)
-                .assemble(&StepTarget::of(&lot.world), systems)?;
-            let feed = Arc::clone(graph.publication().ok_or("a world that publishes")?);
-            let bound = graph
-                .compile(&self.test.0, None)?
-                .bind(&mut lot.world)
-                .map_err(|refused| refused.error.to_string())?;
-            let slot = self.test.0.reserve_graph_slot()?;
-            if self.test.0.install_graph(slot, bound).is_err() {
-                return Err("the graph was not installed".into());
-            }
+            let (slot, feed) = install(&self.test, template, &mut lot.world, systems)?;
             self.graph = slot;
             self.feed = feed;
             Ok(())
