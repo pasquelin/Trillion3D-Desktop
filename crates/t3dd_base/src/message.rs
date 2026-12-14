@@ -13,8 +13,9 @@ use crate::error::ErrorCode;
 use crate::field_path::FieldPath;
 use crate::label::same_text;
 
-/// Fixed (format): what stands between a code and its text, `domain.reason: text`: an error said
-/// as text, a line of the journal under a code.
+/// Fixed (format): what stands between a name or a code and its text, `domain.reason: text`: an
+/// error said as text, a line of the journal under a code, a line that names a setting and says
+/// what it lacks.
 pub const CODE_SEPARATOR: &str = ": ";
 
 /// The template of a message: a `static`, made by `message!`. Its text names each value by
