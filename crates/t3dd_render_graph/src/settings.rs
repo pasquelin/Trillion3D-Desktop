@@ -66,7 +66,8 @@ choice! {
         Auto,
         /// One arena per device.
         Device,
-        /// One arena per output, without a wait between their images.
+        /// One arena per case of image in flight of each output, without a wait at the entry
+        /// of an image on the one before.
         Image,
     }
 }

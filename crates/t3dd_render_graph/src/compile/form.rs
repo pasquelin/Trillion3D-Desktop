@@ -15,6 +15,7 @@ use crate::compile::order::Order;
 use crate::compile::{BOUNDS, CompileInput, ResourceShape, rank, to_index};
 use crate::declare::{ContributionId, PassFlags, ResourceOrigin, Use, UseAccess, UseKind};
 use crate::error::RenderGraphError;
+use crate::policy::ArenaScope;
 use crate::record::PassRecord;
 
 /// The least common multiple of `one` and `other`, both at least one: saturated, never past
@@ -120,6 +121,8 @@ pub(crate) struct FormResource {
 /// The compiled form of an output: what every image of it reads, made once.
 pub struct CompiledRenderGraph {
     pub(crate) api: ApiFamily,
+    /// The scope of the arena its transients are placed in.
+    pub(crate) scope: ArenaScope,
     pub(crate) passes: Vec<FormPass>,
     pub(crate) uses: Vec<FormUse>,
     pub(crate) resources: Vec<FormResource>,
@@ -204,6 +207,7 @@ impl CompiledRenderGraph {
         let position_of = |pass: u32| positions.get(to_index(pass)).copied().flatten();
         let mut form = Self {
             api: input.api,
+            scope: input.arena,
             passes: Vec::with_capacity(order.len()),
             uses: Vec::new(),
             resources: Vec::with_capacity(graph.resources.len()),
@@ -264,7 +268,7 @@ impl CompiledRenderGraph {
             let group = groups.get(to_index(pass)).map_or(&[][..], Vec::as_slice);
             form.groups
                 .extend(group.iter().filter_map(|&member| position_of(member)));
-            let kept_places = Self::places_of(&graph, pass, input.images_in_flight);
+            let kept_places = Self::places_of(&graph, pass, input);
             let max_units = entry.items.clamp(1, input.max_units.max(1));
             form.passes.push(FormPass {
                 name: entry.name,
@@ -313,8 +317,11 @@ impl CompiledRenderGraph {
     /// The places of kept tapes the pass `pass` needs (§6): one per case of image in flight when
     /// it touches a varying import, one per layer when it touches a history, else one; the least
     /// common multiple of both when it touches both, so that the image `n` takes the place
-    /// `n mod places` and each object its own turn `n mod count` within it.
-    fn places_of(graph: &Graph, pass: u32, images_in_flight: u32) -> u32 {
+    /// `n mod places` and each object its own turn `n mod count` within it. A transient in an
+    /// arena per image in flight has one object per case: it counts as a varying import.
+    fn places_of(graph: &Graph, pass: u32, input: &CompileInput) -> u32 {
+        let images_in_flight = input.images_in_flight;
+        let per_image = input.arena == ArenaScope::Image;
         graph
             .uses_of(pass)
             .iter()
@@ -326,6 +333,11 @@ impl CompiledRenderGraph {
                 }
                 ResourceOrigin::HistoryPrevious(_, layers)
                 | ResourceOrigin::HistoryCurrent(_, layers) => u32::from(*layers).max(1),
+                ResourceOrigin::Texture(_) | ResourceOrigin::Buffer(_)
+                    if per_image && resource.role == ResourceRole::Transient =>
+                {
+                    images_in_flight.max(1)
+                }
                 _ => 1,
             })
             .fold(1, least_common_multiple)

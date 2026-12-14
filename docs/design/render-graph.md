@@ -1893,7 +1893,8 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     restent à la façade et ne sont pas offerts à un module. Aucune voie n'existe : la demande reste.
     **Demande à `core.md`** : que `ModuleOpener` pose un travail de fond en boîte
     (`spawn_job(Box<dyn SteppedJob>, JobTraits)`) dont la fin demande le service du module, qui y
-    reprend le résultat.
+    reprend le résultat. **L'amendement de `core.md` qui l'écrit est en cours** (2026-12-14) ; ce point
+    se ferme avec lui.
 12. **Les régions de l'anneau d'envoi des images** sont ouvertes par le point de service du module
     (`GpuDevice::begin_upload_region`, « au point de service seulement ») pour chaque appareil dont
     une forme porte des blocs de l'image ; la tranche des blocs est prise par le plan de chaque image
@@ -1907,8 +1908,12 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     couche ne dit pas d'avance si une bande nomme l'anneau d'envoi (`names_upload_ring` n'est pas
     publique). **Demande G7 à `gpu.md`** : `CommandTape::try_keep(self) -> Result<KeptTape,
     CommandTape>`, ou la lecture publique de ce fait.
-15. **Le réglage `arena.scope = image`** donne à chaque sortie son propre réservoir, sans partage
-    entre sorties ; le réservoir par image en vol attend le lot `graphe-politiques`, qui le mesure.
+15. **Le réglage `arena.scope = image`** donne le réservoir par image en vol (choix (b) de la question 2
+    du mainteneur) : chaque sortie a un jeu de tas par case d'image en vol, et chaque transitoire un
+    objet dans chacun ; aucune image n'attend à son entrée l'image d'avant, une transitoire ne porte
+    une coupure d'alias que si une autre de la même image partage ses octets, et les passes qui en
+    touchent une gardent une bande par case. La portée est dans `CompileInput`. La mesure qui choisit
+    entre les deux (`render_graph.arena.measure`) reste au lot `graphe-politiques`.
 16. **Les coupures d'une passe de rendu** sont posées juste après l'ouverture de la passe (le
     recorder de `gpu.md` ouvre la passe de rendu dans `begin_render`) ; la réalisation les hisse
     devant la passe (`HeadCuts`). À confirmer par `gpu.md`.

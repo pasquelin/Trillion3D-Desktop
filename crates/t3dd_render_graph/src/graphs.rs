@@ -14,7 +14,8 @@
 //!   sized at the largest form in place on it; one that must grow is made anew, its generation
 //!   raised, and every output of the device is bound again: their kept tapes do not survive it.
 //!   The heaps replaced are given back once every output of the device took its new graph. With
-//!   `render_graph.arena.scope = image`, each output has heaps of its own.
+//!   `render_graph.arena.scope = image`, each output has a set of heaps per case of image in
+//!   flight, and each transient an object in each: no image waits at its entry for another.
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -393,8 +394,9 @@ struct Output {
     made: Made,
     /// The objects of the forms replaced, given back once the owner took the new graph.
     retiring: Made,
-    /// Its own heaps, when its arena is its own (`render_graph.arena.scope = image`).
-    heaps: Heaps,
+    /// Its own heaps, one set per case of image in flight, when its arena is one per image in
+    /// flight (`render_graph.arena.scope = image`); none otherwise.
+    heaps: Vec<Heaps>,
     /// The scope of the arena of the form in place.
     scope: ArenaScope,
     ready: Option<BoundGraph>,
@@ -673,7 +675,7 @@ impl RenderGraphs {
             image: None,
             made: Made::default(),
             retiring: Made::default(),
-            heaps: [None; CLASSES],
+            heaps: Vec::new(),
             scope: ArenaScope::Device,
             ready: None,
             failed: None,
@@ -1180,6 +1182,7 @@ impl RenderGraphs {
             order: self.settings.order,
             cuts,
             alias: self.settings.alias,
+            arena: scope,
             capacity,
             images_in_flight: output.desc.images_in_flight,
             budget_bytes: profile.memory.budget_bytes,
@@ -1194,10 +1197,11 @@ impl RenderGraphs {
             None => &NoFootprints,
         };
         let form = compile(&output.sets, &input, footprints)?;
-        let own = output.heaps;
+        let own = output.heaps.clone();
+        let cases = usize::try_from(output.desc.images_in_flight.max(1)).unwrap_or(1);
         let account = self.account;
-        // The heaps the form is placed in: the arena of the device, or heaps of the output's
-        // own, each grown only when the form needs more than it holds.
+        // The heaps the form is placed in: the arena of the device, or one arena per case of
+        // image in flight of the output, each grown only when the form needs more than it holds.
         let arena = self.arena_of(&access);
         let neutral = arena.neutral(&device, account)?;
         let (heaps, fresh_own, arena_made) = match scope {
@@ -1209,10 +1213,10 @@ impl RenderGraphs {
                     }
                     None => false,
                 };
-                (arena.heaps, None, made)
+                (vec![arena.heaps], None, made)
             }
-            ArenaScope::Image => match grown(&device, &own, &form, false, account)? {
-                Some(heaps) => (heaps, Some(heaps), false),
+            ArenaScope::Image => match grown_cases(&device, &own, cases, &form, account)? {
+                Some(heaps) => (heaps.clone(), Some(heaps), false),
                 None => (own, None, false),
             },
         };
@@ -1272,8 +1276,7 @@ impl RenderGraphs {
             output.retiring.objects.extend(replaced.objects);
         }
         // Its own heaps replaced, or none kept once its transients are in the arena of the device.
-        if let Some(heaps) = fresh_own.or((scope == ArenaScope::Device).then_some([None; CLASSES]))
-        {
+        if let Some(heaps) = fresh_own.or((scope == ArenaScope::Device).then(Vec::new)) {
             retire_heaps(output, heaps);
         }
         output.image = Some(image);
@@ -1292,7 +1295,7 @@ impl RenderGraphs {
         &self,
         device: &GpuDevice,
         form: &CompiledRenderGraph,
-        heaps: &Heaps,
+        heaps: &[Heaps],
         made: &mut Made,
     ) -> Result<crate::bind::BoundForm, RenderGraphError> {
         let objects = self.objects(device, form, heaps, made)?;
@@ -1315,12 +1318,14 @@ impl RenderGraphs {
         Ok(bound)
     }
 
-    /// The objects of the card of every resource of `form`, by rank, each noted in `made`.
+    /// The objects of the card of every resource of `form`, by rank, each noted in `made`; a
+    /// transient once per set of `heaps` (one per case of image in flight for an arena per
+    /// image, one for the arena of the device), at its offset in each.
     fn objects(
         &self,
         device: &GpuDevice,
         form: &CompiledRenderGraph,
-        heaps: &Heaps,
+        heaps: &[Heaps],
         made: &mut Made,
     ) -> Result<Vec<Vec<CardObject>>, RenderGraphError> {
         let mut objects: Vec<Vec<CardObject>> = Vec::with_capacity(form.resources.len());
@@ -1329,16 +1334,18 @@ impl RenderGraphs {
         let mut history: Option<Vec<CardObject>> = None;
         for (rank, resource) in form.resources.iter().enumerate() {
             let shape = form.shape(rank);
-            let at = resource.placed.and_then(|placed| {
-                heaps
-                    .get(usize::from(placed.class))
-                    .copied()
-                    .flatten()
-                    .map(|(heap, _)| Placement {
-                        heap,
-                        offset: placed.offset,
-                    })
-            });
+            let at = |heaps: &Heaps| {
+                resource.placed.and_then(|placed| {
+                    heaps
+                        .get(usize::from(placed.class))
+                        .copied()
+                        .flatten()
+                        .map(|(heap, _)| Placement {
+                            heap,
+                            offset: placed.offset,
+                        })
+                })
+            };
             let list = match (&resource.origin, resource.role) {
                 (ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { texture, .. }), _) => {
                     vec![view_texture(device, *texture, made)?]
@@ -1370,20 +1377,14 @@ impl RenderGraphs {
                 (
                     ResourceOrigin::Texture(_) | ResourceOrigin::Buffer(_),
                     ResourceRole::Transient,
-                ) if at.is_none() => {
-                    // A transient no pass alive touches: never used.
-                    Vec::new()
-                }
-                (ResourceOrigin::Texture(_) | ResourceOrigin::Buffer(_), role) => {
-                    let place = if role == ResourceRole::Transient {
-                        at
-                    } else {
-                        None
-                    };
-                    vec![
-                        make_one(device, shape, place, self.account, name, made)
-                            .map_err(refused)?,
-                    ]
+                ) => heaps
+                    .iter()
+                    .filter_map(at)
+                    .map(|place| make_one(device, shape, Some(place), self.account, name, made))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(refused)?,
+                (ResourceOrigin::Texture(_) | ResourceOrigin::Buffer(_), _) => {
+                    vec![make_one(device, shape, None, self.account, name, made).map_err(refused)?]
                 }
             };
             objects.push(list);
@@ -1482,12 +1483,7 @@ fn grown(
     shared: bool,
     account: MemoryAccount,
 ) -> Result<Option<Heaps>, RenderGraphError> {
-    let needs = form
-        .arena
-        .iter()
-        .zip(held.iter())
-        .any(|(&bytes, heap)| bytes > 0 && heap.is_none_or(|(_, held)| held < bytes));
-    if !needs {
+    if !needs_more(held, form) {
         return Ok(None);
     }
     let name = t3dd_collections::intern("render_graph.arena").map_err(refused)?;
@@ -1523,6 +1519,45 @@ fn grown(
     Ok(Some(heaps))
 }
 
+/// Whether `form` needs more than the heaps `held` hold, in a class.
+fn needs_more(held: &Heaps, form: &CompiledRenderGraph) -> bool {
+    form.arena
+        .iter()
+        .zip(held.iter())
+        .any(|(&bytes, heap)| bytes > 0 && heap.is_none_or(|(_, held)| held < bytes))
+}
+
+/// The arenas of a form per image in flight: `cases` sets of heaps, each the size the form asks,
+/// made anew when `held` has not as many or one of them is too small; `None` when `held` holds
+/// it. Each heap made before a refusal is given back.
+fn grown_cases(
+    device: &GpuDevice,
+    held: &[Heaps],
+    cases: usize,
+    form: &CompiledRenderGraph,
+    account: MemoryAccount,
+) -> Result<Option<Vec<Heaps>>, RenderGraphError> {
+    let none: Heaps = [None; CLASSES];
+    let fits = held.len() == cases && !held.iter().any(|heaps| needs_more(heaps, form));
+    let nothing = form.arena.iter().all(|&bytes| bytes == 0) && held.is_empty();
+    if fits || nothing {
+        return Ok(None);
+    }
+    let mut made: Vec<Heaps> = Vec::with_capacity(cases);
+    for _ in 0..cases {
+        match grown(device, &none, form, false, account) {
+            Ok(heaps) => made.push(heaps.unwrap_or(none)),
+            Err(error) => {
+                for heaps in &made {
+                    give_back_heaps(device, heaps);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(Some(made))
+}
+
 /// Gives back the heaps `heaps` on `device`.
 fn give_back_heaps(device: &GpuDevice, heaps: &Heaps) {
     for (heap, _) in heaps.iter().flatten() {
@@ -1532,19 +1567,20 @@ fn give_back_heaps(device: &GpuDevice, heaps: &Heaps) {
 
 /// Gives back what a refused `make` made on `device`: its objects `made`, and its own heaps
 /// `fresh_own` when it made them.
-fn undo(device: &GpuDevice, made: Made, fresh_own: Option<Heaps>) {
+fn undo(device: &GpuDevice, made: Made, fresh_own: Option<Vec<Heaps>>) {
     give_back_objects(device, made);
-    if let Some(heaps) = fresh_own {
-        give_back_heaps(device, &heaps);
+    for heaps in fresh_own.iter().flatten() {
+        give_back_heaps(device, heaps);
     }
 }
 
 /// Puts `heaps` in place of the own heaps of `output`, those before given back with the objects
 /// of the forms it replaced.
-fn retire_heaps(output: &mut Output, heaps: Heaps) {
+fn retire_heaps(output: &mut Output, heaps: Vec<Heaps>) {
     let old = core::mem::replace(&mut output.heaps, heaps);
     output.retiring.objects.extend(
         old.iter()
+            .flatten()
             .flatten()
             .map(|(heap, _)| DeviceObject::Heap(*heap)),
     );
@@ -1560,7 +1596,7 @@ fn give_back_objects(device: &GpuDevice, made: Made) {
 /// Gives back everything the output `output` holds: its objects, those of the forms it replaced,
 /// its own heaps.
 fn release_output(mut output: Output) {
-    retire_heaps(&mut output, [None; CLASSES]);
+    retire_heaps(&mut output, Vec::new());
     give_back(&output.desc, core::mem::take(&mut output.retiring));
     give_back(&output.desc, core::mem::take(&mut output.made));
 }

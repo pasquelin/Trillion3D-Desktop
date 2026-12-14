@@ -10,10 +10,10 @@
 //!   it waits for the uses before it as a write would, two reads included;
 //! - `Layout` for each range of a texture whose layout changes, under Direct3D 12, Vulkan and a
 //!   console only: under Metal and WebGPU none is made (EX-12);
-//! - `Alias` at the first pass of each transient placed, whatever the scope of its arena: its
-//!   bytes are shared by every image in flight, and in an arena of the device by every output of
-//!   it (§3.10); naming the one occupant before it that held all its bytes, or none (« everything
-//!   before »);
+//! - `Alias` at the first pass of each transient placed in the arena of the device, whose bytes
+//!   every image in flight of every output shares (§3.10); in an arena per image in flight, which
+//!   no other image touches, of each transient whose bytes another of the image shares; naming
+//!   the one occupant before it that held all its bytes, or none (« everything before »);
 //! - `Discard` at the entry of a texture whose first pass writes it in part and reads nothing of
 //!   it, and at the exit of the last pass of a transient texture where the API draws something
 //!   from it.
@@ -24,11 +24,12 @@
 use t3dd_gpu::{AccessMask, ApiFamily, Layout, StageMask, SubresourceRange};
 
 use crate::compile::graph::{Graph, Interval, ResourceRole};
-use crate::compile::memory::{Lives, Placement, spans};
+use crate::compile::memory::{Lives, Placed, Placement, spans};
 use crate::compile::order::Order;
 use crate::compile::{BOUNDS, CompileInput, CutsMode, rank, to_index};
 use crate::declare::{ResourceOrigin, Use, UseAccess};
 use crate::error::RenderGraphError;
+use crate::policy::ArenaScope;
 
 /// A cut of a compiled form, its resources by their rank in the form: resolved to the handles of
 /// the card at the point of service.
@@ -243,6 +244,25 @@ fn push_layout_cuts(
     );
 }
 
+/// Which transients carry a cut of alias at their first pass, by resource: every one placed in
+/// the arena of the device, whose bytes every image in flight of every output of it shares; in
+/// an arena per image in flight, which no other image touches, those whose bytes another
+/// transient of the image shares.
+pub(crate) fn aliased(placement: &[Option<Placed>], scope: ArenaScope) -> Vec<bool> {
+    placement
+        .iter()
+        .enumerate()
+        .map(|(resource, slot)| {
+            slot.is_some_and(|at| {
+                scope == ArenaScope::Device
+                    || placement.iter().enumerate().any(|(other, slot)| {
+                        other != resource && slot.is_some_and(|other| other.overlaps(at))
+                    })
+            })
+        })
+        .collect()
+}
+
 /// Step 10: the cuts of `graph` in `order`, its transients placed by `placement`, under `input`.
 ///
 /// # Errors
@@ -284,6 +304,7 @@ pub(crate) fn cuts(
     // The first and the last position of every resource, once: what the cuts of alias, of
     // discard and of leave read at each use.
     let spans = spans(graph, order, |_| true);
+    let aliased = aliased(&placement.slots, input.arena);
     let span_of = |resource: u32| spans.get(to_index(resource)).copied().flatten();
     let placed = |resource: u32| placement.slots.get(to_index(resource)).copied().flatten();
     let mut entry: Vec<FormCut> = Vec::new();
@@ -306,10 +327,12 @@ pub(crate) fn cuts(
                 && !seen.contains(&used.resource)
             {
                 seen.push(used.resource);
-                entry.push(FormCut::Alias {
-                    before: occupant_before(&spans, placement, used.resource, here),
-                    after: used.resource,
-                });
+                if aliased.get(index).copied().unwrap_or(false) {
+                    entry.push(FormCut::Alias {
+                        before: occupant_before(&spans, placement, used.resource, here),
+                        after: used.resource,
+                    });
+                }
                 let first_uses = uses.iter().filter(|other| other.resource == used.resource);
                 let whole = first_uses.clone().any(|other| other.access.whole);
                 let reads = first_uses.clone().any(|other| other.access.reads);
@@ -499,9 +522,9 @@ pub(crate) fn cuts(
         }
     }
     // Every first occupant carries its cut of alias, by construction: checked, never assumed.
-    for (resource, slot) in placement.slots.iter().enumerate() {
+    for (resource, &needs) in aliased.iter().enumerate() {
         let resource = rank(resource);
-        if slot.is_none() {
+        if !needs {
             continue;
         }
         let carried = span_of(resource)

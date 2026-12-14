@@ -11,7 +11,9 @@
 use t3dd_base::NameKey;
 use t3dd_gpu::{AccessMask, Layout, StageMask};
 
-use crate::compile::cuts::{FormCut, LayoutMap, entering_access, has_layouts, origin_levels};
+use crate::compile::cuts::{
+    FormCut, LayoutMap, aliased, entering_access, has_layouts, origin_levels,
+};
 use crate::compile::form::CompiledRenderGraph;
 use crate::compile::graph::Interval;
 use crate::compile::memory::meet;
@@ -204,6 +206,8 @@ impl Replayed {
 pub fn replay(form: &CompiledRenderGraph) -> Vec<ReplayFinding> {
     let mut findings = Vec::new();
     let layouts = has_layouts(form.api);
+    let slots: Vec<_> = form.resources.iter().map(|entry| entry.placed).collect();
+    let needs_alias = aliased(&slots, form.scope);
     let mut state = Replayed {
         posed: Vec::new(),
         maps: Vec::with_capacity(form.resources.len()),
@@ -249,8 +253,7 @@ pub fn replay(form: &CompiledRenderGraph) -> Vec<ReplayFinding> {
             let index = to_index(used.resource);
             let resource = form.resource(used.resource);
             let name = resource.map_or(crate::UNKNOWN_NAME, |entry| entry.name);
-            // Every transient placed: its bytes are those of the images in flight before.
-            if resource.is_some_and(|entry| entry.placed.is_some())
+            if needs_alias.get(index).copied().unwrap_or(false)
                 && !state.aliased.get(index).copied().unwrap_or(false)
             {
                 note(

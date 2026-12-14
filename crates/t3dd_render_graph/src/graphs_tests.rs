@@ -1158,3 +1158,57 @@ fn the_window_of_an_unbound_use_begins_at_its_first_recording() {
     let _ = graphs.serve(&compiler, 6_200);
     assert!(unused(&mut graphs) > 0, "said once its window passed");
 }
+
+/// An output whose arena is one per image in flight makes a set of heaps and an object of each
+/// transient per case: the image of one case never waits for the image of another. Fault seen
+/// failing: one arena for the output, the transients of two images in flight on the same bytes.
+#[test]
+fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = RenderGraphs::new(
+        ModuleName("render_graph"),
+        GraphSettings {
+            arena: Some(crate::policy::ArenaScope::Image),
+            ..settings()
+        },
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        Some(Box::new(Generous)),
+    );
+    let id = graphs
+        .open_output(
+            OutputDesc {
+                name: name_key("window"),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 2,
+                extent: [16, 16],
+                guard_band_permille: 0,
+                views: 1,
+            },
+            Box::new(Hooks(Arc::clone(&log))),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"));
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&scheduler.graph_compiler(), 0).compiled, 1);
+    assert_eq!(live_heaps(&device), 2, "one set of heaps per case");
+    let image = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let scene = |case| {
+        image.bound().case(0, case).and_then(|case| {
+            case.bound.iter().find_map(|bound| match bound {
+                crate::record::Bound::Texture { texture, .. } => Some(*texture),
+                crate::record::Bound::Buffer { .. } => None,
+            })
+        })
+    };
+    assert!(scene(0).is_some());
+    assert_ne!(scene(0), scene(1), "each case its scene");
+}

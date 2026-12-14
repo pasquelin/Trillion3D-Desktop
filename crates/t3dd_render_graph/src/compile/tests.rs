@@ -75,6 +75,7 @@ fn input(api: ApiFamily) -> CompileInput {
         order: OrderMode::Memory,
         cuts: CutsMode::Precise,
         alias: true,
+        arena: crate::policy::ArenaScope::Device,
         capacity: CAPACITY,
         images_in_flight: 2,
         budget_bytes: u64::MAX,
@@ -997,6 +998,7 @@ fn a_resource_read_last_leaves_with_its_writes() -> Result<(), RenderGraphError>
 fn every_placed_transient_carries_its_alias() -> Result<(), RenderGraphError> {
     let alone = CompileInput {
         alias: false,
+        arena: crate::policy::ArenaScope::Device,
         ..input(ApiFamily::D3d12)
     };
     let mut form = compiled(chain(ReadStage::Fragment), &alone)?;
@@ -1353,4 +1355,60 @@ fn a_range_on_an_import_is_refused() {
         builder.finish(),
         Err(RenderGraphError::RangeOnImport { .. })
     ));
+}
+
+/// In an arena per image in flight, which no other image touches, a transient alone in its bytes
+/// carries no cut of alias and its passes keep a tape per case of image in flight (each case its
+/// own objects); one whose bytes another of the image shares carries its cut. Fault seen
+/// failing: the transients of an arena per image named alike at every case, a tape kept for the
+/// objects of another case.
+#[test]
+fn an_arena_per_image_has_its_objects_per_case() -> Result<(), RenderGraphError> {
+    let per_image = CompileInput {
+        arena: crate::policy::ArenaScope::Image,
+        alias: false,
+        images_in_flight: 3,
+        ..input(ApiFamily::D3d12)
+    };
+    let form = compiled(chain(ReadStage::Fragment), &per_image)?;
+    assert!(
+        !form
+            .cuts
+            .iter()
+            .any(|cut| matches!(cut, FormCut::Alias { .. })),
+        "no other image touches its bytes"
+    );
+    assert_eq!(form.passes.first().map(|pass| pass.kept_places), Some(3));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let one = builder.texture(name_key("one"), &whole(TextureFormat::Rgba8Unorm));
+    let two = builder.texture(name_key("two"), &whole(TextureFormat::Rgba8Unorm));
+    let three = builder.texture(name_key("three"), &whole(TextureFormat::Rgba8Unorm));
+    clear(&mut builder, "make_one", one);
+    let mut middle = builder.pass(name_key("middle"));
+    middle.sample(one, ReadStage::Fragment, None);
+    middle.color(two, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    middle.record(Box::new(Nothing));
+    let mut last = builder.pass(name_key("last"));
+    last.sample(two, ReadStage::Fragment, None);
+    last.color(three, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    last.record(Box::new(Nothing));
+    copy(&mut builder, "present", three, out);
+    let shared = compiled(
+        builder.finish()?,
+        &CompileInput {
+            alias: true,
+            ..per_image
+        },
+    )?;
+    assert!(
+        shared
+            .cuts
+            .iter()
+            .any(|cut| matches!(cut, FormCut::Alias { .. })),
+        "the bytes of the scene shared within the image"
+    );
+    assert!(replay(&shared).is_empty(), "{:?}", replay(&shared));
+    Ok(())
 }
