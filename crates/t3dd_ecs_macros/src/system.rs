@@ -602,6 +602,11 @@ fn parallel_parts(
                 true #(&& <#types as #need>::gate(&states.#ranks, plan))*
             }
 
+            fn asks_run(states: &Self::States, plan: &#support::NeedPlan<'_>) -> bool {
+                let _ = (states, plan);
+                false #(|| <#types as #need>::asks_run(&states.#ranks, plan))*
+            }
+
             fn run(
                 states: &Self::States,
                 ctx: &#support::RunCtx<'_, '_>,
