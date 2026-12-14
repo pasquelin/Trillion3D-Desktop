@@ -92,14 +92,17 @@ pub struct StepLanes<'f, T> {
 }
 
 impl<'f, T> StepLanes<'f, T> {
+    /// Every lane, the head lanes first, then the lanes of the blocks, in their order.
+    #[inline]
+    pub fn lanes(&self) -> impl Iterator<Item = &'f FrameBuffer<T>> + 'f {
+        self.head.iter().chain(self.blocks)
+    }
+
     /// Every value, the head lanes first, then the lanes of the blocks, in their order: read where
     /// the writers wrote them.
     #[inline]
     pub fn values(&self) -> impl Iterator<Item = &'f T> + 'f {
-        self.head
-            .iter()
-            .chain(self.blocks)
-            .flat_map(|lane| lane.iter())
+        self.lanes().flat_map(|lane| lane.iter())
     }
 }
 

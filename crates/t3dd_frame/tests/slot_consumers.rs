@@ -348,13 +348,7 @@ fn add_stage(
                     written.extend(step.transforms.iter().map(|lane| lane.as_ptr().addr()));
                     if let Some(channel) = channel {
                         let lanes = slot.publication().channels().of_step(channel, step.rank);
-                        channel_written.extend(
-                            lanes
-                                .head
-                                .iter()
-                                .chain(lanes.blocks)
-                                .map(|lane| lane.as_ptr().addr()),
-                        );
+                        channel_written.extend(lanes.lanes().map(|lane| lane.as_ptr().addr()));
                     }
                 }
             }
@@ -532,13 +526,8 @@ impl SlotConsumer for TestConsumer {
                 if let Some(channel) = self.channel {
                     let lanes = slot.channel(channel, step);
                     apply_rows(&mut seen, lanes);
-                    saw.channel_lanes.extend(
-                        lanes
-                            .head
-                            .iter()
-                            .chain(lanes.blocks)
-                            .map(|lane| lane.as_ptr().addr()),
-                    );
+                    saw.channel_lanes
+                        .extend(lanes.lanes().map(|lane| lane.as_ptr().addr()));
                     saw.heads.push(
                         lanes
                             .head

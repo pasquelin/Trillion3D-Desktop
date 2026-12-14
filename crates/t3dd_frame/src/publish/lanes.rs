@@ -103,17 +103,12 @@ impl<T> LaneFamily<T> {
         account: MemoryAccount,
     ) -> Option<&mut FrameBuffer<T>> {
         if self.used <= start {
-            if self.used >= self.lanes.len() {
-                self.exchange(&mut FrameBuffer::new(account, 0));
-            } else {
-                self.used += 1;
-            }
-            if let Some(lane) = self
-                .used
-                .checked_sub(1)
-                .and_then(|at| self.lanes.get_mut(at))
-            {
+            if let Some(lane) = self.lanes.get_mut(self.used) {
                 lane.recycle();
+                self.used += 1;
+            } else {
+                // Past the highest mark: the lane made is empty already.
+                self.exchange(&mut FrameBuffer::new(account, 0));
             }
         }
         self.used

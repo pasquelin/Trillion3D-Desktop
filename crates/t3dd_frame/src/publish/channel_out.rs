@@ -36,6 +36,7 @@ use t3dd_tasks::BlockOutput;
 use super::channel::{PublishChannel, SlotChannels};
 use super::lanes::TrimShare;
 use super::node::{PublishCursor, PublishFeed};
+use super::registry::ChannelRegistry;
 use crate::conductor::OutputBoard;
 use crate::ring::FrameSlot;
 use crate::step::PhaseName;
@@ -224,7 +225,7 @@ impl<T: Copy + Send + Sync + 'static> WriterCases<T> {
 }
 
 /// What node 10 did with the cases of one writer.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Handed {
     /// The values handed over, when its round is of the step; none for a round of another step.
     values: Option<u64>,
@@ -290,10 +291,13 @@ pub(crate) type Writer = Arc<dyn ChannelWriter>;
 /// then of the places of their parameters, with what node 10 keeps of each channel.
 struct Sealed {
     writers: Box<[Writer]>,
+    /// For each writer, the rank of its channel, read once at the seal.
+    ranks: Box<[u16]>,
     /// For each writer, the place of the first writer of its channel: the one that says its
     /// values at the last step.
     leads: Box<[usize]>,
-    /// For each writer, the values it handed over at this step; `u64::MAX` for none.
+    /// For each lead, the values the writers of its channel handed over at this step;
+    /// `u64::MAX` for none.
     handed: Box<[AtomicU64]>,
     /// For each lead, the values its channel received at the last step this graph said.
     said: Box<[AtomicU64]>,
@@ -331,8 +335,8 @@ impl ChannelRounds {
             cursor: AtomicU64::new(PublishCursor::NEVER.raw()),
             open: AtomicBool::new(false),
             owed: AtomicU64::new(0),
-            opened: AtomicU64::new(0),
-            handed: AtomicU64::new(0),
+            opened: AtomicU64::new(NEVER_FILLED),
+            handed: AtomicU64::new(NEVER_FILLED),
             trim_keep_permille: AtomicU32::new(trim_keep_permille),
             sealed: OnceLock::new(),
         }
@@ -403,19 +407,16 @@ impl ChannelRounds {
     /// Seals the writers of the graph, `first_rank` the smallest rank of a writer or of a
     /// `PublishSince`, their counts written in the registry of `board`. Once, after the assembly.
     fn seal(&self, writers: Vec<Writer>, first_rank: u32, board: OutputBoard) {
-        let leads: Box<[usize]> = writers
+        let ranks: Box<[u16]> = writers.iter().map(|writer| writer.rank()).collect();
+        let leads: Box<[usize]> = ranks
             .iter()
             .enumerate()
-            .map(|(at, writer)| {
-                writers
-                    .iter()
-                    .position(|other| other.rank() == writer.rank())
-                    .unwrap_or(at)
-            })
+            .map(|(at, rank)| ranks.iter().position(|other| other == rank).unwrap_or(at))
             .collect();
         let count = writers.len();
         let _ = self.sealed.set(Sealed {
             writers: writers.into_boxed_slice(),
+            ranks,
             leads,
             handed: (0..count).map(|_| AtomicU64::new(u64::MAX)).collect(),
             said: (0..count).map(|_| AtomicU64::new(u64::MAX)).collect(),
@@ -440,15 +441,29 @@ impl ChannelRounds {
         let registry = sealed.board.channels();
         let channels = slot.publication_mut().channels_mut();
         let mut lost_any = false;
-        for (writer, handed) in sealed.writers.iter().zip(sealed.handed.iter()) {
+        let writers = sealed.writers.iter().zip(&sealed.ranks).zip(&sealed.leads);
+        for (at, ((writer, &rank), &lead)) in writers.enumerate() {
             let given = writer.hand_over(channels, step);
-            handed.store(given.values.unwrap_or(u64::MAX), Ordering::Relaxed);
+            // The values of the writers of a channel summed into its lead, which comes first.
+            if let Some(into) = sealed.handed.get(lead) {
+                if lead == at {
+                    into.store(given.values.unwrap_or(u64::MAX), Ordering::Relaxed);
+                } else if let Some(values) = given.values {
+                    let held = into.load(Ordering::Relaxed);
+                    let sum = if held == u64::MAX {
+                        values
+                    } else {
+                        held.saturating_add(values)
+                    };
+                    into.store(sum, Ordering::Relaxed);
+                }
+            }
             if given.lost > 0 {
-                registry.note_lost(writer.rank(), given.lost);
+                registry.note_lost(rank, given.lost);
                 lost_any = true;
             }
         }
-        say_values(sealed);
+        say_values(sealed, registry);
         let cursor = if lost_any {
             self.owe();
             PublishCursor::NEVER
@@ -466,46 +481,19 @@ impl ChannelRounds {
 }
 
 /// Writes, for each channel whose writers handed values over at this step, the values it
-/// received, in the registry, when they differ from what this graph wrote before: a comparison of
+/// received, in `registry`, when they differ from what this graph wrote before: a comparison of
 /// words of the graph, no shared write otherwise.
 #[inline]
-fn say_values(sealed: &Sealed) {
-    // The values of the writers of a channel summed into its lead, which comes before them: one
-    // walk of the writers.
-    for (at, &lead) in sealed.leads.iter().enumerate() {
-        if lead == at {
+fn say_values(sealed: &Sealed, registry: &ChannelRegistry) {
+    let leads = sealed.leads.iter().zip(&sealed.ranks);
+    let channels = leads.zip(sealed.handed.iter().zip(&sealed.said));
+    for (at, ((&lead, &rank), (handed, said))) in channels.enumerate() {
+        if lead != at {
             continue;
         }
-        let (Some(handed), Some(into)) = (sealed.handed.get(at), sealed.handed.get(lead)) else {
-            continue;
-        };
-        let handed = handed.load(Ordering::Relaxed);
-        if handed != u64::MAX {
-            let held = into.load(Ordering::Relaxed);
-            let sum = if held == u64::MAX {
-                handed
-            } else {
-                held.saturating_add(handed)
-            };
-            into.store(sum, Ordering::Relaxed);
-        }
-    }
-    for (lead, said) in sealed.said.iter().enumerate() {
-        if sealed.leads.get(lead) != Some(&lead) {
-            continue;
-        }
-        let values = sealed
-            .handed
-            .get(lead)
-            .map_or(u64::MAX, |handed| handed.load(Ordering::Relaxed));
-        if values != u64::MAX
-            && said.swap(values, Ordering::Relaxed) != values
-            && let Some(writer) = sealed.writers.get(lead)
-        {
-            sealed
-                .board
-                .channels()
-                .note_values_last_step(writer.rank(), values);
+        let values = handed.load(Ordering::Relaxed);
+        if values != u64::MAX && said.swap(values, Ordering::Relaxed) != values {
+            registry.note_values_last_step(rank, values);
         }
     }
 }
@@ -580,16 +568,6 @@ impl ChannelHost {
             .seal(self.writers.into_inner(), first_rank, board);
     }
 
-    /// The feed and the board, when the host has both; otherwise the parameter rests, said once
-    /// per graph in the journal (`frame.channel_out_idle`).
-    fn lent(&self) -> Option<(&Arc<PublishFeed>, &OutputBoard)> {
-        let lent = self.feed.as_ref().zip(self.board.as_ref());
-        if lent.is_none() {
-            say_idle(Some(self));
-        }
-        lent
-    }
-
     /// Notes the rank of a node of a parameter of a channel.
     fn note_rank(&self, rank: u32) {
         if let Ok(mut ranks) = self.ranks.try_borrow_mut() {
@@ -603,6 +581,19 @@ impl ChannelHost {
             writers.push(writer);
         }
     }
+}
+
+/// The host, its feed and its board, when a host has both; otherwise the parameter rests, said
+/// once per graph in the journal (`frame.channel_out_idle`), once per building without a host.
+fn lend(host: Option<&ChannelHost>) -> Option<(&ChannelHost, &Arc<PublishFeed>, &OutputBoard)> {
+    let lent = host.and_then(|host| {
+        let (feed, board) = host.feed.as_ref().zip(host.board.as_ref())?;
+        Some((host, feed, board))
+    });
+    if lent.is_none() {
+        say_idle(host);
+    }
+    lent
 }
 
 /// Says once per graph (once per host; once per building without one) that a parameter of a
@@ -746,15 +737,10 @@ pub(crate) fn build_watch<'s>(
 /// The watch of a `PublishSince` built for `need` with `host`: its rank noted among those of the
 /// graph, or resting without the feed or the board.
 pub(crate) fn since_watch(need: &NeedBuild<'_>, host: Option<&ChannelHost>) -> RoundWatch {
-    let Some((feed, _)) = host.and_then(ChannelHost::lent) else {
-        if host.is_none() {
-            say_idle(None);
-        }
+    let Some((host, feed, _)) = lend(host) else {
         return RoundWatch::resting();
     };
-    if let Some(host) = host {
-        host.note_rank(need.rank().0);
-    }
+    host.note_rank(need.rank().0);
     RoundWatch::of(feed)
 }
 
@@ -801,13 +787,16 @@ impl<'w, C: ChannelValue> ChannelOut<'w, C> {
         block: u32,
         f: impl FnOnce(&mut ChannelFill<'_, C::Value>) -> R,
     ) -> Option<R> {
-        let (Some(cases), Some(output)) = (self.cases, self.output.as_deref()) else {
-            return None;
-        };
-        if !self.blocks.contains(&block) {
+        let cases = self.cases?;
+        // A writer whose output was refused at its taking loses what it would have taken.
+        let Some(output) = self
+            .output
+            .as_deref()
+            .filter(|_| self.blocks.contains(&block))
+        else {
             count_lost(&cases.lost, 1);
             return None;
-        }
+        };
         let round = self.round;
         match output.write(block, |case| case.for_round(round).fill(&cases.lost, f)) {
             Ok(result) => Some(result),
@@ -905,12 +894,7 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
             });
         }
         need.want_block_runs();
-        let Some((host, (feed, board))) =
-            host.and_then(|host| host.lent().map(|lent| (host, lent)))
-        else {
-            if host.is_none() {
-                say_idle(None);
-            }
+        let Some((host, feed, board)) = lend(host) else {
             return Ok(ChannelOutState {
                 watch: RoundWatch::resting(),
                 link: None,
@@ -939,10 +923,7 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
 
     fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
         let redone = state.watch.plan(plan)?;
-        let Some(link) = &mut state.link else {
-            return Ok(());
-        };
-        let Some(feed) = &state.watch.feed else {
+        let (Some(link), Some(feed)) = (&mut state.link, &state.watch.feed) else {
             return Ok(());
         };
         let rank = link.cases.channel.rank().raw();
