@@ -407,7 +407,6 @@ impl ModuleOpener {
                 ),
             )),
             Err(PostRefused::LifeEnded) => Err(revoked(module)),
-            Err(PostRefused::NoCase) => Err(busy(module)),
         }
     }
 

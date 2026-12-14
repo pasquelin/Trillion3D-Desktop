@@ -417,11 +417,14 @@ const WAITED_RESUMES: usize = 5;
 /// Fixed (structure): the place of the list of resumes of the shelf of the waited steps that do
 /// not block.
 const WAITED_UNCAPPED_RESUMES: usize = 6;
+/// Fixed (structure): the place of the list of resumes of the shelf of the indivisible steps.
+const INDIVISIBLE_RESUMES: usize = 7;
 
 /// Fixed (structure): the places of the lists of resumes, one per background shelf that has
 /// one (amendment 21 point 8, amendment 42 point 6 (k)): the bands `Service` and `Deferred`,
-/// the shelf of steps, the two shelves of blocking tasks, the two shelves of the waited steps.
-const RESUME_PLACES: [usize; 7] = [
+/// the shelf of steps, the two shelves of blocking tasks, the two shelves of the waited steps,
+/// the shelf of the indivisible steps.
+const RESUME_PLACES: [usize; 8] = [
     SERVICE_RESUMES,
     DEFERRED_RESUMES,
     STEP_RESUMES,
@@ -429,6 +432,7 @@ const RESUME_PLACES: [usize; 7] = [
     DEFERRED_BLOCKING_RESUMES,
     WAITED_RESUMES,
     WAITED_UNCAPPED_RESUMES,
+    INDIVISIBLE_RESUMES,
 ];
 
 /// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
@@ -465,6 +469,7 @@ fn resume_index(shelf: Shelf) -> Option<usize> {
         Shelf::Blocking(_) => Some(BLOCKING_RESUMES),
         Shelf::Waited => Some(WAITED_RESUMES),
         Shelf::WaitedUncapped => Some(WAITED_UNCAPPED_RESUMES),
+        Shelf::Indivisible => Some(INDIVISIBLE_RESUMES),
     }
 }
 
@@ -760,11 +765,6 @@ pub(crate) struct JobTable {
     waited_start_delay_ns_max: AtomicU64,
     /// The jobs sent back to the service past their budget on the waited workers.
     waited_demotions: AtomicU64,
-    /// The indivisible jobs that hold a place now: while one does, an attached participant
-    /// takes neither the global shelf of the band `Deferred` nor the shelves of the waited
-    /// steps during an open run (`ordonnanceur.md` amendment 70 point 1). 0 — every job until
-    /// one declares itself indivisible —, the take is as before.
-    indivisible_live: AtomicU32,
 }
 
 impl JobTable {
@@ -810,7 +810,6 @@ impl JobTable {
             waited_tasks_run: AtomicU64::new(0),
             waited_start_delay_ns_max: AtomicU64::new(0),
             waited_demotions: AtomicU64::new(0),
-            indivisible_live: AtomicU32::new(0),
         }
     }
 
@@ -835,12 +834,6 @@ impl JobTable {
     #[inline]
     pub(crate) fn waited_task_ran(&self) {
         self.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Whether an indivisible job holds a place now: one load.
-    #[inline]
-    pub(crate) fn indivisible_live(&self) -> bool {
-        self.indivisible_live.load(Ordering::Acquire) > 0
     }
 
     /// Its places: those of the jobs of the commands, then those of the jobs in steps.
@@ -1072,14 +1065,15 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
         }
     } else if blocking {
         Shelf::Blocking(Band::Deferred)
-    } else if held.blocking.load(Ordering::Relaxed)
-        || held.demoted.load(Ordering::Relaxed)
-        || held.indivisible.load(Ordering::Relaxed)
-    {
+    } else if held.indivisible.load(Ordering::Relaxed) {
+        // An indivisible step — an `Interactive` one without a waited worker included — goes to
+        // its own shelf: the workers of service, or, without any, an attached participant while
+        // no run is open; never a frame worker, whose budget its one piece would pass
+        // (amendment 70, `core.md` amendment 88).
+        Shelf::Indivisible
+    } else if held.blocking.load(Ordering::Relaxed) || held.demoted.load(Ordering::Relaxed) {
         // A blocking step with no worker of service left goes to the band `Deferred`, which
-        // an attached participant takes and a frame worker never does (amendment 23 point 5);
-        // so does an indivisible step — an `Interactive` one without a waited worker included
-        // —, whose one piece would hold a frame worker past its budget (amendment 70).
+        // an attached participant takes and a frame worker never does (amendment 23 point 5).
         Shelf::Band(Band::Deferred)
     } else {
         // The shelf of steps: the frame workers between two runs, the service always
@@ -1170,10 +1164,6 @@ fn claim(shared: &Shared, free: &BoundedQueue<u32>, traits: JobTraits) -> Option
         .store(priority_code(priority), Ordering::Relaxed);
     held.blocking.store(blocking, Ordering::Relaxed);
     held.indivisible.store(indivisible, Ordering::Relaxed);
-    if indivisible {
-        // Counted before its first step is posted: an attached participant reads it at its take.
-        shared.jobs.indivisible_live.fetch_add(1, Ordering::AcqRel);
-    }
     Some((place, generation))
 }
 
@@ -1250,10 +1240,6 @@ fn end(shared: &Shared, place: u32, ending: Ending) {
         return;
     };
     let generation = generation_of(held.word.load(Ordering::Acquire));
-    // Read, never reset: the next `claim` of the place writes it.
-    if held.indivisible.load(Ordering::Relaxed) {
-        table.indivisible_live.fetch_sub(1, Ordering::AcqRel);
-    }
     held.ended.store(
         (generation << ENDING_BITS) | ending.bits(),
         Ordering::Release,

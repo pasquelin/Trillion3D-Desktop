@@ -652,6 +652,18 @@ t3dd_base::named_below! {
 mod tests {
     use super::*;
 
+    /// The hosts of the tests of the modules hold as many works of the background per module as
+    /// the facade declares by default (`module.background_per_module`): their copy of the default
+    /// never drifts from it.
+    #[test]
+    fn the_hosts_of_the_tests_hold_the_declared_background_per_module() {
+        let tests = t3dd_module::test_support::host_values(1).background_per_module;
+        assert_eq!(
+            u32::try_from(tests.get()).ok(),
+            Some(DEFAULT_BACKGROUND_PER_MODULE)
+        );
+    }
+
     /// The level of `journal.level.<name>` in a registry of a host of `profile` whose channels
     /// are those of the foundation and `modules`.
     fn level_of(

@@ -2376,13 +2376,12 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
     }
-    // An indivisible step an attached participant left during the run, without a worker of
-    // service, is its own again (`ordonnanceur.md` amendment 70 point 1): one load while no
-    // indivisible job lives.
+    // Without a worker of service, the indivisible steps posted during the run are an attached
+    // participant's again (`core.md` amendment 88 point 1): after the same barrier, facing the
+    // post of such a step (its token pushed, a barrier, the runs read), one of the two wakes it.
     if before == Ok(1)
-        && shared.jobs.indivisible_live()
         && shared.family_size(Family::Service) == 0
-        && !shared.globals.is_empty(Shelf::Band(Band::Deferred))
+        && !shared.globals.is_empty(Shelf::Indivisible)
     {
         notify(shared, Family::Service, 0);
     }

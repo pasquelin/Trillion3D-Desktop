@@ -232,6 +232,8 @@ pub(crate) trait KitFlag: Send + Sync {
 pub(crate) trait KitWord: Send + Sync {
     /// A word holding `value`.
     fn new(value: u64) -> Self;
+    /// Loads it.
+    fn load(&self, order: Ordering) -> u64;
     /// Adds `value`: the word before.
     fn fetch_add(&self, value: u64, order: Ordering) -> u64;
     /// Exchanges `current` for `new`: the word seen.
@@ -297,6 +299,10 @@ impl KitFlag for AtomicBool {
 impl KitWord for AtomicU64 {
     fn new(value: u64) -> Self {
         Self::new(value)
+    }
+
+    fn load(&self, order: Ordering) -> u64 {
+        Self::load(self, order)
     }
 
     fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
@@ -423,8 +429,6 @@ impl<K: ShelfKit> core::fmt::Debug for Shelf<K> {
 /// Why a post was refused.
 #[derive(Debug)]
 pub(crate) enum PostRefused<E> {
-    /// The ticket names no case of the shelf: a defect of the caller.
-    NoCase,
     /// The scheduler refused the job.
     Scheduler(E),
     /// The life ended during the post: the work posted was cancelled.
@@ -444,13 +448,13 @@ pub(crate) enum TakenEnd {
     Handed(BackgroundDone),
 }
 
-/// What reads the module of a shelf, and asks its service: the board of the engine, or the
+/// What reads the module of a shelf, and says its ends wait: the board of the engine, or the
 /// state of the model.
 pub(crate) trait ModuleLook {
-    /// Whether the life `instance` lives and the module runs (`On`).
-    fn runs(&self, instance: u32) -> bool;
-    /// Asks the service of the life `instance`: its flag raised, the conductor woken.
-    fn ask_service(&self, instance: u32);
+    /// The living life of the module when it runs (`On`); `None` otherwise.
+    fn running_life(&self) -> Option<u32>;
+    /// Says to the life `instance` that ends wait: its flag of ends raised, the conductor woken.
+    fn ask_ends(&self, instance: u32);
 }
 
 impl<K: ShelfKit> Shelf<K> {
@@ -476,9 +480,15 @@ impl<K: ShelfKit> Shelf<K> {
         }
     }
 
-    /// The case `case`.
+    /// The case `case`, as a ticket a caller gives names it: `None` past the shelf.
     fn case(&self, case: u32) -> Option<&Case<K>> {
         self.cases.get(usize::try_from(case).ok()?)
+    }
+
+    /// The case `case`, as a reservation of this shelf gave it (`reserve`): always on the shelf
+    /// — a ticket, a job, an end carry no other —, so its index never fails.
+    fn case_of(&self, case: u32) -> &Case<K> {
+        &self.cases[usize::try_from(case).unwrap_or(usize::MAX)]
     }
 
     /// The next number of post, never 0.
@@ -511,14 +521,13 @@ impl<K: ShelfKit> Shelf<K> {
         (lives, cancel_job): (impl Fn() -> bool, impl FnOnce(K::Job)),
         look: &impl ModuleLook,
     ) -> Result<(), PostRefused<E>> {
-        let Some(case) = self.case(ticket.case) else {
-            return Err(PostRefused::NoCase);
-        };
+        let case = self.case_of(ticket.case);
         let posting = u64::from(ticket.sequence);
+        // Out of a post the word is 0: it holds this post from here, before the lock, so that a
+        // walk of the end of a life that reads it passes the case rather than wait for the post.
+        case.posting.fetch_add(posting, Ordering::SeqCst);
         let (spawned, fell) = case.held.with(|held| {
             case.cancelled.store(false, Ordering::Release);
-            // Out of a post the word is 0: it holds this post from here.
-            case.posting.fetch_add(posting, Ordering::SeqCst);
             let spawned = spawn().map(|job| {
                 *held = Some(Held {
                     sequence: ticket.sequence,
@@ -575,34 +584,28 @@ impl<K: ShelfKit> Shelf<K> {
     /// compare-and-exchange; false once the post ended.
     pub(crate) fn fell_in_post(&self, ticket: BackgroundTicket) -> bool {
         let posting = u64::from(ticket.sequence);
-        self.case(ticket.case).is_some_and(|case| {
-            case.posting
-                .compare_exchange(posting, posting | DROPPED_IN_POST, Ordering::SeqCst)
-                .is_ok()
-        })
+        self.case_of(ticket.case)
+            .posting
+            .compare_exchange(posting, posting | DROPPED_IN_POST, Ordering::SeqCst)
+            .is_ok()
     }
 
-    /// Pushes `end`, then — after a barrier — reads the module: its life living and running, its
-    /// service is asked. Facing the publication of `On` (`ends_wait`: the state written, a
-    /// barrier, the queue read), one of the two sees the other: no end waits without a service.
+    /// Pushes `end`, then — after a barrier — reads the module: running, the life that lives is
+    /// told its ends wait — the life that posted, or the next one for an end of a life that
+    /// ended, so that its case and what it holds are given back at the next pass rather than kept
+    /// until a pass comes for another reason. Facing the publication of `On` (`look_at_ends_on`:
+    /// the state written, a barrier, the queue read), one of the two sees the other: no end waits
+    /// without its pass.
     pub(crate) fn push_end(&self, end: Ended, look: &impl ModuleLook) {
-        let instance = end.instance;
         let kept = self.ended.push(end).is_ok();
         debug_assert!(
             kept,
             "the posted and the ended not given back never pass the cases"
         );
         K::fence(Ordering::SeqCst);
-        if look.runs(instance) {
-            look.ask_service(instance);
+        if let Some(life) = look.running_life() {
+            look.ask_ends(life);
         }
-    }
-
-    /// Whether an end waits, after a barrier: read by the publication of `On`, once the state
-    /// is written.
-    pub(crate) fn ends_wait(&self) -> bool {
-        K::fence(Ordering::SeqCst);
-        self.ends_waiting()
     }
 
     /// Whether an end waits: one look at the queue of the ends, without a barrier.
@@ -626,9 +629,7 @@ impl<K: ShelfKit> Shelf<K> {
         let Some(ended) = self.ended.pop() else {
             return TakenEnd::Empty;
         };
-        let Some(case) = self.case(ended.case) else {
-            return TakenEnd::Dropped(ended);
-        };
+        let case = self.case_of(ended.case);
         let Some(cancelled) = case
             .held
             .try_with(|held| self.give_back(ended.case, case, held))
@@ -664,11 +665,12 @@ impl<K: ShelfKit> Shelf<K> {
         })
     }
 
-    /// The end of the life `instance`: each work of that life cancelled — its case tried, a case
-    /// held by a post passed: that post reads the life again and cancels its own work —, then the
-    /// ends waiting taken out, each case tried and given back, each end to `drop_end`; an end
-    /// whose case is held stays for the first pass of the next life, which gives it back without
-    /// a word. Never a wait.
+    /// The end of the life `instance`: each work of that life cancelled — a case whose post runs
+    /// (its word `posting`) passed: that post reads the life again and cancels its own work; a
+    /// case a list or a cancel holds waited for, the time of a copy or a comparison —, then the
+    /// ends waiting taken out, each case given back, each end to `drop_end`; an end whose case a
+    /// post holds stays for the first pass of the next life, which gives it back without a word.
+    /// Never a wait for a post.
     pub(crate) fn end_life(
         &self,
         instance: u32,
@@ -676,14 +678,17 @@ impl<K: ShelfKit> Shelf<K> {
         mut drop_end: impl FnMut(Ended),
     ) {
         for case in &*self.cases {
-            let job = case.held.try_with(|held| match held {
+            if case.posting.load(Ordering::SeqCst) != 0 {
+                continue;
+            }
+            let job = case.held.with(|held| match held {
                 Some(work) if work.instance == instance => {
                     case.cancelled.store(true, Ordering::Release);
                     Some(work.job)
                 }
                 _ => None,
             });
-            if let Some(Some(job)) = job {
+            if let Some(job) = job {
                 cancel_job(job);
             }
         }
@@ -692,11 +697,10 @@ impl<K: ShelfKit> Shelf<K> {
             let Some(ended) = self.ended.pop() else {
                 break;
             };
-            let given = self.case(ended.case).and_then(|case| {
+            let case = self.case_of(ended.case);
+            if case.posting.load(Ordering::SeqCst) == 0 {
                 case.held
-                    .try_with(|held| self.give_back(ended.case, case, held))
-            });
-            if given.is_some() {
+                    .with(|held| self.give_back(ended.case, case, held));
                 drop_end(ended);
             } else {
                 let back = self.ended.push(ended).is_ok();
@@ -711,6 +715,30 @@ impl<K: ShelfKit> Shelf<K> {
         while let Some(ended) = self.ended.pop() {
             drop_end(ended);
         }
+    }
+
+    /// Pushes `end` (`push_end`), then — after the barrier of the push — reads `closed`: the host
+    /// gone, every end waiting is dropped here (`drop_ends`). Facing the close
+    /// (`drop_ends_after_close`: the flag raised, a barrier, the ends dropped), one of the two
+    /// drops this end: what a work holds never stays on a board whose host is gone.
+    pub(crate) fn push_end_unless_closed(
+        &self,
+        end: Ended,
+        look: &impl ModuleLook,
+        closed: impl FnOnce() -> bool,
+        drop_end: impl FnMut(Ended),
+    ) {
+        self.push_end(end, look);
+        if closed() {
+            self.drop_ends(drop_end);
+        }
+    }
+
+    /// The close of the host, its flag raised by the caller before: a barrier, then every end
+    /// waiting dropped (`push_end_unless_closed`).
+    pub(crate) fn drop_ends_after_close(&self, drop_end: impl FnMut(Ended)) {
+        K::fence(Ordering::SeqCst);
+        self.drop_ends(drop_end);
     }
 
     /// Each work held, under the lock of its case, a copy each, to `each` with its case.
@@ -735,6 +763,21 @@ impl<K: ShelfKit> Shelf<K> {
     }
 }
 
+/// The look of a publication of the state on (`BoardEntry::publish`), the state written by the
+/// caller before: a barrier, then the shelf of the module — made or not — and its queue of the
+/// ends read; an end waiting, `raise` raises the flag of the ends. Facing a work that ends
+/// (`Shelf::push_end`: its end pushed, a barrier, the state read), one of the two sees the other.
+pub(crate) fn look_at_ends_on<'a, K: ShelfKit>(
+    shelf: impl FnOnce() -> Option<&'a Shelf<K>>,
+    raise: impl FnOnce(),
+) {
+    // Before the look at the shelf: one made by a post that came meanwhile is seen.
+    K::fence(Ordering::SeqCst);
+    if shelf().is_some_and(Shelf::ends_waiting) {
+        raise();
+    }
+}
+
 /// The shelf of a module, in the engine.
 pub(crate) type BackgroundShelf = Shelf<Hardware>;
 
@@ -745,14 +788,14 @@ pub(crate) struct OnBoard<'a> {
 }
 
 impl ModuleLook for OnBoard<'_> {
-    fn runs(&self, instance: u32) -> bool {
-        self.board.entries.get(self.place).is_some_and(|entry| {
-            entry.lives(instance) && entry.byte() == crate::host::StateByte::On
-        })
+    fn running_life(&self) -> Option<u32> {
+        let entry = self.board.entries.get(self.place)?;
+        let life = entry.living();
+        (life != 0 && entry.byte() == crate::host::StateByte::On).then_some(life)
     }
 
-    fn ask_service(&self, instance: u32) {
-        self.board.request_service(self.place, instance);
+    fn ask_ends(&self, instance: u32) {
+        self.board.request_ends(self.place, instance);
     }
 }
 
@@ -810,7 +853,8 @@ impl BackgroundJob {
             board: &self.board,
             place: self.place,
         };
-        shelf.push_end(
+        let board = &self.board;
+        shelf.push_end_unless_closed(
             Ended {
                 case: self.ticket.case,
                 sequence: self.ticket.sequence,
@@ -818,22 +862,15 @@ impl BackgroundJob {
                 end,
             },
             &look,
+            || board.background_closed(),
+            |ended| board.drop_end(entry_name(board, self.place), ended),
         );
-        // After the barrier of the push: facing the close of the host (the flag raised, a
-        // barrier, the ends dropped), one of the two drops this end.
-        if self.board.background_closed() {
-            self.board.drop_ends(self.place);
-        }
     }
 
     /// Drops the work of the module, caught, on the thread that played it: a panic is counted.
     fn let_go_work(&mut self) {
         if let Some(work) = self.work.take() {
-            let name = self
-                .board
-                .entries
-                .get(self.place)
-                .map_or(t3dd_base::ModuleName(""), |entry| entry.name);
+            let name = entry_name(&self.board, self.place);
             crate::host::drop_caught(&self.board.counts, name, work);
         }
     }
@@ -854,38 +891,44 @@ enum Stepped {
     Continue,
     /// The work ended; whether its case was cancelled.
     Done { cancelled: bool },
-    /// Nothing to play: no entry, no shelf, or no work.
-    Gone,
+    /// Nothing to play — no shelf, no case, no work —: what a job never pushed is let go, as for
+    /// a life ended.
+    LetGo,
+}
+
+/// The name of the module at `place` on `board`; empty for a place no module holds.
+fn entry_name(board: &ModuleBoard, place: usize) -> t3dd_base::ModuleName {
+    board
+        .entries
+        .get(place)
+        .map_or(t3dd_base::ModuleName(""), |entry| entry.name)
 }
 
 impl SteppedJob for BackgroundJob {
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
         // The fields borrowed apart: the board read, the work stepped.
         let stepped = match (self.board.shelf(self.place), self.work.as_mut()) {
-            (Some((entry, shelf)), Some(work)) => match shelf.case(self.ticket.case) {
-                None => Stepped::Gone,
-                Some(_) if !entry.lives(self.instance) => Stepped::LifeEnded,
-                Some(case) => {
-                    let context = BackgroundContext {
-                        task: ctx,
-                        cancelled: &case.cancelled,
-                        entry,
-                        instance: self.instance,
-                    };
-                    match work.step(&context) {
-                        BackgroundStep::Continue => Stepped::Continue,
-                        BackgroundStep::Done => Stepped::Done {
-                            cancelled: case.cancelled.load(Ordering::Acquire),
-                        },
-                    }
+            (Some((entry, _)), Some(_)) if !entry.lives(self.instance) => Stepped::LifeEnded,
+            (Some((entry, shelf)), Some(work)) => {
+                let case = shelf.case_of(self.ticket.case);
+                let context = BackgroundContext {
+                    task: ctx,
+                    cancelled: &case.cancelled,
+                    entry,
+                    instance: self.instance,
+                };
+                match work.step(&context) {
+                    BackgroundStep::Continue => Stepped::Continue,
+                    BackgroundStep::Done => Stepped::Done {
+                        cancelled: case.cancelled.load(Ordering::Acquire),
+                    },
                 }
-            },
-            _ => Stepped::Gone,
+            }
+            _ => Stepped::LetGo,
         };
         match stepped {
             Stepped::Continue => return JobStep::Continue,
-            Stepped::Gone => self.done = true,
-            Stepped::LifeEnded => self.let_go_ended(),
+            Stepped::LifeEnded | Stepped::LetGo => self.let_go_ended(),
             Stepped::Done { cancelled } => {
                 let end = self.work.take().map(|work| {
                     if cancelled {
@@ -927,8 +970,9 @@ impl Drop for BackgroundJob {
             return;
         }
         let cancelled = shelf
-            .case(self.ticket.case)
-            .is_some_and(|case| case.cancelled.load(Ordering::Acquire));
+            .case_of(self.ticket.case)
+            .cancelled
+            .load(Ordering::Acquire);
         if cancelled && let Some(work) = self.work.take() {
             self.push(Some(BackgroundEnd::Cancelled(work)));
             return;

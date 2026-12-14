@@ -33,7 +33,7 @@ use super::switch_outcomes::{
 use super::switch_queue::{
     Deposit, HELD_OUTCOME_WORDS, Hardware, PlaceRead, PlaceState, PlaceUse, SwitchQueue,
 };
-use crate::background::{BackgroundShelf, BackgroundTicket, Ended};
+use crate::background::{BackgroundShelf, BackgroundTicket, Ended, look_at_ends_on};
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
@@ -144,6 +144,12 @@ pub(crate) struct BoardEntry {
     /// and at the end of a life and the beginning of the next, so that no life is served for
     /// the one before.
     service: AtomicBool,
+    /// Whether ends of its works of the background wait to be taken: raised by a work that
+    /// ended (`ModuleBoard::request_ends`) or by the publication of its state on; cleared by node
+    /// S3 just before it takes them, and at the end of a life and the beginning of the next. Apart
+    /// from its service: node S3 calls its `serve` after its ends only when one was handed or its
+    /// service was asked (`docs/design/core.md` amendment 88 point 8).
+    ends: AtomicBool,
     /// What it misses while it waits blocked, a pair kept without a lock: the number of the
     /// interned name of the capability, plus one — 0 for none, or for a name the table of
     /// names refused —, and the head of the hash of that name, which its preparation computed.
@@ -203,6 +209,7 @@ impl BoardEntry {
             mark: AtomicU64::new(0),
             alive: AtomicU32::new(0),
             service: AtomicBool::new(false),
+            ends: AtomicBool::new(false),
             blocked: SequencedPair::new(),
             last_cause: AtomicU8::new(0),
             due: AtomicU64::new(0),
@@ -325,6 +332,16 @@ impl BoardEntry {
         self.service.store(true, Ordering::Release);
     }
 
+    /// Whether ends of its works of the background were said to wait: one atomic load.
+    pub(crate) fn ends_asked(&self) -> bool {
+        self.ends.load(Ordering::Acquire)
+    }
+
+    /// Takes the flag of its ends: whether it was up.
+    pub(crate) fn take_ends_asked(&self) -> bool {
+        self.ends.swap(false, Ordering::AcqRel)
+    }
+
     /// The number of its living life, 0 for none: one atomic load.
     pub(crate) fn living(&self) -> u32 {
         self.alive.load(Ordering::Acquire)
@@ -339,6 +356,7 @@ impl BoardEntry {
     /// starts down: a request of the life before, which crossed its end, serves nothing here.
     pub(crate) fn begin_life(&self, instance: u32) {
         self.service.store(false, Ordering::Release);
+        self.ends.store(false, Ordering::Release);
         self.reloads.clear();
         self.alive.store(instance, Ordering::Release);
     }
@@ -354,6 +372,7 @@ impl BoardEntry {
         self.alive.store(0, Ordering::Release);
         fence(Ordering::SeqCst);
         self.service.store(false, Ordering::Release);
+        self.ends.store(false, Ordering::Release);
         self.reloads.clear();
         self.clear_blocked();
         self.facts.empty();
@@ -369,8 +388,8 @@ impl BoardEntry {
     /// the state is written: a reader never sees it blocked by nothing. A state off forgets the
     /// due of its service too: the board may outlive a host dropped without its stop. A state on
     /// — whatever its cause: an installation, a stop refused, any later way — looks, after a
-    /// barrier, at the ends of its works of the background, and raises its service when one
-    /// waits: facing a work that ends (its end pushed, a barrier, the state read), one of the two
+    /// barrier, at the ends of its works of the background, and raises the flag of its ends when
+    /// one waits: facing a work that ends (its end pushed, a barrier, the state read), one of the two
     /// sees the other (`docs/design/core.md` amendment 86 point 5 (c)). Every state on is
     /// published at node S3, whose pass serves the flags raised after it: no wake here.
     pub(crate) fn publish(&self, byte: StateByte) {
@@ -382,15 +401,10 @@ impl BoardEntry {
             self.set_due(None);
         }
         if byte == StateByte::On {
-            // Before the look at the cell: a shelf made by a post that came meanwhile is seen.
-            fence(Ordering::SeqCst);
-            if self
-                .background
-                .get()
-                .is_some_and(BackgroundShelf::ends_wait)
-            {
-                self.raise_service();
-            }
+            look_at_ends_on(
+                || self.background.get(),
+                || self.ends.store(true, Ordering::Release),
+            );
         }
     }
 
@@ -489,7 +503,8 @@ pub(crate) struct HostCounts {
     /// The works of the background the modules posted (`docs/design/core.md` amendment 86): those
     /// taken by the scheduler.
     pub(crate) background_posted: AtomicU64,
-    /// The posts refused: past `module.background_per_module`, or by the scheduler.
+    /// The posts refused: past `module.background_per_module`, by the scheduler, or by a life
+    /// that ended.
     pub(crate) background_refused: AtomicU64,
     /// The works whose end node S3 handed as interrupted.
     pub(crate) background_interrupted: AtomicU64,
@@ -846,17 +861,10 @@ impl ModuleBoard {
     /// board, even a handle that holds the board itself.
     pub(crate) fn close_background(&self) {
         self.background_closed.store(true, Ordering::SeqCst);
-        fence(Ordering::SeqCst);
         for place in 0..self.entries.len() {
-            self.drop_ends(place);
-        }
-    }
-
-    /// Drops every end waiting on the shelf of the module at `place`, caught: once the host is
-    /// gone.
-    pub(crate) fn drop_ends(&self, place: usize) {
-        if let Some((entry, shelf)) = self.shelf(place) {
-            shelf.drop_ends(|ended| self.drop_end(entry.name, ended));
+            if let Some((entry, shelf)) = self.shelf(place) {
+                shelf.drop_ends_after_close(|ended| self.drop_end(entry.name, ended));
+            }
         }
     }
 
@@ -1169,6 +1177,22 @@ impl ModuleBoard {
         // Released by the or of the word of demand that follows, which node S3 acquires
         // before it takes the flag.
         entry.service.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// Says that ends of the works of the background of the life `instance` of the module at
+    /// `place` wait: its flag of ends raised and the conductor woken, as a request of service does
+    /// (`request_service`); nothing for a life that ended.
+    pub(crate) fn request_ends(&self, place: usize, instance: u32) {
+        let Some(entry) = self.entries.get(place) else {
+            return;
+        };
+        if !entry.lives(instance) {
+            return;
+        }
+        // Released by the or of the word of demand that follows, which node S3 acquires before
+        // it takes the flag.
+        entry.ends.store(true, Ordering::Release);
         self.wake();
     }
 

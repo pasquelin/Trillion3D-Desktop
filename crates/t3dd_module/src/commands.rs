@@ -328,8 +328,8 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
 }
 
 /// What `module.background.list` says of the works of the background of the module at `place` on
-/// `board`, appended to `rows`: one row per case taken — the one of `only` alone, when given —,
-/// under its lock for a copy, its job read in the scheduler after.
+/// `board`, appended to `rows`: one row per case its living life holds — the one of `only` alone,
+/// when given —, under its lock for a copy, its job read in the scheduler after.
 fn background_rows(
     board: &ModuleBoard,
     place: usize,
@@ -341,8 +341,13 @@ fn background_rows(
     };
     let now = board.background.clock.now();
     let tasks = board.tasks.get();
+    // The works of the living life alone: a work of a life that ended, which finishes its step,
+    // is no longer the module's to list nor to cancel.
+    let living = entry.living();
     shelf.each_held(|case, held, cancelled| {
-        if only.is_some_and(|ticket| ticket != BackgroundTicket::new(case, held.sequence)) {
+        if held.instance != living
+            || only.is_some_and(|ticket| ticket != BackgroundTicket::new(case, held.sequence))
+        {
             return;
         }
         let state = tasks.map_or(SteppedJobState::Finished, |tasks| tasks.job_state(held.job));

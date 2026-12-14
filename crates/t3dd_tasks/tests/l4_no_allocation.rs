@@ -373,12 +373,14 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
             } else {
                 JobPriority::Normal
             };
+            // The second job of each round is indivisible: its steps go to their own shelf
+            // (`core.md` amendment 88), which allocates nothing more.
             handles.push(spawner.spawn_job(
                 job,
                 JobTraits {
                     priority,
                     blocking: false,
-                    indivisible: false,
+                    indivisible: at == 1,
                 },
             )?);
         }

@@ -8,7 +8,13 @@
 //! `Finished`); the end of a life against a post (B3: no case kept by a life that ended past its
 //! step: the work posted is cancelled, by the walk or by the post itself); a post that holds the
 //! lock of its case against the take of node S3 (B4: node S3 never waits; the end is handed at
-//! the next lot, once, never lost nor doubled).
+//! the next lot, once, never lost nor doubled); a work that falls during its post (B5: the post
+//! pushes its end once when the scheduler took it, gives its case back when it refused it, never
+//! both nor neither); the close of the host against an end pushed (B6: no end stays on the board);
+//! the drain of the end of a life against an end pushed (B7: every end is dropped once, its case
+//! given back, at the drain or at the first pass of the next life); a list that holds a case
+//! against the end of a life (B8: the work of the case is cancelled all the same). B1 calls the
+//! look of `BoardEntry::publish` itself (`look_at_ends_on`).
 
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -22,7 +28,7 @@ use t3dd_tasks::JobTraits;
 
 use super::{
     BackgroundContext, BackgroundEnd, BackgroundStep, BackgroundTicket, BackgroundWork, Ended,
-    KitFlag, KitLock, KitQueue, KitWord, ModuleLook, Shelf, ShelfKit, TakenEnd,
+    KitFlag, KitLock, KitQueue, KitWord, ModuleLook, Shelf, ShelfKit, TakenEnd, look_at_ends_on,
 };
 
 /// The atomics, locks and queues of the model checker.
@@ -45,6 +51,10 @@ impl KitFlag for AtomicBool {
 impl KitWord for AtomicU64 {
     fn new(value: u64) -> Self {
         Self::new(value)
+    }
+
+    fn load(&self, order: Ordering) -> u64 {
+        Self::load(self, order)
     }
 
     fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
@@ -133,13 +143,19 @@ enum Fault {
     LifeNotReadAgain,
     /// BF4: node S3, finding the lock of the case held, drops the end.
     EndDroppedOnHeldLock,
+    /// BF5: a work that fell during its post, its mark written, pushes its end as well.
+    FallPushedTwice,
+    /// BF6: the pusher of an end does not read the close of the host.
+    CloseNotRead,
+    /// BF7: the walk of the end of a life passes a case a list holds.
+    HeldCasePassed,
 }
 
-/// The module of a game: its state on, its living life, its flag of service.
+/// The module of a game: its state on, its living life, its flag of ends.
 struct Module {
     on: AtomicBool,
     alive: AtomicU32,
-    service: AtomicBool,
+    ends: AtomicBool,
 }
 
 impl Module {
@@ -148,7 +164,7 @@ impl Module {
         Self {
             on: AtomicBool::new(on),
             alive: AtomicU32::new(1),
-            service: AtomicBool::new(false),
+            ends: AtomicBool::new(false),
         }
     }
 
@@ -159,13 +175,14 @@ impl Module {
 }
 
 impl ModuleLook for Module {
-    fn runs(&self, instance: u32) -> bool {
-        self.alive.load(Ordering::SeqCst) == instance && self.on.load(Ordering::SeqCst)
+    fn running_life(&self) -> Option<u32> {
+        let life = self.alive.load(Ordering::SeqCst);
+        (life != 0 && self.on.load(Ordering::SeqCst)).then_some(life)
     }
 
-    fn ask_service(&self, instance: u32) {
+    fn ask_ends(&self, instance: u32) {
         if self.alive.load(Ordering::SeqCst) == instance {
-            self.service.store(true, Ordering::SeqCst);
+            self.ends.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -249,7 +266,8 @@ fn checker() -> loom::model::Builder {
 /// Fixed (model): the switches of the checker each game is explored at.
 const PREEMPTIONS: usize = 2;
 
-/// B1: a work pushes its end while its module is published on: once both are done, the service
+/// B1: a work pushes its end while its module is published on — the state written, then the
+/// look of `BoardEntry::publish` (`look_at_ends_on`) —: once both are done, the flag of the ends
 /// of the module is up whenever an end waits.
 fn an_end_crosses_the_state_on(fault: Fault) {
     checker().check(move || {
@@ -263,12 +281,15 @@ fn an_end_crosses_the_state_on(fault: Fault) {
             thread::spawn(move || shelf.push_end(end_of(ticket, false), &*module))
         };
         module.on.store(true, Ordering::Release);
-        if fault != Fault::OnWithoutLook && shelf.ends_wait() {
-            module.service.store(true, Ordering::SeqCst);
+        if fault != Fault::OnWithoutLook {
+            look_at_ends_on(
+                || Some(&*shelf),
+                || module.ends.store(true, Ordering::Release),
+            );
         }
         let _ = pusher.join();
         assert!(
-            module.service.load(Ordering::SeqCst),
+            module.ends.load(Ordering::SeqCst),
             "no end waits without its service"
         );
     });
@@ -401,6 +422,166 @@ fn a_post_holds_its_case_against_the_take(fault: Fault) {
     });
 }
 
+/// B5: a work falls during its post, on another thread, its job taken by the scheduler (`ok`) or
+/// refused: taken, one end is pushed, by the post or by the work; refused, no end, its case free.
+fn a_work_falls_during_its_post(ok: bool, fault: Fault) {
+    checker().check(move || {
+        let module = Arc::new(Module::new(true));
+        // Two cases: room for an end pushed twice, which the game must see.
+        let shelf = Arc::new(shelf(2));
+        let Some(ticket) = shelf.reserve() else {
+            panic!("a shelf of one case gives a ticket");
+        };
+        let mut fall = None;
+        let posted = shelf.post(
+            ticket,
+            (1, "piece", TRAITS, Nanos(0)),
+            || {
+                // The job falls as `BackgroundJob::drop` does: its mark in the post, or its end
+                // pushed once the post is over. Taken, on another thread, at any moment; refused,
+                // inside the scheduler's call, before it answers.
+                let falls = {
+                    let (shelf, module) = (Arc::clone(&shelf), Arc::clone(&module));
+                    move || {
+                        let marked = shelf.fell_in_post(ticket);
+                        if !marked || fault == Fault::FallPushedTwice {
+                            let end = Ended {
+                                case: ticket.case,
+                                sequence: ticket.sequence,
+                                instance: 1,
+                                end: Some(BackgroundEnd::Interrupted),
+                            };
+                            shelf.push_end(end, &*module);
+                        }
+                    }
+                };
+                if ok {
+                    fall = Some(thread::spawn(falls));
+                    thread::yield_now();
+                    Ok::<u32, ()>(JOB)
+                } else {
+                    falls();
+                    Err(())
+                }
+            },
+            (|| module.lives(), drop),
+            &*module,
+        );
+        if let Some(fall) = fall {
+            let _ = fall.join();
+        }
+        let (taken, ended) = shelf.counts();
+        if posted.is_ok() {
+            assert_eq!(ended, 1, "an end is pushed once for a work that fell");
+        } else {
+            assert_eq!((taken, ended), (0, 0), "a post refused gives its case back");
+        }
+    });
+}
+
+/// B6: the host closes while a work pushes its end: once both are done, no end stays on the
+/// board.
+fn the_close_crosses_an_end_pushed(fault: Fault) {
+    checker().check(move || {
+        let module = Arc::new(Module::new(true));
+        let shelf = Arc::new(shelf(1));
+        let closed = Arc::new(AtomicBool::new(false));
+        let Some(ticket) = shelf.reserve() else {
+            panic!("a shelf of one case gives a ticket");
+        };
+        let pusher = {
+            let (module, shelf, closed) =
+                (Arc::clone(&module), Arc::clone(&shelf), Arc::clone(&closed));
+            thread::spawn(move || {
+                shelf.push_end_unless_closed(
+                    end_of(ticket, false),
+                    &*module,
+                    || fault != Fault::CloseNotRead && closed.load(Ordering::SeqCst),
+                    drop,
+                );
+            })
+        };
+        closed.store(true, Ordering::SeqCst);
+        shelf.drop_ends_after_close(drop);
+        let _ = pusher.join();
+        assert_eq!(
+            shelf.counts().1,
+            0,
+            "no end stays on a board whose host is gone"
+        );
+    });
+}
+
+/// B7: the life ends while a work of it pushes its end: the end is dropped once — by the drain,
+/// or by the first pass of the next life — and its case comes back.
+fn the_drain_crosses_an_end_pushed() {
+    checker().check(|| {
+        let module = Arc::new(Module::new(true));
+        let shelf = Arc::new(shelf(1));
+        let dropped = Arc::new(AtomicU32::new(0));
+        let Some(ticket) = shelf.reserve() else {
+            panic!("a shelf of one case gives a ticket");
+        };
+        let pusher = {
+            let (module, shelf) = (Arc::clone(&module), Arc::clone(&shelf));
+            thread::spawn(move || shelf.push_end(end_of(ticket, false), &*module))
+        };
+        module.alive.store(0, Ordering::SeqCst);
+        loom::sync::atomic::fence(Ordering::SeqCst);
+        shelf.end_life(1, drop, |_| {
+            dropped.fetch_add(1, Ordering::SeqCst);
+        });
+        let _ = pusher.join();
+        // The next life runs: its first pass gives back what the drain did not see.
+        module.alive.store(2, Ordering::SeqCst);
+        if let TakenEnd::Dropped(_) = shelf.take_end(2) {
+            dropped.fetch_add(1, Ordering::SeqCst);
+        }
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "an end is dropped once");
+        assert_eq!(shelf.counts(), (0, 0), "its case comes back");
+    });
+}
+
+/// B8: a list holds the case of a work of the life while the life ends: the walk waits for the
+/// list, the time of its copy, and cancels the work.
+fn a_list_crosses_the_end_of_a_life(fault: Fault) {
+    checker().check(move || {
+        let module = Arc::new(Module::new(true));
+        let shelf = Arc::new(shelf(1));
+        let cancelled = AtomicU32::new(0);
+        if post(&shelf, &module, Fault::None, &cancelled).is_none() {
+            panic!("the post of the game is taken");
+        }
+        let lister = {
+            let shelf = Arc::clone(&shelf);
+            thread::spawn(move || {
+                // The copy of a list, its case held, the checker free to switch meanwhile.
+                shelf.case_of(0).held.with(|_| thread::yield_now());
+            })
+        };
+        module.alive.store(0, Ordering::SeqCst);
+        loom::sync::atomic::fence(Ordering::SeqCst);
+        if fault == Fault::HeldCasePassed {
+            // Reconstruction: the walk of the first writing, which passed a case held.
+            let job = shelf
+                .case_of(0)
+                .held
+                .try_with(|held| held.map(|work| work.job));
+            if let Some(Some(job)) = job {
+                cancelled.store(job, Ordering::SeqCst);
+            }
+        } else {
+            shelf.end_life(1, |job| cancelled.store(job, Ordering::SeqCst), drop);
+        }
+        let _ = lister.join();
+        assert_eq!(
+            cancelled.load(Ordering::SeqCst),
+            JOB,
+            "a list never keeps the end of a life from its work"
+        );
+    });
+}
+
 #[test]
 fn b1_an_end_crosses_the_state_on() {
     an_end_crosses_the_state_on(Fault::None);
@@ -419,6 +600,45 @@ fn b3_the_end_of_a_life_crosses_a_post() {
 #[test]
 fn b4_a_post_holds_its_case_against_the_take() {
     a_post_holds_its_case_against_the_take(Fault::None);
+}
+
+#[test]
+fn b5_a_work_falls_during_its_post() {
+    a_work_falls_during_its_post(true, Fault::None);
+    a_work_falls_during_its_post(false, Fault::None);
+}
+
+#[test]
+fn b6_the_close_crosses_an_end_pushed() {
+    the_close_crosses_an_end_pushed(Fault::None);
+}
+
+#[test]
+fn b7_the_drain_crosses_an_end_pushed() {
+    the_drain_crosses_an_end_pushed();
+}
+
+#[test]
+fn b8_a_list_crosses_the_end_of_a_life() {
+    a_list_crosses_the_end_of_a_life(Fault::None);
+}
+
+#[test]
+#[should_panic(expected = "an end is pushed once for a work that fell")]
+fn a_fall_that_pushes_twice_is_found() {
+    a_work_falls_during_its_post(true, Fault::FallPushedTwice);
+}
+
+#[test]
+#[should_panic(expected = "no end stays on a board whose host is gone")]
+fn a_close_not_read_by_the_pusher_is_found() {
+    the_close_crosses_an_end_pushed(Fault::CloseNotRead);
+}
+
+#[test]
+#[should_panic(expected = "a list never keeps the end of a life from its work")]
+fn a_case_held_by_a_list_passed_is_found() {
+    a_list_crosses_the_end_of_a_life(Fault::HeldCasePassed);
 }
 
 #[test]

@@ -40,6 +40,7 @@ struct Seen {
     cancelled: AtomicU32,
     interrupted: AtomicU32,
     value: AtomicU64,
+    served: AtomicU32,
 }
 
 impl Seen {
@@ -51,6 +52,7 @@ impl Seen {
             cancelled: AtomicU32::new(0),
             interrupted: AtomicU32::new(0),
             value: AtomicU64::new(0),
+            served: AtomicU32::new(0),
         }
     }
 
@@ -145,6 +147,10 @@ impl RunningModule for PosterRunning {
             self.seen.value.store(value, Ordering::Release);
         }
         count.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+        self.seen.served.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -716,15 +722,17 @@ fn a_work_of_an_ended_life_is_never_handed() -> Outcome {
         until(|| ended(&commands, "bg_ended_life") == 1),
         "the work never ended"
     );
-    let next = ENDED_LIFE_SEEN.opener.take()?;
-    next.request_service();
+    // Nothing else asks the next life: the end of the former asks its pass itself.
     assert!(until(|| {
         serve(&mut host, &mut ctx);
         in_flight(&commands, "bg_ended_life") == 0
     }));
     assert_eq!(ENDED_LIFE_SEEN.handed(), 0, "the next life took an end");
+    // Its pass came for that end alone, which it did not hand: no `serve` (`core.md` amendment
+    // 88 point 8).
+    assert_eq!(ENDED_LIFE_SEEN.served.load(Ordering::Acquire), 0);
     assert!(status(&commands)?.background_dropped >= 1);
-    drop((next, commands));
+    drop(commands);
     assert!(end_of_test(host, &mut ctx, scheduler, &[&ENDED_LIFE_SEEN]));
     Ok(())
 }
@@ -747,8 +755,9 @@ fn energy(thermal: ThermalLevel) -> EnergyState {
 
 /// The stop of a module cancels the works of its life: a work of priority `Background` paused
 /// for energy is resumed by its cancel, lets its case go, and the next life posts in the one case
-/// of its shelf (faute posée : the walk of the cases taken out; the work paused keeps its case,
-/// and the next life is refused `module.background_busy`).
+/// of its shelf, a list of the works running all along (faute posée : the walk of the cases taken
+/// out, or a case a list holds passed; the work paused keeps its case, and the next life is
+/// refused `module.background_busy`).
 #[test]
 fn stopping_cancels_the_works_of_the_life() -> Outcome {
     let scheduler = scheduler()?;
@@ -771,13 +780,24 @@ fn stopping_cancels_the_works_of_the_life() -> Outcome {
     )?;
     drop(opener);
     assert!(until(|| scheduler.status().jobs.paused == 1));
-    ask(&host, "bg_paused", false, 81)?;
-    assert!(serve_until(
-        &mut host,
-        &mut ctx,
-        "bg_paused",
-        ModuleState::Off
-    ));
+    // A list that runs while the module stops holds each case an instant: the stop still cancels
+    // the work it holds.
+    let listed = AtomicBool::new(false);
+    let stopped = std::thread::scope(|scope| {
+        let lister = scope.spawn(|| {
+            while !listed.load(Ordering::Acquire) {
+                let _: Result<BackgroundList, _> =
+                    result(&commands, "module.background.list", "{}");
+            }
+        });
+        let lifted = Lift::releasing(&listed);
+        let stopped = ask(&host, "bg_paused", false, 81)
+            .map(|()| serve_until(&mut host, &mut ctx, "bg_paused", ModuleState::Off));
+        drop(lifted);
+        let _ = lister.join();
+        stopped
+    })?;
+    assert!(stopped);
     ask(&host, "bg_paused", true, 82)?;
     assert!(serve_until(
         &mut host,

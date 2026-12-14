@@ -21,7 +21,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, FactSet, FieldBits, Lookup, SettingValue, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
-use super::board::{HostCounts, ModuleBoard};
+use super::board::{BoardEntry, HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Launching, Outcome, PrepareJob, missing_need};
 use super::recipe::{GraphRecipe, RecipeId};
@@ -34,7 +34,7 @@ use crate::background::{BackgroundEnd, TakenEnd};
 use crate::codes;
 use crate::commands::ChangeSaid;
 use crate::commands::Ends;
-use crate::contract::ServiceContext;
+use crate::contract::{RunningModule, ServiceContext};
 use crate::declarations::ModuleDeclarations;
 use crate::offer::OfferPlace;
 use crate::opener::ModuleOpener;
@@ -107,12 +107,105 @@ impl ServeReport {
 
 /// What the hand of the ends of a module's works of the background left to its service.
 enum EndsLeft {
-    /// Every end handed — whether one was —: its `serve` comes.
-    Served(bool),
-    /// It waits for the next lot, its flag up: the lock of a case was held, or it went off.
-    Later,
-    /// The share of the lot is spent, its flag up: the pass stops.
+    /// Every end waiting taken — whether one was handed —: its `serve` may come.
+    Taken { handed: bool },
+    /// The lock of a case was held: it waits for the next lot, its flags up again.
+    Retry,
+    /// The share of the lot is spent with ends left: its flags up again, the pass stops.
     ShareSpent,
+    /// `background_done` panicked: it goes off.
+    Panicked,
+}
+
+/// Measures a unit begun at `began`, of the step `step` of `who`, by one reading of `clock`, where
+/// the next unit begins: past the share of one unit, it is said and counted in `counts`.
+fn unit_measured(
+    (clock, counts): (&MonotonicClock, &HostCounts),
+    began: Nanos,
+    (who, step): (&str, &str),
+    share: &mut Share,
+) -> bool {
+    share.done_one = true;
+    let ended = clock.now();
+    share.last = ended;
+    share.stale = false;
+    let took = ended.saturating_since(began);
+    let over = share.unit.is_some_and(|unit| took > unit);
+    if over {
+        counts.overran.fetch_add(1, Ordering::Relaxed);
+        t3dd_journal::journal!(
+            warn,
+            "module",
+            t3dd_base::joined_text!(
+                codes::SERVICE_OVERRAN.as_str(),
+                ": the {} of {} took {} ns at node S3, past the share of the lot"
+            ),
+            step,
+            who,
+            took.0
+        );
+    }
+    over
+}
+
+/// Hands `running`, the module at `place` on `board` whose living life is `living`, the ends of
+/// its works of the background, one by one, before its `serve` (`docs/design/core.md`
+/// amendment 86 point 5 (d)): an end of another life, or let go, gives its case back without a
+/// word, as work the units do not measure; an end of its life gives its case back, then is
+/// handed (`background_done`), under the guard of its other steps, one unit of the share each —
+/// one at least per pass. The lock of a case held, the end goes back to its queue for the next
+/// lot; the share spent with ends left, likewise. Nothing allocated: the box changes hands.
+fn take_ends(
+    running: &mut dyn RunningModule,
+    (board, place, living): (&Arc<ModuleBoard>, usize, u32),
+    clock: &MonotonicClock,
+    (ctx, share, report): (&mut ServiceContext<'_>, &mut Share, &mut ServeReport),
+) -> EndsLeft {
+    // A module that never posted, or whose works have not ended, pays a few loads.
+    let Some((entry, shelf)) = board.shelf(place).filter(|(_, shelf)| shelf.ends_waiting()) else {
+        return EndsLeft::Taken { handed: false };
+    };
+    let mut handed = false;
+    loop {
+        let began = share.unit_start(clock);
+        if !share.may_go(began) {
+            return EndsLeft::ShareSpent;
+        }
+        let done = match shelf.take_end(living) {
+            TakenEnd::Empty => return EndsLeft::Taken { handed },
+            TakenEnd::Retry => {
+                board
+                    .counts
+                    .background_retried
+                    .fetch_add(1, Ordering::Relaxed);
+                return EndsLeft::Retry;
+            }
+            TakenEnd::Dropped(ended) => {
+                board.drop_end(entry.name, ended);
+                share.moved_on();
+                continue;
+            }
+            TakenEnd::Handed(done) => done,
+        };
+        if matches!(done.end, BackgroundEnd::Interrupted) {
+            board
+                .counts
+                .background_interrupted
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        handed = true;
+        if caught(|| running.background_done(done, ctx)).is_none() {
+            return EndsLeft::Panicked;
+        }
+        if unit_measured(
+            (clock, &board.counts),
+            began,
+            (entry.name.0, "background_done"),
+            share,
+        ) {
+            report.overran += 1;
+        }
+    }
 }
 
 /// What node S3 is lent besides the world: in the lot of the main track, the settings service
@@ -807,27 +900,7 @@ impl ModuleHost {
     /// Measures the unit begun at `began` of the module at `place`, by one reading of the
     /// clock, where the next unit begins: past the share of one unit, it is said and counted.
     fn unit_done(&self, began: Nanos, who: &str, step: &str, share: &mut Share) -> bool {
-        share.done_one = true;
-        let ended = self.clock.now();
-        share.last = ended;
-        share.stale = false;
-        let took = ended.saturating_since(began);
-        let over = share.unit.is_some_and(|unit| took > unit);
-        if over {
-            self.board.counts.overran.fetch_add(1, Ordering::Relaxed);
-            t3dd_journal::journal!(
-                warn,
-                "module",
-                t3dd_base::joined_text!(
-                    codes::SERVICE_OVERRAN.as_str(),
-                    ": the {} of {} took {} ns at node S3, past the share of the lot"
-                ),
-                step,
-                who,
-                took.0
-            );
-        }
-        over
+        unit_measured((&self.clock, &self.board.counts), began, (who, step), share)
     }
 
     /// The stops the decider says due, in the reverse order of the sort: a module running
@@ -1085,7 +1158,7 @@ impl ModuleHost {
                 .board
                 .entries
                 .get(place)
-                .is_some_and(|entry| entry.service_asked());
+                .is_some_and(|entry| entry.service_asked() || entry.ends_asked());
             if !asked {
                 continue;
             }
@@ -1093,19 +1166,52 @@ impl ModuleHost {
             if !share.may_go(began) {
                 return false;
             }
-            if !self.take_service(place) {
+            // Both flags taken: the service a request asked, and the ends a work that ended
+            // asked (`docs/design/core.md` amendment 88 point 8).
+            let service = self.take_service(place);
+            let ends = self
+                .board
+                .entries
+                .get(place)
+                .is_some_and(BoardEntry::take_ends_asked);
+            if !service && !ends {
                 continue;
             }
-            let handed = match self.take_ends(place, ctx, registry, share, report) {
-                EndsLeft::Served(handed) => handed,
-                EndsLeft::Later => continue,
-                EndsLeft::ShareSpent => return false,
+            let living = self.modules[place].instance;
+            let clock = self.clock;
+            let Phase::On(running) = &mut self.modules[place].phase else {
+                continue;
             };
+            let taken = take_ends(
+                running.as_mut(),
+                (&self.board, place, living),
+                &clock,
+                (ctx, share, report),
+            );
+            let handed = match taken {
+                EndsLeft::Taken { handed } => handed,
+                EndsLeft::Retry => {
+                    self.ask_again(place, service);
+                    continue;
+                }
+                EndsLeft::ShareSpent => {
+                    self.ask_again(place, service);
+                    return false;
+                }
+                EndsLeft::Panicked => {
+                    report.failed += self.fail_running(place, ctx, registry, "background_done");
+                    continue;
+                }
+            };
+            // Asked for its ends alone, none handed: nothing for its `serve`.
+            if !service && !handed {
+                continue;
+            }
             // The clock read again only when ends took a part of the share.
             let began = if handed {
                 let began = share.unit_start(&self.clock);
                 if !share.may_go(began) {
-                    self.raise_again(place);
+                    self.ask_again(place, true);
                     return false;
                 }
                 began
@@ -1142,88 +1248,14 @@ impl ModuleHost {
         true
     }
 
-    /// Hands the module running at `place` the ends of its works of the background, one by one,
-    /// before its `serve` (`docs/design/core.md` amendment 86 point 5 (d)): an end of another
-    /// life, or let go, gives its case back without a word; an end of its life gives its case
-    /// back, then is handed (`background_done`), under the guard of its other steps, one unit of
-    /// the share each — one at least per pass. The lock of a case held, the end goes back to its
-    /// queue and the module waits for the next lot, its flag up; the share spent with ends left,
-    /// likewise. Nothing allocated: the box changes hands.
-    fn take_ends(
-        &mut self,
-        place: usize,
-        ctx: &mut ServiceContext<'_>,
-        registry: Option<&SettingsRegistry>,
-        share: &mut Share,
-        report: &mut ServeReport,
-    ) -> EndsLeft {
-        // A module that never posted, or whose works have not ended, pays a few loads, never the
-        // count of the board.
-        let waiting = self
-            .board
-            .shelf(place)
-            .is_some_and(|(_, shelf)| shelf.ends_waiting());
-        if !waiting {
-            return EndsLeft::Served(false);
-        }
-        let board = Arc::clone(&self.board);
-        let Some((entry, shelf)) = board.shelf(place) else {
-            return EndsLeft::Served(false);
-        };
-        let living = self.modules[place].instance;
-        let mut handed_any = false;
-        loop {
-            let began = share.unit_start(&self.clock);
-            if !share.may_go(began) {
-                // The ends left, and the service asked, wait for the next lot.
-                self.raise_again(place);
-                return EndsLeft::ShareSpent;
-            }
-            let done = match shelf.take_end(living) {
-                TakenEnd::Empty => return EndsLeft::Served(handed_any),
-                TakenEnd::Retry => {
-                    board
-                        .counts
-                        .background_retried
-                        .fetch_add(1, Ordering::Relaxed);
-                    self.raise_again(place);
-                    return EndsLeft::Later;
-                }
-                TakenEnd::Dropped(ended) => {
-                    board.drop_end(entry.name, ended);
-                    continue;
-                }
-                TakenEnd::Handed(done) => done,
-            };
-            if matches!(done.end, BackgroundEnd::Interrupted) {
-                board
-                    .counts
-                    .background_interrupted
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            let Phase::On(running) = &mut self.modules[place].phase else {
-                drop_caught(&board.counts, entry.name, done);
-                return EndsLeft::Later;
-            };
-            handed_any = true;
-            let handed = caught(|| running.background_done(done, ctx));
-            if handed.is_none() {
-                report.failed += self.fail_running(place, ctx, registry, "background_done");
-            }
-            if self.unit_done(began, entry.name.0, "background_done", share) {
-                report.overran += 1;
-            }
-            if handed.is_none() {
-                return EndsLeft::Later;
-            }
-        }
-    }
-
-    /// Raises again the flag of service of the module at `place`, taken for a pass that leaves
-    /// it work, and asks the next lot: the conductor woken once.
-    fn raise_again(&self, place: usize) {
+    /// Asks again the next lot for the module at `place`, a pass leaving it work: its service
+    /// when the pass took it (`service`), its ends always — the conductor woken once.
+    fn ask_again(&self, place: usize, service: bool) {
         if let Some(module) = self.modules.get(place) {
-            self.board.request_service(place, module.instance);
+            if service {
+                self.board.request_service(place, module.instance);
+            }
+            self.board.request_ends(place, module.instance);
         }
     }
 

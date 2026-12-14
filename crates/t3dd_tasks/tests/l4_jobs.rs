@@ -1305,8 +1305,8 @@ fn an_indivisible_interactive_job_without_waited_worker_goes_to_the_deferred_ban
 }
 
 /// Without a worker of service, the attached participant takes an indivisible step only while
-/// no run of a frame band is open (amendment 70 point 1): during a run its pump leaves it; the
-/// run closed, the pump plays it.
+/// no run of a frame band is open (amendment 70 point 1): during a run its pump leaves it — and
+/// takes the rest of the band `Deferred` —; the run closed, the pump plays it.
 #[test]
 fn an_indivisible_job_without_service_worker_waits_for_no_open_run() {
     within(|| {
@@ -1317,9 +1317,23 @@ fn an_indivisible_job_without_service_worker_waits_for_no_open_run() {
         scheduler.open_frame_run();
         let (job, ran, families) = steps(1);
         let handle = spawner.spawn_job(job, indivisible(JobPriority::Normal))?;
+        // The rest of the band `Deferred` is never held back by it (`core.md` amendment 88): a
+        // task posted on its global shelf by a thread outside runs during the run.
+        let deferred = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    scheduler.spawn_boxed(Band::Deferred, TaskTraits::default(), Box::new(|_| {}))
+                })
+                .join()
+        })
+        .map_err(|_| TaskError::Stopping)??;
         for _ in 0..20 {
             assert!(me.pump(NanoDuration(1_000_000)).is_ok());
         }
+        assert!(
+            scheduler.is_finished(deferred),
+            "a task of the band Deferred waited behind an indivisible step"
+        );
         assert_eq!(
             ran.load(Ordering::Acquire),
             0,
