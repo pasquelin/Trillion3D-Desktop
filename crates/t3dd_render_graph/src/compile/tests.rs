@@ -384,11 +384,24 @@ fn anchors_hold_in_both_orders() -> Result<(), RenderGraphError> {
     Ok(())
 }
 
-/// Two transients of lives apart share their range, and the second carries its cut of alias
-/// naming the first, on every API. Fault seen failing: each transient at its own range.
+/// Two transients of lives apart share their range, and the second carries its cut of alias, on
+/// every API: naming the first in an arena per image in flight, which no other image touches;
+/// naming none (« everything before ») in the arena of the device, whose bytes the images in
+/// flight and the other outputs share too. Fault seen failing: each transient at its own range;
+/// in the arena of the device, a cut of alias that names the one occupant of the image alone,
+/// the writes of another output on the same bytes left unordered.
 #[test]
 fn aliased_transients_share_ranges_on_every_backend() -> Result<(), RenderGraphError> {
-    for api in [ApiFamily::Metal, ApiFamily::Vulkan, ApiFamily::D3d12] {
+    for (api, scope) in [ApiFamily::Metal, ApiFamily::Vulkan, ApiFamily::D3d12]
+        .into_iter()
+        .flat_map(|api| {
+            [
+                crate::policy::ArenaScope::Device,
+                crate::policy::ArenaScope::Image,
+            ]
+            .map(|scope| (api, scope))
+        })
+    {
         let mut builder = PassSetBuilder::new(ContributionId(1), 0);
         let out = output(&mut builder);
         let one = builder.texture(name_key("one"), &whole(TextureFormat::Rgba8Unorm));
@@ -404,7 +417,13 @@ fn aliased_transients_share_ranges_on_every_backend() -> Result<(), RenderGraphE
         last.color(three, LoadAction::Clear([0.0; 4]), StoreAction::Store);
         last.record(Box::new(Nothing));
         copy(&mut builder, "present", three, out);
-        let form = compiled(builder.finish()?, &input(api))?;
+        let form = compiled(
+            builder.finish()?,
+            &CompileInput {
+                arena: scope,
+                ..input(api)
+            },
+        )?;
         let placed = |rank: u32| form.resource(rank).and_then(|entry| entry.placed);
         let (Some(first), Some(third)) = (placed(1), placed(3)) else {
             panic!("the transients are placed");
@@ -413,17 +432,21 @@ fn aliased_transients_share_ranges_on_every_backend() -> Result<(), RenderGraphE
             first.overlaps(third),
             "one and three share their range under {api:?}"
         );
+        let named = match scope {
+            crate::policy::ArenaScope::Image => Some(1),
+            crate::policy::ArenaScope::Device => None,
+        };
         let alias = form.entry_at(position(&form, "last")).iter().any(|cut| {
-            matches!(
-                cut,
-                FormCut::Alias {
-                    before: Some(1),
-                    after: 3
-                }
-            )
+            *cut == FormCut::Alias {
+                before: named,
+                after: 3,
+            }
         });
-        assert!(alias, "three takes the range of one under {api:?}");
-        assert!(form.arena_bytes() < form.transient_sum());
+        assert!(
+            alias,
+            "three takes the range of one under {api:?}, {scope:?}"
+        );
+        assert!(form.region_arena_bytes() < form.transient_sum());
         assert!(replay(&form).is_empty(), "{:?}", replay(&form));
     }
     Ok(())

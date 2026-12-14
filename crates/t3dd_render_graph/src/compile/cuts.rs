@@ -351,7 +351,11 @@ pub(crate) fn cuts(
                 seen.push(used.resource);
                 if aliased.get(index).copied().unwrap_or(false) {
                     entry.push(FormCut::Alias {
-                        before: occupant_before(&spans, placement, used.resource, here),
+                        // In the arena of the device, other images and outputs held the bytes
+                        // too: « everything before », never one occupant of the image.
+                        before: (input.arena == ArenaScope::Image)
+                            .then(|| occupant_before(&spans, placement, used.resource, here))
+                            .flatten(),
                         after: used.resource,
                     });
                 }
