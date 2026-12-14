@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
+use t3dd_base::{HostKind, HostProfile, TrackId};
 use t3dd_ecs::query::{QueryState, With};
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{ChildPlace, GlobalPlacement, PROPAGATE, ParentLink, Placement};
@@ -334,9 +334,9 @@ fn spread_at_a_reload(_placed: Query<'_, &Placement>) {}
 fn a_passes_setting_takes_effect_at_a_reload() -> Outcome {
     let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
     for set in t3dd_ecs::settings::EcsSettings::SETS {
-        builder.add_set(ModuleName("ecs"), set)?;
+        builder.add_set(t3dd_ecs::MODULE_NAME, set)?;
     }
-    builder.add_set(ModuleName("ecs"), EcsSpatialSettings::DECL)?;
+    builder.add_set(t3dd_ecs::MODULE_NAME, EcsSpatialSettings::DECL)?;
     let index = builder.decl_index();
     let refused = SPREAD_AT_THE_BOUNDARY
         .passes_setting(index)
@@ -362,7 +362,7 @@ fn a_passes_setting_takes_effect_at_a_reload() -> Outcome {
 fn spatial_rules_follow_a_settings_version() -> Outcome {
     let mut registry = registry_of_sets(
         HostKind::Game,
-        &[("ecs", EcsSpatialSettings::DECL)],
+        &[(t3dd_ecs::MODULE_NAME.0, EcsSpatialSettings::DECL)],
         FactSet::new(),
         None,
     )?;
@@ -405,7 +405,10 @@ fn spatial_rules_follow_a_settings_version() -> Outcome {
         1,
         project_swap(
             registry.decl_index(),
-            &[("ecs.spatial.level_pass_margin", SettingValue::Float(2.0))],
+            &[(
+                EcsSpatialSettings::LEVEL_PASS_MARGIN_NAME,
+                SettingValue::Float(2.0),
+            )],
             1,
         ),
     );

@@ -45,7 +45,14 @@ pub const MAIN_OUTPUT: NameKey = match NameKey::new("main") {
 const fn declared_speed(scale: f64) -> SimSpeed {
     match SimSpeed::new(scale) {
         Some(speed) => speed,
-        None => panic!("a declared value of frame.time_scale is a speed"),
+        None => panic!(
+            "{}",
+            t3dd_base::joined_text!(
+                "a declared value of ",
+                FrameTimeSettings::TIME_SCALE_NAME,
+                " is a speed"
+            )
+        ),
     }
 }
 
@@ -64,7 +71,14 @@ const TIME_SCALE_SPEEDS: (SimSpeed, SimSpeed) = (
 const DEFAULT_MIN_STEP_FRACTION: NonZeroU32 =
     match NonZeroU32::new(FrameVariableStepSettings::MIN_STEP_FRACTION_DEFAULT) {
         Some(fraction) => fraction,
-        None => panic!("the default of frame.sim.variable.min_step_fraction is not zero"),
+        None => panic!(
+            "{}",
+            t3dd_base::joined_text!(
+                "the default of ",
+                FrameVariableStepSettings::MIN_STEP_FRACTION_NAME,
+                " is not zero"
+            )
+        ),
     };
 
 /// The values the conductor reads, each that of a setting of §9.
@@ -631,7 +645,11 @@ mod tests {
             panic!("a time scale past its bounds is refused");
         };
         assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
-        assert!(error.to_string().contains("frame.time_scale"));
+        assert!(
+            error
+                .to_string()
+                .contains(FrameTimeSettings::TIME_SCALE_NAME)
+        );
         let mut sets = FrameConductorSettings::default();
         sets.sim.max_ticks_per_job = Some(*FrameSimSettings::MAX_TICKS_PER_JOB_RANGE.end() + 1);
         assert!(FrameSettings::read(&sets).is_err());
@@ -718,15 +736,15 @@ mod tests {
         for highest in [false, true] {
             let mut sets = FrameConductorSettings::default();
             sets.time.time_scale = bound_of(&FrameTimeSettings::TIME_SCALE_RANGE, highest);
-            read(&sets, "frame.time_scale");
+            read(&sets, FrameTimeSettings::TIME_SCALE_NAME);
             let mut sets = FrameConductorSettings::default();
             sets.variable.min_step_fraction =
                 bound_of(&FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE, highest);
-            read(&sets, "frame.sim.variable.min_step_fraction");
+            read(&sets, FrameVariableStepSettings::MIN_STEP_FRACTION_NAME);
             let mut sets = FrameConductorSettings::default();
             sets.wait.precision_window =
                 bound_of(&FrameWaitSettings::PRECISION_WINDOW_RANGE, highest);
-            read(&sets, "frame.wait.precision_window");
+            read(&sets, FrameWaitSettings::PRECISION_WINDOW_NAME);
             let mut sets = FrameConductorSettings::default();
             sets.tracks.initial = bound_of(&FrameTracksSettings::INITIAL_RANGE, highest);
             sets.tracks.limit = bound_of(&FrameTracksSettings::LIMIT_RANGE, highest);

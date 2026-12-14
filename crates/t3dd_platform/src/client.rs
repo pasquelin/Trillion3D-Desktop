@@ -23,7 +23,7 @@ use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
 use crate::line::{SurfaceLine, SurfaceState};
 use crate::pump::LifeState;
-use crate::settings::ClosePolicy;
+use crate::settings::{ClosePolicy, WindowBaseSettings};
 use crate::window::{BoardRead, SlotState, WindowBoard};
 
 define_handle! {
@@ -653,7 +653,10 @@ pub(crate) fn busy() -> WindowError {
     let mut error = WindowError::new(
         codes::BUSY,
         t3dd_base::message!("the loop of the windows is busy: its queue is full, or it was writing what was read";
-            hint = "retry after the next turn of the loop, or raise window.request_capacity"),
+        hint = t3dd_base::joined_text!(
+            "retry after the next turn of the loop, or raise ",
+            WindowBaseSettings::REQUEST_CAPACITY_NAME
+        )),
     );
     error.0.retryable = true;
     error
@@ -673,7 +676,11 @@ pub(crate) fn table_full() -> WindowError {
     WindowError::new(
         codes::TABLE_FULL,
         t3dd_base::message!("every slot of the table of the windows is taken";
-            hint = "destroy a window, or raise window.max, taken when the module starts again"),
+        hint = t3dd_base::joined_text!(
+            "destroy a window, or raise ",
+            WindowBaseSettings::MAX_NAME,
+            ", taken when the module starts again"
+        )),
     )
 }
 

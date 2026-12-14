@@ -51,6 +51,7 @@ use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_journal::journal;
 use t3dd_module::ServiceRequester;
 
+use crate::GpuHandleSettings;
 use crate::backend::objects::{EpochHold, NativeSlot, NotYet, Released};
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::binding::{SamplerDesc, ViewResource};
@@ -917,11 +918,27 @@ impl DeviceObjects {
         budget.take(upload.taken());
         Ok(Self {
             queues: QueueMap::of(capabilities),
-            buffers: ObjectSlots::new("buffers", "gpu.objects.max_buffers", sizes.max_buffers)?,
-            textures: ObjectSlots::new("textures", "gpu.objects.max_textures", sizes.max_textures)?,
-            heaps: ObjectSlots::new("heaps", "gpu.objects.max_heaps", sizes.max_heaps)?,
-            views: ObjectSlots::new("views", "gpu.table.resource_slots", sizes.resource_slots)?,
-            samplers: ObjectSlots::new("samplers", "gpu.table.sampler_slots", sizes.sampler_slots)?,
+            buffers: ObjectSlots::new(
+                "buffers",
+                GpuHandleSettings::MAX_BUFFERS_NAME,
+                sizes.max_buffers,
+            )?,
+            textures: ObjectSlots::new(
+                "textures",
+                GpuHandleSettings::MAX_TEXTURES_NAME,
+                sizes.max_textures,
+            )?,
+            heaps: ObjectSlots::new("heaps", GpuHandleSettings::MAX_HEAPS_NAME, sizes.max_heaps)?,
+            views: ObjectSlots::new(
+                "views",
+                GpuTableSettings::RESOURCE_SLOTS_NAME,
+                sizes.resource_slots,
+            )?,
+            samplers: ObjectSlots::new(
+                "samplers",
+                GpuTableSettings::SAMPLER_SLOTS_NAME,
+                sizes.sampler_slots,
+            )?,
             blocks: HeapBlocks::new(&sizes)?,
             budget,
             upload,

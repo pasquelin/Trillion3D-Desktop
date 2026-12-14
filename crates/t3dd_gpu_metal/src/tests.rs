@@ -18,13 +18,14 @@ use t3dd_gpu::{
     AccessMask, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId, BufferRange,
     BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
     COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape, CreateRequest, DeviceObject,
-    DeviceOptions, EncodeReport, GpuDevice, GpuError, HandleKind, HandleWord, HeapDesc, LoadAction,
-    MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE,
-    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
-    ResourceState, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend,
-    SyncCut, Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
-    TextureUsage, WaitOutcome,
+    DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuHandleSettings, GpuPoolSettings,
+    HandleKind, HandleWord, HeapDesc, LoadAction, MemoryKind, NativePlacement, NativeQueue,
+    NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, PassHeader, PassRecorder,
+    PassRegion, PathState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
+    RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut,
+    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -1466,7 +1467,7 @@ fn a_placement_into_a_full_table_names_its_kind() {
         Some(GpuError::TableFull {
             table: "buffers",
             capacity: buffers,
-            setting: "gpu.objects.max_buffers",
+            setting: GpuHandleSettings::MAX_BUFFERS_NAME,
         })
     );
 }
@@ -1609,7 +1610,7 @@ fn refusals_say_what_only_their_caller_knows() {
         Some(GpuError::TableFull {
             table: "textures",
             capacity: textures,
-            setting: "gpu.objects.max_textures",
+            setting: GpuHandleSettings::MAX_TEXTURES_NAME,
         })
     );
 }
@@ -1646,7 +1647,7 @@ fn a_refusal_without_its_caller_names_no_value() {
         GpuError::TableFull {
             table: "command pools of a native queue",
             capacity: metal.pools_per_queue.get(),
-            setting: "gpu.pools.max_per_queue",
+            setting: GpuPoolSettings::MAX_PER_QUEUE_NAME,
         }
     );
     assert_eq!(

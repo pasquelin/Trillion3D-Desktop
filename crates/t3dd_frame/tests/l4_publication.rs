@@ -389,17 +389,17 @@ fn publish_threads_default_read_at_start() {
     // The saturation measured: it bounds the threads.
     let measured = FactSet::new()
         .with(COPY_SATURATION_FACT, FactValue::Unsigned(5))
-        .with("cpu.levels", levels(8, 8));
+        .with(t3dd_settings::fact_names::CPU_LEVELS, levels(8, 8));
     assert_eq!(derived(&measured), SettingValue::Unsigned(5));
     // Absent, until it is measured: the units of the fastest level.
-    let unmeasured = FactSet::new().with("cpu.levels", levels(8, 8));
+    let unmeasured = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(8, 8));
     assert_eq!(derived(&unmeasured), SettingValue::Unsigned(8));
     // The process may use none of the fastest cores (an affinity, a quota): the next level
     // in use bounds the threads, never the one it may not use.
-    let kept_off = FactSet::new().with("cpu.levels", levels(0, 8));
+    let kept_off = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(0, 8));
     assert_eq!(derived(&kept_off), SettingValue::Unsigned(4));
     // Fewer units permitted than the level has: those permitted.
-    let quota = FactSet::new().with("cpu.levels", levels(3, 8));
+    let quota = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(3, 8));
     assert_eq!(derived(&quota), SettingValue::Unsigned(3));
     // Both bounded by the frame workers, never all of them by principle when the bound is
     // lower; at least one on a machine that says nothing.

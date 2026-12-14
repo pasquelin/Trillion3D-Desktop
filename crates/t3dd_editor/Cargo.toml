@@ -117,6 +117,9 @@ t3dd_controls = { path = "../t3dd_controls" }
 t3dd_profiling = { path = "../t3dd_profiling" }
 
 [dev-dependencies]
+# For the tests only: the settings `project.*` of the tools of a project, which no host links,
+# pinned with every other public name of the engine (`engine_settings/declared_names_tests.rs`).
+t3dd_project_settings = { path = "../t3dd_project_settings" }
 # For the tests only: the wait for a fact of the test kit, bounded (`test_support::until_within`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already

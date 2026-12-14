@@ -351,7 +351,7 @@ fn log_overflow_keeps_step_readers_exact() -> Outcome {
     assert!(matches!(
         World::new(&crate::support::types()?, &rules),
         Err(t3dd_ecs::EcsError::RulesOutOfRange {
-            setting: "ecs.log.max_bytes",
+            setting: t3dd_ecs::settings::EcsLogSettings::MAX_BYTES_NAME,
             ..
         })
     ));

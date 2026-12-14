@@ -1650,7 +1650,11 @@ pub(crate) fn list_busy(name: &str, off: bool) -> EngineError {
     EngineError::new(
         codes::SWITCHES_BUSY,
         t3dd_base::message!(
-            "the switch of the module {module} is refused: as many switches {sense} as module.switch_requests_per_module allows wait on it already",
+            t3dd_base::joined_text!(
+                "the switch of the module {module} is refused: as many switches {sense} as ",
+                crate::settings::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME,
+                " allows wait on it already"
+            ),
             module = name,
             sense = if off { "off" } else { "on" };
             hint = "try again once the module has finished switching"
@@ -1953,7 +1957,7 @@ mod tests {
         if let Err(said) = t3dd_settings::test_support::write_in_session(
             service,
             commands,
-            "module.thread_stop_grace_ms",
+            crate::ModuleStateSettings::THREAD_STOP_GRACE_MS_NAME,
             t3dd_settings::SettingValue::Unsigned(grace_ms),
         ) {
             panic!("the write of the pass was refused: {said}");
@@ -2018,7 +2022,7 @@ mod tests {
 
         let commands = empty_commands()?;
         let mut service = settings_service(|builder| {
-            builder.add_set(ModuleName("ecs"), EcsAuthoritySettings::DECL)?;
+            builder.add_set(t3dd_ecs::MODULE_NAME, EcsAuthoritySettings::DECL)?;
             Ok(())
         })?;
         let (main, other) = (TrackId::MAIN, super::TrackId::from_raw(1));

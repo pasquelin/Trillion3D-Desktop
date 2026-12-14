@@ -49,9 +49,11 @@ pub use declared::SCHEMA_DIRECTIVE_DEFAULT;
 pub use declared::SCHEMA_PATH_DEFAULT;
 pub(crate) use declared::follow_platform_decl;
 pub use declared::{
-    ALL_PROJECTS_FILE_NAME, DEV_USER_FOLDER, FileSettings, SETTING_MODULE, SETTING_SETS,
-    UserSettings, all_projects_file_of, declare_sets,
+    ALL_PROJECTS_FILE_NAME, DEV_USER_FOLDER, FileSettings, SETTING_SETS, UserSettings,
+    all_projects_file_of, declare_sets,
 };
+// The module of the registry's own set, declared beside it; its files' sets are declared under it.
+pub use crate::registry::SETTING_MODULE;
 // The answers of the commands that read and write the files of the author, on a registry alone:
 // what the host answers and what a tool answers on a registry it froze (`docs/design/reglages.md`,
 // amendment 52).

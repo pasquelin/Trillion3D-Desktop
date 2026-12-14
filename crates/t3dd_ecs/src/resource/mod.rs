@@ -927,7 +927,7 @@ impl Resource for WorldSeed {
 
 /// The resources of the foundation, declared before any module (`TypeRegistry::new`).
 pub static FOUNDATION_RESOURCES: ResourceSet = ResourceSet {
-    module: "ecs",
+    module: crate::MODULE_NAME.0,
     resources: &[
         <WorldSeed as Resource>::DECL,
         <PlayerTable as Resource>::DECL,

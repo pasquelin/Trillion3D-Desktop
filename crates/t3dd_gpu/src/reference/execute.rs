@@ -1297,8 +1297,8 @@ impl ReferenceExecution {
                 table: "batch cases of a native queue",
                 capacity: free.count,
                 setting: match kind {
-                    BatchKind::Background => "gpu.pools.max_per_queue",
-                    BatchKind::Image => crate::settings::memory::IMAGES_IN_FLIGHT_SETTING,
+                    BatchKind::Background => crate::GpuPoolSettings::MAX_PER_QUEUE_NAME,
+                    BatchKind::Image => crate::GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
                 },
             })?;
             let mut held = self.case(case).ok_or(GpuError::OutOfBounds {
@@ -2563,7 +2563,7 @@ impl SubmitBackend for ReferenceDevice {
         let case = execution.kept_free.pop().ok_or(GpuError::TableFull {
             table: "kept forms",
             capacity: t3dd_base::noise::saturated_u32(execution.kept.len()),
-            setting: "gpu.kept.max_tapes",
+            setting: crate::GpuKeptSettings::MAX_TAPES_NAME,
         })?;
         let Some(mut held) = execution.kept_case(case) else {
             return Err(GpuError::OutOfBounds {

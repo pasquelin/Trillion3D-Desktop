@@ -577,7 +577,7 @@ fn command_line_setting_of_the_build_says_build_time() {
     // with the code that says to change the configuration of the build.
     let mut second = builder(HostProfile::Development);
     second.add_command_line(&[CommandLineSetting {
-        target: Box::from("setting.author_files"),
+        target: Box::from(t3dd_settings::RegistrySettings::AUTHOR_FILES_NAME),
         value: EntryValue::Value(SettingValue::Bool(false)),
         argument: 1,
     }]);

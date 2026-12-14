@@ -9,17 +9,18 @@ use core::ops::RangeInclusive;
 use core::sync::atomic::Ordering;
 
 use t3dd_base::{BuildSetting, NS_PER_US, build_setting};
-use t3dd_frame::settings::{FrameServiceSettings, SIM_RATE_SETTING};
+use t3dd_frame::settings::{FrameServiceSettings, FrameSimSettings};
 use t3dd_journal::journal;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::fact_names::{CPU_LEVELS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES};
 use t3dd_settings::{FactSet, FactView, SettingRef, SettingSetValue, SettingValue, Settings};
+use t3dd_tasks::TaskSettings;
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::module::GPU_CHANNEL;
-use crate::settings::memory::{GpuFlightSettings, IMAGES_IN_FLIGHT_SETTING, PERMILLE, within};
-use crate::settings::surface::surface_max_rule;
+use crate::settings::memory::{GpuFlightSettings, PERMILLE, within};
+use crate::settings::surface::{GpuSurfaceSettings, WINDOW_MAX, surface_max_rule};
 use crate::tape::format::TYPICAL_COMMAND_WORDS;
 
 /// Carries a change of `gpu.encode.min_block_words` to the open `device`: at the service point
@@ -108,39 +109,6 @@ pub(crate) const PUSH_DATA_LOWEST: u64 = 128;
 /// (64 words of 32 bits), which a larger block could not hold in root constants.
 pub(crate) const PUSH_DATA_HIGHEST: u64 = 256;
 
-/// The share of the second-level cache a chunk aims at.
-const CHUNK_PERMILLE: &str = "gpu.tape.chunk_l2_permille";
-/// The size of a chunk.
-const CHUNK_BYTES: &str = "gpu.tape.chunk_bytes";
-/// The commands an image holds without a refusal.
-const COMMANDS: &str = "gpu.tape.commands_per_image";
-/// The tapes of the worst image.
-const TAPES: &str = "gpu.tape.tapes_per_image";
-/// The tapes kept.
-const KEPT_TAPES: &str = "gpu.kept.max_tapes";
-/// The fraction of the step a lot of service takes.
-const SERVICE_FRACTION: &str = "frame.service.budget_fraction";
-/// The frame workers of the scheduler.
-const FRAME_WORKERS: &str = "task.frame_workers";
-/// The service workers of the scheduler.
-const SERVICE_WORKERS: &str = "task.service_workers";
-/// The participants of the scheduler, for the life of the process.
-const MAX_PARTICIPANTS: &str = "task.max_participants";
-/// The spare reserves of a family of queues.
-const POOL_SPARE: &str = "gpu.pools.spare";
-/// The background reserves of a family of queues.
-const POOL_BACKGROUND: &str = "gpu.pools.background";
-/// The most times a reservoir of reserves grows.
-const POOL_GROWTH: &str = "gpu.pools.max_growth_factor";
-/// The records of the table of the surfaces.
-const SURFACE_MAX: &str = "gpu.surface.max";
-/// The share of the memory allowed the reservoir of chunks takes at most.
-const RESERVOIR_PERMILLE: &str = "gpu.tape.reservoir_memory_permille";
-/// The ceiling of the reservoir of chunks.
-const RESERVOIR_MAX: &str = "gpu.tape.reservoir_max_bytes";
-/// The most times the reservoir of chunks grows.
-const GROWTH: &str = "gpu.tape.max_growth_factor";
-
 /// Setting bound (gpu.tape.reservoir_memory_permille): `reasoning:` a thousandth of the memory
 /// allowed.
 pub(crate) const RESERVOIR_PERMILLE_LOWEST: u32 = 1;
@@ -192,7 +160,7 @@ fn worst_image_bytes(commands: u32) -> u64 {
 fn cache_ceiling(view: &FactView<'_>) -> Option<u64> {
     let permille = setting_or(
         view,
-        CHUNK_PERMILLE,
+        GpuTapeSettings::CHUNK_L2_PERMILLE_NAME,
         GpuTapeSettings::CHUNK_L2_PERMILLE_DEFAULT,
     );
     ceiling_of(view, permille)
@@ -240,8 +208,16 @@ pub(crate) fn chunk_bytes_of(ceiling: Option<u64>, commands: u32, tapes: u32) ->
 pub(crate) fn chunk_bytes_rule(view: &FactView<'_>) -> u32 {
     chunk_bytes_of(
         cache_ceiling(view),
-        setting_or(view, COMMANDS, GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT),
-        setting_or(view, TAPES, GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT),
+        setting_or(
+            view,
+            GpuTapeSettings::COMMANDS_PER_IMAGE_NAME,
+            GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT,
+        ),
+        setting_or(
+            view,
+            GpuTapeSettings::TAPES_PER_IMAGE_NAME,
+            GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT,
+        ),
     )
 }
 
@@ -308,11 +284,19 @@ pub(crate) fn reservoir_max_of(
 /// The worst image the view reads.
 fn worst_of(view: &FactView<'_>) -> WorstImage {
     WorstImage {
-        commands: setting_or(view, COMMANDS, GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT),
-        tapes: setting_or(view, TAPES, GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT),
+        commands: setting_or(
+            view,
+            GpuTapeSettings::COMMANDS_PER_IMAGE_NAME,
+            GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT,
+        ),
+        tapes: setting_or(
+            view,
+            GpuTapeSettings::TAPES_PER_IMAGE_NAME,
+            GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT,
+        ),
         images: setting_or(
             view,
-            IMAGES_IN_FLIGHT_SETTING,
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
         ),
     }
@@ -323,17 +307,25 @@ fn reservoir_max_rule(view: &FactView<'_>) -> u64 {
     let rule_bytes = reservoir_rule_bytes(
         worst_of(view),
         chunk_bytes_rule(view),
-        setting_or(view, KEPT_TAPES, GpuKeptSettings::MAX_TAPES_DEFAULT),
+        setting_or(
+            view,
+            GpuKeptSettings::MAX_TAPES_NAME,
+            GpuKeptSettings::MAX_TAPES_DEFAULT,
+        ),
     );
     reservoir_max_of(
         view.unsigned(MEMORY_ALLOWED_BYTES),
         setting_or(
             view,
-            RESERVOIR_PERMILLE,
+            GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_NAME,
             GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_DEFAULT,
         ),
         rule_bytes,
-        setting_or(view, GROWTH, GpuTapeSettings::MAX_GROWTH_FACTOR_DEFAULT),
+        setting_or(
+            view,
+            GpuTapeSettings::MAX_GROWTH_FACTOR_NAME,
+            GpuTapeSettings::MAX_GROWTH_FACTOR_DEFAULT,
+        ),
     )
 }
 
@@ -346,13 +338,18 @@ fn reservoir_max_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// the one set, else the one of its own rule; brought under `gpu.tape.reservoir_max_bytes`,
 /// the one set, else the one of its rule.
 fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let chunk_bytes = setting_u32(view, CHUNK_BYTES).unwrap_or_else(|| chunk_bytes_rule(view));
-    let max_bytes =
-        setting_unsigned(view, RESERVOIR_MAX).unwrap_or_else(|| reservoir_max_rule(view));
+    let chunk_bytes = setting_u32(view, GpuTapeSettings::CHUNK_BYTES_NAME)
+        .unwrap_or_else(|| chunk_bytes_rule(view));
+    let max_bytes = setting_unsigned(view, GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME)
+        .unwrap_or_else(|| reservoir_max_rule(view));
     let chunks = chunks_rule(
         worst_of(view),
         chunk_bytes,
-        setting_or(view, KEPT_TAPES, GpuKeptSettings::MAX_TAPES_DEFAULT),
+        setting_or(
+            view,
+            GpuKeptSettings::MAX_TAPES_NAME,
+            GpuKeptSettings::MAX_TAPES_DEFAULT,
+        ),
     );
     SettingValue::Unsigned(u64::from(chunks_under(chunks, chunk_bytes, max_bytes)))
 }
@@ -407,7 +404,17 @@ pub(crate) fn check_reservoir(
         journal!(
             warn,
             GPU_CHANNEL,
-            "gpu.tape.chunks lowered from {} to {} chunks: gpu.tape.chunk_bytes is set to {} by hand, above its rule ({}), and the reservoir stays under gpu.tape.reservoir_max_bytes ({} bytes); the worst image may be refused (gpu.tape_full): lower gpu.tape.chunk_bytes or raise gpu.tape.reservoir_memory_permille",
+            t3dd_base::joined_text!(
+                GpuTapeSettings::CHUNKS_NAME,
+                " lowered from {} to {} chunks: ",
+                GpuTapeSettings::CHUNK_BYTES_NAME,
+                " is set to {} by hand, above its rule ({}), and the reservoir stays under ",
+                GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME,
+                " ({} bytes); the worst image may be refused (gpu.tape_full): lower ",
+                GpuTapeSettings::CHUNK_BYTES_NAME,
+                " or raise ",
+                GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_NAME
+            ),
             wanted,
             kept_to,
             tape.chunk_bytes,
@@ -418,7 +425,13 @@ pub(crate) fn check_reservoir(
         journal!(
             warn,
             GPU_CHANNEL,
-            "gpu.tape.chunks lowered from {} to {} chunks: gpu.tape.reservoir_max_bytes ({} bytes) is set below the reservoir of the rules ({} bytes); the worst image may be refused (gpu.tape_full): raise gpu.tape.reservoir_max_bytes",
+            t3dd_base::joined_text!(
+                GpuTapeSettings::CHUNKS_NAME,
+                " lowered from {} to {} chunks: ",
+                GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME,
+                " ({} bytes) is set below the reservoir of the rules ({} bytes); the worst image may be refused (gpu.tape_full): raise ",
+                GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME
+            ),
             wanted,
             kept_to,
             tape.reservoir_max_bytes,
@@ -440,8 +453,8 @@ pub struct GpuTapeSettings {
     /// first-level data cache, and failing both the memory page, never a size assumed.
     #[reflect(range(CHUNK_BYTES_LOWEST..=CHUNK_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(chunk_bytes_setting_rule,
-                                reads = ["cpu.levels", "memory.page_bytes", "gpu.tape.chunk_l2_permille",
-                                         "gpu.tape.commands_per_image", "gpu.tape.tapes_per_image"]),
+                                reads = [CPU_LEVELS, MEMORY_PAGE_BYTES, GpuTapeSettings::CHUNK_L2_PERMILLE_NAME,
+                                         GpuTapeSettings::COMMANDS_PER_IMAGE_NAME, GpuTapeSettings::TAPES_PER_IMAGE_NAME]),
               origin = "fact: cpu.levels, memory.page_bytes; the average tape of the worst image",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
@@ -466,13 +479,13 @@ pub struct GpuTapeSettings {
     /// `gpu.tape.max_growth_factor` times.
     #[reflect(range(CHUNKS_LOWEST..=CHUNKS_HIGHEST), unit = "count(chunks)")]
     #[setting(default = derived(chunks_setting_rule,
-                                reads = ["cpu.levels", "memory.page_bytes", "gpu.tape.chunk_l2_permille",
-                                         "gpu.tape.chunk_bytes", "gpu.tape.commands_per_image",
-                                         "gpu.tape.tapes_per_image",
-                                         "gpu.images_in_flight_capacity", "gpu.kept.max_tapes",
-                                         "gpu.tape.reservoir_max_bytes", "memory.allowed_bytes",
-                                         "gpu.tape.reservoir_memory_permille",
-                                         "gpu.tape.max_growth_factor"]),
+                                reads = [CPU_LEVELS, MEMORY_PAGE_BYTES, GpuTapeSettings::CHUNK_L2_PERMILLE_NAME,
+                                         GpuTapeSettings::CHUNK_BYTES_NAME, GpuTapeSettings::COMMANDS_PER_IMAGE_NAME,
+                                         GpuTapeSettings::TAPES_PER_IMAGE_NAME,
+                                         GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME, GpuKeptSettings::MAX_TAPES_NAME,
+                                         GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME, MEMORY_ALLOWED_BYTES,
+                                         GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_NAME,
+                                         GpuTapeSettings::MAX_GROWTH_FACTOR_NAME]),
               origin = "reasoning: the worst image the reservoir holds without a refusal, cut in chunks, plus the end of each of its tapes, plus the tapes kept",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
@@ -528,11 +541,11 @@ pub struct GpuTapeSettings {
     /// preparation; the growth stops under it.
     #[reflect(range(RESERVOIR_BYTES_LOWEST..=RESERVOIR_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(reservoir_max_setting_rule,
-                                reads = ["memory.allowed_bytes", "gpu.tape.reservoir_memory_permille",
-                                         "gpu.tape.max_growth_factor", "cpu.levels", "memory.page_bytes",
-                                         "gpu.tape.chunk_l2_permille", "gpu.tape.commands_per_image",
-                                         "gpu.tape.tapes_per_image", "gpu.images_in_flight_capacity",
-                                         "gpu.kept.max_tapes"]),
+                                reads = [MEMORY_ALLOWED_BYTES, GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_NAME,
+                                         GpuTapeSettings::MAX_GROWTH_FACTOR_NAME, CPU_LEVELS, MEMORY_PAGE_BYTES,
+                                         GpuTapeSettings::CHUNK_L2_PERMILLE_NAME, GpuTapeSettings::COMMANDS_PER_IMAGE_NAME,
+                                         GpuTapeSettings::TAPES_PER_IMAGE_NAME, GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
+                                         GpuKeptSettings::MAX_TAPES_NAME]),
               origin = "fact: memory.allowed_bytes; never under the reservoir of the rules and its growth",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
@@ -573,7 +586,7 @@ pub struct GpuKeptSettings {
     /// least per service point.
     #[reflect(range(KEPT_SERVICE_BUDGET_US_LOWEST..=KEPT_SERVICE_BUDGET_US_HIGHEST), unit = "us")]
     #[setting(default = derived(kept_service_budget_rule,
-                                reads = ["frame.sim.rate_hz", "frame.service.budget_fraction"]),
+                                reads = [FrameSimSettings::RATE_HZ_NAME, FrameServiceSettings::BUDGET_FRACTION_NAME]),
               origin = "reasoning: the kept forms take at most half the time the steps of the main track wait for a lot of service; to_measure: P3, bench/scene-immobile-gpu",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "read once by the device at its opening"))]
@@ -585,13 +598,13 @@ pub struct GpuKeptSettings {
 /// While no set declares `frame.sim.rate_hz`, the step of a new game; while the view does not
 /// read the fraction, its default.
 fn kept_service_budget_rule(view: &FactView<'_>) -> SettingValue {
-    let step_ns = match view.setting(SIM_RATE_SETTING) {
+    let step_ns = match view.setting(FrameSimSettings::RATE_HZ_NAME) {
         Some(SettingValue::Rate(rate)) => rate.instant_ns(1),
         _ => u128::from(STEP_US_UNTIL_RATE) * u128::from(NS_PER_US),
     };
     let fraction = setting_or(
         view,
-        SERVICE_FRACTION,
+        FrameServiceSettings::BUDGET_FRACTION_NAME,
         FrameServiceSettings::default().budget_fraction,
     );
     SettingValue::Unsigned(u64::from(kept_service_budget(step_ns, fraction)))
@@ -701,8 +714,8 @@ pub(crate) fn image_case_bound_of(max_per_queue: u32, family: FamilyReserves) ->
 /// frame, within its own bounds.
 fn pool_image_cases_rule(view: &FactView<'_>) -> u32 {
     let participants = participants_of(
-        setting_u32(view, FRAME_WORKERS),
-        setting_u32(view, SERVICE_WORKERS),
+        setting_u32(view, TaskSettings::FRAME_WORKERS_NAME),
+        setting_u32(view, TaskSettings::SERVICE_WORKERS_NAME),
     );
     count_within(participants, IMAGE_CASES_LOWEST..=IMAGE_CASES_HIGHEST)
 }
@@ -715,8 +728,8 @@ fn pool_image_cases_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// `gpu.pools.spare` on the settings the view reads.
 fn pool_spare_rule(view: &FactView<'_>) -> u32 {
     pool_spare_of(
-        setting_u32(view, FRAME_WORKERS),
-        setting_u32(view, SERVICE_WORKERS),
+        setting_u32(view, TaskSettings::FRAME_WORKERS_NAME),
+        setting_u32(view, TaskSettings::SERVICE_WORKERS_NAME),
     )
 }
 
@@ -724,10 +737,10 @@ fn pool_spare_rule(view: &FactView<'_>) -> u32 {
 /// declared default.
 fn pool_background_rule(view: &FactView<'_>) -> u32 {
     pool_background_of(
-        setting_u32(view, SERVICE_WORKERS),
+        setting_u32(view, TaskSettings::SERVICE_WORKERS_NAME),
         setting_or(
             view,
-            IMAGES_IN_FLIGHT_SETTING,
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
         ),
     )
@@ -740,22 +753,24 @@ fn pool_max_per_queue_rule(view: &FactView<'_>) -> u32 {
     pool_max_per_queue_of(
         setting_or(
             view,
-            MAX_PARTICIPANTS,
-            *t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
+            TaskSettings::MAX_PARTICIPANTS_NAME,
+            *TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
         ),
         FamilyReserves {
-            spare: setting_u32(view, POOL_SPARE).unwrap_or_else(|| pool_spare_rule(view)),
-            background: setting_u32(view, POOL_BACKGROUND)
+            spare: setting_u32(view, GpuPoolSettings::SPARE_NAME)
+                .unwrap_or_else(|| pool_spare_rule(view)),
+            background: setting_u32(view, GpuPoolSettings::BACKGROUND_NAME)
                 .unwrap_or_else(|| pool_background_rule(view)),
             growth: setting_or(
                 view,
-                POOL_GROWTH,
+                GpuPoolSettings::MAX_GROWTH_FACTOR_NAME,
                 GpuPoolSettings::MAX_GROWTH_FACTOR_DEFAULT,
             ),
-            surfaces: setting_u32(view, SURFACE_MAX).unwrap_or_else(|| surface_max_rule(view)),
+            surfaces: setting_u32(view, GpuSurfaceSettings::MAX_NAME)
+                .unwrap_or_else(|| surface_max_rule(view)),
             images: setting_or(
                 view,
-                IMAGES_IN_FLIGHT_SETTING,
+                GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
                 GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
             ),
         },
@@ -788,7 +803,7 @@ pub struct GpuPoolSettings {
     /// reserve serves only its family, so each family has its reservoir, of this size.
     #[reflect(range(POOL_BACKGROUND_LOWEST..=POOL_BACKGROUND_HIGHEST), unit = "count(reserves)")]
     #[setting(default = derived(pool_background_setting_rule,
-                                reads = ["task.service_workers", "gpu.images_in_flight_capacity"]),
+                                reads = [TaskSettings::SERVICE_WORKERS_NAME, GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME]),
               machine = none,
               origin = "reasoning: one background batch per service worker and per image of delay",
               sources = "project, platform, user, session", writer = author,
@@ -800,7 +815,7 @@ pub struct GpuPoolSettings {
     /// play parts of the encoding too); at least 1, the caller alone.
     #[reflect(range(POOL_SPARE_LOWEST..=POOL_SPARE_HIGHEST), unit = "count(reserves)")]
     #[setting(default = derived(pool_spare_setting_rule,
-                                reads = ["task.frame_workers", "task.service_workers"]),
+                                reads = [TaskSettings::FRAME_WORKERS_NAME, TaskSettings::SERVICE_WORKERS_NAME]),
               machine = none,
               origin = "reasoning: one spare reserve per worker whose reserve is still busy",
               sources = "project, platform, user, session", writer = author,
@@ -830,10 +845,10 @@ pub struct GpuPoolSettings {
     /// whose reserves of image have their places, which `gpu.status` names (`case_bound`).
     #[reflect(range(PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST), unit = "count(reserves)")]
     #[setting(default = derived(pool_max_per_queue_setting_rule,
-                                reads = ["task.max_participants", "gpu.pools.spare", "gpu.pools.background",
-                                         "gpu.pools.max_growth_factor", "task.frame_workers",
-                                         "task.service_workers", "gpu.images_in_flight_capacity",
-                                         "gpu.surface.max", "window.max"]),
+                                reads = [TaskSettings::MAX_PARTICIPANTS_NAME, GpuPoolSettings::SPARE_NAME, GpuPoolSettings::BACKGROUND_NAME,
+                                         GpuPoolSettings::MAX_GROWTH_FACTOR_NAME, TaskSettings::FRAME_WORKERS_NAME,
+                                         TaskSettings::SERVICE_WORKERS_NAME, GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
+                                         GpuSurfaceSettings::MAX_NAME, WINDOW_MAX]),
               machine = none,
               origin = "reasoning: one reserve per participant and per image in flight, the reserve of a part for the image i taken back at the image i + gpu.images_in_flight_capacity, plus the bounds of the two reservoirs of the family, plus the reserves of presentation each surface brings",
               sources = "project, platform, user, session", writer = author,
@@ -848,7 +863,7 @@ pub struct GpuPoolSettings {
     /// encoded more in series.
     #[reflect(range(IMAGE_CASES_LOWEST..=IMAGE_CASES_HIGHEST), unit = "count(cases)")]
     #[setting(default = derived(pool_image_cases_setting_rule,
-                                reads = ["task.frame_workers", "task.service_workers"]),
+                                reads = [TaskSettings::FRAME_WORKERS_NAME, TaskSettings::SERVICE_WORKERS_NAME]),
               machine = none,
               origin = "reasoning: one case per participant that encodes, at the opening; the bound of the life of the process would make reserves for workers that never encode, and the cases a growth asks are made at the next service point",
               sources = "project, platform, user, session", writer = author,
@@ -1267,7 +1282,13 @@ mod tests {
         assert_eq!(kept_service_budget(step_ns, 4), 1_041);
         // A view that reads nothing takes the step of a new game and the default fraction.
         let facts = FactSet::new();
-        let view = FactView::of_facts(&facts, &[SIM_RATE_SETTING, SERVICE_FRACTION]);
+        let view = FactView::of_facts(
+            &facts,
+            &[
+                FrameSimSettings::RATE_HZ_NAME,
+                FrameServiceSettings::BUDGET_FRACTION_NAME,
+            ],
+        );
         assert_eq!(
             kept_service_budget_rule(&view),
             SettingValue::Unsigned(1_041)
@@ -1445,7 +1466,7 @@ mod tests {
         assert!(matches!(
             options.sizes(),
             Err(GpuError::SettingOutOfRange {
-                key: "gpu.tape.chunks",
+                key: GpuTapeSettings::CHUNKS_NAME,
                 ..
             })
         ));
@@ -1474,9 +1495,9 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{error}"));
         }
         let given = [
-            (FRAME_WORKERS, frame),
-            (SERVICE_WORKERS, service),
-            (MAX_PARTICIPANTS, participants),
+            (TaskSettings::FRAME_WORKERS_NAME, frame),
+            (TaskSettings::SERVICE_WORKERS_NAME, service),
+            (TaskSettings::MAX_PARTICIPANTS_NAME, participants),
         ];
         let lines: Vec<CommandLineSetting> = given
             .iter()
@@ -1504,44 +1525,74 @@ mod tests {
     fn pool_rules_follow_the_scheduler_settings() {
         // 6 frame workers, 2 of service, 8 participants, 3 images in flight.
         let registry = pools_registry(6, 2, 8);
-        assert_eq!(effective(&registry, IMAGES_IN_FLIGHT_SETTING), Some(3));
-        assert_eq!(effective(&registry, POOL_SPARE), Some(8));
-        assert_eq!(effective(&registry, POOL_BACKGROUND), Some(6));
-        assert_eq!(effective(&registry, POOL_GROWTH), Some(4));
+        assert_eq!(
+            effective(&registry, GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME),
+            Some(3)
+        );
+        assert_eq!(effective(&registry, GpuPoolSettings::SPARE_NAME), Some(8));
+        assert_eq!(
+            effective(&registry, GpuPoolSettings::BACKGROUND_NAME),
+            Some(6)
+        );
+        assert_eq!(
+            effective(&registry, GpuPoolSettings::MAX_GROWTH_FACTOR_NAME),
+            Some(4)
+        );
         // 3 × 8 + (8 + 6) × 4, plus the surfaces of the rule of `gpu.surface.max`, 32, × 3.
-        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(176));
+        assert_eq!(
+            effective(&registry, GpuPoolSettings::MAX_PER_QUEUE_NAME),
+            Some(176)
+        );
         // A case of image per worker that encodes.
-        assert_eq!(effective(&registry, "gpu.pools.image_cases"), Some(8));
+        assert_eq!(
+            effective(&registry, GpuPoolSettings::IMAGE_CASES_NAME),
+            Some(8)
+        );
         // No frame worker: the service workers alone.
         let registry = pools_registry(0, 2, 8);
-        assert_eq!(effective(&registry, POOL_SPARE), Some(2));
-        assert_eq!(effective(&registry, "gpu.pools.image_cases"), Some(2));
+        assert_eq!(effective(&registry, GpuPoolSettings::SPARE_NAME), Some(2));
+        assert_eq!(
+            effective(&registry, GpuPoolSettings::IMAGE_CASES_NAME),
+            Some(2)
+        );
         // 3 × 8 + (2 + 6) × 4 + 32 × 3.
-        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(152));
+        assert_eq!(
+            effective(&registry, GpuPoolSettings::MAX_PER_QUEUE_NAME),
+            Some(152)
+        );
     }
 
     #[test]
     fn a_pool_rule_without_its_reads_takes_its_lowest_bound() {
         let facts = FactSet::new();
         let view = |reads: &'static [&'static str]| FactView::of_facts(&facts, reads);
-        let spare = view(&[FRAME_WORKERS, SERVICE_WORKERS]);
+        let spare = view(&[
+            TaskSettings::FRAME_WORKERS_NAME,
+            TaskSettings::SERVICE_WORKERS_NAME,
+        ]);
         assert_eq!(pool_spare_rule(&spare), 1);
-        let background = view(&[SERVICE_WORKERS, IMAGES_IN_FLIGHT_SETTING]);
+        let background = view(&[
+            TaskSettings::SERVICE_WORKERS_NAME,
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
+        ]);
         assert_eq!(pool_background_rule(&background), 1);
         let per_queue = view(&[
-            MAX_PARTICIPANTS,
-            POOL_SPARE,
-            POOL_BACKGROUND,
-            POOL_GROWTH,
-            FRAME_WORKERS,
-            SERVICE_WORKERS,
-            IMAGES_IN_FLIGHT_SETTING,
+            TaskSettings::MAX_PARTICIPANTS_NAME,
+            GpuPoolSettings::SPARE_NAME,
+            GpuPoolSettings::BACKGROUND_NAME,
+            GpuPoolSettings::MAX_GROWTH_FACTOR_NAME,
+            TaskSettings::FRAME_WORKERS_NAME,
+            TaskSettings::SERVICE_WORKERS_NAME,
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
         ]);
         // 3 × 2 + (1 + 1) × 4: the lowest participants of the scheduler, never zero, per image
         // in flight; plus the surfaces of the rule of `gpu.surface.max` on the same view, 32,
         // × 3 images.
         assert_eq!(pool_max_per_queue_rule(&per_queue), 110);
-        let cases = view(&[FRAME_WORKERS, SERVICE_WORKERS]);
+        let cases = view(&[
+            TaskSettings::FRAME_WORKERS_NAME,
+            TaskSettings::SERVICE_WORKERS_NAME,
+        ]);
         assert_eq!(pool_image_cases_rule(&cases), IMAGE_CASES_LOWEST);
         // The default of the set is each rule on a view that reads nothing.
         let default = GpuPoolSettings::default();
@@ -1576,7 +1627,7 @@ mod tests {
         assert!(matches!(
             with(6).pool_counts(),
             Err(GpuError::SettingOutOfRange {
-                key: "gpu.pools.max_per_queue",
+                key: GpuPoolSettings::MAX_PER_QUEUE_NAME,
                 value: 6,
                 lowest: 7,
                 highest: 1_048_576,
@@ -1624,7 +1675,7 @@ mod tests {
         assert_eq!(
             bound(&options),
             Err(GpuError::SettingOutOfRange {
-                key: "gpu.pools.max_per_queue",
+                key: GpuPoolSettings::MAX_PER_QUEUE_NAME,
                 value: lowest - 1,
                 lowest,
                 highest: u64::from(PER_QUEUE_HIGHEST),
@@ -1640,7 +1691,7 @@ mod tests {
         assert!(matches!(
             bound(&options),
             Err(GpuError::SettingOutOfRange {
-                key: "gpu.pools.max_growth_factor",
+                key: GpuPoolSettings::MAX_GROWTH_FACTOR_NAME,
                 ..
             })
         ));

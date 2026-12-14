@@ -1330,7 +1330,7 @@ mod tests {
             crate::test_kit::write_setting(
                 &mut session,
                 &mut link,
-                "editor.present.assumed_rate_hz",
+                crate::settings::PresentSettings::ASSUMED_RATE_HZ_NAME,
                 Some(&words)
             ),
             Ok(())
@@ -1358,7 +1358,12 @@ mod tests {
         use crate::sample_data::{Samples, Value};
         let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
         let mut write = |session: &mut super::Session, words: Option<&str>| {
-            crate::test_kit::write_setting(session, &mut link, "controls.text.scale", words)
+            crate::test_kit::write_setting(
+                session,
+                &mut link,
+                t3dd_controls::settings::TextValues::SCALE_NAME,
+                words,
+            )
         };
         let Some(line) = Samples::text_size() else {
             panic!("the line of the size of the text");

@@ -310,7 +310,7 @@ fn main_track_change_keeps_settings_served() {
 fn global_version_dated_for_each_track() {
     within(|| {
         let (mut rig, main, other) = two_tracks(vec![named_session_write(
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(5),
         )]);
         let start = rig.conductor.time();

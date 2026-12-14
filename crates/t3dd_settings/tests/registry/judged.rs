@@ -754,7 +754,7 @@ fn platform(
 /// A condition on the memory the process may use: at least `least` bytes.
 fn memory_at_least(least: f64) -> Vec<t3dd_settings::FileCondition> {
     vec![t3dd_settings::FileCondition {
-        fact: Box::from("memory.allowed_bytes"),
+        fact: Box::from(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES),
         test: t3dd_settings::ConditionTest::Within {
             min: Some(least),
             max: None,

@@ -283,13 +283,25 @@ fn a_reload_of_a_project_file_that_raises_the_cap_keeps_its_long_list() -> Outco
         choices: true,
         ..Start::default()
     });
-    assert_eq!(value(&mut host, "setting.max_list_items")?, "1024");
+    assert_eq!(
+        value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
+        "1024"
+    );
     // The file of the project, written again outside the commands, raises the cap after a
     // list longer than the cap in force: read again, the list stays.
     host.put(&project_path(PROJECT_FILE), &raising_project(1_500, 2_048));
     let reload = host.run("setting.file.reload", "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
-    assert_eq!(value(&mut host, "setting.max_list_items")?, "2048");
+    assert_eq!(
+        value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
+        "2048"
+    );
     let notes = value(&mut host, NOTES)?;
     assert_eq!(notes.matches("\"n\"").count(), 1_500, "{notes}");
     Ok(())
@@ -448,7 +460,10 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
     );
     assert_eq!(count_of(&mut host, &world_marks)?, 0);
     assert_eq!(
-        crate::host::value(&mut host, "setting.max_list_items")?,
+        crate::host::value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
         "512"
     );
     Ok(())
@@ -478,7 +493,10 @@ fn a_raised_cap_brings_a_refused_list_back_at_its_next_loading() -> Outcome {
     // The project alone raises the cap: a list refused does not come back by itself.
     reload_project(&mut host, PROJECT_AT_2048)?;
     assert_eq!(
-        crate::host::value(&mut host, "setting.max_list_items")?,
+        crate::host::value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
         "2048"
     );
     assert_eq!(count_of(&mut host, NOTES)?, 0);
@@ -556,7 +574,10 @@ fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcom
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert!(refusals(&reload).is_empty(), "{reload:?}");
     assert_eq!(
-        crate::host::value(&mut host, "setting.max_list_items")?,
+        crate::host::value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
         "2048"
     );
     assert_eq!(count_of(&mut host, NOTES)?, 1_500);
@@ -625,7 +646,10 @@ fn the_cap_a_reload_brings_is_the_entry_of_the_arriving_project() -> Outcome {
     );
     reload_project(&mut host, &text)?;
     assert_eq!(
-        crate::host::value(&mut host, "setting.max_list_items")?,
+        crate::host::value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
         "1024"
     );
     assert_eq!(count_of(&mut host, NOTES)?, 0);

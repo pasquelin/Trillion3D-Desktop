@@ -1542,7 +1542,10 @@ mod tests {
         // Settings without the set of the placement: one pass too.
         let without = t3dd_settings::test_support::registry_of_sets(
             t3dd_base::HostKind::Game,
-            &[("ecs", t3dd_ecs::settings::EcsChunkSettings::DECL)],
+            &[(
+                t3dd_ecs::MODULE_NAME.0,
+                t3dd_ecs::settings::EcsChunkSettings::DECL,
+            )],
             t3dd_settings::FactSet::new(),
             None,
         )?;
@@ -1558,10 +1561,13 @@ mod tests {
         let passes = 5_u32;
         let with = t3dd_settings::test_support::registry_of_sets(
             t3dd_base::HostKind::Game,
-            &[("ecs", t3dd_ecs::settings::EcsSpatialSettings::DECL)],
+            &[(
+                t3dd_ecs::MODULE_NAME.0,
+                t3dd_ecs::settings::EcsSpatialSettings::DECL,
+            )],
             t3dd_settings::FactSet::new(),
             Some(&[(
-                "ecs.spatial.depth_passes",
+                t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME,
                 t3dd_settings::SettingValue::Unsigned(u64::from(passes)),
             )]),
         )?;
@@ -1591,7 +1597,10 @@ mod tests {
     fn the_counts_read_hold_the_propagation() -> Outcome {
         let registry = t3dd_settings::test_support::registry_of_sets(
             t3dd_base::HostKind::Game,
-            &[("ecs", t3dd_ecs::settings::EcsSpatialSettings::DECL)],
+            &[(
+                t3dd_ecs::MODULE_NAME.0,
+                t3dd_ecs::settings::EcsSpatialSettings::DECL,
+            )],
             t3dd_settings::FactSet::new(),
             None,
         )?;
