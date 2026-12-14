@@ -7129,6 +7129,24 @@ DEC-072 range les maths au socle, et de là seulement ; le §3.11.1 y range les 
 
 Le statut et le bloc « Validation » ne changent pas.
 
+**Amendement 87, « `t3dd_base` gagne le mélangeur unique du moteur, `mix` »** — **validé par l'agent qui conduit le 2026-12-14 (DEC-233), avec l'amendement 1 de `render-graph.md`** (2026-12-14 ; écrit par l'implémenteur de `graphe-L1` sur la branche
+`lot/graphe-L1`, à la demande de la conformité du lot ; **note jumelle** de `render-graph.md`
+amendement 1 point 50 ; **numéro** : 85 et 86 sont tenus (le 85 par `lot/doublons-40-noms-restants`,
+le 86 validé sur `develop`), 87 est le suivant ; l'agent qui conduit le range à la fusion ; aucune
+promesse retirée (DEC-264), aucun réglage, aucun code d'erreur, aucune commande, aucun `unsafe`, aucune
+dépendance). Le statut et le bloc « Validation » ne changent pas.
+
+1. **`t3dd_base::mix`** (module public neuf, `crates/t3dd_base/src/mix.rs`) : la seule écriture de
+   SplitMix64 dans le moteur (Steele, Lea et Flood, *Fast splittable pseudorandom number generators*,
+   OOPSLA 2014), ses constantes sa définition : `finalize` (la finalisation seule), `split_mix` (un pas
+   depuis une valeur), `mix_into` (une valeur mêlée à un état) et `next` (le pas suivant d'une suite à
+   graine fixe). Un mélangeur rapide, jamais un hachage de contenu : ce qui nomme un contenu prend
+   celui de `t3dd_collections`.
+2. **Qui le prend** : les empreintes de l'image du graphe de rendu ; le brassage d'essai de l'ordre des
+   nœuds de `t3dd_tasks` (`task.shuffle`, mêmes bits) ; l'éclat d'une identité du format de scène
+   (`finalize`, bits du format inchangés, vérifiés par un essai) ; des tirages d'essai de l'horloge,
+   de l'ECS et du graphe. Toute copie de ces constantes dans le moteur se retire à son profit.
+
 **Amendement 88, « Les choix du lot `core-travail-de-fond`, là où l'amendement 86 se tait ; une étagère réservée aux pas indivisibles »** — **validé par l'agent qui conduit le 2026-12-14 (DEC-233), après deux tours de relecture complète, sa relecture des corrections et deux lectures de conformité (`96611de07`)** (2026-12-14 ; écrit par l'implémenteur du lot sur la branche `lot/core-travail-de-fond`, partie de `develop` à `c01245411`, repris après le tour 1 de la relecture complète sur la décision de l'agent qui conduit ; **numéro provisoire** : le 87 est porté par `lot/graphe-L1`, non fusionné ; l'agent qui conduit range à la fusion). **Ce qu'il amende**, chaque fois par son point 1 sauf mention : **l'amendement 86, point 4** (« les règles des travaux en pas, sans étagère nouvelle » ; le participant attaché et la bande `Deferred`) **et point 11 (c)** (ce que l'ordonnanceur ajoute : une étagère de plus) ; **`ordonnanceur.md` amendement 70, point 4** (« aucune étagère neuve ») ; **`ordonnanceur.md` amendement 52, point 6** (ce que prend un fil qui attend le service, « every band of the service ») ; **`frame.md` amendement 41** (la règle de `help_service`, qui joue le service « quels que soient les ouvriers de service ») ; point 5 : l'amendement 86 point 6 (e) (la fin de l'hôte). Note jumelle brouillon : `ordonnanceur.md` amendement 71. Aucune promesse de l'amendement 86 ni de l'amendement 70 n'est retirée (DEC-264) : la règle « un pas indivisible jamais sur un worker de frame ; sans worker de service, le participant attaché ne le prend qu'hors exécution ouverte » est tenue, et mieux.
 
 | # | Ce qui est choisi | Pourquoi | Où |
