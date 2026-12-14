@@ -844,7 +844,11 @@ impl GpuDevice {
                     journal!(
                         warn,
                         GPU_CHANNEL,
-                        "the upload ring did not grow to regions of {} bytes: under the critical threshold of the budget ({} bytes), regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (gpu.upload_full)",
+                        t3dd_base::joined_text!(
+                            "the upload ring did not grow to regions of {} bytes: under the critical threshold of the budget ({} bytes), regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (",
+                            crate::model::error::codes::UPLOAD_FULL.as_str(),
+                            ")"
+                        ),
                         wanted,
                         self.memory_status().budget_bytes,
                         permitted,
@@ -1231,7 +1235,10 @@ impl GpuDevice {
         if regions == 0 {
             return Err(GpuError::PathBlocked {
                 capability: "background_upload",
-                reason: "gpu.upload.background_regions is 0",
+                reason: t3dd_base::joined_text!(
+                    crate::GpuUploadSettings::BACKGROUND_REGIONS_NAME,
+                    " is 0"
+                ),
             });
         }
         let Some(region) = ring.ready.pop() else {

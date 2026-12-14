@@ -53,5 +53,11 @@ pub use token::{NoRandom, SessionToken, TOKEN_BYTES, TOKEN_TEXT_BYTES};
 /// is another name that happens to be the same word.
 pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("link");
 
+// The owner `t3dd_command` gives the codes of a link broken, which it writes without seeing this
+// crate, beside the name of the module.
+t3dd_base::named_below! {
+    MODULE_NAME.0 => t3dd_command::codes::LINK_CODES_OWNER.0,
+}
+
 /// Fixed (format): the channel of the journal of the module `link`.
 pub const CHANNEL: &str = "link";

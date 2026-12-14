@@ -1286,7 +1286,11 @@ fn demoted_from_the_waited_workers(name: &'static str, spent_ns: u64) {
     t3dd_journal::journal!(
         info,
         "task",
-        "the job {} spent {} ns on the waited workers, past `task.waited_job_budget_ms`: its next steps go back to the workers of service until its end",
+        t3dd_base::joined_text!(
+            "the job {} spent {} ns on the waited workers, past `",
+            crate::TaskSettings::WAITED_JOB_BUDGET_MS_NAME,
+            "`: its next steps go back to the workers of service until its end"
+        ),
         name,
         spent_ns
     );

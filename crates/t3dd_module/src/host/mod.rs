@@ -496,7 +496,11 @@ impl ModuleHost {
             t3dd_journal::journal!(
                 info,
                 "module",
-                "the ring of the outcomes of the switches holds {} records, above module.switch_outcomes_kept ({}): two whole outcomes of {} modules",
+                t3dd_base::joined_text!(
+                    "the ring of the outcomes of the switches holds {} records, above ",
+                    crate::ModuleStateSettings::SWITCH_OUTCOMES_KEPT_NAME,
+                    " ({}): two whole outcomes of {} modules"
+                ),
                 ring.capacity(),
                 values.switch_outcomes_kept.get(),
                 count
@@ -883,16 +887,28 @@ fn reserve_too_large(modules: usize, bound: u32) -> EngineError {
     let least = least_switch_requests();
     let message = if u64::try_from(most).is_ok_and(|most| most >= least) {
         t3dd_base::message!(
-            "the host of the modules is not born: {modules} modules present with module.switch_requests_per_module = {bound} make a reserve of switches past the {places} places a receipt can name; the largest value admitted for {modules} modules is {most}",
+            t3dd_base::joined_text!(
+                "the host of the modules is not born: {modules} modules present with ",
+                crate::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME,
+                " = {bound} make a reserve of switches past the {places} places a receipt can name; the largest value admitted for {modules} modules is {most}"
+            ),
             modules = modules,
             bound = bound,
             places = MOST_PLACES,
             most = most;
-            hint = "lower module.switch_requests_per_module to {most} or less"
+            hint = t3dd_base::joined_text!(
+                "lower ",
+                crate::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME,
+                " to {most} or less"
+            )
         )
     } else {
         t3dd_base::message!(
-            "the host of the modules is not born: {modules} modules present make a reserve of switches past the {places} places a receipt can name whatever module.switch_requests_per_module, whose least value {least} admits {most_modules} modules at most",
+            t3dd_base::joined_text!(
+                "the host of the modules is not born: {modules} modules present make a reserve of switches past the {places} places a receipt can name whatever ",
+                crate::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME,
+                ", whose least value {least} admits {most_modules} modules at most"
+            ),
             modules = modules,
             places = MOST_PLACES,
             least = least,

@@ -24,7 +24,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, TaskError};
+use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, TaskError, TaskSettings};
 
 use crate::board::BoardShape;
 use crate::codes;
@@ -195,11 +195,23 @@ enum Unsized {
 fn out_of_bounds(what: Unsized) -> EngineError {
     let message = match what {
         Unsized::Rings => t3dd_base::message!(
-            "the settings input.ring_records and input.touch.max_points give no size to the rings of the input";
+            t3dd_base::joined_text!(
+                "the settings ",
+                InputBaseSettings::RING_RECORDS_NAME,
+                " and ",
+                InputTouchSettings::MAX_POINTS_NAME,
+                " give no size to the rings of the input"
+            );
             hint = "give each setting a value within its bounds"
         ),
         Unsized::Slots => t3dd_base::message!(
-            "the settings input.devices.max and input.inject.devices give no size to the slots of the devices";
+            t3dd_base::joined_text!(
+                "the settings ",
+                InputDevicesSettings::MAX_NAME,
+                " and ",
+                InputInjectSettings::DEVICES_NAME,
+                " give no size to the slots of the devices"
+            );
             hint = "give each setting a value within its bounds"
         ),
     };
@@ -211,7 +223,11 @@ fn out_of_bounds(what: Unsized) -> EngineError {
 fn unnamed(error: &NameError) -> EngineError {
     let message = match *error {
         NameError::TooLong { bytes, max_bytes } => t3dd_base::message!(
-            "the preparation of the module input could not name an injected device: its name of {bytes} bytes is longer than name.max_bytes ({max_bytes})",
+            t3dd_base::joined_text!(
+                "the preparation of the module input could not name an injected device: its name of {bytes} bytes is longer than ",
+                t3dd_collections::settings::names::NAME_MAX_BYTES,
+                " ({max_bytes})"
+            ),
             bytes = bytes,
             max_bytes = max_bytes
         ),
@@ -251,8 +267,16 @@ fn not_attached(error: InputError) -> EngineError {
 fn thread_refused(error: &TaskError) -> EngineError {
     let message = match *error {
         TaskError::TooManyThreads { .. } => t3dd_base::message!(
-            "the preparation of the module input could not start the thread of a producer of the kit: every place for the dedicated threads is taken (task.max_dedicated_threads)";
-            hint = "raise task.max_dedicated_threads, or give the module fewer producers of a kit"
+            t3dd_base::joined_text!(
+                "the preparation of the module input could not start the thread of a producer of the kit: every place for the dedicated threads is taken (",
+                TaskSettings::MAX_DEDICATED_THREADS_NAME,
+                ")"
+            );
+            hint = t3dd_base::joined_text!(
+                "raise ",
+                TaskSettings::MAX_DEDICATED_THREADS_NAME,
+                ", or give the module fewer producers of a kit"
+            )
         ),
         TaskError::ThreadSpawnFailed { reason } => t3dd_base::message!(
             "the preparation of the module input could not start the thread of a producer of the kit: the system or the provider refused a new thread: {reason}",

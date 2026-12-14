@@ -10,7 +10,7 @@ use crate::deferred::AuthorityCheck;
 use crate::entity::world::WorldId;
 use crate::query::AccessMode;
 use crate::registry::decl::{ComponentDecl, Role};
-use crate::registry::error::EcsError;
+use crate::registry::error::{EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
 use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::node::{EventReaders, StageNode, WriterCell};
@@ -85,10 +85,18 @@ impl ReachRule {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::NotCosmetic => {
-                "a system `cosmetic` writes, touches and destroys only types `cosmetic` (`ecs.cosmetic_write_refused`): declare the type `cosmetic`, or take it out of `touches` and `destroys_with`"
+                t3dd_base::joined_text!(
+                    "a system `cosmetic` writes, touches and destroys only types `cosmetic` (`",
+                    codes::COSMETIC_WRITE_REFUSED.as_str(),
+                    "`): declare the type `cosmetic`, or take it out of `touches` and `destroys_with`"
+                )
             }
             Self::NotDerived => {
-                "a system `derived` writes, touches and destroys only types of the role `derived` (`ecs.derived_write_refused`): declare the type `derived`, or take it out of `touches` and `destroys_with`"
+                t3dd_base::joined_text!(
+                    "a system `derived` writes, touches and destroys only types of the role `derived` (`",
+                    codes::DERIVED_WRITE_REFUSED.as_str(),
+                    "`): declare the type `derived`, or take it out of `touches` and `destroys_with`"
+                )
             }
         }
     }

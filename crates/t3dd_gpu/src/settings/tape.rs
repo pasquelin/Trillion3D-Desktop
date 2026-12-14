@@ -17,7 +17,7 @@ use t3dd_settings::{FactSet, FactView, SettingRef, SettingSetValue, SettingValue
 use t3dd_tasks::TaskSettings;
 
 use crate::device::GpuDevice;
-use crate::model::error::GpuError;
+use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::settings::memory::{GpuFlightSettings, PERMILLE, within};
 use crate::settings::surface::{GpuSurfaceSettings, WINDOW_MAX, surface_max_rule};
@@ -410,7 +410,9 @@ pub(crate) fn check_reservoir(
                 GpuTapeSettings::CHUNK_BYTES_NAME,
                 " is set to {} by hand, above its rule ({}), and the reservoir stays under ",
                 GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME,
-                " ({} bytes); the worst image may be refused (gpu.tape_full): lower ",
+                " ({} bytes); the worst image may be refused (",
+                codes::TAPE_FULL.as_str(),
+                "): lower ",
                 GpuTapeSettings::CHUNK_BYTES_NAME,
                 " or raise ",
                 GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_NAME
@@ -429,7 +431,9 @@ pub(crate) fn check_reservoir(
                 GpuTapeSettings::CHUNKS_NAME,
                 " lowered from {} to {} chunks: ",
                 GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME,
-                " ({} bytes) is set below the reservoir of the rules ({} bytes); the worst image may be refused (gpu.tape_full): raise ",
+                " ({} bytes) is set below the reservoir of the rules ({} bytes); the worst image may be refused (",
+                codes::TAPE_FULL.as_str(),
+                "): raise ",
                 GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME
             ),
             wanted,

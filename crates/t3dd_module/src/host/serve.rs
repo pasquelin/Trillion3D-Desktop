@@ -198,7 +198,10 @@ pub(super) fn drop_caught<T>(counts: &HostCounts, module: ModuleName, value: T) 
         t3dd_journal::journal!(
             error,
             "module",
-            "module.drop_panicked: a value the module {} made panicked as the host dropped it (panicked: yes): the panic is caught, the host goes on",
+            t3dd_base::joined_text!(
+                codes::DROP_PANICKED.as_str(),
+                ": a value the module {} made panicked as the host dropped it (panicked: yes): the panic is caught, the host goes on"
+            ),
             module.0
         );
     }
@@ -211,7 +214,10 @@ pub(super) fn drop_host_offer<T>(counts: &HostCounts, value: T) {
         t3dd_journal::journal!(
             error,
             "module",
-            "module.drop_panicked: a value the program of the host offered its modules panicked as the host dropped it (panicked: yes): the panic is caught, the host goes on"
+            t3dd_base::joined_text!(
+                codes::DROP_PANICKED.as_str(),
+                ": a value the program of the host offered its modules panicked as the host dropped it (panicked: yes): the panic is caught, the host goes on"
+            )
         );
     }
 }
@@ -534,7 +540,10 @@ impl ModuleHost {
             t3dd_journal::journal!(
                 error,
                 "module",
-                "module.graphs_failed_without_module: the graphs of the generation {} were refused ({}) with no module to fail; the graphs in force stay, and no recipe is made due for them: the next one built, for another change, tries again",
+                t3dd_base::joined_text!(
+                    codes::GRAPHS_FAILED_WITHOUT_MODULE.as_str(),
+                    ": the graphs of the generation {} were refused ({}) with no module to fail; the graphs in force stay, and no recipe is made due for them: the next one built, for another change, tries again"
+                ),
                 generation,
                 code.as_str()
             );
@@ -796,7 +805,10 @@ impl ModuleHost {
             t3dd_journal::journal!(
                 warn,
                 "module",
-                "module.service_overran: the {} of {} took {} ns at node S3, past the share of the lot",
+                t3dd_base::joined_text!(
+                    codes::SERVICE_OVERRAN.as_str(),
+                    ": the {} of {} took {} ns at node S3, past the share of the lot"
+                ),
                 step,
                 who,
                 took.0
@@ -1668,7 +1680,10 @@ impl ModuleHost {
                 t3dd_journal::journal!(
                     warn,
                     "module",
-                    "module.blocked: the module {} waits, blocked: it misses {} ({}); asked on by the invocation {}",
+                    t3dd_base::joined_text!(
+                        codes::BLOCKED.as_str(),
+                        ": the module {} waits, blocked: it misses {} ({}); asked on by the invocation {}"
+                    ),
                     name.0,
                     blocked.capability,
                     reason.as_str(),
@@ -1823,7 +1838,10 @@ impl ModuleHost {
         t3dd_journal::journal!(
             error,
             "module",
-            "module.panicked: the {} of the module {} panicked: it goes off, with the modules that require it",
+            t3dd_base::joined_text!(
+                codes::PANICKED.as_str(),
+                ": the {} of the module {} panicked: it goes off, with the modules that require it"
+            ),
             step,
             name.0
         );
@@ -2107,7 +2125,10 @@ impl ModuleHost {
             t3dd_journal::journal!(
                 error,
                 "module",
-                "module.panicked: the stop of the module {} panicked: it counts as stopped",
+                t3dd_base::joined_text!(
+                    codes::PANICKED.as_str(),
+                    ": the stop of the module {} panicked: it counts as stopped"
+                ),
                 name.0
             );
         }
@@ -2670,7 +2691,10 @@ impl ModuleHost {
                     t3dd_journal::journal!(
                         error,
                         "module",
-                        "module.panicked: the trim of the module {} panicked: it goes off, its requirement failed too",
+                        t3dd_base::joined_text!(
+                            codes::PANICKED.as_str(),
+                            ": the trim of the module {} panicked: it goes off, its requirement failed too"
+                        ),
                         self.modules[place].present.name.0
                     );
                     let said = self.drop_panicked(place, Some(&mut *ctx), facts);
@@ -2687,7 +2711,10 @@ impl ModuleHost {
                     t3dd_journal::journal!(
                         warn,
                         "module",
-                        "module.requirement_failed: the module {} stops, a module it requires failed",
+                        t3dd_base::joined_text!(
+                            codes::REQUIREMENT_FAILED.as_str(),
+                            ": the module {} stops, a module it requires failed"
+                        ),
                         self.modules[place].present.name.0
                     );
                 }

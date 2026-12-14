@@ -4133,7 +4133,10 @@ impl SettingsRegistry {
                 t3dd_journal::journal!(
                     info,
                     "setting",
-                    "a version held {} fields for one target, past setting.delta_capacity",
+                    t3dd_base::joined_text!(
+                        "a version held {} fields for one target, past ",
+                        crate::RegistrySettings::DELTA_CAPACITY_NAME
+                    ),
                     delta.len()
                 );
             }

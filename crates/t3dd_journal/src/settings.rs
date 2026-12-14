@@ -190,3 +190,12 @@ mod tests {
         );
     }
 }
+
+/// The names of the settings this crate names, which the facade declares (this crate lies
+/// below the settings): its records cite them. The facade checks at compile time that each of
+/// its declarations holds the same name, so that a reader here takes this constant, never a
+/// copy.
+pub mod names {
+    /// `journal.rings_max_bytes`.
+    pub const JOURNAL_RINGS_MAX_BYTES: &str = "journal.rings_max_bytes";
+}

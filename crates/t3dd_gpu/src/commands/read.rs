@@ -324,7 +324,11 @@ pub(crate) fn read_of(
     };
     if what.case_bytes(device.read_row_step()) > limit {
         return Err(GpuError::OutOfBounds {
-            what: "a read past gpu.read.max_bytes or its limit_bytes",
+            what: t3dd_base::joined_text!(
+                "a read past ",
+                crate::GpuReadSettings::MAX_BYTES_NAME,
+                " or its limit_bytes"
+            ),
         });
     }
     Ok(what)

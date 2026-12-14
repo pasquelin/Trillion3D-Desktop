@@ -45,12 +45,12 @@ use t3dd_base::{
 };
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry, Status};
 use t3dd_engine::settings::foundation::{
-    DEFAULT_PREPARE_WARN_MS, PREPARE_WARN_MS_HIGHEST, PREPARE_WARN_MS_LOWEST,
+    DEFAULT_PREPARE_WARN_MS, EngineSettings, PREPARE_WARN_MS_HIGHEST, PREPARE_WARN_MS_LOWEST,
 };
 use t3dd_engine::{EngineBuilder, error_text};
 use t3dd_gpu::{
-    BackendChoice, BackgroundSubmit, DeviceObject, GpuDevice, TextureFormat, TextureId,
-    WatchOptions, module_device,
+    BackendChoice, BackgroundSubmit, DeviceObject, GpuDevice, GpuSettings, GpuWaitSettings,
+    TextureFormat, TextureId, WatchOptions, module_device,
 };
 use t3dd_module::{
     BuildMark, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
@@ -122,7 +122,7 @@ each launch writes over it)\n  \
 --file <path>     the path of the file in the project (default: {DEFAULT_FILE})\n  \
 --size <w>x<h>    the size of the test pattern, in texels (default: \
 {headless_width}x{headless_height})\n  \
---wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: \
+--wait-ms <ms>    the bound of each wait, at most the default of {wait_max} (default: \
 {wait_ms})\n  \
 --lease-attempts <n>     how many times a background region all busy is asked again, at least 1 \
 (default: {DEFAULT_LEASE_ATTEMPTS})\n  \
@@ -138,7 +138,8 @@ again\n  \
 --minimized-ms <ms>      with --minimize-at-ms, how long it stays small (default: \
 {DEFAULT_MINIMIZED_MS})\n  \
 --fallback-rate-hz <hz>  with --window, the rate asked of the display link when the screen \
-gives none, at least 1 (default: {DEFAULT_FALLBACK_RATE_HZ})"
+gives none, at least 1 (default: {DEFAULT_FALLBACK_RATE_HZ})",
+        wait_max = GpuWaitSettings::MAX_MS_NAME,
     )
 }
 
@@ -302,7 +303,8 @@ impl Options {
         {
             return Err(format!(
                 "--prepare-warn-ms takes {PREPARE_WARN_MS_LOWEST} to {PREPARE_WARN_MS_HIGHEST}, \
-                 the bounds of engine.module_prepare_warn_ms, not {ms}"
+                 the bounds of {setting}, not {ms}",
+                setting = EngineSettings::MODULE_PREPARE_WARN_MS_NAME,
             ));
         }
         if options.look_pause_ms == 0 {
@@ -318,8 +320,9 @@ impl Options {
             .map_err(|error| error.to_string())?;
         if options.wait_ms > u64::from(most) {
             return Err(format!(
-                "--wait-ms takes at most {most}, the default of gpu.wait.max_ms, not {}",
-                options.wait_ms
+                "--wait-ms takes at most {most}, the default of {setting}, not {}",
+                options.wait_ms,
+                setting = GpuWaitSettings::MAX_MS_NAME,
             ));
         }
         Ok(Some(options))
@@ -342,14 +345,14 @@ impl Options {
         let mut arguments = launch;
         arguments.extend([
             "--set".to_owned(),
-            format!("gpu.backend={}", self.backend.as_str()),
+            format!("{}={}", GpuSettings::BACKEND_NAME, self.backend.as_str()),
             "--set".to_owned(),
-            "gpu.headless=offscreen".to_owned(),
+            format!("{}=offscreen", GpuSettings::HEADLESS_NAME),
         ]);
         if let Some(ms) = self.prepare_warn_ms {
             arguments.extend([
                 "--set".to_owned(),
-                format!("engine.module_prepare_warn_ms={ms}"),
+                format!("{}={ms}", EngineSettings::MODULE_PREPARE_WARN_MS_NAME),
             ]);
         }
         arguments

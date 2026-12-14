@@ -426,6 +426,12 @@ pub mod fact_names {
     pub const DISPLAY_ANY_VARIABLE_REFRESH: &str = "display.any_variable_refresh";
 }
 
+// The name `t3dd_alloc`, below the settings, gives a fact it names in a refusal, beside the name
+// of its declaration.
+t3dd_base::named_below! {
+    fact_names::MEMORY_RETURNS_TO_SYSTEM => t3dd_alloc::settings::names::MEMORY_RETURNS_TO_SYSTEM,
+}
+
 /// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
 /// completes when it adds a fact (the GPU and the display in P2).
 pub const KNOWN_FACTS: &[KnownFact] = &[

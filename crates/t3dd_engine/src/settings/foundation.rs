@@ -621,6 +621,13 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
     }
 }
 
+// The names `t3dd_collections` and `t3dd_journal` give the settings declared here that they
+// name (their refusals, their records), each beside the name of its declaration.
+t3dd_base::named_below! {
+    NameSettings::MAX_BYTES_NAME => t3dd_collections::settings::names::NAME_MAX_BYTES,
+    JournalSettings::RINGS_MAX_BYTES_NAME => journal::names::JOURNAL_RINGS_MAX_BYTES,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

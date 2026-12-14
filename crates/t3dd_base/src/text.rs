@@ -132,6 +132,46 @@ macro_rules! decimal_text {
     }};
 }
 
+/// Checks at compile time that each name a crate below a declaration gives a setting or a fact
+/// is the name of that declaration: `declared => below`, each a constant `&str`. A crate that
+/// does not see the declaration of a name it cites holds the name once, in a small constant;
+/// the crate that sees both writes this check beside the declaration, so that a renaming on
+/// one side alone does not compile, and the failure names the pair that differs. Nothing is
+/// left to the run.
+///
+/// ```
+/// const DECLARED: &str = "name.max_bytes";
+/// const BELOW: &str = "name.max_bytes";
+/// t3dd_base::named_below! {
+///     DECLARED => BELOW,
+/// }
+/// ```
+///
+/// Two names that differ do not compile:
+///
+/// ```compile_fail
+/// const DECLARED: &str = "name.max_bytes";
+/// const BELOW: &str = "name.max_len";
+/// t3dd_base::named_below! {
+///     DECLARED => BELOW,
+/// }
+/// ```
+#[macro_export]
+macro_rules! named_below {
+    ($($declared:expr => $below:expr),+ $(,)?) => {
+        $(
+            const _: () = ::core::assert!(
+                $crate::same_text($declared.as_bytes(), $below.as_bytes()),
+                ::core::concat!(
+                    ::core::stringify!($declared),
+                    " differs from ",
+                    ::core::stringify!($below)
+                ),
+            );
+        )+
+    };
+}
+
 /// Writes `value` in canonical decimal at the start of `out`, no leading zero, and returns
 /// the number of bytes written: the one writer of the decimals of the engine's text forms,
 /// which a caller writes straight into its own buffer (`DECIMAL_64_BYTES` hold any `u64`).

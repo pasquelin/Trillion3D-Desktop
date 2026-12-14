@@ -15,7 +15,7 @@ use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::{ModuleBoard, ModuleDemand};
-use t3dd_settings::{FactSet, SettingsRegistry};
+use t3dd_settings::{FactSet, SettingsRegistry, fact_names};
 use t3dd_tasks::{
     Band, HostWake, Scheduler, SchedulerConfig, SchedulerControl, TaskContext, TaskError,
     TaskEvents, TaskKind, TaskPayload, TaskTraits, ThrottleEvents, WORKER_PANIC_FAMILY,
@@ -319,7 +319,11 @@ fn journal_changes(before: (Option<bool>, Option<f64>), after: (Option<bool>, Op
         t3dd_journal::journal!(
             info,
             "task",
-            "the scheduler gives back the fact cpu.throttled: {}",
+            t3dd_base::joined_text!(
+                "the scheduler gives back the fact ",
+                fact_names::CPU_THROTTLED,
+                ": {}"
+            ),
             match after.0 {
                 Some(true) => "true",
                 Some(false) => "false",
@@ -332,13 +336,21 @@ fn journal_changes(before: (Option<bool>, Option<f64>), after: (Option<bool>, Op
             Some(ratio) => t3dd_journal::journal!(
                 info,
                 "task",
-                "the scheduler gives back the fact cpu.level_ratio: {}",
+                t3dd_base::joined_text!(
+                    "the scheduler gives back the fact ",
+                    fact_names::CPU_LEVEL_RATIO,
+                    ": {}"
+                ),
                 ratio
             ),
             None => t3dd_journal::journal!(
                 info,
                 "task",
-                "the scheduler gives back the fact cpu.level_ratio: absent"
+                t3dd_base::joined_text!(
+                    "the scheduler gives back the fact ",
+                    fact_names::CPU_LEVEL_RATIO,
+                    ": absent"
+                )
             ),
         }
     }

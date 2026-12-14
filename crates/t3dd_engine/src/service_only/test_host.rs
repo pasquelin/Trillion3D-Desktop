@@ -10,6 +10,7 @@ use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::{MemoryStorage, StorageBackend, StorageRoot};
 
 use crate::boot::{HostLaunch, ProgramCommands, RunningHost, start_on};
+use crate::settings::memory::MemoryPressureSettings;
 use crate::test_support::user_fact_arguments;
 
 /// Never two hosts together.
@@ -48,7 +49,10 @@ pub(crate) fn host(more: &[&str]) -> TestHost {
     FILES.with(|held| *held.borrow_mut() = Some(Arc::clone(&files)));
     let mut arguments = vec![String::from("--project=/t3dd-test/project")];
     arguments.extend(user_fact_arguments(std::path::Path::new("/t3dd-test")));
-    arguments.push(String::from("--set=memory.pressure.poll_interval_ms=0"));
+    arguments.push(format!(
+        "--set={}=0",
+        MemoryPressureSettings::POLL_INTERVAL_MS_NAME
+    ));
     arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
     let launch = HostLaunch {
         kind: HostKind::Tool,

@@ -8,6 +8,7 @@ use super::dated::DatedQueue;
 use super::group::{GroupId, TrackGroup};
 use super::{FrameError, TrackRole, TrackSpec, TrackState, errors};
 use crate::clock::{ClockSettings, LotPlan, TrackClock};
+use crate::settings::FrameTracksSettings;
 
 /// The most tracks a table holds: as many as there are identifiers of a track, the upper
 /// bound of `frame.tracks.limit`, which its declaration reads from the same width.
@@ -156,7 +157,8 @@ impl TrackTable {
     pub fn new(initial: usize, limit: usize) -> Self {
         debug_assert!(
             limit <= TRACK_IDS,
-            "a limit past the identifiers of a track: frame.tracks.limit arrives checked against its bounds"
+            "a limit past the identifiers of a track: {setting} arrives checked against its bounds",
+            setting = FrameTracksSettings::LIMIT_NAME
         );
         Self {
             tracks: Vec::with_capacity(initial),
@@ -335,7 +337,8 @@ impl TrackTable {
     pub fn set_limit(&mut self, limit: usize) {
         debug_assert!(
             limit <= TRACK_IDS,
-            "a limit past the identifiers of a track: frame.tracks.limit arrives checked against its bounds"
+            "a limit past the identifiers of a track: {setting} arrives checked against its bounds",
+            setting = FrameTracksSettings::LIMIT_NAME
         );
         self.limit = limit;
     }

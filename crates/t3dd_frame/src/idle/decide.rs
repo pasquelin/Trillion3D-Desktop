@@ -194,7 +194,10 @@ impl SleepRule {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                "frame.idle.verify: the step {} of the track {} wrote, which the sleep would have skipped: a system that writes there is not declared to run at each step",
+                t3dd_base::joined_text!(
+                    FrameIdleSettings::VERIFY_NAME,
+                    ": the step {} of the track {} wrote, which the sleep would have skipped: a system that writes there is not declared to run at each step"
+                ),
                 tick.0,
                 lot.track()
             );

@@ -109,7 +109,10 @@ impl WireFault {
     /// What is wrong, for a refusal.
     pub fn why(self) -> &'static str {
         match self {
-            Self::TooLarge { .. } => "the message is longer than link.max_message_bytes",
+            Self::TooLarge { .. } => t3dd_base::joined_text!(
+                "the message is longer than ",
+                crate::settings::LinkSettings::MAX_MESSAGE_BYTES_NAME
+            ),
             Self::NotAnObject => "the header is not one line of JSON holding an object",
             Self::BadField(field) => field,
             Self::UnknownKind => "the kind of the message is not one of the wire t3dd.link.v1",

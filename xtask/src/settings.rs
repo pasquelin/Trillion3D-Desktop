@@ -21,6 +21,7 @@ use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_collections::ContentHash;
 use t3dd_command::{CommandError, codes, command_args};
 use t3dd_reflect::{Reflect, Reflected, value_as};
+use t3dd_settings::fact_names::CPU_LEVELS;
 use t3dd_settings::file::{FileLimits, parse_settings_file};
 use t3dd_settings::{
     Address, CommandLineSetting, EntryValue, FactView, FileError, FileLayer, FileOrigin, Lookup,
@@ -565,7 +566,7 @@ pub struct BenchSettings {
     /// the levels of cores read on the machine, 100 % for each logical core of every level but
     /// the fastest; `auto` asks for the rule.
     #[reflect(range(LOAD_LIMIT_LEAST..=u32::MAX), unit = "percent")]
-    #[setting(default = derived(bench_load_limit_rule, reads = ["cpu.levels"]),
+    #[setting(default = derived(bench_load_limit_rule, reads = [CPU_LEVELS]),
               origin = "fact: cpu.levels",
               sources = "project, session", writer = author)]
     pub load_limit_percent: u32,

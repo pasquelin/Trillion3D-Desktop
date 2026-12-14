@@ -176,6 +176,11 @@ t3dd_base::error_codes! {
     pub LINK_INTERRUPTED = "link.interrupted";
 }
 
+/// Fixed (format): the one owner of [`LINK_CODES`] in the table of the codes of every host, the
+/// module `link`, which this crate does not see: the module checks at compile time that its
+/// name is this one, so that the table takes this constant, never a copy.
+pub const LINK_CODES_OWNER: t3dd_base::ModuleName = t3dd_base::ModuleName("link");
+
 t3dd_base::error_codes! {
     list MODULE_CODES;
     /// A module present misses what it needs to run — a fact, a device: it waits, blocked,

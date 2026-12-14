@@ -28,7 +28,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError};
+use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError, TaskSettings};
 
 use crate::doorbell::LinkDoorbell;
 use crate::endpoint::{Endpoint, EndpointHandle, HostDescription};
@@ -115,7 +115,15 @@ pub(crate) fn settings_of(copy: Option<&dyn SettingSetValue>) -> LinkSettings {
     t3dd_journal::journal!(
         warn,
         crate::CHANNEL,
-        "the module link opens without the copy of its settings: link.socket_dir, link.local_transport and link.max_message_bytes take their defaults until it starts again"
+        t3dd_base::joined_text!(
+            "the module link opens without the copy of its settings: ",
+            LinkSettings::SOCKET_DIR_NAME,
+            ", ",
+            LinkSettings::LOCAL_TRANSPORT_NAME,
+            " and ",
+            LinkSettings::MAX_MESSAGE_BYTES_NAME,
+            " take their defaults until it starts again"
+        )
     );
     LinkSettings::default()
 }
@@ -146,19 +154,35 @@ fn refused(error: &LinkError) -> EngineError {
     let message = match error {
         LinkError::UnsafeDir { .. } => t3dd_base::message!(
             "the module link does not start: its private folder is not the user's alone; the journal names it";
-            hint = "set link.socket_dir to a folder of yours alone, in 0700"
+            hint = t3dd_base::joined_text!(
+                "set ",
+                LinkSettings::SOCKET_DIR_NAME,
+                " to a folder of yours alone, in 0700"
+            )
         ),
         LinkError::NoPrivateDir => t3dd_base::message!(
             "the module link does not start: the system gives no private folder of the user";
-            hint = "set link.socket_dir to a folder of yours alone"
+            hint = t3dd_base::joined_text!(
+                "set ",
+                LinkSettings::SOCKET_DIR_NAME,
+                " to a folder of yours alone"
+            )
         ),
         LinkError::SocketPathTooLong { .. } => t3dd_base::message!(
             "the module link does not start: the path of its socket is too long for the system, and so is its fallback";
-            hint = "set link.socket_dir to a shorter folder"
+            hint = t3dd_base::joined_text!("set ", LinkSettings::SOCKET_DIR_NAME, " to a shorter folder")
         ),
         LinkError::LocalTransportUnavailable { .. } => t3dd_base::message!(
-            "the module link does not start: the socket of the Unix domain asked by link.local_transport is not available";
-            hint = "set link.local_transport to unix_then_tcp or tcp"
+            t3dd_base::joined_text!(
+                "the module link does not start: the socket of the Unix domain asked by ",
+                LinkSettings::LOCAL_TRANSPORT_NAME,
+                " is not available"
+            );
+            hint = t3dd_base::joined_text!(
+                "set ",
+                LinkSettings::LOCAL_TRANSPORT_NAME,
+                " to unix_then_tcp or tcp"
+            )
         ),
         LinkError::WakerTaken => t3dd_base::message!(
             "the module link does not start: the registry of the commands holds the waker of another entry point";
@@ -179,8 +203,12 @@ fn refused(error: &LinkError) -> EngineError {
 fn thread_refused(error: &TaskError) -> EngineError {
     let message = match *error {
         TaskError::TooManyThreads { .. } => t3dd_base::message!(
-            "the module link does not start: every place for the dedicated threads is taken (task.max_dedicated_threads)";
-            hint = "raise task.max_dedicated_threads"
+            t3dd_base::joined_text!(
+                "the module link does not start: every place for the dedicated threads is taken (",
+                TaskSettings::MAX_DEDICATED_THREADS_NAME,
+                ")"
+            );
+            hint = t3dd_base::joined_text!("raise ", TaskSettings::MAX_DEDICATED_THREADS_NAME)
         ),
         TaskError::ThreadSpawnFailed { reason } => t3dd_base::message!(
             "the module link does not start: the system refused the thread of its entry point: {reason}",

@@ -127,7 +127,10 @@ mod set {
         {
             return Err(CommandError::new(
                 TRACK_RATE_OUT_OF_BOUNDS,
-                t3dd_base::message!("{rate} steps per second lie outside the bounds of frame.sim.rate_hz", rate = rate;
+                t3dd_base::message!(t3dd_base::joined_text!(
+                    "{rate} steps per second lie outside the bounds of ",
+                    t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME
+                ), rate = rate;
                     hint = "read the bounds"; hint_command = "setting.describe"),
             ));
         }
