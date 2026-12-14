@@ -1457,9 +1457,8 @@ fn display_sets_follow_toggles() -> Outcome {
         let seen = bench.step(|world| {
             // A few entities flipped in or out, none moved.
             for _ in 0..3 {
-                let drawn = draws.number();
-                let at = usize::try_from(drawn >> 8).unwrap_or(0) % members.len();
-                let key = if drawn & 1 == 0 { late } else { cpu };
+                let at = draws.below(members.len());
+                let key = if draws.number() & 1 == 0 { late } else { cpu };
                 let entity = members[at];
                 let on = world.is_enabled(entity, key)?;
                 world.set_enabled_now(entity, key, !on)?;
