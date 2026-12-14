@@ -204,7 +204,7 @@ impl TreeHeld {
 
 /// Whether `error` says the leader is no longer a child of this process (`ECHILD`): reaped by
 /// another, the system for a launcher that ignores `SIGCHLD` among them.
-fn is_reaped_elsewhere(error: &io::Error) -> bool {
+pub(crate) fn is_reaped_elsewhere(error: &io::Error) -> bool {
     error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())
 }
 

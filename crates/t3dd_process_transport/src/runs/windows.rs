@@ -155,11 +155,18 @@ impl Backend {
     }
 }
 
-/// Bears the thread of the runtime.
+/// Bears the thread of the runtime. The runtime makes no thread of its own: the wait of a leader
+/// is the one of the system, and nothing here asks its pool of blocking threads (the tests count
+/// each thread it would make).
 fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let mut builder = tokio::runtime::Builder::new_current_thread();
+    builder.enable_all();
+    #[cfg(test)]
+    {
+        let shared = Arc::clone(shared);
+        builder.on_thread_start(move || shared.probe.runtime_thread_born());
+    }
+    let runtime = builder.build()?;
     let (requests, received) = mpsc::unbounded_channel();
     let shared = Arc::clone(shared);
     let thread = thread::Builder::new()

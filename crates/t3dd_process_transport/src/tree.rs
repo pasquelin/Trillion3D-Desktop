@@ -12,6 +12,8 @@ mod windows;
 
 #[cfg(unix)]
 pub(crate) use unix::TreeHeld;
+#[cfg(all(unix, feature = "runs"))]
+pub(crate) use unix::is_reaped_elsewhere;
 #[cfg(all(unix, feature = "provider"))]
 pub(crate) use unix::{Leader, LeaderEnd};
 #[cfg(all(windows, feature = "provider"))]

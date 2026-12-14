@@ -52,6 +52,10 @@ const TRIAL_VALUE: &str = "given to the child alone";
 pub(crate) struct RunsProbe {
     /// The threads of every end born.
     wait_threads: AtomicU64,
+    /// The threads the runtime of `tokio` made (Windows): its pool of blocking threads among them,
+    /// where the wait of a whole job would run.
+    #[cfg(windows)]
+    runtime_threads: AtomicU64,
     /// The threads of a launch born.
     #[cfg(unix)]
     run_threads: AtomicU64,
@@ -74,6 +78,12 @@ impl RunsProbe {
     /// The thread of every end is born.
     pub(crate) fn wait_thread_born(&self) {
         self.wait_threads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The runtime of `tokio` made a thread.
+    #[cfg(windows)]
+    pub(crate) fn runtime_thread_born(&self) {
+        self.runtime_threads.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A thread of a launch is born.
@@ -224,6 +234,8 @@ fn tool_runs_start_and_end_without_polling() -> Outcome {
     // At rest, a launch in flight without a deadline: the thread of every end sleeps; a wake by
     // another end of the process (a byte of `SIGCHLD`) is no poll, a return with nothing is.
     // Under Windows, the wait is the one of the system, on the handle of the leader.
+    // An absence is seen only over a window of time: the one duration this test waits, as the
+    // transport's own tests do (`QUIET_LOOK`); every state awaited elsewhere is a condition.
     #[cfg(unix)]
     {
         let quiet = trial.probe().quiet_rounds.load(Ordering::Relaxed);
@@ -399,6 +411,88 @@ fn ignored_sigchld_falls_back_to_a_thread_per_run() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): the variable that makes the test binary the launcher that ignores `SIGCHLD`.
+#[cfg(unix)]
+const IGNORING_LAUNCHER: &str = "T3DD_TRIAL_IGNORES_SIGCHLD";
+
+/// Fixed (test): the path of `a_launcher_ignoring_sigchld_says_the_end_unread`, as the harness
+/// names it.
+#[cfg(unix)]
+const IGNORING_TEST: &str = "tests::runs::a_launcher_ignoring_sigchld_says_the_end_unread";
+
+/// Fixed (test): the shell that launches the test binary with `SIGCHLD` ignored: `trap ''` makes
+/// the signal ignored by the shell and by the program it runs (`bash`, documented so; the `sh` of
+/// some systems does not pass `SIGCHLD` ignored on), and `exec` runs the test binary in its place.
+#[cfg(unix)]
+const IGNORING_SHELL: [&str; 3] = ["bash", "-c", r#"trap '' CHLD; exec "$0" "$@""#];
+
+#[cfg(unix)]
+#[test]
+fn a_launcher_ignoring_sigchld_says_the_end_unread() -> Outcome {
+    if std::env::var_os(IGNORING_LAUNCHER).is_some() {
+        return launches_with_sigchld_ignored();
+    }
+    // The test binary launched again, `SIGCHLD` truly ignored, as a launcher would: no other test
+    // of this process sees it.
+    let [shell, flag, script] = IGNORING_SHELL;
+    let output = std::process::Command::new(shell)
+        .args([flag, script])
+        .arg(std::env::current_exe()?)
+        .args([IGNORING_TEST, "--exact", "--nocapture", "--test-threads=1"])
+        .env(IGNORING_LAUNCHER, "1")
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    assert!(
+        output.status.success(),
+        "the launcher that ignores SIGCHLD: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+/// The side of the launcher that ignores `SIGCHLD`: a launch that ends by itself ends
+/// `NotLaunched`, its reason saying the launcher ignores `SIGCHLD`, without blocking; a cancel
+/// still stops the whole tree, a deadline too.
+#[cfg(unix)]
+fn launches_with_sigchld_ignored() -> Outcome {
+    if !t3dd_unix_signal_disposition::is_ignored(signal_hook::consts::SIGCHLD)? {
+        return Err("the shell did not pass SIGCHLD ignored: the case is not played".into());
+    }
+    let mut trial = TrialRuns::of(CAPACITY)?;
+    let run = trial.start("exit7", "seven")?;
+    let end = trial.end_of(run)?;
+    // Linux reaps a child of a process that ignores `SIGCHLD` itself, as it ends: its end is
+    // never read, and said so. Apple's systems do so only for a process that asked it by a call
+    // of its own, not for one that came ignoring it through `exec`, the case of a launcher: the
+    // end is read. Another system may do either; neither blocks.
+    #[cfg(not(target_vendor = "apple"))]
+    let said_unread = matches!(&end, ToolRunEnd::NotLaunched { reason }
+            if reason.contains(crate::runs::LAUNCHER_IGNORES_SIGCHLD));
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    assert!(said_unread, "{end:?}");
+    #[cfg(target_vendor = "apple")]
+    assert!(exited_with(&end, SEVEN), "{end:?}");
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    assert!(said_unread || exited_with(&end, SEVEN), "{end:?}");
+    assert!(trial.probe().run_threads.load(Ordering::Relaxed) >= 1);
+    let held = trial.start("hold", "held")?;
+    trial.ready("held")?;
+    trial.runs.cancel(held);
+    assert_eq!(trial.end_of(held)?, ToolRunEnd::Cancelled);
+    trial.ended("held")?;
+    let mut launch = trial.launch("hang", "child");
+    launch.deadline = Some(RunDeadline {
+        after: ALONE_DEADLINE,
+        setting: DEADLINE_SETTING,
+    });
+    let run = trial.runs.start(launch)?;
+    assert!(matches!(trial.end_of(run)?, ToolRunEnd::TimedOut { .. }));
+    trial.ended("child")?;
+    trial.ended("grandchild")?;
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn alone_launches_never_wait_for_each_other() -> Outcome {
@@ -440,6 +534,42 @@ fn alone_launch_past_its_deadline_times_out() -> Outcome {
     trial.ended("child")?;
     trial.ended("grandchild")?;
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn deadline_heap_gives_the_nearest_and_lets_any_go() {
+    use crate::runs::Deadlines;
+    let start = Instant::now();
+    let at = |rank: u64| start + Duration::from_millis(rank);
+    let mut deadlines = Deadlines::default();
+    // Places 0 to 7, the latest first: place 7 is the nearest.
+    for place in 0..8_u32 {
+        deadlines.insert(place, at(u64::from(8 - place)));
+    }
+    assert_eq!(deadlines.nearest(), Some((at(1), 7)));
+    deadlines.remove(7);
+    assert_eq!(deadlines.nearest(), Some((at(2), 6)));
+    // A place deep in the heap leaves it, a place given a new deadline keeps one entry.
+    deadlines.remove(3);
+    deadlines.insert(6, at(100));
+    deadlines.remove(42);
+    let mut order = Vec::new();
+    while let Some((when, place)) = deadlines.nearest() {
+        order.push((when, place));
+        deadlines.remove(place);
+    }
+    assert_eq!(
+        order,
+        vec![
+            (at(3), 5),
+            (at(4), 4),
+            (at(6), 2),
+            (at(7), 1),
+            (at(8), 0),
+            (at(100), 6),
+        ]
+    );
 }
 
 #[test]
@@ -545,5 +675,9 @@ fn windows_end_waits_the_leader_then_ends_the_job() -> Outcome {
         wait_until("a grandchild ended", || !holds(&lock))?;
     }
     assert_eq!(trial.probe().wait_threads.load(Ordering::Relaxed), 1);
+    // No thread was born for the eight ends: the wait of the whole job (`process-wrap` waits for
+    // it in the pool of blocking threads of the runtime) is never called, the leader alone is
+    // awaited, by the wait of the system.
+    assert_eq!(trial.probe().runtime_threads.load(Ordering::Relaxed), 0);
     Ok(())
 }

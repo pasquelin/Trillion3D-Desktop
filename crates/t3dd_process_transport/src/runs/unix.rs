@@ -16,15 +16,25 @@ use std::time::Instant;
 use rustix::process::{Pid, Signal};
 
 use super::{
-    OutputFiles, RunDeadline, Shared, StopAsk, Table, ToolRunEnd, ToolRunId, WAIT_THREAD,
-    launch_refused,
+    LAUNCHER_IGNORES_SIGCHLD, OutputFiles, RunDeadline, Shared, StopAsk, Table, ToolRunEnd,
+    ToolRunId, WAIT_THREAD, launch_refused,
 };
 use crate::locked;
-use crate::tree::TreeHeld;
+use crate::tree::{TreeHeld, is_reaped_elsewhere};
 use crate::wait::grouped::{self, EndListener, EndSignals, EndWay, Watch};
 
 /// Fixed (format): the start of the name of a thread of a launch, followed by its number.
 const RUN_THREAD: &str = "tool-runs-wait-";
+
+t3dd_base::error_code!(
+    /// The launcher ignores `SIGCHLD`: the system may reap each program launched as it ends,
+    /// before its end is read (Linux and Android do; Apple's systems only for a process that asked
+    /// it by a call of its own, not for one that came ignoring it through `exec`). Such a launch
+    /// that ends by itself ends `NotLaunched` with that reason, and a grandchild it left behind is
+    /// not stopped; a deadline and a cancel still stop the whole tree. Said once in the journal,
+    /// at the first launch.
+    LAUNCHER_IGNORES_SIGCHLD_CODE = "command.launcher_ignores_sigchld"
+);
 
 /// A launch in flight.
 pub(crate) struct Run {
@@ -55,6 +65,114 @@ enum Follow {
     EndThread,
     /// A thread of its own, which says the end (`alone_end`): the thread of every end never asks.
     OwnThread,
+}
+
+/// Fixed (structure): the children of each node of the heap of the deadlines, a binary heap.
+const HEAP_CHILDREN: usize = 2;
+
+/// The deadlines of the launches in flight that have one, by place: a binary heap of their
+/// instants, the nearest first, each place knowing where it stands in it. The nearest is read at
+/// once, a launch that leaves the table leaves the heap in O(log n), without a walk of the others;
+/// one entry per place at most, so that it grows only with the places, never at a round.
+#[derive(Default)]
+pub(crate) struct Deadlines {
+    /// The heap: each instant with the index of its place.
+    heap: Vec<(Instant, u32)>,
+    /// For each place, where its entry stands in the heap, if it has one.
+    at: Vec<Option<usize>>,
+}
+
+impl Deadlines {
+    /// Puts the deadline `when` of the launch at `place`, in place of the one it had.
+    pub(crate) fn insert(&mut self, place: u32, when: Instant) {
+        self.remove(place);
+        let slot = usize::try_from(place).unwrap_or(usize::MAX);
+        if self.at.len() <= slot {
+            self.at.resize(slot.saturating_add(1), None);
+        }
+        self.heap.push((when, place));
+        let last = self.heap.len() - 1;
+        self.set_at(place, Some(last));
+        self.sift_up(last);
+    }
+
+    /// Takes out the deadline of the launch at `place`, if it has one.
+    pub(crate) fn remove(&mut self, place: u32) {
+        let Some(position) = self.position_of(place) else {
+            return;
+        };
+        self.set_at(place, None);
+        let Some(last) = self.heap.pop() else {
+            return;
+        };
+        if let Some(slot) = self.heap.get_mut(position) {
+            // The last entry takes the place of the one taken out, then finds its rank.
+            *slot = last;
+            self.set_at(last.1, Some(position));
+            self.sift_down(position);
+            self.sift_up(position);
+        }
+    }
+
+    /// The nearest deadline and the index of its place.
+    pub(crate) fn nearest(&self) -> Option<(Instant, u32)> {
+        self.heap.first().copied()
+    }
+
+    /// Where the entry of `place` stands in the heap.
+    fn position_of(&self, place: u32) -> Option<usize> {
+        let slot = usize::try_from(place).ok()?;
+        self.at.get(slot).copied().flatten()
+    }
+
+    /// Writes where the entry of `place` stands.
+    fn set_at(&mut self, place: u32, position: Option<usize>) {
+        if let Some(slot) = usize::try_from(place)
+            .ok()
+            .and_then(|slot| self.at.get_mut(slot))
+        {
+            *slot = position;
+        }
+    }
+
+    /// Swaps the entries at `one` and `other`, and where their places say they stand.
+    fn swap(&mut self, one: usize, other: usize) {
+        self.heap.swap(one, other);
+        for position in [one, other] {
+            if let Some(&(_, place)) = self.heap.get(position) {
+                self.set_at(place, Some(position));
+            }
+        }
+    }
+
+    /// Raises the entry at `position` while it is nearer than its parent.
+    fn sift_up(&mut self, mut position: usize) {
+        while position > 0 {
+            let parent = (position - 1) / HEAP_CHILDREN;
+            if self.heap.get(position) >= self.heap.get(parent) {
+                return;
+            }
+            self.swap(position, parent);
+            position = parent;
+        }
+    }
+
+    /// Lowers the entry at `position` while one of its children is nearer.
+    fn sift_down(&mut self, mut position: usize) {
+        loop {
+            let first = position * HEAP_CHILDREN + 1;
+            let nearest = (first..first.saturating_add(HEAP_CHILDREN))
+                .filter(|&child| child < self.heap.len())
+                .min_by_key(|&child| self.heap.get(child).copied());
+            match nearest {
+                Some(child) if self.heap.get(child) < self.heap.get(position) => {
+                    self.swap(position, child);
+                    position = child;
+                }
+                _ => return,
+            }
+        }
+    }
 }
 
 /// The waiting side under Unix, born at the first launch.
@@ -149,19 +267,28 @@ impl Backend {
             EndWay::Grouped => Follow::EndThread,
             EndWay::ThreadPerRun => Follow::OwnThread,
         };
-        locked(&shared.table).hold(
-            run,
-            Run {
-                tree,
-                started,
-                deadline: deadline.map(|deadline| (started + deadline.after, deadline)),
-                stopped: None,
-                follow,
-                watch: None,
-                alone_end: None,
-                end_seen: false,
-            },
-        );
+        {
+            let due_at = deadline.map(|deadline| (started + deadline.after, deadline));
+            let mut table = locked(&shared.table);
+            table.hold(
+                run,
+                Run {
+                    tree,
+                    started,
+                    deadline: due_at,
+                    stopped: None,
+                    follow,
+                    watch: None,
+                    alone_end: None,
+                    end_seen: false,
+                },
+            );
+            if let Some((at, _)) = due_at
+                && table.run_mut(run).is_some()
+            {
+                table.deadlines.insert(run.raw().index(), at);
+            }
+        }
         // Watched once in the table: a descriptor ready at once finds its launch there. Named for
         // the next round once watched: a byte of `SIGCHLD` that came before is not lost.
         let alone_wait = match signals.way() {
@@ -264,8 +391,12 @@ impl Run {
 /// Bears the thread of every end, with the grouped wait: the disposition of `SIGCHLD` read first,
 /// so that nothing is put on it when the launcher ignores it.
 fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
-    let ignored = match t3dd_unix_signal_disposition::is_ignored(signal_hook::consts::SIGCHLD) {
-        Ok(true) => Some(io::Error::other("the launcher ignores SIGCHLD")),
+    let launcher_ignores = t3dd_unix_signal_disposition::is_ignored(signal_hook::consts::SIGCHLD);
+    if matches!(launcher_ignores, Ok(true)) {
+        said_ignored_once();
+    }
+    let ignored = match &launcher_ignores {
+        Ok(true) => Some(io::Error::other(LAUNCHER_IGNORES_SIGCHLD)),
         Ok(false) => None,
         Err(error) => Some(io::Error::other(format!(
             "the disposition of SIGCHLD could not be read: {error}"
@@ -286,12 +417,15 @@ fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
     }
     let signals = Arc::new(signals);
     let alone = Arc::new(Alone::default());
+    let reaped_by_the_system = matches!(launcher_ignores, Ok(true));
     let thread = {
         let (shared, signals, alone) =
             (Arc::clone(shared), Arc::clone(&signals), Arc::clone(&alone));
         thread::Builder::new()
             .name(WAIT_THREAD.to_owned())
-            .spawn(move || wait_every_end(&shared, &signals, listener, &alone))?
+            .spawn(move || {
+                wait_every_end(&shared, &signals, listener, &alone, reaped_by_the_system);
+            })?
     };
     #[cfg(test)]
     shared.probe.wait_thread_born();
@@ -300,6 +434,20 @@ fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
         alone,
         thread,
     })
+}
+
+/// Says once in the process, under its code, that the launcher ignores `SIGCHLD`, and what the
+/// launches lose by it.
+fn said_ignored_once() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        t3dd_journal::journal!(
+            warn,
+            "command",
+            code = LAUNCHER_IGNORES_SIGCHLD_CODE,
+            "the system may reap each program launched before its end is read: such a launch that ends by itself ends not launched, and a grandchild it left behind is not stopped"
+        );
+    });
 }
 
 /// Says once in the process that launches fall back to a thread per launch, and why.
@@ -432,7 +580,13 @@ struct Rounds {
 /// byte of `SIGCHLD`: every one; Linux: those whose descriptor is ready) whether they ended,
 /// without the lock of the table; ends each, its reaping made without the lock too. At the
 /// destruction, stops and reaps every tree, then joins the threads of a launch.
-fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListener, alone: &Alone) {
+fn wait_every_end(
+    shared: &Shared,
+    signals: &EndSignals,
+    mut listener: EndListener,
+    alone: &Alone,
+    reaped_by_the_system: bool,
+) {
     let mut rounds = Rounds {
         events: grouped::event_buffer(),
         ready: Vec::new(),
@@ -463,7 +617,7 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
             // The threads of a launch told first: each ends once its leader is reaped.
             close_alone_begin(alone);
             let mut table = locked(&shared.table);
-            close_every_run(&mut table, signals);
+            close_every_run(&mut table, signals, reaped_by_the_system);
             drop(table);
             drop(listener);
             close_alone_join(alone);
@@ -518,7 +672,9 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
             // The last signal and the reaping, outside the lock: the caller is never held by them.
             drop(table);
             for (run, live, end) in rounds.finished.drain(..) {
-                rounds.outcomes.push((run, finish(signals, live, end)));
+                rounds
+                    .outcomes
+                    .push((run, finish(signals, live, end, reaped_by_the_system)));
             }
             table = locked(&shared.table);
             for (run, outcome) in rounds.outcomes.drain(..) {
@@ -579,10 +735,17 @@ fn name_the_asked(table: &mut Table, woken: grouped::Woken, now: Instant, rounds
 /// Names in `due` the leaders of the launches past their deadline at `now` whose deadline still
 /// counts (`Run::counts_its_deadline`: not stopped, no end said by their own thread, no end seen),
 /// to ask without the lock, each with whether a thread of its own watches it (its end then comes
-/// from that thread). A launch whose own thread said its end is in the table's list already.
+/// from that thread). Each leaves the heap of the deadlines: after this round, it is stopped or
+/// ended, and its deadline no longer counts. A launch whose own thread said its end is in the
+/// table's list already.
 fn name_the_due(table: &mut Table, now: Instant, due: &mut Vec<(ToolRunId, Pid, bool)>) {
-    for (run, live) in table.runs_mut() {
-        if live.is_due(now) {
+    while let Some((at, place)) = table.deadlines.nearest()
+        && at <= now
+    {
+        table.deadlines.remove(place);
+        if let Some((run, live)) = table.run_at(place)
+            && live.is_due(now)
+        {
             due.push((run, live.tree.leader(), live.follow == Follow::OwnThread));
         }
     }
@@ -614,7 +777,7 @@ fn stop_past_deadline(table: &mut Table, now: Instant, running: &[(ToolRunId, Pi
 
 /// At the destruction: stops every tree whose leader still runs, then reaps each through
 /// `finish`, with what is known of its end (said by its own thread, or asked now).
-fn close_every_run(table: &mut Table, signals: &EndSignals) {
+fn close_every_run(table: &mut Table, signals: &EndSignals, reaped_by_the_system: bool) {
     for (_, live) in table.runs_mut() {
         if live.alone_end.is_none() {
             match grouped::leader_end(live.tree.leader()) {
@@ -627,25 +790,37 @@ fn close_every_run(table: &mut Table, signals: &EndSignals) {
     for run in runs {
         if let Some(mut live) = table.take_run(run) {
             let end = live.alone_end.take().unwrap_or(Ok(()));
-            finish(signals, live, end);
+            finish(signals, live, end, reaped_by_the_system);
         }
     }
 }
 
 /// When the nearest deadline that still counts passes (`Run::counts_its_deadline`: not stopped,
-/// no end said by its own thread, no end seen): none without one.
+/// no end said by their own thread, no end seen): none without one. A deadline that no longer
+/// counts leaves the heap when it comes first; one deeper waits its turn, the nearest alone read.
 fn nearest_deadline(table: &mut Table) -> Option<Instant> {
-    table
-        .runs_mut()
-        .filter(|(_, live)| live.counts_its_deadline())
-        .filter_map(|(_, live)| live.deadline.map(|(at, _)| at))
-        .min()
+    while let Some((at, place)) = table.deadlines.nearest() {
+        if table
+            .run_at(place)
+            .is_some_and(|(_, live)| live.counts_its_deadline())
+        {
+            return Some(at);
+        }
+        table.deadlines.remove(place);
+    }
+    None
 }
 
 /// Ends the launch `live` whose leader ended (`end`, or why its end could not be read): the last
 /// signal to its group, even after a normal end, then its reaping; its end. A leader whose end
-/// could not be read is ended by `TreeHeld::reap_unread`.
-fn finish(signals: &EndSignals, mut live: Run, end: io::Result<()>) -> ToolRunEnd {
+/// could not be read is ended by `TreeHeld::reap_unread`; one the system reaped, when the launcher
+/// ignores `SIGCHLD` (`reaped_by_the_system`), ends with that reason.
+fn finish(
+    signals: &EndSignals,
+    mut live: Run,
+    end: io::Result<()>,
+    reaped_by_the_system: bool,
+) -> ToolRunEnd {
     if let Some(watch) = live.watch.take() {
         signals.unwatch(watch);
     }
@@ -659,6 +834,9 @@ fn finish(signals: &EndSignals, mut live: Run, end: io::Result<()>) -> ToolRunEn
     match (live.stopped.take(), reaped) {
         (Some(stopped), _) => stopped,
         (None, Ok(status)) => ToolRunEnd::Exited { status },
+        (None, Err(error)) if reaped_by_the_system && is_reaped_elsewhere(&error) => {
+            ToolRunEnd::reaped_by_the_system()
+        }
         (None, Err(error)) => ToolRunEnd::unreadable(&error),
     }
 }

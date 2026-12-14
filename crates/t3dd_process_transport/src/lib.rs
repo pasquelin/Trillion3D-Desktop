@@ -25,7 +25,7 @@
 //!
 //! A crate of the tools (`kind = "tool"`): no game links it.
 
-#[cfg(feature = "provider")]
+#[cfg(any(feature = "provider", all(feature = "runs", any(unix, windows))))]
 mod bounds;
 #[cfg(feature = "provider")]
 mod stream;
@@ -49,11 +49,12 @@ pub use bounds::{
     EVENT_LINE_BYTES_LEAST, EVENT_LINE_BYTES_MOST, LONGEST_CALL_WAIT, QUEUE_CAPACITY_LEAST,
     QUEUE_CAPACITY_MOST, STOPPED_LOOK_MS_LEAST, STOPPED_LOOK_MS_MOST,
 };
+#[cfg(all(feature = "runs", any(unix, windows)))]
+pub use bounds::{RUN_DEADLINE_MOST, RUNS_IN_FLIGHT_LEAST, RUNS_IN_FLIGHT_MOST};
 pub use path_search::programs_on_path;
 #[cfg(all(feature = "runs", any(unix, windows)))]
 pub use runs::{
-    RUN_DEADLINE_MOST, RUNS_IN_FLIGHT_LEAST, RUNS_IN_FLIGHT_MOST, RunDeadline, RunOutputs, StopAsk,
-    ToolLaunch, ToolRunEnd, ToolRunId, ToolRunRefused, ToolRuns,
+    RunDeadline, RunOutputs, StopAsk, ToolLaunch, ToolRunEnd, ToolRunId, ToolRunRefused, ToolRuns,
 };
 #[cfg(feature = "provider")]
 pub use transport::{

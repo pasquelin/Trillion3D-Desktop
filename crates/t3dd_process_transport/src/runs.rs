@@ -33,8 +33,11 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::RawHandle;
 use t3dd_command::ServiceWaker;
 
+use crate::bounds::{RUN_DEADLINE_MOST, RUNS_IN_FLIGHT_LEAST, RUNS_IN_FLIGHT_MOST};
 use crate::locked;
 
+#[cfg(all(test, unix))]
+pub(crate) use unix::Deadlines;
 #[cfg(unix)]
 use unix::{Backend, Run};
 #[cfg(windows)]
@@ -45,17 +48,10 @@ t3dd_base::define_handle! {
     pub struct ToolRunId;
 }
 
-/// Fixed (structure): the least capacity of a `ToolRuns`, one launch in flight; the range of the
-/// setting a caller declares for it reads this bound.
-pub const RUNS_IN_FLIGHT_LEAST: u32 = 1;
-
-/// Fixed (structure): the greatest capacity of a `ToolRuns`, past any number of compilers a
-/// machine runs at once; the range of the setting a caller declares for it reads this bound.
-pub const RUNS_IN_FLIGHT_MOST: u32 = 1_024;
-
-/// Fixed (structure): the longest deadline of a launch, seven days; a longer one ends the launch
-/// `NotLaunched`, nothing launched. The range of the setting of a deadline reads this bound.
-pub const RUN_DEADLINE_MOST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Fixed (format): what the reason of a launch and the journal say of a launcher that ignores
+/// `SIGCHLD`.
+#[cfg(unix)]
+pub(crate) const LAUNCHER_IGNORES_SIGCHLD: &str = "the launcher ignores SIGCHLD";
 
 /// Fixed (format): the name of the one thread that waits for every end.
 const WAIT_THREAD: &str = "tool-runs-wait";
@@ -179,6 +175,18 @@ impl ToolRunEnd {
         }
     }
 
+    /// The end of a launch whose leader the system reaped before its end was read: the launcher
+    /// ignores `SIGCHLD`.
+    #[cfg(unix)]
+    fn reaped_by_the_system() -> Self {
+        Self::NotLaunched {
+            reason: format!(
+                "the end of the program could not be read: {LAUNCHER_IGNORES_SIGCHLD}, so the \
+                 system reaped the program before its end was read"
+            ),
+        }
+    }
+
     /// The end of a launch for which the wait of the ends could not be made.
     fn wait_not_made(error: &std::io::Error) -> Self {
         Self::NotLaunched {
@@ -235,6 +243,9 @@ pub(crate) struct Table {
     /// just put in the table, and those whose end a thread of their own said.
     #[cfg(unix)]
     pub(crate) to_check: Vec<ToolRunId>,
+    /// The deadlines of the launches in flight, the nearest first.
+    #[cfg(unix)]
+    pub(crate) deadlines: unix::Deadlines,
     /// The destruction started: the thread stops every tree and ends.
     pub(crate) closing: bool,
 }
@@ -360,7 +371,10 @@ impl Table {
     pub(crate) fn take_run(&mut self, run: ToolRunId) -> Option<Run> {
         let place = self.place_of(run)?;
         match core::mem::replace(&mut place.state, PlaceState::Reserved) {
-            PlaceState::Live(live) => Some(live),
+            PlaceState::Live(live) => {
+                self.deadlines.remove(run.raw().index());
+                Some(live)
+            }
             other => {
                 place.state = other;
                 None
@@ -390,6 +404,8 @@ impl ToolRuns {
                     ended: Vec::new(),
                     #[cfg(unix)]
                     to_check: Vec::new(),
+                    #[cfg(unix)]
+                    deadlines: unix::Deadlines::default(),
                     closing: false,
                 }),
                 wake,
@@ -502,6 +518,9 @@ fn command_of(launch: ToolLaunch) -> Result<(Command, OutputFiles), String> {
             let err = match made(&stderr) {
                 Ok(err) => err,
                 Err(reason) => {
+                    // Closed before it is removed: a file removed while open lives on until its
+                    // last handle closes.
+                    drop(out);
                     let _removed = std::fs::remove_file(&stdout);
                     return Err(reason);
                 }
