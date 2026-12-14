@@ -304,7 +304,7 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "engine")]
-    use t3dd_base::mix::xorshift as next;
+    use t3dd_base::mix::xorshift;
 
     #[cfg(feature = "engine")]
     fn shaped(formatted: &str) -> String {
@@ -320,7 +320,7 @@ mod tests {
         let mut ryu_buffer = ryu::Buffer::new();
         let mut zmij_buffer = zmij::Buffer::new();
         for _ in 0..200_000 {
-            let bits = next(&mut state);
+            let bits = xorshift(&mut state);
             let single = f32::from_bits(u32::try_from(bits >> 32).unwrap_or_default());
             if single.is_finite() {
                 let by_ryu = shaped(ryu_buffer.format_finite(single));

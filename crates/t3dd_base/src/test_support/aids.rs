@@ -5,6 +5,8 @@ use core::fmt::Debug;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 
+use crate::mix::xorshift;
+
 /// The outcome of a test, or of a step of one that gives a value: a failure says what went
 /// wrong. Generic for that value alone, `()` by default: an alias makes no code (no
 /// monomorphisation), so it costs nothing to the crates that name it (core.md amendment 69).
@@ -55,7 +57,7 @@ impl TestFolder {
             // of the draw): the folder already there is refused by `create_dir`, and the next
             // count draws another name, at most `NAME_TRIES` times.
             let count = FOLDERS.fetch_add(1, Ordering::Relaxed);
-            let token = crate::mix::xorshift(&mut ((start ^ (count << 1)) | 1)) as u32;
+            let token = xorshift(&mut ((start ^ (count << 1)) | 1)) as u32;
             let path = base.join(format!("{label}-{token:08x}"));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Self(path),
@@ -118,19 +120,19 @@ pub(crate) fn refused<T: Debug, E>(result: Result<T, E>) -> Outcome<E> {
     }
 }
 
-/// A generator of numbers for the tests, the same on every machine ([`crate::mix::xorshift`]):
-/// the cases a test draws (lengths, shapes, mutations of a text).
+/// A generator of numbers for the tests, the same on every machine ([`xorshift`]): the cases a
+/// test draws (lengths, shapes, mutations of a text).
 pub struct Draws(u64);
 
 impl Draws {
-    /// The generator seeded by `seed` (made odd: [`crate::mix::xorshift`] stays at 0 from 0).
+    /// The generator seeded by `seed` (made odd: [`xorshift`] stays at 0 from 0).
     pub fn new(seed: u64) -> Self {
         Self(seed | 1)
     }
 
     /// The next number.
     pub fn number(&mut self) -> u64 {
-        crate::mix::xorshift(&mut self.0)
+        xorshift(&mut self.0)
     }
 
     /// A number below `bound` (below 1 when `bound` is 0), to index a list.

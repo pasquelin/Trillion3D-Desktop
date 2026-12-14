@@ -1744,12 +1744,12 @@ const RANGE_BUFFER_BYTES: u64 = 64;
 /// Fixed (test): one draw in this many falls near the end of the integers.
 const NEAR_OVERFLOW_ONE_IN: u64 = 6;
 
-use t3dd_base::mix::xorshift as next_drawn;
+use t3dd_base::mix::xorshift;
 
 /// An offset or a size drawn: mostly a byte from zero to twice the buffer, sometimes near the
 /// end of the integers, so that an end that overflows is drawn too.
 fn drawn_bound(state: &mut u64) -> u64 {
-    let value = next_drawn(state);
+    let value = xorshift(state);
     if value.is_multiple_of(NEAR_OVERFLOW_ONE_IN) {
         u64::MAX - (value >> 8) % RANGE_BUFFER_BYTES
     } else {

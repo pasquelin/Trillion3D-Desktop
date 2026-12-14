@@ -410,7 +410,7 @@ fn a_block_read_alone_equals_the_block_read_in_the_file() -> Outcome {
     Ok(())
 }
 
-use t3dd_base::mix::xorshift as next;
+use t3dd_base::mix::xorshift;
 
 /// Whether `text` holds a construct of TOML 1.1 that TOML 1.0 does not read: an inline
 /// table over several lines or with a trailing comma, the escapes `\e` and `\xHH`, a time
@@ -527,7 +527,7 @@ fn writer_emits_no_toml_1_1_construct() -> Outcome {
             "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{object:016x}\"\n\n[object.\"test.many@1\"]\n"
         ));
         for rank in 0..80 {
-            let bits = next(&mut state);
+            let bits = xorshift(&mut state);
             let value = match rank % 8 {
                 0 => {
                     // A text of a control character, escapes of 1.1 and DEL among them.
@@ -880,7 +880,7 @@ fn track_keys_round_trip_bits() -> Outcome {
         let last = day_seconds * u64::from(num) / u64::from(den);
         for step in 0..8 {
             let ticks = i64::try_from(last / 7 * step)?;
-            let bits = next(&mut state);
+            let bits = xorshift(&mut state);
             let single = f32::from_bits(u32::try_from(bits >> 41)? | 0x3f00_0000);
             let double = f64::from_bits(bits >> 2 | 0x3000_0000_0000_0000);
             // An `f32` as the writer of components writes it: its own shortest digits.

@@ -17,7 +17,7 @@ const DRAWS: usize = 20_000;
 /// Fixed (structure): the longest message drawn.
 const LONGEST: usize = 96;
 
-use t3dd_base::mix::xorshift as next;
+use t3dd_base::mix::xorshift;
 
 /// Every reader of the wire, on `bytes`: none may panic.
 fn read_all(bytes: &[u8]) {
@@ -37,8 +37,8 @@ fn malformed_wire_never_panics() {
     let mut bytes = Vec::with_capacity(LONGEST);
     for _ in 0..DRAWS {
         bytes.clear();
-        let length = usize::try_from(next(&mut state) % (LONGEST as u64)).unwrap_or(0);
-        bytes.extend((0..length).map(|_| next(&mut state).to_le_bytes()[0]));
+        let length = usize::try_from(xorshift(&mut state) % (LONGEST as u64)).unwrap_or(0);
+        bytes.extend((0..length).map(|_| xorshift(&mut state).to_le_bytes()[0]));
         read_all(&bytes);
     }
     // Real messages, cut at every length and with each byte flipped.
