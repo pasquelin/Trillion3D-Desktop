@@ -49,11 +49,12 @@ use core::ops::Range;
 use core::sync::atomic::AtomicU8;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::{BoundedQueue, RankStock};
 use t3dd_math::half::to_half;
 
@@ -463,7 +464,7 @@ pub(super) struct PresentReach {
 impl PresentReach {
     /// The background reservoir, locked.
     fn book(&self) -> MutexGuard<'_, ReserveBook> {
-        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+        self.book.locked()
     }
 
     /// Adds `reserves` to the background reservoir of the main queue: off the image, its queue
@@ -536,8 +537,7 @@ impl PresentReach {
             .ok_or(GpuError::OutOfBounds {
                 what: "a batch case",
             })?
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+            .locked();
         if !held.filled || held.generation != generation {
             return Err(GpuError::StaleHandle { object: "batch" });
         }
@@ -1039,7 +1039,7 @@ impl ReferenceExecution {
         }
         // Off the image: a release passes through the service point, and freeing is no
         // allocation.
-        let mut content = cell.content.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut content = cell.content.locked();
         if content.generation == slot.generation() {
             content.bytes = Vec::new();
         } else {
@@ -1092,12 +1092,7 @@ impl ReferenceExecution {
 
     /// The case `case` of a kept form, locked.
     fn kept_case(&self, case: u32) -> Option<MutexGuard<'_, KeptCase>> {
-        Some(
-            self.kept
-                .get(widen(case))?
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        Some(self.kept.get(widen(case))?.locked())
     }
 
     /// The case of the kept form `slot`, locked, when its rank is one of a kept form.
@@ -1194,7 +1189,7 @@ impl ReferenceExecution {
 
     /// The background reservoir of the main queue, locked.
     fn book(&self) -> MutexGuard<'_, ReserveBook> {
-        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+        self.book.locked()
     }
 
     /// Takes out the present the batch case `case` carries.
@@ -1207,17 +1202,12 @@ impl ReferenceExecution {
         let cell = self.contents.get(widen(rank))?;
         // Relaxed: read by the release of its occupant, which the card passed.
         cell.used.store(true, Ordering::Relaxed);
-        Some(cell.content.lock().unwrap_or_else(PoisonError::into_inner))
+        Some(cell.content.locked())
     }
 
     /// The case `case`, locked.
     fn case(&self, case: u32) -> Option<MutexGuard<'_, BatchCase>> {
-        Some(
-            self.cases
-                .get(widen(case))?
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        Some(self.cases.get(widen(case))?.locked())
     }
 
     /// The free cases of `kind` on `queue`, for the part `part` of an image.
@@ -1506,11 +1496,7 @@ impl ReferenceDevice {
     /// their order; `None` before any.
     #[cfg(test)]
     pub(crate) fn last_copy_steps(&self) -> Option<[CopyStep; COPY_STEPS]> {
-        *self
-            .execution
-            .last_copy
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        *self.execution.last_copy.locked()
     }
 
     /// For the tests: where the case `slot` of the ring `ring` starts in its native object.
@@ -2617,10 +2603,7 @@ impl SubmitBackend for ReferenceDevice {
                 if let Some(present) = present {
                     #[cfg(test)]
                     {
-                        *execution
-                            .last_copy
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner) = Some(present.steps());
+                        *execution.last_copy.locked() = Some(present.steps());
                     }
                     self.run_present(&present);
                 }

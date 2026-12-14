@@ -487,8 +487,9 @@ impl RunningModule for Running {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{
         HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
@@ -607,10 +608,7 @@ mod tests {
         if door {
             let posted = Arc::clone(&given);
             let (door, leave) = MainThreadDoor::new(Box::new(move |run| {
-                posted
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(run);
+                posted.locked().push(run);
                 true
             }));
             builder.publish(Box::new(door))?;
@@ -732,12 +730,7 @@ mod tests {
                 capability: MAIN_THREAD_CAPABILITY
             })
         );
-        assert!(
-            given
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-        );
+        assert!(given.locked().is_empty());
         scheduler.stop();
         Ok(())
     }
@@ -751,7 +744,7 @@ mod tests {
                 capability: MAIN_THREAD_CAPABILITY
             })
         );
-        let mut loops = core::mem::take(&mut *given.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut loops = core::mem::take(&mut *given.locked());
         assert_eq!(loops.len(), 1, "one loop passed the door");
         // Asked to leave before it runs, the loop leaves as it starts: no loop of the system is
         // made, no window, no attachment of the thread.
@@ -778,7 +771,7 @@ mod tests {
             output: None,
         };
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
-        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+        let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
@@ -794,12 +787,7 @@ mod tests {
         switch(&host, "window", true, 2)?;
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
         // No second loop at the door: the new life went to the loop already running.
-        assert!(
-            given
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-        );
+        assert!(given.locked().is_empty());
         made_then_left(&mut host, &mut ctx, asker, main, scheduler, "second life")
     }
 
@@ -821,7 +809,7 @@ mod tests {
         let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
         switch(&host, "window", false, 1)?;
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
-        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+        let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
@@ -893,7 +881,7 @@ mod tests {
         let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
         switch(&host, "window", false, 1)?;
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
-        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+        let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
         // The places taken by threads of a scope, held until the loop left.
@@ -946,7 +934,7 @@ mod tests {
         };
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
         let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
-        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+        let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
@@ -1047,7 +1035,7 @@ mod tests {
             world: &mut world,
             output: None,
         };
-        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+        let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
@@ -1084,7 +1072,7 @@ mod tests {
             output: None,
         };
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
-        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+        let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
@@ -1136,7 +1124,7 @@ mod tests {
             output: None,
         };
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
-        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+        let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
@@ -1191,12 +1179,7 @@ mod tests {
         let (host, given, _asker, scheduler) = prepared(true, false)?;
         assert_eq!(host.board().state_of("window"), Some(ModuleState::Off));
         // No loop given, no thread of its own.
-        assert!(
-            given
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-        );
+        assert!(given.locked().is_empty());
         assert_eq!(scheduler.thread_list().len(), before);
         scheduler.stop();
         Ok(())
@@ -1252,7 +1235,7 @@ mod tests {
             output: None,
         };
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
-        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+        let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());

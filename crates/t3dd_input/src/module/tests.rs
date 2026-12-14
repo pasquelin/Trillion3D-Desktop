@@ -6,9 +6,10 @@ use crate::settings::{
 };
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::Outcome;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
 };
@@ -572,7 +573,7 @@ impl ModuleDefinition for WindowLender {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let lease = context.take_offer("input", WINDOW_RING)?;
-        *self.lent.lock().unwrap_or_else(PoisonError::into_inner) = Some(lease);
+        *self.lent.locked() = Some(lease);
         Ok(Box::new(Lent))
     }
 }
@@ -654,11 +655,7 @@ fn running_with_window_of(
         output: None,
     };
     install(&mut host, &mut ctx)?;
-    let lease = lent
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .ok_or("the ring of the window lent")?;
+    let lease = lent.locked().take().ok_or("the ring of the window lent")?;
     Ok(WithWindow {
         scheduler,
         host,
@@ -1672,15 +1669,14 @@ impl ModuleDefinition for InputGivingRings {
             },
         );
         let rings = core::mem::replace(&mut prepared.rings, unread);
-        *self.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(rings);
+        *self.out.locked() = Some(rings);
         Ok(Box::new(prepared))
     }
 }
 
 /// The reading side of the rings the preparation left in `out`.
 fn rings_left(out: &RingsOut) -> Outcome<InputRings> {
-    out.lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    out.locked()
         .take()
         .ok_or_else(|| "the rings of the module left to the test".into())
 }
@@ -2159,7 +2155,7 @@ impl ModuleDefinition for InputGivingReport {
         let prepared = MODULE.prepared(context)?;
         let values = Values::read(context);
         let report = OverflowReport::new(context, &values.base, &prepared.state.shared)?;
-        *self.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(report);
+        *self.out.locked() = Some(report);
         Ok(Box::new(prepared))
     }
 }
@@ -2190,8 +2186,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
         &small_rings(LONG_INTERVAL_MS),
     )?;
     let mut report = NO_DUE_REPORT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .ok_or("the report of the module left to the test")?;
     // No overflow at all: a service gives no due.
