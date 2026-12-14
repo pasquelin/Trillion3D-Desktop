@@ -30,6 +30,7 @@ mod flags;
 mod fnv;
 mod handle;
 mod id;
+mod json_file;
 mod label;
 mod message;
 mod module;
@@ -69,6 +70,7 @@ pub use id::{
     ASSET_ID_TEXT_BYTES, AssetId, DisplayKey, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,
     STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
+pub use json_file::{JSON_EXTENSION, JSON_EXTENSION_NAME};
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
     NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_dotted_name,
