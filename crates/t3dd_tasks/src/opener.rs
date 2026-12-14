@@ -106,8 +106,9 @@ impl TaskOpener {
     }
 
     /// What the job of `handle` is now, as `JobSpawner::job_state` — the same function: once the
-    /// stop of the scheduler is written, its end if one is written for it, `Finished` otherwise;
-    /// `Finished` once the scheduler is gone.
+    /// stop of the scheduler is written, `Running` while a step of it is under way, otherwise its
+    /// end if one is written for it, `Finished` when none is; `Finished` once the scheduler is
+    /// gone.
     pub fn job_state(&self, handle: JobHandle) -> SteppedJobState {
         self.shared
             .upgrade()

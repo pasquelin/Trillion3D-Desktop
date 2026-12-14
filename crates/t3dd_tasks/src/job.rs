@@ -1842,14 +1842,18 @@ pub(crate) fn spawn_stepped(
 /// 2), the cancel is still told — a step under way reads it by `TaskContext::is_cancelled`, and
 /// its job ends `Cancelled` if it answers `Done` — but the call answers false: the stop lets go
 /// every job it finds, run or not, so none is there any more for the scheduler to cancel; and a
-/// job paused for energy is never posted again into a scheduler that no longer serves. A cancel
-/// that races the write of the stop may still answer true.
+/// job paused for energy is never posted again into a scheduler that no longer serves — taken
+/// out of its pause by the cancel, it leaves the count of the paused jobs, and goes nowhere. A
+/// cancel that races the write of the stop may still answer true.
 pub(crate) fn cancel_stepped(shared: &Shared, handle: JobHandle) -> bool {
     let Some(held) = shared.jobs.place(handle.place) else {
         return false;
     };
     let told = cancel_place::<Hardware>(&held.word, &held.cancel, handle.generation);
     if shared.stopping.load(Ordering::Acquire) {
+        if told == Cancelled::Resumed {
+            shared.jobs.paused_now.fetch_sub(1, Ordering::AcqRel);
+        }
         return false;
     }
     match told {

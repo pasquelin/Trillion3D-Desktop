@@ -1668,6 +1668,38 @@ fn job_state_says_queued_and_paused() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// A job paused for energy when the stop comes reads `Finished` after it — no end is written
+/// for it, and the stop let it go —; a cancel after the stop answers false, takes it out of its
+/// pause without posting it, and the count of the paused jobs reads it gone.
+#[test]
+fn a_job_paused_at_the_stop_reads_finished_and_leaves_the_paused_count() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
+        let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
+        assert!(until(|| ran.load(Ordering::Acquire) >= 3));
+        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        assert!(until(|| matches!(
+            spawner.job_state(handle),
+            SteppedJobState::Paused { .. }
+        )));
+        assert_eq!(scheduler.status().jobs.paused, 1);
+        let _ = scheduler.stop_here();
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Finished);
+        assert!(!spawner.cancel_job(handle), "the stop let every job go");
+        assert_eq!(
+            scheduler.status().jobs.paused,
+            0,
+            "the cancel left it counted"
+        );
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Finished);
+        assert!(!spawner.cancel_job(handle));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// Without a worker of service no waited worker starts, however many are asked
 /// (`ordonnanceur.md` amendment 42): the promise « `Interactive`: the waited workers first » has
 /// no waited worker to keep there, and an indivisible step a person waits for goes to the shelf of
