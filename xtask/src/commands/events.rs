@@ -11,7 +11,8 @@ use std::io::Write;
 
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{
-    EVENT_PAYLOAD_WORDS, EventSorter, InvocationId, Registry, SourceId, SubscriptionId, TopicDecl,
+    EVENT_PAYLOAD_WORDS, EventPayload, EventSorter, InvocationId, Registry, SourceId,
+    SubscriptionId, TopicDecl,
 };
 
 /// The topics of the tooling, with the types of their payloads.
@@ -237,7 +238,7 @@ pub fn word(count: usize) -> u64 {
 }
 
 /// The words of a payload, in the order of its fields, the others zero.
-fn words<const N: usize>(fields: [u64; N]) -> [u64; EVENT_PAYLOAD_WORDS] {
+fn words<const N: usize>(fields: [u64; N]) -> EventPayload {
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     for (word, field) in words.iter_mut().zip(fields) {
         *word = field;

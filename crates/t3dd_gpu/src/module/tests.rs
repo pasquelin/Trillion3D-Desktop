@@ -1904,7 +1904,7 @@ mod objects_served {
     use crate::queue::timeline::TimelinePoint;
 
     use t3dd_base::{Rate, RateAnchor};
-    use t3dd_command::EVENT_PAYLOAD_WORDS;
+    use t3dd_command::{EVENT_PAYLOAD_WORDS, EventPayload};
     use t3dd_ecs::StepTime;
     use t3dd_ecs::change::{NodeSet, VersionRange};
     use t3dd_module::ServiceRequester;
@@ -3297,7 +3297,7 @@ mod objects_served {
         running.requester.request();
         running.lot();
         let given = trimmed_heard(&mut heard, &running.registry);
-        assert_eq!(refused, Vec::<Words>::new(), "nothing announced");
+        assert_eq!(refused, Vec::<EventPayload>::new(), "nothing announced");
         assert_eq!((switch_refused, kept), (1, grown));
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
         assert_eq!(given, [words(&[(grown - set) * regions, 0, 1])]);
@@ -3595,9 +3595,6 @@ mod objects_served {
     /// cut in silence.
     const EVENTS_HEARD_AT_MOST: usize = 16;
 
-    /// The words of an event, those not said 0.
-    type Words = [u64; EVENT_PAYLOAD_WORDS];
-
     /// The topics of the memory a test hears, in the rank [`Heard::since`] gives them.
     const MEMORY_TOPICS: [&str; 2] = [PRESSURE_CHANGED.name, TRIMMED.name];
 
@@ -3608,7 +3605,7 @@ mod objects_served {
 
     /// The events of the memory `heard` since the last call, in their order: the name of the
     /// topic and the words.
-    fn heard_since(heard: &mut Heard, registry: &Registry) -> Vec<(&'static str, Words)> {
+    fn heard_since(heard: &mut Heard, registry: &Registry) -> Vec<(&'static str, EventPayload)> {
         heard
             .since(registry, EVENTS_HEARD_AT_MOST)
             .into_iter()
@@ -3617,7 +3614,7 @@ mod objects_served {
     }
 
     /// The events of `gpu.memory.trimmed` `heard` since the last call: their words.
-    fn trimmed_heard(heard: &mut Heard, registry: &Registry) -> Vec<Words> {
+    fn trimmed_heard(heard: &mut Heard, registry: &Registry) -> Vec<EventPayload> {
         heard_since(heard, registry)
             .into_iter()
             .filter(|(name, _)| *name == TRIMMED.name)
@@ -3626,7 +3623,7 @@ mod objects_served {
     }
 
     /// `words`, the rest 0.
-    fn words(said: &[u64]) -> Words {
+    fn words(said: &[u64]) -> EventPayload {
         let mut words = [0; EVENT_PAYLOAD_WORDS];
         words[..said.len()].copy_from_slice(said);
         words
@@ -3719,7 +3716,7 @@ mod objects_served {
         running.lot();
         assert_eq!(
             trimmed_heard(&mut heard, &running.registry),
-            Vec::<Words>::new()
+            Vec::<EventPayload>::new()
         );
         running.stop();
         Ok(())
@@ -3864,7 +3861,7 @@ mod objects_served {
                 .topic_decls()
                 .find(|(decl, _)| decl.name == name)
                 .map(|(decl, _)| decl.payload.stable_name);
-            assert_eq!(payload, Some("gpu.event_words"), "{name}");
+            assert_eq!(payload, Some("event.words"), "{name}");
         }
         Ok(())
     }

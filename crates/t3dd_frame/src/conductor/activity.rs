@@ -62,7 +62,7 @@ use t3dd_base::{
     message,
 };
 use t3dd_collections::{BoundedQueue, NameId};
-use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry};
+use t3dd_command::{EventPayload, InvocationId, Registry};
 use t3dd_tasks::{BoundGraph, GraphCompiler, graph_codes};
 
 use super::codes;
@@ -468,7 +468,7 @@ impl Board {
     }
 
     /// Emits the event of the topic named `topic` with `words`, once the host gave the registry.
-    fn emit(&self, topic: &str, words: [u64; EVENT_PAYLOAD_WORDS]) {
+    fn emit(&self, topic: &str, words: EventPayload) {
         let Some(registry) = self.events.get() else {
             return;
         };
@@ -759,7 +759,7 @@ impl OutputBoard {
 
     /// Emits the event of the topic named `topic` with `words`, once the host gave the registry:
     /// what the conductor says of the stages it adds and removes.
-    pub(crate) fn emit(&self, topic: &str, words: [u64; EVENT_PAYLOAD_WORDS]) {
+    pub(crate) fn emit(&self, topic: &str, words: EventPayload) {
         self.board.emit(topic, words);
     }
 
@@ -1202,10 +1202,8 @@ impl OutputActivity {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                t3dd_base::joined_text!(
-                    codes::ACTIVITY_HOLDERS_FULL.as_str(),
-                    ": every place of activity of the output stage {} is taken ({}); the module {} draws by its requests"
-                ),
+                code = codes::ACTIVITY_HOLDERS_FULL,
+                "every place of activity of the output stage {} is taken ({}); the module {} draws by its requests",
                 self.stage,
                 activity.places.len(),
                 text_of(self.module)

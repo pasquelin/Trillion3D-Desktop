@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Found, OWN_EXTENSIONS, in_crate, is_manifest};
 use crate::crate_map::{CRATE_TABLE, NO_DESIGN, table_rows};
+use crate::layout::LINE_COMMENT;
 use crate::maintainer_rules::GATE_EXEMPT;
 use crate::repository::File;
 use crate::text::{is_blank_or_comment, numbered_lines};
@@ -31,8 +32,6 @@ const VALIDATED: &str = "- Statut : VALIDÉ";
 /// The line of the head of an amended design: `| **Statut** |`, blanks, `AMENDÉ`, blanks, `|`.
 const STATUS_CELL: &str = "| **Statut** |";
 const AMENDED: &str = "AMENDÉ";
-/// What starts a comment line in Rust and in Slang.
-const CODE_COMMENT: &str = "//";
 
 /// The work package and the design a row of the table gives a crate.
 struct Row {
@@ -166,7 +165,7 @@ impl Setup {
         if let Some(name) = code_crate(file) {
             if !gathered.with_code.contains(name)
                 && text.is_some_and(|text| {
-                    numbered_lines(text).any(|(_, line)| !is_blank_or_comment(line, CODE_COMMENT))
+                    numbered_lines(text).any(|(_, line)| !is_blank_or_comment(line, LINE_COMMENT))
                 })
             {
                 gathered.with_code.insert(name.to_owned());

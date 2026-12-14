@@ -1083,12 +1083,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "httparse"
+version = "1.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+
+[[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
 dependencies = [
  "typenum",
+]
+
+[[package]]
+name = "hyper"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "futures-core",
+ "http",
+ "http-body",
+ "httparse",
+ "httpdate",
+ "itoa",
+ "pin-project-lite",
+ "smallvec",
+ "tokio",
+]
+
+[[package]]
+name = "hyper-util"
+version = "0.1.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body",
+ "hyper",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -2027,6 +2072,7 @@ checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "dispatch2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
@@ -3191,6 +3237,26 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_cli"
 version = "0.0.0"
+dependencies = [
+ "clap",
+ "hyper",
+ "hyper-util",
+ "rustix 1.1.6",
+ "serde_json",
+ "signal-hook",
+ "t3dd_base",
+ "t3dd_command",
+ "t3dd_engine",
+ "t3dd_journal",
+ "t3dd_link",
+ "t3dd_mcp",
+ "t3dd_process_transport",
+ "t3dd_project_settings",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_utcp",
+ "tokio",
+]
 
 [[package]]
 name = "t3dd_collections"
@@ -3591,10 +3657,12 @@ version = "0.0.0"
 dependencies = [
  "allocation-counter",
  "arc-swap",
+ "blake3",
  "block2 0.6.2",
  "crossbeam-queue",
  "crossbeam-utils",
  "dispatch2",
+ "ed25519-compact",
  "libtest-mimic",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3605,6 +3673,7 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "raw-window-handle",
  "t3dd_alloc",
+ "t3dd_base",
  "t3dd_collections",
  "t3dd_math",
  "t3dd_platform",
@@ -3914,6 +3983,8 @@ dependencies = [
  "serde_json",
  "t3dd_base",
  "t3dd_command",
+ "t3dd_reflect",
+ "t3dd_settings",
  "t3dd_user_folders",
 ]
 
@@ -5129,6 +5200,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_process_transport",
+ "t3dd_project",
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_user_folders",

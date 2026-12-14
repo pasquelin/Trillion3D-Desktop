@@ -1914,7 +1914,7 @@ mod tests {
     fn the_directive_climbs_to_the_project() {
         let schema = ".t3dd/schema/settings.schema.json";
         assert_eq!(
-            schema_directive("settings/project.toml", schema),
+            schema_directive(crate::PROJECT_FILE, schema),
             "../.t3dd/schema/settings.schema.json"
         );
         assert_eq!(

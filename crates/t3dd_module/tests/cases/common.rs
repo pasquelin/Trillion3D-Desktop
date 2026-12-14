@@ -17,8 +17,7 @@ use t3dd_base::{
 pub use t3dd_command::test_support::result_now as result;
 use t3dd_command::test_support::{CommandGate, ResourceList, answered_now, local_person};
 use t3dd_command::{
-    CallRequest, EVENT_PAYLOAD_WORDS, Envelope, HostFacts, JobPriority, JobStep, Registry,
-    RegistryBuilder,
+    CallRequest, Envelope, EventPayload, HostFacts, JobPriority, JobStep, Registry, RegistryBuilder,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::{system_by_hand, test_world};
@@ -992,7 +991,7 @@ impl Heard {
 
     /// Every event heard so far, in order: the rank of its topic among the names heard, and
     /// its words. More than `EVENTS_READ_AT_MOST` fails the test, never cut in silence.
-    pub fn said(&mut self, commands: &Registry) -> Vec<(usize, [u64; EVENT_PAYLOAD_WORDS])> {
+    pub fn said(&mut self, commands: &Registry) -> Vec<(usize, EventPayload)> {
         self.heard.all(commands, EVENTS_READ_AT_MOST)
     }
 }

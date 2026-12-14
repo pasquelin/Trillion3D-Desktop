@@ -60,7 +60,7 @@ use crate::settings_target::{
 /// carry, each by its stable name, with its reason: every other set is carried (`linked_sets`),
 /// which the guard `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to.
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [(&str, &str); 8] = [
+pub(crate) const LEFT_OUT: [(&str, &str); 12] = [
     ("cx.settings", TEST_SET_LEFT_OUT),
     ("command.provider_settings", FEDERATION_LEFT_OUT),
     ("project.build_mark_settings", PROJECT_LEFT_OUT),
@@ -69,6 +69,10 @@ pub(crate) const LEFT_OUT: [(&str, &str); 8] = [
     ("project.cargo_settings", PROJECT_LEFT_OUT),
     ("project.rustc_settings", PROJECT_LEFT_OUT),
     ("project.vcs_settings", PROJECT_LEFT_OUT),
+    ("cli.settings", TOOL_LEFT_OUT),
+    ("cli.provider_settings", TOOL_LEFT_OUT),
+    ("http.settings", TOOL_LEFT_OUT),
+    ("utcp.settings", TOOL_LEFT_OUT),
 ];
 
 /// Why the sets of the tool `t3dd_project` are left out: a tool no host links (docs/design/core.md
@@ -77,6 +81,13 @@ pub(crate) const LEFT_OUT: [(&str, &str); 8] = [
 #[cfg(test)]
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
                                 for a crate a host links (docs/design/editeur.md §3.14)";
+
+/// Why the sets of the terminal tool `t3dd` are left out: its own settings (`t3dd_cli`, and the
+/// manual of `t3dd_utcp` it serves), read by the tool, which no host links (docs/design/commandes.md
+/// amendment 99).
+#[cfg(test)]
+const TOOL_LEFT_OUT: &str = "declared by the tool t3dd_cli, which no host links: the tool reads \
+                             them itself (docs/design/commandes.md amendment 99)";
 
 /// Why the settings of the federation of the providers outside the host are left out: the facade
 /// declares them under its option `federation`, which the editor does not take yet (lot L3c,

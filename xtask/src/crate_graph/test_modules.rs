@@ -390,7 +390,7 @@ mod outer {
                 .path()
                 .join("crates")
                 .join(name)
-                .join("Cargo.toml"),
+                .join(crate::workspace::MANIFEST),
             &[],
             Vec::new(),
         )

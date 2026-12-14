@@ -42,7 +42,7 @@ fn deterministic_has_no_mul_add() -> Outcome {
     for path in paths {
         let text = std::fs::read_to_string(&path)?;
         for (number, line) in text.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or_default();
+            let code = t3dd_base::test_support::without_line_comment(line);
             for word in FUSED {
                 assert!(
                     !names(code, word),
