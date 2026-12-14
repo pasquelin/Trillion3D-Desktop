@@ -644,16 +644,10 @@ mod set {
             let id = output_of(state, &args.output)?;
             let name = key_of(&args.name)?;
             let image = state.graphs.image(id).ok_or_else(unknown_name)?;
-            let pass = image
-                .form()
-                .passes
-                .iter()
-                .find(|pass| pass.name == name)
-                .ok_or_else(unknown_name)?;
-            if pass.flags.optional {
-                Ok(())
-            } else {
-                Err(refusal(RenderGraphError::NotOptional { pass: name }))
+            match image.form().optional_pass(name) {
+                Ok(_) => Ok(()),
+                Err(RenderGraphError::UnknownResource) => Err(unknown_name()),
+                Err(error) => Err(refusal(error)),
             }
         })??;
         Ok(Plan {
@@ -817,7 +811,7 @@ mod set {
     ) -> Result<Plan, CommandError> {
         line_of(args).ok_or_else(wrong_choice)?;
         ctx.with_module_state::<RenderGraphState, _>(|state| {
-            if state.graphs.devices().contains(&args.device) {
+            if state.graphs.has_device(args.device) {
                 Ok(())
             } else {
                 Err(refusal(RenderGraphError::UnknownOutput))

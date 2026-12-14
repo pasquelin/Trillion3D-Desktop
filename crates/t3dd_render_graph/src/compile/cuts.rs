@@ -419,6 +419,7 @@ pub(crate) fn cuts(
         seen.clear();
         let mut leave = [StageMask::NONE; BOUNDS];
         let mut leave_access = [AccessMask::NONE; BOUNDS];
+        let mut relayout_at_exit = false;
         for used in uses {
             if seen.contains(&used.resource)
                 || span_of(used.resource).map(|span| span[1]) != Some(here)
@@ -456,6 +457,7 @@ pub(crate) fn cuts(
                         );
                     }
                     let relayout = exit.len() > before;
+                    relayout_at_exit |= relayout;
                     // The last write of the image, this pass's or one before: what the use
                     // outside must see.
                     let written = pasts.get(index).and_then(|list| {
@@ -464,8 +466,7 @@ pub(crate) fn cuts(
                             .find(|past| past.position != ENTERING && past.access.writes)
                     });
                     // What stays in the graph, and reads left in place for reads: no cut.
-                    if !resource.exits && !relayout || written.is_none() && !relayout && !to.writes
-                    {
+                    if !relayout && (!resource.exits || written.is_none() && !to.writes) {
                         continue;
                     }
                     leave[0] = uses
@@ -487,15 +488,13 @@ pub(crate) fn cuts(
         if let Some(list) = cuts.exit.get_mut(position) {
             // A cut toward a use of no stage (the presentation) still orders the change of
             // layout after the pass.
-            let relayout = exit.iter().any(|cut| matches!(cut, FormCut::Layout { .. }));
-            let stage_cut = (!leave[0].is_empty() && (!leave[1].is_empty() || relayout)).then_some(
-                FormCut::Stages {
+            let stage_cut = (!leave[0].is_empty() && (!leave[1].is_empty() || relayout_at_exit))
+                .then_some(FormCut::Stages {
                     before: leave[0],
                     after: leave[1],
                     before_access: leave_access[0],
                     after_access: leave_access[1],
-                },
-            );
+                });
             list.reserve_exact(usize::from(stage_cut.is_some()) + exit.len());
             list.extend(stage_cut);
             list.extend_from_slice(&exit);

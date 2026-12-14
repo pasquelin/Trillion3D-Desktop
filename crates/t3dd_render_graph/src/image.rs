@@ -82,12 +82,14 @@ impl PassDecision {
     pub(crate) const NONE_BYTE: u8 = 0;
 
     /// Its byte, as an atomic keeps it: its rank in `BY_BYTE` plus one, never `NONE_BYTE`.
-    pub(crate) fn byte(self) -> u8 {
-        BY_BYTE
-            .iter()
-            .position(|decision| *decision == self)
-            .and_then(|rank| u8::try_from(rank).ok())
-            .map_or(Self::NONE_BYTE, |rank| rank.saturating_add(1))
+    pub(crate) const fn byte(self) -> u8 {
+        match self {
+            Self::Record => 1,
+            Self::Reuse => 2,
+            Self::Skip(SkipReason::Unchanged) => 3,
+            Self::Skip(SkipReason::Optional) => 4,
+            Self::Skip(SkipReason::Unread) => 5,
+        }
     }
 
     /// The decision of `byte`; `None` for `NONE_BYTE`.

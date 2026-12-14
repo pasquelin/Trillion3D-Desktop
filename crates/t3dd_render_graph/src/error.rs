@@ -133,6 +133,12 @@ pub enum RenderGraphError {
     },
 }
 
+/// What another layer refused, by its own code: the one conversion of a refusal of the card, of
+/// the scheduler or of the interner.
+pub(crate) fn refused(error: impl HasErrorCode) -> RenderGraphError {
+    RenderGraphError::Refused { code: error.code() }
+}
+
 impl HasErrorCode for RenderGraphError {
     fn code(&self) -> ErrorCode {
         match self {

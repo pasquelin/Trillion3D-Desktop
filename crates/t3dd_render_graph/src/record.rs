@@ -4,11 +4,11 @@
 
 use core::cell::Cell;
 
-use t3dd_base::{ErrorCode, HasErrorCode as _, NameKey};
-use t3dd_gpu::{BindIndex, BufferId, BufferRange, PassRecorder, PipelineId, TextureId};
+use t3dd_base::{ErrorCode, NameKey};
+use t3dd_gpu::{BindIndex, BufferId, BufferRange, BufferRef, PassRecorder, PipelineId, TextureId};
 
 use crate::declare::{BufferRead, ContributionId, ImageBlockId, UseToken};
-use crate::error::RenderGraphError;
+use crate::error::{RenderGraphError, refused};
 
 /// The stamp of what a recording depends on besides the graph: equal stamps, same commands
 /// (§3.13).
@@ -99,9 +99,8 @@ pub(crate) enum Bound {
         texture: TextureId,
         index: BindIndex,
     },
-    /// A buffer and its range.
+    /// A buffer and its range, the buffer named by the range.
     Buffer {
-        buffer: BufferId,
         index: BindIndex,
         range: BufferRange,
     },
@@ -167,7 +166,11 @@ impl<'r> PassContext<'r> {
             .flatten();
         match found {
             Some(_) => {
-                if let Some(flag) = self.bound_uses.get(rank) {
+                // Read first: once bound, the flag is never written again, and the line it shares
+                // with the flags of other units stays clean.
+                if let Some(flag) = self.bound_uses.get(rank)
+                    && !flag.load(core::sync::atomic::Ordering::Relaxed)
+                {
                     flag.store(true, core::sync::atomic::Ordering::Relaxed);
                 }
             }
@@ -199,8 +202,15 @@ impl<'r> PassContext<'r> {
     /// another pass, counted, or of a texture.
     pub fn buffer(&self, token: UseToken) -> Option<BufferId> {
         match self.resolve(token)? {
-            Bound::Buffer { buffer, .. } => Some(buffer),
-            Bound::Texture { .. } => None,
+            Bound::Buffer {
+                range:
+                    BufferRange {
+                        buffer: BufferRef::Buffer(buffer),
+                        ..
+                    },
+                ..
+            } => Some(buffer),
+            Bound::Buffer { .. } | Bound::Texture { .. } => None,
         }
     }
 
@@ -228,9 +238,7 @@ impl<'r> PassContext<'r> {
         if !self.pipelines.contains(&pipeline) {
             return Err(RenderGraphError::UndeclaredPipeline { pass: self.name });
         }
-        self.recorder
-            .set_pipeline(pipeline)
-            .map_err(|error| RenderGraphError::Refused { code: error.code() })
+        self.recorder.set_pipeline(pipeline).map_err(refused)
     }
 
     /// The address of the image block `id` at this image; `None` for a block of another

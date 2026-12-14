@@ -358,16 +358,7 @@ impl OutputImage {
     /// `render_graph.unknown_resource` for a pass the form does not hold;
     /// `render_graph.not_optional` for a pass that is not optional.
     pub fn switch_pass(&self, pass: NameKey, off: bool) -> Result<(u32, bool), RenderGraphError> {
-        let (position, entry) = self
-            .form
-            .passes
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.name == pass)
-            .ok_or(RenderGraphError::UnknownResource)?;
-        if !entry.flags.optional {
-            return Err(RenderGraphError::NotOptional { pass });
-        }
+        let position = self.form.optional_pass(pass)?;
         let before = self
             .switched_off
             .get(position)
@@ -714,7 +705,10 @@ impl OutputImage {
         {
             flag.store(true, Ordering::Relaxed);
         }
-        if let Some(flag) = self.recorded_once.get(position) {
+        // Read first: written once in the life of the form, never at each image.
+        if let Some(flag) = self.recorded_once.get(position)
+            && !flag.load(Ordering::Relaxed)
+        {
             flag.store(true, Ordering::Relaxed);
         }
         let mut recorder = ctx.recorder;

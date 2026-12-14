@@ -14,6 +14,7 @@ use crate::compile::memory::{CLASSES, Lives, Placed, Placement, Sizes, align_up}
 use crate::compile::order::Order;
 use crate::compile::{BOUNDS, CompileInput, ResourceShape, rank, to_index};
 use crate::declare::{ContributionId, PassFlags, ResourceOrigin, Use, UseAccess, UseKind};
+use crate::error::RenderGraphError;
 use crate::policy::ArenaScope;
 use crate::record::PassRecord;
 
@@ -164,6 +165,27 @@ pub(crate) struct Steps {
 }
 
 impl CompiledRenderGraph {
+    /// The position of the optional pass `name`: what a switch of a pass checks, in its plan as
+    /// in its action.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_resource` for a pass the form does not hold;
+    /// `render_graph.not_optional` for a pass that is not optional.
+    pub(crate) fn optional_pass(&self, name: NameKey) -> Result<usize, RenderGraphError> {
+        let (position, pass) = self
+            .passes
+            .iter()
+            .enumerate()
+            .find(|(_, pass)| pass.name == name)
+            .ok_or(RenderGraphError::UnknownResource)?;
+        if pass.flags.optional {
+            Ok(position)
+        } else {
+            Err(RenderGraphError::NotOptional { pass: name })
+        }
+    }
+
     /// Assembles the form from the results of the steps.
     pub(crate) fn assemble(steps: Steps, input: &CompileInput) -> Self {
         let Steps {

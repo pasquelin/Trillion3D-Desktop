@@ -425,3 +425,18 @@ fn a_kept_tape_of_a_case_is_taken_back_only_for_its_own_inputs() -> Result<(), R
     assert_eq!(plan.decision(0), Some(PassDecision::Reuse));
     Ok(())
 }
+
+#[test]
+fn every_decision_reads_back_from_its_byte() {
+    for decision in [
+        PassDecision::Record,
+        PassDecision::Reuse,
+        PassDecision::Skip(SkipReason::Unchanged),
+        PassDecision::Skip(SkipReason::Optional),
+        PassDecision::Skip(SkipReason::Unread),
+    ] {
+        assert_ne!(decision.byte(), PassDecision::NONE_BYTE);
+        assert_eq!(PassDecision::of_byte(decision.byte()), Some(decision));
+    }
+    assert_eq!(PassDecision::of_byte(PassDecision::NONE_BYTE), None);
+}

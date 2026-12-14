@@ -241,9 +241,7 @@ impl Use {
             },
         }
     }
-}
 
-impl Use {
     /// What a texture must be made for to serve the use.
     pub(crate) const fn texture_usage(self) -> TextureUsage {
         match self {
@@ -460,28 +458,28 @@ macro_rules! tokens {
 /// contribution (§3.6).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct UseToken {
-    contribution: u32,
+    contribution: ContributionId,
     word: u32,
 }
 
 impl UseToken {
     /// Fixed (format): the token of a use refused at its declaration: it resolves nowhere.
     pub(crate) const REFUSED: Self = Self {
-        contribution: u32::MAX,
+        contribution: ContributionId(u32::MAX),
         word: u32::MAX,
     };
 
     /// The token of the use `rank` of the pass `pass` of `contribution`.
     pub(crate) const fn of(contribution: ContributionId, pass: u16, rank: u16) -> Self {
         Self {
-            contribution: contribution.0,
+            contribution,
             word: ((pass as u32) << USE_BITS) | rank as u32,
         }
     }
 
     /// Its contribution.
     pub(crate) const fn contribution(self) -> ContributionId {
-        ContributionId(self.contribution)
+        self.contribution
     }
 
     /// The rank of its pass in its contribution.

@@ -59,7 +59,6 @@ impl CardObject {
                 index,
                 bytes,
             } => Bound::Buffer {
-                buffer,
                 index,
                 range: BufferRange {
                     buffer: BufferRef::Buffer(buffer),

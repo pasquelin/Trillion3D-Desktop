@@ -9,9 +9,6 @@
 
 use core::num::NonZeroUsize;
 
-use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
 use t3dd_ecs::{Resource, ResourceSet, World};
@@ -124,7 +121,6 @@ impl ModuleDefinition for RenderGraphModule {
                 unused: context.emitter(crate::commands::DECLARED_UNUSED.name)?,
                 switched: context.emitter(crate::commands::PASS_STATE_CHANGED.name)?,
             },
-            trim_asked: Arc::default(),
         }))
     }
 }
@@ -135,7 +131,6 @@ struct Prepared {
     opener: ModuleOpener,
     clock: MonotonicClock,
     emitters: Emitters,
-    trim_asked: Arc<AtomicBool>,
 }
 
 /// Takes the state out of `world`.
@@ -164,7 +159,7 @@ impl PreparedModule for Prepared {
             clock: self.clock,
             due: None,
             emitters: self.emitters,
-            trim_asked: self.trim_asked,
+            trim_asked: false,
         }))
     }
 }
@@ -179,7 +174,7 @@ struct Running {
     emitters: Emitters,
     /// A trim of the memory asked: its arenas are given back at the point of service, with the
     /// world in hand.
-    trim_asked: Arc<AtomicBool>,
+    trim_asked: bool,
 }
 
 /// The emitters of the events of the module.
@@ -243,11 +238,8 @@ impl RunningModule for Running {
     /// service this asks, with the world in hand: the trim of the memory of the card, under the
     /// scopes of the buffers and of everything.
     fn trim(&mut self, scope: TrimScope, _report: &mut TrimReport) {
-        if matches!(
-            scope,
-            TrimScope::Buffers | TrimScope::All | TrimScope::Allocator
-        ) {
-            self.trim_asked.store(true, Ordering::Relaxed);
+        if scope.covers_buffers() {
+            self.trim_asked = true;
             self.opener.request_service();
         }
     }
@@ -275,7 +267,7 @@ impl RunningModule for Running {
         };
         let now = self.clock.now().0;
         if let Ok(mut state) = ctx.world.resource_mut::<RenderGraphState>() {
-            if self.trim_asked.swap(false, Ordering::Relaxed) {
+            if core::mem::take(&mut self.trim_asked) {
                 let _ = state.graphs.trim();
             }
             let _ = state.graphs.serve(&compiler, now);

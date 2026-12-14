@@ -21,7 +21,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{HasErrorCode as _, ModuleName, NameKey};
+use t3dd_base::{ModuleName, NameKey};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{
     BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId, ImageAccess,
@@ -38,7 +38,7 @@ use crate::compile::{
     CompileInput, CompiledRenderGraph, CutsMode, FootprintSource, OrderMode, ResourceShape, compile,
 };
 use crate::declare::{ContributionId, ImportedBuffer, ImportedTexture, PassSet, ResourceOrigin};
-use crate::error::RenderGraphError;
+use crate::error::{RenderGraphError, refused};
 use crate::image::PlanSwitches;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
@@ -263,9 +263,7 @@ impl DeviceArena {
         if let Some(neutral) = self.neutral {
             return Ok(neutral.index);
         }
-        let refused = |error: t3dd_gpu::GpuError| RenderGraphError::Refused { code: error.code() };
-        let name = t3dd_collections::intern("render_graph.neutral")
-            .map_err(|error| RenderGraphError::Refused { code: error.code() })?;
+        let name = t3dd_collections::intern("render_graph.neutral").map_err(refused)?;
         let texture = device
             .create_texture(
                 &TextureDesc::one_level(
@@ -413,11 +411,6 @@ fn ask_service(service: &OnceLock<ServiceRequester>) {
     }
 }
 
-/// The refusal of the card `error`, by its own code.
-fn refused(error: t3dd_gpu::GpuError) -> RenderGraphError {
-    RenderGraphError::Refused { code: error.code() }
-}
-
 impl RenderGraphs {
     /// The outputs of a module `module`, under `settings`, its contributions through a queue of
     /// `queue` places (`render_graph.contribution_queue`), its objects under `account`. The
@@ -470,6 +463,14 @@ impl RenderGraphs {
         (u64::from(id.slot), u64::from(id.generation))
     }
 
+    /// Whether an output is open on the device `group`.
+    pub fn has_device(&self, group: u32) -> bool {
+        self.outputs
+            .iter()
+            .flatten()
+            .any(|output| output.desc.access.group() == group)
+    }
+
     /// The devices of the outputs open, by the group of their gate.
     pub fn devices(&self) -> Vec<u32> {
         let mut groups: Vec<u32> = Vec::new();
@@ -490,7 +491,7 @@ impl RenderGraphs {
     ///
     /// `render_graph.unknown_output` when no output is open on the device `group`.
     pub fn force_policy(&mut self, group: u32, line: PolicyLine) -> Result<(), RenderGraphError> {
-        if !self.devices().contains(&group) {
+        if !self.has_device(group) {
             return Err(RenderGraphError::UnknownOutput);
         }
         let mut policy = self.policy(group);
@@ -733,7 +734,7 @@ impl RenderGraphs {
         self.open_regions();
         self.watch_images();
         self.watch_unused();
-        self.give_back_stale_heaps();
+        // The stale heaps are given back at its end.
         report.arenas_released = self.release_idle_arenas();
         report
     }
@@ -997,12 +998,12 @@ impl RenderGraphs {
         let key = self.key(output, capacity, cuts, scope);
         // An output whose transients are in the arena of its device is bound again when the
         // arena changes; one of its own heaps, or without transients, is not.
+        let group = output.desc.access.group();
         let generation = if output.holds_device_arena() || output.image.is_none() {
-            self.generation(output.desc.access.group())
+            self.generation(group)
         } else {
             output.arena_generation
         };
-        let tried = Some((key, generation));
         if let Some(entry) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
             entry.oversized_since = if shrink { None } else { since };
         }
@@ -1010,12 +1011,14 @@ impl RenderGraphs {
             return;
         };
         // Nothing to make, or what was tried already.
-        if output.tried == tried || output.sets.is_empty() && output.image.is_none() {
+        if output.tried == Some((key, generation))
+            || output.sets.is_empty() && output.image.is_none()
+        {
             return;
         }
         let id = id_at(&self.generations, slot);
         let made = self.make(slot, capacity, (cuts, scope), compiler);
-        let generation = self.generation(output_group(&self.outputs, slot));
+        let made_generation = self.generation(group);
         match made {
             Ok(arena_made) => {
                 report.compiled += 1;
@@ -1041,33 +1044,34 @@ impl RenderGraphs {
         }
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
             let generation = if output.holds_device_arena() {
-                generation
+                made_generation
             } else {
-                tried.map_or(generation, |(_, tried)| tried)
+                generation
             };
             output.tried = Some((key, generation));
         }
     }
 
     /// The arena of the device of `access`, made the first time.
-    fn arena_of(&mut self, access: &ImageAccess) -> Result<&mut DeviceArena, RenderGraphError> {
+    fn arena_of(&mut self, access: &ImageAccess) -> &mut DeviceArena {
         let group = access.group();
-        if !self.arenas.iter().any(|arena| arena.group == group) {
-            self.arenas.push(DeviceArena {
-                group,
-                generation: 0,
-                heaps: [None; CLASSES],
-                claims: Arc::default(),
-                access: access.clone(),
-                idle_since: None,
-                stale: Vec::new(),
-                neutral: None,
-            });
-        }
-        self.arenas
-            .iter_mut()
-            .find(|arena| arena.group == group)
-            .ok_or(RenderGraphError::UnknownOutput)
+        let at = match self.arenas.iter().position(|arena| arena.group == group) {
+            Some(at) => at,
+            None => {
+                self.arenas.push(DeviceArena {
+                    group,
+                    generation: 0,
+                    heaps: [None; CLASSES],
+                    claims: Arc::default(),
+                    access: access.clone(),
+                    idle_since: None,
+                    stale: Vec::new(),
+                    neutral: None,
+                });
+                self.arenas.len() - 1
+            }
+        };
+        &mut self.arenas[at]
     }
 
     /// Compiles, makes, binds the form of the output at `slot` at `capacity`, under its cuts and
@@ -1111,7 +1115,7 @@ impl RenderGraphs {
         let account = self.account;
         // The heaps the form is placed in: the arena of the device, or heaps of the output's
         // own, each grown only when the form needs more than it holds.
-        let arena = self.arena_of(&access)?;
+        let arena = self.arena_of(&access);
         let neutral = arena.neutral(&device, account)?;
         let (heaps, fresh_own, arena_made) = match scope {
             ArenaScope::Device => {
@@ -1141,10 +1145,7 @@ impl RenderGraphs {
         let (bound, tapes) = match built {
             Ok(built) => built,
             Err(error) => {
-                give_back_objects(&device, made);
-                if let Some(heaps) = fresh_own {
-                    give_back_heaps(&device, &heaps);
-                }
+                undo(&device, made, fresh_own);
                 return Err(error);
             }
         };
@@ -1169,12 +1170,8 @@ impl RenderGraphs {
         let graph = match image_graph(compiler, &image, output.hooks.as_ref(), self.module) {
             Ok(graph) => graph,
             Err(code) => {
-                let device = access.enter();
-                if let Some(device) = device.as_deref() {
-                    give_back_objects(device, made);
-                    if let Some(heaps) = fresh_own {
-                        give_back_heaps(device, &heaps);
-                    }
+                if let Some(device) = access.enter().as_deref() {
+                    undo(device, made, fresh_own);
                 }
                 return Err(RenderGraphError::Refused { code });
             }
@@ -1191,20 +1188,10 @@ impl RenderGraphs {
         } else {
             output.retiring.objects.extend(replaced.objects);
         }
-        if let Some(heaps) = fresh_own {
-            let old = core::mem::replace(&mut output.heaps, heaps);
-            output.retiring.objects.extend(
-                old.iter()
-                    .flatten()
-                    .map(|(heap, _)| DeviceObject::Heap(*heap)),
-            );
-        } else if scope == ArenaScope::Device {
-            let old = core::mem::replace(&mut output.heaps, [None; CLASSES]);
-            output.retiring.objects.extend(
-                old.iter()
-                    .flatten()
-                    .map(|(heap, _)| DeviceObject::Heap(*heap)),
-            );
+        // Its own heaps replaced, or none kept once its transients are in the arena of the device.
+        if let Some(heaps) = fresh_own.or((scope == ArenaScope::Device).then_some([None; CLASSES]))
+        {
+            retire_heaps(output, heaps);
         }
         output.image = Some(image);
         output.ready = Some(graph);
@@ -1254,8 +1241,7 @@ impl RenderGraphs {
         made: &mut Made,
     ) -> Result<Vec<Vec<CardObject>>, RenderGraphError> {
         let mut objects: Vec<Vec<CardObject>> = Vec::with_capacity(form.resources.len());
-        let name = t3dd_collections::intern("render_graph.resource")
-            .map_err(|error| RenderGraphError::Refused { code: error.code() })?;
+        let name = t3dd_collections::intern("render_graph.resource").map_err(refused)?;
         // The layers of a history, made with its layer before, given to its layer now.
         let mut history: Option<Vec<CardObject>> = None;
         for (rank, resource) in form.resources.iter().enumerate() {
@@ -1345,14 +1331,6 @@ pub enum PolicyLine {
     Arena(Option<ArenaScope>),
 }
 
-/// The group of the device of the output at `slot`.
-fn output_group(outputs: &[Option<Output>], slot: usize) -> u32 {
-    outputs
-        .get(slot)
-        .and_then(Option::as_ref)
-        .map_or(u32::MAX, |output| output.desc.access.group())
-}
-
 /// The heaps a form needs past `held`, made anew, or `None` when `held` holds it. A `shared`
 /// arena keeps the larger of what it holds and what the form asks, class by class. Each heap
 /// made before a refusal is given back.
@@ -1371,8 +1349,7 @@ fn grown(
     if !needs {
         return Ok(None);
     }
-    let name = t3dd_collections::intern("render_graph.arena")
-        .map_err(|error| RenderGraphError::Refused { code: error.code() })?;
+    let name = t3dd_collections::intern("render_graph.arena").map_err(refused)?;
     let mut heaps: Heaps = [None; CLASSES];
     for (class, &bytes) in form.arena.iter().enumerate() {
         let held = held
@@ -1412,6 +1389,26 @@ fn give_back_heaps(device: &GpuDevice, heaps: &Heaps) {
     }
 }
 
+/// Gives back what a refused `make` made on `device`: its objects `made`, and its own heaps
+/// `fresh_own` when it made them.
+fn undo(device: &GpuDevice, made: Made, fresh_own: Option<Heaps>) {
+    give_back_objects(device, made);
+    if let Some(heaps) = fresh_own {
+        give_back_heaps(device, &heaps);
+    }
+}
+
+/// Puts `heaps` in place of the own heaps of `output`, those before given back with the objects
+/// of the forms it replaced.
+fn retire_heaps(output: &mut Output, heaps: Heaps) {
+    let old = core::mem::replace(&mut output.heaps, heaps);
+    output.retiring.objects.extend(
+        old.iter()
+            .flatten()
+            .map(|(heap, _)| DeviceObject::Heap(*heap)),
+    );
+}
+
 /// Gives back the objects `made` on `device`, the last made first.
 fn give_back_objects(device: &GpuDevice, made: Made) {
     for object in made.objects.into_iter().rev() {
@@ -1422,13 +1419,7 @@ fn give_back_objects(device: &GpuDevice, made: Made) {
 /// Gives back everything the output `output` holds: its objects, those of the forms it replaced,
 /// its own heaps.
 fn release_output(mut output: Output) {
-    let heaps = core::mem::replace(&mut output.heaps, [None; CLASSES]);
-    output.retiring.objects.extend(
-        heaps
-            .iter()
-            .flatten()
-            .map(|(heap, _)| DeviceObject::Heap(*heap)),
-    );
+    retire_heaps(&mut output, [None; CLASSES]);
     give_back(&output.desc, core::mem::take(&mut output.retiring));
     give_back(&output.desc, core::mem::take(&mut output.made));
 }
