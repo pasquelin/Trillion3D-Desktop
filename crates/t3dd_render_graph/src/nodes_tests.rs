@@ -116,8 +116,8 @@ impl PassRecord for Clear {
     }
 }
 
-/// Every resource a kibibyte.
-struct Flat;
+/// Every resource a kibibyte: shared by the tests of the crate.
+pub(crate) struct Flat;
 
 impl FootprintSource for Flat {
     fn footprint(&self, _shape: &ResourceShape) -> Footprint {

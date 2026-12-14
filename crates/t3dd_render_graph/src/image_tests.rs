@@ -7,15 +7,13 @@ use std::sync::Arc;
 use t3dd_base::test_support::name_key;
 use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat, TextureId};
 
-use crate::compile::{
-    CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, OrderMode,
-    ResourceShape, compile,
-};
+use crate::compile::{CompileInput, CompiledRenderGraph, CutsMode, OrderMode, compile};
 use crate::declare::{
     ContributionId, DeclaredTextureDesc, Extent, ImportedTexture, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
 use crate::image::{ImagePlan, PassDecision, PlanSwitches, SkipReason};
+use crate::nodes_tests::Flat;
 use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 use crate::version::VersionCell;
 
@@ -36,18 +34,6 @@ impl PassRecord for Stamped {
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         Ok(())
-    }
-}
-
-/// Every resource a kibibyte.
-struct Flat;
-
-impl FootprintSource for Flat {
-    fn footprint(&self, _shape: &ResourceShape) -> Footprint {
-        Footprint {
-            bytes: 1_024,
-            align: 256,
-        }
     }
 }
 

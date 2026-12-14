@@ -17,8 +17,8 @@ use std::sync::Arc;
 use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{
-    BindIndex, CommandTape, ImageAccess, ImageTape, ImageTapesSlot, KeptTape, LendTapesTask,
-    NativeEncodeTask, PassHeader, PassRegion, QueueRole, RenderPassDesc, SubmitTask,
+    BindIndex, CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapesSlot, KeptTape,
+    LendTapesTask, NativeEncodeTask, PassHeader, PassRegion, QueueRole, RenderPassDesc, SubmitTask,
     TakeBackTapesTask,
 };
 use t3dd_tasks::{
@@ -115,7 +115,9 @@ pub struct OutputImage {
     /// pass into units.
     words: Box<[AtomicU64]>,
     /// `render_graph.record.split`.
-    split: AtomicBool,
+    split: bool,
+    /// The participants of the machine, as the form saw them: the most units of its passes.
+    participants: u64,
     /// Whether each pass, by position, read an image block at its last recording.
     read_blocks: Box<[AtomicBool]>,
     /// The facts of this image, as the plan wrote them.
@@ -197,7 +199,17 @@ impl OutputImage {
             units: (0..units).map(|_| AtomicU64::new(0)).collect(),
             unit_count: AtomicU32::new(0),
             words: (0..passes).map(|_| AtomicU64::new(0)).collect(),
-            split: AtomicBool::new(parts.split),
+            split: parts.split,
+            participants: u64::from(
+                parts
+                    .form
+                    .passes
+                    .iter()
+                    .map(|pass| pass.max_units)
+                    .max()
+                    .unwrap_or(1)
+                    .max(1),
+            ),
             read_blocks: (0..passes).map(|_| AtomicBool::new(false)).collect(),
             image: AtomicU64::new(0),
             region: AtomicU32::new(0),
@@ -241,23 +253,17 @@ impl OutputImage {
         let Some(position) = self.form.pass_names().position(|name| name == pass) else {
             return false;
         };
-        let Some(mut state) = self.state.pop() else {
-            return false;
-        };
-        state.plan.switch(position, off);
-        let _ = self.state.push(state);
-        true
+        self.with_state(|state| state.plan.switch(position, off))
+            .is_some()
     }
 
     /// The decision of each pass at the last image, by position; `None` while an image runs.
     pub fn decisions(&self, out: &mut Vec<Option<PassDecision>>) -> bool {
-        let Some(state) = self.state.pop() else {
-            return false;
-        };
-        out.clear();
-        out.extend((0..self.form.passes.len()).map(|position| state.plan.decision(position)));
-        let _ = self.state.push(state);
-        true
+        self.with_state(|state| {
+            out.clear();
+            out.extend((0..self.form.passes.len()).map(|position| state.plan.decision(position)));
+        })
+        .is_some()
     }
 
     /// The facts of the image the plan wrote.
@@ -275,13 +281,23 @@ impl OutputImage {
     /// The node of the plan: claims the cases of the image, plans it, writes the plan of the
     /// recording; `EndRun` when the image cannot run (its cases refused, the device ending).
     fn plan(&self, image: Option<u64>) -> ExclusiveOutcome {
-        let Some(mut state) = self.state.pop() else {
-            OutputCounts::add(&self.counts.images_lost, 1);
-            return ExclusiveOutcome::EndRun;
-        };
-        let outcome = self.plan_with(&mut state, image);
+        self.with_state(|state| self.plan_with(state, image))
+            .unwrap_or_else(|| self.lose())
+    }
+
+    /// Runs `work` on the state of the images, taken for the time of it; `None` when another
+    /// holds it (an image runs).
+    fn with_state<R>(&self, work: impl FnOnce(&mut ImageState) -> R) -> Option<R> {
+        let mut state = self.state.pop()?;
+        let result = work(&mut state);
         let _ = self.state.push(state);
-        outcome
+        Some(result)
+    }
+
+    /// Counts the image lost and ends its run.
+    fn lose(&self) -> ExclusiveOutcome {
+        OutputCounts::add(&self.counts.images_lost, 1);
+        ExclusiveOutcome::EndRun
     }
 
     /// The plan, its state held.
@@ -289,15 +305,13 @@ impl OutputImage {
         state.images += 1;
         let number = image.unwrap_or(state.images);
         let Some(device) = self.access.enter() else {
-            OutputCounts::add(&self.counts.images_lost, 1);
-            return ExclusiveOutcome::EndRun;
+            return self.lose();
         };
         let regions = u64::from(device.upload_ring().regions().max(1));
         let claim = self.claims.fetch_add(1, Ordering::Relaxed);
         let region = u32::try_from(claim % regions).unwrap_or(0);
         if device.claim_image_cases(region).is_err() {
-            OutputCounts::add(&self.counts.images_lost, 1);
-            return ExclusiveOutcome::EndRun;
+            return self.lose();
         }
         // The head of the image: the slice of its image blocks, taken from the upload ring of its
         // region, written by their authors and the lock of the owner.
@@ -320,8 +334,7 @@ impl OutputImage {
                     state.head = Some(tape);
                 }
                 Err(_) => {
-                    OutputCounts::add(&self.counts.images_lost, 1);
-                    return ExclusiveOutcome::EndRun;
+                    return self.lose();
                 }
             }
         }
@@ -380,8 +393,7 @@ impl OutputImage {
         let count = t3dd_base::noise::saturated_u32(units.len());
         self.unit_count.store(count, Ordering::Release);
         if self.tapes.begin(count).is_err() {
-            OutputCounts::add(&self.counts.images_lost, 1);
-            return ExclusiveOutcome::EndRun;
+            return self.lose();
         }
         let counts = plan.counts();
         let counters = &self.counts;
@@ -403,21 +415,16 @@ impl OutputImage {
     /// the words it recorded at its last recording; at most its most units; one when
     /// `render_graph.record.split` is off or nothing was measured.
     fn cut_units(&self, counts: &mut [u32]) {
-        let split = self.split.load(Ordering::Relaxed);
+        if !self.split {
+            counts.fill(1);
+            return;
+        }
         let total: u64 = self
             .words
             .iter()
             .map(|words| words.load(Ordering::Relaxed))
             .sum();
-        let participants = self
-            .form
-            .passes
-            .iter()
-            .map(|pass| pass.max_units)
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let target = total.div_ceil(u64::from(participants)).max(1);
+        let target = total.div_ceil(self.participants).max(1);
         for (position, count) in counts.iter_mut().enumerate() {
             let Some(pass) = self.form.pass_at(position) else {
                 continue;
@@ -426,7 +433,7 @@ impl OutputImage {
                 .words
                 .get(position)
                 .map_or(0, |words| words.load(Ordering::Relaxed));
-            *count = if split && pass.max_units > 1 && words > 0 {
+            *count = if pass.max_units > 1 && words > 0 {
                 u32::try_from(words.div_ceil(target))
                     .unwrap_or(u32::MAX)
                     .clamp(1, pass.max_units)
@@ -436,14 +443,23 @@ impl OutputImage {
         }
     }
 
-    /// Records the unit `block` of the plan into its case of the output.
-    fn record(&self, block: u32) {
+    /// Records the unit `block` of the plan into its case of the output, on `device` (none: the
+    /// device ends) for the image of `facts`.
+    fn record(&self, block: u32, device: Option<&GpuDevice>, facts: ImageFacts) {
         let word = self
             .units
             .get(usize::try_from(block).unwrap_or(usize::MAX))
             .map_or(u64::MAX, |word| word.load(Ordering::Relaxed));
         let (position, unit, units) = ImagePlan::unit_of(word);
-        let tape = self.record_pass(usize::try_from(position).unwrap_or(usize::MAX), unit, units);
+        let tape = device.and_then(|device| {
+            self.record_pass(
+                device,
+                facts,
+                usize::try_from(position).unwrap_or(usize::MAX),
+                unit,
+                units,
+            )
+        });
         if let (Some(tape), Some(words)) = (
             tape.as_ref(),
             self.words
@@ -456,13 +472,18 @@ impl OutputImage {
 
     /// Records the pass at `position`: its cuts, its code, its exit cuts; `None` when the card or
     /// the code refused.
-    fn record_pass(&self, position: usize, unit: u32, units: u32) -> Option<CommandTape> {
+    fn record_pass(
+        &self,
+        device: &GpuDevice,
+        facts: ImageFacts,
+        position: usize,
+        unit: u32,
+        units: u32,
+    ) -> Option<CommandTape> {
         let pass = self.form.pass_at(position)?;
-        let facts = self.facts();
         let case = self
             .bound
             .case(position, ImagePlan::case_of(pass.kept_places, &facts))?;
-        let device = self.access.enter()?;
         let header = PassHeader {
             pass: t3dd_base::noise::saturated_u32(position),
             queue: QueueRole::Main,
@@ -517,27 +538,20 @@ impl OutputImage {
     /// places; a fault skips its group, and loses the image when the group reaches what leaves
     /// the graph.
     fn gather(&self) -> ExclusiveOutcome {
-        let Some(mut state) = self.state.pop() else {
-            OutputCounts::add(&self.counts.images_lost, 1);
-            return ExclusiveOutcome::EndRun;
-        };
-        let outcome = self.gather_with(&mut state);
-        let _ = self.state.push(state);
-        outcome
+        self.with_state(|state| self.gather_with(state))
+            .unwrap_or_else(|| self.lose())
     }
 
     /// The gathering, its state held.
     fn gather_with(&self, state: &mut ImageState) -> ExclusiveOutcome {
         let Some(mut list) = self.slot.take_for_new_image() else {
-            OutputCounts::add(&self.counts.images_lost, 1);
-            return ExclusiveOutcome::EndRun;
+            return self.lose();
         };
         if let Some(head) = state.head.take()
             && list.push(ImageTape::Recorded(head)).is_err()
         {
             self.slot.put(list);
-            OutputCounts::add(&self.counts.images_lost, 1);
-            return ExclusiveOutcome::EndRun;
+            return self.lose();
         }
         let facts = self.facts();
         let kept_on = self.kept.load(Ordering::Relaxed);
@@ -617,8 +631,7 @@ impl OutputImage {
         }
         self.slot.put(list);
         if lost {
-            OutputCounts::add(&self.counts.images_lost, 1);
-            return ExclusiveOutcome::EndRun;
+            return self.lose();
         }
         ExclusiveOutcome::Continue
     }
@@ -661,8 +674,11 @@ impl FrameTask for RecordPassesTask {
 
     fn run(&self, _ctx: &TaskContext<'_>, blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
         let _zone = t3dd_profiling::cpu_zone!("render_graph.record");
+        // The device entered and the facts read once for the blocks of this worker, not per unit.
+        let device = self.0.access.enter();
+        let facts = self.0.facts();
         for block in blocks {
-            self.0.record(block);
+            self.0.record(block, device.as_deref(), facts);
         }
         Ok(())
     }

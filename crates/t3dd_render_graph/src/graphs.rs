@@ -72,9 +72,7 @@ pub struct ContributionSink {
 impl ContributionSink {
     /// Asks the point of service of the module: a store and a wake, never a wait.
     fn ask(&self) {
-        if let Some(service) = self.service.get() {
-            service.request();
-        }
+        ask_service(&self.service);
     }
 }
 
@@ -215,6 +213,30 @@ struct DeviceArena {
     idle_since: Option<u64>,
 }
 
+impl DeviceArena {
+    /// Puts `heaps` in place of its heaps, which `device` destroys (retired by the card once the
+    /// images that use them ended): the outputs of the device bind again at their next service.
+    fn replace_heaps(
+        &mut self,
+        device: Option<&GpuDevice>,
+        heaps: [Option<(HeapId, u64)>; CLASSES],
+    ) {
+        if let Some(device) = device {
+            for (heap, _) in self.heaps.iter().flatten() {
+                let _ = device.destroy(DeviceObject::Heap(*heap));
+            }
+        }
+        self.heaps = heaps;
+        self.generation += 1;
+    }
+
+    /// Gives its heaps back.
+    fn release_heaps(&mut self) {
+        let access = self.access.clone();
+        self.replace_heaps(access.enter().as_deref(), [None; CLASSES]);
+    }
+}
+
 /// The objects a form made, given back when another replaces it.
 #[derive(Debug, Default)]
 struct Made {
@@ -275,9 +297,19 @@ impl core::fmt::Debug for RenderGraphs {
     }
 }
 
-/// Mixes a word into a key.
-const fn mix(state: u64, value: u64) -> u64 {
-    crate::image::mix(state, value)
+/// The identifier of the output at `slot`, of its generation in `generations`.
+fn id_at(generations: &[u32], slot: usize) -> RenderOutputId {
+    RenderOutputId {
+        slot: t3dd_base::noise::saturated_u32(slot),
+        generation: generations.get(slot).copied().unwrap_or(0),
+    }
+}
+
+/// Asks the point of service of the module, once it is known: a store and a wake, never a wait.
+fn ask_service(service: &OnceLock<ServiceRequester>) {
+    if let Some(service) = service.get() {
+        service.request();
+    }
 }
 
 impl RenderGraphs {
@@ -306,8 +338,7 @@ impl RenderGraphs {
             settings_version: 0,
             said: Vec::new(),
             now_ns: 0,
-            max_units: std::thread::available_parallelism()
-                .map_or(1, |cores| t3dd_base::noise::saturated_u32(cores.get())),
+            max_units: t3dd_base::processing_units_seen().unwrap_or(1),
         }
     }
 
@@ -372,12 +403,10 @@ impl RenderGraphs {
         let mut given = 0u64;
         for arena in &mut self.arenas {
             let mut needed = [0u64; CLASSES];
-            let mut access = None;
             for output in self.outputs.iter().flatten() {
                 if output.desc.access.group() != arena.group {
                     continue;
                 }
-                access = Some(output.desc.access.clone());
                 if let Some(image) = &output.image {
                     for (need, &bytes) in needed.iter_mut().zip(image.form().arena.iter()) {
                         *need = (*need).max(bytes);
@@ -389,13 +418,7 @@ impl RenderGraphs {
             if held <= kept {
                 continue;
             }
-            if let Some(device) = access.as_ref().and_then(ImageAccess::enter) {
-                for (heap, _) in arena.heaps.iter().flatten() {
-                    let _ = device.destroy(DeviceObject::Heap(*heap));
-                }
-            }
-            arena.heaps = [None; CLASSES];
-            arena.generation += 1;
+            arena.release_heaps();
             given += held - kept;
         }
         given
@@ -559,13 +582,7 @@ impl RenderGraphs {
             .enumerate()
             .filter_map(|(slot, output)| {
                 let output = output.as_ref()?;
-                Some((
-                    RenderOutputId {
-                        slot: t3dd_base::noise::saturated_u32(slot),
-                        generation: self.generations.get(slot).copied().unwrap_or(0),
-                    },
-                    output.desc.name,
-                ))
+                Some((id_at(&self.generations, slot), output.desc.name))
             })
     }
 
@@ -615,10 +632,7 @@ impl RenderGraphs {
             let Some(image) = &output.image else {
                 continue;
             };
-            let id = RenderOutputId {
-                slot: t3dd_base::noise::saturated_u32(slot),
-                generation: self.generations.get(slot).copied().unwrap_or(0),
-            };
+            let id = id_at(&self.generations, slot);
             let skipped = image.counts.skipped.load(Ordering::Relaxed);
             if skipped > output.skipped_said {
                 self.said.push(Said::Skipped {
@@ -660,13 +674,7 @@ impl RenderGraphs {
             if now.saturating_sub(since) < after {
                 continue;
             }
-            if let Some(device) = arena.access.enter() {
-                for (heap, _) in arena.heaps.iter().flatten() {
-                    let _ = device.destroy(DeviceObject::Heap(*heap));
-                }
-            }
-            arena.heaps = [None; CLASSES];
-            arena.generation += 1;
+            arena.release_heaps();
             arena.idle_since = None;
             released += 1;
         }
@@ -698,9 +706,7 @@ impl RenderGraphs {
             position,
             off,
         });
-        if let Some(service) = self.service.get() {
-            service.request();
-        }
+        ask_service(&self.service);
     }
 
     /// Opens the regions of the upload ring of the images of every device of an output whose
@@ -731,7 +737,9 @@ impl RenderGraphs {
             crate::output::pack(capacity),
             u64::from(output.desc.images_in_flight),
         ];
-        words.iter().fold(0, |key, &word| mix(key, word))
+        words
+            .iter()
+            .fold(0, |key, &word| crate::image::mix(key, word))
     }
 
     /// Serves the output at `slot`.
@@ -773,10 +781,7 @@ impl RenderGraphs {
         if output.sets.is_empty() {
             return;
         }
-        let id = RenderOutputId {
-            slot: t3dd_base::noise::saturated_u32(slot),
-            generation: self.generations.get(slot).copied().unwrap_or(0),
-        };
+        let id = id_at(&self.generations, slot);
         match self.make(slot, capacity, compiler) {
             Ok(arena_made) => {
                 report.compiled += 1;
@@ -948,11 +953,7 @@ impl RenderGraphs {
                 *place = Some((heap, size));
             }
         }
-        for (heap, _) in arena.heaps.iter().flatten() {
-            let _ = device.destroy(DeviceObject::Heap(*heap));
-        }
-        arena.heaps = heaps;
-        arena.generation += 1;
+        arena.replace_heaps(Some(device), heaps);
         Ok(true)
     }
 
@@ -1067,23 +1068,27 @@ fn give_back(desc: &OutputDesc, made: Made) {
     }
 }
 
+/// The view of `resource`, writable or not, made and noted in `made`: its index.
+fn noted_view(
+    device: &GpuDevice,
+    resource: ViewResource,
+    writable: bool,
+    made: &mut Made,
+) -> Result<BindIndex, t3dd_gpu::GpuError> {
+    let view = device.create_view(&ViewDesc { resource, writable })?;
+    made.objects.push(DeviceObject::View(view));
+    Ok(view.index())
+}
+
 /// The view of the texture `texture`, made and noted.
 fn view_texture(
     device: &GpuDevice,
     texture: t3dd_gpu::TextureId,
     made: &mut Made,
 ) -> Result<CardObject, RenderGraphError> {
-    let view = device
-        .create_view(&ViewDesc {
-            resource: ViewResource::Texture(texture),
-            writable: false,
-        })
+    let index = noted_view(device, ViewResource::Texture(texture), false, made)
         .map_err(|_| RenderGraphError::UnknownResource)?;
-    made.objects.push(DeviceObject::View(view));
-    Ok(CardObject::Texture {
-        texture,
-        index: view.index(),
-    })
+    Ok(CardObject::Texture { texture, index })
 }
 
 /// The view of the buffer `buffer`, made and noted; its bytes unknown to the graph, its range
@@ -1093,16 +1098,11 @@ fn view_buffer(
     buffer: t3dd_gpu::BufferId,
     made: &mut Made,
 ) -> Result<CardObject, RenderGraphError> {
-    let view = device
-        .create_view(&ViewDesc {
-            resource: ViewResource::Buffer(buffer),
-            writable: false,
-        })
+    let index = noted_view(device, ViewResource::Buffer(buffer), false, made)
         .map_err(|_| RenderGraphError::UnknownResource)?;
-    made.objects.push(DeviceObject::View(view));
     Ok(CardObject::Buffer {
         buffer,
-        index: view.index(),
+        index,
         bytes: u64::MAX,
     })
 }
@@ -1141,15 +1141,9 @@ fn make_one(
                 at,
             )?;
             made.objects.push(DeviceObject::Texture(texture));
-            let view = device.create_view(&ViewDesc {
-                resource: ViewResource::Texture(texture),
-                writable: usage.contains(t3dd_gpu::TextureUsage::SHADER_WRITE),
-            })?;
-            made.objects.push(DeviceObject::View(view));
-            Ok(CardObject::Texture {
-                texture,
-                index: view.index(),
-            })
+            let writable = usage.contains(t3dd_gpu::TextureUsage::SHADER_WRITE);
+            let index = noted_view(device, ViewResource::Texture(texture), writable, made)?;
+            Ok(CardObject::Texture { texture, index })
         }
         Some(ResourceShape::Buffer { .. }) | None => {
             let bytes = match shape {
@@ -1171,14 +1165,10 @@ fn make_one(
                 at,
             )?;
             made.objects.push(DeviceObject::Buffer(buffer));
-            let view = device.create_view(&ViewDesc {
-                resource: ViewResource::Buffer(buffer),
-                writable: true,
-            })?;
-            made.objects.push(DeviceObject::View(view));
+            let index = noted_view(device, ViewResource::Buffer(buffer), true, made)?;
             Ok(CardObject::Buffer {
                 buffer,
-                index: view.index(),
+                index,
                 bytes,
             })
         }

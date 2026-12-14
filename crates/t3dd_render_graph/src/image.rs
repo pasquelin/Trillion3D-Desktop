@@ -173,11 +173,7 @@ impl ImagePlan {
     /// The case a pass of `places` places of kept tapes takes at the image `facts`: the case of
     /// the image in flight, or the layer of the histories; one place, the first.
     pub fn case_of(places: u32, facts: &ImageFacts) -> u32 {
-        if places > 1 {
-            facts.case.max(facts.layer) % places
-        } else {
-            0
-        }
+        facts.case.max(facts.layer) % places.max(1)
     }
 
     /// The place of the kept tape of the unit `unit` of the pass at `position` for the image

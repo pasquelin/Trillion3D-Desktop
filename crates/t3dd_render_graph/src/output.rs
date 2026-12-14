@@ -5,12 +5,10 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::NameKey;
+use t3dd_base::{NameKey, PERMILLE};
 use t3dd_gpu::{EXTENT_AXES, ImageAccess};
 use t3dd_tasks::NodeSpec;
 
-/// Fixed (math): a thousand, the unit of the fractions in thousandths.
-const PERMILLE: u64 = 1_000;
 /// Fixed (math): the sides of an image a guard band enlarges: one on each side of each axis.
 const SIDES: u64 = 2;
 
