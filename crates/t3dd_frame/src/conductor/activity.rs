@@ -1001,7 +1001,11 @@ fn holders_full(stage: OutputId, bound: usize) -> FrameError {
         codes::ACTIVITY_HOLDERS_FULL,
         message!("every place of activity of the output stage {output} is taken ({bound}): the module asks an image at each image it prepares instead",
                  output = stage.to_raw(), bound = bound;
-                 hint = "read the holders, or raise frame.output.activity_holders_max"; hint_command = "frame.output.activity.list"),
+                 hint = t3dd_base::joined_text!(
+                     "read the holders, or raise ",
+                     OutputBoardSettings::ACTIVITY_HOLDERS_MAX_NAME
+                 );
+                 hint_command = "frame.output.activity.list"),
     )
 }
 
@@ -1145,7 +1149,10 @@ impl OutputActivity {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                "frame.activity_holders_full: every place of activity of the output stage {} is taken ({}); the module {} draws by its requests",
+                t3dd_base::joined_text!(
+                    codes::ACTIVITY_HOLDERS_FULL.as_str(),
+                    ": every place of activity of the output stage {} is taken ({}); the module {} draws by its requests"
+                ),
                 self.stage,
                 activity.places.len(),
                 text_of(self.module)

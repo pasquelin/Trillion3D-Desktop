@@ -341,7 +341,9 @@ impl std::error::Error for EngineError {}
 
 /// Makes an `ErrorMessage::Encoded`: a checked static template and its values, encoded
 /// without allocation. Each value is named, and the text marks it `{name}`; a hint and a
-/// command to call may follow.
+/// command to call may follow. The text, the hint and the command are constant `&'static str`:
+/// written whole, or joined from constants (`joined_text!`, to cite a declared name by its
+/// constant); the hint is checked at compile time either way.
 ///
 /// ```
 /// use t3dd_base::{EngineError, error_code, message};
@@ -368,6 +370,20 @@ impl std::error::Error for EngineError {}
 /// let _ = t3dd_base::message!("retry in {retry_after_ms} ms");
 /// ```
 ///
+/// So is a mark of a hint joined from constants that names no value:
+///
+/// ```compile_fail
+/// const NAME: &str = "window.max";
+/// let _ = t3dd_base::message!("full"; hint = t3dd_base::joined_text!("raise ", NAME, " to {more}"));
+/// ```
+///
+/// And a hint that is not a constant:
+///
+/// ```compile_fail
+/// let hint = String::from("raise window.max");
+/// let _ = t3dd_base::message!("full"; hint = hint.as_str());
+/// ```
+///
 /// So is a name given twice:
 ///
 /// ```compile_fail
@@ -384,7 +400,7 @@ impl std::error::Error for EngineError {}
 /// ```
 #[macro_export]
 macro_rules! message {
-    ($text:literal $(, $name:ident = $value:expr)* $(; hint = $hint:literal)? $(; hint_command = $command:literal)?) => {{
+    ($text:expr $(, $name:ident = $value:expr)* $(; hint = $hint:expr)? $(; hint_command = $command:expr)?) => {{
         static TEMPLATE: $crate::MessageTemplate = $crate::MessageTemplate::checked(
             $text,
             &[$(::core::stringify!($name)),*],
@@ -397,14 +413,15 @@ macro_rules! message {
     }};
 }
 
-/// For `message!`: an optional static text, `None` when absent.
+/// For `message!`: an optional constant text, `None` when absent: written whole, or joined from
+/// constants (`joined_text!`).
 #[doc(hidden)]
 #[macro_export]
 macro_rules! message_optional_text {
     () => {
         ::core::option::Option::None
     };
-    ($text:literal) => {
+    ($text:expr) => {
         ::core::option::Option::Some($text)
     };
 }
@@ -433,6 +450,22 @@ mod tests {
             "{} bytes",
             size_of::<FieldPath>()
         );
+    }
+
+    #[test]
+    fn a_hint_joined_from_constants_is_the_hint_written_whole() -> Outcome {
+        const NAME: &str = "window.max";
+        const COMMAND: &str = "window.list";
+        let error = EngineError::new(
+            codes::TEXT_INVALID,
+            crate::message!("{count} windows", count = 3_u32;
+                hint = crate::joined_text!("raise ", NAME, " past {count}"); hint_command = COMMAND),
+        );
+        let mut hint = String::new();
+        error.message.write_hint(&NoNames, &mut hint)?;
+        assert_eq!(hint, "raise window.max past 3");
+        assert_eq!(error.message.template().hint_command, Some("window.list"));
+        Ok(())
     }
 
     #[test]

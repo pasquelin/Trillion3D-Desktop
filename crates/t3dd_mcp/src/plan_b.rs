@@ -145,7 +145,10 @@ pub(crate) fn read_bounded(
 pub(crate) fn too_long() -> Line {
     let error = RpcError::new(
         INVALID_REQUEST,
-        "this message is longer than mcp.max_message_bytes",
+        t3dd_base::joined_text!(
+            "this message is longer than ",
+            crate::McpSettings::MAX_MESSAGE_BYTES_NAME
+        ),
     );
     Line::Bytes(answer_error(&Value::Null, &error))
 }

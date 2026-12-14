@@ -1223,7 +1223,11 @@ impl Endpoint {
                         &mut refusal,
                         None,
                         command_codes::BUSY.as_str(),
-                        "every place of link.max_connections is taken; call again later",
+                        t3dd_base::joined_text!(
+                            "every place of ",
+                            LinkSettings::MAX_CONNECTIONS_NAME,
+                            " is taken; call again later"
+                        ),
                     );
                     // A new socket takes a few tens of bytes at once; whatever it does not take
                     // is lost with the connection, which a client reads as a refusal anyway.
@@ -1599,7 +1603,10 @@ impl Endpoint {
         let (code, why) = match fault {
             WireFault::TooLarge { .. } if !greeted => (
                 command_codes::LIMIT_EXCEEDED,
-                "the first message is longer than link.greeting_max_bytes",
+                t3dd_base::joined_text!(
+                    "the first message is longer than ",
+                    LinkSettings::GREETING_MAX_BYTES_NAME
+                ),
             ),
             WireFault::TooLarge { .. } => (command_codes::LIMIT_EXCEEDED, fault.why()),
             _ => (command_codes::INVALID_ARGUMENTS, fault.why()),

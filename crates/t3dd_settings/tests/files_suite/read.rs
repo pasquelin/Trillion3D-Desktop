@@ -169,7 +169,11 @@ fn player_file_depth_within_schema() {
     };
     let (parsed, _) = player_within(&nested(1), &index, &small);
     assert_eq!(parsed.errors.len(), 1);
-    assert!(parsed.errors[0].message.contains("setting.file_max_bytes"));
+    assert!(
+        parsed.errors[0]
+            .message
+            .contains(t3dd_settings::commands::FileSettings::FILE_MAX_BYTES_NAME)
+    );
 }
 
 #[test]

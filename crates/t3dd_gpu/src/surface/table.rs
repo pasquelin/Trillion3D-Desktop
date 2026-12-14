@@ -335,7 +335,7 @@ impl SurfaceTable {
         self.free.pop().ok_or(GpuError::TableFull {
             table: "surfaces",
             capacity: self.capacity(),
-            setting: "gpu.surface.max",
+            setting: crate::GpuSurfaceSettings::MAX_NAME,
         })
     }
 

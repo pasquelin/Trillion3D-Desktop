@@ -23,9 +23,6 @@ use crate::module::GPU_CHANNEL;
 pub(crate) use set::RereadResult;
 pub(crate) use set::SET;
 
-/// Fixed (format): the name of the module, as the host of the modules knows it.
-pub(crate) const MODULE_NAME: &str = "gpu";
-
 /// The status of a module that has no state in the world: blocked, as the board of the modules
 /// says, missing what it names, and where the verdict of each adapter is read; else the
 /// refusal of the other commands (`refusal_for`).
@@ -70,12 +67,12 @@ fn refusal_for(state: Option<ModuleState>, missing: CommandError) -> CommandErro
         Some(ModuleState::Blocked { .. }) => refusal_with(
             t3dd_command::codes::UNAVAILABLE,
             &BLOCKED_ANSWER,
-            &[&MODULE_NAME, &GPU_CHANNEL],
+            &[&crate::MODULE_NAME.0, &GPU_CHANNEL],
         ),
         Some(ModuleState::Off) => refusal_with(
             t3dd_command::codes::MODULE_OFF,
             &OFF_ANSWER,
-            &[&MODULE_NAME],
+            &[&crate::MODULE_NAME.0],
         ),
         _ => missing,
     }
@@ -106,7 +103,7 @@ fn refusal_with(
 /// The state of the module, as the board of the modules says it.
 fn module_state(registry: &Registry) -> Option<ModuleState> {
     t3dd_command::published::<Arc<ModuleBoard>>(registry)
-        .and_then(|board| board.state_of(MODULE_NAME))
+        .and_then(|board| board.state_of(crate::MODULE_NAME.0))
 }
 
 /// The error of a capability that the table of paths does not name.
@@ -125,7 +122,7 @@ fn unknown_capability(name: &str) -> CommandError {
 // would say only how to switch it on, while each of them, finding no state, says where a
 // switch-on that failed is (`refusal_for`); none acts without the state, which only a module on
 // installs.
-#[t3dd_command::command_set(module = "gpu")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,

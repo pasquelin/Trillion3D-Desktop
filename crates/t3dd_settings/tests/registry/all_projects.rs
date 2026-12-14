@@ -450,14 +450,17 @@ fn the_reading_bounds_never_come_from_the_all_projects_file() {
         &probe,
         FileLayer::AllProjects,
         GLOBAL,
-        &[("setting.file_max_bytes", SettingValue::Unsigned(1 << 20))],
+        &[(
+            t3dd_settings::commands::FileSettings::FILE_MAX_BYTES_NAME,
+            SettingValue::Unsigned(1 << 20),
+        )],
     );
     let before = t3dd_settings::value_before_freeze(
         &probe,
         core::slice::from_ref(&global),
         &[],
         &FactSet::new(),
-        "setting.file_max_bytes",
+        t3dd_settings::commands::FileSettings::FILE_MAX_BYTES_NAME,
     );
     assert_eq!(
         before,

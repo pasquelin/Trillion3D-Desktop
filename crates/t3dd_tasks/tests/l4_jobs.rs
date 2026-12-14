@@ -977,7 +977,7 @@ fn a_setting_outside_its_range_is_refused_with_it() {
     assert_eq!(
         refused,
         Err(TaskError::SettingOutOfRange {
-            setting: "task.job_slots",
+            setting: TaskSettings::JOB_SLOTS_NAME,
             value: SettingNumber::Whole(u64::from(below)),
             lowest: SettingNumber::Whole(u64::from(*range.start())),
             highest: SettingNumber::Whole(u64::from(*range.end())),

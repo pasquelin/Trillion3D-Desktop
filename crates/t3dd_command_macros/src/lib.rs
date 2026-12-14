@@ -44,6 +44,10 @@
 //! }
 //! ```
 //!
+//! The module is its name written, `module = "frame"`, or the path of the `ModuleName` that
+//! declares it, `module = crate::MODULE_NAME`, so that a module whose name is declared writes
+//! it once.
+//!
 //! # What it writes
 //!
 //! | Item | What it is |

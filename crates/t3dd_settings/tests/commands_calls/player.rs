@@ -400,8 +400,10 @@ fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
     let text = host.file(&player_file()?).ok_or("the player's file")?;
     assert!(text.contains("\"calls.count\": 5"), "{text}");
     // The unreadable bytes kept beside it, under the suffix of the setting.
-    let suffix: String =
-        serde_json::from_str(&value(&mut host, "setting.unreadable_user_file_suffix")?)?;
+    let suffix: String = serde_json::from_str(&value(
+        &mut host,
+        t3dd_settings::commands::FileSettings::UNREADABLE_USER_FILE_SUFFIX_NAME,
+    )?)?;
     let stem = format!("player/settings.json{suffix}");
     let aside = host
         .storage

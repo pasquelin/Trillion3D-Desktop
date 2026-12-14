@@ -170,7 +170,11 @@ fn unavailable(method: WaitMethod) -> FrameError {
         WAIT_METHOD_UNAVAILABLE,
         message!("the wait method {method} does not exist on {os}",
                  method = name, os = std::env::consts::OS;
-                 hint = "write another frame.wait.method, or remove it to take the rule of the platform";
+                 hint = t3dd_base::joined_text!(
+                     "write another ",
+                     FrameWaitSettings::METHOD_NAME,
+                     ", or remove it to take the rule of the platform"
+                 );
                  hint_command = "setting.describe"),
     )
 }

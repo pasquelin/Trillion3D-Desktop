@@ -586,9 +586,21 @@ mod tests {
         let all = hits_of("page", &[]);
         assert!(all > 1, "{all}");
         // The page of the search is its own setting...
-        assert_eq!(hits_of("page", &[("setting.search_page_size", 1)]), 1);
+        assert_eq!(
+            hits_of(
+                "page",
+                &[(crate::commands::FileSettings::SEARCH_PAGE_SIZE_NAME, 1)]
+            ),
+            1
+        );
         // ... never that of the list.
-        assert_eq!(hits_of("page", &[("setting.list_page_size", 1)]), all);
+        assert_eq!(
+            hits_of(
+                "page",
+                &[(crate::commands::FileSettings::LIST_PAGE_SIZE_NAME, 1)]
+            ),
+            all
+        );
     }
 
     /// A set whose default lies out of its bounds, which only the coverage refuses.

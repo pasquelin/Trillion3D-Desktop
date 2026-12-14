@@ -15,9 +15,19 @@ use t3dd_settings::fact_names::{
 };
 use t3dd_settings::{CpuLevel, FactSet, FactValue};
 use t3dd_topology::{
-    CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription,
+    CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription, TopologyFact,
 };
 use t3dd_user_folders::UserFolders;
+
+// The names `t3dd_topology`, below the settings, gives the facts it reads and says absent,
+// beside the names of their declarations: the energy of the machine is matched by them.
+t3dd_base::named_below! {
+    CPU_LEVELS => TopologyFact::Levels.name(),
+    CPU_ALLOWED_UNITS => TopologyFact::AllowedMask.name(),
+    CPU_QUOTA => TopologyFact::Quota.name(),
+    POWER_LOW_POWER_MODE => TopologyFact::LowPowerMode.name(),
+    POWER_THERMAL_STATE => TopologyFact::ThermalState.name(),
+}
 
 /// The resolution of the monotonic clock: the smaller of two steps of the clock seen one
 /// after the other, each read from one change of its value to the next.

@@ -848,7 +848,7 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
     let set = |host: &mut Host, value: &str| {
         host.run(
             "setting.set",
-            &serde_json::json!({"name": "setting.schema_path", "value": value}).to_string(),
+            &serde_json::json!({"name": t3dd_settings::commands::FileSettings::SCHEMA_PATH_NAME, "value": value}).to_string(),
         )
     };
     let empty = set(&mut host, "");

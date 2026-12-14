@@ -41,6 +41,7 @@ use crate::grammar::{PROGRESS_PAIRS, check_command_name, domain_of, is_tool_doma
 use crate::ids::{InvocationId, JobId, SourceId};
 use crate::registry::{Registry, ServiceWaker};
 use crate::search::MoreDocuments;
+use crate::settings::names;
 
 /// The marker of the option, kept in the program that takes it (`core::hint::black_box`) and
 /// never in one that does not: what proves a shipped game holds nothing of the federation.
@@ -1155,6 +1156,15 @@ impl Registry {
         Some((carrier_of(held.effect, held.admin), name))
     }
 
+    /// The name of the provider that inscribes `name` today, whatever its domain
+    /// (docs/design/commandes.md, amendment 94 point 9 (b)): what a line recorded from another
+    /// provider is refused for.
+    pub(crate) fn federated_holder(&self, name: &str) -> Option<&'static str> {
+        let (today, rank) = self.find_federated(name)?;
+        let provider = today.commands.get(rank)?.provider;
+        Some(self.federation.get()?.provider(provider)?.name)
+    }
+
     /// The federated names of this registry, with their generations and their entries: what the
     /// registry that replaces it keeps (`RegistryBuilder::after`).
     pub(crate) fn federated_names(&self) -> Vec<NameBefore> {
@@ -1326,8 +1336,10 @@ impl Registry {
         }
     }
 
-    /// The name of the provider of the federated command `id`.
-    fn provider_of(&self, id: CommandId) -> Option<&'static str> {
+    /// The name of the provider of the federated command `id`, whatever its generation: what
+    /// a line of an export names in `provider` (docs/design/commandes.md, amendment 94 point 6
+    /// (e)).
+    pub(crate) fn provider_of(&self, id: CommandId) -> Option<&'static str> {
         let rank = self.federated_rank(id)?;
         let federation = self.federation.get()?;
         let provider = federation.held(rank)?.provider;
@@ -1757,7 +1769,7 @@ fn table_full(provider: &str, new: usize, federation: &Federation, used: usize) 
         vec![
             (
                 SETTING_DETAIL,
-                BuiltDetail::Text(COMMANDS_MAX_SETTING.to_owned()),
+                BuiltDetail::Text(names::COMMAND_PROVIDER_COMMANDS_MAX.to_owned()),
             ),
             (
                 VALUE_DETAIL,
@@ -1916,10 +1928,6 @@ const SETTING_DETAIL: &str = "setting";
 const VALUE_DETAIL: &str = "value";
 /// Fixed (format): the detail that says what a call cancelled wrote.
 const WRITTEN_DETAIL: &str = "written";
-/// The setting of the bytes read of an output.
-const READ_BYTES_MAX_SETTING: &str = "command.provider.read_bytes_max";
-/// The setting of the places of the table of the federated names.
-const COMMANDS_MAX_SETTING: &str = "command.provider.commands_max";
 
 /// An error with a built text and its details.
 fn refused_with(
@@ -1958,13 +1966,14 @@ fn too_large(provider: &str, bytes: usize, most: u64) -> CommandError {
     refused_with(
         codes::LIMIT_EXCEEDED,
         format!(
-            "the output of the provider {provider} passes {most} bytes (`{READ_BYTES_MAX_SETTING}`)"
+            "the output of the provider {provider} passes {most} bytes (`{setting}`)",
+            setting = names::COMMAND_PROVIDER_READ_BYTES_MAX
         ),
         vec![
             (PROVIDER_DETAIL, BuiltDetail::Text(provider.to_owned())),
             (
                 SETTING_DETAIL,
-                BuiltDetail::Text(READ_BYTES_MAX_SETTING.to_owned()),
+                BuiltDetail::Text(names::COMMAND_PROVIDER_READ_BYTES_MAX.to_owned()),
             ),
             (VALUE_DETAIL, BuiltDetail::Unsigned(most)),
             (
@@ -2378,6 +2387,16 @@ mod declared {
             ..Plan::default()
         })
     }
+
+    // The refusal of a line of a provider names this command by the name of `commands.rs`: the
+    // declaration below carries the same, or the crate does not build.
+    const _: () = assert!(
+        t3dd_base::same_text(
+            ProviderListCommand::REF.name.as_bytes(),
+            crate::commands::PROVIDER_LIST.as_bytes(),
+        ),
+        "the name of command.provider.list differs from that of commands.rs",
+    );
 
     /// List the providers outside the host, their state, their generation and their last error.
     #[command(

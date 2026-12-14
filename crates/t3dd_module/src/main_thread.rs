@@ -7,9 +7,13 @@
 
 use std::sync::{Arc, OnceLock};
 
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, ModuleName};
 
 use crate::codes;
+
+/// Fixed (format): the module that runs the loop of the system's events, whose loop takes the
+/// main thread: the name its crate declares it under and the one the facade looks for.
+pub const MAIN_THREAD_MODULE: ModuleName = ModuleName("window");
 
 /// A loop a module gives the main thread to: the loop of the system's events.
 ///

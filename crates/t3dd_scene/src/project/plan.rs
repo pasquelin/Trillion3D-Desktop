@@ -26,7 +26,7 @@ use t3dd_reflect::Reflect;
 
 use crate::compose::{CompositionSources, Resolution, ValueScratch};
 use crate::format::EntityIds;
-use crate::project::error::ProjectionError;
+use crate::project::error::{ProjectionError, codes};
 use crate::project::map::ProjectionMap;
 use crate::settings::StableIds;
 
@@ -260,7 +260,10 @@ impl ProjectionPlan {
             t3dd_journal::journal!(
                 warn,
                 "scene",
-                "scene.component_not_projected: {} components left out of the projection: of a type without a starting value, or of a type of link",
+                t3dd_base::joined_text!(
+                    codes::COMPONENT_NOT_PROJECTED.as_str(),
+                    ": {} components left out of the projection: of a type without a starting value, or of a type of link"
+                ),
                 self.excluded
             );
         }

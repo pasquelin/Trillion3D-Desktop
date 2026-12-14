@@ -12,6 +12,12 @@ use t3dd_gpu::PresentMode;
 use t3dd_settings::{SettingType, SettingValue};
 use t3dd_tasks::DedicatedClass;
 
+// The name the device of the GPU gives the most windows, which it reads without seeing the
+// module `window` that declares it, beside the name of that declaration.
+t3dd_base::named_below! {
+    t3dd_platform::settings::WindowBaseSettings::MAX_NAME => t3dd_gpu::WINDOW_MAX,
+}
+
 /// The rank of `class` among the choices of `present.thread_class`, as a setting writes it: what
 /// an atomic word of the module and of its threads holds.
 pub(crate) fn class_rank(class: DedicatedClass) -> u16 {

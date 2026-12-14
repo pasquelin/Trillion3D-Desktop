@@ -21,8 +21,8 @@ use t3dd_settings::{
     PROJECT_FILE, ParsedSettingsFile, RegistrySettings, SettingKey, codes,
 };
 
-use super::arguments::PROJECT_SETTING;
 use super::error::{self, EngineError};
+use crate::settings::foundation::EngineSettings;
 
 /// The storage of a host: the one choice of the backend of its files, made here. The same
 /// choice serves the files read before the freeze and the registry of commands after it, each
@@ -287,9 +287,9 @@ impl Reader<'_> {
                 )),
             }
         }
-        if let Lookup::Found { key, .. } = self.index.lookup(PROJECT_SETTING) {
+        if let Lookup::Found { key, .. } = self.index.lookup(EngineSettings::PROJECT_DIR_NAME) {
             for parsed in &mut out.parsed[first..] {
-                refuse_lines_of(parsed, key, PROJECT_SETTING);
+                refuse_lines_of(parsed, key, EngineSettings::PROJECT_DIR_NAME);
             }
         }
     }

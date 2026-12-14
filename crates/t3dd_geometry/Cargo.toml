@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_geometry"
-description = "Meshlet building and geometry processing."
+description = "Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,24 @@ publish.workspace = true
 chantier = "P3"
 couche = 3
 design = "docs/design/renderer.md"
+# A library without a module, and no key `kind` (renderer.md §3.2, amendment 1): no command, no
+# setting, no state; whoever calls it (the renderer, the cooking of P4) gives its parameters, with
+# their settings at home.
+# Shown by the interface: the bounds of a built mesh are boxes and spheres of the maths
+# (t3dd_math); its errors give their stable codes (t3dd_base); its arrays are `Pod`, cast to
+# bytes for the upload (bytemuck).
+public-deps = ["t3dd_math", "t3dd_base", "bytemuck"]
+
+# The maths come from the foundation (t3dd_math), the error codes from t3dd_base, the plain
+# arrays ready to upload from bytemuck (renderer.md §10).
+[dependencies]
+t3dd_math = { path = "../t3dd_math" }
+t3dd_base = { path = "../t3dd_base" }
+bytemuck = { workspace = true }
+
+# For the tests only: the check that the codes of the domain `geometry` are distinct.
+[dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 
 [lints]
 workspace = true

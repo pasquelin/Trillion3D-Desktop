@@ -43,6 +43,10 @@ initial-state = { development = "on", shipped = "on" }
 # tests) holds none of it, the counts of the text laid out and of the walks included.
 [features]
 test-support = []
+# The aids the self-test of the editor reads (where the value of an axis of a vector lies), turned
+# on by the feature `self-test` of the editor alone (docs/design/editeur.md, amendment 21): never
+# in a build shipped.
+self-test = []
 
 [dependencies]
 parley = { workspace = true }

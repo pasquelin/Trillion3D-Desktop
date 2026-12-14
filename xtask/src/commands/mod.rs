@@ -37,6 +37,7 @@ mod settings;
 mod settings_coverage;
 mod shipped_build;
 mod skeleton;
+mod test_shaders;
 #[cfg(test)]
 mod tests;
 
@@ -91,6 +92,7 @@ pub static SETS: &[&CommandSet] = &[
     &settings_coverage::commands::SET,
     &shipped_build::commands::SET,
     &skeleton::commands::SET,
+    &test_shaders::commands::SET,
     &events::topics::SET,
 ];
 

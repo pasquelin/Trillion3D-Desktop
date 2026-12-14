@@ -168,39 +168,42 @@ mod tests {
         let registry = registry_of_sets(HostKind::Tool, &sets, FactSet::new(), None)?;
         let defaults = SceneLoadSettingSets::default();
         assert_eq!(
-            value(&registry, "scene.load.reserve_chunk"),
+            value(&registry, SceneLoadSettings::RESERVE_CHUNK_NAME),
             Some(SettingValue::Unsigned(u64::from(
                 defaults.load.reserve_chunk
             )))
         );
         assert_eq!(
-            value(&registry, "scene.load.max_reported_errors"),
+            value(&registry, SceneLoadSettings::MAX_REPORTED_ERRORS_NAME),
             Some(SettingValue::Unsigned(u64::from(
                 defaults.load.max_reported_errors
             )))
         );
         assert_eq!(
-            value(&registry, "scene.load.memory_margin_fraction"),
+            value(&registry, SceneLoadSettings::MEMORY_MARGIN_FRACTION_NAME),
             Some(SettingValue::Float(defaults.load.memory_margin_fraction))
         );
         // The factor of the reading the bench measured (Q-SC3): 1.04 times the text.
         assert_eq!(
-            value(&registry, "scene.load.read_peak_ratio"),
+            value(&registry, SceneLoadSettings::READ_PEAK_RATIO_NAME),
             Some(SettingValue::Float(1.04))
         );
         assert_eq!(defaults.load.read_peak_ratio, 1.04);
         for name in [
-            "scene.load.reveal",
-            "scene.load.resume",
-            "scene.load.on_error",
-            "scene.play.stable_ids",
+            SceneLoadSettings::REVEAL_NAME,
+            SceneLoadSettings::RESUME_NAME,
+            SceneLoadSettings::ON_ERROR_NAME,
+            ScenePlaySettings::STABLE_IDS_NAME,
         ] {
             assert!(value(&registry, name).is_some(), "{name}");
         }
-        let given = [("scene.load.reserve_chunk", SettingValue::Unsigned(128))];
+        let given = [(
+            SceneLoadSettings::RESERVE_CHUNK_NAME,
+            SettingValue::Unsigned(128),
+        )];
         let registry = registry_of_sets(HostKind::Tool, &sets, FactSet::new(), Some(&given))?;
         assert_eq!(
-            value(&registry, "scene.load.reserve_chunk"),
+            value(&registry, SceneLoadSettings::RESERVE_CHUNK_NAME),
             Some(SettingValue::Unsigned(128))
         );
         Ok(())

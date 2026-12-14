@@ -55,6 +55,7 @@ use std::time::{Duration, Instant};
 
 use t3dd_base::NanoDuration;
 use t3dd_collections::{BoundedQueue, RankStock};
+use t3dd_math::half::to_half;
 
 use crate::backend::objects::{
     CreateRequest, NativeQueue, NativeSlot, NativeWait, NotYet, Released,
@@ -721,7 +722,7 @@ fn clear_texel(format: TextureFormat, colour: [f32; CHANNELS]) -> ([u8; MAX_TEXE
         TextureFormat::Bgra8Unorm => put(&[b, g, r, a].map(unorm)),
         TextureFormat::Rgba16Float => {
             for channel in colour {
-                put(&half_bits(channel).to_le_bytes());
+                put(&to_half(channel).to_le_bytes());
             }
         }
         TextureFormat::Rgba32Float => {
@@ -732,63 +733,6 @@ fn clear_texel(format: TextureFormat, colour: [f32; CHANNELS]) -> ([u8; MAX_TEXE
         TextureFormat::R32Float | TextureFormat::Depth32Float => put(&r.to_le_bytes()),
     }
     (texel, at)
-}
-
-/// Fixed (format): the bits of the mantissa of a float of 32 bits.
-const F32_MANTISSA_BITS: u32 = f32::MANTISSA_DIGITS - 1;
-/// Fixed (format): the bias of the exponent of a float of 32 bits.
-const F32_EXPONENT_BIAS: i32 = f32::MAX_EXP - 1;
-/// Fixed (format): the bits of the exponent of a float of 32 bits, all set.
-const F32_EXPONENT_MASK: u32 = 0xff;
-/// Fixed (format): the bits of the mantissa of a float of 16 bits.
-const F16_MANTISSA_BITS: u32 = 10;
-/// Fixed (format): the bias of the exponent of a float of 16 bits.
-const F16_EXPONENT_BIAS: i32 = 15;
-/// Fixed (format): the exponent of an infinity or a NaN of 16 bits, all its bits set.
-const F16_EXPONENT_FULL: u16 = 0x1f;
-
-/// `value` shifted right by `shift` bits (1 to 31), rounded to the nearest, to even at a tie.
-fn shifted_to_nearest(value: u32, shift: u32) -> u32 {
-    let kept = value >> shift;
-    let rest = value & ((1 << shift) - 1);
-    let tie = 1 << (shift - 1);
-    if rest > tie || (rest == tie && kept & 1 != 0) {
-        kept + 1
-    } else {
-        kept
-    }
-}
-
-/// The bits of `value` as a float of 16 bits, rounded to the nearest, to even at a tie, as a
-/// card converts; past its range, the infinity of its sign.
-fn half_bits(value: f32) -> u16 {
-    let bits = value.to_bits();
-    // The sign moves from the top bit of 32 to the top bit of 16.
-    let sign = (bits >> (u32::BITS - u16::BITS)) as u16 & (1 << (u16::BITS - 1));
-    let exponent = ((bits >> F32_MANTISSA_BITS) & F32_EXPONENT_MASK) as i32 - F32_EXPONENT_BIAS
-        + F16_EXPONENT_BIAS;
-    let mantissa = bits & ((1 << F32_MANTISSA_BITS) - 1);
-    let full = F16_EXPONENT_FULL << F16_MANTISSA_BITS;
-    if value.is_nan() {
-        // The quiet NaN: the top bit of the mantissa set.
-        return sign | full | 1 << (F16_MANTISSA_BITS - 1);
-    }
-    if exponent >= i32::from(F16_EXPONENT_FULL) {
-        return sign | full;
-    }
-    // The bits of the mantissa a float of 16 bits drops.
-    let dropped = F32_MANTISSA_BITS - F16_MANTISSA_BITS;
-    if exponent <= 0 {
-        // Too small for a normal number: a subnormal, its implicit bit shifted in, or zero; a
-        // carry gives the smallest normal number.
-        let shift = (dropped as i32 + 1 - exponent).min(u32::BITS as i32 - 1) as u32;
-        let shifted = shifted_to_nearest(mantissa | 1 << F32_MANTISSA_BITS, shift);
-        return sign | shifted as u16;
-    }
-    // The exponent and the mantissa rounded together: a carry moves the exponent, and past
-    // the largest number gives the infinity (the exponent below its full value here).
-    let rounded = shifted_to_nearest((exponent as u32) << F32_MANTISSA_BITS | mantissa, dropped);
-    sign | rounded as u16
 }
 
 /// The part of a device of the reference backend that executes: its shapes, the contents of
@@ -1297,8 +1241,8 @@ impl ReferenceExecution {
                 table: "batch cases of a native queue",
                 capacity: free.count,
                 setting: match kind {
-                    BatchKind::Background => "gpu.pools.max_per_queue",
-                    BatchKind::Image => crate::settings::memory::IMAGES_IN_FLIGHT_SETTING,
+                    BatchKind::Background => crate::GpuPoolSettings::MAX_PER_QUEUE_NAME,
+                    BatchKind::Image => crate::GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
                 },
             })?;
             let mut held = self.case(case).ok_or(GpuError::OutOfBounds {
@@ -2563,7 +2507,7 @@ impl SubmitBackend for ReferenceDevice {
         let case = execution.kept_free.pop().ok_or(GpuError::TableFull {
             table: "kept forms",
             capacity: t3dd_base::noise::saturated_u32(execution.kept.len()),
-            setting: "gpu.kept.max_tapes",
+            setting: crate::GpuKeptSettings::MAX_TAPES_NAME,
         })?;
         let Some(mut held) = execution.kept_case(case) else {
             return Err(GpuError::OutOfBounds {

@@ -62,8 +62,9 @@
 //! of the role `derived`: asserted on the type where it is written, by the rule the building of the
 //! system reads too (`SystemClasses::reach_refusal`). The name of a family is a name key
 //! (`base.name_key_invalid`). `passes` names the key of the setting that gives the count of nodes
-//! the system is compiled in: never on an exclusive system nor a member of a family
-//! (`ecs.passes_refused`), the setting judged when the graph is compiled. The body of a system
+//! the system is compiled in, written or as the path of the constant that declares it
+//! (`passes = EcsSpatialSettings::DEPTH_PASSES_NAME`): never on an exclusive system nor a member
+//! of a family (`ecs.passes_refused`), the setting judged when the graph is compiled. The body of a system
 //! `predicted` calls no function of the closed list of the maths of the platform (`sin`, `cos`,
 //! `exp`, `ln`, `powf`, `mul_add`…): the message names the one of `t3dd_math` to call. What the
 //! functions it calls do is not read.

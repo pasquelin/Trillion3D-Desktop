@@ -341,6 +341,7 @@ impl Ui {
 
     /// Where the first control the engine has not yet is drawn, if one is, where nothing lies
     /// over its middle.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn first_inert(&self) -> Option<Rect> {
         self.under
             .iter()

@@ -114,7 +114,10 @@ defaults and bounds included, is generated from the registry of the settings, an
 shows them with the others.
 
 A system of your own may be compiled in several passes of a step, the count read in a
-setting: `#[system(passes = "my_module.passes")]`. That setting must be an integer with bounds
+setting: `#[system(passes = "my_module.passes")]`, or, to write the name once, the path of the
+constant its declaration writes: `#[system(passes = MySettings::PASSES_NAME)]` (the engine's
+propagation does so, `passes = EcsSpatialSettings::DEPTH_PASSES_NAME`). That setting must be an
+integer with bounds
 that takes effect when the graph of the step is compiled again
 (`takes_effect = reload(resource("step_graph"), …)`, or a reload of its module or of the
 host); any other is refused with `ecs.passes_refused`, which says why.
