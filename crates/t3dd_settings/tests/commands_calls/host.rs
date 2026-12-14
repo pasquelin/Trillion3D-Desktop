@@ -463,7 +463,34 @@ pub struct PickSettings {
 pub use t3dd_settings::test_support::project_path;
 
 /// The file of the project, as `root:path`: how the commands name it.
-pub const PROJECT_PATH: &str = t3dd_base::joined_text!("project:", t3dd_settings::PROJECT_FILE);
+pub fn project_file_text() -> String {
+    project_path(t3dd_settings::PROJECT_FILE).to_text()
+}
+
+/// The platform file `name` of the project, as `root:path`.
+pub fn platform_file_text(name: &str) -> String {
+    let relative = format!(
+        "{}/{name}{}",
+        t3dd_settings::PLATFORMS_FOLDER,
+        t3dd_settings::AUTHOR_EXTENSION
+    );
+    project_path(&relative).to_text()
+}
+
+/// The file of profiles `name` of the project, as `root:path`.
+pub fn profiles_file_text(name: &str) -> String {
+    let relative = format!(
+        "{}/{name}{}",
+        t3dd_settings::PROFILES_FOLDER,
+        t3dd_settings::AUTHOR_EXTENSION
+    );
+    project_path(&relative).to_text()
+}
+
+/// The arguments of a command that names one file: `{"path": path}`.
+pub fn path_args(path: &str) -> String {
+    serde_json::json!({ "path": path }).to_string()
+}
 
 /// A world of the main track: what its boundary reads.
 pub type MainWorld = ResourceList;

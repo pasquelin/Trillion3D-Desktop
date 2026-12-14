@@ -99,7 +99,7 @@ pub(crate) enum ColorMode {
 /// `cli.catalog_cache_dir`: `t3dd/` under the cache folder of the person; empty where the system
 /// gives none (the tool then keeps no catalogue on the disk).
 fn catalog_cache_dir(view: &FactView<'_>) -> SettingValue {
-    view.folder_under(USER_CACHE_DIR, t3dd_settings::commands::ENGINE_USER_FOLDER)
+    view.folder_under(USER_CACHE_DIR, t3dd_user_folders::ENGINE_USER_FOLDER)
 }
 
 /// The settings `cli.*`: how the terminal writes an answer and how long it waits for one.

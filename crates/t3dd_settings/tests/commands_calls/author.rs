@@ -267,13 +267,13 @@ fn a_platform_write_is_judged_at_its_place() -> Outcome {
 fn each_file_is_checked_and_compared_as_its_source() -> Outcome {
     let mut host = shaped();
     for path in [
-        crate::host::PROJECT_PATH,
-        "project:settings/platforms/small.toml",
-        "project:settings/profiles/tier.toml",
+        crate::host::project_file_text(),
+        crate::host::platform_file_text("small"),
+        crate::host::profiles_file_text("tier"),
     ] {
         // Read as the source it feeds: its sections are those of its kind, its values those
         // its source admits.
-        let check = host.run("setting.file.check", &format!(r#"{{"path":"{path}"}}"#));
+        let check = host.run("setting.file.check", &crate::host::path_args(&path));
         assert_eq!(check.status, Status::Done, "{check:?}");
         let findings = &check
             .result_as::<CheckResult>()
@@ -401,7 +401,12 @@ fn platforms_and_conditions_are_checked_before_writing() -> Outcome {
     // A file of profiles outside the profiles of the project.
     let outside = host.run(
         "setting.profile.create",
-        r#"{"selector":"calls.tier","profile":"top","file":"project:settings/platforms/small.toml"}"#,
+        &serde_json::json!({
+            "selector": "calls.tier",
+            "profile": "top",
+            "file": crate::host::platform_file_text("small"),
+        })
+        .to_string(),
     );
     assert_eq!(
         outside.error_code(),
@@ -456,7 +461,7 @@ fn profiles_are_named_and_traced_to_their_file() -> Outcome {
     assert!(
         inherited
             .origin
-            .starts_with("project:settings/profiles/tier.toml"),
+            .starts_with(&crate::host::profiles_file_text("tier")),
         "{inherited:?}"
     );
     Ok(())
@@ -474,7 +479,7 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
     let before = host.kept_copies();
     let migrate = host.run(
         "setting.file.migrate",
-        &format!(r#"{{"path":"{}"}}"#, crate::host::PROJECT_PATH),
+        &crate::host::path_args(&crate::host::project_file_text()),
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
     let migrate = migrate.result_as::<MigrateResult>().ok_or("the report")?;
@@ -585,7 +590,7 @@ fn a_refusal_of_a_freeze_names_its_own_file() -> Outcome {
     assert!(
         refused
             .iter()
-            .all(|file| *file == "project:settings/platforms/small.toml"),
+            .all(|file| *file == crate::host::platform_file_text("small")),
         "{refused:?}"
     );
     Ok(())

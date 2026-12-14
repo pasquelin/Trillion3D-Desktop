@@ -566,7 +566,7 @@ static UNREAD_FILE: MessageTemplate = MessageTemplate::checked(
 /// The exit status of the terminal for an envelope (§3.12.1): 0 `done` or `unchanged`; 1 a
 /// failure; 2 a command line not understood; 3 a refusal; 4 the link; 5 a lot that went on past
 /// a failed step.
-pub(crate) fn exit_status(envelope: &[u8]) -> u8 {
+pub(crate) fn envelope_status(envelope: &[u8]) -> u8 {
     status_of(WrittenEnvelope::read(envelope).as_ref())
 }
 
@@ -583,21 +583,15 @@ pub(crate) fn status_of(read: Option<&WrittenEnvelope>) -> u8 {
                 exit_status::DONE
             }
         }
+        // A pending answer is a job accepted: the terminal ends on it, done.
         Status::Pending => exit_status::DONE,
         Status::Failed => code_status(read.error_code().unwrap_or_default()),
     }
 }
 
-/// The exit status of a failure of `code`.
+/// The exit status of a failure of `code`: the status of the link for its codes, else the rule
+/// of every program (`codes::failure_exit_status`).
 pub(crate) fn code_status(code: &str) -> u8 {
-    let refused = [
-        codes::PERMISSION_DENIED,
-        codes::NEEDS_CONFIRMATION,
-        codes::UNAVAILABLE,
-        codes::UNSUPPORTED_IN_MODE,
-        codes::MODULE_OFF,
-        codes::MODULE_ABSENT,
-    ];
     let link = [
         codes::LINK_INTERRUPTED,
         codes::TIMEOUT,
@@ -605,14 +599,10 @@ pub(crate) fn code_status(code: &str) -> u8 {
         HOST_UNREACHABLE,
         HOST_AMBIGUOUS,
     ];
-    if code == codes::UNKNOWN_COMMAND.as_str() || code == codes::INVALID_ARGUMENTS.as_str() {
-        exit_status::USAGE
-    } else if refused.iter().any(|known| known.as_str() == code) {
-        exit_status::REFUSED
-    } else if link.iter().any(|known| known.as_str() == code) {
+    if link.iter().any(|known| known.as_str() == code) {
         exit_status::LINK
     } else {
-        exit_status::FAILED
+        codes::failure_exit_status(code)
     }
 }
 
@@ -872,45 +862,48 @@ mod tests {
             )
         };
         assert_eq!(
-            exit_status(br#"{"format":"t3dd.result.v1","status":"done"}"#),
+            envelope_status(br#"{"format":"t3dd.result.v1","status":"done"}"#),
             0
         );
         assert_eq!(
-            exit_status(br#"{"format":"t3dd.result.v1","status":"unchanged"}"#),
+            envelope_status(br#"{"format":"t3dd.result.v1","status":"unchanged"}"#),
             0
         );
         assert_eq!(
-            exit_status(
+            envelope_status(
                 br#"{"format":"t3dd.result.v1","status":"done","result":{"status":"partial"}}"#
             ),
             5
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.internal").as_bytes()),
+            envelope_status(envelope("failed", "command.internal").as_bytes()),
             1
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.unknown_command").as_bytes()),
+            envelope_status(envelope("failed", "command.unknown_command").as_bytes()),
             2
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.invalid_arguments").as_bytes()),
+            envelope_status(envelope("failed", "command.invalid_arguments").as_bytes()),
             2
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.permission_denied").as_bytes()),
+            envelope_status(envelope("failed", "command.permission_denied").as_bytes()),
             3
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.module_off").as_bytes()),
+            envelope_status(envelope("failed", "command.module_off").as_bytes()),
             3
         );
         assert_eq!(
-            exit_status(envelope("failed", "link.interrupted").as_bytes()),
+            envelope_status(envelope("failed", "link.interrupted").as_bytes()),
             4
         );
-        assert_eq!(exit_status(envelope("failed", "host.none").as_bytes()), 4);
-        assert_eq!(exit_status(b"not an envelope"), 1);
+        assert_eq!(
+            envelope_status(envelope("failed", "host.none").as_bytes()),
+            4
+        );
+        assert_eq!(envelope_status(b"not an envelope"), 1);
     }
 
     /// For a person: `key: value`, a list of objects as a table, an error with its hint.

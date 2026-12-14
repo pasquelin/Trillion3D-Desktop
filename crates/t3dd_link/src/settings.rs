@@ -242,10 +242,7 @@ const SOCKET_BUFFER_HOLE: &str =
 /// `link.socket_dir`: `t3dd/` under the folder of run of the user; empty where the system
 /// gives none (the module then takes its fallback, §3.9.1).
 fn socket_dir(view: &FactView<'_>) -> SettingValue {
-    view.folder_under(
-        USER_RUNTIME_DIR,
-        t3dd_settings::commands::ENGINE_USER_FOLDER,
-    )
+    view.folder_under(USER_RUNTIME_DIR, t3dd_user_folders::ENGINE_USER_FOLDER)
 }
 
 /// The check of the set (REG-6): a size of buffer is 0, or at least the least.

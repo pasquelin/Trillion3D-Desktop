@@ -557,9 +557,13 @@ mod tests {
                 Err(error) => {
                     assert_eq!(error.code, codes::FILE_FORMAT_UNKNOWN, "{path}");
                     assert_eq!(error.argument, 3);
+                    // The end of the message names the two extensions; the path itself may hold
+                    // one (`.json`), so a mere `contains` would prove nothing.
+                    let end = format!("ends in {AUTHOR_EXTENSION} or {JSON_EXTENSION}");
                     assert!(
-                        error.message.contains(AUTHOR_EXTENSION)
-                            && error.message.contains(JSON_EXTENSION)
+                        error.message.starts_with(path) && error.message.ends_with(&end),
+                        "{}",
+                        error.message
                     );
                 }
                 Ok(format) => panic!("{path} is refused, not {format:?}"),

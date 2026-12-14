@@ -818,7 +818,11 @@ mod tests {
     fn the_private_folder_is_made_or_refused_by_name() -> t3dd_base::test_support::Outcome {
         use std::os::unix::fs::PermissionsExt as _;
         let folder = t3dd_base::test_support::TestFolder::new("cli-http-private");
-        let deep = folder.path().join("a").join("b").join("t3dd");
+        let deep = folder
+            .path()
+            .join("a")
+            .join("b")
+            .join(t3dd_user_folders::ENGINE_USER_FOLDER);
         make_private_folder(&deep)?;
         assert!(deep.is_dir());
         let open = folder.path().join("open");
@@ -872,7 +876,7 @@ mod tests {
     fn a_server_is_announced_only_once_held() -> t3dd_base::test_support::Outcome {
         let folder = t3dd_base::test_support::TestFolder::new("cli-http-announced");
         let gate = test_gate(&[&t3dd_command::CORE_SET])?;
-        let dir = folder.path().join("t3dd");
+        let dir = folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
         let running = start(gate, 0, &dir)?;
         let announcement = dir.join(format!(
             "{TOOL_FILE_PREFIX}{}{ANNOUNCEMENT_SUFFIX}",
@@ -978,7 +982,11 @@ mod tests {
         use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
         let folder = TestFolder::new("cli-http-stop");
         let gate = test_gate(&[&t3dd_command::CORE_SET, &look_commands::SET])?;
-        let running = start(Arc::clone(&gate), 0, &folder.path().join("t3dd"))?;
+        let running = start(
+            Arc::clone(&gate),
+            0,
+            &folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER),
+        )?;
         let context = CONTEXT_OF_TEST.get_or_init(|| crate::commands::ToolContext {
             private_dir: None,
             private_folder_words: Vec::new(),

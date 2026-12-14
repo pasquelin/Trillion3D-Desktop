@@ -47,7 +47,7 @@ pub use doorbell::LinkDoorbell;
 pub use endpoint::{Endpoint, EndpointHandle, EndpointStatus, HostDescription};
 pub use error::{LinkError, codes};
 pub use module::{LinkModule, MODULE, THREAD_NAME};
-pub use private::{make_private, write_private_file};
+pub use private::{announcement_file_name, make_private, write_private_file};
 pub use settings::{
     CONNECTIONS_MOST, LinkClass, LinkScope, LinkSettings, LocalTransport, MESSAGE_BYTES_LEAST,
     MESSAGE_BYTES_MOST, PATH_BYTES_MOST, SOCKET_BUFFER_LEAST, SOCKET_BUFFER_MOST, TerminalScope,

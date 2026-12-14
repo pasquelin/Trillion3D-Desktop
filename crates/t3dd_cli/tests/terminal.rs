@@ -99,7 +99,9 @@ fn server(folder: &Path, more: &[&str]) -> Result<Server, Box<dyn std::error::Er
     let mut words = more.to_vec();
     words.extend(["serve", "--http"]);
     let child = launched(folder, &words)?;
-    let dir = folder.join("run").join("t3dd");
+    let dir = folder
+        .join("run")
+        .join(t3dd_user_folders::ENGINE_USER_FOLDER);
     let name = format!("t{}", child.id());
     let announcement = dir.join(format!("{name}.http.json"));
     let mut read = None;
@@ -621,7 +623,7 @@ fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
         .to_owned();
     let token = std::fs::read_to_string(
         runtime
-            .join("t3dd")
+            .join(t3dd_user_folders::ENGINE_USER_FOLDER)
             .join(format!("t{}.http.token", tool.id())),
     )?;
     let (status, body) = request(

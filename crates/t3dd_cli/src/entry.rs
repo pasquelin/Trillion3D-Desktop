@@ -46,7 +46,7 @@ use crate::settings::{
     CliSettings, ColorMode, HttpSettings, OutputMode, ProviderSettings, tool_sets,
 };
 use crate::terminal::{
-    ATTACH, ATTACH_ID, FOLLOW, JSON, JSON_ID, call_of, cli_tree, code_status, exit_status,
+    ATTACH, ATTACH_ID, FOLLOW, JSON, JSON_ID, call_of, cli_tree, code_status, envelope_status,
     follow_of, for_a_person, global_arguments, leak_catalog, status_of,
 };
 
@@ -750,7 +750,7 @@ fn serve_server(
         Err(refused) if asked.is_some() => {
             let envelope = refused_envelope(served, refused);
             output.write(&envelope);
-            return exit_status(&envelope);
+            return envelope_status(&envelope);
         }
         Err(refused) => {
             t3dd_journal::journal!(info, crate::CHANNEL, "{}", refused.to_string().as_str());
@@ -766,7 +766,7 @@ fn serve_server(
             Err(refused) => refused_envelope(served, refused),
         };
         output.write(&envelope);
-        let status = exit_status(&envelope);
+        let status = envelope_status(&envelope);
         if status != exit_status::DONE {
             return status;
         }
@@ -1159,7 +1159,7 @@ fn served_terminal(
     if named && let Some(refused) = not_attached.clone() {
         let envelope = host.refused(refused);
         output.write(&envelope);
-        return exit_status(&envelope);
+        return envelope_status(&envelope);
     }
     serve_with(context, &host);
     let catalog = leak_catalog(&host.catalog());
@@ -1208,14 +1208,14 @@ fn served_terminal(
                     if job_failed {
                         exit_status::FAILED
                     } else {
-                        exit_status(&envelope)
+                        envelope_status(&envelope)
                     }
                 }
                 Ok(None) => exit_status::USAGE,
                 Err(refused) => {
                     let envelope = host.refused(refused);
                     output.write(&envelope);
-                    exit_status(&envelope)
+                    envelope_status(&envelope)
                 }
             },
         },
@@ -1230,7 +1230,7 @@ fn served_terminal(
                     // A command of a host, and no host: how to launch or reach one.
                     let envelope = host.refused(refused.clone());
                     output.write(&envelope);
-                    exit_status(&envelope)
+                    envelope_status(&envelope)
                 }
                 _ => {
                     let _shown = error.print();
@@ -1353,7 +1353,7 @@ fn follow(
         // between the read and the subscription is kept.
         let followed = serde_json::json!({ topics_field: topics }).to_string();
         let answer = host.call_on(Route::Tool, &HostCall::new(EVENT_SUBSCRIBE, &followed));
-        if exit_status(&answer) != exit_status::DONE {
+        if envelope_status(&answer) != exit_status::DONE {
             eprintln!(
                 "warning: the topics are not followed ({}): each event comes at the end of a pause of cli.call_timeout_ms less cli.timeout_margin_ms at most",
                 String::from_utf8_lossy(&answer)
@@ -1374,7 +1374,7 @@ fn follow(
         let read_call = HostCall::new(FOLLOW.2, &asked);
         let seen = pause.before();
         let (route, envelope) = host.call_routed(&read_call);
-        let status = exit_status(&envelope);
+        let status = envelope_status(&envelope);
         if status != exit_status::DONE {
             if stopped.load(Ordering::Acquire) {
                 break;

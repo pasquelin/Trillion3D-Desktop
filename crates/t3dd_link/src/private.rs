@@ -16,8 +16,8 @@ use crate::error::LinkError;
 const HOST_FILE_PREFIX: &str = "h";
 /// Fixed (format): the end of the name of the socket.
 const SOCKET_SUFFIX: &str = ".sock";
-/// Fixed (format): the end of the name of the announcement.
-const ANNOUNCEMENT_SUFFIX: &str = ".json";
+/// Fixed (format): the end of the name of the announcement: a file of JSON.
+const ANNOUNCEMENT_SUFFIX: &str = t3dd_settings::JSON_EXTENSION;
 /// Fixed (format): the end of the name of the file of the token.
 const TOKEN_SUFFIX: &str = ".token";
 
@@ -61,6 +61,17 @@ pub(crate) const PRIVATE_FILE_MODE: u32 = 0o600;
 #[cfg(unix)]
 const RIGHTS_MASK: u32 = 0o777;
 
+/// The name of the file of the host of process `pid` that ends in `suffix`.
+fn host_file_name(pid: u32, suffix: &str) -> String {
+    format!("{HOST_FILE_PREFIX}{pid}{suffix}")
+}
+
+/// The name of the announcement of the host of process `pid` in its private folder: the file a
+/// host writes and the tools read.
+pub fn announcement_file_name(pid: u32) -> String {
+    host_file_name(pid, ANNOUNCEMENT_SUFFIX)
+}
+
 /// The paths of the files of one host in its private folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostFiles {
@@ -77,7 +88,7 @@ pub(crate) struct HostFiles {
 impl HostFiles {
     /// The files of the process `pid` in `dir`.
     fn in_dir(dir: PathBuf, pid: u32) -> Self {
-        let name = |suffix: &str| dir.join(format!("{HOST_FILE_PREFIX}{pid}{suffix}"));
+        let name = |suffix: &str| dir.join(host_file_name(pid, suffix));
         Self {
             socket: name(SOCKET_SUFFIX),
             announcement: name(ANNOUNCEMENT_SUFFIX),
@@ -337,7 +348,7 @@ mod tests {
     fn socket_dir_checked() -> Outcome {
         let scratch = crate::tests::new_folder("dir");
         // Missing: made in 0700, with the files of the host in it.
-        let set = scratch.path().join("t3dd");
+        let set = scratch.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
         let files = prepare(Some(&set), scratch.path(), 7, &fits)?;
         assert_eq!(files.dir, set);
         assert_eq!(
@@ -429,7 +440,10 @@ mod tests {
             prepare(None, fallback_root(), 7, &fits),
             Err(LinkError::NoPrivateDir)
         ));
-        let unmade = scratch.path().join("missing").join("t3dd");
+        let unmade = scratch
+            .path()
+            .join("missing")
+            .join(t3dd_user_folders::ENGINE_USER_FOLDER);
         assert!(matches!(
             prepare(Some(&unmade), fallback_root(), 7, &fits),
             Err(LinkError::NoPrivateDir)
@@ -440,7 +454,7 @@ mod tests {
     #[test]
     fn a_private_folder_keeps_its_special_bits() -> Outcome {
         let scratch = crate::tests::new_folder("setgid");
-        let dir = scratch.path().join("t3dd");
+        let dir = scratch.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
         make_private(&dir)?;
         // The bit a folder takes from a parent of a group: still the user's alone.
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o2700))?;

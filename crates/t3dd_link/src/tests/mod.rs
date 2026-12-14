@@ -230,14 +230,12 @@ fn description() -> HostDescription {
 
 /// The private folder of the endpoint of a test in `scratch`.
 fn private_dir(scratch: &TestFolder) -> PathBuf {
-    scratch
-        .path()
-        .join(t3dd_settings::commands::ENGINE_USER_FOLDER)
+    scratch.path().join(t3dd_user_folders::ENGINE_USER_FOLDER)
 }
 
 /// The file of the announcement an endpoint of this process writes in the private folder `dir`.
 fn announcement_file(dir: &std::path::Path) -> PathBuf {
-    dir.join(format!("h{}.json", std::process::id()))
+    dir.join(crate::announcement_file_name(std::process::id()))
 }
 
 /// The announcement an endpoint wrote in the private folder `dir`, read from its file.
@@ -1351,7 +1349,7 @@ fn link_settings_are_declared_whole() -> Outcome {
     assert_eq!(
         rule(&FactView::of_facts(&facts, reads)),
         SettingValue::Text(
-            format!("{run}/{}", t3dd_settings::commands::ENGINE_USER_FOLDER).into_boxed_str()
+            format!("{run}/{}", t3dd_user_folders::ENGINE_USER_FOLDER).into_boxed_str()
         )
     );
     Ok(())

@@ -807,7 +807,7 @@ fn a_build_without_author_files_refuses_one_before_any_job() {
     let mut host = Host::new(Start::default());
     let migrate = host.run(
         "setting.file.migrate",
-        &format!(r#"{{"path":"{}"}}"#, crate::host::PROJECT_PATH),
+        &crate::host::path_args(&crate::host::project_file_text()),
     );
     assert_eq!(
         migrate.error_code(),

@@ -96,8 +96,8 @@ fn launch_host(folder: &Path) -> Result<Host, Box<dyn std::error::Error>> {
         .spawn()?;
     let announcement = folder
         .join("run")
-        .join("t3dd")
-        .join(format!("h{}.json", child.id()));
+        .join(t3dd_user_folders::ENGINE_USER_FOLDER)
+        .join(t3dd_link::announcement_file_name(child.id()));
     let host = Host(child);
     let seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
         announcement.is_file()
@@ -263,7 +263,10 @@ fn a_host_launched_for_the_bridge_ends_with_it() -> Outcome {
         info["result"]["structuredContent"]["status"], "done",
         "{info}"
     );
-    let dir = folder.path().join("run").join("t3dd");
+    let dir = folder
+        .path()
+        .join("run")
+        .join(t3dd_user_folders::ENGINE_USER_FOLDER);
     let answering = answering_hosts(&dir)?.len();
     assert_eq!(answering, 0, "a host of the bridge outlives the tool");
     Ok(())
@@ -299,7 +302,10 @@ fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
     assert!(output.status.success(), "{output:?}");
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(envelope["status"], "done", "{envelope}");
-    let dir = folder.path().join("run").join("t3dd");
+    let dir = folder
+        .path()
+        .join("run")
+        .join(t3dd_user_folders::ENGINE_USER_FOLDER);
     let answering = answering_hosts(&dir)?.len();
     assert_eq!(answering, 0, "the host launched outlives the tool");
     // Its process is gone, not only its announcement.
@@ -357,7 +363,10 @@ fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
     let pid = envelope["result"]["pid"]
         .as_u64()
         .ok_or_else(|| format!("no host: {envelope}"))?;
-    let dir = folder.path().join("run").join("t3dd");
+    let dir = folder
+        .path()
+        .join("run")
+        .join(t3dd_user_folders::ENGINE_USER_FOLDER);
     let reachable = answering_hosts(&dir).map(|hosts| hosts.contains(&pid));
     // The host outlives the tool: stopped here, whatever the test finds.
     let _stopped = Command::new("kill").arg(pid.to_string()).status();

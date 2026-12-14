@@ -7,7 +7,7 @@
 use t3dd_base::test_support::Outcome;
 use t3dd_command::Status;
 
-use crate::host::{Host, PROJECT_PATH, Start, project_path, value};
+use crate::host::{Host, Start, profiles_file_text, project_file_text, project_path, value};
 use crate::surface::plan_changes;
 use t3dd_settings::PROJECT_FILE;
 
@@ -152,7 +152,8 @@ fn a_new_profile_is_written_under_the_name_of_its_group() -> Outcome {
     let created = host.run(
         "setting.profile.create",
         &format!(
-            r#"{{"selector":"calls.tier","profile":"top","file":"{PROJECT_PATH}","values":[{{"name":"calls.quality","value":"3"}}]}}"#
+            r#"{{"selector":"calls.tier","profile":"top","file":"{}","values":[{{"name":"calls.quality","value":"3"}}]}}"#,
+            project_file_text()
         ),
     );
     assert_eq!(created.status, Status::Done, "{created:?}");
@@ -172,8 +173,11 @@ fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
     let mut host = chosen_high(BOTH);
     let plan = plan_changes(&host.run_dry("setting.profile.set", SET_HIGH));
     assert!(
-        plan.iter()
-            .any(|line| line == &format!("{PROJECT_PATH}, line 6: the table of the profile high")),
+        plan.iter().any(|line| line
+            == &format!(
+                "{}, line 6: the table of the profile high",
+                project_file_text()
+            )),
         "{plan:?}"
     );
     let plan = plan_changes(&host.run_dry(
@@ -181,8 +185,11 @@ fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
         r#"{"selector":"calls.tier","profile":"high","all":true}"#,
     ));
     assert!(
-        plan.iter()
-            .any(|line| line == &format!("{PROJECT_PATH}, line 6: the table of the profile high")),
+        plan.iter().any(|line| line
+            == &format!(
+                "{}, line 6: the table of the profile high",
+                project_file_text()
+            )),
         "{plan:?}"
     );
     let plan = plan_changes(&host.run_dry(
@@ -191,7 +198,10 @@ fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
     ));
     assert!(
         plan.iter().any(|line| line
-            == "project:settings/profiles/calls.tier.toml: a new table [profiles.calls_tier.top]"),
+            == &format!(
+                "{}: a new table [profiles.calls_tier.top]",
+                profiles_file_text("calls.tier")
+            )),
         "{plan:?}"
     );
     Ok(())
@@ -250,7 +260,7 @@ fn a_profile_written_in_two_files_is_kept_where_the_edit_writes() -> Outcome {
     let said = exists_findings(&mut host)?;
     assert!(
         said.iter()
-            .any(|message| message.contains("project:settings/profiles/tier.toml")),
+            .any(|message| message.contains(&profiles_file_text("tier"))),
         "{said:?}"
     );
     let set = host.run("setting.profile.set", SET_HIGH);
@@ -298,8 +308,14 @@ fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
     assert_eq!(
         tables,
         [
-            &format!("{PROJECT_PATH}, line 6: the table of the profile high"),
-            &format!("{PROJECT_PATH}, line 9: the table of the profile high"),
+            &format!(
+                "{}, line 6: the table of the profile high",
+                project_file_text()
+            ),
+            &format!(
+                "{}, line 9: the table of the profile high",
+                project_file_text()
+            ),
         ],
         "{plan:?}"
     );
@@ -313,8 +329,14 @@ fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
     assert_eq!(
         tables,
         [
-            &format!("{PROJECT_PATH}, line 9: the table of the profile high"),
-            "project:settings/profiles/tier.toml, line 3: the table of the profile high",
+            &format!(
+                "{}, line 9: the table of the profile high",
+                project_file_text()
+            ),
+            &format!(
+                "{}, line 3: the table of the profile high",
+                profiles_file_text("tier")
+            ),
         ],
         "{plan:?}"
     );
@@ -373,14 +395,22 @@ fn described(host: &mut Host) -> Result<t3dd_settings::commands::forms::ProfileR
 fn a_profile_is_described_as_the_reader_keeps_it() -> Outcome {
     let mut host = chosen_high(BOTH);
     let row = described(&mut host)?;
-    assert_eq!((row.file.as_str(), row.line), (PROJECT_PATH, 6), "{row:?}");
+    assert_eq!(
+        (row.file.as_str(), row.line),
+        (project_file_text().as_str(), 6),
+        "{row:?}"
+    );
     let mut host = Host::new(Start {
         project: Some(PROJECT_LATE),
         files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
         ..Start::default()
     });
     let row = described(&mut host)?;
-    assert_eq!((row.file.as_str(), row.line), (PROJECT_PATH, 9), "{row:?}");
+    assert_eq!(
+        (row.file.as_str(), row.line),
+        (project_file_text().as_str(), 9),
+        "{row:?}"
+    );
     let mut host = Host::new(Start {
         project: Some("format = \"t3dd.settings.v1\"\n"),
         files: BY_NAME,
@@ -389,7 +419,7 @@ fn a_profile_is_described_as_the_reader_keeps_it() -> Outcome {
     let row = described(&mut host)?;
     assert_eq!(
         (row.file.as_str(), row.line),
-        ("project:settings/profiles/a.toml", 6),
+        (profiles_file_text("a").as_str(), 6),
         "{row:?}"
     );
     Ok(())
@@ -596,12 +626,12 @@ fn each_value_of_a_profile_names_its_own_file() -> Outcome {
     };
     assert_eq!(
         origin("calls.quality").as_deref(),
-        Some(format!("{PROJECT_PATH}, line 5, column 1").as_str()),
+        Some(format!("{}, line 5, column 1", project_file_text()).as_str()),
         "{row:?}"
     );
     assert_eq!(
         origin("calls.detail").as_deref(),
-        Some("project:settings/profiles/x.toml, line 5, column 1"),
+        Some(format!("{}, line 5, column 1", profiles_file_text("x")).as_str()),
         "{row:?}"
     );
     Ok(())

@@ -3254,6 +3254,7 @@ dependencies = [
  "t3dd_project_settings",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_user_folders",
  "t3dd_utcp",
  "tokio",
 ]
@@ -3617,6 +3618,7 @@ dependencies = [
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -3888,6 +3890,7 @@ dependencies = [
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_settings_macros",
+ "t3dd_user_folders",
  "toml_edit",
  "zmij",
 ]
