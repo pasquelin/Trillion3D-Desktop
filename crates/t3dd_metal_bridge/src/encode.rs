@@ -273,11 +273,11 @@ impl core::fmt::Debug for CommitFeedback {
 
 /// Fixed (structure): the native objects of the commit feedback of a set of parts: the options and
 /// the block.
-const FEEDBACK_OBJECTS: usize = 2;
+pub(crate) const FEEDBACK_OBJECTS: usize = 2;
 
 /// Fixed (structure): the native objects that hold the commands of a set of parts of Metal 4: the
 /// allocator and the command buffer.
-const METAL4_COMMAND_OBJECTS: usize = 2;
+pub(crate) const METAL4_COMMAND_OBJECTS: usize = 2;
 
 /// The native parts of one batch and its open pass, moved between threads (P173, P174).
 #[derive(Debug)]
@@ -309,6 +309,9 @@ pub(crate) struct BatchNative {
     /// of the fence, the barriers), for the tests.
     #[cfg(test)]
     cut_messages: u32,
+    /// The waits of the chain of the passes of Metal 3 written, for the tests.
+    #[cfg(test)]
+    chain_waits: u32,
     /// The next encoder is refused as Metal refuses one, by giving none: the point the tests
     /// inject that refusal at, before the native call (§12).
     #[cfg(test)]
@@ -1354,6 +1357,8 @@ impl BatchNative {
             #[cfg(test)]
             cut_messages: 0,
             #[cfg(test)]
+            chain_waits: 0,
+            #[cfg(test)]
             refuse_next_encoder: false,
         }
     }
@@ -1408,6 +1413,7 @@ impl BatchNative {
         #[cfg(test)]
         {
             self.cut_messages = 0;
+            self.chain_waits = 0;
         }
     }
 
@@ -1421,6 +1427,17 @@ impl BatchNative {
     #[cfg(not(test))]
     #[inline]
     pub(crate) fn count_cut_messages(&mut self, _messages: u32) {}
+
+    /// Counts `waits` waits of the chain of the passes of Metal 3, for the tests.
+    #[cfg(test)]
+    fn count_chain_waits(&mut self, waits: u32) {
+        self.chain_waits += waits;
+    }
+
+    /// Counts nothing outside the tests.
+    #[cfg(not(test))]
+    #[inline]
+    fn count_chain_waits(&mut self, _waits: u32) {}
 
     /// Whether the tests asked the next encoder to be refused, once.
     #[cfg(test)]
@@ -1509,7 +1526,7 @@ impl BatchNative {
     pub(crate) fn open_encoder<E>(
         &mut self,
         kind: PassStages,
-        make: impl FnOnce(&Parts, Option<Cut>) -> Option<(E, u32)>,
+        make: impl FnOnce(&Parts, Option<Cut>) -> Option<(E, crate::cut::Written)>,
     ) -> Result<E, BridgeError> {
         let refused = self.refusal_injected();
         let cut = self.take_cut(kind);
@@ -1522,7 +1539,8 @@ impl BatchNative {
             self.put_back_cut(cut);
             return Err(BridgeError::NativeRefused);
         };
-        self.count_cut_messages(written);
+        self.count_cut_messages(written.cut);
+        self.count_chain_waits(written.chain);
         self.pass_opened(cut.is_some());
         Ok(made)
     }
@@ -1555,9 +1573,9 @@ impl BatchNative {
         // At most one encoder per pass, nothing per command (P181).
         let made = self.open_encoder(PassStages::COPY, |parts, cut| match parts {
             Parts::Metal4 { buffer, .. } => buffer.computeCommandEncoder().map(|encoder| {
-                let written = cut.map_or(0, |cut| {
+                let written = crate::cut::Written::cut(cut.map_or(0, |cut| {
                     crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
-                });
+                }));
                 (CopyEncoder::Metal4(encoder), written)
             }),
             Parts::Metal3 {
@@ -1843,9 +1861,9 @@ impl BatchNative {
             Parts::Metal4 { buffer, pass, .. } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| {
-                    let written = cut.map_or(0, |cut| {
+                    let written = crate::cut::Written::cut(cut.map_or(0, |cut| {
                         crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
-                    });
+                    }));
                     (RenderEncoder::Metal4(encoder), written)
                 }),
             Parts::Metal3 {
@@ -1982,6 +2000,12 @@ impl NativeBatch {
     #[cfg(test)]
     pub(crate) fn cut_messages(&self) -> u32 {
         self.parts.native.cut_messages
+    }
+
+    /// The waits of the chain of the passes of Metal 3 written so far in the batch, for the tests.
+    #[cfg(test)]
+    pub(crate) fn chain_waits(&self) -> u32 {
+        self.parts.native.chain_waits
     }
 
     /// Makes the next encoder of the batch refused, as Metal refuses one, for the tests.
@@ -2643,10 +2667,7 @@ impl BridgeDevice {
         pool.shared.sets_made.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(BatchParts {
             queue: pool.queue,
-            native: BatchNative {
-                declared: crate::draw::Declared::for_ranks(self.table().capacity()),
-                ..BatchNative::new(parts)
-            },
+            native: BatchNative::new(parts),
             readbacks: ReadChain::new(Arc::clone(self.readback_slots())),
             lease: Arc::downgrade(&pool.shared),
             event,
@@ -3028,8 +3049,8 @@ pub(crate) mod tests {
     const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
     const TEXEL: u64 = FORMAT.texel_bytes();
 
-    /// The bytes of the upload ring of these tests, in its one region.
-    const RING_BYTES: u64 = 4096;
+    /// The bytes of the upload ring of the bench, in its one region.
+    pub(crate) const RING_BYTES: u64 = 4096;
 
     /// A cut from the copies to the copies: what a copy wrote, the next one reads.
     const COPY_TO_COPY: Cut = Cut {

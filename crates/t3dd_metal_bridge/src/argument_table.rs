@@ -47,6 +47,9 @@ const BINDINGS: usize = 3;
 const _: () =
     assert!(RESOURCES_BINDING < BINDINGS && SAMPLERS_BINDING < BINDINGS && PUSH_BINDING < BINDINGS);
 
+/// Fixed (structure): the argument tables of a set of parts: for render, for compute.
+pub(crate) const ARGUMENT_TABLES: usize = 2;
+
 /// The two argument tables of the native parts of a batch of Metal 4: not `Send` by themselves
 /// (P179), moved with their parts under the mark P173.
 #[derive(Debug)]
@@ -85,7 +88,7 @@ impl ArgumentTables {
     /// Keeps both until the end of the process, with the commands that may have read them (P4).
     /// The objects kept.
     pub(crate) fn keep(&self) -> usize {
-        let tables = [&self.render, &self.compute];
+        let tables: [_; ARGUMENT_TABLES] = [&self.render, &self.compute];
         for table in tables {
             keep_forever(table);
         }

@@ -57,9 +57,10 @@ pub(crate) fn metal3_bind(
     offset: usize,
 ) {
     // SAFETY: P138, P19 — the binding is one of the three of the form, below the 31 buffers of an
-    // encoder; the buffer is the table of resources or the neutral buffer of the device, resident
-    // from the opening and alive with it, or a ring read in the open guard of the batch, ready, so
-    // resident (P180), the offset inside it (checked by `bind`); P68 — alive until the GPU is done
+    // encoder; the buffer is the table of resources, the neutral buffer or the block of zeros of
+    // the device, resident from the opening and alive with it, or, for a block of push data, any
+    // live buffer of the device with the use of a shader read, ready (so resident, P180), read in
+    // the guard of the batch, the offset and the block inside it (checked by `bind`); P68 — alive until the GPU is done
     // (invariant 1); the shader reads it as the form says, its contents the caller's.
     unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), offset, binding.index()) };
 }
@@ -93,22 +94,26 @@ fn size_of_group(group: [u32; GROUP_AXES]) -> MTLSize {
 }
 
 impl NativeBatch {
-    /// Opens a pass of compute (F16g): the open pass of compute, if any, goes on; any other pass
-    /// ends first. The cut that holds back the dispatches is written at its start (P139); the
-    /// boundary poses its addresses (P138). One encoder, a few messages.
+    /// Opens a pass of compute (F16g): the open pass of compute, if any, goes on as a new pass,
+    /// taking the declaration armed for it, if any; any other pass ends first. The cut that holds
+    /// back the dispatches is written at its start (P139); the boundary poses its addresses (P138).
+    /// One encoder, a few messages.
     pub fn begin_compute(&mut self, device: &BridgeDevice) -> Result<(), BridgeError> {
         self.check(device)?;
         let native = &mut self.parts.native;
         if native.compute.is_some() {
+            if native.declared.is_armed() {
+                native.declared.pass_opened();
+            }
             return Ok(());
         }
         native.end_pass();
         let bindings = device.bind_table().pass_bindings();
         let made = native.open_encoder(PassStages::COMPUTE, |parts, cut| match parts {
             Parts::Metal4 { buffer, tables, .. } => buffer.computeCommandEncoder().map(|encoder| {
-                let written = cut.map_or(0, |cut| {
+                let written = crate::cut::Written::cut(cut.map_or(0, |cut| {
                     crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
-                });
+                }));
                 for (binding, _, address) in bindings {
                     pose(&tables.compute, binding, address);
                 }
@@ -133,7 +138,7 @@ impl NativeBatch {
         native.declared.pass_opened();
         native.work = OpenWork::Compute(ComputeWork {
             pipeline: None,
-            push: device.bind_table().neutral_push_bytes(),
+            push: crate::pipeline::PUSH_DATA_MOST_BYTES,
         });
         Ok(())
     }
@@ -219,7 +224,7 @@ impl NativeBatch {
         let posed = self.posed_compute()?;
         let NativeBatch { parts, guard } = self;
         let native = &mut parts.native;
-        native.declared.allows(args, false)?;
+        native.declared.allows(args, crate::draw::Wanted::Read)?;
         indirect_arguments(
             guard,
             device,

@@ -166,7 +166,7 @@ pub use settings::metal::{GpuMetalTimesSettings, PresentedTimes};
 pub use settings::surface::{FinalCopyChoice, GpuSurfaceSettings, SurfaceOptions, WINDOW_MAX};
 pub use settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
-    PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PoolCounts, TapeOptions, TapeSizes,
+    PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PUSH_DATA_HIGHEST, PoolCounts, TapeOptions, TapeSizes,
 };
 pub use settings::timing::GpuTimingSettings;
 pub use settings::watch::{

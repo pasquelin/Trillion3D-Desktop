@@ -27,7 +27,7 @@ use crate::draw::{
     BindAddresses, ColorAttachmentDesc, DRAW_ARGUMENTS_BYTES, DepthAttachmentDesc, DrawCall,
     LoadOp, PushData, RenderTargets, StoreOp,
 };
-use crate::encode::tests::Stage;
+use crate::encode::tests::{RING_BYTES, Stage};
 use crate::encode::{BufferFill, NativeBatch};
 use crate::memory::{
     BufferDesc, BufferUsage, MemoryKind, TextureDesc, TextureFormat, TextureUsage, ViewDesc,
@@ -52,9 +52,6 @@ pub(crate) const NO_PACKAGE: &str = "skipped: no sealed test shaders (run cargo 
 
 /// The pipelines and states a device of these tests may hold.
 const PIPELINES: usize = 16;
-
-/// The bytes of the upload ring of these tests, in its one region.
-const RING_BYTES: u64 = 4096;
 
 /// The side of the targets of these tests, in texels.
 pub(crate) const SIDE: u32 = 4;
@@ -165,11 +162,16 @@ impl core::ops::DerefMut for DrawStage {
     }
 }
 
+/// The bytes of the neutral buffer of these tests: fewer than the most bytes of a block of push
+/// data, so that no block of push data rides on it.
+const NEUTRAL_BYTES: u64 = 64;
+
 /// What a device of these tests reserves, on the path `api`: that of the other tests of the crate,
-/// with room for pipelines.
+/// with room for pipelines and a neutral buffer smaller than a block of push data may be.
 pub(crate) fn drawing_options(api: ApiPath) -> OpenOptions {
     OpenOptions {
         max_pipelines: PIPELINES,
+        neutral_buffer_bytes: NEUTRAL_BYTES,
         ..options(api)
     }
 }
@@ -182,6 +184,7 @@ impl DrawStage {
         device
             .reserve_access_check(AccessCheck::On {
                 memory_permille: PERMILLE,
+                queues: [device.queue(0).must(); crate::access::LOGICAL_QUEUES],
             })
             .must();
         let shaders = Shaders::read(device)?;
@@ -994,9 +997,12 @@ fn compute_cut_orders_every_pass_before_it() {
     }
 }
 
-/// `push_data_past_its_block_is_refused` (P19, P45; A1 and B2 of the review): a pipeline whose block
-/// of push data passes `PUSH_DATA_MOST_BYTES`, or the neutral buffer a pass binds until a block is
-/// bound, is refused at its making (`gpu.invalid_description`); a block bound shorter than the
+/// `push_data_past_its_block_is_refused` (P19, P45; A1 and B2 of the review, 4 and 17 of the second
+/// round): a pipeline whose block of push data passes `PUSH_DATA_MOST_BYTES` is refused at its
+/// making (`gpu.invalid_description`); one whose block passes the neutral buffer of the device, of
+/// 64 bytes here, is made, and drawn without a block bound, the pass binding its own block of zeros
+/// (fault seen failing: the neutral buffer bound in its place, the pipeline refused); a block bound
+/// shorter than the
 /// block of the pipeline is refused at the draw (`gpu.out_of_bounds`), the shader reading its whole
 /// block from the binding; a longer one is drawn with. A block past the end of its buffer, at an
 /// offset not aligned, of no byte, or in a buffer no shader reads, is refused at its binding.
@@ -1006,18 +1012,20 @@ fn compute_cut_orders_every_pass_before_it() {
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn push_data_past_its_block_is_refused() {
     for mut stage in stages() {
-        let neutral = stage.device().bind_table().neutral_bytes();
-        let past_neutral = u32::try_from(neutral + 4).unwrap_or(u32::MAX);
-        for push_bytes in [crate::pipeline::PUSH_DATA_MOST_BYTES + 4, past_neutral] {
-            let made =
-                stage.try_render_pipeline(&stage.shaders.triangle, "triangle", None, push_bytes);
-            assert_eq!(
-                made.err(),
-                Some(BridgeError::InvalidDescription),
-                "{:?}: a block of {push_bytes} bytes",
-                stage.api
-            );
-        }
+        let past = crate::pipeline::PUSH_DATA_MOST_BYTES + 4;
+        let made = stage.try_render_pipeline(&stage.shaders.triangle, "triangle", None, past);
+        assert_eq!(
+            made.err(),
+            Some(BridgeError::InvalidDescription),
+            "{:?}: a block of {past} bytes",
+            stage.api
+        );
+        // A block longer than the neutral buffer of the device (`NEUTRAL_BYTES`) is made: the pass
+        // binds its own block of zeros until a block is bound, never the neutral buffer.
+        let long_block = u32::try_from(NEUTRAL_BYTES * 2).must();
+        let long_pipeline = stage
+            .try_render_pipeline(&stage.shaders.triangle, "triangle", None, long_block)
+            .must();
         let target = stage.target();
         let pipeline = stage.triangle(None, TRIANGLE_PUSH);
         let plain = stage.buffer(RING_BYTES, BufferUsage::COPY_SOURCE);
@@ -1041,6 +1049,14 @@ fn push_data_past_its_block_is_refused() {
             .bind(device, &BindAddresses { push: Some(long) })
             .must();
         batch.draw(&ONE_TRIANGLE).must();
+        // No block bound in a new pass: the block of zeros holds the long block.
+        batch.end_render();
+        stage.begin(&mut batch, target, None);
+        batch
+            .set_render_pipeline(device, long_pipeline, None)
+            .must();
+        batch.draw(&ONE_TRIANGLE).must();
+        batch.set_render_pipeline(device, pipeline, None).must();
         let fits = stage.color(TRIANGLE_COLOR);
         for (push, refusal) in [
             (
@@ -1144,8 +1160,8 @@ fn undeclared_target_or_arguments_are_refused() {
         batch.set_render_pipeline(device, triangle, None).must();
         batch.draw_indirect_one(device, args, 0).must();
         batch.end_render();
-        // A declaration clears the one before it, whether it kept the places of its bits or set
-        // more than it keeps (`KEPT_DECLARED_BITS`): the arguments are no longer held read.
+        // A declaration replaces the one before it, whatever their sizes: the arguments are no
+        // longer held read.
         let many = [entry(target, true); 40];
         for before in [&[entry(target, true), entry(args, false)][..], &many] {
             batch.declare_pass(device, before).must();
@@ -1165,6 +1181,158 @@ fn undeclared_target_or_arguments_are_refused() {
         stage.begin(&mut batch, target, None);
         batch.set_render_pipeline(device, triangle, None).must();
         batch.draw_indirect_one(device, args, 0).must();
+        batch.end_render();
+        stage.pool.discard(batch).must();
+    }
+}
+
+/// The declaration of the tests of the declared resources: `resource`, written or read.
+fn declared(resource: NativeSlot, write: bool) -> AccessEntry {
+    AccessEntry {
+        resource,
+        stages: STAGE_INDIRECT,
+        access: ACCESS_INDIRECT,
+        write,
+    }
+}
+
+/// `declaration_is_armed_for_the_next_pass_alone` (§3.9; 2 and 3 of the second round): a
+/// declaration made during a pass arms the next one and leaves the open pass to its own; a pass of
+/// compute that goes on as a new one takes the declaration armed for it; a pass of drawing refused
+/// for its declaration leaves nothing armed. Only the targets and the buffers of indirect
+/// arguments are kept of a declaration (8 of the second round). Faults seen failing: the pass of
+/// compute that goes on keeping the declaration before it, the declaration left armed after a
+/// refused pass. The first round's one set of bits for the armed and the open pass cleared the
+/// open pass's arguments at the declaration made during it, which the first step reads. On each
+/// path.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn declaration_is_armed_for_the_next_pass_alone() {
+    for mut stage in stages() {
+        let target = stage.target();
+        let args = stage.buffer(DRAW_ARGUMENTS_BYTES, BufferUsage::INDIRECT);
+        let plain = stage.buffer(DRAW_ARGUMENTS_BYTES, BufferUsage::SHADER_READ);
+        let (triangle, kernel) = (
+            stage.triangle(None, TRIANGLE_PUSH),
+            stage.kernel("write_args"),
+        );
+        stage.ready();
+        let mut batch = stage.batch();
+        let device = stage.device();
+        // The open pass keeps its own declaration while the next one is armed.
+        batch
+            .declare_pass(device, &[declared(target, true), declared(args, false)])
+            .must();
+        stage.begin(&mut batch, target, None);
+        batch.set_render_pipeline(device, triangle, None).must();
+        batch.declare_pass(device, &[declared(target, true)]).must();
+        batch.draw_indirect_one(device, args, 0).must();
+        batch.end_render();
+        // Only what is tested is kept: a buffer no indirect command reads is left out.
+        let many = [declared(plain, false); 40];
+        batch.declare_pass(device, &many).must();
+        assert_eq!(batch.declared_kept(), 0, "{:?}", stage.api);
+        // A pass of compute that goes on takes the declaration armed for it.
+        batch.declare_pass(device, &[declared(args, false)]).must();
+        batch.begin_compute(device).must();
+        batch.set_compute_pipeline(device, kernel).must();
+        batch.dispatch_indirect(device, args, 0).must();
+        batch.declare_pass(device, &[]).must();
+        batch.begin_compute(device).must();
+        assert_eq!(
+            batch.dispatch_indirect(device, args, 0),
+            Err(BridgeError::AccessUndeclared { resource: args }),
+            "{:?}: the pass that goes on",
+            stage.api
+        );
+        batch.end_compute();
+        // A pass refused for its declaration leaves nothing armed: the next one is not tested.
+        batch.declare_pass(device, &[]).must();
+        let colors = [ColorAttachmentDesc {
+            texture: target,
+            load: LoadOp::Clear,
+            store: StoreOp::Store,
+            clear: [0.0; 4],
+        }];
+        let targets = RenderTargets {
+            colors: &colors,
+            depth: None,
+            resumes: false,
+            suspends: false,
+        };
+        assert_eq!(
+            batch.begin_render(device, &targets),
+            Err(BridgeError::AccessUndeclared { resource: target }),
+            "{:?}",
+            stage.api
+        );
+        batch.begin_render(device, &targets).must();
+        batch.end_render();
+        stage.pool.discard(batch).must();
+    }
+}
+
+/// `depth_declared_read_is_never_written` (§3.9, "accès compatible"; 7 of the second round): a
+/// target of depth loaded and declared read alone opens its pass, and a state of depth that only
+/// tests is posed; a state that writes the depth is refused by `gpu.access_undeclared`; a target of
+/// depth cleared, so written, and declared read alone, is refused at the opening. Fault seen
+/// failing: the target of depth always asked written, the pass refused. On each path.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn depth_declared_read_is_never_written() {
+    for mut stage in stages() {
+        let (target, depth) = (stage.target(), stage.depth_target());
+        let pipeline = stage.depth_pair();
+        let (writes, tests) = (
+            stage.nearer(),
+            stage
+                .device()
+                .create_depth_stencil(&DepthStencilDesc {
+                    compare: CompareOp::Less,
+                    write: false,
+                    stencil: None,
+                })
+                .must(),
+        );
+        stage.ready();
+        let mut batch = stage.batch();
+        let device = stage.device();
+        let colors = [ColorAttachmentDesc {
+            texture: target,
+            load: LoadOp::Clear,
+            store: StoreOp::Store,
+            clear: [0.0; 4],
+        }];
+        let with_depth = |load| RenderTargets {
+            colors: &colors,
+            depth: Some(DepthAttachmentDesc {
+                texture: depth,
+                load,
+                store: StoreOp::Store,
+                clear_depth: 1.0,
+            }),
+            resumes: false,
+            suspends: false,
+        };
+        let read_only = [declared(target, true), declared(depth, false)];
+        batch.declare_pass(device, &read_only).must();
+        assert_eq!(
+            batch.begin_render(device, &with_depth(LoadOp::Clear)),
+            Err(BridgeError::AccessUndeclared { resource: depth }),
+            "{:?}: a depth cleared is written",
+            stage.api
+        );
+        batch.declare_pass(device, &read_only).must();
+        batch.begin_render(device, &with_depth(LoadOp::Load)).must();
+        batch
+            .set_render_pipeline(device, pipeline, Some(tests))
+            .must();
+        assert_eq!(
+            batch.set_render_pipeline(device, pipeline, Some(writes)),
+            Err(BridgeError::AccessUndeclared { resource: depth }),
+            "{:?}: a state that writes the depth",
+            stage.api
+        );
         batch.end_render();
         stage.pool.discard(batch).must();
     }
@@ -1195,11 +1363,10 @@ fn stale_or_foreign_pipeline_is_refused() {
         let mut batch = stage.batch();
         stage.begin(&mut batch, target, None);
         let device = stage.device();
-        assert!(
-            matches!(
-                batch.set_render_pipeline(device, retired, None),
-                Err(BridgeError::StaleHandle | BridgeError::NotLive)
-            ),
+        // Given back, its rank's generation moved: a stale slot, never an object of its rank now.
+        assert_eq!(
+            batch.set_render_pipeline(device, retired, None),
+            Err(BridgeError::StaleHandle),
             "{:?}",
             stage.api
         );

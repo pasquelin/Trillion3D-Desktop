@@ -60,9 +60,8 @@ const TRUST_KEY: Option<&str> = option_env!("T3DD_GPU_SHADER_TRUST_KEY");
 /// How Metal says whether a device carries a capability.
 #[derive(Debug, Clone, Copy)]
 enum Reading {
-    /// The device supports one of these families, the first family of Apple that carries the
-    /// capability and the family of the Macs that carried it (DEC-148: every family that carries it
-    /// is read, none is assumed).
+    /// The device supports one of these families: every family that carries the capability
+    /// (DEC-148: none is assumed).
     Families(&'static [MTLGPUFamily]),
     /// The device says it traces rays (`supportsRaytracing`).
     Rays,
@@ -80,29 +79,27 @@ struct Need {
 /// Fixed (format): the capabilities an artifact may need, by the names of the table of the paths
 /// (`crates/t3dd_gpu/src/model/path.rs`, §3.5), the bit of each its rank here; the names are held
 /// equal to the table's by `t3dd_gpu_metal` (`bridge_codes.rs`). Each capability is read on every
-/// family that carries it (*Metal Feature Set Tables*, edition of 2026-10-23, read on 2026-12-14:
-/// "Mesh shading" and "SIMD-scoped matrix multiply operations" from Apple7, "64-bit integer math"
-/// from Apple3; the family `Mac2`, which this edition no longer lists, carried all three in the
-/// editions before, and is read too; a mesh is carried by the family `Metal3`, which both hold);
-/// the queries of rays on `supportsRaytracing` ("Ray tracing in compute pipelines" from Apple6, a
-/// question the device answers itself). The paths of the other APIs are never carried under Metal,
-/// so an artifact that needs one is refused by name rather than given to the driver.
+/// family that carries it, as Apple's tables list them: the edition of 2022-06-06, the last that
+/// has a column `Mac2` (archived by the Wayback Machine on 2023-05-30, read on 2026-12-14), gives
+/// "Mesh shading" on `Metal3`, Apple7, Apple8 and `Mac2`, all of which carry `Metal3`, read alone;
+/// "SIMD-scoped matrix multiply operations" on Apple7 and Apple8, **not** on `Mac2`; "64-bit
+/// integer math" on `Metal3` and on Apple3 to Apple8. The edition of 2026-10-23 says the same from
+/// Apple7, Apple7 and Apple3. The queries of rays on `supportsRaytracing` ("Ray tracing in compute
+/// pipelines" from Apple6, a question the device answers itself). The paths of the other APIs are
+/// never carried under Metal, so an artifact that needs one is refused by name rather than given
+/// to the driver.
 const KNOWN_NEEDS: [Need; 10] = [
     Need {
         name: "mesh_shader",
-        reading: Reading::Families(&[
-            MTLGPUFamily::Metal3,
-            MTLGPUFamily::Apple7,
-            MTLGPUFamily::Mac2,
-        ]),
+        reading: Reading::Families(&[MTLGPUFamily::Metal3]),
     },
     Need {
         name: "simdgroup_matrix",
-        reading: Reading::Families(&[MTLGPUFamily::Apple7, MTLGPUFamily::Mac2]),
+        reading: Reading::Families(&[MTLGPUFamily::Apple7]),
     },
     Need {
         name: "shader_int64",
-        reading: Reading::Families(&[MTLGPUFamily::Apple3, MTLGPUFamily::Mac2]),
+        reading: Reading::Families(&[MTLGPUFamily::Apple3, MTLGPUFamily::Metal3]),
     },
     Need {
         name: "ray_query",

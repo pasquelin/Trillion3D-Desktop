@@ -123,8 +123,8 @@ pub use memory::{
 };
 pub use pipeline::{
     BlendFactor, BlendOp, BlendState, BlendTerm, ColorTargetState, ComputePipelineDesc,
-    PrimitiveKind, RenderPipelineDesc, ShaderEntry, WRITE_ALPHA, WRITE_BLUE, WRITE_GREEN,
-    WRITE_RED,
+    PUSH_DATA_MOST_BYTES, PrimitiveKind, RenderPipelineDesc, ShaderEntry, WRITE_ALPHA, WRITE_BLUE,
+    WRITE_GREEN, WRITE_RED,
 };
 pub use pool::{
     BackgroundPool, BackgroundPools, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted,
@@ -303,6 +303,14 @@ pub enum BridgeError {
         missing: NeedSet,
     },
 }
+
+/// Fixed (structure): the most bytes a refusal of the boundary takes. Every result of the boundary
+/// carries a `BridgeError`, a value copied, never boxed: its largest case, `CutMissing` (two indexes
+/// and a `LastAccess` of a value of 64 bits, two masks, a queue and a flag, the compiler packing
+/// its fields), sets it; a case larger would be refused here before it costs every call.
+const BRIDGE_ERROR_MOST_BYTES: usize = 40;
+
+const _: () = assert!(size_of::<BridgeError>() <= BRIDGE_ERROR_MOST_BYTES);
 
 impl BridgeError {
     /// The stable code of the refusal; constant, so that the backend, which sees the codes the

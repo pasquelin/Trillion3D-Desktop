@@ -91,7 +91,8 @@ pub struct AccessEntry {
 pub struct LastAccess {
     /// The logical queue of its pass.
     pub queue: LogicalQueue,
-    /// The value its submission signaled.
+    /// The value its submission signaled; `u64::MAX` for an access of the very submission being
+    /// judged, whose value is not known yet (no wait reaches it).
     pub value: u64,
     /// Its stages: of the writer, or the stages read on that queue since it.
     pub stages: StageBits,
@@ -162,6 +163,9 @@ pub enum AccessCheck {
     On {
         /// The thousandths of the budget; 1 to 1000.
         memory_permille: u16,
+        /// The native queue that serves each logical queue, by the index of the logical queue
+        /// (`QueueMap`, §3.9): known at the opening of the realization, given once here.
+        queues: [crate::queue::NativeQueue; LOGICAL_QUEUES],
     },
 }
 
@@ -219,9 +223,15 @@ pub(crate) const PENDING: u64 = u64::MAX;
 /// Fixed (standard): the thousandths of a whole.
 const PERMILLE: u64 = 1000;
 
-/// Fixed (structure): the bytes one record holds in all: itself, its saved copy and the index of
-/// that copy (the copies of a submission being judged, `AccessTable::save`).
-const BYTES_PER_RECORD: u64 = 2 * ACCESS_RECORD_BYTES + size_of::<u32>() as u64;
+/// Fixed (structure): the bytes one record holds in all: itself, its saved copy, the index of that
+/// copy (the copies of a submission being judged, `AccessTable::save`) and its link in the stock
+/// of the free records (`RankStock`, one word of 32 bits a rank).
+const BYTES_PER_RECORD: u64 =
+    2 * ACCESS_RECORD_BYTES + (SMALL_WORDS_PER_RECORD * size_of::<u32>()) as u64;
+
+/// Fixed (structure): the words of 32 bits a record holds beside its twelve: the index of its
+/// saved copy, and its link in the stock of the free records.
+const SMALL_WORDS_PER_RECORD: usize = 2;
 
 /// The records a table of `permille` thousandths of a budget of `budget` bytes holds, its saved
 /// copies counted, at most `resources` (the buffers and the textures of the device): the one rule
@@ -311,13 +321,13 @@ pub(crate) struct AccessTable {
     saved_records: Box<[AtomicU32]>,
     /// How many are saved.
     saved: AtomicU32,
-    /// The native queue each logical queue was seen on, plus one; zero for none yet: a logical
-    /// queue is served by one native queue (`QueueMap`, §3.9), learned at its first submission.
-    queues: [AtomicU8; LOGICAL_QUEUES],
+    /// The index of the native queue that serves each logical queue (`QueueMap`, §3.9), given at
+    /// the reservation.
+    queues: [usize; LOGICAL_QUEUES],
 }
 
 impl AccessTable {
-    fn new(capacity: u32) -> Result<Self, BridgeError> {
+    fn new(capacity: u32, queues: [usize; LOGICAL_QUEUES]) -> Result<Self, BridgeError> {
         let words_count = (capacity as usize)
             .checked_mul(RECORD_WORDS)
             .ok_or(BridgeError::InvalidDescription)?;
@@ -333,23 +343,24 @@ impl AccessTable {
             saved_words: zeroed_atomics_u64(words_count).map_err(refused)?,
             saved_records: zeroed_atomics_u32(capacity as usize).map_err(refused)?,
             saved: AtomicU32::new(0),
-            queues: Default::default(),
+            queues,
         })
     }
 
-    /// The native queue that served the logical queue `queue`, plus one; zero for none yet; refused
-    /// past the four (`gpu.invalid_description`).
-    fn served(&self, queue: u8) -> Result<u8, BridgeError> {
+    /// The index of the native queue that serves the logical queue `queue`: refused past the four
+    /// (`gpu.invalid_description`).
+    fn served(&self, queue: LogicalQueue) -> Result<usize, BridgeError> {
         self.queues
-            .get(usize::from(queue))
-            .map(|served| served.load(Ordering::Relaxed))
+            .get(usize::from(queue.0))
+            .copied()
             .ok_or(BridgeError::InvalidDescription)
     }
 
     /// The bytes the table holds at most.
     fn bytes(&self) -> u64 {
         let words = (self.words.len() + self.saved_words.len()) * size_of::<AtomicU64>();
-        let indexes = self.saved_records.len() * size_of::<AtomicU32>();
+        // The indexes of the saved copies, and the links of the stock, a word of 32 bits a record.
+        let indexes = SMALL_WORDS_PER_RECORD * self.saved_records.len() * size_of::<AtomicU32>();
         let bytes = words + indexes;
         bytes as u64
     }
@@ -553,17 +564,21 @@ impl AccessHome {
     /// A table of `capacity` records, for the tests that fill it.
     #[cfg(test)]
     pub(crate) fn reserve_records(&self, capacity: u32) -> Result<AccessCheckReport, BridgeError> {
-        self.reserve_table(capacity)
+        self.reserve_table(capacity, [0; LOGICAL_QUEUES])
     }
 
     /// Reserves the table of `capacity` records: refused for none, once a buffer or a texture was
     /// made, or once a reservation was made (`gpu.invalid_description`).
-    fn reserve_table(&self, capacity: u32) -> Result<AccessCheckReport, BridgeError> {
+    fn reserve_table(
+        &self,
+        capacity: u32,
+        queues: [usize; LOGICAL_QUEUES],
+    ) -> Result<AccessCheckReport, BridgeError> {
         // A table of no record would refuse every buffer and texture: refused itself.
         if capacity == 0 || self.state.load(Ordering::Acquire) != OPEN {
             return Err(BridgeError::InvalidDescription);
         }
-        let table = Arc::new(AccessTable::new(capacity)?);
+        let table = Arc::new(AccessTable::new(capacity, queues)?);
         let report = AccessCheckReport {
             records: capacity,
             bytes: table.bytes(),
@@ -585,22 +600,12 @@ impl AccessHome {
 #[derive(Debug)]
 pub(crate) struct Judged<'t> {
     table: &'t AccessTable,
-    /// The logical queues of its passes, one bit each, and the native queue that served them,
-    /// plus one.
-    learned: u8,
-    native: u8,
 }
 
 impl Judged<'_> {
-    /// The submission is committed and signals `value`: its accesses take it, the logical queues
-    /// of its passes are known served by its native queue, and the token goes.
+    /// The submission is committed and signals `value`: its accesses take it, and the token goes.
     pub(crate) fn commit(self, value: u64) {
         self.table.fill(value);
-        for (queue, served) in self.table.queues.iter().enumerate() {
-            if self.learned & (1 << queue) != 0 {
-                served.store(self.native, Ordering::Relaxed);
-            }
-        }
         // `Drop` gives the token back; nothing is left to put back.
     }
 }
@@ -645,17 +650,22 @@ impl BridgeDevice {
                     Err(_) => Err(BridgeError::InvalidDescription),
                 }
             }
-            AccessCheck::On { memory_permille } => {
+            AccessCheck::On {
+                memory_permille,
+                queues,
+            } => {
                 let permille = u64::from(memory_permille);
                 if permille == 0 || permille > PERMILLE {
                     return Err(BridgeError::InvalidDescription);
                 }
+                for queue in queues {
+                    self.timelines().queue(queue.index())?;
+                }
                 let resources = u64::try_from(self.object_counts().resources()).unwrap_or(u64::MAX);
-                home.reserve_table(record_capacity(
-                    self.memory_budget().budget_bytes,
-                    permille,
-                    resources,
-                ))
+                home.reserve_table(
+                    record_capacity(self.memory_budget().budget_bytes, permille, resources),
+                    queues.map(|queue| queue.index()),
+                )
             }
         }
     }
@@ -688,6 +698,30 @@ impl BridgeDevice {
         let Some(table) = self.access_home().reserved() else {
             return Ok(None);
         };
+        // What the queues ask, before the token: a refusal here touches nothing.
+        for pass in declared.passes {
+            if table.served(pass.queue)? != native
+                || pass
+                    .cuts
+                    .iter()
+                    .any(|cut| cut.before.0 == 0 || cut.after.0 == 0)
+                || pass
+                    .accesses
+                    .iter()
+                    .any(|access| access.stages.0 == 0 || access.access.0 == 0)
+            {
+                return Err(BridgeError::InvalidDescription);
+            }
+        }
+        for wait in declared.waits {
+            let served = table.served(wait.queue)?;
+            let met = native_waits.iter().any(|native_wait| {
+                native_wait.queue.index() == served && native_wait.value >= wait.value
+            });
+            if !met {
+                return Err(BridgeError::InvalidDescription);
+            }
+        }
         // `Acquire`: pairs with the `Release` of the last holder; the records it wrote are seen.
         if table
             .token
@@ -696,72 +730,52 @@ impl BridgeDevice {
         {
             return Err(BridgeError::QueueBusy);
         }
-        let served = u8::try_from(native + 1).map_err(|_| BridgeError::UnknownQueue)?;
-        let mut judged = Judged {
-            table,
-            learned: 0,
-            native: served,
-        };
-        for wait in declared.waits {
-            let seen = table.served(wait.queue.0)?;
-            let met = native_waits.iter().any(|native_wait| {
-                usize::from(seen) == native_wait.queue.index() + 1
-                    && native_wait.value >= wait.value
-            });
-            if !met {
-                return Err(BridgeError::InvalidDescription);
-            }
-        }
+        let judged = Judged { table };
         let serial =
             table.serial.load(Ordering::Relaxed).wrapping_add(1) & (u64::MAX >> SERIAL_SHIFT);
         table.serial.store(serial, Ordering::Relaxed);
         for (index, pass) in declared.passes.iter().enumerate() {
             let queue = pass.queue.0;
-            let seen = table.served(queue)?;
-            let empty_cut = pass
-                .cuts
-                .iter()
-                .any(|cut| cut.before.0 == 0 || cut.after.0 == 0);
-            if (seen != 0 && seen != served) || empty_cut {
-                return Err(BridgeError::InvalidDescription);
-            }
-            judged.learned |= 1 << queue;
             let cut = JoinedCut::of(pass.cuts);
-            // Every access of the pass judged against the state before it, nothing written yet.
+            // Resource by resource, at its first access in the pass: its record found once, every
+            // access of it in the pass judged against its state before the pass, then the pass's
+            // use of it written whole. Two resources never share a record, so the order of the
+            // resources changes nothing.
             for (at, access) in pass.accesses.iter().enumerate() {
-                if access.stages.0 == 0 || access.access.0 == 0 {
-                    return Err(BridgeError::InvalidDescription);
+                let resource = access.resource;
+                if pass.accesses[..at]
+                    .iter()
+                    .any(|earlier| earlier.resource == resource)
+                {
+                    continue;
                 }
-                let Some(record) = self.record_of(access.resource)? else {
+                let Some(record) = self.record_of(resource)? else {
                     continue;
                 };
-                let state = table
-                    .read(record, access.resource.packed())
-                    .map(|(state, _)| state)
-                    .unwrap_or_default();
-                if let Err(last) = ordered(&state, access, queue, cut, declared.waits) {
-                    return Err(BridgeError::CutMissing {
-                        pass: u32::try_from(index).unwrap_or(u32::MAX),
-                        access: u32::try_from(at).unwrap_or(u32::MAX),
-                        last,
-                    });
+                let owner = resource.packed();
+                let held = table.read(record, owner);
+                let mut state = held.map(|(state, _)| state).unwrap_or_default();
+                let mut used = PassUse::default();
+                for (place, same) in pass
+                    .accesses
+                    .iter()
+                    .enumerate()
+                    .skip(at)
+                    .filter(|(_, same)| same.resource == resource)
+                {
+                    if let Err(last) = ordered(&state, same, queue, cut, declared.waits) {
+                        return Err(BridgeError::CutMissing {
+                            pass: u32::try_from(index).unwrap_or(u32::MAX),
+                            access: u32::try_from(place).unwrap_or(u32::MAX),
+                            last,
+                        });
+                    }
+                    used.add(same);
                 }
-            }
-            // Then written: the reads first, the writes after, so that a write of the pass wins.
-            for writes in [false, true] {
-                for access in pass.accesses.iter().filter(|access| access.write == writes) {
-                    let Some(record) = self.record_of(access.resource)? else {
-                        continue;
-                    };
-                    let owner = access.resource.packed();
-                    let held = table.read(record, owner);
-                    let mut state = held.map(|(state, _)| state).unwrap_or_default();
-                    note(&mut state, access, queue);
-                    table.save(record, held.map(|(_, saved_by)| saved_by), serial);
-                    let only_reader =
-                        (held.is_some() && !access.write).then_some(usize::from(queue));
-                    table.write(record, owner, &state, serial, only_reader);
-                }
+                note(&mut state, used, queue);
+                table.save(record, held.map(|(_, saved_by)| saved_by), serial);
+                let only_reader = (held.is_some() && !used.writes).then_some(usize::from(queue));
+                table.write(record, owner, &state, serial, only_reader);
             }
         }
         Ok(Some(judged))
@@ -843,21 +857,47 @@ fn ordered(
         })
 }
 
-/// Notes `access` of a pass of `queue` in `state`, with the value not yet known.
-fn note(state: &mut Record, access: &AccessEntry, queue: u8) {
-    if access.write {
+/// What a pass does with one resource, its accesses put together: what it writes, what it reads.
+#[derive(Debug, Clone, Copy, Default)]
+struct PassUse {
+    writes: bool,
+    write_stages: u32,
+    write_access: u32,
+    read_stages: u32,
+}
+
+impl PassUse {
+    /// Adds `access` to the use.
+    fn add(&mut self, access: &AccessEntry) {
+        if access.write {
+            self.writes = true;
+            self.write_stages |= access.stages.0;
+            self.write_access |= access.access.0;
+        } else {
+            self.read_stages |= access.stages.0;
+        }
+    }
+}
+
+/// Notes the use `used` a pass of `queue` makes of a resource in `state`, with the value not yet
+/// known: a pass that writes becomes the writer, its stages those of all its accesses of the
+/// resource (its writes, and its reads, which a later access must be ordered after too), its
+/// accesses those of its writes, the reads before it cleared; a pass that only reads adds its
+/// stages to the line of its queue.
+fn note(state: &mut Record, used: PassUse, queue: u8) {
+    if used.writes {
         state.writer = Some(Writer {
             queue,
             value: PENDING,
-            stages: access.stages.0,
-            access: access.access.0,
+            stages: used.write_stages | used.read_stages,
+            access: used.write_access,
         });
         state.readers = 0;
         state.reads = [(0, 0); LOGICAL_QUEUES];
     } else {
         let read = &mut state.reads[usize::from(queue)];
         read.0 = PENDING;
-        read.1 |= access.stages.0;
+        read.1 |= used.read_stages;
         state.readers |= 1 << queue;
     }
 }
@@ -910,6 +950,21 @@ mod tests {
         upload_ring: false,
     };
 
+    /// The native queues of the logical ones of these tests: the logical queue 1 on the native queue
+    /// 1, every other on the native queue 0.
+    fn map(device: &crate::device::BridgeDevice) -> [crate::queue::NativeQueue; LOGICAL_QUEUES] {
+        let (first, second) = (device.queue(0).must(), device.queue(1).must());
+        [first, second, first, first]
+    }
+
+    /// The check of these tests turned on, with the map of their queues.
+    fn on(device: &crate::device::BridgeDevice) -> AccessCheck {
+        AccessCheck::On {
+            memory_permille: TEST_PERMILLE,
+            queues: map(device),
+        }
+    }
+
     /// A device of one path with the check reserved, and a pool on each of its two queues.
     struct Checked {
         opened: OpenedDevice,
@@ -921,9 +976,7 @@ mod tests {
             let opened = open(adapter, &options(api)).must();
             opened
                 .device
-                .reserve_access_check(AccessCheck::On {
-                    memory_permille: TEST_PERMILLE,
-                })
+                .reserve_access_check(on(&opened.device))
                 .must();
             let pools = [0, 1].map(|index| {
                 let queue = opened.device.queue(index).must();
@@ -1275,10 +1328,8 @@ mod tests {
     #[test]
     fn access_check_reserved_late_is_refused() {
         for (adapter, api) in paths() {
-            let on = AccessCheck::On {
-                memory_permille: TEST_PERMILLE,
-            };
             let late = open(adapter, &options(api)).must();
+            let on = on(&late.device);
             late.device.create_buffer(&BUFFER).must();
             assert_eq!(
                 late.device.reserve_access_check(on),
@@ -1295,9 +1346,10 @@ mod tests {
             );
             for memory_permille in [0, 1001] {
                 assert_eq!(
-                    twice
-                        .device
-                        .reserve_access_check(AccessCheck::On { memory_permille }),
+                    twice.device.reserve_access_check(AccessCheck::On {
+                        memory_permille,
+                        queues: map(&twice.device),
+                    }),
                     Err(BridgeError::InvalidDescription),
                     "{api:?}: {memory_permille} thousandths"
                 );
@@ -1387,11 +1439,15 @@ mod tests {
         const RESOURCES: u64 = 1 << 20;
         let capacity = record_capacity(BUDGET, SHARE, RESOURCES);
         assert!(capacity > 0);
-        let bytes = AccessTable::new(capacity).must().bytes();
+        let bytes = AccessTable::new(capacity, [0; LOGICAL_QUEUES])
+            .must()
+            .bytes();
         assert!(
             bytes <= BUDGET / PERMILLE * SHARE,
             "{bytes} bytes for {capacity} records"
         );
+        // Every word it holds is counted, the links of its stock among them.
+        assert_eq!(bytes, u64::from(capacity) * BYTES_PER_RECORD);
         assert_eq!(
             record_capacity(BUDGET, SHARE, 1),
             1,
@@ -1547,6 +1603,116 @@ mod tests {
                     "{api:?}: {accesses:?}, {cuts:?}"
                 );
             }
+        }
+    }
+
+    /// `one_pass_keeps_all_its_stages_of_a_resource` (§3.9; 1 of the second round): a pass that
+    /// writes a resource by two accesses of two stages leaves a writer of both, so a later read
+    /// whose cut waits for one of them alone is refused; a pass that reads and writes a resource
+    /// leaves its reads in the writer's stages, so a later write must be ordered after them too.
+    /// Fault seen failing: the writer of the second access replacing the first, the read after
+    /// the one stage accepted. On each path.
+    #[test]
+    fn one_pass_keeps_all_its_stages_of_a_resource() {
+        /// Two stages a pass writes by.
+        const FIRST: StageBits = StageBits(1 << 2);
+        const SECOND: StageBits = StageBits(1 << 3);
+        for (adapter, api) in paths() {
+            let mut checked = Checked::new(adapter, api);
+            let buffer = checked.buffer();
+            checked
+                .opened
+                .service
+                .service(&checked.opened.device)
+                .must();
+            let by = |stages| AccessEntry {
+                stages,
+                ..write(buffer)
+            };
+            let twice = [by(FIRST), by(SECOND)];
+            let reads = [read(buffer)];
+            let after_second = CutEntry {
+                before: SECOND,
+                ..WRITE_TO_READ
+            };
+            let cuts = [after_second];
+            let passes = [pass(0, &twice, &[]), pass(0, &reads, &cuts)];
+            let declared = SubmitEntry {
+                passes: &passes,
+                waits: &[],
+            };
+            let refused = checked.submit(0, &declared, &[]);
+            assert!(
+                matches!(refused, Err(BridgeError::CutMissing { pass: 1, .. })),
+                "{api:?}: {refused:?}"
+            );
+            // A pass that reads then writes, and a write after it whose cut waits for the write
+            // alone: the reads of that pass are not waited for.
+            let read_write = [read(buffer), write(buffer)];
+            let write_only = CutEntry {
+                before: WRITES,
+                after: WRITES,
+                before_access: WRITTEN,
+                after_access: WRITTEN,
+            };
+            let both = CutEntry {
+                before: StageBits(WRITES.0 | READS.0),
+                ..write_only
+            };
+            let writes = [write(buffer)];
+            for (cut, accepted) in [(write_only, false), (both, true)] {
+                let cuts = [cut];
+                let passes = [pass(0, &read_write, &[]), pass(0, &writes, &cuts)];
+                let declared = SubmitEntry {
+                    passes: &passes,
+                    waits: &[],
+                };
+                // The first pass after the writes before it: a cut that orders them.
+                let first = [both];
+                let passes = [
+                    PassEntry {
+                        cuts: &first,
+                        ..passes[0]
+                    },
+                    passes[1],
+                ];
+                let declared = SubmitEntry {
+                    passes: &passes,
+                    ..declared
+                };
+                let judged = checked.submit(0, &declared, &[]);
+                assert_eq!(judged.is_ok(), accepted, "{api:?}: {cut:?}: {judged:?}");
+            }
+        }
+    }
+
+    /// `wait_on_a_queue_not_yet_submitted_is_accepted` (§3.9; 6 of the second round): the map of
+    /// the queues is given at the reservation, so a wait declared towards a logical queue that no
+    /// submission judged yet is met by the native wait on its native queue. Under the rule of the
+    /// first round, the map learned at the first submission judged, this wait was refused: no
+    /// submission had shown the logical queue 1. On each path.
+    #[test]
+    fn wait_on_a_queue_not_yet_submitted_is_accepted() {
+        for (adapter, api) in paths() {
+            let mut checked = Checked::new(adapter, api);
+            let buffer = checked.buffer();
+            checked
+                .opened
+                .service
+                .service(&checked.opened.device)
+                .must();
+            let writes = [write(buffer)];
+            let passes = [pass(0, &writes, &[])];
+            let waits = [WaitEntry {
+                queue: LogicalQueue(1),
+                value: 0,
+            }];
+            let declared = SubmitEntry {
+                passes: &passes,
+                waits: &waits,
+            };
+            let native = [checked.wait(1, 0)];
+            checked.submit(0, &declared, &native).must();
         }
     }
 }

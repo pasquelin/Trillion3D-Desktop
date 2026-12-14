@@ -194,6 +194,27 @@ pub(crate) fn metal4_barriers_in_pass(
     queue + 1
 }
 
+/// The messages written at the opening of a pass to order it: those of a cut it takes, counted as
+/// the messages of the cuts, and, under Metal 3, the wait of the chain of the passes of its queue
+/// (amendment 65 line 14), which the tests count apart.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Written {
+    /// The messages of the cut taken.
+    pub(crate) cut: u32,
+    /// The waits of the chain: one under Metal 3, none under Metal 4.
+    pub(crate) chain: u32,
+}
+
+impl Written {
+    /// `messages` of a cut, no wait of the chain.
+    pub(crate) fn cut(messages: u32) -> Self {
+        Self {
+            cut: messages,
+            chain: 0,
+        }
+    }
+}
+
 /// Metal 3: the pass of copy `encoder` updates `fence` at its end (the producing side, P139). One
 /// message.
 pub(crate) fn metal3_copy_produces(
@@ -211,10 +232,12 @@ pub(crate) fn metal3_copy_opens(
     encoder: &ProtocolObject<dyn MTLBlitCommandEncoder>,
     fence: &ProtocolObject<dyn MTLFence>,
     cut: bool,
-) -> u32 {
+) -> Written {
     encoder.waitForFence(fence);
-    count_chain_wait();
-    u32::from(cut)
+    Written {
+        cut: u32::from(cut),
+        chain: 1,
+    }
 }
 
 /// Metal 3: the pass of compute `encoder` updates `fence` at its end (the producing side, P139).
@@ -234,10 +257,12 @@ pub(crate) fn metal3_compute_opens(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     fence: &ProtocolObject<dyn MTLFence>,
     cut: bool,
-) -> u32 {
+) -> Written {
     encoder.waitForFence(fence);
-    count_chain_wait();
-    u32::from(cut)
+    Written {
+        cut: u32::from(cut),
+        chain: 1,
+    }
 }
 
 /// Metal 3: a cut inside the pass of compute `encoder`, before its next dispatch (§3.9; amendment 5
@@ -274,39 +299,16 @@ pub(crate) fn metal3_render_opens(
     encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     fence: &ProtocolObject<dyn MTLFence>,
     cut: bool,
-) -> u32 {
+) -> Written {
     encoder.waitForFence_beforeStages(fence, RENDER_PASS_STAGES);
-    count_chain_wait();
-    u32::from(cut)
-}
-
-#[cfg(test)]
-std::thread_local! {
-    /// The waits of the fence of a queue written at the opening of a pass of Metal 3 on this
-    /// thread, cut or not: what `every_pass_of_metal3_waits_for_its_fence` reads.
-    static CHAIN_WAITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
-/// Counts one wait of the chain, for the tests.
-#[cfg(test)]
-fn count_chain_wait() {
-    CHAIN_WAITS.with(|waits| waits.set(waits.get() + 1));
-}
-
-/// Counts nothing outside the tests.
-#[cfg(not(test))]
-#[inline]
-fn count_chain_wait() {}
-
-/// The waits of the chain written on this thread, for the tests.
-#[cfg(test)]
-pub(crate) fn chain_waits() -> u64 {
-    CHAIN_WAITS.with(core::cell::Cell::get)
+    Written {
+        cut: u32::from(cut),
+        chain: 1,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::common::paths;
     use crate::encode::BufferFill;
     use crate::encode::tests::Stage;
@@ -343,7 +345,6 @@ mod tests {
                 bytes: 64,
                 byte: 0,
             };
-            let before = chain_waits();
             let mut batch = stage.batch();
             batch.fill_buffer(stage.device(), &fill).must();
             batch.clear(stage.device(), target, [0.0; 4]).must();
@@ -352,7 +353,7 @@ mod tests {
                 ApiPath::Metal3 => PASSES,
                 ApiPath::Metal4 => 0,
             };
-            assert_eq!(chain_waits() - before, expected, "{api:?}");
+            assert_eq!(u64::from(batch.chain_waits()), expected, "{api:?}");
             stage.run(batch);
         }
     }

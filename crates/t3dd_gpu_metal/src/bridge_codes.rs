@@ -18,7 +18,9 @@
 //! (`docs/design/gpu.md` amendment 65 line 15).
 
 use t3dd_gpu::{PathId, codes};
-use t3dd_metal_bridge::{BridgeError, KNOWN_NEED_NAMES, PoolExhausted, Reservoir, UploadFull};
+use t3dd_metal_bridge::{
+    BridgeError, KNOWN_NEED_NAMES, PUSH_DATA_MOST_BYTES, PoolExhausted, Reservoir, UploadFull,
+};
 
 t3dd_base::named_below! {
     codes::WRONG_DEVICE.as_str() => BridgeError::WrongDevice.code(),
@@ -83,3 +85,7 @@ const _: () = {
         index += 1;
     }
 };
+
+// The most bytes of a block of push data the boundary takes is the upper bound of the setting
+// `gpu.push_data_bytes`, never a second value (amendment 65 line 4 (d)).
+const _: () = assert!(PUSH_DATA_MOST_BYTES as u64 == t3dd_gpu::PUSH_DATA_HIGHEST);

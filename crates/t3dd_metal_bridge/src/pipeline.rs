@@ -284,19 +284,17 @@ fn write_mask(mask: u8) -> MTLColorWriteMask {
 /// `gpu.push_data_bytes` (§9: the largest root signature of Direct3D 12, 64 words of 32 bits, which
 /// a larger block could not hold as root constants). The realization compares a pipeline with the
 /// setting itself; the boundary bounds what any shader may read past its binding (P19).
-pub(crate) const PUSH_DATA_MOST_BYTES: u32 = 256;
+pub const PUSH_DATA_MOST_BYTES: u32 = 256;
 
 /// Fixed (format): the bits of `ColorTargetState::write_mask` that name a channel.
 const WRITE_ALL: u8 = WRITE_RED | WRITE_GREEN | WRITE_BLUE | WRITE_ALPHA;
 
 /// Checks the block of push data of a pipeline before any native call (P19, P45): at most
-/// [`PUSH_DATA_MOST_BYTES`], and at most the bytes of the neutral buffer, which a pass binds in
-/// its place until a block is bound, so that a shader never reads past the buffer bound.
+/// [`PUSH_DATA_MOST_BYTES`], the bytes of the block of zeros a pass binds in its place until a
+/// block is bound, so that a shader never reads past the buffer bound.
 /// `gpu.invalid_description` otherwise.
-fn check_push(device: &BridgeDevice, push_bytes: u32) -> Result<(), BridgeError> {
-    if push_bytes > PUSH_DATA_MOST_BYTES
-        || u64::from(push_bytes) > device.bind_table().neutral_bytes()
-    {
+fn check_push(push_bytes: u32) -> Result<(), BridgeError> {
+    if push_bytes > PUSH_DATA_MOST_BYTES {
         return Err(BridgeError::InvalidDescription);
     }
     Ok(())
@@ -306,7 +304,7 @@ fn check_push(device: &BridgeDevice, push_bytes: u32) -> Result<(), BridgeError>
 /// a pass, none a format of depth, their masks naming channels alone; its depth a format of depth;
 /// no stencil (no format the boundary takes has one); one sample; its block of push data
 /// ([`check_push`]). `gpu.invalid_description` otherwise.
-fn check_render(device: &BridgeDevice, desc: &RenderPipelineDesc<'_>) -> Result<(), BridgeError> {
+fn check_render(desc: &RenderPipelineDesc<'_>) -> Result<(), BridgeError> {
     let colors_fit = desc.colors.len() <= APPLE_COLOR_TARGETS_PER_PASS
         && desc
             .colors
@@ -316,7 +314,7 @@ fn check_render(device: &BridgeDevice, desc: &RenderPipelineDesc<'_>) -> Result<
     if !colors_fit || !depth_fits || desc.stencil.is_some() || desc.samples != 1 {
         return Err(BridgeError::InvalidDescription);
     }
-    check_push(device, desc.push_bytes)
+    check_push(desc.push_bytes)
 }
 
 /// A sealed library of Metal.
@@ -397,7 +395,7 @@ impl BridgeDevice {
         &self,
         desc: &RenderPipelineDesc<'_>,
     ) -> Result<NativeSlot, BridgeError> {
-        check_render(self, desc)?;
+        check_render(desc)?;
         self.publish_pipeline(|| {
             let native = match self.api() {
                 ApiPath::Metal4 => self.metal4_render(desc)?,
@@ -507,7 +505,7 @@ impl BridgeDevice {
         &self,
         desc: &ComputePipelineDesc<'_>,
     ) -> Result<NativeSlot, BridgeError> {
-        check_push(self, desc.push_bytes)?;
+        check_push(desc.push_bytes)?;
         let widest = self.native().maxThreadsPerThreadgroup();
         let mut threads = 1u64;
         for (side, most) in desc
@@ -519,12 +517,6 @@ impl BridgeDevice {
                 return Err(BridgeError::InvalidDescription);
             }
             threads = threads.saturating_mul(u64::from(*side));
-        }
-        // The threads of a group within the widest side the device takes, which bounds the total of
-        // any pipeline on the families of Apple (1024): refused before compiling; the pipeline's
-        // own total is compared once made.
-        if threads > widest.width as u64 {
-            return Err(BridgeError::InvalidDescription);
         }
         self.publish_pipeline(|| {
             let native = match self.api() {
@@ -594,7 +586,8 @@ mod tests {
 
     /// `descriptions_out_of_bounds_are_refused_before_compiling` (A1, A3, A4, A6 of the review): a
     /// block of push data past `PUSH_DATA_MOST_BYTES`, a mask of writing with a bit past the four
-    /// channels, a group of threads whose total passes the widest side of the device, and a state
+    /// channels, a group of threads with a side past what the device reads for that side (the
+    /// total of a pipeline is compared once it is made, round 2, 15), and a state
     /// of depth with a test of stencil, are refused by `gpu.invalid_description` before the seal
     /// is even compared (bytes no seal holds would give `gpu.artifact_unsealed`). On each path.
     #[test]
@@ -647,14 +640,14 @@ mod tests {
             let side = u32::try_from(device.native().maxThreadsPerThreadgroup().width).must();
             let made = device.create_compute_pipeline(&ComputePipelineDesc {
                 kernel: entry,
-                group_size: [side, 2, 1],
+                group_size: [side + 1, 1, 1],
                 push_bytes: 0,
                 label: "refused",
             });
             assert_eq!(
                 made.err(),
                 Some(BridgeError::InvalidDescription),
-                "{api:?}: a group past the widest side"
+                "{api:?}: a side past the widest side the device reads"
             );
             let face = StencilFace {
                 compare: CompareOp::Always,

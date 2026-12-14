@@ -5661,7 +5661,9 @@ pub(crate) mod tests {
         /// What the parts keep: the allocator, the command buffer, the options and the block, and
         /// the two argument tables the commands took snapshots of (`docs/design/gpu.md` amendment
         /// 62 line 3 (c)).
-        const PARTS_OBJECTS: u64 = 6;
+        const PARTS_OBJECTS: u64 = (crate::encode::METAL4_COMMAND_OBJECTS
+            + crate::encode::FEEDBACK_OBJECTS
+            + crate::argument_table::ARGUMENT_TABLES) as u64;
         let Some(adapter) = metal4_adapter() else {
             return;
         };

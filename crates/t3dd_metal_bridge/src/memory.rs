@@ -31,6 +31,7 @@ use objc2_metal::{
 use crate::access::AccessLease;
 use crate::argument_table::Binding;
 use crate::device::{BridgeDevice, ObjectKind};
+use crate::pipeline::PUSH_DATA_MOST_BYTES;
 use crate::residency::ServiceHome;
 use crate::table::{NativeSlot, NativeTable, ViewWait};
 use crate::{BridgeError, keep_forever};
@@ -44,8 +45,8 @@ pub(crate) const CASE_BYTES: usize = size_of::<u64>();
 const NEUTRAL_TEXTURE_SIDE: u32 = 1;
 
 /// Fixed (structure): the native objects a table of resources keeps: its buffer, its neutral
-/// texture, its neutral buffer.
-const KEPT_BY_A_BIND_TABLE: usize = 3;
+/// texture, its neutral buffer, its block of push data of zeros.
+const KEPT_BY_A_BIND_TABLE: usize = 4;
 
 /// Fixed (format): the case that says "none": the end of the stack of the cases waiting for
 /// residency. The cases of a table stay below it.
@@ -1043,8 +1044,12 @@ pub(crate) struct BindTable {
     neutral_buffer: u64,
     /// The neutral buffer itself, alive as long as the table.
     neutral_buffer_object: SharedBuffer,
-    /// The bytes of the neutral buffer (`gpu.bind.neutral_buffer_bytes`).
-    neutral_bytes: u64,
+    /// The block of push data a pass binds until a block is bound: [`PUSH_DATA_MOST_BYTES`]
+    /// bytes of zeros, made at the opening, which no case names and nothing writes, so that no
+    /// pipeline reads past it whatever the size of the neutral buffer (amendment 65 line 4 (d)).
+    push_zero: SharedBuffer,
+    /// Its address on the GPU.
+    push_zero_address: u64,
 }
 
 impl BindTable {
@@ -1076,6 +1081,7 @@ impl BindTable {
         let neutral = new_neutral_texture(device, limits)?;
         let neutral_texture = neutral.native.0.gpuResourceID().to_raw();
         let neutral_buffer = new_neutral_buffer(device, neutral_buffer_bytes, limits)?;
+        let push_zero = new_neutral_buffer(device, u64::from(PUSH_DATA_MOST_BYTES), limits)?;
         let table = Self {
             buffer: buffer.native,
             cases_address: buffer.gpu_address,
@@ -1088,22 +1094,11 @@ impl BindTable {
             neutral_texture_object: neutral.native,
             neutral_buffer: neutral_buffer.native.0.gpuAddress(),
             neutral_buffer_object: neutral_buffer.native,
-            neutral_bytes: neutral_buffer_bytes,
+            push_zero_address: push_zero.gpu_address,
+            push_zero: push_zero.native,
         };
         table.write_each((0..cases).map(|case| (case, neutral_texture)))?;
         Ok(table)
-    }
-
-    /// The bytes of the neutral buffer, which a pass binds at the block of push data until a block
-    /// is bound: no pipeline reads a longer block (P19, P45).
-    pub(crate) fn neutral_bytes(&self) -> u64 {
-        self.neutral_bytes
-    }
-
-    /// The bytes of the block of push data a pass holds bound at its opening: the neutral buffer,
-    /// counted as at most `u32::MAX`.
-    pub(crate) fn neutral_push_bytes(&self) -> u32 {
-        u32::try_from(self.neutral_bytes).unwrap_or(u32::MAX)
     }
 
     /// Keeps the buffer of the cases and the neutral resources until the end of the process (P4).
@@ -1111,6 +1106,7 @@ impl BindTable {
         keep_forever(&self.buffer.0);
         keep_forever(&self.neutral_texture_object.0);
         keep_forever(&self.neutral_buffer_object.0);
+        keep_forever(&self.push_zero.0);
         KEPT_BY_A_BIND_TABLE
     }
 
@@ -1121,14 +1117,15 @@ impl BindTable {
             ProtocolObject::from_ref(&*self.buffer.0),
             ProtocolObject::from_ref(&*self.neutral_texture_object.0),
             ProtocolObject::from_ref(&*self.neutral_buffer_object.0),
+            ProtocolObject::from_ref(&*self.push_zero.0),
         ]
     }
 
     /// What a pass of render or of compute binds at its start (§3.7, P138), the buffer and its
     /// address: at the binding of the resources, the buffer of the cases; at the binding of the
     /// samplers until the table of the samplers exists (`docs/design/gpu.md` amendment 62 line 3
-    /// (c)), and at the binding of the push data until a block is bound, the neutral buffer, of
-    /// zeros.
+    /// (c)), the neutral buffer, of zeros; at the binding of the push data until a block is bound,
+    /// the block of zeros of [`PUSH_DATA_MOST_BYTES`] bytes.
     pub(crate) fn pass_bindings(
         &self,
     ) -> [(Binding, &ProtocolObject<dyn MTLBuffer>, u64); PASS_BINDINGS] {
@@ -1136,7 +1133,7 @@ impl BindTable {
         [
             (Binding::Resources, &*self.buffer.0, self.cases_address),
             (Binding::Samplers, neutral.0, neutral.1),
-            (Binding::Push, neutral.0, neutral.1),
+            (Binding::Push, &*self.push_zero.0, self.push_zero_address),
         ]
     }
 
