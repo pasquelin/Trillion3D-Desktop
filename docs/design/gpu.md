@@ -8525,6 +8525,18 @@ latence de plus. Le statut et le bloc « Validation » ne changent pas.
 | 4 | **Fautes posées, l'essai tombe** (chacune posée à la main puis retirée) : le veilleur ne pose rien (aucun point de service) ; la condition « aucune échéance posée » (aucun point de service sous l'échéance d'une minute) ; l'échéance ramenée à chaque tour qui voit une image (aucune servie pendant les images) ; posée à chaque tour, image ou non (jamais calme ensuite) ; posée à deux fois le délai ; posée seulement à un tour avec image sur deux ; l'image d'un tour sur deux qui en voit une ignorée (l'échéance glisse d'une image) ; un sommeil d'une seconde avec une échéance posée ; une échéance posée au tour qui suit chaque point de service, image ou non ; une échéance de plus, une seule fois, au tour qui sert la dernière. Les deux fautes de l'amendement 26 ligne 2 en font partie. Reproduction : l'ancien essai, le veilleur retardé de 8 ms à chaque service, tombe trois fois sur trois (7 et 6 points) ; le nouveau passe trois fois sur trois, puis 120 fois sur 120 en parallèle sous la charge de la machine, et les essais `watch::` 100 fois de suite | `src/watch.rs` (essais) |
 
 
+
+**Amendement 63, « `window.max`, la clé que la couche GPU lit sans voir sa déclaration, publique et vérifiée »** — **à valider (relecture en cours)** (2026-12-14 ; écrit par l'implémenteur de `lot/doublons-40-noms-restants`, parti de `develop` à `8d0392740`, pour la chasse aux doublons ; numéro vérifié le 2026-12-14 sur `develop`, `origin/develop`, toutes les branches locales et dans tous les arbres de travail : 61 est le plus haut de `develop`, **62 est tenu par la branche `design/amendements-premiere-image`** (brouillon) ; il le suit à sa fusion ; jumeau de `reglages.md` amendement 61, de `core.md` amendement 84 et de `commandes.md` amendement 98 ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur, commande ni dépendance neufs, aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **`t3dd_gpu::WINDOW_MAX`** (`"window.max"`, la clé que lisent les règles de `gpu.surface.max` et des réserves des bandes, `reglages.md` amendement 58 point 5 (c)) passe de `pub(crate)` à `pub`, réexportée à la racine : `t3dd_present`, la première crate qui voit la couche GPU et la déclaration du module `window` (`t3dd_platform`, `WindowBaseSettings::MAX_NAME`), vérifie à la compilation qu'elles tiennent le même nom (`t3dd_base::named_below!`, `core.md` amendement 84) : un renommage d'un seul côté ne compile plus | `crates/t3dd_gpu/src/{settings/surface,lib}.rs`, `crates/t3dd_present/src/settings/mod.rs` |
+| 2 | **Une copie du nom du module retirée** : `t3dd_gpu::commands::MODULE_NAME` (`&str = "gpu"`) doublait `t3dd_gpu::MODULE_NAME` ; ses lecteurs (`commands/mod.rs`, `commands/status.rs`, l'essai `module/tests.rs`) prennent `crate::MODULE_NAME.0`, et l'aide d'essai `test_images.rs` la constante elle-même | `crates/t3dd_gpu/src/commands/{mod,status}.rs`, `module/tests.rs`, `test_images.rs` |
+| 3 | **Les noms et les codes cités en clair** dans les textes de la couche GPU prennent leur constante (`reglages.md` amendement 61 points 2 et 6 : `gpu.read.max_bytes`, `gpu.headless`, `gpu.device.close_wait_ms`, `gpu.memory.budget_bytes`, `gpu.upload.background_regions`, `gpu.push_data_bytes`, et les codes `gpu.tape_full`, `gpu.upload_full`, `gpu.out_of_bounds`), le texte lu restant le même | les fichiers nommés |
+| 4 | **Ce qui change de visible** : rien. **Coût** : aucun | §6 |
+
+**État de l'art (DEC-313)** : `reglages.md` amendement 61. **Défauts évités** : D14, D16 ; les autres sans objet.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
