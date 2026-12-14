@@ -265,7 +265,9 @@ fn write_set(settings: &mut RenderGraphSettings, values: &dyn SettingSetValue) -
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+    // The arenas are given back by `render_graph.memory.trim` and by their release after
+    // `render_graph.memory.release_after_ms`, both with the world in hand.
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,

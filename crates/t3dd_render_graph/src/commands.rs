@@ -561,13 +561,15 @@ mod set {
         let id = output_of(state, &args.output)?;
         let name = key_of(&args.name)?;
         let image = state.graphs.image(id).ok_or_else(unknown_name)?;
-        let optional = image
+        // One scan: the pass, its position and whether it is optional.
+        let (position, pass) = image
             .form()
-            .pass_summaries()
-            .find(|pass| pass.name == name)
-            .ok_or_else(unknown_name)?
-            .optional;
-        if !optional {
+            .passes
+            .iter()
+            .enumerate()
+            .find(|(_, pass)| pass.name == name)
+            .ok_or_else(unknown_name)?;
+        if !pass.flags.optional {
             return Err(CommandError::new(
                 NOT_OPTIONAL,
                 t3dd_base::message!("the pass is not optional: only an optional pass is switched"),
@@ -576,12 +578,9 @@ mod set {
         if !image.switch_pass(name, off) {
             return Err(unknown_name());
         }
-        let position = image
-            .form()
-            .pass_names()
-            .position(|pass| pass == name)
-            .map_or(u32::MAX, t3dd_base::noise::saturated_u32);
-        state.graphs.note_switch(id, position, off);
+        state
+            .graphs
+            .note_switch(id, t3dd_base::noise::saturated_u32(position), off);
         Ok(Switched { off })
     }
 
@@ -603,10 +602,22 @@ mod set {
         args: &NamedArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
+        switch_plan(
+            args,
+            ctx,
+            "the optional pass and its group would record again from the next image",
+        )
+    }
+
+    /// The plan of a switch of a pass: the output checked, `summary` said.
+    fn switch_plan(
+        args: &NamedArgs,
+        ctx: &ObserveCtx<'_>,
+        summary: &str,
+    ) -> Result<Plan, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| output_of(state, &args.output))??;
         Ok(Plan {
-            summary: "the optional pass and its group would record again from the next image"
-                .to_owned(),
+            summary: summary.to_owned(),
             ..Plan::default()
         })
     }
@@ -629,12 +640,11 @@ mod set {
         args: &NamedArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        ctx.with_module_state::<RenderGraphState, _>(|state| output_of(state, &args.output))??;
-        Ok(Plan {
-            summary: "the optional pass and its group would be skipped from the next image"
-                .to_owned(),
-            ..Plan::default()
-        })
+        switch_plan(
+            args,
+            ctx,
+            "the optional pass and its group would be skipped from the next image",
+        )
     }
 
     /// The tables of policy.
