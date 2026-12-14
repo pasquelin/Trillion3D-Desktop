@@ -133,6 +133,16 @@ pub struct ChannelListEntry {
     /// Whether no consumer takes it: what its module writes is thrown when its slot is free
     /// again.
     pub without_consumer: bool,
+    /// The values it received at the last step handed over that wrote it.
+    pub values_last_step: u64,
+    /// The values its writers lost for want of room, each repaired by a complete publication at
+    /// the next step.
+    pub values_lost: u64,
+    /// The reserves of the cases of its writers, made at their plans.
+    pub cases_grown: u64,
+    /// The times its writers had to run again: a resume that went back, a round never handed
+    /// over, a loss.
+    pub rounds_redone: u64,
 }
 
 /// What `frame.channel.list` answers.
@@ -245,6 +255,7 @@ pub(crate) fn channel_list(board: &OutputBoard) -> ChannelList {
                 .filter(|listed| listed.view.channels.contains(ChannelRank::of(view.rank)))
                 .map(|listed| u32::from(listed.place))
                 .collect();
+            let tally = registry.tally(view.rank);
             ChannelListEntry {
                 rank: u32::from(view.rank),
                 name: view.name.as_str().to_owned(),
@@ -252,6 +263,10 @@ pub(crate) fn channel_list(board: &OutputBoard) -> ChannelList {
                 module: view.module.0.to_owned(),
                 without_consumer: takers.is_empty(),
                 consumers: takers,
+                values_last_step: tally.values_last_step,
+                values_lost: tally.values_lost,
+                cases_grown: tally.cases_grown,
+                rounds_redone: tally.rounds_redone,
             }
         })
         .collect();

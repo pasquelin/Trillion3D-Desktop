@@ -27,7 +27,9 @@ use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, name_head};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
-use t3dd_frame::conductor::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange};
+use t3dd_frame::conductor::{
+    OutputBoard, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange,
+};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
 use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
@@ -174,6 +176,10 @@ pub(crate) struct RecipeCompiler {
     pub(crate) commands: Arc<Registry>,
     /// The cases of the publication of a step: the places of the participants of the scheduler.
     pub(crate) cases: NonZeroU32,
+    /// The board of the outputs of the conductor: the registry the channels the systems of the
+    /// modules write are declared in, and the consumers that take them (`frame.md` amendment 57
+    /// point 3).
+    pub(crate) outputs: OutputBoard,
 }
 
 impl RecipeCompiler {
@@ -223,11 +229,13 @@ impl RecipeCompiler {
     }
 
     /// The template of every graph of steps of this host: it plays the commands of its track at
-    /// each boundary and publishes in the cases of the participants of the scheduler.
+    /// each boundary, publishes in the cases of the participants of the scheduler, and its systems
+    /// write the channels of their modules for the consumers of the board of the outputs.
     fn step_template(&self) -> StepTemplate {
         StepTemplate::ordinary()
             .with_commands(Arc::clone(&self.commands), MAIN_BOUNDARY)
             .publish_cases(self.cases)
+            .with_channels(self.outputs.clone())
     }
 }
 
@@ -1920,6 +1928,14 @@ mod tests {
             compiler: scheduler.graph_compiler(),
             commands: Arc::clone(&commands),
             cases: core::num::NonZeroU32::MIN,
+            // The board of the outputs a conductor of the facade would make: woken by the counter of
+            // the test, its stages and consumers none.
+            outputs: t3dd_frame::conductor::OutputBoard::new(
+                counter.handle.clone(),
+                scheduler.clock(),
+                0,
+                &t3dd_frame::settings::OutputBoardSettings::default(),
+            ),
         });
         let task_values = Arc::new(TaskValues::new());
         let wait_out = Arc::new(WaitOut::new());

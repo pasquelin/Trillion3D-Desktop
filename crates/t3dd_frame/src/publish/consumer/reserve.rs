@@ -16,7 +16,7 @@ use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_base::{EngineError, FrameIndex, TrackId, message};
 
 use super::{ChannelRanks, ConsumerWants, TakenStep, Taking};
-use crate::publish::channel::{KeptLane, PublishChannel};
+use crate::publish::channel::{KeptLane, PublishChannel, StepLanes};
 use crate::publish::lanes::segment_of;
 use crate::publish::record::TransformRecord;
 use crate::publish::registry::ChannelRegistry;
@@ -89,20 +89,21 @@ impl Package {
         segment_of(&self.transforms, self.used as usize, segment)
     }
 
-    /// The values of `T` of the channel of place `place` at the step of rank `step`.
+    /// The lanes of `T` of the channel of place `place` at the step of rank `step`, its head
+    /// lanes apart from its blocks.
     #[inline]
     pub(crate) fn channel_of_step<T: Copy + Send + 'static>(
         &self,
         place: usize,
         step: usize,
-    ) -> &[T] {
+    ) -> StepLanes<'_, T> {
         if self.filled & bit(place) == 0 {
-            return &[];
+            return StepLanes::default();
         }
         self.lanes
             .get(place)
             .and_then(Option::as_ref)
-            .map_or(&[], |lane| lane.of_step::<T>(step))
+            .map_or_else(StepLanes::default, |lane| lane.of_step::<T>(step))
     }
 
     /// Whether it holds the index of `steps` steps in its copy and in each of its lanes.

@@ -55,11 +55,12 @@ use t3dd_tasks::{
     TaskFault, WorkPlan,
 };
 
+use super::channel_out::ChannelRounds;
 use super::lanes::SlotPublication;
 use super::record::{TransformRecord, flags};
 use super::sets::{CpuInterpolated, LatePresented};
 use crate::ring::FrameSlot;
-use crate::settings::{FramePublishSettings, publish_threads, read_copy};
+use crate::settings::{FramePipelineSettings, FramePublishSettings, publish_threads, read_copy};
 use crate::step::PublishPolicy;
 
 /// Fixed (format): the name of node 9, as `task.graph.get` shows it.
@@ -131,13 +132,13 @@ impl PublishCursor {
 
     /// The cursor `raw` holds, as the atomic of the feed keeps it.
     #[inline]
-    const fn of_raw(raw: u64) -> Self {
+    pub(crate) const fn of_raw(raw: u64) -> Self {
         Self(raw)
     }
 
     /// The word the atomic of the feed keeps.
     #[inline]
-    const fn raw(self) -> u64 {
+    pub(crate) const fn raw(self) -> u64 {
         self.0
     }
 
@@ -265,6 +266,9 @@ pub(crate) struct PublishFeed {
     fresh: AtomicBool,
     /// The account the room of the cases is counted under, given back when the feed falls.
     account: MemoryAccount,
+    /// The cursor of the channels the systems of the modules write, and its rounds (`frame.md`
+    /// amendment 57 point 6).
+    rounds: ChannelRounds,
 }
 
 /// Fixed (format): the bit of the word of a round that says it is a complete publication,
@@ -299,7 +303,14 @@ impl PublishFeed {
             published: AtomicU64::new(PublishCursor::NEVER.raw()),
             fresh: AtomicBool::new(true),
             account,
+            rounds: ChannelRounds::new(FramePipelineSettings::default().trim_keep_permille),
         }
+    }
+
+    /// The cursor of the channels and its rounds.
+    #[inline]
+    pub(crate) fn rounds(&self) -> &ChannelRounds {
+        &self.rounds
     }
 
     /// The cursor of the publication.
@@ -323,30 +334,44 @@ impl PublishFeed {
     #[cold]
     #[inline(never)]
     pub(crate) fn resume(&self, resume: PublishCursor) {
-        let cursor = if self.fresh.swap(false, Ordering::Relaxed) {
+        let fresh = self.fresh.swap(false, Ordering::Relaxed);
+        let cursor = if fresh {
             resume
         } else {
             PublishCursor::older(self.cursor(), resume)
         };
         self.move_cursor(cursor);
+        // The cursor of the channels follows the same resume (`frame.md` amendment 57 point 6
+        // (b)).
+        self.rounds.resume(resume, fresh);
     }
 
     /// Node 1, after the version due at the step is applied: notes whether the step is the last
     /// of its lot (`ticks_left`, the steps of the lot from this one, under
-    /// `PublishPolicy::LastOfLot` only), then reads the tolerance of the shear and the threads
-    /// in the copies of `world` when they changed since its last read, or when it never read
-    /// them, and posts them. A step where nothing changed costs two atomic reads (the version of
-    /// the copies, and that of the last read), and one store under `PublishPolicy::LastOfLot`.
+    /// `PublishPolicy::LastOfLot` only), opens the step to the writers of the channels when the
+    /// lot has a slot (`slot`) and the step publishes (`ChannelRounds::follow`), then reads the
+    /// tolerance of the shear and the threads in the copies of `world` when they changed since
+    /// its last read, or when it never read them, and posts them. A step where nothing changed
+    /// costs two atomic reads (the version of the copies, and that of the last read), the store of
+    /// the word of the channels, and one store under `PublishPolicy::LastOfLot`.
     ///
     /// # Errors
     ///
     /// `frame.publish_settings_missing`: the world holds no copy of `frame.publish`, a fault of
     /// its construction; nothing is posted, nor noted read, and the step fails.
     #[inline]
-    pub(crate) fn follow(&self, world: &World, ticks_left: u32) -> Result<(), TaskFault> {
+    pub(crate) fn follow(
+        &self,
+        world: &World,
+        ticks_left: u32,
+        slot: bool,
+    ) -> Result<(), TaskFault> {
+        let last = ticks_left == 1;
         if self.policy == PublishPolicy::LastOfLot {
-            self.last_of_lot.store(ticks_left == 1, Ordering::Relaxed);
+            self.last_of_lot.store(last, Ordering::Relaxed);
         }
+        self.rounds
+            .follow(slot, self.policy == PublishPolicy::EveryStep || last);
         let changed = world.settings_changed_at().0;
         if changed < self.read_through.load(Ordering::Relaxed) {
             return Ok(());
@@ -368,6 +393,16 @@ impl PublishFeed {
         .ok_or(TaskFault {
             code: super::codes::PUBLISH_SETTINGS_MISSING,
         })?;
+        // What the writers of the channels keep of the room of their head case after a trim: the
+        // share the trim of the lot of service keeps of the lanes (`frame.md` amendment 57 point
+        // 10), its declared default where the world holds no copy.
+        let trim_keep = read_copy(world, FramePipelineSettings::DECL, |copy| {
+            copy.read(FramePipelineSettings::TRIM_KEEP_PERMILLE.field)
+                .as_unsigned()
+        })
+        .and_then(|keep| u32::try_from(keep).ok())
+        .unwrap_or(FramePipelineSettings::default().trim_keep_permille);
+        self.rounds.post_trim_keep(trim_keep);
         self.tolerance.store(tolerance.to_bits(), Ordering::Relaxed);
         self.threads.store(threads, Ordering::Relaxed);
         self.read_through
@@ -392,8 +427,24 @@ impl PublishFeed {
     ///
     /// `task.output_busy`: a case, or the jumps carried, still borrowed, a fault of
     /// construction.
+    ///
+    /// Then the channels of the modules (`ChannelRounds::hand_over`): with the step open, the
+    /// cases of each writer whose round is of the step, exchanged against the lanes of their
+    /// channel in the slot, and the cursor of the channels moved; a step not open reads one word.
     #[inline]
     pub(crate) fn hand_over(
+        &self,
+        mut slot: Option<&mut FrameSlot>,
+        step: Option<VersionRange>,
+    ) -> Result<u64, OutputError> {
+        let sheared = self.hand_placements(slot.as_deref_mut(), step)?;
+        self.rounds.hand_over(slot, step);
+        Ok(sheared)
+    }
+
+    /// The placements part of `hand_over`.
+    #[inline]
+    fn hand_placements(
         &self,
         slot: Option<&mut FrameSlot>,
         step: Option<VersionRange>,

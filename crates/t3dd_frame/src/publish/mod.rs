@@ -16,8 +16,13 @@
 //!   supposes either.
 //! - **Settings at extraction**: the sets the preparation of the render declares are copied
 //!   into the slot when their version advanced, and only then.
+//! - **The channels of the modules**: a system of the phase `publish` writes a channel through
+//!   `ChannelOut`, one case per block of its query and a head case, reserved at its plan; node 10
+//!   hands the cases over to the slot without a copy, in two families of lanes per channel, and
+//!   moves the cursor of the channels, which `PublishSince` reads.
 
 mod channel;
+mod channel_out;
 mod consumer;
 mod lanes;
 mod node;
@@ -26,8 +31,11 @@ mod registry;
 mod saturation;
 mod sets;
 mod settings_copy;
+mod since;
 
-pub use channel::{ChannelRank, PublishChannel, SlotChannels};
+pub use channel::{ChannelRank, PublishChannel, SlotChannels, StepLanes};
+pub(crate) use channel_out::ChannelHost;
+pub use channel_out::{ChannelFill, ChannelOut, ChannelRemovals, ChannelValue};
 pub use consumer::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
@@ -44,6 +52,7 @@ pub(crate) use registry::type_mismatch_of_rank;
 pub use saturation::copy_saturation_threads;
 pub use sets::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented};
 pub use settings_copy::{CopyRefused, SettingsExtraction, SlotSettings};
+pub use since::PublishSince;
 
 /// The codes of the domain `frame` that the publication of the steps gives.
 pub mod codes {
@@ -72,5 +81,10 @@ pub mod codes {
         /// The stage holds `frame.consumers.max_per_stage` consumers already, or every place of a
         /// consumer is held: the inscription is refused.
         pub CONSUMERS_FULL = "frame.consumers_full";
+        /// A system writes a channel (`ChannelOut`, `PublishSince`) in a graph without the
+        /// publication of its world or without the board of the outputs
+        /// (`StepTemplate::with_channels`): it rests, and never runs. Information, said once per
+        /// graph in the journal.
+        pub CHANNEL_OUT_IDLE = "frame.channel_out_idle";
     }
 }

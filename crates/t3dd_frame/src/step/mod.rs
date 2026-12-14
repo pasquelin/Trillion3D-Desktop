@@ -214,12 +214,13 @@ pub(crate) mod errors {
     static SYSTEM_REFUSED: MessageTemplate =
         MessageTemplate::checked("{what}", &["what"], None, None);
 
-    /// The template of the refusal of the declaration of a system when it is built, which only
-    /// the quota outside a family gives: the same text, with its hint.
+    /// The template of the refusal of the declaration of a system when it is built: the same
+    /// text, whose reason says what to change (`frame.md` amendment 57 point 11 (e)), and the hint
+    /// that sends the author to it.
     static DECLARATION_REFUSED: MessageTemplate = MessageTemplate::checked(
         "{what}",
         &["what"],
-        Some("declare the system in a family (family = \"…\"), or take the quota away"),
+        Some("the reason says what to change"),
         None,
     );
 
