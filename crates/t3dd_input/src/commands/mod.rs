@@ -286,23 +286,20 @@ mod set {
 
     /// A device was attached: the boundary handed its attach over, or said it lost.
     ///
-    /// Always told before the detach of the device. Its slot and generation, its identifier in
-    /// `input.device.list` being `<slot>v<generation>`; the number of its producer; the
-    /// instant of its attach, on the clock of the engine; then 1 when its attach record did not
-    /// fit its ring and the boundary said the attach itself, at its own instant, 0 otherwise;
-    /// then 0.
+    /// Always told before the detach of the device.
     ///
-    /// Its words: `{slot, generation, producer, at_ns, lost, 0}`.
+    /// Its words: `{slot, generation, producer, at_ns, lost, 0}`. The identifier of the device
+    /// in `input.device.list` is `<slot>v<generation>`; `at_ns` is the instant of its attach, on
+    /// the clock of the engine; `lost` is 1 when its attach record did not fit its ring and the
+    /// boundary said the attach itself, at its own instant, 0 otherwise.
     #[event_topic(name = "input.device.added")]
     pub(crate) type DeviceAdded;
 
     /// A device left: the boundary confirmed its detach, and its slot is free.
     ///
-    /// Its slot and generation; the number of its producer; the instant of its detach; then 1
-    /// when its detach record did not fit its ring and the boundary gave the detach back
-    /// itself, at its own instant, 0 otherwise; then 0.
-    ///
-    /// Its words: those of `input.device.added`.
+    /// Its words: those of `input.device.added`, `at_ns` the instant of its detach, `lost` 1 when
+    /// its detach record did not fit its ring and the boundary gave the detach back itself, at
+    /// its own instant, 0 otherwise.
     #[event_topic(name = "input.device.removed")]
     pub(crate) type DeviceRemoved;
 

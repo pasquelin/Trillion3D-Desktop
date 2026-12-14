@@ -20,6 +20,7 @@ use crate::value::SettingValue;
 
 /// A setting changed its effective value: `{name, target?, source, cause, version,
 /// invocation, old?, new?}`, the former and the new value only for a scalar.
+/// `SettingChangedEvent::from_words` reads its words back.
 pub static SETTING_CHANGED: TopicDecl = TopicDecl::of_words(
     "setting.changed",
     "A setting changed its effective value: its key, source, cause and version.",
@@ -27,6 +28,7 @@ pub static SETTING_CHANGED: TopicDecl = TopicDecl::of_words(
 
 /// A value began or ended to wait for the reload of its target: `{name, target, state}`, the
 /// target being the context that waits, and the moment it waits for.
+/// `PendingChangedEvent::from_words` reads its words back.
 pub static PENDING_CHANGED: TopicDecl = TopicDecl::of_words(
     "setting.pending.changed",
     "A value began or ended to wait for its target to reload.",

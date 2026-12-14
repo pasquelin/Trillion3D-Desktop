@@ -547,7 +547,7 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
 
 /// The commands and topics of the domain `module`.
 ///
-/// The words of its events: the place of the module, its subject, then the words of the topic.
+/// The words of its events: the place of the module first; each topic says the rest.
 #[t3dd_command::command_set]
 mod set {
     use core::fmt::Write as _;
