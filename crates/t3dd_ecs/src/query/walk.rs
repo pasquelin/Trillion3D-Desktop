@@ -116,6 +116,8 @@ pub struct ChunkView<'r, D: RowAccess> {
     first: u32,
     /// The cursor of the row of the task, in a node cut into blocks that changes the structure.
     rows: Option<&'r Cell<u32>>,
+    /// The rank of its block among the blocks of the plan of the query.
+    block: u32,
 }
 
 /// The rows of a run, each with its entity, in order or from the back: each one given says its
@@ -234,6 +236,16 @@ impl<'r, D: RowAccess> ChunkView<'r, D> {
     /// (`rows`, which lives beside what this gives) to record for them.
     pub fn split(self) -> D::Run<'r> {
         self.run
+    }
+
+    /// The rank of the block the run comes from, among the blocks of the plan of its query (the
+    /// archetypes in their order of creation, then their blocks), whatever the range of the
+    /// task: on the query that gives the blocks of a node, the rank `NeedPlan::block_runs`
+    /// reserves for, so that a parameter writes one output per block in one call of the body
+    /// per task. The view of another query of the system says the rank in the plan of that
+    /// query.
+    pub fn block(&self) -> u32 {
+        self.block
     }
 }
 
@@ -395,7 +407,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         }
         let version = self.version;
         let cursor = self.rows;
-        self.walk(walk, &mut |chunks, rows, whole, entities| {
+        self.walk(walk, &mut |chunks, rows, whole, entities, block| {
             // A run says no row of its own: its rows are said by its view.
             if let Some(cursor) = cursor {
                 cursor.set(ROW_UNSAID);
@@ -406,6 +418,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 entities,
                 first,
                 rows: cursor,
+                block,
             });
         })
     }
@@ -421,7 +434,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         }
         let version = self.version;
         let cursor = self.rows;
-        self.walk(walk, &mut |chunks, rows, _, entities| {
+        self.walk(walk, &mut |chunks, rows, _, entities, _| {
             // The entities of the run start at its first row; in a cut node, each row is said
             // before it is given.
             match cursor {
@@ -606,7 +619,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// whether the walk ended or failed.
     fn walk<V>(&mut self, walk: Walk, visit: &mut V) -> Result<(), EcsError>
     where
-        V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle]),
+        V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle], u32),
     {
         let _zone = t3dd_profiling::cpu_zone!("query walk");
         let walked = self.walk_chunks(walk, visit);
@@ -634,7 +647,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// The walk of the chunks, without the raise of the versions of the types.
     fn walk_chunks<V>(&mut self, walk: Walk, visit: &mut V) -> Result<(), EcsError>
     where
-        V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle]),
+        V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle], u32),
     {
         // The groups the walk reads, chosen once: those of a first run, or every group.
         let (groups, reads_own) = self.state.groups_read(self.since);
@@ -704,7 +717,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                     .and_then(|entities| {
                         walker.chunk(
                             &mut columns,
-                            ChunkAt { archetype, block },
+                            (ChunkAt { archetype, block }, at),
                             rows,
                             entities,
                             changed,
@@ -816,21 +829,22 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
         )
     }
 
-    /// Walks the chunk `at` of `rows` rows: its chunks borrowed in `columns` (those of its
-    /// archetype, each set found once, at its first need), the tests that read them first,
-    /// then the marks of the filter only for a chunk still kept; `visit` called with each run
-    /// kept, then the end of the chunk noted.
+    /// Walks the chunk `at`, of the rank `rank` in the plan of the query, of `rows` rows: its
+    /// chunks borrowed in `columns` (those of its archetype, each set found once, at its first
+    /// need), the tests that read them first, then the marks of the filter only for a chunk
+    /// still kept; `visit` called with each run kept and the rank, then the end of the chunk
+    /// noted.
     fn chunk<V>(
         &self,
         columns: &mut ArchetypeColumns<'a, D>,
-        at: ChunkAt,
+        (at, rank): (ChunkAt, u32),
         rows: u32,
         entities: &[EntityHandle],
         changed: &mut u64,
         visit: &mut V,
     ) -> Result<(), EcsError>
     where
-        V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle]),
+        V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle], u32),
     {
         let len = usize::try_from(rows)
             .unwrap_or(usize::MAX)
@@ -861,6 +875,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                 0..len,
                 true,
                 entities.get(..len).unwrap_or_default(),
+                rank,
             ),
             Kept::Rows => {
                 let mut runs = Runs::new(len);
@@ -874,7 +889,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                     };
                     let whole = run.start == 0 && run.end == len;
                     let in_run = entities.get(run.clone()).unwrap_or_default();
-                    visit(&mut chunks, run, whole, in_run);
+                    visit(&mut chunks, run, whole, in_run, rank);
                 }
             }
         }

@@ -984,6 +984,28 @@ impl StructureLog {
         read
     }
 
+    /// At most how many removals the log holds after `since`, and whether it keeps every
+    /// version after it: the removals of the segments that may hold a version after `since`,
+    /// summed from their counts (the segment that holds `since + 1`, or the last one that starts
+    /// before it, counts whole: a bound from above), and whether `since + 1` is at or past the
+    /// versions lost. No record is read: the cost is the segments after `since`.
+    pub(crate) fn removals_after(&self, since: WorldVersion) -> (usize, bool) {
+        let first_wanted = since.0.saturating_add(1);
+        // The segments before the last one that starts at or before the version wanted hold
+        // nothing after `since`, as `read_ring_while` finds them.
+        let start = self
+            .segments
+            .partition_point(|segment| segment.base <= first_wanted)
+            .saturating_sub(1);
+        let count = self
+            .segments
+            .range(start..)
+            .fold(0_usize, |count, segment| {
+                count.saturating_add(segment.removals)
+            });
+        (count, first_wanted >= self.lost_until)
+    }
+
     /// Writes every record kept again at the new key of its type (`World::rekey`), in place:
     /// the versions, the segments and the windows of the readers stay, so that a reader reads
     /// after the new keys what it would have read before, at them, without a gap. A record of a
@@ -1104,6 +1126,41 @@ mod tests {
         assert!(!log.any_in(step_versions(25, 5)));
         // Each step passed the bound alone, counted once when it ended.
         assert_eq!(log.oversized(), 3);
+        Ok(())
+    }
+
+    /// The removals after a version are counted from the segments, never from a record read:
+    /// the segment that holds the version counts whole, a bound from above; a version the log
+    /// lost says so, as a read of the log would.
+    #[test]
+    fn the_removals_after_a_version_are_counted_without_a_record_read() -> Outcome {
+        let mut log = log("test.ecs.log.removals_after")?;
+        let removal = StructureRecord::new(EntityHandle::DANGLING, None, StructureKind::Destroy, 0);
+        // Two removals in the step from 10, three and a creation in the step from 20.
+        log.open_step(10, 2, u64::MAX);
+        log.append(12, &[removal; 2], None);
+        log.open_step(20, 2, u64::MAX);
+        log.append(24, &[removal, record(), removal, removal], None);
+        taken_reads(&log);
+        assert_eq!(log.removals_after(WorldVersion(9)), (5, true));
+        assert_eq!(log.removals_after(WorldVersion(19)), (3, true));
+        // Inside the step from 20: counted whole.
+        assert_eq!(log.removals_after(WorldVersion(22)), (3, true));
+        assert_eq!(log.removals_after(WorldVersion(24)), (3, true));
+        assert_eq!(taken_reads(&log), 0, "no record read");
+        // A window of two steps: the step from 10 goes, its versions lost.
+        log.open_step(30, 2, u64::MAX);
+        log.open_step(40, 2, u64::MAX);
+        for (since, kept) in [(9, false), (18, false), (19, true), (25, true)] {
+            assert_eq!(
+                log.removals_after(WorldVersion(since)).1,
+                kept,
+                "after {since}"
+            );
+            let read = log.read_since(Ring::Removals, WorldVersion(since), &mut |_, _| {});
+            assert_eq!(read.gap.is_none(), kept, "the gap of a read after {since}");
+        }
+        assert_eq!(log.removals_after(WorldVersion(9)).0, 3);
         Ok(())
     }
 

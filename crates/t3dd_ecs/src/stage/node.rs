@@ -38,7 +38,9 @@ use crate::stage::decl::{
     Activation, BuiltSystem, ReachRule, SharedUse, SystemClasses, SystemDecl, SystemSetup,
 };
 use crate::stage::graph::GraphSlot;
-use crate::stage::need::{DeadlineCell, DeadlineWords, KeptReader, NeedBuild, NeedPlan, RunCtx};
+use crate::stage::need::{
+    BlockRun, DeadlineCell, DeadlineWords, KeptReader, NeedBuild, NeedPlan, RunCtx,
+};
 
 /// The body of a system, written by `#[system]`: the states of its parameters, built, planned,
 /// and taken by a task to call the function.
@@ -66,6 +68,14 @@ pub trait SystemBody: Send + Sync + 'static {
 
     /// Whether every parameter lets the system run at this plan (`SystemNeed::gate`).
     fn gate(states: &Self::States, plan: &NeedPlan<'_>) -> bool;
+
+    /// Whether a parameter asks the node to run at this plan although nothing it watches moved
+    /// (`SystemNeed::asks_run`): no by default, so that a body written by hand has nothing to
+    /// write; `#[system]` writes the answer of its parameters.
+    fn asks_run(states: &Self::States, plan: &NeedPlan<'_>) -> bool {
+        let _ = (states, plan);
+        false
+    }
 
     /// Takes the parameters and calls the function, for one task.
     ///
@@ -185,6 +195,17 @@ struct NodeState<S> {
     /// reads (so that it does not wake the graph at each step) and kept for the next plan
     /// whose gate is open; `DeadlineWords::NONE` for none (docs/design/ecs.md §3.9).
     held: DeadlineWords,
+    /// The blocks of each archetype the query that gives the blocks planned, with the rows of
+    /// a block of each: filled by its plan for a node a parameter of which asked them, written
+    /// only when the query sums its archetypes again; empty otherwise.
+    block_runs: Vec<BlockRun>,
+    /// Whether the last plan gave one block for a query that planned none, a parameter having
+    /// asked it (`NeedBuild::call_without_blocks`): its task is given the blocks `0..0`.
+    empty_run: bool,
+    /// The version the run of the last plan reads the changes after, when a parameter gave one
+    /// (`NeedPlan::read_changes_since`); `None` at each plan before its parameters. `seen`
+    /// never takes it.
+    reads_since: Option<WorldVersion>,
 }
 
 /// What a plan that runs a node sets: what a failure takes back.
@@ -222,6 +243,11 @@ pub(crate) struct SystemNode<B: SystemBody> {
     /// from the views of that query, and a record at a row not said is refused (amendment 35
     /// point 1). A node never cut keeps the order of its writing, the same on every machine.
     cut: bool,
+    /// Whether a parameter asked the rows per block of the plan (`NeedBuild::want_block_runs`).
+    block_runs: bool,
+    /// Whether a parameter asked a call when the query plans no block
+    /// (`NeedBuild::call_without_blocks`).
+    without_blocks: bool,
     /// The writer the preparation registered, for a node that records changes.
     writer_cell: Option<WriterCell>,
     writer: Option<WriterId>,
@@ -324,24 +350,24 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             return unbound;
         };
         // The plan runs alone for its node: the state is free.
-        let Ok(mut state) = self.state.try_borrow_mut() else {
+        let Ok(mut guard) = self.state.try_borrow_mut() else {
             return unbound;
         };
+        let state = &mut *guard;
         state.failure = None;
         state.began = false;
+        state.empty_run = false;
+        state.reads_since = None;
         // The step of the last plan was abandoned: the state before it comes back. One plain
         // read when no step was.
         if self.rewind.abandoned(state.seen.last) {
-            Self::take_back(&mut state);
+            Self::take_back(state);
         }
         // What is kept is that of this plan, or nothing: a plan refused or not due never takes
         // back a run before it, which succeeded.
         state.before = None;
-        let mut plan = NeedPlan {
-            share,
-            version,
-            work: None,
-        };
+        let block_runs = self.block_runs.then_some(&mut state.block_runs);
+        let mut plan = NeedPlan::new(share, version, block_runs);
         // The gate first, before any version is read: a family off its cadence, or of a quota
         // of zero, costs this one read.
         if !B::gate(&state.states, &plan) {
@@ -356,16 +382,24 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             }
             return WorkPlan::default();
         }
-        if !self.due(share, state.seen.last, state.held) {
+        // A parameter may ask the run before the versions are compared.
+        if !B::asks_run(&state.states, &plan) && !self.due(share, state.seen.last, state.held) {
             return WorkPlan::default();
         }
         if let Err(error) = B::plan(&mut state.states, &mut plan) {
             state.failure = Some(error);
             return unbound;
         }
+        state.reads_since = plan.reads_since;
         // A system without a query is one block.
         let mut work = plan.work.unwrap_or(ONE_BLOCK);
         state.walk = work.blocks;
+        if work.blocks == 0 && self.without_blocks {
+            // One block for the scheduler, none for the task: the parameter that asked says
+            // what it has to say without a row.
+            work = ONE_BLOCK;
+            state.empty_run = true;
+        }
         if self.single {
             // One task walks every block: two at once would refuse each other the parameter.
             work.blocks = work.blocks.min(1);
@@ -413,12 +447,16 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         if let Some(failure) = state.failure {
             return Err(failure);
         }
-        // The one task of a node never cut walks every block of its first query.
-        let walked = if self.single {
+        // The one task of a node never cut walks every block of its first query; a call
+        // without blocks walks none, whatever block the scheduler gave it.
+        let walked = if state.empty_run {
+            0..0
+        } else if self.single {
             0..state.walk
         } else {
             blocks.clone()
         };
+        let since = state.reads_since.unwrap_or(state.seen.since);
         let ran = if self.structural {
             let writer = self.writer.ok_or(EcsError::NodeNotBound)?;
             // One call of the body per block: the deferred writer is the block's, so that the
@@ -434,7 +472,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                     let ctx = RunCtx {
                         share,
                         version: state.seen.version,
-                        since: state.seen.since,
+                        since,
                         blocks: if self.single {
                             walked.clone()
                         } else {
@@ -450,7 +488,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             let ctx = RunCtx {
                 share,
                 version: state.seen.version,
-                since: state.seen.since,
+                since,
                 blocks: walked,
                 writer: Cell::new(None),
                 rows: None,
@@ -511,11 +549,17 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
     }
 }
 
+/// Why a system that changes the structure is refused a call without blocks
+/// (`NeedBuild::call_without_blocks`), with what to do instead.
+const WITHOUT_BLOCKS_REFUSED: &str = "a system that changes the structure is not called without blocks: write the structure in another system";
+
 /// Builds the system of body `B` for `setup`: what `#[system]` writes as its `build`.
 ///
 /// # Errors
 ///
-/// A parameter cannot be built, two contradict each other (`ecs.access_contradiction`), or
+/// A parameter cannot be built, two contradict each other (`ecs.access_contradiction`), a
+/// parameter asks a call without blocks of a system that changes the structure
+/// (`ecs.declaration_refused`), or
 /// its accesses, the shape of its queries or what it touches break the rules of its classes
 /// (`ecs.cosmetic_read_by_predicted`, `ecs.cosmetic_write_refused`,
 /// `ecs.derived_write_refused`). Its name, its module and `always` are read from its
@@ -531,9 +575,19 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         deadline,
         single_task,
         driven,
+        block_runs,
+        without_blocks,
         ..
     } = need;
     accesses.check(decl.name, setup.types)?;
+    // Once every parameter is built, whatever their order: a system that changes the structure
+    // is called block by block with the writer of each, never without a block.
+    if without_blocks && accesses.is_structural() {
+        return Err(EcsError::DeclarationRefused {
+            ty: decl.name,
+            reason: WITHOUT_BLOCKS_REFUSED,
+        });
+    }
     // What it touches is set before its classes are checked: they read it.
     accesses.set_reach(
         keys_of(decl.touches, setup.types)?,
@@ -591,6 +645,8 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         structural,
         single: single_task,
         cut: driven && !single_task,
+        block_runs,
+        without_blocks,
         writer_cell: writer.clone(),
         writer: None,
         deadline,
@@ -608,6 +664,9 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             before: None,
             failure: None,
             held: DeadlineWords::NONE,
+            block_runs: Vec::new(),
+            empty_run: false,
+            reads_since: None,
         }),
     };
     Ok(BuiltSystem {

@@ -17,6 +17,7 @@ use crate::registry::archetype::Archetype;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
+use crate::stage::BlockRun;
 
 /// Fixed (structure): the most types a query reads or writes: one bit each in the mask of the
 /// types changed by a walk, a word of 64 bits (a format, as the tuples of eight of
@@ -464,16 +465,25 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// (archetypes in their order of creation, then their chunks), and the rows they hold. The
     /// scheduler cuts this range of chunks, and gives each task its own (`QueryRun::blocks`).
     pub fn plan(&mut self, share: &StorageShare) -> Result<WorkPlan, EcsError> {
-        self.plan_cells(&share.cells)
+        self.plan_filling(&share.cells, None)
     }
 
     /// The plan of the query on `world`, as `plan`: for an exclusive node, a tool or a test.
     pub fn plan_world(&mut self, world: &World) -> Result<WorkPlan, EcsError> {
-        self.plan_cells(&world.cells)
+        self.plan_filling(&world.cells, None)
     }
 
-    /// The plan on the world of `cells`.
-    fn plan_cells(&mut self, cells: &WorldCells) -> Result<WorkPlan, EcsError> {
+    /// The plan on the world of `cells`; `runs`, when given, holds after it the blocks of each
+    /// archetype matched, in the order of the query, with the rows of a block of each
+    /// (`NeedPlan::block_runs`): written only when the sums are made again (`ends` with them),
+    /// left as it is when the sums of the last plan are given again, so that a query planned
+    /// again over the same archetypes and layouts writes nothing. Its room grows only when the
+    /// query matches more archetypes.
+    pub(crate) fn plan_filling(
+        &mut self,
+        cells: &WorldCells,
+        runs: Option<&mut Vec<BlockRun>>,
+    ) -> Result<WorkPlan, EcsError> {
         // Taken first: a plan that fails leaves nothing kept.
         let kept = self.planned.take();
         let matched_changed = self.update(cells)?;
@@ -495,6 +505,19 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             blocks = blocks.saturating_add(layouts.used_chunks(matched.archetype)?);
             rows = rows.saturating_add(layouts.rows(matched.archetype)?);
             self.ends.push(blocks);
+        }
+        if let Some(runs) = runs {
+            // The rows per block are those of the archetype, fixed at its creation.
+            let archetypes = cells.archetypes.shared()?;
+            runs.clear();
+            let mut start = 0_u32;
+            for (matched, &end) in self.matched.iter().zip(&self.ends) {
+                runs.push(BlockRun {
+                    blocks: start..end,
+                    rows_per_block: archetypes.get(matched.archetype)?.rows_per_chunk(),
+                });
+                start = end;
+            }
         }
         let work = WorkPlan {
             blocks,
@@ -743,6 +766,45 @@ mod tests {
                 rows: Some(2),
             }
         );
+        Ok(())
+    }
+
+    /// The rows per block of each archetype are written when the plan sums its archetypes
+    /// again, and only then: a plan that gives the sums of the last one leaves them as they are.
+    #[test]
+    fn the_rows_per_block_are_written_only_when_the_sums_are_made_again() -> Result<(), EcsError> {
+        let types = types()?;
+        let mut world = World::new(&types, &crate::test_support::test_rules())?;
+        let (first, second) = (
+            <Gauge0 as crate::Component>::DECL,
+            <Gauge1 as crate::Component>::DECL,
+        );
+        world.create_now(&mut crate::ReflectedValues(&[(first, &Gauge0(1))]))?;
+        let mut state = QueryState::<&Gauge0>::new(&types)?;
+        let mut runs = Vec::new();
+        let plan = state.plan_filling(&world.cells, Some(&mut runs))?;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs.first().map(|run| run.blocks.clone()),
+            Some(0..plan.blocks)
+        );
+        // Runs no plan of this world gives, kept as those of the last plan.
+        let planted = vec![BlockRun {
+            blocks: 7..9,
+            rows_per_block: 3,
+        }];
+        runs.clone_from(&planted);
+        state.plan_filling(&world.cells, Some(&mut runs))?;
+        assert_eq!(runs, planted);
+        // A row in a second archetype: the sums made again, the runs with them.
+        world.create_now(&mut crate::ReflectedValues(&[
+            (first, &Gauge0(2)),
+            (second, &Gauge1(0)),
+        ]))?;
+        let plan = state.plan_filling(&world.cells, Some(&mut runs))?;
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs.last().map(|run| run.blocks.end), Some(plan.blocks));
+        assert!(runs.iter().all(|run| run.rows_per_block.is_power_of_two()));
         Ok(())
     }
 

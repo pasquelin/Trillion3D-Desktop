@@ -209,6 +209,9 @@ pub(crate) struct WorldCells {
     /// The bytes the nodes of the step `trim` gave back, summed by their shares, since the
     /// world last read them (`World::take_trimmed_by_nodes`).
     pub(crate) trimmed_by_nodes: AtomicU64,
+    /// The trims of the world (`World::trim`), counted: a parameter that holds room of its own
+    /// gives it back at the first plan that sees the count move (`StorageShare::trims`).
+    pub(crate) trims: AtomicU64,
     /// "A trim is asked" (`World::set_trim_requested`): set by the exclusive node before the
     /// nodes of the step `trim`, let down by the one after; the plan of each of them reads it
     /// first, and without it walks nothing.
@@ -633,6 +636,7 @@ impl World {
             settings: AtomicRefCell::new(SettingsCopies::default()),
             settings_version: AtomicU64::new(0),
             trimmed_by_nodes: AtomicU64::new(0),
+            trims: AtomicU64::new(0),
             trim_requested: AtomicBool::new(false),
         };
         let mut world = Self {
@@ -1773,8 +1777,12 @@ impl World {
     /// the spare room of the index, and the room of what the world keeps between two calls.
     /// Where memory never returns to the system (`memory.returns_to_system` false), the
     /// reserve is kept and only what passes the memory budget is given back, never the room
-    /// kept between two calls: giving more would return nothing.
+    /// kept between two calls: giving more would return nothing. Each call moves the count of
+    /// the trims (`trims`).
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
+        // Each call counts, whatever it gives back: the parameters that hold room of their own
+        // give theirs back at their next plan (`StorageShare::trims`).
+        self.cells.trims.fetch_add(1, Ordering::Release);
         let facts = self.rules.facts;
         let resident = self.resident_bytes();
         // What may be given back: everything where memory returns, only the bytes past the
@@ -1832,6 +1840,11 @@ impl World {
             report.record(LOG_ACCOUNT, log_given_back);
         }
         Ok(())
+    }
+
+    /// The trims of the world so far (`trim`): one word, as `StorageShare::trims`.
+    pub fn trims(&self) -> u64 {
+        self.cells.trims.load(Ordering::Acquire)
     }
 
     /// Gives back the room of what the world keeps between two calls (the lists of a
@@ -3978,6 +3991,12 @@ impl StorageShare {
             versions: &self.cells.run_versions,
             guard: self.cells.stores.borrow_store(key)?,
         })
+    }
+
+    /// The trims of the world so far (`World::trim`): one word, read by a parameter at its plan
+    /// to give back the room it holds at the first plan that sees it move.
+    pub fn trims(&self) -> u64 {
+        self.cells.trims.load(Ordering::Acquire)
     }
 
     /// Where the rows of each archetype are, read once by a task: its chunks, its groups, its

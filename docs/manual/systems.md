@@ -470,6 +470,29 @@ system may write `T` (`Query<'_, &mut T>`), to set up the rows that just arrived
 The result of a step is the same on one core or on many, and the same as when each system runs
 alone, one after the other, in the order of the graph.
 
+### What a parameter can ask of its plan
+
+A parameter of your own is a type that implements `SystemNeed`: it is built once with the
+system (`build`, given a `NeedBuild`), planned once before each run (`plan`, given a
+`NeedPlan`), then taken by each task (`fetch`, given a `RunCtx`). Beside the parameters of the
+table above, a parameter that writes one output per block of rows, or that follows the changes
+of the world at its own pace, can ask the following. A system none of whose parameters asks
+any of it pays nothing for it.
+
+| What it asks | Where | What it gets |
+|--------------|-------|--------------|
+| the blocks of the run | `NeedPlan::blocks()` | how many blocks the query that gives the blocks of the system (its first query) planned in this plan; `None` before that query is planned, so write the parameter after it, and for a system without a query |
+| the rows per block, archetype by archetype | `NeedBuild::want_block_runs()` at its building, then `NeedPlan::block_runs()` | for each archetype that query planned, in its order, its range of blocks and the rows a block of it holds at most: enough to reserve one output per block before the tasks run. The list is kept by the system and written again only when the archetypes or their blocks changed |
+| the rank of the block being walked | `ChunkView::block()`, on a view of the first query | the rank of the block among the blocks of the plan, whatever the range of the task: the index of the output to write. The view of another query says the rank in the plan of that query |
+| a call when there is no row | `NeedBuild::call_without_blocks()` | when the first query plans no block, the system still runs once, its task given the blocks `0..0`: the parameter can say what it has to say without a row (that everything was removed, for instance). Refused to a system that changes the structure (`ecs.declaration_refused`): write the structure in another system |
+| a run when nothing moved | `SystemNeed::asks_run` | answer `true` and the system runs although nothing it reads changed; a gate that is shut (`SystemNeed::gate`) still wins |
+| the changes since a version of its own | `NeedPlan::read_changes_since(version)` | the filters of changes of the queries and `RowsAdded` read the changes after that version for this run (`RunCtx::since`), 0 for every row; asked by two parameters, the oldest wins. When the system runs is not changed by it |
+| what the graph was built with | `NeedBuild::blocks_claimed()`, `phase()`, `module()`, `host()` | whether a query before it gives the blocks; the phase and the module of its system, to refuse a phase it does not serve or to declare under its module; and the object the one that assembles the graph lent every building (`SystemSetup::with_host`), to convert to the type it knows |
+| the removals waiting | `StorageShare::removals_after(version)` | at most how many entities were destroyed or components removed after a version, and whether the log of the structure still keeps them all, without reading a record: enough to reserve room before reading them |
+| the trims | `StorageShare::trims()` | a count that moves at each trim of the world (`World::trim`): a parameter that holds room of its own gives it back at the first plan that sees it move |
+
+None of these allocates once the first plan is made.
+
 ### What is refused
 
 | Code | When |
@@ -483,6 +506,7 @@ alone, one after the other, in the order of the graph.
 | `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |
 | `ecs.derived_write_refused` | a `derived` system that writes, touches or destroys with a type that is not `derived`, or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `derived` types |
 | `ecs.ui_type_predicted` | a type of the interface declared `predicted`: refused when your code compiles, and when a declaration written by hand is frozen |
+| `ecs.declaration_refused` | a parameter asks a call without blocks (`NeedBuild::call_without_blocks`) of a system that changes the structure (it takes the deferred writer or an outbox): such a system is called block by block, with the writer of each. Write the structure in another system |
 | `ecs.passes_refused` | a system in `passes` that is exclusive, a member of a family, or whose key is not segments joined by dots: refused when your code compiles, and when a declaration written by hand is built; a setting no setting of the build has, or one that is not an integer with bounds, refused by `SystemDecl::passes_setting` |
 
 ## Trying a system: `TestWorld`

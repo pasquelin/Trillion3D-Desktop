@@ -121,9 +121,9 @@ pub use query::{Query, SameBits};
 /// The module of the interface, none of whose types is predicted.
 pub use registry::frozen::UI_MODULE;
 pub use stage::{
-    Access, AccessKey, AccessList, Activation, AloneReport, BuiltSystem, GraphSlot, GraphSystems,
-    NeedBuild, NeedPlan, PhaseName, ReachRule, RowsAdded, RunCtx, STEP_GRAPH_RELOAD, SystemClasses,
-    SystemDecl, SystemNeed, SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
+    Access, AccessKey, AccessList, Activation, AloneReport, BlockRun, BuiltSystem, GraphSlot,
+    GraphSystems, NeedBuild, NeedPlan, PhaseName, ReachRule, RowsAdded, RunCtx, STEP_GRAPH_RELOAD,
+    SystemClasses, SystemDecl, SystemNeed, SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
 };
 /// The derivations and the attribute of the world, beside the traits of the same names:
 /// `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SameBits)]`,
