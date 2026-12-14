@@ -163,7 +163,7 @@ pub use settings::memory::{
     GpuTableSettings, GpuUploadSettings, OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes,
 };
 pub use settings::metal::{GpuMetalTimesSettings, PresentedTimes};
-pub use settings::surface::{FinalCopyChoice, GpuSurfaceSettings, SurfaceOptions};
+pub use settings::surface::{FinalCopyChoice, GpuSurfaceSettings, SurfaceOptions, WINDOW_MAX};
 pub use settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PoolCounts, TapeOptions, TapeSizes,

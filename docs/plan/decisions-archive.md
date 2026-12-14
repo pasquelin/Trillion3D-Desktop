@@ -511,4 +511,14 @@ Le mainteneur : « je te laisse la nuit pour gerer tout cela en priorité si tu 
 1. Design du rendu : « Oui, valide-le toi-même » — l'agent qui conduit valide `renderer.md` après trois relectures de conformité, consigne chaque choix dans `docs/plan/ETAT.md`, et le premier lot (la première image 3D) part dans la nuit. Le mainteneur relit le design à son retour et peut changer ce qui ne lui va pas.
 2. Agents : « 5 pour la nuit » — un pour l'éditeur, les autres pour le moteur et les relectures (remplace pour la nuit les trois de l'ordre du 2026-12-04).
 3. Téléchargements : « Oui, si licence permise » — seulement les licences de la liste blanche de `deny.toml`, version épinglée, la raison écrite dans le design ; la liste est montrée au mainteneur à son retour.
+## DEC-318 — le matin du 2026-12-14 (2026-12-14)
+
+Le mainteneur : « fais moi un questionnaire si tu att des reponse de ma part ». Questionnaire de l'agent qui conduit, quatre questions, la recommandation prise partout :
+
+1. Porte de P1 pour les lots du chemin de la première image 3D (`renderer.md` question 10) : « Oui, fusionner » — `graphe-L1`, `frame-graphe-remplace`, `graphe-sortie`, `present-consommateurs`, `gpu-L5`, `gpu-L7` et les lots des shaders se fusionnent dès leur relecture complète, leur conformité et leur contrôle complet, avant la porte de P1, comme la première fenêtre (DEC-258). La porte de P1 elle-même reste au mainteneur.
+2. Tonalité par défaut (`renderer.md` question 12, P-R3) : « Neutre » — la passe finale garde la couleur de l'asset et adoucit seulement les hautes lumières ; le rendu « film » reste un réglage du projet.
+3. `shaders-et-pipelines.md` : « Je délègue » — l'agent qui conduit le valide lui-même après trois relectures de conformité, chaque choix consigné, comme `renderer.md` (DEC-317).
+4. `--open` et `--snapshot` de l'éditeur (`editeur.md` amendement 21) : « Oui, utiles à tous » — elles restent dans l'éditeur livré.
+
+
 

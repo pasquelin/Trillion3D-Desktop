@@ -313,8 +313,10 @@ impl FileLimits {
             FileError::at_start(
                 codes::FILE_INVALID,
                 format!(
-                    "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
-                    length, self.max_bytes
+                    "{} bytes: past the size of a file of settings, {} bytes ({setting})",
+                    length,
+                    self.max_bytes,
+                    setting = FileSettings::FILE_MAX_BYTES_NAME,
                 ),
             )
         })

@@ -190,6 +190,13 @@ jobs:
       # on a machine that has one (docs/design/workspace.md, amendment 20, point 5).
       - name: Allocation of the boundary crates and their realizations
         run: tools/check.sh bridge-alloc
+      # The sealed tests of drawing, which read the package of the test shaders the tooling seals
+      # (docs/design/workspace.md, amendment 49, point 6): macOS only, the one system with Metal.
+      # The hosted machines have no slangc nor graphics card: the step says why and passes; the
+      # proof is held by the full check on the machine of measure.
+      - name: Sealed tests of drawing
+        if: runner.os == 'macOS'
+        run: tools/check.sh sealed-draw
       # With every feature on, the profiler records on demand: this step lints and tests
       # its full recording, through the `instrumentation` feature of the example, which
       # turns on the profiler's and runs the example's test of the exchange with a profiler

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use super::error::{self, EngineError};
 use super::files::absolute_in;
 use crate::host::LaunchGrants;
+use crate::settings::foundation::EngineSettings;
 
 /// The flag of the folder of the project.
 const PROJECT_FLAG: &str = "--project";
@@ -30,8 +31,6 @@ const HOST_ARGUMENTS: &[(&str, &str)] = &[
     (FACT_FLAG, "<name>=<value>"),
     (GRANT_FLAG, "<scopes>"),
 ];
-/// The setting `--project` gives: admitted from the command line only.
-pub(super) const PROJECT_SETTING: &str = "engine.project_dir";
 
 /// An argument refused for `why`: the refusal lists the arguments of the host.
 fn not_taken(why: String) -> EngineError {
@@ -135,7 +134,7 @@ pub fn read_arguments(
     }
     if let Some((folder, argument)) = project {
         read.settings.push(CommandLineSetting {
-            target: Box::from(PROJECT_SETTING),
+            target: Box::from(EngineSettings::PROJECT_DIR_NAME),
             value: EntryValue::Value(SettingValue::Text(Box::from(folder))),
             argument,
         });
@@ -153,7 +152,7 @@ pub fn project_folder(read: &mut CommandLineRead, working: &Path) -> PathBuf {
         .settings
         .iter_mut()
         .rev()
-        .find(|setting| &*setting.target == PROJECT_SETTING);
+        .find(|setting| &*setting.target == EngineSettings::PROJECT_DIR_NAME);
     let Some(EntryValue::Value(SettingValue::Text(folder))) =
         given.map(|setting| &mut setting.value)
     else {

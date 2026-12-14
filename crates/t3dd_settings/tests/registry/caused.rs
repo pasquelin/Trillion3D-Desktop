@@ -406,7 +406,7 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
 pub struct AsideSettings {
     /// A rule that counts.
     #[reflect(range(0..=64), unit = "none")]
-    #[setting(default = derived(counted_rule, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(counted_rule, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, session",
               writer = player)]
     pub counted: u32,
@@ -1507,7 +1507,9 @@ const FX_MEMORY: u64 = 1 << 30;
 /// A base its rule takes from the memory: under its top with plenty, over it with little, and
 /// further over with less.
 fn base_of_memory(view: &FactView<'_>) -> SettingValue {
-    let bytes = view.unsigned("memory.allowed_bytes").unwrap_or_default();
+    let bytes = view
+        .unsigned(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES)
+        .unwrap_or_default();
     let top = u64::from(FxSettings::TOP_DEFAULT);
     SettingValue::Unsigned(if bytes >= FX_MEMORY {
         top - 1
@@ -1525,7 +1527,7 @@ fn base_of_memory(view: &FactView<'_>) -> SettingValue {
 pub struct FxSettings {
     /// A rule on the memory.
     #[reflect(range(0..=64), unit = "none")]
-    #[setting(default = derived(base_of_memory, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(base_of_memory, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, session",
               writer = player)]
     pub base: u32,

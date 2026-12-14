@@ -826,7 +826,7 @@ impl World {
             self.batch_counters.over_budget = self.batch_counters.over_budget.saturating_add(1);
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "ecs.world_batch_over_budget: a batch of {} rows took {} ns, past the budget of {} ns; bounds {} rows and {} bytes per step",
                 progress.rows_applied,
                 elapsed,
@@ -1324,7 +1324,7 @@ fn apply_row<const COMPANIONS: bool>(
     if taken {
         t3dd_journal::journal!(
             warn,
-            "ecs",
+            crate::CHANNEL,
             "world.identity_refused: a row of a batch holds a stable identity already held"
         );
         let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
@@ -1357,7 +1357,7 @@ fn apply_row<const COMPANIONS: bool>(
                 drop(entities);
                 t3dd_journal::journal!(
                     warn,
-                    "ecs",
+                    crate::CHANNEL,
                     "world.handle_refused: a row of a batch was given a handle that is not reserved"
                 );
                 refuse_row(section, row_index, position)?;
@@ -1386,7 +1386,7 @@ fn apply_row<const COMPANIONS: bool>(
     if references && !resolve_row(cells, span, sections, position)? {
         t3dd_journal::journal!(
             warn,
-            "ecs",
+            crate::CHANNEL,
             "world.value_refused: a row of a batch holds a reference to an entity deeper than a path to a field can name; it was refused"
         );
         cells.entities_mut()?.release(handle)?;

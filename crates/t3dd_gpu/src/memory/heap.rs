@@ -618,7 +618,7 @@ impl GpuDevice {
                 return Err(GpuError::TableFull {
                     table: "heaps",
                     capacity: t3dd_base::noise::saturated_u32(open.len()),
-                    setting: "gpu.objects.max_heaps",
+                    setting: crate::GpuHandleSettings::MAX_HEAPS_NAME,
                 });
             };
             free.remove(number);
@@ -695,7 +695,7 @@ impl GpuDevice {
                 GpuError::TableFull {
                     table: "ranges of the blocks",
                     capacity,
-                    setting: "gpu.objects.max_heaps",
+                    setting: crate::GpuHandleSettings::MAX_HEAPS_NAME,
                 }
             });
         };

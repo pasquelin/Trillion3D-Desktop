@@ -180,23 +180,25 @@ impl Registry {
         // The answer to a game action of a replay ended may be the last its track waited
         // for before the mark of that end.
         let plays = run != 0 && envelope.stamp.is_some();
-        if run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
+        if run < SCRIPT_RUN_BASE {
             if plays {
                 self.answered_after_end(run, envelope.track, envelope.invocation);
             }
             return Some(envelope);
+        }
+        if self.scripts.active.load(Ordering::Acquire) == 0 {
+            return self.replay_gone(run, plays, envelope);
         }
         let job = {
             let Ok(mut inboxes) = self.scripts.inboxes.lock() else {
                 return Some(envelope);
             };
             let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
-                // Under the lock of the inboxes: the end of its replay handed its marks over
-                // already, each with the calls it awaits, this one among them if it is one.
-                if plays {
-                    self.answered_after_end(run, envelope.track, envelope.invocation);
-                }
-                return Some(envelope);
+                // None under the lock of the inboxes: the end of its replay handed its marks
+                // over already, each with the calls it awaits, this one among them if it is one.
+                // The job its call started stops out of that lock.
+                drop(inboxes);
+                return self.replay_gone(run, plays, envelope);
             };
             inbox.answers.push(envelope);
             inbox.job
@@ -227,13 +229,35 @@ impl Registry {
     /// out of that lock, the end of the replay (`ScriptRun::end`). Twice, nothing the second
     /// time but a look.
     fn close_replay(&self, job: JobId, run: &mut ScriptRun) {
+        // Nothing runs for a replay ended: the jobs the answers it did not read started, noted
+        // under the lock, stopped out of it. Nothing allocated when there is none.
+        let mut started = Vec::new();
         self.scripts.close_job(job, |answers| {
             for envelope in answers {
                 run.forget_answer(envelope.invocation);
+                started.extend(crate::record::started_job(envelope));
             }
             run.hand_over_marks(self);
         });
+        for job in started {
+            let _stopped = self.cancel_job(job);
+        }
         run.end(self);
+    }
+
+    /// The answer `envelope` to a call of the replay `run` of `script.run`, come after that
+    /// replay ended: the mark of its end may wait for it (`plays`), the job its call started
+    /// stops, and it comes back.
+    fn replay_gone(&self, run: u32, plays: bool, envelope: Box<Envelope>) -> Option<Box<Envelope>> {
+        if plays {
+            self.answered_after_end(run, envelope.track, envelope.invocation);
+        }
+        // Its first answer `pending`, come after the replay read its last: nothing runs for a
+        // replay ended. A job ended meanwhile has nothing to stop.
+        if let Some(job) = crate::record::started_job(&envelope) {
+            let _stopped = self.cancel_job(job);
+        }
+        Some(envelope)
     }
 
     /// The track `track` owes the mark of the end of the replay `run`, once its game actions
@@ -413,6 +437,9 @@ pub struct ScriptReport {
     /// The checkpoints met: the fingerprint of the world is checked by the host that
     /// drives a replay, not by a job.
     pub unchecked_checkpoints: u32,
+    /// The ends of jobs that came at an earlier step than their line of end: not held back,
+    /// counted; the lines after such an end may have run before their recorded order.
+    pub ends_early: u32,
 }
 
 /// What the job of `script.run` keeps between its steps.
@@ -454,7 +481,7 @@ fn replay_grants(
                 codes::PERMISSION_DENIED,
                 format!(
                     "line {}: {} waits for a person, who did not see a script read from a path; give the script whole to have it confirmed",
-                    played.line, played.decl.name
+                    played.line, played.name
                 ),
             ));
         }
@@ -554,8 +581,13 @@ pub(crate) fn check_script(
 /// A line of a script as the gate will play it: a line `command.call` unwrapped once, into the
 /// command it names.
 struct PlayedLine {
-    /// The command played: the one the line names, or the one its `command.call` names.
+    /// The declaration of the command played: the one the line names, or the one its
+    /// `command.call` names; for a command a provider inscribed, the declaration of the jobs
+    /// of its class, its scopes those of its entry.
     decl: &'static CommandDecl,
+    /// The name of the command played, what the messages say: that of a command a provider
+    /// inscribed, not that of the declaration of its jobs.
+    name: &'static str,
     /// Its arguments, read once, when it declares a check of its scopes.
     args: Option<Box<dyn Reflect>>,
     /// A dry run asked by `command.call`: it never waits for a person.
@@ -567,14 +599,14 @@ struct PlayedLine {
 impl PlayedLine {
     /// `error`, said with the line.
     fn at_line(&self, error: &CommandError) -> CommandError {
-        built(error.code(), format!("line {}: {}", self.line, error.0))
+        at_line(self.line, error)
     }
 
     /// `error`, said with the line and the command played.
     fn at_command(&self, error: &CommandError) -> CommandError {
         built(
             error.code(),
-            format!("line {}: {} {}", self.line, self.decl.name, error.0),
+            format!("line {}: {} {}", self.line, self.name, error.0),
         )
     }
 
@@ -596,25 +628,25 @@ fn played_line(
     registry: &Registry,
     call: &crate::record::ScriptCall,
 ) -> Result<PlayedLine, CommandError> {
-    let decl = |name: &str| {
-        registry
-            .find(name)
-            .and_then(|id| registry.decl(id))
-            .ok_or_else(|| registry.unknown(name))
-    };
+    let command = line_command(registry, &call.name, call.provider.as_deref(), call.line)
+        .map_err(|error| at_line(call.line, &error))?;
     let mut played = PlayedLine {
-        decl: decl(&call.name)?,
+        decl: command.decl,
+        name: command.name,
         args: None,
         dry_run: false,
         line: call.line,
     };
     let mut text = call.args.as_str();
     let read;
-    if played.decl.name == crate::batch::CALL_BY_NAME {
+    if !command.federated && played.decl.name == crate::batch::CALL_BY_NAME {
         read = crate::gate::read_args(played.decl, text).map_err(|error| played.at_line(&error))?;
         let inner =
             crate::batch::named_call(read.as_ref()).map_err(|error| played.at_line(&error))?;
-        played.decl = decl(&inner.name)?;
+        let named = line_command(registry, &inner.name, None, call.line)
+            .map_err(|error| at_line(call.line, &error))?;
+        played.decl = named.decl;
+        played.name = named.name;
         played.dry_run = inner.dry_run;
         text = &inner.args;
     }
@@ -624,6 +656,154 @@ fn played_line(
         );
     }
     Ok(played)
+}
+
+/// The command a line of a script names, as the gate will play it.
+pub(crate) struct LineCommand {
+    /// Its declaration; for a command a provider inscribed, that of the jobs of its class and its
+    /// need of `admin`.
+    pub(crate) decl: &'static CommandDecl,
+    /// Its name.
+    pub(crate) name: &'static str,
+    /// Whether a provider inscribed it: its arguments are read by the gate of the provider, not
+    /// here.
+    pub(crate) federated: bool,
+}
+
+/// The command `name` of the line `line` of a script, recorded from `provider` when given
+/// (docs/design/commandes.md, amendment 94 points 9 and 10): looked up among the commands of the
+/// host first, as the gate does, then, under the option `federation`, among those the providers
+/// inscribed. A line that names its provider is played by that provider alone: a name the host
+/// now declares itself, one another provider inscribes, or one no provider held here inscribes
+/// is refused `command.unavailable`, with the line and the provider, before anything plays. A
+/// line without a provider, its name unknown, is refused `unknown_command`, as at the gate.
+pub(crate) fn line_command(
+    registry: &Registry,
+    name: &str,
+    provider: Option<&str>,
+    line: usize,
+) -> Result<LineCommand, CommandError> {
+    if let Some(provider) = provider
+        && let Some(error) = held_elsewhere(registry, name, provider, line)
+    {
+        return Err(error);
+    }
+    if let Some(decl) = registry.find(name).and_then(|id| registry.decl(id)) {
+        return Ok(LineCommand {
+            decl,
+            name: decl.name,
+            federated: false,
+        });
+    }
+    #[cfg(feature = "federation")]
+    if let Some(federated) = registry.find_federated_call(name) {
+        return Ok(LineCommand {
+            decl: federated.carrier(),
+            name: federated.name,
+            federated: true,
+        });
+    }
+    let Some(provider) = provider else {
+        return Err(registry.unknown(name));
+    };
+    let held = if cfg!(feature = "federation") {
+        "which this host does not hold: declare it, or switch it on"
+    } else {
+        "which this host does not hold: this build has no federation"
+    };
+    Err(not_its_provider(
+        line,
+        provider,
+        None,
+        format!("`{name}` belongs to the provider `{provider}`, {held}"),
+    ))
+}
+
+/// The refusal of the line `line`, recorded from `provider`, when another than that provider
+/// holds its name `name` now: the host, which declares it itself, or another provider, which
+/// inscribes it (docs/design/commandes.md, amendment 94 point 9). `None` when the name is
+/// that provider's, or nobody's: the gate then says it, as for any call. Read before a
+/// replay and again as each such line is given (amendment 95 point 4).
+pub(crate) fn held_elsewhere(
+    registry: &Registry,
+    name: &str,
+    provider: &str,
+    line: usize,
+) -> Option<CommandError> {
+    if registry.find(name).is_some() {
+        return Some(not_its_provider(
+            line,
+            provider,
+            Some(HOST_HOLDS),
+            format!(
+                "recorded from the provider `{provider}`, but this host declares `{name}` itself"
+            ),
+        ));
+    }
+    #[cfg(feature = "federation")]
+    if let Some(holder) = registry
+        .federated_holder(name)
+        .filter(|holder| *holder != provider)
+    {
+        return Some(not_its_provider(
+            line,
+            provider,
+            Some(holder),
+            format!("recorded from the provider `{provider}`, inscribed now by `{holder}`"),
+        ));
+    }
+    None
+}
+
+/// Fixed (format): what `details.held_by` says of a name the host declares itself.
+const HOST_HOLDS: &str = "host";
+
+/// The template of the refusal of a line whose provider is not the one that would play it: the
+/// list of the providers is the command to call, omitted by a build that has none.
+static NOT_ITS_PROVIDER: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    None,
+    Some(crate::commands::PROVIDER_LIST),
+);
+
+/// The refusal `command.unavailable` of the line `line`, recorded from `provider`, the name held
+/// by `held_by` when it is held: `text` says why.
+fn not_its_provider(
+    line: usize,
+    provider: &str,
+    held_by: Option<&str>,
+    text: String,
+) -> CommandError {
+    let mut details = vec![
+        (
+            "line",
+            t3dd_base::BuiltDetail::Unsigned(u64::try_from(line).unwrap_or(u64::MAX)),
+        ),
+        (
+            "provider",
+            t3dd_base::BuiltDetail::Text(provider.to_owned()),
+        ),
+    ];
+    if let Some(held_by) = held_by {
+        details.push(("held_by", t3dd_base::BuiltDetail::Text(held_by.to_owned())));
+    }
+    CommandError::built(codes::UNAVAILABLE, &NOT_ITS_PROVIDER, text, details)
+}
+
+/// `error`, said with the line `line` of its script; its template and its details kept.
+pub(crate) fn at_line(line: usize, error: &CommandError) -> CommandError {
+    match &error.0.message {
+        t3dd_base::ErrorMessage::Built(message) => CommandError::built(
+            error.code(),
+            message.template,
+            format!("line {line}: {}", message.text),
+            message.details.clone(),
+        ),
+        t3dd_base::ErrorMessage::Encoded { .. } => {
+            built(error.code(), format!("line {line}: {}", error.0))
+        }
+    }
 }
 
 /// The refusal of a call that waits for a person whatever the classes granted: a write marked
@@ -731,7 +911,7 @@ pub(crate) fn script_run(
             &args.script
         })?;
         if let Some((line, error)) = registry.validate_script(&script).into_iter().next() {
-            return Err(built(error.code(), format!("line {line}: {}", error.0)));
+            return Err(at_line(line, &error));
         }
         let grants = replay_grants(registry, &script, caller, confirmed)?;
         let number = SCRIPT_RUN_BASE
@@ -757,14 +937,16 @@ pub(crate) fn script_run(
             published: None,
         })
     })?;
+    // The step of this turn, read first: the answers collected now came by it.
+    let tick = registry
+        .track(TrackId::MAIN)
+        .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
+    state.run.at_step(TickIndex(tick));
     for envelope in registry.scripts.take(state.number) {
         state.run.collect(registry, &envelope);
     }
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
-    let tick = registry
-        .track(TrackId::MAIN)
-        .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
     while state.run.submit_due(registry, TickIndex(tick)).is_some() {
         state.unchecked += 1;
     }
@@ -778,14 +960,16 @@ pub(crate) fn script_run(
         state.published = wait;
     }
     if !state.run.is_done() {
-        if state.run.answers_awaited() {
-            // Its answers wake it, and so does the approval of the line that waits for a
-            // person.
-            ctx.sleep();
-        } else if let Some(due) = state.run.next_due() {
-            // Nothing to wait for but the step of the next line: the boundary of the main
-            // track wakes it then, never a turn for nothing.
+        // The step of the next line: the boundary of the main track wakes it then, never a
+        // turn for nothing, whether answers are awaited too (the end of a job runs on beside
+        // the lines that follow it) or not.
+        let due = state.run.next_due();
+        if let Some(due) = due {
             registry.sleep_until(job, TrackId::MAIN, TickIndex(due));
+        }
+        if due.is_some() || state.run.answers_awaited() {
+            // Its answers wake it too, and so does the approval of the line that waits for a
+            // person.
             ctx.sleep();
         }
         return Ok(JobStep::Continue);
@@ -812,6 +996,7 @@ pub(crate) fn script_run(
         lines_dropped: state.run.results_dropped(),
         differs: state.run.differs(),
         unchecked_checkpoints: state.unchecked,
+        ends_early: state.run.ends_early(),
     };
     *out = report;
     Ok(JobStep::Done)

@@ -207,10 +207,16 @@ impl PlacesAsked {
     /// The places a refusal names.
     fn named(self) -> &'static str {
         match self {
-            Self::Attached => "the attached threads (`task.attached_participants_max`)",
-            Self::PlayerFirst => {
-                "the place of the conductor's player and the attached threads (`task.attached_participants_max`)"
-            }
+            Self::Attached => t3dd_base::joined_text!(
+                "the attached threads (`",
+                crate::TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
+                "`)"
+            ),
+            Self::PlayerFirst => t3dd_base::joined_text!(
+                "the place of the conductor's player and the attached threads (`",
+                crate::TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
+                "`)"
+            ),
             Self::Timekeeper => "the place of the timekeeper",
         }
     }

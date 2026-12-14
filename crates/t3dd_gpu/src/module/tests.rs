@@ -22,7 +22,11 @@ use t3dd_module::test_support::{
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
-use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
+use t3dd_settings::fact_names::{
+    GPU_ADAPTER_COUNT, GPU_API, GPU_FAMILY, GPU_INDIRECT_LEVEL, GPU_MEMORY_BUDGET_BYTES,
+    GPU_MEMORY_DEVICE_BYTES, GPU_MESH, GPU_QUEUE_ASYNC_NATIVE, GPU_RAYS, GPU_RENDER_PASS_TIER,
+    GPU_TILE_BASED, GPU_UNIFIED_MEMORY, HOST_PROFILE, OS_VERSION,
+};
 use t3dd_settings::{FactSet, FactValue, KNOWN_FACTS, SettingSetValue, name_matches};
 use t3dd_tasks::Scheduler;
 use t3dd_tasks::test_support::test_scheduler;
@@ -51,9 +55,7 @@ use t3dd_base::test_support::Outcome;
 fn gpu_fact_count() -> usize {
     KNOWN_FACTS
         .iter()
-        .filter(|fact| {
-            fact.provider == commands::MODULE_NAME && name_matches(facts::GPU_FACTS, fact.name)
-        })
+        .filter(|fact| fact.provider == MODULE_NAME.0 && name_matches(facts::GPU_FACTS, fact.name))
         .count()
 }
 
@@ -945,7 +947,7 @@ fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
     assert!(matches!(
         values.device_options(),
         Err(GpuError::SettingOutOfRange {
-            key: "gpu.pools.max_per_queue",
+            key: GpuPoolSettings::MAX_PER_QUEUE_NAME,
             value: 1,
             lowest,
             ..
@@ -1181,33 +1183,33 @@ fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
         let fact = |name| published.get(name).clone();
         // The adapters `auto` may take: at the floor, on the processor only where allowed.
         assert_eq!(
-            fact("gpu.adapter_count"),
+            fact(GPU_ADAPTER_COUNT),
             FactValue::Unsigned(count),
             "{allow_software}"
         );
         // The generation spoken under the reference backend, and the family of the card, each
         // its own.
-        assert_eq!(fact("gpu.api"), FactValue::Text("reference".into()));
-        assert_eq!(fact("gpu.family"), FactValue::Text(OWN_FAMILY.into()));
-        assert_eq!(fact("gpu.unified_memory"), FactValue::Bool(true));
-        assert_eq!(fact("gpu.tile_based"), FactValue::Bool(false));
+        assert_eq!(fact(GPU_API), FactValue::Text("reference".into()));
+        assert_eq!(fact(GPU_FAMILY), FactValue::Text(OWN_FAMILY.into()));
+        assert_eq!(fact(GPU_UNIFIED_MEMORY), FactValue::Bool(true));
+        assert_eq!(fact(GPU_TILE_BASED), FactValue::Bool(false));
         // Under Direct3D 12 only: published absent.
-        assert_eq!(fact("gpu.render_pass_tier"), FactValue::Absent);
+        assert_eq!(fact(GPU_RENDER_PASS_TIER), FactValue::Absent);
         // The asynchronous compute is never presumed; mesh and rays take their native paths.
-        assert_eq!(fact("gpu.queue.async_native"), FactValue::Bool(false));
-        assert_eq!(fact("gpu.mesh"), FactValue::Bool(true));
-        assert_eq!(fact("gpu.rays"), FactValue::Bool(true));
+        assert_eq!(fact(GPU_QUEUE_ASYNC_NATIVE), FactValue::Bool(false));
+        assert_eq!(fact(GPU_MESH), FactValue::Bool(true));
+        assert_eq!(fact(GPU_RAYS), FactValue::Bool(true));
         // The card carries every level: the rule of `gpu.indirect.max_level` caps it.
         assert_eq!(
-            fact("gpu.indirect_level"),
+            fact(GPU_INDIRECT_LEVEL),
             FactValue::Unsigned(u64::from(INDIRECT_MAX_LEVEL_RULE_CAP))
         );
         assert_eq!(
-            fact("gpu.memory.budget_bytes"),
+            fact(GPU_MEMORY_BUDGET_BYTES),
             FactValue::Unsigned(SIMULATED_BUDGET_BYTES)
         );
         assert_eq!(
-            fact("gpu.memory.device_bytes"),
+            fact(GPU_MEMORY_DEVICE_BYTES),
             FactValue::Unsigned(SIMULATED_BUDGET_BYTES)
         );
     }
@@ -1245,7 +1247,7 @@ fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
     // Asked to speak Metal 3, the device speaks it: the fact and the status say it, and the
     // list of the adapters still says what the card carries.
     let published = facts_of(&host);
-    assert_eq!(published.get("gpu.api"), &FactValue::Text("metal3".into()));
+    assert_eq!(published.get(GPU_API), &FactValue::Text("metal3".into()));
     assert_eq!(status(ctx.world)?.api, "metal3");
     let listed = adapters_listed(ctx.world)?;
     assert_eq!(listed[0].api, "metal4");
@@ -1466,7 +1468,7 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let published = facts_of(&host);
-    assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(1));
+    assert_eq!(published.get(GPU_ADAPTER_COUNT), &FactValue::Unsigned(1));
     let mut gate = CommandGate::open(&registry)?;
     // Asked twice: each answer at once, pending, with its own number; the reading waits for
     // the service of the module.
@@ -1492,7 +1494,7 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     assert_eq!(after.last_change.added, ["id:3c"]);
     assert!(after.last_change.removed.is_empty());
     let published = facts_of(&host);
-    assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(2));
+    assert_eq!(published.get(GPU_ADAPTER_COUNT), &FactValue::Unsigned(2));
     // Nothing asked, nothing read: the service is not asked again.
     let served = serve_point(&mut host, &mut ctx);
     assert_eq!(served.served, 0);
@@ -2399,7 +2401,7 @@ mod objects_served {
             error: GpuError::TableFull {
                 table: "buffers",
                 capacity: 1,
-                setting: "gpu.objects.max_buffers",
+                setting: crate::GpuHandleSettings::MAX_BUFFERS_NAME,
             },
         });
         let before = t3dd_journal::newest_sequence();
@@ -3579,7 +3581,7 @@ mod objects_served {
         // memory says the pressure it classes now.
         let lowest = *GpuMemorySettings::WARNING_PERMILLE_RANGE.start();
         running.change(
-            "gpu.memory.warning_permille",
+            GpuMemorySettings::WARNING_PERMILLE_NAME,
             SettingValue::Unsigned(u64::from(lowest)),
         )?;
         running.requester.request();
@@ -4049,7 +4051,10 @@ mod objects_served {
             running.device.create_buffer(&desc, None)?;
         }
         // The page set by the registry, the module running.
-        running.change("gpu.memory.list_limit", SettingValue::Unsigned(PAGE_SET))?;
+        running.change(
+            GpuMemorySettings::LIST_LIMIT_NAME,
+            SettingValue::Unsigned(PAGE_SET),
+        )?;
         let account = desc.account.stats().name;
         let page =
             |cursor: u64| format!(r#"{{"kind":"buffer","account":"{account}","cursor":{cursor}}}"#);

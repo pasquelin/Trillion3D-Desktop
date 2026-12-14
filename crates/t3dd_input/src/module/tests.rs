@@ -1,6 +1,9 @@
 //! The tests of the module `input`, run by the host of the modules as a game runs it: declared,
 //! prepared in the background on a scheduler, installed in a world, served, stopped.
 
+use crate::settings::{
+    InputBaseSettings, InputFocusLossSettings, InputInjectSettings, InputTimestampSettings,
+};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -468,7 +471,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
         .refused(ctx.world, "input.event.simulate", &long)?
         .message
         .to_string();
-    for cause in ["input.inject.max_events", "TEXT_PIECE_BYTES"] {
+    for cause in [InputInjectSettings::MAX_EVENTS_NAME, "TEXT_PIECE_BYTES"] {
         assert!(said.contains(cause), "{said}");
     }
     // A device the second event names, which the table does not hold: its rank and its
@@ -759,7 +762,10 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
     assert_eq!(window_stamps_rejected(ctx.world)?, 0);
     // `input.timestamp.max_skew_ms` changed alone: the same time is refused, so the time of
     // the system is still read, and by the new skew.
-    let skew = ("input.timestamp.max_skew_ms", SettingValue::Unsigned(1));
+    let skew = (
+        InputTimestampSettings::MAX_SKEW_MS_NAME,
+        SettingValue::Unsigned(1),
+    );
     assert_eq!(
         change(&mut host, &mut ctx, &mut service, &commands, skew)?,
         1
@@ -775,13 +781,31 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
     assert_eq!(window_stamps_rejected(ctx.world)?, 1);
     // Every other rule, each by its service point.
     for written in [
-        ("input.os_timestamp", SettingValue::Choice(1)),
-        ("input.background", SettingValue::Choice(1)),
-        ("input.read_retries", SettingValue::Unsigned(9)),
-        ("input.focus_loss.release", SettingValue::Bool(false)),
-        ("input.inject.max_events", SettingValue::Unsigned(7)),
-        ("input.inject.time_window_ms", SettingValue::Unsigned(2_000)),
-        ("input.inject.max_motion", SettingValue::Unsigned(500)),
+        (
+            InputBaseSettings::OS_TIMESTAMP_NAME,
+            SettingValue::Choice(1),
+        ),
+        (InputBaseSettings::BACKGROUND_NAME, SettingValue::Choice(1)),
+        (
+            InputBaseSettings::READ_RETRIES_NAME,
+            SettingValue::Unsigned(9),
+        ),
+        (
+            InputFocusLossSettings::RELEASE_NAME,
+            SettingValue::Bool(false),
+        ),
+        (
+            InputInjectSettings::MAX_EVENTS_NAME,
+            SettingValue::Unsigned(7),
+        ),
+        (
+            InputInjectSettings::TIME_WINDOW_MS_NAME,
+            SettingValue::Unsigned(2_000),
+        ),
+        (
+            InputInjectSettings::MAX_MOTION_NAME,
+            SettingValue::Unsigned(500),
+        ),
     ] {
         assert_eq!(
             change(&mut host, &mut ctx, &mut service, &commands, written)?,
@@ -859,7 +883,7 @@ fn background_keep_writes_presses_after_focus_loss() -> Outcome {
     assert!(!window.set_process_focus(false));
     assert!(!window.accepts_presses());
     // `keep`, by its service point: the word stays true without the focus.
-    let keep = ("input.background", SettingValue::Choice(1));
+    let keep = (InputBaseSettings::BACKGROUND_NAME, SettingValue::Choice(1));
     assert_eq!(
         change(&mut host, &mut ctx, &mut service, &commands, keep)?,
         1
@@ -867,7 +891,7 @@ fn background_keep_writes_presses_after_focus_loss() -> Outcome {
     assert!(window.accepts_presses());
     assert!(window.set_process_focus(false));
     // Back to `ignore`, still without the focus: false again.
-    let ignore = ("input.background", SettingValue::Choice(0));
+    let ignore = (InputBaseSettings::BACKGROUND_NAME, SettingValue::Choice(0));
     assert_eq!(
         change(&mut host, &mut ctx, &mut service, &commands, ignore)?,
         1
@@ -1968,7 +1992,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     // The interval lowered in operation, then past: the next overflow is said with the one that
     // waited.
     let lowered = (
-        "input.report_interval_ms",
+        InputBaseSettings::REPORT_INTERVAL_MS_NAME,
         SettingValue::Unsigned(u64::from(SHORT_INTERVAL_MS)),
     );
     assert_eq!(
@@ -2047,7 +2071,7 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     // The interval the module runs with, lowered in operation before any overflow: the low
     // bound of the setting, so that the wait for the due is short.
     let lowered = (
-        "input.report_interval_ms",
+        InputBaseSettings::REPORT_INTERVAL_MS_NAME,
         SettingValue::Unsigned(u64::from(SHORT_INTERVAL_MS)),
     );
     assert_eq!(

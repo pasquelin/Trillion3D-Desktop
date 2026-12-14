@@ -34,7 +34,7 @@ use crate::labels::{Label, Language, unit_words};
 use crate::panels::write_colour;
 use crate::sample_data::{self, Choice, Initial, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
-use crate::settings::WindowTarget;
+use crate::settings::{BoostKey, SettingsWindowSettings, TooltipSettings, WindowTarget};
 use crate::settings_origin::{
     self, Effect, StateAct, StateNote, level_mark, level_words, source_words,
 };
@@ -103,8 +103,11 @@ const TEXT_MEMORY: &str = "text_memory";
 /// Fixed (structure): the choices of a setting the engine does not have yet, each written with
 /// its reason on the line (the capability blocked and said, DEC-142) and listed by
 /// `editor.unbuilt.list`: the setting, the choice, the words that say it.
-pub(crate) const BLOCKED_CHOICES: [(&str, &str, Label); 1] =
-    [("editor.tooltip.host", "system", Label::SystemBubblesNotYet)];
+pub(crate) const BLOCKED_CHOICES: [(&str, &str, Label); 1] = [(
+    TooltipSettings::HOST_NAME,
+    "system",
+    Label::SystemBubblesNotYet,
+)];
 
 /// Fixed (structure): the lines of example greyed though their setting is read, with the reason
 /// the line says: a setting with nothing to act on yet (REG-14, never without effect in silence).
@@ -277,6 +280,7 @@ fn warning<'a>(words: &'a str, holder: Holder, language: Language, look: &Look) 
 }
 
 /// What a capture of a shortcut shows, for the self-test.
+#[cfg(any(test, feature = "self-test"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CaptureSeen {
     /// It waits for a combination.
@@ -528,7 +532,7 @@ impl SettingsAsk {
     /// asks about several lines (each dry run, every line forgotten).
     pub(crate) fn name(&self) -> Option<&str> {
         match self {
-            Self::Target(_) => Some(crate::settings_target::SAVE_TARGET),
+            Self::Target(_) => Some(SettingsWindowSettings::SAVE_TARGET_NAME),
             Self::Origin(name)
             | Self::RemoveFrom(name, _)
             | Self::MoveTo(name, _)
@@ -797,7 +801,7 @@ pub(crate) struct Config {
     waiting_row: Option<usize>,
     /// The key of the boost of a flight (`editor.navigation.boost_key`): a way of the flight is
     /// never given it ([`command::may_hold`]).
-    boost: crate::settings::BoostKey,
+    boost: BoostKey,
     /// The swatch of a colour was clicked since the host last looked: its picker opens, or its
     /// window comes to the front.
     colour_clicked: bool,
@@ -2728,6 +2732,7 @@ impl Config {
     }
 
     /// What the capture of the shortcut of `action` shows, if a line has one.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn capture_seen(&self, action: Action) -> Option<CaptureSeen> {
         let (rank, shortcut) =
             self.rows
@@ -3123,6 +3128,7 @@ impl Config {
 
     /// Stages `words` as the value of the line named `name`, waiting for Apply, as typed in its
     /// control; whether there is such a line (the self-test plays it).
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn stage(&mut self, name: &str, words: &str) -> bool {
         let Some(row) = self.rows.iter_mut().find(|row| row.name == name) else {
             return false;
@@ -4205,6 +4211,7 @@ impl Config {
 
     /// Presses the button that puts the defaults back of the shortcut of `action`, as the mouse
     /// would; whether its line is shown whole.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn press_shortcut_reset(
         &mut self,
         action: Action,
@@ -4843,6 +4850,10 @@ mod tests {
     use super::*;
     use crate::command::{SettingArgs, SettingNameArgs};
     use crate::session::Host;
+    use crate::settings::{
+        Density, EditorSettings, FullScreenSettings, HistorySettings, LookSettings,
+        NavigationSettings, PresentSettings, ReadoutSettings, ReduceMotion, Theme,
+    };
     use t3dd_controls::widgets::Mods;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
@@ -5038,7 +5049,7 @@ mod tests {
         );
         // A switch of the editor the window sets, on the page General: every section folded but
         // its own.
-        let name = "editor.readout.per_image";
+        let name = ReadoutSettings::PER_IMAGE_NAME;
         config.choose(
             config
                 .pages
@@ -5187,7 +5198,10 @@ mod tests {
         let mods = Mods::default();
         let _ = click(&mut config, Rect::middle(layout.search), setup, &session);
         let _ = config.event(Event::Text("max_steps"), setup, &session);
-        let found = row_named(&config, "history.max_steps");
+        let found = row_named(
+            &config,
+            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+        );
         assert!(
             config.items.contains(&Item::Row(found)),
             "{:?}",
@@ -5444,7 +5458,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let name = "setting.list_page_size";
+        let name = t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME;
         let mut config = window(&session, setup, PageId::Project);
         let (_, field) = shown_line(&mut config, PageId::Project, &|row| row.name == name, setup);
         let mods = Mods::default();
@@ -5485,7 +5499,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let name = "setting.list_page_size";
+        let name = t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME;
         assert_eq!(session.settings.set(name, "77"), Ok(()));
         crate::test_kit::settle(&mut session, &mut on.link);
         let mut config = window(&session, setup, PageId::Project);
@@ -5705,15 +5719,9 @@ mod tests {
         write("appearance.reduce_motion", Value::Bool(true));
         write("appearance.accent", Value::Color([0, 0, 0xff, 0xff]));
         write("appearance.font_scale", Value::Number(1.25));
-        assert_eq!(appearance(&session).theme, crate::settings::Theme::Light);
-        assert_eq!(
-            appearance(&session).density,
-            crate::settings::Density::Compact
-        );
-        assert_eq!(
-            appearance(&session).reduce_motion,
-            crate::settings::ReduceMotion::On
-        );
+        assert_eq!(appearance(&session).theme, Theme::Light);
+        assert_eq!(appearance(&session).density, Density::Compact);
+        assert_eq!(appearance(&session).reduce_motion, ReduceMotion::On);
         assert_eq!(session.settings.followed().look.now().accent, 0xff_00_00);
         assert_eq!(session.settings.text().scale, 1.25);
         // Written by its name, as a command of the terminal writes it, the line shows it
@@ -5721,7 +5729,7 @@ mod tests {
         let written = crate::test_kit::write_setting(
             &mut session,
             &mut on.link,
-            "editor.look.theme",
+            LookSettings::THEME_NAME,
             Some("0"),
         );
         assert_eq!(written, Ok(()));
@@ -5735,25 +5743,25 @@ mod tests {
         assert_eq!(
             session.reset_setting("appearance.reduce_motion"),
             Err(crate::engine_settings::Refusal::Shown(
-                "editor.look.reduce_motion"
+                LookSettings::REDUCE_MOTION_NAME
             ))
         );
         let written = crate::test_kit::write_setting(
             &mut session,
             &mut on.link,
-            "editor.look.reduce_motion",
+            LookSettings::REDUCE_MOTION_NAME,
             None,
         );
         assert_eq!(written, Ok(()));
         assert_eq!(
             session.settings.followed().appearance.now().reduce_motion,
-            crate::settings::ReduceMotion::System
+            ReduceMotion::System
         );
         // Put back: the setting's default.
         let written = crate::test_kit::write_setting(
             &mut session,
             &mut on.link,
-            "controls.look.accent",
+            t3dd_controls::settings::LookValues::ACCENT_NAME,
             None,
         );
         assert_eq!(written, Ok(()));
@@ -5935,7 +5943,7 @@ mod tests {
         let mut turn = crate::test_kit::host_turn();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
-        let name = "editor.tooltip.host";
+        let name = TooltipSettings::HOST_NAME;
         // The page `--settings` names for the line, as a person would give it.
         let page = {
             let (settings, _link) = turn.settings();
@@ -5985,7 +5993,7 @@ mod tests {
         assert!(why.contains("no-such-folder"), "{why}");
         assert_eq!(
             *settings.editor(),
-            crate::settings::EditorSettings::default(),
+            EditorSettings::default(),
             "the declared defaults"
         );
         let (_host, session) = crate::test_kit::opened_on(settings, 0);
@@ -6098,11 +6106,20 @@ mod tests {
             ("journal.level.", PageId::Debug),
             ("profiling.", PageId::Debug),
             ("gpu.", PageId::Rendering),
-            ("task.timekeeper_class", PageId::Quality),
+            (
+                t3dd_tasks::TaskSettings::TIMEKEEPER_CLASS_NAME,
+                PageId::Quality,
+            ),
             ("memory.", PageId::Quality),
-            ("frame.wait.play_slice_us", PageId::World),
+            (
+                t3dd_frame::settings::FrameWaitSettings::PLAY_SLICE_US_NAME,
+                PageId::World,
+            ),
             ("ecs.", PageId::World),
-            ("engine.post_retry_us", PageId::Project),
+            (
+                t3dd_engine::settings::foundation::EngineSettings::POST_RETRY_US_NAME,
+                PageId::Project,
+            ),
             ("scene.", PageId::Project),
             ("setting.", PageId::Project),
             ("history.", PageId::General),
@@ -6190,7 +6207,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::Appearance);
-        let scale = "controls.text.scale";
+        let scale = t3dd_controls::settings::TextValues::SCALE_NAME;
         assert!(
             config.rows.iter().all(|row| row.name != scale),
             "no line of the engine"
@@ -6796,7 +6813,7 @@ mod tests {
         let written = crate::test_kit::write_setting(
             &mut session,
             &mut on.link,
-            "controls.text.scale_step",
+            t3dd_controls::settings::TextValues::SCALE_STEP_NAME,
             Some("0.1"),
         );
         assert_eq!(written, Ok(()));
@@ -7339,7 +7356,13 @@ mod tests {
         let mut config = window(&session, (&text, &look), PageId::General);
         assert!(!config.follow(&session), "nothing written since it opened");
         // A value of example, then one of the engine, written by their commands.
-        for (name, value) in [("debug.stats", "true"), ("script.stop_on_error", "true")] {
+        for (name, value) in [
+            ("debug.stats", "true"),
+            (
+                t3dd_engine::settings::command::ScriptSettings::STOP_ON_ERROR_NAME,
+                "true",
+            ),
+        ] {
             play(
                 (&mut host, &mut session, &mut on),
                 vec![(name.to_owned(), Some(value.to_owned()))],
@@ -7750,15 +7773,15 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let config = window(&session, (&text, &look), PageId::General);
         for (name, page) in [
-            ("editor.navigation.fly_speed", PageId::Three),
-            ("system_ui.full_screen.hold_head", PageId::General),
-            ("editor.present.images_in_flight", PageId::Rendering),
-            ("editor.history.depth", PageId::General),
+            (NavigationSettings::FLY_SPEED_NAME, PageId::Three),
+            (FullScreenSettings::HOLD_HEAD_NAME, PageId::General),
+            (PresentSettings::IMAGES_IN_FLIGHT_NAME, PageId::Rendering),
+            (HistorySettings::DEPTH_NAME, PageId::General),
         ] {
             let row = row_named(&config, name);
             assert_eq!(config.rows[row].page, page, "{name}");
         }
-        let navigation = row_named(&config, "editor.navigation.fly_speed");
+        let navigation = row_named(&config, NavigationSettings::FLY_SPEED_NAME);
         let Some(section) = config.rows[navigation].section else {
             panic!("in a section");
         };
@@ -7776,7 +7799,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let config = window(&session, (&text, &look), PageId::General);
-        let row = &config.rows[row_named(&config, "editor.tooltip.host")];
+        let row = &config.rows[row_named(&config, TooltipSettings::HOST_NAME)];
         let Control::Choice(_, options, _) = &row.control else {
             panic!("a choice");
         };
@@ -7785,7 +7808,7 @@ mod tests {
             "{options:?}"
         );
         let list = unbuilt_list(&mut host, &mut session);
-        for setting in ["editor.tooltip.host", "editor.look.reduce_motion"] {
+        for setting in [TooltipSettings::HOST_NAME, LookSettings::REDUCE_MOTION_NAME] {
             assert!(
                 list.fields.iter().any(|field| {
                     field.panel == crate::command::UNBUILT_SETTINGS_PANEL
@@ -7919,7 +7942,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let trial = "setting.list_page_size";
+        let trial = t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME;
         assert_eq!(session.settings.set(trial, "77"), Ok(()));
         crate::test_kit::settle(&mut session, &mut on.link);
         let mut config = window(&session, setup, PageId::Project);
@@ -7938,7 +7961,10 @@ mod tests {
             Some((String::from("Projet"), settings_origin::Ink::Text))
         );
         assert_eq!(
-            level(&config, "setting.max_text_bytes"),
+            level(
+                &config,
+                t3dd_settings::RegistrySettings::MAX_TEXT_BYTES_NAME
+            ),
             Some((String::from("Défaut"), settings_origin::Ink::Muted))
         );
         let (_, line) = seen_line(&mut config, PageId::Project, trial, setup);
@@ -7964,7 +7990,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let titled = "editor.most_boxes";
+        let titled = EditorSettings::MOST_BOXES_NAME;
         let (index, line) = seen_line(&mut config, PageId::General, titled, setup);
         let said = &config.rows[index].said;
         assert_eq!(said.title(), "Most boxes");
@@ -7983,7 +8009,7 @@ mod tests {
             line.help
         );
         // A setting whose declaration has no title yet: its name, once.
-        let bare = "history.max_steps";
+        let bare = t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME;
         let said = &config.rows[row_named(&config, bare)].said;
         assert_eq!((said.title(), said.technical()), (bare, ""));
         assert!(!said.help().is_empty(), "its sentence");
@@ -8021,14 +8047,18 @@ mod tests {
             assert!(fits, "{}: {:?}", row.name, settings.kind(key));
         }
         // A number in bytes: its unit, in the words of the language, written by its field.
-        let bytes = &config.rows[row_named(&config, "setting.max_text_bytes")].control;
+        let bytes = &config.rows[row_named(
+            &config,
+            t3dd_settings::RegistrySettings::MAX_TEXT_BYTES_NAME,
+        )]
+        .control;
         assert!(
             matches!(bytes, Control::Number(_, spec) if spec.unit == "octets"),
             "{bytes:?}"
         );
         // A decimal in radians between two bounds: a slider and the field of its number, with its
         // unit and the decimals of a number of the engine.
-        let turn = "editor.key_turn";
+        let turn = EditorSettings::KEY_TURN_NAME;
         let index = row_named(&config, turn);
         let Control::SliderField(_, spec) = &config.rows[index].control else {
             panic!(
@@ -8073,7 +8103,7 @@ mod tests {
             running: Box::from("4"),
             waiting: Box::from("8"),
             reload: settings_origin::Reload::Host,
-            module: Box::from("editor"),
+            module: Box::from(crate::session::MODULE.0),
             reloadable: false,
         };
         let said = line_note(Some(&masked), Some(&state), Language::English);
@@ -8095,7 +8125,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
-        let name = "setting.max_text_bytes";
+        let name = t3dd_settings::RegistrySettings::MAX_TEXT_BYTES_NAME;
         let (_, line) = seen_line(&mut config, PageId::Project, name, setup);
         let mods = Mods::default();
         let _ = config.event(
@@ -8119,7 +8149,7 @@ mod tests {
     #[test]
     fn copying_the_name_of_a_setting_is_a_command_of_the_editor() {
         let (mut host, mut session, _on) = opened();
-        let name = "history.max_steps";
+        let name = t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME;
         let refused = host.lend(
             "editor.setting.copy_name",
             &SettingNameArgs {
@@ -8169,7 +8199,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let turn = "editor.key_turn";
+        let turn = EditorSettings::KEY_TURN_NAME;
         let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
         let control = config.own_control(index, line.row);
         let (rail, _) =
@@ -8208,7 +8238,7 @@ mod tests {
         // A window low enough for its page to scroll, made before the press (a window laid again
         // ends a gesture).
         config.resize(Rect::new(0, 0, 3000, LOW_WINDOW), &text, &look);
-        let turn = "editor.key_turn";
+        let turn = EditorSettings::KEY_TURN_NAME;
         let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
         let control = config.own_control(index, line.row);
         let (rail, _) =
@@ -8375,7 +8405,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let turn = "editor.key_turn";
+        let turn = EditorSettings::KEY_TURN_NAME;
         let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
         // A window low enough to scroll, the view scrolled for its foot to cut the line a third up
         // from its bottom.
@@ -8436,7 +8466,7 @@ mod tests {
         // A window low enough for its page to scroll, made before the press (a window laid again
         // ends a gesture).
         config.resize(Rect::new(0, 0, 3000, LOW_WINDOW), &text, &look);
-        let turn = "editor.key_turn";
+        let turn = EditorSettings::KEY_TURN_NAME;
         let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
         let control = config.own_control(index, line.row);
         let (_, room) =
@@ -8491,7 +8521,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let turn = "editor.key_turn";
+        let turn = EditorSettings::KEY_TURN_NAME;
         let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
         let control = config.own_control(index, line.row);
         let (rail, _) =
@@ -8549,7 +8579,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let turn = "editor.key_turn";
+        let turn = EditorSettings::KEY_TURN_NAME;
         let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
         let control = config.own_control(index, line.row);
         let field = measured_field(&config.rows[index], &look);
@@ -8727,7 +8757,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
-        let name = "setting.author_files";
+        let name = t3dd_settings::RegistrySettings::AUTHOR_FILES_NAME;
         let Some(Effect::Build(reason)) = session
             .settings
             .key(name)
@@ -8770,7 +8800,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::Project);
-        let admin = "setting.max_text_bytes";
+        let admin = t3dd_settings::RegistrySettings::MAX_TEXT_BYTES_NAME;
         let (index, line) = seen_line(&mut config, PageId::Project, admin, setup);
         assert_eq!(config.rows[index].said.glyph(), Some(Icon::Padlock));
         assert!(line.glyph.w > 0, "the lock is laid");
@@ -8784,7 +8814,10 @@ mod tests {
         };
         assert_eq!(tip.name, "Réglage d’administration");
         assert!(tip.explains.contains("agent"), "{}", tip.explains);
-        let plain = &config.rows[row_named(&config, "setting.list_page_size")];
+        let plain = &config.rows[row_named(
+            &config,
+            t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME,
+        )];
         assert_eq!(plain.said.glyph(), None);
     }
 }

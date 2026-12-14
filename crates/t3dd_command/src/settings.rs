@@ -166,6 +166,9 @@ pub mod defaults {
     pub const SESSION_CALLS_CAPACITY: u32 = 4096;
     /// Setting default (session.args_log_bytes): 4 096 calls of 1 KiB.
     pub const SESSION_ARGS_LOG_BYTES: u64 = 4 * MIB;
+    /// Setting default (session.starts_capacity): a session of an agent of a day, a job every
+    /// two minutes.
+    pub const SESSION_STARTS_CAPACITY: u32 = 256;
     /// Setting default (persist.backups_kept): a few successive writes of one file.
     pub const PERSIST_BACKUPS_KEPT: u32 = 5;
     /// Setting default (persist.lock_attempts): the attempts of a file made aside against a
@@ -196,6 +199,117 @@ pub mod defaults {
     /// Setting default (job.checkpoint_dir): the folder under the folder of data of the user
     /// that holds the checkpoints of jobs.
     pub const CHECKPOINT_SUBDIR: &str = "t3dd/jobs";
+}
+
+/// The names of the settings this crate names, which the facade declares (`t3dd_settings`
+/// depends on this crate): those its refusals of a value out of range cite
+/// ([`CommandSettingsValues::out_of_range`], [`field_weights_refusal`], the limits of the play
+/// of [`crate::PlayLimits::out_of_range`]), and `job.max_running`, which crates below the facade
+/// read too. The facade checks at compile time that each of its declarations holds the same
+/// name, so that a reader here or below takes this constant, never a copy.
+pub mod names {
+    /// `command.batch_max_steps`.
+    pub const COMMAND_BATCH_MAX_STEPS: &str = "command.batch_max_steps";
+    /// `command.inbound_capacity`.
+    pub const COMMAND_INBOUND_CAPACITY: &str = "command.inbound_capacity";
+    /// `command.list_limit`.
+    pub const COMMAND_LIST_LIMIT: &str = "command.list_limit";
+    /// `command.list_limit_max`.
+    pub const COMMAND_LIST_LIMIT_MAX: &str = "command.list_limit_max";
+    /// `command.local.answers_capacity`.
+    pub const COMMAND_LOCAL_ANSWERS_CAPACITY: &str = "command.local.answers_capacity";
+    /// `command.local.envelope_reserve`.
+    pub const COMMAND_LOCAL_ENVELOPE_RESERVE: &str = "command.local.envelope_reserve";
+    /// `command.local.sources_max`.
+    pub const COMMAND_LOCAL_SOURCES_MAX: &str = "command.local.sources_max";
+    /// `command.max_waiting_calls`.
+    pub const COMMAND_MAX_WAITING_CALLS: &str = "command.max_waiting_calls";
+    /// `command.outbound_capacity`.
+    pub const COMMAND_OUTBOUND_CAPACITY: &str = "command.outbound_capacity";
+    /// `command.play.max_per_tick`.
+    pub const COMMAND_PLAY_MAX_PER_TICK: &str = "command.play.max_per_tick";
+    /// `command.play.max_players`.
+    pub const COMMAND_PLAY_MAX_PLAYERS: &str = "command.play.max_players";
+    /// `command.play.pending_capacity`.
+    pub const COMMAND_PLAY_PENDING_CAPACITY: &str = "command.play.pending_capacity";
+    /// `command.play.seq_sources_per_player`.
+    pub const COMMAND_PLAY_SEQ_SOURCES_PER_PLAYER: &str = "command.play.seq_sources_per_player";
+    /// `command.provider.commands_max`.
+    pub const COMMAND_PROVIDER_COMMANDS_MAX: &str = "command.provider.commands_max";
+    /// `command.provider.read_bytes_max`.
+    pub const COMMAND_PROVIDER_READ_BYTES_MAX: &str = "command.provider.read_bytes_max";
+    /// `command.request_keys_bytes`.
+    pub const COMMAND_REQUEST_KEYS_BYTES: &str = "command.request_keys_bytes";
+    /// `command.request_keys_kept`.
+    pub const COMMAND_REQUEST_KEYS_KEPT: &str = "command.request_keys_kept";
+    /// `command.search.bm25_b`.
+    pub const COMMAND_SEARCH_BM25_B: &str = "command.search.bm25_b";
+    /// `command.search.bm25_k1`.
+    pub const COMMAND_SEARCH_BM25_K1: &str = "command.search.bm25_k1";
+    /// `command.search.field_weights`.
+    pub const COMMAND_SEARCH_FIELD_WEIGHTS: &str = "command.search.field_weights";
+    /// `command.search.short_word_letters`.
+    pub const COMMAND_SEARCH_SHORT_WORD_LETTERS: &str = "command.search.short_word_letters";
+    /// `command.search.stop_words`.
+    pub const COMMAND_SEARCH_STOP_WORDS: &str = "command.search.stop_words";
+    /// `command.search.synonyms`.
+    pub const COMMAND_SEARCH_SYNONYMS: &str = "command.search.synonyms";
+    /// `command.stop_wait_max_ms`.
+    pub const COMMAND_STOP_WAIT_MAX_MS: &str = "command.stop_wait_max_ms";
+    /// `command.suggestions`.
+    pub const COMMAND_SUGGESTIONS: &str = "command.suggestions";
+    /// `confirmation.max_pending`.
+    pub const CONFIRMATION_MAX_PENDING: &str = "confirmation.max_pending";
+    /// `confirmation.ttl_ms`.
+    pub const CONFIRMATION_TTL_MS: &str = "confirmation.ttl_ms";
+    /// `event.max_source_subscriptions`.
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS: &str = "event.max_source_subscriptions";
+    /// `event.max_subscriptions`.
+    pub const EVENT_MAX_SUBSCRIPTIONS: &str = "event.max_subscriptions";
+    /// `event.read_limit`.
+    pub const EVENT_READ_LIMIT: &str = "event.read_limit";
+    /// `event.read_limit_max`.
+    pub const EVENT_READ_LIMIT_MAX: &str = "event.read_limit_max";
+    /// `event.read_wait_max_ms`.
+    pub const EVENT_READ_WAIT_MAX_MS: &str = "event.read_wait_max_ms";
+    /// `event.ring_capacity`.
+    pub const EVENT_RING_CAPACITY: &str = "event.ring_capacity";
+    /// `event.sort_interval_us`.
+    pub const EVENT_SORT_INTERVAL_US: &str = "event.sort_interval_us";
+    /// `gesture.max_duration_ms`.
+    pub const GESTURE_MAX_DURATION_MS: &str = "gesture.max_duration_ms";
+    /// `gesture.max_open`.
+    pub const GESTURE_MAX_OPEN: &str = "gesture.max_open";
+    /// `history.max_bytes`.
+    pub const HISTORY_MAX_BYTES: &str = "history.max_bytes";
+    /// `history.max_steps`.
+    pub const HISTORY_MAX_STEPS: &str = "history.max_steps";
+    /// `history.max_total_bytes`.
+    pub const HISTORY_MAX_TOTAL_BYTES: &str = "history.max_total_bytes";
+    /// `job.checkpoint_dir`.
+    pub const JOB_CHECKPOINT_DIR: &str = "job.checkpoint_dir";
+    /// `job.checkpoint_kept`.
+    pub const JOB_CHECKPOINT_KEPT: &str = "job.checkpoint_kept";
+    /// `job.finished_kept`.
+    pub const JOB_FINISHED_KEPT: &str = "job.finished_kept";
+    /// `job.max_running`: the jobs running or paused at once.
+    pub const JOB_MAX_RUNNING: &str = "job.max_running";
+    /// `job.wait_max_ms`.
+    pub const JOB_WAIT_MAX_MS: &str = "job.wait_max_ms";
+    /// `persist.backup_dir`.
+    pub const PERSIST_BACKUP_DIR: &str = "persist.backup_dir";
+    /// `persist.backups_kept`.
+    pub const PERSIST_BACKUPS_KEPT: &str = "persist.backups_kept";
+    /// `persist.lock_attempts`.
+    pub const PERSIST_LOCK_ATTEMPTS: &str = "persist.lock_attempts";
+    /// `session.args_log_bytes`.
+    pub const SESSION_ARGS_LOG_BYTES: &str = "session.args_log_bytes";
+    /// `session.calls_capacity`.
+    pub const SESSION_CALLS_CAPACITY: &str = "session.calls_capacity";
+    /// `session.starts_capacity`.
+    pub const SESSION_STARTS_CAPACITY: &str = "session.starts_capacity";
+    /// `session.calls_file`.
+    pub const SESSION_CALLS_FILE: &str = "session.calls_file";
 }
 
 /// The bounds of the settings, inclusive, each written once: the declaration of the facade
@@ -315,6 +429,11 @@ pub mod bounds {
     pub const SESSION_ARGS_LOG_BYTES_LEAST: u64 = 0;
     /// Setting bound (session.args_log_bytes): 1 GiB per source.
     pub const SESSION_ARGS_LOG_BYTES_MOST: u64 = GIB;
+    /// Setting bound (session.starts_capacity): no start kept.
+    pub const SESSION_STARTS_CAPACITY_LEAST: u32 = 0;
+    /// Setting bound (session.starts_capacity): 5 MiB of starts per source; past it, no
+    /// journal of arguments of a reasonable size still holds the arguments of a start.
+    pub const SESSION_STARTS_CAPACITY_MOST: u32 = 65_536;
     /// Setting bound (job.checkpoint_kept): one checkpoint per job.
     pub const JOB_CHECKPOINT_KEPT_LEAST: u32 = 1;
     /// Setting bound (job.checkpoint_kept): the most checkpoints per job.
@@ -601,6 +720,8 @@ pub struct CommandSettingsValues {
     pub session_calls_file: Option<PathBuf>,
     /// `session.args_log_bytes`.
     pub session_args_log_bytes: u64,
+    /// `session.starts_capacity`.
+    pub session_starts_capacity: u32,
     /// `persist.backups_kept`.
     pub persist_backups_kept: u32,
     /// `persist.sync`.
@@ -666,6 +787,7 @@ impl CommandSettingsValues {
             session_calls_capacity: defaults::SESSION_CALLS_CAPACITY,
             session_calls_file: None,
             session_args_log_bytes: defaults::SESSION_ARGS_LOG_BYTES,
+            session_starts_capacity: defaults::SESSION_STARTS_CAPACITY,
             persist_backups_kept: defaults::PERSIST_BACKUPS_KEPT,
             persist_sync: PersistSync::default(),
             persist_lock_attempts: defaults::PERSIST_LOCK_ATTEMPTS,
@@ -685,244 +807,251 @@ impl CommandSettingsValues {
     /// the memory allowed, is not known here.
     pub fn out_of_range(&self) -> Option<String> {
         use bounds as b;
+        use names as n;
         let wide = |value: u32| u64::from(value);
         let whole = [
             (
-                "command.max_waiting_calls",
+                n::COMMAND_MAX_WAITING_CALLS,
                 wide(self.max_waiting_calls),
                 wide(b::MAX_WAITING_CALLS_LEAST),
                 wide(b::MAX_WAITING_CALLS_MOST),
             ),
             (
-                "command.inbound_capacity",
+                n::COMMAND_INBOUND_CAPACITY,
                 wide(self.inbound_capacity),
                 wide(b::INBOUND_CAPACITY_LEAST),
                 wide(b::INBOUND_CAPACITY_MOST),
             ),
             (
-                "command.outbound_capacity",
+                n::COMMAND_OUTBOUND_CAPACITY,
                 wide(self.outbound_capacity),
                 wide(b::OUTBOUND_CAPACITY_LEAST),
                 wide(b::OUTBOUND_CAPACITY_MOST),
             ),
             (
-                "command.suggestions",
+                n::COMMAND_SUGGESTIONS,
                 wide(self.suggestions),
                 wide(b::SUGGESTIONS_LEAST),
                 wide(b::SUGGESTIONS_MOST),
             ),
             (
-                "command.batch_max_steps",
+                n::COMMAND_BATCH_MAX_STEPS,
                 wide(self.batch_max_steps),
                 wide(b::BATCH_MAX_STEPS_LEAST),
                 wide(b::BATCH_MAX_STEPS_MOST),
             ),
             (
-                "command.list_limit",
+                n::COMMAND_LIST_LIMIT,
                 wide(self.list_limit),
                 wide(b::LIST_LIMIT_LEAST),
                 wide(b::LIST_LIMIT_MOST),
             ),
             (
-                "command.list_limit_max",
+                n::COMMAND_LIST_LIMIT_MAX,
                 wide(self.list_limit_max),
                 wide(b::LIST_LIMIT_MAX_LEAST),
                 wide(b::LIST_LIMIT_MAX_MOST),
             ),
             (
-                "command.request_keys_kept",
+                n::COMMAND_REQUEST_KEYS_KEPT,
                 wide(self.request_keys_kept),
                 wide(b::REQUEST_KEYS_KEPT_LEAST),
                 wide(b::REQUEST_KEYS_KEPT_MOST),
             ),
             (
-                "command.request_keys_bytes",
+                n::COMMAND_REQUEST_KEYS_BYTES,
                 self.request_keys_bytes,
                 b::REQUEST_KEYS_BYTES_LEAST,
                 b::REQUEST_KEYS_BYTES_MOST,
             ),
             (
-                "command.stop_wait_max_ms",
+                n::COMMAND_STOP_WAIT_MAX_MS,
                 wide(self.stop_wait_max_ms),
                 wide(b::STOP_WAIT_MAX_MS_LEAST),
                 wide(b::STOP_WAIT_MAX_MS_MOST),
             ),
             (
-                "job.wait_max_ms",
+                n::JOB_WAIT_MAX_MS,
                 wide(self.job_wait_max_ms),
                 wide(b::JOB_WAIT_MAX_MS_LEAST),
                 wide(b::JOB_WAIT_MAX_MS_MOST),
             ),
             (
-                "job.finished_kept",
+                n::JOB_FINISHED_KEPT,
                 wide(self.job_finished_kept),
                 wide(b::JOB_FINISHED_KEPT_LEAST),
                 wide(b::JOB_FINISHED_KEPT_MOST),
             ),
             (
-                "job.max_running",
+                n::JOB_MAX_RUNNING,
                 wide(self.job_max_running),
                 wide(b::JOB_MAX_RUNNING_LEAST),
                 wide(b::JOB_MAX_RUNNING_MOST),
             ),
             (
-                "job.checkpoint_kept",
+                n::JOB_CHECKPOINT_KEPT,
                 wide(self.job_checkpoint_kept),
                 wide(b::JOB_CHECKPOINT_KEPT_LEAST),
                 wide(b::JOB_CHECKPOINT_KEPT_MOST),
             ),
             (
-                "event.ring_capacity",
+                n::EVENT_RING_CAPACITY,
                 wide(self.event_ring_capacity),
                 wide(b::EVENT_RING_CAPACITY_LEAST),
                 wide(b::EVENT_RING_CAPACITY_MOST),
             ),
             (
-                "event.max_subscriptions",
+                n::EVENT_MAX_SUBSCRIPTIONS,
                 wide(self.event_max_subscriptions),
                 wide(b::EVENT_MAX_SUBSCRIPTIONS_LEAST),
                 wide(b::EVENT_MAX_SUBSCRIPTIONS_MOST),
             ),
             (
-                "event.max_source_subscriptions",
+                n::EVENT_MAX_SOURCE_SUBSCRIPTIONS,
                 wide(self.event_max_source_subscriptions),
                 wide(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST),
                 wide(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
             ),
             (
-                "event.read_limit",
+                n::EVENT_READ_LIMIT,
                 wide(self.event_read_limit),
                 wide(b::EVENT_READ_LIMIT_LEAST),
                 wide(b::EVENT_READ_LIMIT_MOST),
             ),
             (
-                "event.read_limit_max",
+                n::EVENT_READ_LIMIT_MAX,
                 wide(self.event_read_limit_max),
                 wide(b::EVENT_READ_LIMIT_MAX_LEAST),
                 wide(b::EVENT_READ_LIMIT_MAX_MOST),
             ),
             (
-                "event.read_wait_max_ms",
+                n::EVENT_READ_WAIT_MAX_MS,
                 wide(self.event_read_wait_max_ms),
                 wide(b::EVENT_READ_WAIT_MAX_MS_LEAST),
                 wide(b::EVENT_READ_WAIT_MAX_MS_MOST),
             ),
             (
-                "event.sort_interval_us",
+                n::EVENT_SORT_INTERVAL_US,
                 wide(self.event_sort_interval_us),
                 wide(b::EVENT_SORT_INTERVAL_US_LEAST),
                 wide(b::EVENT_SORT_INTERVAL_US_MOST),
             ),
             (
-                "command.local.envelope_reserve",
+                n::COMMAND_LOCAL_ENVELOPE_RESERVE,
                 wide(self.local_envelope_reserve),
                 wide(b::LOCAL_ENVELOPE_RESERVE_LEAST),
                 wide(b::LOCAL_ENVELOPE_RESERVE_MOST),
             ),
             (
-                "command.local.sources_max",
+                n::COMMAND_LOCAL_SOURCES_MAX,
                 wide(self.local_sources_max),
                 wide(b::LOCAL_SOURCES_MAX_LEAST),
                 wide(b::LOCAL_SOURCES_MAX_MOST),
             ),
             (
-                "command.local.answers_capacity",
+                n::COMMAND_LOCAL_ANSWERS_CAPACITY,
                 wide(self.local_answers_capacity),
                 wide(b::LOCAL_ANSWERS_CAPACITY_LEAST),
                 wide(b::LOCAL_ANSWERS_CAPACITY_MOST),
             ),
             (
-                "command.provider.read_bytes_max",
+                n::COMMAND_PROVIDER_READ_BYTES_MAX,
                 self.provider_read_bytes_max,
                 b::PROVIDER_READ_BYTES_MAX_LEAST,
                 b::PROVIDER_READ_BYTES_MAX_MOST,
             ),
             (
-                "command.provider.commands_max",
+                n::COMMAND_PROVIDER_COMMANDS_MAX,
                 wide(self.provider_commands_max),
                 wide(b::PROVIDER_COMMANDS_MAX_LEAST),
                 wide(b::PROVIDER_COMMANDS_MAX_MOST),
             ),
             (
-                "confirmation.ttl_ms",
+                n::CONFIRMATION_TTL_MS,
                 wide(self.confirmation_ttl_ms),
                 wide(b::CONFIRMATION_TTL_MS_LEAST),
                 wide(b::CONFIRMATION_TTL_MS_MOST),
             ),
             (
-                "confirmation.max_pending",
+                n::CONFIRMATION_MAX_PENDING,
                 wide(self.confirmation_max_pending),
                 wide(b::CONFIRMATION_MAX_PENDING_LEAST),
                 wide(b::CONFIRMATION_MAX_PENDING_MOST),
             ),
             (
-                "gesture.max_duration_ms",
+                n::GESTURE_MAX_DURATION_MS,
                 wide(self.gesture_max_duration_ms),
                 wide(b::GESTURE_MAX_DURATION_MS_LEAST),
                 wide(b::GESTURE_MAX_DURATION_MS_MOST),
             ),
             (
-                "gesture.max_open",
+                n::GESTURE_MAX_OPEN,
                 wide(self.gesture_max_open),
                 wide(b::GESTURE_MAX_OPEN_LEAST),
                 wide(b::GESTURE_MAX_OPEN_MOST),
             ),
             (
-                "history.max_steps",
+                n::HISTORY_MAX_STEPS,
                 wide(self.history_max_steps),
                 wide(b::HISTORY_MAX_STEPS_LEAST),
                 wide(b::HISTORY_MAX_STEPS_MOST),
             ),
             (
-                "history.max_bytes",
+                n::HISTORY_MAX_BYTES,
                 self.history_max_bytes,
                 b::HISTORY_MAX_BYTES_LEAST,
                 b::HISTORY_MAX_BYTES_MOST,
             ),
             (
-                "history.max_total_bytes",
+                n::HISTORY_MAX_TOTAL_BYTES,
                 self.history_max_total_bytes,
                 b::HISTORY_MAX_TOTAL_BYTES_LEAST,
                 u64::MAX,
             ),
             (
-                "session.calls_capacity",
+                n::SESSION_CALLS_CAPACITY,
                 wide(self.session_calls_capacity),
                 wide(b::SESSION_CALLS_CAPACITY_LEAST),
                 wide(b::SESSION_CALLS_CAPACITY_MOST),
             ),
             (
-                "session.args_log_bytes",
+                n::SESSION_ARGS_LOG_BYTES,
                 self.session_args_log_bytes,
                 b::SESSION_ARGS_LOG_BYTES_LEAST,
                 b::SESSION_ARGS_LOG_BYTES_MOST,
             ),
             (
-                "persist.backups_kept",
+                n::SESSION_STARTS_CAPACITY,
+                wide(self.session_starts_capacity),
+                wide(b::SESSION_STARTS_CAPACITY_LEAST),
+                wide(b::SESSION_STARTS_CAPACITY_MOST),
+            ),
+            (
+                n::PERSIST_BACKUPS_KEPT,
                 wide(self.persist_backups_kept),
                 wide(b::PERSIST_BACKUPS_KEPT_LEAST),
                 wide(b::PERSIST_BACKUPS_KEPT_MOST),
             ),
             (
-                "persist.lock_attempts",
+                n::PERSIST_LOCK_ATTEMPTS,
                 wide(self.persist_lock_attempts),
                 wide(b::PERSIST_LOCK_ATTEMPTS_LEAST),
                 wide(b::PERSIST_LOCK_ATTEMPTS_MOST),
             ),
             (
-                "command.search.short_word_letters",
+                n::COMMAND_SEARCH_SHORT_WORD_LETTERS,
                 wide(self.search.short_word_letters),
                 wide(b::SEARCH_SHORT_WORD_LETTERS_LEAST),
                 wide(b::SEARCH_SHORT_WORD_LETTERS_MOST),
             ),
             (
-                "command.search.synonyms",
+                n::COMMAND_SEARCH_SYNONYMS,
                 u64::try_from(self.search.synonyms.len()).unwrap_or(u64::MAX),
                 0,
                 wide(b::SEARCH_SYNONYMS_MOST),
             ),
             (
-                "command.search.stop_words",
+                n::COMMAND_SEARCH_STOP_WORDS,
                 u64::try_from(self.search.stop_words.len()).unwrap_or(u64::MAX),
                 0,
                 wide(b::SEARCH_STOP_WORDS_MOST),
@@ -937,13 +1066,13 @@ impl CommandSettingsValues {
         }
         let float = [
             (
-                "command.search.bm25_k1",
+                n::COMMAND_SEARCH_BM25_K1,
                 self.search.bm25_k1,
                 b::SEARCH_BM25_K1_LEAST,
                 b::SEARCH_BM25_K1_MOST,
             ),
             (
-                "command.search.bm25_b",
+                n::COMMAND_SEARCH_BM25_B,
                 self.search.bm25_b,
                 b::SEARCH_BM25_B_LEAST,
                 b::SEARCH_BM25_B_MOST,
@@ -960,9 +1089,9 @@ impl CommandSettingsValues {
         // The paths: a path too long, or not text, is refused here, never left empty in its
         // cell.
         [
-            ("persist.backup_dir", &self.persist_backup_dir),
-            ("job.checkpoint_dir", &self.job_checkpoint_dir),
-            ("session.calls_file", &self.session_calls_file),
+            (n::PERSIST_BACKUP_DIR, &self.persist_backup_dir),
+            (n::JOB_CHECKPOINT_DIR, &self.job_checkpoint_dir),
+            (n::SESSION_CALLS_FILE, &self.session_calls_file),
         ]
         .into_iter()
         .find_map(|(key, path)| {
@@ -976,7 +1105,6 @@ impl CommandSettingsValues {
 /// range, said with the range; or no weight above zero, said with the rule. What the
 /// declaration of the setting and the construction without a registry both run.
 pub fn field_weights_refusal(weights: &[f64]) -> Option<String> {
-    const KEY: &str = "command.search.field_weights";
     let (least, most) = (
         bounds::SEARCH_FIELD_WEIGHT_LEAST,
         bounds::SEARCH_FIELD_WEIGHT_MOST,
@@ -985,10 +1113,19 @@ pub fn field_weights_refusal(weights: &[f64]) -> Option<String> {
         .iter()
         .find(|weight| !(least..=most).contains(*weight))
     {
-        return Some(out_of_range_text(KEY, weight, least, most));
+        return Some(out_of_range_text(
+            names::COMMAND_SEARCH_FIELD_WEIGHTS,
+            weight,
+            least,
+            most,
+        ));
     }
-    (!weights.iter().any(|weight| *weight > least))
-        .then(|| format!("`{KEY}` weighs no field: at least one weight is above {least}"))
+    (!weights.iter().any(|weight| *weight > least)).then(|| {
+        format!(
+            "`{}` weighs no field: at least one weight is above {least}",
+            names::COMMAND_SEARCH_FIELD_WEIGHTS
+        )
+    })
 }
 
 /// What a refusal of a value out of its range says: the setting, the value and the range.
@@ -1074,6 +1211,7 @@ impl CommandSettingsChanged {
             session_calls_capacity,
             session_calls_file,
             session_args_log_bytes,
+            session_starts_capacity,
             persist_backups_kept,
             persist_sync,
             persist_lock_attempts,
@@ -1210,6 +1348,10 @@ impl CommandSettingsChanged {
                 F::SessionArgsLogBytes,
             ),
             (
+                *session_starts_capacity != after.session_starts_capacity,
+                F::SessionStartsCapacity,
+            ),
+            (
                 *persist_backups_kept != after.persist_backups_kept,
                 F::PersistBackupsKept,
             ),
@@ -1292,6 +1434,8 @@ pub enum SettingField {
     SessionCallsFile,
     /// `session.args_log_bytes`.
     SessionArgsLogBytes,
+    /// `session.starts_capacity`.
+    SessionStartsCapacity,
     /// `persist.backups_kept`.
     PersistBackupsKept,
     /// `persist.sync`.
@@ -1304,7 +1448,7 @@ pub enum SettingField {
     ScriptStopOnError,
     /// The settings of the search (applied at the next freeze).
     Search,
-    /// `job.max_running`.
+    /// `job.max_running`: the jobs running or paused at once.
     JobMaxRunning,
     /// `command.max_waiting_calls`.
     MaxWaitingCalls,
@@ -1335,7 +1479,7 @@ pub enum SettingField {
 impl SettingField {
     /// Fixed (structure): every field, in the order of its rank, one bit each in
     /// `CommandSettingsChanged`: the bits of `CommandSettingsChanged::ALL`.
-    pub const ALL: [SettingField; 43] = [
+    pub const ALL: [SettingField; 44] = [
         Self::InboundCapacity,
         Self::OutboundCapacity,
         Self::Suggestions,
@@ -1360,6 +1504,7 @@ impl SettingField {
         Self::SessionCallsCapacity,
         Self::SessionCallsFile,
         Self::SessionArgsLogBytes,
+        Self::SessionStartsCapacity,
         Self::PersistBackupsKept,
         Self::PersistSync,
         Self::PersistBackupDir,
@@ -1554,6 +1699,7 @@ pub(crate) struct LiveSettings {
     pub(crate) history_max_total_bytes: AtomicU64,
     pub(crate) session_calls_capacity: AtomicU32,
     pub(crate) session_args_log_bytes: AtomicU64,
+    pub(crate) session_starts_capacity: AtomicU32,
     pub(crate) persist_backups_kept: AtomicU32,
     pub(crate) persist_sync_full: AtomicBool,
     pub(crate) script_stop_on_error: AtomicBool,
@@ -1600,6 +1746,7 @@ impl LiveSettings {
             history_max_total_bytes: AtomicU64::new(0),
             session_calls_capacity: AtomicU32::new(0),
             session_args_log_bytes: AtomicU64::new(0),
+            session_starts_capacity: AtomicU32::new(0),
             persist_backups_kept: AtomicU32::new(0),
             persist_sync_full: AtomicBool::new(true),
             script_stop_on_error: AtomicBool::new(true),
@@ -1741,6 +1888,11 @@ impl LiveSettings {
                 F::SessionCallsCapacity,
                 &self.session_calls_capacity,
                 values.session_calls_capacity,
+            ),
+            (
+                F::SessionStartsCapacity,
+                &self.session_starts_capacity,
+                values.session_starts_capacity,
             ),
             (
                 F::PersistBackupsKept,
@@ -1979,6 +2131,9 @@ mod tests {
         (SettingField::SessionArgsLogBytes, |v| {
             v.session_args_log_bytes += 1
         }),
+        (SettingField::SessionStartsCapacity, |v| {
+            v.session_starts_capacity += 1
+        }),
         (SettingField::PersistBackupsKept, |v| {
             v.persist_backups_kept += 1
         }),
@@ -2028,7 +2183,8 @@ mod tests {
             F::HistoryMaxTotalBytes => F::SessionCallsCapacity,
             F::SessionCallsCapacity => F::SessionCallsFile,
             F::SessionCallsFile => F::SessionArgsLogBytes,
-            F::SessionArgsLogBytes => F::PersistBackupsKept,
+            F::SessionArgsLogBytes => F::SessionStartsCapacity,
+            F::SessionStartsCapacity => F::PersistBackupsKept,
             F::PersistBackupsKept => F::PersistSync,
             F::PersistSync => F::PersistBackupDir,
             F::PersistBackupDir => F::JobCheckpointDir,
@@ -2195,14 +2351,14 @@ mod tests {
         high.persist_backups_kept = bounds::PERSIST_BACKUPS_KEPT_MOST + 1;
         assert!(
             high.out_of_range()
-                .is_some_and(|text| text.contains("persist.backups_kept"))
+                .is_some_and(|text| text.contains(names::PERSIST_BACKUPS_KEPT))
         );
         let mut weight = values.clone();
         weight.search.field_weights[1] = -1.0;
         assert!(
             weight
                 .out_of_range()
-                .is_some_and(|text| text.contains("command.search.field_weights"))
+                .is_some_and(|text| text.contains(names::COMMAND_SEARCH_FIELD_WEIGHTS))
         );
         // Every weight in its range, none above the least: no field weighs, refused with the
         // rule.

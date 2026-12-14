@@ -53,19 +53,21 @@ pub fn read_boundary(
         step_ns: u64::try_from(rate.instant_ns(1)).unwrap_or(u64::MAX),
     };
     let declared = CommandPlaySettings::default();
-    let late_policy = match LatePolicy::from_value(
-        &play.read(CommandPlaySettings::LATE_POLICY.field),
-    ) {
-        Ok(policy) => policy,
-        Err(_) => {
-            t3dd_journal::journal!(
-                warn,
-                "engine",
-                "command.play.late_policy is not a choice of its own: the main track keeps its declared default"
-            );
-            declared.late_policy
-        }
-    };
+    let late_policy =
+        match LatePolicy::from_value(&play.read(CommandPlaySettings::LATE_POLICY.field)) {
+            Ok(policy) => policy,
+            Err(_) => {
+                t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    t3dd_base::joined_text!(
+                        CommandPlaySettings::LATE_POLICY_NAME,
+                        " is not a choice of its own: the main track keeps its declared default"
+                    )
+                );
+                declared.late_policy
+            }
+        };
     let values = PlayValues {
         max_per_second: whole(play, CommandPlaySettings::MAX_PER_SECOND.field)
             .unwrap_or(declared.max_per_second),

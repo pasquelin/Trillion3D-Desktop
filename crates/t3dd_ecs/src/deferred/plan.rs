@@ -1108,7 +1108,7 @@ impl Planner<'_> {
                 {
                     t3dd_journal::journal!(
                         warn,
-                        "ecs",
+                        crate::CHANNEL,
                         "ecs.reserved_kept: a handle reserved by a stopped plan could not be given back"
                     );
                 }
@@ -1300,7 +1300,7 @@ impl Planner<'_> {
         self.st.counters.values_refused = self.st.counters.values_refused.saturating_add(1);
         t3dd_journal::journal!(
             warn,
-            "ecs",
+            crate::CHANNEL,
             "world.value_refused: a value holds a reference to an entity deeper than a path to a field can name; its change was refused"
         );
     }
@@ -1379,7 +1379,7 @@ impl Planner<'_> {
             self.refused();
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "world.authority_refused: a change of an entity of another machine was refused"
             );
         }
@@ -1852,7 +1852,7 @@ impl Planner<'_> {
                 self.st.counters.identities_refused.saturating_add(1);
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "world.identity_refused: a stable identity already held was not given to a new entity"
             );
         }
@@ -2001,7 +2001,7 @@ impl Planner<'_> {
                 self.refused();
                 t3dd_journal::journal!(
                     warn,
-                    "ecs",
+                    crate::CHANNEL,
                     "world.identity_refused: a stable identity already held was not added"
                 );
                 return Ok(());

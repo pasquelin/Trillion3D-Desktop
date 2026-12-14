@@ -73,7 +73,8 @@ Demande du mainteneur du 2026-12-03 ; design : `docs/design/mires.md`, amendemen
 
 | Travail | Ce que le mainteneur voit | Attend | État |
 |---|---|---|---|
-| `calibreur-apercu`, temps 0 | le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, toutes les mires grisées, un volet vide qui décrit la mire choisie ; **rien ne joue** ; la fenêtre Réglages qui applique chaque valeur aussitôt | l'accord du mainteneur ; les trois composants ; une place | pas lancé |
+| `calibreur-apercu`, temps 0 | le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, toutes les mires grisées, un volet vide qui décrit la mire choisie ; **rien ne joue** | l'accord du mainteneur ; les trois composants ; une place | pas lancé |
+| `calibreur-temps-0b` (report suivi du temps 0, décidé le 2026-12-14, DEC-090 ; rien n'est retiré) | la fenêtre Réglages qui applique chaque valeur aussitôt (A1.2 F de `mires.md`) : plus d'Appliquer, Annuler rejoue la valeur d'avant | la fusion de `calibreur-apercu` ; avant le temps 3 | pas lancé |
 | `calibreur-apercu`, temps 1 | l'image d'essai du moteur (backend de référence) dans un volet ; ce n'est pas une mire ; les ensembles `gpu.*`, `input.*`, `link.*` dans la fenêtre Réglages ; tout réglage écrit depuis la fenêtre | le temps 0 ; la fusion de `gpu-L3` | pas lancé |
 | `calibreur-apercu`, temps 2 | la même image rendue par Metal, à côté de la référence | le temps 1 ; `metal-L1` | pas lancé |
 | `calibreur-apercu`, temps 3 et 4 (l'éditeur est gardé, décision du 2026-12-03) | les premières vraies mires (comptes) dans l'éditeur, puis les mires de la fenêtre lancées dans leur fenêtre | `mires-L3` et le second temps de `commandes-L3` ; puis `mires-L5` à `mires-L7` | pas lancé |

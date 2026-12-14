@@ -14,7 +14,6 @@ use core::any::Any;
 use core::ops::Range;
 use core::sync::atomic::Ordering;
 
-use t3dd_base::ModuleName;
 use t3dd_tasks::{
     AccessKey, AccessSet, BindError, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec,
     NodeKind, NodeOrigin, NodeSpec, PlanInput, RunInput, TaskContext, TaskFault, WorkPlan,
@@ -27,9 +26,6 @@ use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::registry::ComponentKey;
 use crate::registry::error::{EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
-
-/// The module the nodes of the world belong to.
-const MODULE: ModuleName = ModuleName("ecs");
 
 /// A point of application in the graph of a step: after the systems of `simulate`, or after
 /// the reactions of `react` (`frame.md` §3.7).
@@ -104,7 +100,7 @@ pub fn apply_nodes(
     let stamp = types.stamp();
     let mut plan_node = NodeSpec::new(
         plan,
-        MODULE,
+        crate::MODULE_NAME,
         NodeKind::Exclusive(Box::new(PlanNode {
             world,
             authority,
@@ -123,7 +119,7 @@ pub fn apply_nodes(
     });
     let mut entities_node = NodeSpec::new(
         entities,
-        MODULE,
+        crate::MODULE_NAME,
         NodeKind::Exclusive(Box::new(EntitiesNode { world })),
     );
     entities_node.origin = NodeOrigin::Template;
@@ -178,7 +174,7 @@ fn store_nodes(
         .keys()
         .filter(|key| types.decl(*key).is_ok_and(|decl| decl.has_column()))
         .map(|key| {
-            let mut node = NodeSpec::new(name, MODULE, make(key));
+            let mut node = NodeSpec::new(name, crate::MODULE_NAME, make(key));
             node.access = AccessSet::new().write(store_access(key));
             node.origin = NodeOrigin::Template;
             node

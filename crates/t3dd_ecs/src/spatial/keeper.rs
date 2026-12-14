@@ -297,7 +297,7 @@ impl StructureObserver for HierarchyKeeper {
         if let Err(error) = keep(world, records) {
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "spatial.hierarchy_not_kept: the table of the hierarchy could not read an application of changes of structure ({}); it is as it was before it",
                 t3dd_base::HasErrorCode::code(&error)
             );
@@ -314,7 +314,7 @@ impl StructureObserver for HierarchyKeeper {
         if let Err(error) = follow_moves(world, entities) {
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "spatial.hierarchy_not_kept: the table of the hierarchy could not follow the rows that changed place ({}); the propagation reads their former places until the next move",
                 t3dd_base::HasErrorCode::code(&error)
             );
@@ -643,7 +643,7 @@ impl Edit<'_> {
         if refused > 0 {
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "spatial.link_refused: {} links to a parent were refused (a parent that is not live, the entity itself, one of its descendants, or a tree too deep) and taken off",
                 refused
             );
@@ -1327,7 +1327,7 @@ fn write_world(world: &mut World, keys: SpatialKeys, asked: bool) -> Result<bool
     if let Some(error) = failure {
         t3dd_journal::journal!(
             warn,
-            "ecs",
+            crate::CHANNEL,
             "spatial.hierarchy_writes_postponed: {} writes of the hierarchy postponed to the next application ({}); the trees wait",
             left,
             t3dd_base::HasErrorCode::code(&error)

@@ -26,9 +26,9 @@ use t3dd_settings::{
 };
 
 /// The fact the tellers read: one that changes while the program runs.
-const READ_FACT: &str = "power.thermal_state";
+const READ_FACT: &str = t3dd_settings::fact_names::POWER_THERMAL_STATE;
 /// A fact that changes and that no teller reads.
-const UNREAD_FACT: &str = "cpu.allowed_units";
+const UNREAD_FACT: &str = t3dd_settings::fact_names::CPU_ALLOWED_UNITS;
 /// The family the tellers read, and a member of it.
 const FAMILY: &str = "platform.a11y.*";
 const MEMBER: &str = "platform.a11y.reduce_motion";
@@ -597,7 +597,7 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
 }
 
 /// The fact the giver of the tests gives and its family: both its own.
-const GIVEN: &str = "os";
+const GIVEN: &str = t3dd_settings::fact_names::OS;
 
 /// A module that gives the fact `os` and the family `platform.a11y.*`, and publishes nothing.
 struct Giver;

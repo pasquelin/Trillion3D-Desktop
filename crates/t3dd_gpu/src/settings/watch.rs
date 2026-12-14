@@ -13,7 +13,7 @@ use t3dd_topology::ThreadClass;
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
-use crate::settings::memory::{GpuFlightSettings, IMAGES_IN_FLIGHT_SETTING, within};
+use crate::settings::memory::{GpuFlightSettings, within};
 use crate::settings::tape::{count_within, setting_or};
 
 /// Setting bound (gpu.watch.hang_ms): `reasoning:` a tenth of a second, under which a sound
@@ -104,7 +104,7 @@ pub struct GpuDeviceSettings {
     /// until the end of the process, never given back under it. Counted from the instant the stop
     /// cut the wait of the watcher, from the start of the closing otherwise.
     #[reflect(range(CLOSE_WAIT_MS_LOWEST..=CLOSE_WAIT_MS_HIGHEST), unit = "ms")]
-    #[setting(default = derived(close_wait_rule, reads = ["gpu.watch.hang_ms"]),
+    #[setting(default = derived(close_wait_rule, reads = [GpuWatchSettings::HANG_MS_NAME]),
               origin = "reasoning: the closing waits once for the work in flight as long as a sound card may take, the deadline of a hang; counted from the instant the stop cut the wait of the watcher, from the start of the closing otherwise",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "given to the realization with the options of the opening: a change holds for the device opened next"))]
@@ -114,7 +114,7 @@ pub struct GpuDeviceSettings {
     /// of notification still in flight is seen ended: at most one step after its end, the
     /// cadence the fallback `slices` of the watcher accepts already to see an end of the card.
     #[reflect(range(METAL_CLOSE_STEP_US_LOWEST..=METAL_CLOSE_STEP_US_HIGHEST), unit = "us")]
-    #[setting(default = derived(metal_close_step_rule, reads = ["gpu.watch.metal_slice_us"]),
+    #[setting(default = derived(metal_close_step_rule, reads = [GpuWatchSettings::METAL_SLICE_US_NAME]),
               origin = "reasoning: a block of notification in flight is seen ended at most one step after its end, the cadence the fallback slices of the watcher accepts already; a step adds at most its length to a closing that gpu.device.close_wait_ms bounds, and wakes the thread at most once per step instead of spinning it",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "given to the realization with the options of the opening: a change holds for the device opened next"))]
@@ -168,15 +168,11 @@ pub(crate) const METAL_CLOSE_STEP_US_HIGHEST: u32 = 100_000;
 fn metal_close_step_rule(view: &FactView<'_>) -> SettingValue {
     let slice_us = setting_or(
         view,
-        METAL_SLICE_US_SETTING,
+        GpuWatchSettings::METAL_SLICE_US_NAME,
         GpuWatchSettings::METAL_SLICE_US_DEFAULT,
     );
     SettingValue::Unsigned(u64::from(slice_us))
 }
-
-/// Fixed (format): the key of the slice of the watcher under Metal, which the rule of the step
-/// of a closing under Metal reads.
-const METAL_SLICE_US_SETTING: &str = "gpu.watch.metal_slice_us";
 
 /// Setting bound (gpu.epoch.snapshots): `reasoning:` the rule at one image in flight,
 /// 2 × (1 + 1), the fewest it gives.
@@ -205,7 +201,7 @@ pub struct GpuEpochSettings {
     /// `gpu.images_in_flight_capacity` images late; full, the epoch no longer moves on (safe,
     /// counted).
     #[reflect(range(SNAPSHOTS_LOWEST..=SNAPSHOTS_HIGHEST), unit = "count(snapshots)")]
-    #[setting(default = derived(snapshots_rule, reads = ["gpu.images_in_flight_capacity"]),
+    #[setting(default = derived(snapshots_rule, reads = [GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME]),
               origin = "reasoning: an epoch closes per service point and the card is at most gpu.images_in_flight_capacity images late; the double leaves an image that spans a service point without blocking; full, the epoch no longer moves on (safe, counted)",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the ring of the snapshots is reserved at the opening"))]
@@ -245,7 +241,7 @@ fn snapshots_of(images: u32) -> u32 {
 fn snapshots_rule(view: &FactView<'_>) -> SettingValue {
     let images = setting_or(
         view,
-        IMAGES_IN_FLIGHT_SETTING,
+        GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
         GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
     );
     SettingValue::Unsigned(u64::from(snapshots_of(images)))
@@ -254,13 +250,13 @@ fn snapshots_rule(view: &FactView<'_>) -> SettingValue {
 /// `gpu.device.close_wait_ms`: the value of `gpu.watch.hang_ms`, its default while the view
 /// does not read it.
 fn close_wait_rule(view: &FactView<'_>) -> SettingValue {
-    let hang_ms = setting_or(view, HANG_MS_SETTING, GpuWatchSettings::HANG_MS_DEFAULT);
+    let hang_ms = setting_or(
+        view,
+        GpuWatchSettings::HANG_MS_NAME,
+        GpuWatchSettings::HANG_MS_DEFAULT,
+    );
     SettingValue::Unsigned(u64::from(hang_ms))
 }
-
-/// Fixed (format): the key of the deadline of a hang, which the rule of the wait of a closing
-/// reads.
-const HANG_MS_SETTING: &str = "gpu.watch.hang_ms";
 
 /// Setting bound (gpu.wait.max_ms): `reasoning:` a millisecond, the shortest wait a tool asks.
 pub(crate) const WAIT_MAX_MS_LOWEST: u32 = 1;
@@ -291,21 +287,17 @@ pub struct GpuWaitSettings {
     /// a service point returns `false` at once, and a wait for a value `gpu.table_full`, both
     /// counted.
     #[reflect(range(MAX_WAITERS_LOWEST..=MAX_WAITERS_HIGHEST), unit = "count(threads)")]
-    #[setting(default = derived(max_waiters_rule, reads = ["job.max_running"]),
+    #[setting(default = derived(max_waiters_rule, reads = [t3dd_command::settings::names::JOB_MAX_RUNNING]),
               origin = "reasoning: each background job of the commands may wait, plus the thread of a tool",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the boxes of the waits are reserved when the device opens"))]
     pub max_waiters: u32,
 }
 
-/// Fixed (format): the key of the jobs of the commands running at once, which the rule of the
-/// places of the waits reads.
-const JOB_MAX_RUNNING_SETTING: &str = "job.max_running";
-
 /// `gpu.wait.max_waiters`: `job.max_running` + 1, its default while the view does not read it.
 fn max_waiters_rule(view: &FactView<'_>) -> SettingValue {
     let jobs = view
-        .setting(JOB_MAX_RUNNING_SETTING)
+        .setting(t3dd_command::settings::names::JOB_MAX_RUNNING)
         .and_then(SettingValue::as_unsigned)
         .unwrap_or(u64::from(t3dd_command::settings::defaults::JOB_MAX_RUNNING));
     SettingValue::Unsigned(jobs.saturating_add(1))

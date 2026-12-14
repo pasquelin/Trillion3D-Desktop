@@ -267,7 +267,7 @@ fn key_declared_twice_names_both_sets() {
         Err(error) => t3dd_engine::error_text(&error),
     };
     assert!(refused.contains("engine.key_declared_twice"), "{refused}");
-    assert!(refused.contains("journal.file"), "{refused}");
+    assert!(refused.contains(JournalSettings::FILE_NAME), "{refused}");
     assert!(
         refused.contains(JournalSettings::DECL.type_name),
         "{refused}"
@@ -342,7 +342,10 @@ fn the_folder_of_the_project_written_in_a_file_of_the_session_is_refused() {
     };
     assert!(refused.contains("engine.file_refused"), "{refused}");
     assert!(refused.contains("setting.source_not_allowed"), "{refused}");
-    assert!(refused.contains("engine.project_dir"), "{refused}");
+    assert!(
+        refused.contains(t3dd_engine::settings::foundation::EngineSettings::PROJECT_DIR_NAME),
+        "{refused}"
+    );
     // Without `--project` and without strict files: the host serves the working folder, and
     // says it.
     let mut launch = project.launching(&session, &[]);
@@ -351,7 +354,14 @@ fn the_folder_of_the_project_written_in_a_file_of_the_session_is_refused() {
     });
     let mut host = started(start(launch));
     let working = std::env::current_dir().unwrap_or_default();
-    assert_eq!(get(&mut host, "engine.project_dir").0, text(&working));
+    assert_eq!(
+        get(
+            &mut host,
+            t3dd_engine::settings::foundation::EngineSettings::PROJECT_DIR_NAME
+        )
+        .0,
+        text(&working)
+    );
 }
 
 #[test]
@@ -361,7 +371,14 @@ fn command_line_wins_over_files() {
         "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 100\n\"probe.count\" = 5\n",
     ));
     let mut host = project.launch(&["--set", "name.max_bytes=200"], &PROBE_SETS);
-    assert_eq!(get(&mut host, "name.max_bytes").0, "200");
+    assert_eq!(
+        get(
+            &mut host,
+            t3dd_engine::settings::foundation::NameSettings::MAX_BYTES_NAME
+        )
+        .0,
+        "200"
+    );
     let (value, position) = get(&mut host, "probe.count");
     assert_eq!(value, "5", "the file gives what the command line does not");
     assert!(position.contains("project"), "{position}");
@@ -387,7 +404,11 @@ fn file_value_out_of_bounds_reported_with_its_range() {
     // Without strict files, the host starts on the other values, the default kept.
     let mut host = project.launch(&[], &[]);
     assert_eq!(
-        get(&mut host, "name.max_bytes").0,
+        get(
+            &mut host,
+            t3dd_engine::settings::foundation::NameSettings::MAX_BYTES_NAME
+        )
+        .0,
         DEFAULT_NAME_MAX_BYTES.to_string()
     );
 }
@@ -399,7 +420,12 @@ fn foundation_settings_take_effect_at_the_next_lot() {
     let mut host = project.launch(&[], &[]);
     // Memory: the retention of the arenas in force for the arenas made after.
     assert_eq!(
-        set(&mut host, "memory.arena.retention", "high_water").status,
+        set(
+            &mut host,
+            t3dd_engine::settings::memory::MemoryArenaSettings::RETENTION_NAME,
+            "high_water"
+        )
+        .status,
         Status::Done
     );
     assert_eq!(
@@ -407,17 +433,30 @@ fn foundation_settings_take_effect_at_the_next_lot() {
         t3dd_alloc::ArenaRetention::HighWater
     );
     // Names: the next name interned takes the new bound.
-    assert_eq!(set(&mut host, "name.max_bytes", "8").status, Status::Done);
+    assert_eq!(
+        set(
+            &mut host,
+            t3dd_engine::settings::foundation::NameSettings::MAX_BYTES_NAME,
+            "8"
+        )
+        .status,
+        Status::Done
+    );
     assert!(t3dd_collections::intern("name_longer_than_eight").is_err());
     let default = DEFAULT_NAME_MAX_BYTES.to_string();
     assert_eq!(
-        set(&mut host, "name.max_bytes", &default).status,
+        set(
+            &mut host,
+            t3dd_engine::settings::foundation::NameSettings::MAX_BYTES_NAME,
+            &default
+        )
+        .status,
         Status::Done
     );
     // Journal: its file, at once.
     let file = project.root().join("journal.log");
     assert_eq!(
-        set(&mut host, "journal.file", &text(&file)).status,
+        set(&mut host, JournalSettings::FILE_NAME, &text(&file)).status,
         Status::Done
     );
     t3dd_journal::journal!(warn, "engine", "a record of the test");
@@ -425,9 +464,12 @@ fn foundation_settings_take_effect_at_the_next_lot() {
     wait_for_line(&file, "a record of the test", || {
         host.service_loop().lot();
     });
-    assert_eq!(set(&mut host, "journal.file", "\"\"").status, Status::Done);
+    assert_eq!(
+        set(&mut host, JournalSettings::FILE_NAME, "\"\"").status,
+        Status::Done
+    );
     // Commands: the page of a list.
-    let written = set(&mut host, "command.list_limit", "1");
+    let written = set(&mut host, CommandSettings::LIST_LIMIT_NAME, "1");
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let listed = call(&mut host, "command.list", "{}");
     let answer = json(&host, &listed);
@@ -436,7 +478,7 @@ fn foundation_settings_take_effect_at_the_next_lot() {
         Some(1)
     );
     // The scheduler: its workers, an immediate setting of `task.*`.
-    let written = set(&mut host, "task.frame_workers", "1");
+    let written = set(&mut host, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME, "1");
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     assert_eq!(host.scheduler().worker_counts().frame, 1);
 }
@@ -456,7 +498,10 @@ fn reload_host_setting_waits_for_the_next_launch() {
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let pending = call(&mut host, "setting.pending.list", "{}");
     let listed = json(&host, &pending).to_string();
-    assert!(listed.contains("journal.history_records"), "{listed}");
+    assert!(
+        listed.contains(JournalSettings::HISTORY_RECORDS_NAME),
+        "{listed}"
+    );
     let running = current::<JournalSettings>(&host, JournalSettings::DECL).history_records;
     assert_eq!(
         running, before,
@@ -483,8 +528,14 @@ fn kept_settings_resolve_without_their_reader() {
         &[],
     );
     for (name, value) in [
-        ("frame.sim.catchup_span_ms", "100"),
-        ("ecs.authority.check", "\"remote\""),
+        (
+            t3dd_frame::settings::FrameSimSettings::CATCHUP_SPAN_MS_NAME,
+            "100",
+        ),
+        (
+            t3dd_ecs::settings::EcsAuthoritySettings::CHECK_NAME,
+            "\"remote\"",
+        ),
     ] {
         let (read, position) = get(&mut host, name);
         assert_eq!(read, value, "{name}");
@@ -506,39 +557,39 @@ fn build_settings_read_and_refused_on_write() {
     // Each build setting reads the constant of the crate compiled with this build.
     let expected = [
         (
-            "math.deterministic",
+            t3dd_engine::settings::build::MathSettings::DETERMINISTIC_NAME,
             t3dd_math::DETERMINISTIC_BUILT.to_string(),
         ),
         (
-            "reflect.descriptions",
+            t3dd_engine::settings::build::ReflectSettings::DESCRIPTIONS_NAME,
             t3dd_reflect::DESCRIPTIONS_BUILT.to_string(),
         ),
         (
-            "reflect.pattern.program_capacity",
+            t3dd_engine::settings::build::PatternSettings::PROGRAM_CAPACITY_NAME,
             built(Some(t3dd_reflect::PATTERN_PROGRAM_CAPACITY)),
         ),
         (
-            "profiling.instrumentation",
+            t3dd_engine::settings::build::ProfilingSettings::INSTRUMENTATION_NAME,
             t3dd_profiling::INSTRUMENTED.to_string(),
         ),
         (
-            "profiling.instrumentation_on_demand",
+            t3dd_engine::settings::build::ProfilingSettings::INSTRUMENTATION_ON_DEMAND_NAME,
             t3dd_profiling::INSTRUMENTATION_ON_DEMAND_BUILT.to_string(),
         ),
         (
-            "profiling.sink_platform",
+            t3dd_engine::settings::build::ProfilingSettings::SINK_PLATFORM_NAME,
             t3dd_profiling::SINK_PLATFORM_BUILT.to_string(),
         ),
         (
-            "profiling.zone_text_max_bytes",
+            t3dd_engine::settings::build::ProfilingSettings::ZONE_TEXT_MAX_BYTES_NAME,
             built(t3dd_profiling::ZONE_TEXT_MAX_BYTES_BUILT),
         ),
         (
-            "profiling.zone_call_stack_depth",
+            t3dd_engine::settings::build::ProfilingSettings::ZONE_CALL_STACK_DEPTH_NAME,
             built(t3dd_profiling::ZONE_CALL_STACK_DEPTH_BUILT),
         ),
         (
-            "command.envelope.max_warnings",
+            t3dd_engine::settings::command::CommandEnvelopeSettings::MAX_WARNINGS_NAME,
             t3dd_command::MAX_WARNINGS_SETTING.value().to_string(),
         ),
     ];
@@ -551,7 +602,11 @@ fn build_settings_read_and_refused_on_write() {
             "{name}"
         );
     }
-    let refused = set(&mut host, "memory.allocator", "system");
+    let refused = set(
+        &mut host,
+        t3dd_engine::settings::memory::MemorySettings::ALLOCATOR_NAME,
+        "system",
+    );
     assert_eq!(
         refused.error_code().map(|code| code.as_str()),
         Some("setting.build_time")
@@ -628,17 +683,17 @@ fn a_class_written_below_its_floor_names_the_floor() {
             over,
         )
     };
-    let (warned, by, over) = write("task.service_class", "idle");
+    let (warned, by, over) = write(t3dd_tasks::TaskSettings::SERVICE_CLASS_NAME, "idle");
     assert_eq!(warned, (true, false), "idle under the floor is said masked");
     assert_eq!(
         by.as_deref(),
         Some(r#"task.service_class_floor: "economy""#)
     );
     assert!(over.is_empty(), "{over:?}");
-    let (warned, by, over) = write("task.service_class", "standard");
+    let (warned, by, over) = write(t3dd_tasks::TaskSettings::SERVICE_CLASS_NAME, "standard");
     assert_eq!(warned, (false, false), "standard is above the floor");
     assert_eq!((by, over.len()), (None, 0));
-    let (warned, by, over) = write("task.service_class_floor", "prompt");
+    let (warned, by, over) = write(t3dd_tasks::TaskSettings::SERVICE_CLASS_FLOOR_NAME, "prompt");
     assert_eq!(warned, (false, true), "the floor lifts the class set");
     assert_eq!(by, None);
     assert_eq!(over, [r#"task.service_class: "standard""#]);
@@ -679,7 +734,10 @@ fn energy_state_follows_power_facts() {
     let mut host = project.launch(&["--fact", "power.low_power_mode=false"], &[]);
     assert!(!host.scheduler().status().jobs.paused_for_low_power);
     // Means withdrawn apply at once: the next lot passes the new state.
-    let facts = FactSet::new().with("power.low_power_mode", FactValue::Bool(true));
+    let facts = FactSet::new().with(
+        t3dd_settings::fact_names::POWER_LOW_POWER_MODE,
+        FactValue::Bool(true),
+    );
     assert!(
         host.settings_service()
             .push(SettingsEntry::Facts(facts))
@@ -1021,8 +1079,8 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
     let shortest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_LOWEST.to_string();
     // The interval first: the ceiling at rest is never under it.
     for name in [
-        "memory.pressure.poll_interval_ms",
-        "memory.pressure.idle_poll_max_ms",
+        MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
+        MemoryPressureSettings::IDLE_POLL_MAX_MS_NAME,
     ] {
         assert_eq!(set(&mut host, name, &shortest).status, Status::Done);
     }
@@ -1553,7 +1611,7 @@ fn service_only_settings_follow_a_write() {
     let budget_us = 500_u64;
     let written = set(
         &mut host,
-        "engine.service_only.lot_budget_us",
+        t3dd_engine::settings::foundation::ServiceOnlySettings::LOT_BUDGET_US_NAME,
         &budget_us.to_string(),
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
@@ -1564,7 +1622,11 @@ fn service_only_settings_follow_a_write() {
         NanoDuration::from_micros(budget_us).0
     );
     // The reading of the pressure, turned on in a run, is due again.
-    let written = set(&mut host, "memory.pressure.poll_interval_ms", "100");
+    let written = set(
+        &mut host,
+        MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
+        "100",
+    );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     assert!(host.service_loop().next_pressure_reading().is_some());
 }
@@ -1864,7 +1926,8 @@ fn a_file_of_facts_wins_over_the_readings_and_says_its_line() {
         text(&project.root().join("elsewhere"))
     ));
     assert!(
-        said.contains("engine.fact_invalid") && said.contains("os.user_config_dir"),
+        said.contains("engine.fact_invalid")
+            && said.contains(t3dd_settings::fact_names::USER_CONFIG_DIR),
         "{said}"
     );
     // Levels given, and the units the process may use given apart: the units given win over
@@ -1877,7 +1940,9 @@ fn a_file_of_facts_wins_over_the_readings_and_says_its_line() {
     }
     let host = project.launch(&given, &[]);
     assert_eq!(
-        host.settings().facts().get("cpu.allowed_units"),
+        host.settings()
+            .facts()
+            .get(t3dd_settings::fact_names::CPU_ALLOWED_UNITS),
         &FactValue::Unsigned(1)
     );
 }
@@ -1968,7 +2033,7 @@ fn pending_user_files_written_at_stop() {
     let file = player_file(&project, DEV_USER_FOLDER);
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(
-        text.contains("setting.list_page_size"),
+        text.contains(FileSettings::LIST_PAGE_SIZE_NAME),
         "{}: {text}",
         file.display()
     );
@@ -2049,8 +2114,8 @@ fn thresholds(host: &RunningHost) -> (u64, u64) {
 fn refused_inverted(host: &RunningHost, envelope: &Envelope) -> bool {
     let answer = json(host, envelope).to_string();
     envelope.status != Status::Done
-        && answer.contains("memory.pressure.available_critical_bytes")
-        && answer.contains("memory.pressure.available_warning_bytes")
+        && answer.contains(MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME)
+        && answer.contains(MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME)
 }
 
 #[test]
@@ -2076,21 +2141,21 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     // Written above the warning resolved by its rule.
     let written = set(
         &mut host,
-        "memory.pressure.available_critical_bytes",
+        MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
         &(warning + 1).to_string(),
     );
     assert!(refused_inverted(&host, &written), "{:?}", written.error);
     // Written under the critical resolved by its rule.
     let written = set(
         &mut host,
-        "memory.pressure.available_warning_bytes",
+        MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
         &(critical - 1).to_string(),
     );
     assert!(refused_inverted(&host, &written), "{:?}", written.error);
     // One written, then a factor that moves the rule of the other past it.
     let written = set(
         &mut host,
-        "memory.pressure.available_warning_bytes",
+        MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
         &(critical + 1).to_string(),
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
@@ -2125,12 +2190,15 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     let (_, critical) = thresholds(&host);
     let written = set(
         &mut host,
-        "memory.pressure.available_warning_bytes",
+        MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
         &(critical + 1).to_string(),
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let allowed = FactValue::Unsigned(at_the_ceilings);
-    let grown = FactSet::new().with("memory.allowed_bytes", allowed.clone());
+    let grown = FactSet::new().with(
+        t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES,
+        allowed.clone(),
+    );
     assert!(
         host.settings_service()
             .push(SettingsEntry::Facts(grown))
@@ -2138,7 +2206,9 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     );
     host.service_loop().lot();
     assert_eq!(
-        host.settings().facts().get("memory.allowed_bytes"),
+        host.settings()
+            .facts()
+            .get(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES),
         &allowed,
         "the fact is taken"
     );
@@ -2169,8 +2239,8 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     };
     assert!(refused.contains("engine.file_refused"), "{refused}");
     for threshold in [
-        "memory.pressure.available_warning_bytes",
-        "memory.pressure.available_critical_bytes",
+        MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
+        MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
     ] {
         assert!(refused.contains(threshold), "{threshold}: {refused}");
     }
@@ -2191,7 +2261,11 @@ fn memory_with(values: &str) -> (t3dd_engine::settings::memory::MemorySets, u32)
         "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
     )));
     let host = project.launch(&["--fact", &allowed_for_the_rules()], &[]);
-    let page = match host.settings().facts().get("memory.page_bytes") {
+    let page = match host
+        .settings()
+        .facts()
+        .get(t3dd_settings::fact_names::MEMORY_PAGE_BYTES)
+    {
         FactValue::Unsigned(page) => t3dd_base::noise::saturated_u32_of(*page),
         other => panic!("the page is a fact: {other:?}"),
     };
@@ -2347,7 +2421,7 @@ fn journal_ring_rule_reads_its_declared_settings() {
         JournalSettings::RINGS_DERIVED_FLOOR_BYTES,
         JournalSettings::RINGS_DERIVED_CAP_BYTES,
     ];
-    let mut expected = vec!["memory.allowed_bytes"];
+    let mut expected = vec![t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES];
     expected.extend(
         read.iter()
             .filter_map(|setting| setting.decl())
@@ -2452,8 +2526,8 @@ fn the_places_of_a_topic_lowered_alone_are_written() {
     assert_ne!(above.status, Status::Done, "{said}");
     assert!(
         said.contains("setting.invalid_combination")
-            && said.contains("event.max_source_subscriptions")
-            && said.contains("event.max_subscriptions"),
+            && said.contains(EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME)
+            && said.contains(EventSettings::MAX_SUBSCRIPTIONS_NAME),
         "{said}"
     );
     // The next launch reads the file: 8 places, 2 per connection.

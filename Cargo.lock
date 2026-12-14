@@ -679,6 +679,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "ed25519-compact"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9547879431a90e352a35863a54416d92898a787b9af09e6ae2e09a96bd78be80"
+dependencies = [
+ "getrandom 0.4.3",
+]
+
+[[package]]
 name = "email_address"
 version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -988,9 +997,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 6.0.0",
  "rand_core",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3310,6 +3321,7 @@ dependencies = [
  "t3dd_platform",
  "t3dd_present",
  "t3dd_profiling",
+ "t3dd_project_settings",
  "t3dd_reflect",
  "t3dd_scene",
  "t3dd_settings",
@@ -3390,6 +3402,11 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_geometry"
 version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "t3dd_base",
+ "t3dd_math",
+]
 
 [[package]]
 name = "t3dd_gi"
@@ -3411,6 +3428,7 @@ dependencies = [
  "t3dd_frame",
  "t3dd_gpu",
  "t3dd_journal",
+ "t3dd_math",
  "t3dd_module",
  "t3dd_reflect",
  "t3dd_settings",
@@ -5101,6 +5119,7 @@ version = "0.0.0"
 dependencies = [
  "bench-runner",
  "conformity-check",
+ "ed25519-compact",
  "jsonschema",
  "proc-macro2",
  "rustix 1.1.6",
@@ -5109,6 +5128,7 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
+ "t3dd_process_transport",
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_user_folders",

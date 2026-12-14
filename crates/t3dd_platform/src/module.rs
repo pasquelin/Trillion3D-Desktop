@@ -47,12 +47,22 @@ use crate::pump::{
 };
 use crate::settings::{WindowBaseSettings, WindowDisplaySettings, WindowScrollSettings};
 
-/// Fixed (format): the name a project takes the module under, as its manifest writes it
-/// (`[package.metadata.t3dd.module]` of `t3dd_platform`).
-pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("window");
+/// Fixed (format): the name a project takes the module under: the module whose loop takes the
+/// main thread, as the module contract names it. Its manifest (`[package.metadata.t3dd.module]`
+/// of `t3dd_platform`) writes it again, for the readers of the catalog, which read manifests as
+/// text; the editor's test `the_name_of_each_module_is_the_one_its_manifest_gives` holds the two
+/// equal.
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_module::MAIN_THREAD_MODULE;
 
-/// Fixed (format): the journal channel of the module.
+/// Fixed (format): the journal channel of the module: another name than `MODULE_NAME`, a channel
+/// of the journal, that happens to be the same word; one may change without the other.
 pub(crate) const WINDOW_CHANNEL: &str = "window";
+
+// The settings, under this module, name it as the provider of the facts of the displays without
+// seeing this declaration: the two names held equal (docs/design/reglages.md, amendment 61).
+t3dd_base::named_below! {
+    MODULE_NAME.0 => t3dd_settings::fact_providers::WINDOW,
+}
 
 /// Setting default (journal.level.window): what the loop says of its windows and their surfaces,
 /// its warnings first; read in development, a shipped game keeping its warnings only (the rule
@@ -145,7 +155,17 @@ fn out_of_bounds() -> EngineError {
     EngineError::new(
         t3dd_settings::codes::OUT_OF_RANGE,
         t3dd_base::message!(
-            "the settings window.max, window.request_capacity, window.display.max and window.title_max_bytes give no size to the table of the windows";
+            t3dd_base::joined_text!(
+                "the settings ",
+                WindowBaseSettings::MAX_NAME,
+                ", ",
+                WindowBaseSettings::REQUEST_CAPACITY_NAME,
+                ", ",
+                WindowDisplaySettings::MAX_NAME,
+                " and ",
+                WindowBaseSettings::TITLE_MAX_BYTES_NAME,
+                " give no size to the table of the windows"
+            );
             hint = "give each setting a value within its bounds"
         ),
     )
@@ -201,7 +221,7 @@ impl WindowModule {
                 MAIN_THREAD_CAPABILITY,
                 t3dd_base::message!(
                     "the conductor holds the main thread since the start";
-                    hint = "take the module window on at the start, then start again"
+                    hint = t3dd_base::joined_text!("take the module ", crate::MODULE_NAME.0, " on at the start, then start again")
                 ),
                 None,
             ));
@@ -341,9 +361,11 @@ impl LoopLeave for PumpLeave {
 fn not_in_world(error: &EcsError) -> EngineError {
     EngineError::new(
         error.code(),
-        t3dd_base::message!(
-            "the state of the module window does not enter the world: the world refused it; its code says why"
-        ),
+        t3dd_base::message!(t3dd_base::joined_text!(
+            "the state of the module ",
+            crate::MODULE_NAME.0,
+            " does not enter the world: the world refused it; its code says why"
+        )),
     )
 }
 
@@ -533,25 +555,25 @@ mod tests {
     static ON_REFERENCE_BARE: WindowModule = WindowModule::new(reference_bare);
 
     static P_INPUT: PresentModule = PresentModule::new(
-        ModuleName("input"),
+        t3dd_input::MODULE_NAME,
         &[],
         HostSet::of(&[HostKind::Game]),
         &t3dd_input::MODULE,
     );
     static P_WINDOW: PresentModule = PresentModule::new(
-        ModuleName("window"),
+        super::MODULE_NAME,
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE,
     );
     static P_WINDOW_BARE: PresentModule = PresentModule::new(
-        ModuleName("window"),
+        super::MODULE_NAME,
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_BARE,
     );
     static P_WINDOW_NOTED: PresentModule = PresentModule::new(
-        ModuleName("window"),
+        super::MODULE_NAME,
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_NOTED,

@@ -71,8 +71,8 @@ pub struct PoolExhausted {
 }
 
 impl PoolExhausted {
-    /// The stable code of the refusal.
-    pub fn code(&self) -> &'static str {
+    /// The stable code of the refusal; constant, checked by the backend against its declaration.
+    pub const fn code(&self) -> &'static str {
         "gpu.pool_exhausted"
     }
 }

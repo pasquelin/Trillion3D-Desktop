@@ -572,7 +572,7 @@ fn author_values_to_set_refuses_as_the_host_refuses() -> Outcome {
         ("calls.nothing", "1"),
         ("calls.count", "1000"),
         ("setting.follow_platform", "true"),
-        ("setting.author_files", "false"),
+        (t3dd_settings::RegistrySettings::AUTHOR_FILES_NAME, "false"),
         ("calls.count@0", "3"),
         ("duo.low", "20"),
     ] {

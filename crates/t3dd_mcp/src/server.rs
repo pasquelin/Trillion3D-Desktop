@@ -262,8 +262,6 @@ pub(crate) enum Completion {
     Cancelled(Option<String>),
 }
 
-/// The code of a call that waits for a person.
-const NEEDS_CONFIRMATION: &str = "command.needs_confirmation";
 /// The name of the argument of a wait, in any command that waits on demand (`job.wait`,
 /// `event.read`, and any to come): in the arguments of the command, and in the nested
 /// arguments the catalogue knows (`args` of `command.call`, `steps[].args` of
@@ -1489,7 +1487,7 @@ impl McpServer {
         if let Some(job) = pending_job(&envelope) {
             self.follow(call.id.clone(), job.to_owned());
         }
-        if call.elicits && code == Some(NEEDS_CONFIRMATION) {
+        if call.elicits && code == Some(codes::NEEDS_CONFIRMATION.as_str()) {
             let details = &envelope["error"]["details"];
             return Ok(Outcome::InputRequired(elicitation(
                 call,

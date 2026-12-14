@@ -28,12 +28,13 @@ use crate::sample_data::Samples;
 use crate::space::Camera;
 use crate::swarm::Swarm;
 
-/// The module of the commands of the editor, as the registry knows it.
-pub(crate) const MODULE: &str = "editor";
+/// The module of the commands of the editor, as the registry knows it: the owner of the
+/// reserved domain `editor` the grammar declares, so that the name is written once.
+pub(crate) const MODULE: ModuleName = t3dd_command::grammar::EDITOR_MODULE;
 
 /// The modules the registry knows: the editor's.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
-    name: ModuleName(MODULE),
+    name: MODULE,
     extra_domains: &[],
     hosts: HostSet::ALL,
 }];
@@ -372,7 +373,7 @@ pub(crate) struct Kept {
     pub(crate) filters_set: [u64; SEARCH_COUNT],
     /// Whether the window of settings is open.
     pub(crate) settings_open: bool,
-    /// The other windows open, by [`WindowKind::index`].
+    /// The other windows open, by [`WindowKind::rank`].
     pub(crate) windows: [bool; WINDOW_KINDS],
     /// Whether each module of the engine is on, by its place in the modules of example.
     pub(crate) modules: Vec<bool>,
@@ -1330,7 +1331,7 @@ mod tests {
             crate::test_kit::write_setting(
                 &mut session,
                 &mut link,
-                "editor.present.assumed_rate_hz",
+                crate::settings::PresentSettings::ASSUMED_RATE_HZ_NAME,
                 Some(&words)
             ),
             Ok(())
@@ -1358,7 +1359,12 @@ mod tests {
         use crate::sample_data::{Samples, Value};
         let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
         let mut write = |session: &mut super::Session, words: Option<&str>| {
-            crate::test_kit::write_setting(session, &mut link, "controls.text.scale", words)
+            crate::test_kit::write_setting(
+                session,
+                &mut link,
+                t3dd_controls::settings::TextValues::SCALE_NAME,
+                words,
+            )
         };
         let Some(line) = Samples::text_size() else {
             panic!("the line of the size of the text");

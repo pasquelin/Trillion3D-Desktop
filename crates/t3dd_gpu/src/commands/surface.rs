@@ -82,7 +82,7 @@ fn mode_names(modes: PresentModes) -> Vec<String> {
         .collect()
 }
 
-#[t3dd_command::command_set(module = "gpu")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         CommandError, ControlCtx, JobCtx, JobStep, NoArgs, ObserveCtx, Plan, Prepared,

@@ -96,7 +96,10 @@ impl ExclusiveTask for ModuleServiceNode {
             t3dd_journal::journal!(
                 error,
                 "module",
-                "module.host_not_lent: a lot of the main track {} came without the host of the modules; the sets that changed are told, and the dues of the modules given, at the first lot that lends it",
+                t3dd_base::joined_text!(
+                    crate::codes::HOST_NOT_LENT.as_str(),
+                    ": a lot of the main track {} came without the host of the modules; the sets that changed are told, and the dues of the modules given, at the first lot that lends it"
+                ),
                 track.to_raw()
             );
             return Ok(ExclusiveOutcome::Continue);

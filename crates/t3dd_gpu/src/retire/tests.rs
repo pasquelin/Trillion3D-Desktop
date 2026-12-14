@@ -4070,17 +4070,17 @@ fn every_table_fills_to_its_own_bound() {
         Ok(())
     });
     assert_eq!(made, buffers_bound);
-    full(refused, "gpu.objects.max_buffers");
+    full(refused, crate::GpuHandleSettings::MAX_BUFFERS_NAME);
     let (made, refused) = fill(textures_bound, || {
         device.create_texture(&texture_desc(16), None).map(|_| ())
     });
     assert_eq!(made, textures_bound);
-    full(refused, "gpu.objects.max_textures");
+    full(refused, crate::GpuHandleSettings::MAX_TEXTURES_NAME);
     let blocks = device.memory_report().blocks;
     let heap = heap_desc(64 << 10);
     let (made, refused) = fill(heaps_bound, || device.create_heap(&heap).map(|_| ()));
     assert_eq!(made + blocks, heaps_bound);
-    full(refused, "gpu.objects.max_heaps");
+    full(refused, crate::GpuHandleSettings::MAX_HEAPS_NAME);
     let resource = ViewResource::Buffer(buffers[0]);
     let (made, refused) = fill(resource_slots, || {
         device
@@ -4091,12 +4091,12 @@ fn every_table_fills_to_its_own_bound() {
             .map(|_| ())
     });
     assert_eq!(made, resource_slots);
-    full(refused, "gpu.table.resource_slots");
+    full(refused, crate::GpuTableSettings::RESOURCE_SLOTS_NAME);
     let (made, refused) = fill(sampler_slots, || {
         device.create_sampler(&SamplerDesc::default()).map(|_| ())
     });
     assert_eq!(made, sampler_slots);
-    full(refused, "gpu.table.sampler_slots");
+    full(refused, crate::GpuTableSettings::SAMPLER_SLOTS_NAME);
 }
 
 #[test]
@@ -4714,7 +4714,7 @@ fn the_tables_of_names_take_nothing_at_the_opening() {
         matches!(
             refused,
             GpuError::TableFull {
-                setting: "gpu.objects.max_buffers",
+                setting: crate::GpuHandleSettings::MAX_BUFFERS_NAME,
                 ..
             }
         ),

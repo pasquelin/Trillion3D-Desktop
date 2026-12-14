@@ -10,7 +10,7 @@ use t3dd_module::{FactOutbox, PresentModule};
 use t3dd_settings::{FactSet, FactValue};
 
 /// A fact the gathering holds already, so that the box is copied rather than moved.
-const HELD_FACT: &str = "arch";
+const HELD_FACT: &str = t3dd_settings::fact_names::ARCH;
 
 /// The outbox of the module of the test, kept from its preparation.
 static KEPT: Mutex<Vec<FactOutbox>> = Mutex::new(Vec::new());
