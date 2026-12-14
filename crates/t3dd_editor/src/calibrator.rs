@@ -188,14 +188,15 @@ impl Subject {
         match self {
             Self::Scene(place) => {
                 let scene = scene(place);
+                let [shows, right, measures] = crate::sample_data::scene_words(place, language);
                 let mut out = labels::filled(
                     Label::DescribeScene.text(language),
                     &[
                         scene.name,
                         family_label(scene.family).text(language),
-                        scene.shows,
-                        scene.right,
-                        scene.measures,
+                        shows,
+                        right,
+                        measures,
                         scene.waits_for,
                     ],
                 );

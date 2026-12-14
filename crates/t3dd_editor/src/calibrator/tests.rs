@@ -238,7 +238,9 @@ fn a_greyed_test_scene_chosen_in_the_list_places_a_pane_that_describes_it() {
     };
     assert_eq!(shown.state, ViewState::Describing);
     let scene = &SCENES[2];
-    for said in [scene.name, scene.shows, scene.waits_for] {
+    // In the language of the window: its sentences in French.
+    let [shows, ..] = crate::sample_data::scene_words(2, Language::French);
+    for said in [scene.name, shows, scene.waits_for] {
         assert!(
             shown.words().contains(said),
             "{} says {said}",
@@ -553,6 +555,35 @@ fn the_details_describe_the_test_scene_chosen() {
         french.contains(Label::FamilyShadows.text(Language::French)),
         "{french}"
     );
+    let place = SCENES
+        .iter()
+        .position(|scene| scene.name == "shadows")
+        .unwrap_or(SCENE_COUNT);
+    let [shows, right, measures] = crate::sample_data::scene_words(place, Language::French);
+    for sentence in [shows, right, measures] {
+        assert!(french.contains(sentence), "{french} says {sentence}");
+    }
+}
+
+/// The fault: a test scene whose sentences are missing or left in English in a language of the
+/// style. Every test scene has its three sentences in every language, none empty, and none but
+/// the English ones in English (the words of a test scene are the same only where a name is).
+#[test]
+fn every_test_scene_says_its_sentences_in_every_language() {
+    for (place, scene) in SCENES.iter().enumerate() {
+        let english = crate::sample_data::scene_words(place, Language::English);
+        for language in Language::ALL {
+            let words = crate::sample_data::scene_words(place, language);
+            assert!(
+                words.iter().all(|sentence| !sentence.is_empty()),
+                "{} in {language:?}",
+                scene.name
+            );
+            if language != Language::English {
+                assert_ne!(words[0], english[0], "{} in {language:?}", scene.name);
+            }
+        }
+    }
 }
 
 /// The fault: a layout that cannot be chosen by a click or the keys, as the web's switch can; one

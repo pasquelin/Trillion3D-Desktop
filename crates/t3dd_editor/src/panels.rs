@@ -3833,18 +3833,20 @@ fn test_scene_details(
     }
     let language = paint.language;
     let scene = match subject {
-        crate::calibrator::Subject::Scene(place) => crate::sample_data::SCENES.get(place),
+        crate::calibrator::Subject::Scene(place) => crate::sample_data::SCENES
+            .get(place)
+            .map(|scene| (scene, crate::sample_data::scene_words(place, language))),
         crate::calibrator::Subject::TestImage(_) => None,
     };
     lines.text(paint, Label::FieldName, subject.name(), false);
-    if let Some(scene) = scene {
+    if let Some((scene, [shows, right, measures])) = scene {
         let family = crate::calibrator::family_label(scene.family).text(language);
         lines.text(paint, Label::ColumnFamily, family, false);
         lines.text(paint, Label::ColumnWaitsFor, scene.waits_for, false);
         for (name, words) in [
-            (Label::FieldShows, scene.shows),
-            (Label::FieldRight, scene.right),
-            (Label::FieldMeasures, scene.measures),
+            (Label::FieldShows, shows),
+            (Label::FieldRight, right),
+            (Label::FieldMeasures, measures),
         ] {
             lines.text(paint, name, "", false);
             if !lines.sentence(paint, words) {
