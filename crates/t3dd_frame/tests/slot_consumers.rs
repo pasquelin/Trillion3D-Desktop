@@ -29,6 +29,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{FrameIndex, ModuleName, NanoDuration, Nanos, SimInstant, TrackId};
 use t3dd_command::test_support::{result_now, test_registry};
@@ -53,7 +54,7 @@ use t3dd_settings::SettingSetDecl;
 use t3dd_tasks::ExclusiveOutcome;
 
 use l2_common::settings::TrialSettings;
-use l2_common::{Rig, STEP_120, TestStage, graph_of, locked, within};
+use l2_common::{Rig, STEP_120, TestStage, graph_of, within};
 use trial::{add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
@@ -213,13 +214,13 @@ fn add_stage(
         let image = l2_common::image(input);
         image.apply_settings();
         if !seen.measure.load(Ordering::Acquire) {
-            let mut written = locked(&seen.written);
+            let mut written = seen.written.locked();
             for slot in &image.taken {
                 for step in slot.steps() {
                     written.extend(step.transforms.iter().map(|lane| lane.as_ptr().addr()));
                 }
             }
-            for &instance in locked(&seen.late).iter() {
+            for &instance in seen.late.locked().iter() {
                 image.late_mut().push(TransformRecord::new(
                     instance,
                     flags::LATE_MEMBER,
@@ -333,7 +334,7 @@ impl SlotConsumer for TestConsumer {
             }
             return;
         }
-        let mut seen = locked(&self.seen);
+        let mut seen = self.seen.locked();
         seen.calls.push(image);
         seen.late.push((feed.late.len(), feed.late_version));
         if let (Some(given), Some(lag)) = (given, self.lag) {
@@ -396,7 +397,7 @@ struct Inscribed {
 impl Inscribed {
     /// What it saw.
     fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
-        locked(&self.seen)
+        self.seen.locked()
     }
 }
 
@@ -532,7 +533,7 @@ fn consumer_receives_the_buffers_the_steps_wrote() {
         );
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         trial::play(&mut rig, start, 0..24);
-        let written = locked(&probe.written).clone();
+        let written = probe.written.locked().clone();
         let seen = consumer.seen();
         let received: Vec<usize> = seen
             .slots
@@ -906,9 +907,9 @@ fn late_channel_is_handed_to_every_consumer() {
             },
             start,
         );
-        *locked(&probe.late) = vec![3, 5, 7];
+        *probe.late.locked() = vec![3, 5, 7];
         trial::play(&mut rig, start, 1..5);
-        locked(&probe.late).push(9);
+        probe.late.locked().push(9);
         trial::play(&mut rig, start, 5..9);
         for consumer in [&render, &sound] {
             let seen = consumer.seen();

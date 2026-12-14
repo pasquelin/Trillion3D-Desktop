@@ -21,12 +21,13 @@ mod throttle;
 mod worker;
 
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Mutex, TryLockError};
 use std::thread::Thread;
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::settings::ArenaPolicy;
 use t3dd_alloc::{CacheAligned, MemoryAccount};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
@@ -486,7 +487,7 @@ impl ParticipantSlot {
         // standard library, read with Rust 1.100.0 —: taken once here, at the start, off the
         // frame, so that a worker born late, into a stop or into a process that runs on,
         // allocates nothing for it (`ordonnanceur.md` amendment 52 point 13).
-        drop(lock(&life));
+        drop(life.locked());
         Self {
             queues: core::array::from_fn(|_| StealQueue::new(local_slots)),
             inbox: AtomicRefCell::new(None),
@@ -713,12 +714,6 @@ impl Tunables {
 /// The class of rank `rank` (`ThreadClass::byte`, what an atomic of a class stores).
 fn class_at(rank: u8) -> ThreadClass {
     ThreadClass::from_byte(rank).unwrap_or(ThreadClass::Standard)
-}
-
-/// Takes `mutex`, which guards nothing a panic could leave half written: a poisoned guard
-/// is taken as it is.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Writes `value` into `cell` and gives back what it held, waiting out the borrow of a
@@ -1314,7 +1309,7 @@ pub(crate) fn take_class_said(
     // highest class that stays among the classes of the system, unless the author chose
     // otherwise; posed and read back, and both kept in the record of the thread.
     let fallback = (class == ThreadClass::RealtimeAudio && refused)
-        .then(|| lock(&shared.creation).audio_fallback);
+        .then(|| shared.creation.locked().audio_fallback);
     let (read_back, fallback_taken) = match fallback {
         Some(fallback) => {
             // The fallback asks the system as the class asked does: not in a test that forces it.

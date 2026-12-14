@@ -17,6 +17,7 @@ use std::thread::ThreadId;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_ecs::{AuthorityCheck, TypeRegistry, World};
 use t3dd_frame::clock::{SimClock, StepMode};
@@ -34,8 +35,7 @@ use l2_common::facts::test_rules;
 use l2_common::journal::journal_lines_after;
 use l2_common::trim::{TRIM_TYPES, Weight, lanes_account, leave_room, still_given_back};
 use l2_common::{
-    MODULE, Probe, Rig, STEP_120, TrimOnce, locked, lot, spec, step_graph, within, within_alone,
-    world_of,
+    MODULE, Probe, Rig, STEP_120, TrimOnce, lot, spec, step_graph, within, within_alone, world_of,
 };
 
 /// The entities made then destroyed, so that the world keeps emptied chunks well past its spare
@@ -130,8 +130,8 @@ fn trimmed_service(rig: &Rig, world: &mut World, seen: &Arc<Seen>) -> ServiceGra
             MODULE,
             exclusive_task(move |_, input| {
                 let lot = lot(input);
-                locked(&before.lent).push(lot.service.trim_slots.len());
-                locked(&before.threads).push(std::thread::current().id());
+                before.lent.locked().push(lot.service.trim_slots.len());
+                before.threads.locked().push(std::thread::current().id());
                 lot.service.trim_slots.iter_mut().for_each(swell);
                 Ok(ExclusiveOutcome::Continue)
             }),
@@ -142,8 +142,8 @@ fn trimmed_service(rig: &Rig, world: &mut World, seen: &Arc<Seen>) -> ServiceGra
             MODULE,
             exclusive_task(move |_, input| {
                 let lot = lot(input);
-                locked(&after.threads).push(std::thread::current().id());
-                let mut kept = locked(&after.kept);
+                after.threads.locked().push(std::thread::current().id());
+                let mut kept = after.kept.locked();
                 kept.extend(lot.service.trim_slots.iter_mut().map(room_kept));
                 Ok(ExclusiveOutcome::Continue)
             }),
@@ -302,10 +302,10 @@ fn free_slots_are_trimmed_on_a_worker() {
         let free = free_slots(&rig, track);
         assert!(free > 0, "the slots of a track at rest are free");
         trim_once(&mut rig, track, start);
-        assert_eq!(*locked(&seen.lent), [free], "every free slot lent");
+        assert_eq!(*seen.lent.locked(), [free], "every free slot lent");
         // `frame.pipeline.trim_keep_permille` at its default: each lane keeps its need.
-        assert_eq!(*locked(&seen.kept), vec![(NEED, 0); free]);
-        let threads = locked(&seen.threads).clone();
+        assert_eq!(*seen.kept.locked(), vec![(NEED, 0); free]);
+        let threads = seen.threads.locked().clone();
         assert_eq!(threads.len(), 2);
         assert!(
             threads.iter().all(|thread| *thread != conductor),
@@ -326,8 +326,8 @@ fn no_slot_moves_without_the_trim_request() {
         rig.settle(start);
         let free = free_slots(&rig, track);
         serve_once(&mut rig, track, start);
-        assert_eq!(*locked(&seen.lent), [0]);
-        assert!(locked(&seen.kept).is_empty());
+        assert_eq!(*seen.lent.locked(), [0]);
+        assert!(seen.kept.locked().is_empty());
         assert_eq!(free_slots(&rig, track), free);
     });
 }
@@ -344,8 +344,8 @@ fn no_slot_moves_where_memory_never_returns() {
         rig.settle(start);
         let free = free_slots(&rig, track);
         trim_once(&mut rig, track, start);
-        assert_eq!(*locked(&seen.lent), [0]);
-        assert!(locked(&seen.kept).is_empty());
+        assert_eq!(*seen.lent.locked(), [0]);
+        assert!(seen.kept.locked().is_empty());
         assert_eq!(free_slots(&rig, track), free);
     });
 }
@@ -464,7 +464,7 @@ fn a_trim_allocates_nothing_on_the_conductor() {
         let counted = allocation_counter::measure(|| trim_once(&mut rig, track, start));
         assert_eq!(counted.count_total, 0, "the conductor allocated");
         assert_eq!(
-            *locked(&seen.lent),
+            *seen.lent.locked(),
             [free, free],
             "the slots lent at each trim"
         );

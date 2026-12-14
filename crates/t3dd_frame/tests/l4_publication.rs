@@ -37,6 +37,7 @@ mod trial;
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::FrameBuffer;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -63,7 +64,7 @@ use t3dd_tasks::ExclusiveOutcome;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
 use l2_common::settings::{TrialOutput, TrialSettings, TrialTrack};
-use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
+use l2_common::{MS, Rig, TestStage, graph_of, within};
 use l4_common::account;
 use t3dd_base::TrackId;
 
@@ -490,7 +491,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
                         .iter()
                         .map(|lane| (lane.as_ptr().addr(), lane.len()))
                         .collect();
-                    locked(&log).push(StepSeen {
+                    log.locked().push(StepSeen {
                         tick: step.clock.tick.0,
                         real: step.real,
                         lanes,
@@ -507,7 +508,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     for ms in 0..VIEW_MS {
         rig.settle(start.saturating_add(NanoDuration(ms * MS)));
     }
-    seen.iter().map(|log| locked(log).clone()).collect()
+    seen.iter().map(|log| log.locked().clone()).collect()
 }
 
 #[test]

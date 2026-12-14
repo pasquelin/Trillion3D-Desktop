@@ -25,6 +25,8 @@ mod steal;
 use bench_runner::ParamsReader;
 use serde_json::Value;
 use std::process::ExitCode;
+#[cfg(test)]
+use t3dd_base::sync::MutexThroughPoison;
 
 /// The part `part` played with `params`.
 fn play(part: &str, params: &ParamsReader) -> Result<Value, String> {
@@ -54,9 +56,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    ONE_AT_A_TIME.locked()
 }
 
 #[cfg(test)]

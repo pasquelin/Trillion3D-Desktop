@@ -5,6 +5,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, LotChoice, LotKind, MAIN_OUTPUT, TrackHook};
@@ -14,7 +15,7 @@ use t3dd_tasks::{ExclusiveOutcome, GraphSlot, GraphSpec, RunInput, RunOutcome, T
 
 use crate::l2_common::{
     ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, first_step_time, graph_of,
-    idle_service, image_graph, locked, lot, main_service, service_lots, spec, wait_for, within,
+    idle_service, image_graph, lot, main_service, service_lots, spec, wait_for, within,
 };
 use t3dd_base::test_support::Lift;
 
@@ -85,7 +86,7 @@ fn track_hook_not_yet_is_reasked() {
         rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
         assert!(asked.load(Ordering::Acquire) >= 2);
         assert!(!waiting.steps_of(a).is_empty());
-        let lots = locked(&waiting.lots).clone();
+        let lots = waiting.lots.locked().clone();
         assert!(lots.iter().all(|seen| seen.ticks == 1));
         assert!(
             lots.windows(2)
@@ -99,7 +100,7 @@ struct Counting(Arc<Mutex<Vec<(PacingMarker, FrameIndex)>>>);
 
 impl PacingMarkers for Counting {
     fn mark(&self, marker: PacingMarker, image: FrameIndex) {
-        locked(&self.0).push((marker, image));
+        self.0.locked().push((marker, image));
     }
 }
 
@@ -138,7 +139,7 @@ fn hooks_cost_nothing_when_empty() {
         for step in 200..210 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        let marks = locked(&marks).clone();
+        let marks = marks.locked().clone();
         let count = |marker| marks.iter().filter(|(seen, _)| *seen == marker).count();
         assert_eq!(count(PacingMarker::SimStart), 10);
         assert_eq!(count(PacingMarker::SimEnd), 10);
@@ -160,7 +161,7 @@ static HOOK_ON_CONDUCTOR: AtomicU64 = AtomicU64::new(0);
 /// and marks the lot it closes, so that the conductor finds the mark when the lot comes back.
 fn mark_failed_lot(input: &mut dyn RunInput, outcome: &RunOutcome) {
     HOOK_CALLS.fetch_add(1, Ordering::AcqRel);
-    if *locked(&CONDUCTOR_THREAD) == Some(std::thread::current().id()) {
+    if *CONDUCTOR_THREAD.locked() == Some(std::thread::current().id()) {
         HOOK_ON_CONDUCTOR.fetch_add(1, Ordering::AcqRel);
     }
     if matches!(outcome, RunOutcome::Failed { .. })
@@ -188,7 +189,7 @@ static STEP_OPENED: AtomicBool = AtomicBool::new(false);
 #[test]
 fn run_end_hook_called_on_worker_before_deposit() {
     within(|| {
-        *locked(&CONDUCTOR_THREAD) = Some(std::thread::current().id());
+        *CONDUCTOR_THREAD.locked() = Some(std::thread::current().id());
         let mut rig = Rig::new(2, &FrameSettings::default());
         // The conductor placed the hook of the lots of steps when it was made: one hook a
         // kind, a second is refused.
@@ -344,7 +345,7 @@ fn markers_of_one_image_carry_its_number() {
         for step in 0..20 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        let marks = locked(&marks).clone();
+        let marks = marks.locked().clone();
         let numbers = |marker| -> Vec<u64> {
             marks
                 .iter()
@@ -354,7 +355,9 @@ fn markers_of_one_image_carry_its_number() {
         };
         // The start and the end of the preparation of an image carry the number the image
         // itself carries; the steps it shows carry it too, never a later one.
-        let shown: Vec<u64> = locked(&images.images)
+        let shown: Vec<u64> = images
+            .images
+            .locked()
             .iter()
             .map(|image| image.image)
             .collect();
@@ -363,7 +366,9 @@ fn markers_of_one_image_carry_its_number() {
         assert_eq!(numbers(PacingMarker::RenderPrepEnd), shown);
         // Each lot of steps: its start and its end carry the image that shows its first step.
         let shows = |tick: u64| -> Option<u64> {
-            locked(&images.images)
+            images
+                .images
+                .locked()
                 .iter()
                 .find(|image| {
                     image
@@ -373,7 +378,9 @@ fn markers_of_one_image_carry_its_number() {
                 })
                 .map(|image| image.image)
         };
-        let lots: Vec<Option<u64>> = locked(&probe.lots)
+        let lots: Vec<Option<u64>> = probe
+            .lots
+            .locked()
             .iter()
             .map(|lot| shows(lot.first))
             .collect();
@@ -460,7 +467,7 @@ fn steps_refused_for_their_graph_never_hold_the_service_back() {
         let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
         let service = idle_service(&rig.scheduler);
         let other = rig.add_track("l2.other", Rate::whole(120), false, &other_probe, service);
-        let _ = locked(&script.settings).track_born(other, "other");
+        let _ = script.settings.locked().track_born(other, "other");
         // A slot reserved, never installed: the scheduler refuses every run of it.
         let unknown = match rig.scheduler.reserve_graph_slot() {
             Ok(slot) => slot,
@@ -485,12 +492,14 @@ fn steps_refused_for_their_graph_never_hold_the_service_back() {
             "the steps refused"
         );
         assert_eq!(main_probe.count_of(main), 0, "no step of the main track");
-        assert_eq!(locked(&script.lots).len(), 3, "each lot of service left");
-        let applied: Vec<u64> = locked(&other_probe.applied)
+        assert_eq!(script.lots.locked().len(), 3, "each lot of service left");
+        let applied: Vec<u64> = other_probe
+            .applied
+            .locked()
             .iter()
             .map(|(_, version, _)| *version)
             .collect();
-        assert_eq!(applied, locked(&script.versions).clone(), "every version");
+        assert_eq!(applied, script.versions.locked().clone(), "every version");
         assert_eq!(applied.len(), 3);
     });
 }

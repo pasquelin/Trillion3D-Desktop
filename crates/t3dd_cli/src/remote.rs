@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::commands::locked;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_link::{
     ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkCutter, LinkError, SessionToken,
 };
@@ -92,11 +92,11 @@ impl RemoteHost {
     pub(crate) fn cut(&self) {
         self.cut.store(true, Ordering::Release);
         // Cut once the lock is given back.
-        let in_flight = std::mem::take(&mut *locked(&self.in_flight));
+        let in_flight = std::mem::take(&mut *self.in_flight.locked());
         for (_, cutter) in in_flight {
             cutter.cut();
         }
-        locked(&self.idle).clear();
+        self.idle.locked().clear();
     }
 
     /// What the host announced.
@@ -126,7 +126,7 @@ impl RemoteHost {
         if self.cut.load(Ordering::Acquire) {
             return Err(LinkError::Interrupted);
         }
-        let taken = locked(&self.idle).pop();
+        let taken = self.idle.locked().pop();
         let (mut client, cutter) = match taken {
             Some(pair) => pair,
             None => {
@@ -142,7 +142,7 @@ impl RemoteHost {
         // Known before it waits: a cut that comes while it waits ends it; one that came before
         // it was known is seen just after.
         let number = self.next_call.fetch_add(1, Ordering::Relaxed);
-        locked(&self.in_flight).push((number, cutter));
+        self.in_flight.locked().push((number, cutter));
         if self.cut.load(Ordering::Acquire) {
             let _cut = self.forget(number);
             return Err(LinkError::Interrupted);
@@ -155,7 +155,7 @@ impl RemoteHost {
         {
             // The mark read under the lock of the idle connections: a cut that comes after
             // empties them once this one is in.
-            let mut idle = locked(&self.idle);
+            let mut idle = self.idle.locked();
             if !self.cut.load(Ordering::Acquire) {
                 idle.push((client, cutter));
             }
@@ -165,7 +165,7 @@ impl RemoteHost {
 
     /// The call `number` is no longer in flight: what cuts its connection, unless a cut took it.
     fn forget(&self, number: u64) -> Option<LinkCutter> {
-        let mut in_flight = locked(&self.in_flight);
+        let mut in_flight = self.in_flight.locked();
         let at = in_flight.iter().position(|(known, _)| *known == number)?;
         Some(in_flight.swap_remove(at).1)
     }

@@ -6,9 +6,10 @@
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 use t3dd_base::{ArgValue, HasErrorCode, ModuleName, RawHandle, TickIndex};
 use t3dd_journal::test_support::settle;
@@ -456,7 +457,7 @@ static FILE_TURN: Mutex<()> = Mutex::new(());
 /// moved it had the file open. Nothing waits for a guessed delay.
 #[test]
 fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
-    let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = FILE_TURN.locked();
     let folder = t3dd_base::test_support::TestFolder::new("t3dd-journal-test");
     let path = folder.path().join("journal.log");
     set_journal_file(Some(&path));
@@ -491,7 +492,7 @@ fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
 /// asked for in the browser, which has no file system, is refused too.
 #[test]
 fn a_file_that_cannot_be_opened_is_said_in_the_journal() {
-    let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = FILE_TURN.locked();
     let folder = t3dd_base::test_support::TestFolder::new("t3dd-journal-test-missing");
     let missing = folder.path().join("missing");
     let path = missing.join("journal.log");

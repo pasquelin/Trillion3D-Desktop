@@ -22,16 +22,17 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use t3dd_base::sync::CondvarThroughPoison;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallTicket, CommandError, Envelope, Grants, InvocationId,
     LocalSource, Registry, ServiceWaker, Status, codes,
 };
 use t3dd_mcp::{HostCall, McpHost};
 
-use crate::commands::locked;
+use t3dd_base::sync::MutexThroughPoison;
 
 /// What the calls that wait share with the wakes of the sources.
 #[derive(Default)]
@@ -44,7 +45,7 @@ impl Shared {
     /// Counts a wake and tells every call that waits; `by_the_registry` — an answer came to a
     /// source, or an event of a topic a source follows — tells the pause of the terminal too.
     fn wake(&self, by_the_registry: bool) {
-        let mut state = locked(&self.state);
+        let mut state = self.state.locked();
         state.wakes = state.wakes.wrapping_add(1);
         if by_the_registry {
             state.registry_wakes = state.registry_wakes.wrapping_add(1);
@@ -114,15 +115,6 @@ impl std::fmt::Debug for LocalGate {
     }
 }
 
-/// The lock of `place` when no call holds it.
-fn try_take(place: &Place) -> Option<MutexGuard<'_, Option<LocalSource>>> {
-    match place.try_lock() {
-        Ok(held) => Some(held),
-        Err(TryLockError::Poisoned(fallen)) => Some(fallen.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
-}
-
 impl LocalGate {
     /// Opens a gate of `registry` of `origin`, with the scopes `grants` gives at each call, made by
     /// `author`, of at most `most` sources (at least one), its first source opened now.
@@ -150,7 +142,7 @@ impl LocalGate {
             shared: Arc::new(Shared::default()),
         };
         let first = gate.open_source()?;
-        locked(&gate.places).push(first);
+        gate.places.locked().push(first);
         Ok(gate)
     }
 
@@ -187,12 +179,12 @@ impl LocalGate {
     /// source is closed and its place given back, once the call that holds it ends. Called again,
     /// it does nothing.
     pub(crate) fn close(&self) {
-        locked(&self.shared.state).closed = true;
+        self.shared.state.locked().closed = true;
         self.shared.told.notify_all();
-        let places = std::mem::take(&mut *locked(&self.places));
+        let places = std::mem::take(&mut *self.places.locked());
         for place in places {
             // Closed once its lock is given back.
-            let source = locked(&place).take();
+            let source = place.locked().take();
             if let Some(source) = source {
                 // A source of another registry cannot be: its place goes back at its drop all the
                 // same.
@@ -204,17 +196,17 @@ impl LocalGate {
     /// Reads the queue of each source no call holds, each answer handed to the call that waits for
     /// it. A source a call holds is read once it is given back, which wakes the calls that wait.
     fn read_the_queues(&self) {
-        let places = locked(&self.places).clone();
+        let places = self.places.locked().clone();
         let mut handed = false;
         for place in &places {
-            let Some(mut held) = try_take(place) else {
+            let Some(mut held) = place.try_locked() else {
                 continue;
             };
             let Some(source) = held.as_mut() else {
                 continue;
             };
             while let Some(envelope) = source.next_answer(&self.registry) {
-                let mut state = locked(&self.shared.state);
+                let mut state = self.shared.state.locked();
                 match state.awaited.get_mut(&envelope.invocation) {
                     // The `pending` of a job whose end its caller waits for: the end comes after.
                     Some(None) if self.waits_for_its_end(&envelope) => {
@@ -249,15 +241,15 @@ impl LocalGate {
         let mut request = Some(request);
         loop {
             let seen = {
-                let state = locked(&self.shared.state);
+                let state = self.shared.state.locked();
                 if state.closed {
                     return Ok(None);
                 }
                 state.wakes
             };
-            let places = locked(&self.places).clone();
+            let places = self.places.locked().clone();
             for place in &places {
-                let Some(mut held) = try_take(place) else {
+                let Some(mut held) = place.try_locked() else {
                     continue;
                 };
                 let (Some(source), Some(asked)) = (held.as_mut(), request.take()) else {
@@ -270,11 +262,13 @@ impl LocalGate {
                 match &ticket {
                     // Awaited before the source is given back: no reader of its queue misses it.
                     CallTicket::Queued(invocation) => {
-                        locked(&self.shared.state).awaited.insert(*invocation, None);
+                        self.shared.state.locked().awaited.insert(*invocation, None);
                     }
                     // The end of a job its caller waits for (`keeps_job_ends`): the same.
                     CallTicket::Ready(envelope) if self.waits_for_its_end(envelope) => {
-                        locked(&self.shared.state)
+                        self.shared
+                            .state
+                            .locked()
                             .awaited
                             .insert(envelope.invocation, None);
                     }
@@ -289,7 +283,7 @@ impl LocalGate {
             if places.len() < self.most {
                 match self.open_source() {
                     Ok(place) => {
-                        locked(&self.places).push(place);
+                        self.places.locked().push(place);
                         continue;
                     }
                     Err(refused) if places.is_empty() => return Err(refused),
@@ -297,13 +291,9 @@ impl LocalGate {
                     Err(_) => {}
                 }
             }
-            let mut state = locked(&self.shared.state);
+            let mut state = self.shared.state.locked();
             while state.wakes == seen && !state.closed {
-                state = self
-                    .shared
-                    .told
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state = self.shared.told.wait_locked(state);
             }
         }
     }
@@ -344,9 +334,9 @@ impl LocalGate {
         cancelled: &dyn Fn() -> bool,
     ) -> Option<Box<Envelope>> {
         loop {
-            let seen = locked(&self.shared.state).wakes;
+            let seen = self.shared.state.locked().wakes;
             self.read_the_queues();
-            let mut state = locked(&self.shared.state);
+            let mut state = self.shared.state.locked();
             loop {
                 if let Some(Some(_)) = state.awaited.get(&invocation) {
                     return state.awaited.remove(&invocation).flatten();
@@ -362,11 +352,7 @@ impl LocalGate {
                 if state.wakes != seen {
                     break;
                 }
-                state = self
-                    .shared
-                    .told
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state = self.shared.told.wait_locked(state);
             }
         }
     }
@@ -378,7 +364,7 @@ impl LocalGate {
     /// between two reads of its queue). A wake that comes after this read — the end of a job, an
     /// event of a topic a source follows — ends the pause that follows, however early it came.
     pub(crate) fn wakes_seen(&self) -> u64 {
-        let seen = locked(&self.shared.state).registry_wakes;
+        let seen = self.shared.state.locked().registry_wakes;
         self.read_the_queues();
         seen
     }
@@ -389,14 +375,13 @@ impl LocalGate {
     /// calls again in a loop without a pause, and no wake is lost between the call and the
     /// pause. A source given back is no wake here: every call gives its own back.
     pub(crate) fn pause(&self, seen: u64, most: Duration) {
-        let state = locked(&self.shared.state);
+        let state = self.shared.state.locked();
         let _waited = self
             .shared
             .told
-            .wait_timeout_while(state, most, |state| {
+            .wait_timeout_while_locked(state, most, |state| {
                 state.registry_wakes == seen && !state.closed
-            })
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            });
     }
 
     /// One call whose confirmation, when the registry asks one (`needs_confirmation`), is decided
@@ -423,14 +408,16 @@ impl LocalGate {
             return self.written(&first);
         };
         // Awaited before the decision is told: its answer comes to the source that asked.
-        locked(&self.shared.state)
+        self.shared
+            .state
+            .locked()
             .awaited
             .insert(first.invocation, None);
         let decision = if approved { APPROVE } else { REJECT };
         let args = serde_json::json!({ TOKEN_FIELD: token }).to_string();
         let told = self.answer(&HostCall::new(decision, &args));
         if told.as_ref().is_none_or(|told| told.error_code().is_some()) {
-            locked(&self.shared.state).awaited.remove(&first.invocation);
+            self.shared.state.locked().awaited.remove(&first.invocation);
             return told.map_or_else(|| self.written(&first), |told| self.written(&told));
         }
         let answer = self.wait_for(first.invocation, &|| false);
@@ -591,6 +578,7 @@ mod tests {
     /// A command of the tests that holds its caller's thread until the test lets it go.
     #[t3dd_command::command_set]
     mod slow_commands {
+        use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
 
         /// Hold the caller until the test lets it go.
@@ -598,11 +586,9 @@ mod tests {
                   example(args = "{}"))]
         fn slow_get(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
             let (held, told) = &super::HELD;
-            let mut free = super::locked(held);
+            let mut free = held.locked();
             while !*free {
-                free = told
-                    .wait(free)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                free = told.wait_locked(free);
             }
             Ok(NoResult::default())
         }
@@ -635,7 +621,7 @@ mod tests {
             let _sent = told.send(other.call(&HostCall::new("command.list", "{}")));
         });
         let listed = answered.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
-        *locked(&HELD.0) = true;
+        *HELD.0.locked() = true;
         HELD.1.notify_all();
         let held = holding.join().map_err(|_| "the slow call fell")?;
         assert_eq!(read(&listed?).0, "done");

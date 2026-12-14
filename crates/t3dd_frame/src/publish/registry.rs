@@ -14,9 +14,10 @@
 
 use core::any::TypeId;
 use core::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock};
 
 use t3dd_alloc::MemoryAccount;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, ModuleName, NameKey, message};
 
 use super::channel::PublishChannel;
@@ -86,10 +87,7 @@ impl ChannelRegistry {
     ) -> Result<PublishChannel<T>, FrameError> {
         // A declaration that panicked left nothing half written: every case is written whole by
         // `OnceLock::set`, and the count only after it.
-        let _held = self
-            .declaring
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _held = self.declaring.locked();
         let written = self.written.load(Ordering::Acquire);
         for rank in 0..written {
             let Some(declared) = self.declared(rank) else {

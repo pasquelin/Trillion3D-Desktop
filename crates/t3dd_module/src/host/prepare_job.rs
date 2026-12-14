@@ -18,9 +18,10 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::JobStep;
@@ -133,11 +134,7 @@ impl Outcomes {
         let Some(shelf) = self.shelves.get(place) else {
             return;
         };
-        let kept = shelf
-            .kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let kept = shelf.kept.locked().take();
         drop_caught(&self.board.counts, self.name_at(place), kept);
     }
 

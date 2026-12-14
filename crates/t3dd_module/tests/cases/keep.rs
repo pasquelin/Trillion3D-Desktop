@@ -4,7 +4,8 @@
 //! the host ends. And the frozen registry a preparation shares with a thread of its module.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
@@ -72,17 +73,13 @@ impl Seen {
     }
 
     fn read(&self) -> Vec<Option<usize>> {
-        self.read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.read.locked().clone()
     }
 
     /// Whether the value the first preparation handed is still held by someone.
     fn given_alive(&self) -> bool {
         self.given
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .as_ref()
             .is_some_and(|given| given.strong_count() > 0)
     }
@@ -104,15 +101,12 @@ impl ModuleDefinition for Keeper {
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let seen = self.seen;
         let number = seen.prepared.fetch_add(1, Ordering::AcqRel) + 1;
-        seen.read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(read_back(context));
+        seen.read.locked().push(read_back(context));
         if number > 1 {
             return Ok(Box::new(Inert));
         }
         let value = Arc::new(Doorbell { given_by: number });
-        *seen.given.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&value));
+        *seen.given.locked() = Some(Arc::downgrade(&value));
         context.keep_for_host(value);
         match self.first {
             FirstEnd::Fails => {
@@ -285,8 +279,7 @@ impl ModuleDefinition for Replacer {
         read.push(read_back(context));
         let took = context.take_kept().is_some();
         read.push(read_back(context));
-        *REPLACED.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((read, first_dropped, took));
+        *REPLACED.locked() = Some((read, first_dropped, took));
         Ok(Box::new(Inert))
     }
 }
@@ -303,8 +296,7 @@ fn a_value_kept_in_the_same_preparation_is_read_back() -> Outcome {
     let commands = commands()?;
     let host = prepared_host(&[&P_REPLACER], true, &scheduler, &commands)?;
     let seen = REPLACED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .ok_or("the replacer was never prepared")?;
     assert_eq!(seen, (vec![None, Some(1), Some(2), Some(2)], true, false));
@@ -366,10 +358,7 @@ static DROPPED: Mutex<Vec<(&'static str, &'static str)>> = Mutex::new(Vec::new()
 
 /// Notes that `what` of `module` dropped.
 fn note_dropped(module: &'static str, what: &'static str) {
-    DROPPED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((module, what));
+    DROPPED.locked().push((module, what));
 }
 
 /// The value an ordered keeper hands the host: it notes its drop.
@@ -451,7 +440,7 @@ fn the_values_kept_for_the_host_drop_with_their_module() -> Outcome {
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");
-    let dropped = core::mem::take(&mut *DROPPED.lock().unwrap_or_else(PoisonError::into_inner));
+    let dropped = core::mem::take(&mut *DROPPED.locked());
     assert_eq!(
         dropped,
         [
@@ -606,7 +595,7 @@ impl ModuleDefinition for RegistryHolder {
             "test-registry-holder",
             Box::new(move |_thread| {
                 if HOLDER_LATCH.pass().is_ok() {
-                    *HELD_REGISTRY.lock().unwrap_or_else(PoisonError::into_inner) = Some(registry);
+                    *HELD_REGISTRY.locked() = Some(registry);
                 }
             }),
         )?;
@@ -627,13 +616,9 @@ fn a_prepared_module_holds_the_registry_on_its_thread() -> Outcome {
     let host = prepared_host(&[&P_REGISTRY_HOLDER], true, &scheduler, &commands)?;
     // The preparation ended: what the thread reads now, it holds by itself.
     drop(latch);
-    assert!(until(|| HELD_REGISTRY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .is_some()));
+    assert!(until(|| HELD_REGISTRY.locked().is_some()));
     let held = HELD_REGISTRY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .ok_or("the thread read no registry")?;
     assert!(Arc::ptr_eq(&held, &commands));
