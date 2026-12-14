@@ -33,6 +33,7 @@ use t3dd_ecs::change::{RemovalsAfter, VersionRange, WorldVersion};
 use t3dd_ecs::{
     EcsError, NeedBuild, NeedPlan, RunCtx, StorageShare, StructureRecord, SystemNeed, WorldId,
 };
+use t3dd_reflect::shape::Fnv;
 use t3dd_tasks::{BlockOutput, OutputError};
 
 use super::channel::{PublishChannel, SlotChannels};
@@ -633,30 +634,21 @@ pub(crate) struct HostMark {
     ranks: usize,
 }
 
-/// Fixed (format): the start of the hash of a set of writers (FNV-1a, 64 bits).
-const SIGNATURE_START: u64 = 0xcbf2_9ce4_8422_2325;
-
-/// Fixed (format): the prime of the hash of a set of writers (FNV-1a, 64 bits).
-const SIGNATURE_PRIME: u64 = 0x0000_0100_0000_01b3;
-
 /// The signature of a set of writers, each by the rank of its channel and the stable name of its
-/// system, in their order: what a graph that takes the place of another compares with the one
-/// before (`frame.md` amendment 58 point 13 (c)). Never 0, the value of « none yet ». Off the
-/// frame.
+/// system, in their order, through the one FNV-1a of the engine (`Fnv`): what a graph that takes
+/// the place of another compares with the one before (`frame.md` amendment 58 point 13 (c)).
+/// Never 0, the value of « none yet ». Off the frame.
 fn signature_of(writers: &[(Writer, &'static str)]) -> u64 {
-    let mut hash = SIGNATURE_START;
-    let mut mix = |bytes: &[u8]| {
-        for &byte in bytes {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(SIGNATURE_PRIME);
-        }
-    };
-    for (writer, system) in writers {
-        mix(&writer.rank().to_le_bytes());
-        mix(system.as_bytes());
-        // A separator, so that two lists never hash as one.
-        mix(&[0]);
-    }
-    hash.max(1)
+    writers
+        .iter()
+        .fold(Fnv::start(), |hash, (writer, system)| {
+            // A separator after each name, so that two lists never hash as one.
+            hash.whole(u64::from(writer.rank()))
+                .bytes(system.as_bytes())
+                .byte(0)
+        })
+        .value()
+        .max(1)
 }
 
 impl ChannelHost {

@@ -913,10 +913,11 @@ impl Placing<'_, '_> {
             .decl
             .build_for(&setup)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
+        let exclusive = built.is_exclusive();
         // The systems of publication read the world as the step left it: none of the phase
         // `publish` changes its structure (`frame.md` amendment 58 point 22).
         if PhaseName::of_system(system.decl.phase) == Some(PhaseName::Publish)
-            && (built.accesses.is_structural() || built.is_exclusive())
+            && (exclusive || built.accesses.is_structural())
         {
             return Err(errors::structure_in_publish(system.decl.name));
         }
@@ -929,7 +930,6 @@ impl Placing<'_, '_> {
             self.host.take_back(mark);
             return Ok(None);
         }
-        let exclusive = built.is_exclusive();
         let mut node = built.into_node_spec();
         if exclusive {
             on_world(&mut node);
