@@ -525,10 +525,10 @@ pub(crate) struct HostLoading {
     pub(crate) late_due: Option<Nanos>,
     /// The key of `module.loading_depot_slots` in the registry, once looked up.
     pub(crate) slots_key: Option<t3dd_settings::SettingKey>,
-    /// The takers that said the window done before a poster, and the modules that hold it: the
-    /// lists of a window said late, reserved at the birth of the host for every module present,
-    /// so that saying it allocates nothing in the lot.
-    pub(crate) early: Vec<usize>,
+    /// For each module present, whether it took and said the window done before a poster, and
+    /// the modules that hold it: the lists of a window said late, reserved at the birth of the
+    /// host for every module present, so that saying it allocates nothing in the lot.
+    pub(crate) early: Vec<bool>,
     pub(crate) held: Vec<LoadingHeld>,
 }
 

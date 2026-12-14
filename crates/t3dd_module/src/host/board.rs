@@ -2093,12 +2093,10 @@ impl ModuleBoard {
     /// at each service point that reads the window. A walk of the depots, nothing allocated.
     pub(crate) fn finish_owed_starts(&self) {
         for depot in self.depots.iter() {
-            if !depot.start_is_owed() {
+            let Some(place) = depot.taker.filter(|_| depot.start_is_owed()) else {
                 continue;
-            }
-            let name = depot
-                .taker
-                .map_or(ModuleName(""), |place| self.name_at(place));
+            };
+            let name = self.name_at(place);
             if depot.finish_owed(&mut |value| drop_caught(&self.counts, name, value)) {
                 self.wake_posters(depot);
             }

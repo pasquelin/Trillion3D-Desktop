@@ -69,19 +69,11 @@ pub(crate) struct Depot {
     foreign: AtomicU64,
     /// The takes under way (`LoadingDepotIntake::take`): a new life of the taker waits for none.
     takes_in: AtomicU32,
-    /// A start of the taker that waits for the takes under way, as `owed_start` packs it; 0 for
-    /// none.
-    start_owed: AtomicU64,
-}
-
-/// Fixed (format): the bits of the places in the word of a start owed, under the life.
-const OWED_LIFE_SHIFT: u32 = 32;
-
-/// The word of a start owed of the life `instance`, with `slots` places.
-fn owed_start(instance: u32, slots: NonZeroUsize) -> u64 {
-    (u64::from(instance) << OWED_LIFE_SHIFT)
-        | u64::try_from(slots.get())
-            .map_or(u64::from(u32::MAX), |slots| slots.min(u64::from(u32::MAX)))
+    /// The life of a start of the taker that waits for the takes under way, 0 for none; its
+    /// places in `owed_slots`, written before it. Written by the host alone.
+    owed_life: AtomicU32,
+    /// The places of the start owed.
+    owed_slots: AtomicUsize,
 }
 
 impl core::fmt::Debug for Depot {
@@ -110,7 +102,8 @@ impl Depot {
             full: AtomicU64::new(0),
             foreign: AtomicU64::new(0),
             takes_in: AtomicU32::new(0),
-            start_owed: AtomicU64::new(0),
+            owed_life: AtomicU32::new(0),
+            owed_slots: AtomicUsize::new(0),
         }
     }
 
@@ -139,12 +132,12 @@ impl Depot {
         slots: NonZeroUsize,
         drop_left: &mut dyn FnMut(Box<dyn Any + Send>),
     ) -> bool {
-        self.start_owed
-            .store(owed_start(instance, slots), Ordering::SeqCst);
+        self.owed_slots.store(slots.get(), Ordering::SeqCst);
+        self.owed_life.store(instance, Ordering::SeqCst);
         if self.takes_in.load(Ordering::SeqCst) != 0 {
             return false;
         }
-        self.start_owed.store(0, Ordering::SeqCst);
+        self.owed_life.store(0, Ordering::SeqCst);
         // A queue of as many places, made for an earlier start, is taken again: a size that comes
         // back never makes another.
         let rank = self
@@ -163,32 +156,25 @@ impl Depot {
 
     /// Makes the start owed, when one is and no take is under way any more: whether it started.
     pub(crate) fn finish_owed(&self, drop_left: &mut dyn FnMut(Box<dyn Any + Send>)) -> bool {
-        let owed = self.start_owed.load(Ordering::SeqCst);
-        let (Ok(instance), Some(slots)) = (
-            u32::try_from(owed >> OWED_LIFE_SHIFT),
-            usize::try_from(owed & u64::from(u32::MAX))
-                .ok()
-                .and_then(NonZeroUsize::new),
-        ) else {
-            return false;
-        };
-        instance != 0 && self.start_taker(instance, slots, drop_left)
+        let instance = self.owed_life.load(Ordering::SeqCst);
+        let slots = NonZeroUsize::new(self.owed_slots.load(Ordering::SeqCst));
+        match slots {
+            Some(slots) if instance != 0 => self.start_taker(instance, slots, drop_left),
+            _ => false,
+        }
     }
 
     /// Whether a start of the taker is owed.
     pub(crate) fn start_is_owed(&self) -> bool {
-        self.start_owed.load(Ordering::SeqCst) != 0
+        self.owed_life.load(Ordering::SeqCst) != 0
     }
 
     /// The life `instance` of its taker ended: the posters see no taker any more, and the values
     /// left are dropped through `drop_left`; a start of that life still owed is forgotten.
     pub(crate) fn end_taker(&self, instance: u32, drop_left: &mut dyn FnMut(Box<dyn Any + Send>)) {
-        let owed = self.start_owed.load(Ordering::SeqCst);
-        if owed >> OWED_LIFE_SHIFT == u64::from(instance) {
-            let _forgotten =
-                self.start_owed
-                    .compare_exchange(owed, 0, Ordering::SeqCst, Ordering::SeqCst);
-        }
+        let _forgotten =
+            self.owed_life
+                .compare_exchange(instance, 0, Ordering::SeqCst, Ordering::SeqCst);
         if self
             .taker_life
             .compare_exchange(instance, 0, Ordering::SeqCst, Ordering::SeqCst)
@@ -452,6 +438,7 @@ pub(crate) fn undeclared(module: ModuleName, name: &str, side: &str) -> EngineEr
 mod tests {
     use core::any::Any;
     use core::num::NonZeroUsize;
+    use core::sync::atomic::Ordering;
 
     use super::Depot;
 
@@ -487,9 +474,7 @@ mod tests {
         let depot = depot();
         let mut dropped = 0;
         assert!(depot.start_taker(1, places(16), &mut |_| dropped += 1));
-        depot
-            .takes_in
-            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        depot.takes_in.fetch_add(1, Ordering::SeqCst);
         depot.end_taker(1, &mut |_| dropped += 1);
         assert!(!depot.start_taker(2, places(16), &mut |_| dropped += 1));
         assert_eq!(
@@ -499,9 +484,7 @@ mod tests {
         );
         assert!(depot.start_is_owed());
         assert!(!depot.finish_owed(&mut |_| dropped += 1));
-        depot
-            .takes_in
-            .fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+        depot.takes_in.fetch_sub(1, Ordering::SeqCst);
         assert!(depot.finish_owed(&mut |_| dropped += 1));
         assert_eq!(depot.taker_life(), 2);
         assert!(!depot.start_is_owed());
@@ -512,9 +495,7 @@ mod tests {
     #[test]
     fn an_owed_start_of_an_ended_life_is_forgotten() {
         let depot = depot();
-        depot
-            .takes_in
-            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        depot.takes_in.fetch_add(1, Ordering::SeqCst);
         assert!(!depot.start_taker(3, places(16), &mut |_| {}));
         depot.end_taker(3, &mut |_| {});
         assert!(!depot.start_is_owed());

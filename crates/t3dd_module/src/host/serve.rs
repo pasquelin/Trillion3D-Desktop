@@ -2986,9 +2986,7 @@ impl ModuleHost {
         // that prepares, waits for its installation, waits to start or waits blocked keeps the
         // first window shut, until it runs or fails.
         if self.loading.first_armed
-            && (0..self.modules.len()).all(|place| {
-                !self.rules.asked(place) || matches!(self.modules[place].phase, Phase::On(_))
-            })
+            && !(0..self.modules.len()).any(|place| self.keeps_first_shut(place))
         {
             self.loading.first_armed = false;
             // A window opened meanwhile, by a command or a module, stands for the first: the
@@ -3094,10 +3092,11 @@ impl ModuleHost {
         let mut held = core::mem::take(&mut self.loading.held);
         early.clear();
         held.clear();
-        // A taker of several depots once: the list never passes the modules present.
+        // One mark per module present: a taker of several depots marked once.
+        early.resize(self.board.entries.len(), false);
         for (taker, _) in self.takers_too_early(open_rank) {
-            if !early.contains(&taker) {
-                early.push(taker);
+            if let Some(mark) = early.get_mut(taker) {
+                *mark = true;
             }
         }
         held.extend(
@@ -3107,7 +3106,8 @@ impl ModuleHost {
                 .enumerate()
                 .filter(|(place, entry)| {
                     entry.holds_loading()
-                        && (entry.loading.done_rank(open_rank).is_none() || early.contains(place))
+                        && (entry.loading.done_rank(open_rank).is_none()
+                            || early.get(*place).copied().unwrap_or(false))
                 })
                 .map(|(_, entry)| LoadingHeld {
                     module: entry.name,
@@ -3127,7 +3127,7 @@ impl ModuleHost {
     /// allocated.
     fn say_first_waits(&self) {
         for (place, module) in self.modules.iter().enumerate() {
-            if self.rules.asked(place) && !matches!(module.phase, Phase::On(_)) {
+            if self.keeps_first_shut(place) {
                 t3dd_journal::journal!(
                     warn,
                     "module",
@@ -3137,6 +3137,15 @@ impl ModuleHost {
                 );
             }
         }
+    }
+
+    /// Whether the module at `place` keeps the first window shut: asked on, and not running yet.
+    fn keeps_first_shut(&self, place: usize) -> bool {
+        self.rules.asked(place)
+            && self
+                .modules
+                .get(place)
+                .is_some_and(|module| !matches!(module.phase, Phase::On(_)))
     }
 
     /// The life of the module at `place`, just installed, starts taking from each depot it takes
