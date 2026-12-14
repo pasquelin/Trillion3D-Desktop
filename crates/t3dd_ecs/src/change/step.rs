@@ -969,6 +969,14 @@ pub struct RemovalsAfter {
     pub kept: bool,
 }
 
+impl RemovalsAfter {
+    /// No removal after the version, none lost.
+    pub(crate) const NONE: Self = Self {
+        count: 0,
+        kept: true,
+    };
+}
+
 impl StorageShare {
     /// The version of the last change of the type of `key` in the world.
     pub fn type_version(&self, key: ComponentKey) -> Result<WorldVersion, EcsError> {
@@ -1039,10 +1047,7 @@ impl WorldCells {
     /// the log could not take while it was read elsewhere. No gap is counted: nothing is read.
     pub(crate) fn removals_after(&self, since: WorldVersion) -> Result<RemovalsAfter, EcsError> {
         if !self.last_removal.after(since) {
-            return Ok(RemovalsAfter {
-                count: 0,
-                kept: true,
-            });
+            return Ok(RemovalsAfter::NONE);
         }
         let (count, kept) = self.log.shared()?.removals_after(since);
         let unwritten = self.log_unwritten_until.load(Ordering::Acquire);
@@ -1202,10 +1207,7 @@ mod tests {
         world.open_step(step, next_test_time(&world))?;
         world.enter_node(step.start)?;
         close_step(&mut world, step);
-        let nothing = RemovalsAfter {
-            count: 0,
-            kept: true,
-        };
+        let nothing = RemovalsAfter::NONE;
         {
             let _writer = world.cells.log.exclusive()?;
             assert_eq!(world.removals_after(cursor)?, nothing);

@@ -66,11 +66,13 @@ pub(crate) struct TestGroup {
     pub(crate) changes_only: bool,
 }
 
-/// An archetype that matches, and whether its rows are grouped by a key.
+/// An archetype that matches, whether its rows are grouped by a key, and the rows a chunk of it
+/// holds at most, fixed at its creation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Matched {
     pub(crate) archetype: ArchetypeId,
     pub(crate) grouped: bool,
+    pub(crate) rows_per_chunk: u32,
 }
 
 /// A query between its runs: its types, and the archetypes that match in its world.
@@ -441,6 +443,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 self.matched.push(Matched {
                     archetype: id,
                     grouped: archetype.group_key().is_some(),
+                    rows_per_chunk: archetype.rows_per_chunk(),
                 });
             }
         }
@@ -501,22 +504,20 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         let mut blocks = 0_u32;
         let mut rows = 0_u32;
         self.ends.clear();
+        let mut runs = runs;
+        if let Some(runs) = runs.as_deref_mut() {
+            runs.clear();
+        }
         for matched in &self.matched {
+            let start = blocks;
             blocks = blocks.saturating_add(layouts.used_chunks(matched.archetype)?);
             rows = rows.saturating_add(layouts.rows(matched.archetype)?);
             self.ends.push(blocks);
-        }
-        if let Some(runs) = runs {
-            // The rows per block are those of the archetype, fixed at its creation.
-            let archetypes = cells.archetypes.shared()?;
-            runs.clear();
-            let mut start = 0_u32;
-            for (matched, &end) in self.matched.iter().zip(&self.ends) {
+            if let Some(runs) = runs.as_deref_mut() {
                 runs.push(BlockRun {
-                    blocks: start..end,
-                    rows_per_block: archetypes.get(matched.archetype)?.rows_per_chunk(),
+                    blocks: start..blocks,
+                    rows_per_block: matched.rows_per_chunk,
                 });
-                start = end;
             }
         }
         let work = WorkPlan {

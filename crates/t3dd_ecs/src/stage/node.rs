@@ -196,12 +196,10 @@ struct NodeState<S> {
     /// whose gate is open; `DeadlineWords::NONE` for none (docs/design/ecs.md §3.9).
     held: DeadlineWords,
     /// The blocks of each archetype the query that gives the blocks planned, with the rows of
-    /// a block of each: filled by its plan for a node a parameter of which asked them, written
-    /// only when the query sums its archetypes again; empty otherwise.
-    block_runs: Vec<BlockRun>,
-    /// Whether the last plan gave one block for a query that planned none, a parameter having
-    /// asked it (`NeedBuild::call_without_blocks`): its task is given the blocks `0..0`.
-    empty_run: bool,
+    /// a block of each: held only by a node a parameter of which asked them
+    /// (`NeedBuild::want_block_runs`), filled by the plan of that query, written only when it
+    /// sums its archetypes again.
+    block_runs: Option<Vec<BlockRun>>,
     /// The version the run of the last plan reads the changes after, when a parameter gave one
     /// (`NeedPlan::read_changes_since`); `None` at each plan before its parameters. `seen`
     /// never takes it.
@@ -243,8 +241,6 @@ pub(crate) struct SystemNode<B: SystemBody> {
     /// from the views of that query, and a record at a row not said is refused (amendment 35
     /// point 1). A node never cut keeps the order of its writing, the same on every machine.
     cut: bool,
-    /// Whether a parameter asked the rows per block of the plan (`NeedBuild::want_block_runs`).
-    block_runs: bool,
     /// Whether a parameter asked a call when the query plans no block
     /// (`NeedBuild::call_without_blocks`).
     without_blocks: bool,
@@ -356,7 +352,6 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         let state = &mut *guard;
         state.failure = None;
         state.began = false;
-        state.empty_run = false;
         state.reads_since = None;
         // The step of the last plan was abandoned: the state before it comes back. One plain
         // read when no step was.
@@ -366,8 +361,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         // What is kept is that of this plan, or nothing: a plan refused or not due never takes
         // back a run before it, which succeeded.
         state.before = None;
-        let block_runs = self.block_runs.then_some(&mut state.block_runs);
-        let mut plan = NeedPlan::new(share, version, block_runs);
+        let mut plan = NeedPlan::new(share, version, state.block_runs.as_mut());
         // The gate first, before any version is read: a family off its cadence, or of a quota
         // of zero, costs this one read.
         if !B::gate(&state.states, &plan) {
@@ -395,10 +389,9 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         let mut work = plan.work.unwrap_or(ONE_BLOCK);
         state.walk = work.blocks;
         if work.blocks == 0 && self.without_blocks {
-            // One block for the scheduler, none for the task: the parameter that asked says
-            // what it has to say without a row.
+            // One block for the scheduler, none for the task (`state.walk` stays 0): the
+            // parameter that asked says what it has to say without a row.
             work = ONE_BLOCK;
-            state.empty_run = true;
         }
         if self.single {
             // One task walks every block: two at once would refuse each other the parameter.
@@ -448,10 +441,8 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             return Err(failure);
         }
         // The one task of a node never cut walks every block of its first query; a call
-        // without blocks walks none, whatever block the scheduler gave it.
-        let walked = if state.empty_run {
-            0..0
-        } else if self.single {
+        // without blocks (none planned) walks none, whatever block the scheduler gave it.
+        let walked = if self.single || (self.without_blocks && state.walk == 0) {
             0..state.walk
         } else {
             blocks.clone()
@@ -645,7 +636,6 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         structural,
         single: single_task,
         cut: driven && !single_task,
-        block_runs,
         without_blocks,
         writer_cell: writer.clone(),
         writer: None,
@@ -664,8 +654,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             before: None,
             failure: None,
             held: DeadlineWords::NONE,
-            block_runs: Vec::new(),
-            empty_run: false,
+            block_runs: block_runs.then(Vec::new),
             reads_since: None,
         }),
     };

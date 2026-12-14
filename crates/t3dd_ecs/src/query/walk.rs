@@ -708,8 +708,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             let skip = blocks.start.saturating_sub(start);
             let mut failed = None;
             let mut each = |rank: u32, block: BlockIndex, rows: u32| -> bool {
-                let at = start.saturating_add(rank);
-                if at >= blocks.end {
+                let plan_rank = start.saturating_add(rank);
+                if plan_rank >= blocks.end {
                     return false;
                 }
                 let done = layouts
@@ -717,7 +717,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                     .and_then(|entities| {
                         walker.chunk(
                             &mut columns,
-                            (ChunkAt { archetype, block }, at),
+                            (ChunkAt { archetype, block }, plan_rank),
                             rows,
                             entities,
                             changed,
@@ -829,7 +829,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
         )
     }
 
-    /// Walks the chunk `at`, of the rank `rank` in the plan of the query, of `rows` rows: its
+    /// Walks the chunk `at`, of the rank `plan_rank` in the plan of the query, of `rows` rows: its
     /// chunks borrowed in `columns` (those of its archetype, each set found once, at its first
     /// need), the tests that read them first, then the marks of the filter only for a chunk
     /// still kept; `visit` called with each run kept and the rank, then the end of the chunk
@@ -837,7 +837,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
     fn chunk<V>(
         &self,
         columns: &mut ArchetypeColumns<'a, D>,
-        (at, rank): (ChunkAt, u32),
+        (at, plan_rank): (ChunkAt, u32),
         rows: u32,
         entities: &[EntityHandle],
         changed: &mut u64,
@@ -875,7 +875,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                 0..len,
                 true,
                 entities.get(..len).unwrap_or_default(),
-                rank,
+                plan_rank,
             ),
             Kept::Rows => {
                 let mut runs = Runs::new(len);
@@ -889,7 +889,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                     };
                     let whole = run.start == 0 && run.end == len;
                     let in_run = entities.get(run.clone()).unwrap_or_default();
-                    visit(&mut chunks, run, whole, in_run, rank);
+                    visit(&mut chunks, run, whole, in_run, plan_rank);
                 }
             }
         }

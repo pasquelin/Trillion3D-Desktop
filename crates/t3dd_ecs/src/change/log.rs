@@ -932,12 +932,7 @@ impl StructureLog {
             });
         }
         let records = self.ring(ring);
-        // A segment whose next starts at or before the version wanted holds nothing new: the
-        // first segment read is the last one that starts at or before it, or the first.
-        let start = self
-            .segments
-            .partition_point(|segment| segment.base <= first_wanted)
-            .saturating_sub(1);
+        let start = self.first_segment(first_wanted);
         // The records of the segments read are the last ones of the ring.
         let after: usize = self
             .segments
@@ -990,20 +985,23 @@ impl StructureLog {
     /// before it, counts whole: a bound from above), and whether `since + 1` is at or past the
     /// versions lost. No record is read: the cost is the segments after `since`.
     pub(crate) fn removals_after(&self, since: WorldVersion) -> (usize, bool) {
-        let first_wanted = since.0.saturating_add(1);
-        // The segments before the last one that starts at or before the version wanted hold
-        // nothing after `since`, as `read_ring_while` finds them.
-        let start = self
-            .segments
-            .partition_point(|segment| segment.base <= first_wanted)
-            .saturating_sub(1);
+        let first_wanted = since.next().0;
         let count = self
             .segments
-            .range(start..)
+            .range(self.first_segment(first_wanted)..)
             .fold(0_usize, |count, segment| {
-                count.saturating_add(segment.removals)
+                count.saturating_add(segment.len_in(Ring::Removals))
             });
         (count, first_wanted >= self.lost_until)
+    }
+
+    /// The first segment that may hold a record at or after the version `first_wanted`: a
+    /// segment whose next starts at or before it holds nothing new, so the last one that starts
+    /// at or before it, or the first.
+    fn first_segment(&self, first_wanted: u64) -> usize {
+        self.segments
+            .partition_point(|segment| segment.base <= first_wanted)
+            .saturating_sub(1)
     }
 
     /// Writes every record kept again at the new key of its type (`World::rekey`), in place:
