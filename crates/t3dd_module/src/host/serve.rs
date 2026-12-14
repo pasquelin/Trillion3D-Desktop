@@ -105,14 +105,15 @@ impl ServeReport {
     }
 }
 
-/// What the hand of the ends of a module's works of the background left to its service.
+/// What the hand of the ends of a module's works of the background left to its service, with
+/// whether an end was handed — which its `serve` follows, in this lot or the next.
 enum EndsLeft {
-    /// Every end waiting taken — whether one was handed —: its `serve` may come.
+    /// Every end waiting taken: its `serve` may come.
     Taken { handed: bool },
-    /// The lock of a case was held: it waits for the next lot, its flags up again.
-    Retry,
-    /// The share of the lot is spent with ends left: its flags up again, the pass stops.
-    ShareSpent,
+    /// The lock of a case was held: the rest waits for the next lot.
+    Retry { handed: bool },
+    /// The share of the lot is spent: the rest waits for the next lot, the pass stops.
+    ShareSpent { handed: bool },
     /// `background_done` panicked: it goes off.
     Panicked,
 }
@@ -169,7 +170,7 @@ fn take_ends(
     loop {
         let began = share.unit_start(clock);
         if !share.may_go(began) {
-            return EndsLeft::ShareSpent;
+            return EndsLeft::ShareSpent { handed };
         }
         let done = match shelf.take_end(living) {
             TakenEnd::Empty => return EndsLeft::Taken { handed },
@@ -178,7 +179,7 @@ fn take_ends(
                     .counts
                     .background_retried
                     .fetch_add(1, Ordering::Relaxed);
-                return EndsLeft::Retry;
+                return EndsLeft::Retry { handed };
             }
             TakenEnd::Dropped(ended) => {
                 board.drop_end(entry.name, ended);
@@ -194,9 +195,8 @@ fn take_ends(
                 .fetch_add(1, Ordering::Relaxed);
         }
         handed = true;
-        if caught(|| running.background_done(done, ctx)).is_none() {
-            return EndsLeft::Panicked;
-        }
+        let panicked = caught(|| running.background_done(done, ctx)).is_none();
+        // Measured, a panic included: the time it took is the share's.
         if unit_measured(
             (clock, &board.counts),
             began,
@@ -204,6 +204,9 @@ fn take_ends(
             share,
         ) {
             report.overran += 1;
+        }
+        if panicked {
+            return EndsLeft::Panicked;
         }
     }
 }
@@ -755,6 +758,7 @@ impl ModuleHost {
             self.raise_passed_dues(now);
         }
         if had_work {
+            self.end_lives_left();
             // The requests deposited first, in the order of the queue, each applied whole by
             // the decider; one deposited from here waits for the next pass, which its wake
             // plays.
@@ -1184,12 +1188,15 @@ impl ModuleHost {
             );
             let handed = match taken {
                 EndsLeft::Taken { handed } => handed,
-                EndsLeft::Retry => {
-                    self.ask_again(place, (service, true));
+                // A case held by a post: its ends at the next lot, and its `serve` with them when
+                // it was asked or an end was handed in this one.
+                EndsLeft::Retry { handed } => {
+                    self.ask_again(place, (service || handed, true));
                     continue;
                 }
-                EndsLeft::ShareSpent => {
-                    self.ask_again(place, (service, true));
+                // The share spent: the same, and the pass stops.
+                EndsLeft::ShareSpent { handed } => {
+                    self.ask_again(place, (service || handed, true));
                     return false;
                 }
                 EndsLeft::Panicked => {
@@ -1201,18 +1208,14 @@ impl ModuleHost {
             if !service && !handed {
                 continue;
             }
-            // The clock read again only when ends took a part of the share.
-            let began = if handed {
-                let began = share.unit_start(&self.clock);
-                if !share.may_go(began) {
-                    // Its ends all taken: its `serve` alone waits for the next lot.
-                    self.ask_again(place, (true, false));
-                    return false;
-                }
-                began
-            } else {
-                began
-            };
+            // Its `serve` begins where its ends left the share: the clock read again only after
+            // work the units did not measure.
+            let began = share.unit_start(&self.clock);
+            if !share.may_go(began) {
+                // Every end taken: its `serve` alone waits for the next lot.
+                self.ask_again(place, (true, false));
+                return false;
+            }
             let Phase::On(running) = &mut self.modules[place].phase else {
                 continue;
             };
@@ -1241,6 +1244,25 @@ impl ModuleHost {
             }
         }
         true
+    }
+
+    /// Tries again the end of the works of each life whose end left a case a list or a cancel
+    /// held (`end_life`): a walk of the modules present, in a pass with work only; the next lot
+    /// asked while one is still left.
+    fn end_lives_left(&mut self) {
+        for place in 0..self.modules.len() {
+            let Some(instance) = self.modules[place].works_left else {
+                continue;
+            };
+            let left = self
+                .board
+                .end_life_works(place, instance, self.opener.as_ref());
+            if left {
+                self.board.wake();
+            } else {
+                self.modules[place].works_left = None;
+            }
+        }
     }
 
     /// Asks again the next lot for the module at `place`, a pass leaving it work: its service
@@ -2456,10 +2478,16 @@ impl ModuleHost {
         }
         // Its works of the background, after the revocation and the box of its facts emptied:
         // each cancelled, the ends waiting dropped, their cases given back (amendment 86 point 6
-        // (c)). Never a wait.
+        // (c)). Never a wait: what a list or a cancel held is tried again at the next pass.
         if let Some(module) = self.modules.get(place) {
-            self.board
-                .end_life_works(place, module.instance, self.opener.as_ref());
+            let instance = module.instance;
+            let left = self
+                .board
+                .end_life_works(place, instance, self.opener.as_ref());
+            self.modules[place].works_left = left.then_some(instance);
+            if left {
+                self.board.wake();
+            }
         }
         // The places of its offers go: a lease still out keeps its own, until it drops. The next
         // life starts as never blocked.

@@ -520,6 +520,7 @@ impl<K: ShelfKit> Shelf<K> {
         spawn: impl FnOnce() -> Result<K::Job, E>,
         (lives, cancel_job): (impl Fn() -> bool, impl FnOnce(K::Job)),
         look: &impl ModuleLook,
+        (closed, drop_end): (impl FnOnce() -> bool, impl FnMut(Ended)),
     ) -> Result<(), PostRefused<E>> {
         let case = self.case_of(ticket.case);
         let posting = u64::from(ticket.sequence);
@@ -559,7 +560,8 @@ impl<K: ShelfKit> Shelf<K> {
         }
         if fell {
             let end = lives().then_some(BackgroundEnd::Interrupted);
-            self.push_end(
+            // As any end: dropped here once the host is gone (`push_end_unless_closed`).
+            self.push_end_unless_closed(
                 Ended {
                     case: ticket.case,
                     sequence: ticket.sequence,
@@ -567,6 +569,8 @@ impl<K: ShelfKit> Shelf<K> {
                     end,
                 },
                 look,
+                closed,
+                drop_end,
             );
         }
         K::fence(Ordering::SeqCst);
@@ -665,31 +669,34 @@ impl<K: ShelfKit> Shelf<K> {
         })
     }
 
-    /// The end of the life `instance`: each work of that life cancelled — a case whose post runs
-    /// (its word `posting`) passed: that post reads the life again and cancels its own work; a
-    /// case a list or a cancel holds waited for, the time of a copy or a comparison —, then the
-    /// ends waiting taken out, each case given back, each end to `drop_end`; an end whose case a
-    /// post holds stays for the first pass of the next life, which gives it back without a word.
-    /// Never a wait for a post.
+    /// The end of the life `instance`, at node S3, never a wait: each case tried
+    /// (`try_lock`). Free, the work of that life it holds is cancelled. Held by a post (its word
+    /// `posting`, read once the try failed): passed — that post reads the life again after it
+    /// wrote its handle, and cancels its own work. Held by a list or a cancel, the time of a copy
+    /// or a comparison: left for the next pass. Then the ends waiting taken out, each case tried:
+    /// free, given back, its end to `drop_end`; held, the end put back for the next pass. Whether
+    /// something was left: the caller tries again at its next pass, until nothing is.
     pub(crate) fn end_life(
         &self,
         instance: u32,
         mut cancel_job: impl FnMut(K::Job),
         mut drop_end: impl FnMut(Ended),
-    ) {
+    ) -> bool {
+        let mut left = false;
         for case in &*self.cases {
-            if case.posting.load(Ordering::SeqCst) != 0 {
-                continue;
-            }
-            let job = case.held.with(|held| match held {
+            let tried = case.held.try_with(|held| match held {
                 Some(work) if work.instance == instance => {
                     case.cancelled.store(true, Ordering::Release);
                     Some(work.job)
                 }
                 _ => None,
             });
-            if let Some(job) = job {
-                cancel_job(job);
+            match tried {
+                Some(Some(job)) => cancel_job(job),
+                Some(None) => {}
+                // Read after the failed try: a post that took the lock since wrote its word
+                // first.
+                None => left |= case.posting.load(Ordering::SeqCst) == 0,
             }
         }
         // The ends there now, once each: one put back is not taken again here.
@@ -698,15 +705,20 @@ impl<K: ShelfKit> Shelf<K> {
                 break;
             };
             let case = self.case_of(ended.case);
-            if case.posting.load(Ordering::SeqCst) == 0 {
-                case.held
-                    .with(|held| self.give_back(ended.case, case, held));
+            if case
+                .held
+                .try_with(|held| self.give_back(ended.case, case, held))
+                .is_some()
+            {
                 drop_end(ended);
             } else {
+                // Its case is taken until this end gives it back: a list or a cancel holds it.
                 let back = self.ended.push(ended).is_ok();
                 debug_assert!(back, "an end goes back to the place it left");
+                left = true;
             }
         }
+        left
     }
 
     /// Takes every end waiting out, each to `drop_end`, its case left taken: once the host is

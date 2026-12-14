@@ -832,11 +832,16 @@ impl ModuleBoard {
     /// Ends the works of the background of the life `instance` of the module at `place`, after
     /// its revocation and the emptying of the box of its facts (`docs/design/core.md` amendment
     /// 86 point 6 (c)): each work of that life cancelled in the scheduler by `opener`, then the
-    /// ends waiting dropped caught, their cases given back. Never a wait: a case whose lock is
-    /// held is passed.
-    pub(crate) fn end_life_works(&self, place: usize, instance: u32, opener: Option<&TaskOpener>) {
+    /// ends waiting dropped caught, their cases given back. Never a wait: a case a list or a
+    /// cancel holds is left — whether one was: the host tries again at its next pass.
+    pub(crate) fn end_life_works(
+        &self,
+        place: usize,
+        instance: u32,
+        opener: Option<&TaskOpener>,
+    ) -> bool {
         let Some((entry, shelf)) = self.shelf(place) else {
-            return;
+            return false;
         };
         shelf.end_life(
             instance,
@@ -846,7 +851,7 @@ impl ModuleBoard {
                 }
             },
             |ended| self.drop_end(entry.name, ended),
-        );
+        )
     }
 
     /// Drops an end of the module `name` without handing it, caught, and counts it.

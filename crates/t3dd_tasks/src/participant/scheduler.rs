@@ -1474,6 +1474,8 @@ impl Scheduler {
                     crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
                 ),
                 waited_shelf_slots(&jobs, boxed_slots),
+                // One token per place of the table of the jobs at a time: never full.
+                NonZeroUsize::new(jobs.place_count()).unwrap_or(NonZeroUsize::MIN),
             ),
             pool: TaskPool::new(
                 per_place(

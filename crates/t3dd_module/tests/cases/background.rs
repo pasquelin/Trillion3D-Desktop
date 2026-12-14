@@ -1278,3 +1278,42 @@ fn background_cancel_by_command_gives_cancelled() -> Outcome {
     assert!(end_of_test(host, &mut ctx, scheduler, &[&CANCELLED_SEEN]));
     Ok(())
 }
+
+static SPENT_SEEN: Seen = Seen::new();
+static SPENT: Poster = Poster {
+    seen: &SPENT_SEEN,
+    at_prepare: AtPrepare::Nothing,
+};
+static P_SPENT: PresentModule = present("bg_spent", &[], &SPENT);
+
+/// An end handed in a lot whose share runs out right after: the `serve` that follows a handed
+/// end comes at the next lot, never lost with the share (faute posée : the share spent after an
+/// end asks the ends again alone; the next lot finds none and skips the `serve`).
+#[test]
+fn a_serve_after_an_end_handed_survives_a_spent_share() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_SPENT], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    assert!(rest(&mut host, &mut ctx));
+    let opener = SPENT_SEEN.opener.take()?;
+    opener.spawn_background(Box::new(Sum::of(3)), indivisible())?;
+    assert!(until(|| ended(&commands, "bg_spent") == 1));
+    serve_in(&mut host, &mut ctx, SPENT_LOT);
+    assert_eq!(SPENT_SEEN.handed(), 1, "the end is handed in the spent lot");
+    assert_eq!(SPENT_SEEN.served.load(Ordering::Acquire), 0);
+    assert!(host.board().pending(), "the next lot is asked");
+    serve(&mut host, &mut ctx);
+    assert_eq!(
+        SPENT_SEEN.served.load(Ordering::Acquire),
+        1,
+        "the serve after the end came at the next lot"
+    );
+    drop((opener, commands));
+    assert!(end_of_test(host, &mut ctx, scheduler, &[&SPENT_SEEN]));
+    Ok(())
+}

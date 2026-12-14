@@ -181,6 +181,9 @@ struct Hosted {
     due: Option<Nanos>,
     /// The life whose due given already passed was said in the journal: once per life.
     past_due_said: u32,
+    /// A life that ended whose works of the background left a case a list or a cancel held: its
+    /// end is tried again at the next pass (`core.md` amendment 88 point 3).
+    works_left: Option<u32>,
 }
 
 /// What the host took of the request of one place of the reserve: the use of the place, the word
@@ -407,6 +410,7 @@ impl ModuleHost {
                 offer_list: None,
                 due: None,
                 past_due_said: 0,
+                works_left: None,
             });
         }
         check_names(&modules)?;

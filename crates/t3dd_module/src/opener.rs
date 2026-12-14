@@ -395,6 +395,10 @@ impl ModuleOpener {
                 },
             ),
             &look,
+            (
+                || self.board.background_closed(),
+                |ended| self.board.drop_end(module, ended),
+            ),
         );
         match posted {
             Ok(()) => Ok(ticket),

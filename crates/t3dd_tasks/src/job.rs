@@ -1045,6 +1045,15 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     // workers, while one lives, until the job passes its budget on them, or its overruns send it
     // to the service (amendment 42 point 5 (e), (f), amendment 51), by the rule of the tasks posted
     // `TaskTraits::waited`.
+    // Without a worker of service, an indivisible step goes to its own shelf whatever its
+    // priority: the shelves of the waited steps are an attached participant's during a run too
+    // (`core.md` amendment 88 point 1).
+    if !command
+        && held.indivisible.load(Ordering::Relaxed)
+        && shared.family_size(Family::Service) == 0
+    {
+        return Shelf::Indivisible;
+    }
     if priority == JobPriority::Interactive
         && !held.demoted.load(Ordering::Relaxed)
         && let Some(shelf) = waited_shelf(shared, held.blocking.load(Ordering::Relaxed))

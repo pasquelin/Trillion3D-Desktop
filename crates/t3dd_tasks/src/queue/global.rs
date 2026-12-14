@@ -114,13 +114,23 @@ pub(crate) struct GlobalQueues {
 }
 
 impl GlobalQueues {
-    /// Shelves of `slots` slots each, but the two shelves of the waited steps and the shelf of
-    /// the indivisible steps, of `waited_slots` each (the places of the table of the jobs: one
-    /// token per place at a time); all reserved now.
-    pub(crate) fn new(slots: NonZeroUsize, waited_slots: NonZeroUsize) -> Self {
+    /// Shelves of `slots` slots each, but the two shelves of the waited steps, of `waited_slots`
+    /// each, and the shelf of the indivisible steps, of `indivisible_slots` — the places of the
+    /// table of the jobs: one token per place at a time —; all reserved now.
+    pub(crate) fn new(
+        slots: NonZeroUsize,
+        waited_slots: NonZeroUsize,
+        indivisible_slots: NonZeroUsize,
+    ) -> Self {
         Self {
             shelves: core::array::from_fn(|at| {
-                BoundedQueue::new(if at >= WAITED_AT { waited_slots } else { slots })
+                BoundedQueue::new(if at == INDIVISIBLE_AT {
+                    indivisible_slots
+                } else if at >= WAITED_AT {
+                    waited_slots
+                } else {
+                    slots
+                })
             }),
         }
     }
@@ -166,7 +176,7 @@ mod tests {
 
     #[test]
     fn shelves_are_apart_and_bounded() {
-        let queues = GlobalQueues::new(NonZeroUsize::MIN, NonZeroUsize::MIN);
+        let queues = GlobalQueues::new(NonZeroUsize::MIN, NonZeroUsize::MIN, NonZeroUsize::MIN);
         assert_eq!(queues.capacity(), 1);
         let shelves = [
             Shelf::Band(Band::Urgent),
@@ -204,7 +214,7 @@ mod tests {
     #[test]
     fn the_waited_shelves_have_their_own_capacity() {
         let two = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
-        let queues = GlobalQueues::new(NonZeroUsize::MIN, two);
+        let queues = GlobalQueues::new(NonZeroUsize::MIN, two, two);
         for shelf in [Shelf::Waited, Shelf::WaitedUncapped, Shelf::Indivisible] {
             assert_eq!(queues.push(shelf, TaskRef::pooled(1)), Ok(()));
             assert_eq!(queues.push(shelf, TaskRef::pooled(2)), Ok(()));

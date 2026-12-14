@@ -147,7 +147,7 @@ enum Fault {
     FallPushedTwice,
     /// BF6: the pusher of an end does not read the close of the host.
     CloseNotRead,
-    /// BF7: the walk of the end of a life passes a case a list holds.
+    /// BF7: the walk of the end of a life passes a case a list holds, never tried again.
     HeldCasePassed,
 }
 
@@ -251,6 +251,7 @@ fn post(
             },
             (lives, cancel),
             module,
+            (|| false, drop),
         )
         .ok()
         .map(|()| ticket)
@@ -333,8 +334,10 @@ fn a_cancel_crosses_the_done(fault: Fault) {
     });
 }
 
-/// B3: the life ends while a post runs: once both are done, the job posted is cancelled — by
-/// the walk of the end of the life, or by the post that read the life again.
+/// B3: the life ends while a post runs — the window where the walk finds the case free, or its
+/// word `posting` at 0, then a post takes the lock — : once both are done and the next pass has
+/// tried again what the walk left, the job posted is cancelled — by the walk, or by the post that
+/// read the life again. The walk never waits.
 fn the_end_of_a_life_crosses_a_post(fault: Fault) {
     checker().check(move || {
         let module = Arc::new(Module::new(true));
@@ -349,12 +352,16 @@ fn the_end_of_a_life_crosses_a_post(fault: Fault) {
             thread::spawn(move || {
                 module.alive.store(0, Ordering::SeqCst);
                 loom::sync::atomic::fence(Ordering::SeqCst);
-                shelf.end_life(1, |job| cancelled.store(job, Ordering::SeqCst), drop);
+                shelf.end_life(1, |job| cancelled.store(job, Ordering::SeqCst), drop)
             })
         };
         // The post reads the life first: a life ended already posts nothing.
         let posted = module.lives() && post(&shelf, &module, fault, &cancelled).is_some();
-        let _ = ender.join();
+        let left = ender.join().unwrap_or(false);
+        if left {
+            // The next pass.
+            shelf.end_life(1, |job| cancelled.store(job, Ordering::SeqCst), drop);
+        }
         let held = shelf.counts().0 > 0;
         if posted || held {
             assert_eq!(
@@ -405,6 +412,7 @@ fn a_post_holds_its_case_against_the_take(fault: Fault) {
             },
             (|| module.lives(), drop),
             &*module,
+            (|| false, drop),
         );
         assert!(posted.is_ok(), "the post of the game is taken");
         if let Some(s3) = s3 {
@@ -464,6 +472,7 @@ fn a_work_falls_during_its_post(ok: bool, fault: Fault) {
             },
             (|| module.lives(), drop),
             &*module,
+            (|| false, drop),
         );
         if let Some(fall) = fall {
             let _ = fall.join();
@@ -526,9 +535,10 @@ fn the_drain_crosses_an_end_pushed() {
         };
         module.alive.store(0, Ordering::SeqCst);
         loom::sync::atomic::fence(Ordering::SeqCst);
-        shelf.end_life(1, drop, |_| {
+        let left = shelf.end_life(1, drop, |_| {
             dropped.fetch_add(1, Ordering::SeqCst);
         });
+        assert!(!left, "nothing holds a case here");
         let _ = pusher.join();
         // The next life runs: its first pass gives back what the drain did not see.
         module.alive.store(2, Ordering::SeqCst);
@@ -540,8 +550,8 @@ fn the_drain_crosses_an_end_pushed() {
     });
 }
 
-/// B8: a list holds the case of a work of the life while the life ends: the walk waits for the
-/// list, the time of its copy, and cancels the work.
+/// B8: a list holds the case of a work of the life while the life ends: the walk, which never
+/// waits, leaves the case to the next pass, which cancels the work.
 fn a_list_crosses_the_end_of_a_life(fault: Fault) {
     checker().check(move || {
         let module = Arc::new(Module::new(true));
@@ -568,10 +578,15 @@ fn a_list_crosses_the_end_of_a_life(fault: Fault) {
             if let Some(Some(job)) = job {
                 cancelled.store(job, Ordering::SeqCst);
             }
+            let _ = lister.join();
         } else {
-            shelf.end_life(1, |job| cancelled.store(job, Ordering::SeqCst), drop);
+            let left = shelf.end_life(1, |job| cancelled.store(job, Ordering::SeqCst), drop);
+            let _ = lister.join();
+            if left {
+                // The next pass.
+                shelf.end_life(1, |job| cancelled.store(job, Ordering::SeqCst), drop);
+            }
         }
-        let _ = lister.join();
         assert_eq!(
             cancelled.load(Ordering::SeqCst),
             JOB,
