@@ -2746,6 +2746,7 @@ impl Running {
         self.follow_settings_view();
         self.follow_text_values();
         self.follow_navigation();
+        self.follow_calibrator_settings();
         self.follow_look_values();
         self.follow_readout_and_full_screen();
         self.follow_history_and_rate();
@@ -2892,6 +2893,19 @@ impl Running {
             picker.pane.stale = true;
         }
         self.text_laid_again();
+    }
+
+    /// The calibrator follows its settings (`editor.calibrator.*`) when one changed: drawn again at
+    /// once if it is in front.
+    fn follow_calibrator_settings(&mut self) {
+        let followed = &self.session.settings.followed().calibrator;
+        if self
+            .inputs
+            .calibrator
+            .follow_settings(followed.now(), followed.version())
+        {
+            self.stale_calibrator(false);
+        }
     }
 
     /// The list « Speed » of the bar of the view follows its settings
@@ -3593,18 +3607,6 @@ impl Running {
         let share = self.inputs.look.panes.1;
         let kept = &self.session.editor.kept().calibrator;
         let mut changed = self.inputs.calibrator.follow(kept, self.language, share);
-        // The share of a column of its list, as the setting stands.
-        let column_share = self
-            .session
-            .settings
-            .followed()
-            .calibrator
-            .now()
-            .list_column_share;
-        if self.inputs.calibrator.column_share != column_share {
-            self.inputs.calibrator.column_share = column_share;
-            changed = true;
-        }
         // The details show the test scene of the view chosen, and that alone: drawn again when it
         // changes, not at each step of a boundary dragged.
         let mut details = false;

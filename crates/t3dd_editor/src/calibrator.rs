@@ -762,6 +762,8 @@ pub(crate) struct CalibratorShown {
     /// The share of the width of its list each column but the name takes
     /// (`editor.calibrator.list_column_share`).
     pub(crate) column_share: f64,
+    /// The version of the settings of the calibrator it last took ([`Self::follow_settings`]).
+    settings_version: Option<u64>,
 }
 
 /// What the calibrator measured of its words, kept until the language or the look changes: the
@@ -796,7 +798,25 @@ impl CalibratorShown {
             waiting: None,
             waiting_words: String::new(),
             column_share: crate::settings::CalibratorSettings::default().list_column_share,
+            settings_version: None,
         }
+    }
+
+    /// Takes the settings of the calibrator `settings`, at `version`, if that version is not the
+    /// one it took last: a setting changed applies at once, and nothing is read again while none
+    /// changes. Whether what it shows changed.
+    pub(crate) fn follow_settings(
+        &mut self,
+        settings: &crate::settings::CalibratorSettings,
+        version: u64,
+    ) -> bool {
+        if self.settings_version == Some(version) {
+            return false;
+        }
+        self.settings_version = Some(version);
+        let changed = self.column_share != settings.list_column_share;
+        self.column_share = settings.list_column_share;
+        changed
     }
 
     /// The bubble of the layout under the pointer in the run at `rect`, and where it lies.
@@ -1154,9 +1174,15 @@ fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
             wrap: false,
         };
         let (button, _) = ActionLine::button_at(paint.text, &look, row, words.action);
-        let hit = Hit::Act(Action::CalibratorToPane(first));
+        // Greyed while the four panes are taken, its bubble saying why; its command refuses too.
+        let full = kept.room_for(Some(Place::Pane)).is_err();
+        let hit = if full {
+            Hit::Refused(Label::PanesTakenHint)
+        } else {
+            Hit::Act(Action::CalibratorToPane(first))
+        };
         let over = paint.ui.look(hit) != crate::ui::Look::Resting;
-        ActionLine::lit(over).draw(paint.canvas, (paint.text, &look), row, &words);
+        ActionLine::lit(over, full).draw(paint.canvas, (paint.text, &look), row, &words);
         paint.note(button, hit);
     }
     paint.inputs.calibrator.layouts.draw(

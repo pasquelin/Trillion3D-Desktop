@@ -555,10 +555,9 @@ fn the_details_describe_the_test_scene_chosen() {
         french.contains(Label::FamilyShadows.text(Language::French)),
         "{french}"
     );
-    let place = SCENES
-        .iter()
-        .position(|scene| scene.name == "shadows")
-        .unwrap_or(SCENE_COUNT);
+    let Some(place) = SCENES.iter().position(|scene| scene.name == "shadows") else {
+        panic!("the test scene shadows is in the catalogue");
+    };
     let [shows, right, measures] = crate::sample_data::scene_words(place, Language::French);
     for sentence in [shows, right, measures] {
         assert!(french.contains(sentence), "{french} says {sentence}");
@@ -580,7 +579,13 @@ fn every_test_scene_says_its_sentences_in_every_language() {
                 scene.name
             );
             if language != Language::English {
-                assert_ne!(words[0], english[0], "{} in {language:?}", scene.name);
+                for (sentence, (said, theirs)) in words.iter().zip(english).enumerate() {
+                    assert_ne!(
+                        *said, theirs,
+                        "{} in {language:?}, sentence {sentence}: left in English",
+                        scene.name
+                    );
+                }
             }
         }
     }
@@ -922,4 +927,47 @@ fn the_views_waiting_for_their_window_are_said_and_brought_back_to_a_pane() {
     );
     painted(&mut inputs, &mut ui, &session);
     assert_eq!(ui.rect_of(back), None, "the line gone");
+    // Five views: the fifth waits, the four panes taken; its button greyed, its bubble saying why.
+    let fifth = ["scale-core", "shadows", "reflections", "transparency"]
+        .map(|name| open((&mut host, &mut session), name, None))[3];
+    painted(&mut inputs, &mut ui, &session);
+    assert!(
+        session
+            .editor
+            .kept()
+            .calibrator
+            .view(fifth)
+            .is_some_and(|kept| kept.apart),
+        "the fifth apart"
+    );
+    assert_eq!(
+        ui.rect_of(Hit::Act(Action::CalibratorToPane(fifth))),
+        None,
+        "greyed: plays nothing"
+    );
+    assert!(
+        ui.rect_of(Hit::Refused(Label::PanesTakenHint)).is_some(),
+        "noted with why"
+    );
+}
+
+/// The fault: a change of `editor.calibrator.list_column_share` that waits for the next command
+/// to show. Each version of the settings is taken once, at once; the same version reads nothing.
+#[test]
+fn a_change_of_the_settings_of_the_calibrator_applies_at_once() {
+    let mut shown = CalibratorShown::new();
+    let mut settings = crate::settings::CalibratorSettings::default();
+    assert!(
+        !shown.follow_settings(&settings, 1),
+        "the defaults, nothing moved"
+    );
+    settings.list_column_share = 0.3;
+    assert!(shown.follow_settings(&settings, 2), "a new version, taken");
+    assert!((shown.column_share - 0.3).abs() < f64::EPSILON);
+    settings.list_column_share = 0.4;
+    assert!(
+        !shown.follow_settings(&settings, 2),
+        "the same version, not read again"
+    );
+    assert!((shown.column_share - 0.3).abs() < f64::EPSILON);
 }

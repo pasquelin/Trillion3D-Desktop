@@ -17,6 +17,13 @@ const BOUND: Duration = Duration::from_secs(20);
 /// Fixed (structure): the bytes of what a program said quoted at most, as the setting's default.
 const SAID: usize = 600;
 
+/// Fixed (structure): the launches and stops timed by the test of the waits, an odd count whose
+/// median a stall of one cannot move.
+const WAIT_RUNS: usize = 5;
+
+/// Fixed (format): the file a program of the test writes in its folder of launch once it runs.
+const RUNNING: &str = "running";
+
 /// Fixed (structure): the pause between two looks of such a wait.
 const PAUSE: Duration = Duration::from_millis(5);
 
@@ -297,31 +304,56 @@ fn no_child_outlives_the_editor() {
 #[test]
 fn the_editor_never_waits_on_a_child() {
     let folder = TestFolder::new("calibrator-wait");
-    let program = script(folder.path(), "long", "exec sleep 30");
+    // The program says it runs (a file of its own in its folder of launch), then lasts.
+    let program = script(
+        folder.path(),
+        "long",
+        &format!("echo $$ > \"$2/{RUNNING}\"\nexec sleep 30"),
+    );
     let (mut children, _) = children(program, folder.path());
     // The bound: one image of the editor, at the rate it assumes of a screen that says none.
     let period = Duration::from_secs_f32(
         crate::presenter::period_at(crate::settings::PresentSettings::default().assumed_rate_hz)
             / 1000.0,
     );
-    let started = std::time::Instant::now();
-    assert_eq!(
-        children.launch((1, 1), (BackendChoice::Reference, SAID), pane()),
-        Ok(())
-    );
-    let launched = started.elapsed();
+    // Each time a launch and a stop of a program that runs, timed apart; the median of the
+    // launches and of the stops held to an image: a machine under load that stalls one of them
+    // does not fail it, an editor that waits for its program (30 s) fails every time.
+    let mut launches = [Duration::ZERO; WAIT_RUNS];
+    let mut stops = [Duration::ZERO; WAIT_RUNS];
+    for (run, (launched, stopped)) in launches.iter_mut().zip(&mut stops).enumerate() {
+        let view = u32::try_from(run).unwrap_or(u32::MAX);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            children.launch((view, 1), (BackendChoice::Reference, SAID), pane()),
+            Ok(())
+        );
+        *launched = started.elapsed();
+        let running = folder
+            .path()
+            .join("images")
+            .join(format!("{view}-1"))
+            .join(RUNNING);
+        let ran = until_within(BOUND, PAUSE, &mut || running.exists());
+        assert!(ran, "the program {view} started");
+        children.take(|_| {});
+        // Stopped while it runs: the lock and the kill, never a wait for its end.
+        let started = std::time::Instant::now();
+        children.stop_where(|stopping| stopping == view);
+        *stopped = started.elapsed();
+    }
+    launches.sort_unstable();
+    stops.sort_unstable();
+    let (launched, stopped) = (launches[WAIT_RUNS / 2], stops[WAIT_RUNS / 2]);
     assert!(
         launched < period,
-        "launched in {launched:?}, more than an image ({period:?}): its thread made off the loop"
+        "launched in {launched:?} (median of {launches:?}), more than an image ({period:?}): \
+         its thread made off the loop"
     );
-    children.take(|_| {});
-    // Stopped while it runs: the lock and the kill, never a wait for its end.
-    let started = std::time::Instant::now();
-    children.stop_where(|view| view == 1);
-    let stopped = started.elapsed();
     assert!(
         stopped < period,
-        "stopped in {stopped:?}, more than an image ({period:?}): never waited for its end"
+        "stopped in {stopped:?} (median of {stops:?}), more than an image ({period:?}): never \
+         waited for its end"
     );
     // A large image decoded and scaled on its thread: the loop only takes the pane.
     let file = folder.path().join("large.png");
@@ -466,4 +498,15 @@ fn the_words_a_program_said_are_read_past_the_blanks_at_its_end() {
         panic!("the blanks of the test are written: {error}");
     }
     assert_eq!(said_tail(&path, SAID), "");
+}
+
+/// The fault: a program that ended in failure saying nothing, quoted with a colon and nothing
+/// after it. Its status alone; what it said after its status, when it said something.
+#[test]
+fn a_program_that_said_nothing_is_quoted_by_its_status_alone() {
+    assert_eq!(ended_words(&"exit status: 1", ""), "exit status: 1");
+    assert_eq!(
+        ended_words(&"exit status: 1", "the device would not open"),
+        "exit status: 1: the device would not open"
+    );
 }

@@ -405,9 +405,9 @@ impl Waited {
                 }),
             Some(Ok(status)) => Err(Failure::new(
                 Failed::Ended,
-                format_args!(
-                    "{status}: {}",
-                    said_tail(&self.folder.join(SAID_FILE), self.said_bytes)
+                ended_words(
+                    &status,
+                    &said_tail(&self.folder.join(SAID_FILE), self.said_bytes),
                 ),
             )),
             Some(Err(error)) => Err(Failure::new(Failed::EndUnread, error)),
@@ -459,6 +459,16 @@ impl Waited {
         }
         *held = Some(child);
         Ok(Some(output))
+    }
+}
+
+/// What a program that ended with `status` said: its status, and the end of what it said, `tail`,
+/// after it when it said something.
+fn ended_words(status: &dyn std::fmt::Display, tail: &str) -> String {
+    if tail.is_empty() {
+        status.to_string()
+    } else {
+        format!("{status}: {tail}")
     }
 }
 
