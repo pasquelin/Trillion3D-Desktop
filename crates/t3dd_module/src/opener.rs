@@ -364,7 +364,7 @@ impl ModuleOpener {
         let module = self.life.module;
         if !self.lives() {
             drop_caught(&self.board.counts, module, work);
-            return Err(revoked(module));
+            return Err(revoked(module, POSTS_BACKGROUND));
         }
         let reserved = self
             .board
@@ -412,7 +412,7 @@ impl ModuleOpener {
                     module = module.0
                 ),
             )),
-            Err(PostRefused::LifeEnded) => Err(revoked(module)),
+            Err(PostRefused::LifeEnded) => Err(revoked(module, POSTS_BACKGROUND)),
         }
     }
 
@@ -437,12 +437,14 @@ impl ModuleOpener {
     /// life of the handle ended.
     pub fn loading_hold(&self) -> Result<LoadingHold, EngineError> {
         let module = self.life.module;
-        let Some(entry) = self.board.entries.get(self.place) else {
-            return Err(ended(module));
+        let Some(entry) = self
+            .board
+            .entries
+            .get(self.place)
+            .filter(|entry| entry.lives(self.life.instance))
+        else {
+            return Err(revoked(module, TAKES_LOADING));
         };
-        if !self.lives() {
-            return Err(ended(module));
-        }
         let base = self.board.loading.draw_rank();
         if !entry.loading.take(self.life.instance, base) {
             return Err(hold_twice(module));
@@ -450,7 +452,7 @@ impl ModuleOpener {
         let hold = LoadingHold::new(Arc::clone(&self.board), self.place, self.life.instance);
         // A life that ended meanwhile: the hold drops, and holds nothing.
         if !self.lives() {
-            return Err(ended(module));
+            return Err(revoked(module, TAKES_LOADING));
         }
         self.board.loading_moved();
         Ok(hold)
@@ -479,12 +481,13 @@ impl ModuleOpener {
             .depots
             .iter()
             .enumerate()
+            .filter(|(_, depot)| depot.name == name)
             .find_map(|(at, depot)| {
                 let poster = depot
                     .posters
                     .iter()
                     .position(|&place| place == self.place)?;
-                (depot.name == name).then_some((at, poster))
+                Some((at, poster))
             });
         let (depot, poster) =
             found.ok_or_else(|| undeclared(self.life.module, name, "posts in"))?;
@@ -530,33 +533,28 @@ impl ModuleOpener {
         kind: t3dd_tasks::WindowKind,
     ) -> Result<u64, EngineError> {
         if !self.lives() {
-            return Err(ended(self.life.module));
+            return Err(revoked(self.life.module, TAKES_LOADING));
         }
         self.board.open_loading(reason, kind)
     }
 }
 
-/// The refusal of a handle whose life ended: `task.owner_revoked`.
-fn ended(module: ModuleName) -> EngineError {
+/// The refusal of a life of `module` that ended, used to `what`: `task.owner_revoked`.
+fn revoked(module: ModuleName, what: &str) -> EngineError {
     EngineError::new(
         TaskError::OwnerRevoked.code(),
         t3dd_base::message!(
-            "the life of the module {module} ended: it takes nothing of the window of loading",
-            module = module.0
+            "the life of the module {module} ended: it {what}",
+            module = module.0,
+            what = what
         ),
     )
 }
 
-/// The refusal of a post by a life of `module` that ended: `task.owner_revoked`.
-fn revoked(module: ModuleName) -> EngineError {
-    EngineError::new(
-        TaskError::OwnerRevoked.code(),
-        t3dd_base::message!(
-            "the life of the module {module} that posts the work of the background ended",
-            module = module.0
-        ),
-    )
-}
+/// What a life that ended no longer posts.
+const POSTS_BACKGROUND: &str = "posts no work of the background";
+/// What a life that ended no longer takes.
+const TAKES_LOADING: &str = "takes nothing of the window of loading";
 
 /// The refusal of a post by `module`, every case of its shelf taken: `module.background_busy`.
 fn busy(module: ModuleName) -> EngineError {

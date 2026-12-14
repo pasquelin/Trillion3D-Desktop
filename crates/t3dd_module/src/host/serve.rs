@@ -36,7 +36,7 @@ use crate::commands::ChangeSaid;
 use crate::commands::Ends;
 use crate::contract::{RunningModule, ServiceContext};
 use crate::declarations::ModuleDeclarations;
-use crate::depot::DEFAULT_LOADING_DEPOT_SLOTS;
+use crate::depot::{DEFAULT_LOADING_DEPOT_SLOTS, DEFAULT_LOADING_DEPOT_SLOTS_NZ};
 use crate::loading::{LoadingHeld, names as loading_names};
 use crate::offer::OfferPlace;
 use crate::opener::ModuleOpener;
@@ -717,11 +717,7 @@ impl ModuleHost {
         let threads_wait = !self.waiting.is_empty();
         // A due held, or a look at a switch-on that waits: the clock is read once, here, and
         // that reading is the instant of the pass; none held, no clock is read at rest.
-        let entered = self
-            .nearest_due
-            .or(self.wait_due)
-            .or(self.loading.late_due)
-            .map(|_| self.clock.now());
+        let entered = self.service_due().map(|_| self.clock.now());
         let due_passed = self
             .nearest_due
             .zip(entered)
@@ -3031,9 +3027,10 @@ impl ModuleHost {
     /// it before one of its posters is asked again, by its service.
     fn loading_may_close(&self, open_rank: u64) -> bool {
         let entries = &self.board.entries;
-        if entries.iter().any(|entry| {
-            entry.loading.holds(entry.living()) && entry.loading.done_rank(open_rank).is_none()
-        }) {
+        if entries
+            .iter()
+            .any(|entry| entry.holds_loading() && entry.loading.done_rank(open_rank).is_none())
+        {
             return false;
         }
         if let Some((taker, living)) = self.takers_too_early(open_rank).next() {
@@ -3061,7 +3058,7 @@ impl ModuleHost {
                 .iter()
                 .any(|&poster| {
                     entries.get(poster).is_some_and(|poster| {
-                        poster.loading.holds(poster.living())
+                        poster.holds_loading()
                             && poster
                                 .loading
                                 .done_rank(open_rank)
@@ -3090,7 +3087,7 @@ impl ModuleHost {
             .iter()
             .enumerate()
             .filter(|(place, entry)| {
-                entry.loading.holds(entry.living())
+                entry.holds_loading()
                     && (entry.loading.done_rank(open_rank).is_none() || early.contains(place))
             })
             .map(|(_, entry)| LoadingHeld {
@@ -3130,14 +3127,10 @@ impl ModuleHost {
                 slots = *value;
             }
         }
-        let slots = [slots, u64::from(DEFAULT_LOADING_DEPOT_SLOTS)]
-            .into_iter()
-            .find_map(|slots| {
-                usize::try_from(slots)
-                    .ok()
-                    .and_then(core::num::NonZeroUsize::new)
-            })
-            .unwrap_or(core::num::NonZeroUsize::MIN);
+        let slots = usize::try_from(slots)
+            .ok()
+            .and_then(core::num::NonZeroUsize::new)
+            .unwrap_or(DEFAULT_LOADING_DEPOT_SLOTS_NZ);
         self.board.start_taking(place, instance, slots);
     }
 }

@@ -438,14 +438,9 @@ impl LoadingWatch {
     /// The last window the module `module` said done; `None` when it holds nothing, or said no
     /// window done yet.
     pub fn hold_done(&self, module: ModuleName) -> Option<u64> {
-        let entry = self
-            .board
-            .entries
-            .iter()
-            .find(|entry| entry.name == module)?;
+        let entry = self.board.entries.get(self.board.place_of(module.0)?)?;
         entry
-            .loading
-            .holds(entry.living())
+            .holds_loading()
             .then(|| entry.loading.done_epoch())
             .flatten()
     }

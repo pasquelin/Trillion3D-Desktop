@@ -25,6 +25,13 @@ use crate::host::{ModuleBoard, drop_caught};
 /// Setting default (module.loading_depot_slots): one shape compiled per output and per variant
 /// kept, a few tens per loading, with a margin of ten.
 pub const DEFAULT_LOADING_DEPOT_SLOTS: u32 = 256;
+/// The default of module.loading_depot_slots as a count of places, when the registry is not
+/// lent or gives a value no place count holds.
+pub(crate) const DEFAULT_LOADING_DEPOT_SLOTS_NZ: NonZeroUsize =
+    match NonZeroUsize::new(DEFAULT_LOADING_DEPOT_SLOTS as usize) {
+        Some(slots) => slots,
+        None => NonZeroUsize::MIN,
+    };
 /// Setting bound (module.loading_depot_slots): the fewest places a depot holds.
 pub const LOADING_DEPOT_SLOTS_LEAST: u32 = 16;
 /// Setting bound (module.loading_depot_slots): the most places a depot holds.
@@ -209,14 +216,10 @@ impl LoadingDepot {
             return Err(DepotFull(value));
         };
         let life = depot.taker_life();
-        let (Some(queue), Some(taker)) = (depot.queue(), depot.taker) else {
+        let (Some(queue), Some(taker), true) = (depot.queue(), depot.taker, life != 0) else {
             depot.full.fetch_add(1, Ordering::Relaxed);
             return Err(DepotFull(value));
         };
-        if life == 0 {
-            depot.full.fetch_add(1, Ordering::Relaxed);
-            return Err(DepotFull(value));
-        }
         let posted = match queue.push((life, value)) {
             Ok(()) => Ok(()),
             Err((_, value)) => {
@@ -313,10 +316,8 @@ impl LoadingDepotIntake {
     fn wake_full_posters(&self, depot: &Depot) {
         depot.any_full.store(false, Ordering::SeqCst);
         for (flag, &place) in depot.found_full.iter().zip(depot.posters.iter()) {
-            if flag.swap(false, Ordering::SeqCst)
-                && let Some(entry) = self.board.entries.get(place)
-            {
-                self.board.request_service(place, entry.living());
+            if flag.swap(false, Ordering::SeqCst) {
+                self.board.request_living_service(place);
             }
         }
     }

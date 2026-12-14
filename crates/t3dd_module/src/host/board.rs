@@ -360,6 +360,11 @@ impl BoardEntry {
         self.alive.load(Ordering::Acquire)
     }
 
+    /// Whether its living life holds the window of loading.
+    pub(crate) fn holds_loading(&self) -> bool {
+        self.loading.holds(self.living())
+    }
+
     /// Whether the life `instance` is the living one: one atomic load.
     pub(crate) fn lives(&self, instance: u32) -> bool {
         instance != 0 && self.living() == instance
@@ -1208,6 +1213,13 @@ impl ModuleBoard {
         self.request_flags(place, instance, (true, false));
     }
 
+    /// Asks the service of whatever life lives at `place`: nothing when none does.
+    pub(crate) fn request_living_service(&self, place: usize) {
+        if let Some(entry) = self.entries.get(place) {
+            self.request_service(place, entry.living());
+        }
+    }
+
     /// Says that ends of the works of the background of the life `instance` of the module at
     /// `place` wait: its flag of ends raised and the conductor woken, as a request of service does
     /// (`request_service`); nothing for a life that ended.
@@ -1989,7 +2001,7 @@ impl ModuleBoard {
         let holds = self
             .entries
             .iter()
-            .filter(|entry| entry.loading.holds(entry.living()))
+            .filter(|entry| entry.holds_loading())
             .map(|entry| LoadingHoldRow {
                 module: entry.name,
                 done: entry.loading.done_epoch(),
@@ -2042,12 +2054,18 @@ impl ModuleBoard {
     /// Asks the service of the taker of each depot the module at `place` posts in, when it runs:
     /// at each `done` of that module, the takers that waited for it are woken.
     pub(crate) fn wake_takers_of(&self, place: usize) {
+        if self
+            .entries
+            .get(place)
+            .is_none_or(|entry| entry.declared.depots_posted.is_empty())
+        {
+            return;
+        }
         for depot in self.depots.iter() {
             if let Some(taker) = depot.taker
                 && depot.posters.contains(&place)
-                && let Some(entry) = self.entries.get(taker)
             {
-                self.request_service(taker, entry.living());
+                self.request_living_service(taker);
             }
         }
     }
@@ -2064,9 +2082,7 @@ impl ModuleBoard {
                     drop_caught(&self.counts, name, value);
                 });
                 for &poster in &depot.posters {
-                    if let Some(entry) = self.entries.get(poster) {
-                        self.request_service(poster, entry.living());
-                    }
+                    self.request_living_service(poster);
                 }
             }
         }
