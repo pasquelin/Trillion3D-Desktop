@@ -32,10 +32,8 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use bench_runner::BENCH_FOLDER;
+use bench_runner::{BENCH_FOLDER, EXIT_FAILED, EXIT_REFUSED, EXIT_USAGE};
 use conformity_check::toml_document::Document;
-
-use bench_runner::{EXIT_FAILED, EXIT_REFUSED, EXIT_USAGE};
 
 use crate::error::{Error, Result};
 use crate::process::{self, EndOfReading, Surroundings};

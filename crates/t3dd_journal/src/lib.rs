@@ -78,15 +78,10 @@ pub use writer::{
 #[doc(hidden)]
 pub use writer::{write_record, write_record_about};
 
-/// What `journal!` writes its values through, and joins the text of a record with its code by.
+/// What `journal!` writes its values through, and joins the text of a record with its code or
+/// its name by (`domain.reason: text`, the separator of an error said as text, at compile time).
 #[doc(hidden)]
-pub use t3dd_base::{EncodeArg, RawHandle, TickIndex, joined_text};
-
-// What stands between the code of a record and its text, `domain.reason: text`, the forms
-// `journal!(level, channel, code = CODE, "text")` and `line = NAME` write at compile time: the
-// one of an error said as text (`t3dd_base::CODE_SEPARATOR`).
-#[doc(hidden)]
-pub use t3dd_base::CODE_SEPARATOR;
+pub use t3dd_base::{CODE_SEPARATOR, EncodeArg, RawHandle, TickIndex, joined_text};
 
 /// Writes a record of the journal, from any thread:
 ///

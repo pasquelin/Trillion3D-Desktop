@@ -332,7 +332,8 @@ impl EngineError {
 
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{CODE_SEPARATOR}", self.code)?;
+        f.write_str(self.code.as_str())?;
+        f.write_str(CODE_SEPARATOR)?;
         self.message.write_text(&NoNames, f)?;
         if !self.field.is_empty() {
             write!(f, " (field {})", self.field)?;

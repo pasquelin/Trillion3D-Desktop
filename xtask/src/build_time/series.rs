@@ -771,10 +771,10 @@ mod tests {
                 .path()
                 .join(crate::workspace::DEFAULT_BUILD_FOLDER)
                 .join(
-                    Path::new(crate::build_time::DEFAULT_BUILD_SUBDIRECTORY)
-                        .components()
+                    crate::build_time::DEFAULT_BUILD_SUBDIRECTORY
+                        .split('/')
                         .next()
-                        .map_or(Path::new(""), |tool| tool.as_os_str().as_ref())
+                        .unwrap_or_default()
                 )
                 .exists()
         );

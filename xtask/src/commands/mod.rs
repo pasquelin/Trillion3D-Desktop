@@ -418,7 +418,7 @@ fn call_source() -> CallSource {
 /// The exit status of an envelope (docs/design/commandes.md §3.12.1).
 pub fn exit_status(envelope: &Envelope) -> u8 {
     match envelope.status {
-        Status::Done | Status::Unchanged => 0,
+        Status::Done | Status::Unchanged => exit_status::DONE,
         Status::Pending => exit_status::FAILED,
         Status::Failed => match envelope.error_code() {
             Some(code) if code == codes::INVALID_ARGUMENTS || code == codes::UNKNOWN_COMMAND => {
