@@ -56,7 +56,7 @@ impl Project {
         let project = Self {
             root: TestFolder::new("t3dd-settings-host"),
         };
-        let settings = project.folder().join("settings");
+        let settings = project.folder().join(t3dd_settings::SETTINGS_FOLDER);
         let made = user_folders(project.root())
             .map(|(_, folder)| folder)
             .into_iter()
@@ -67,7 +67,8 @@ impl Project {
             }
         }
         if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(settings.join("project.toml"), text)
+            && let Err(error) =
+                std::fs::write(project.folder().join(t3dd_settings::PROJECT_FILE), text)
         {
             panic!("the file of the project is written: {error}");
         }
@@ -459,7 +460,7 @@ fn project_file_checked_at_start() {
     assert!(!status.success(), "a file refused stops the start");
     assert!(lines.is_empty(), "nothing is served: {lines:?}");
     assert!(errors.contains("engine.file_refused"), "{errors}");
-    assert!(errors.contains("settings/project.toml"), "{errors}");
+    assert!(errors.contains(t3dd_settings::PROJECT_FILE), "{errors}");
     let read = Project::new(Some(
         "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 100\n",
     ));
@@ -512,7 +513,7 @@ fn stdout_holds_only_mcp_messages() {
     let (status, errors, lines) = host.finish();
     assert!(status.success(), "{errors}");
     assert!(
-        errors.contains("settings/project.toml"),
+        errors.contains(t3dd_settings::PROJECT_FILE),
         "the warning goes to the standard error: {errors}"
     );
     assert!(!lines.is_empty());

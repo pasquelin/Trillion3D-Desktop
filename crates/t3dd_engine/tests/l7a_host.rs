@@ -396,7 +396,7 @@ fn file_value_out_of_bounds_reported_with_its_range() {
         Err(error) => t3dd_engine::error_text(&error),
     };
     assert!(refused.contains("engine.file_refused"), "{refused}");
-    assert!(refused.contains("settings/project.toml"), "{refused}");
+    assert!(refused.contains(t3dd_settings::PROJECT_FILE), "{refused}");
     assert!(
         refused.contains(&NAME_MAX_BYTES_HIGHEST.to_string()),
         "the range is said: {refused}"
