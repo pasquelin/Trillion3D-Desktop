@@ -164,6 +164,39 @@ pub struct ShippedBuildSettings {
     pub target_dir: String,
 }
 
+/// The settings of `dev.test_shaders.generate` (docs/design/workspace.md, amendment 49, point 2).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.test_shaders_settings", version = 1, default)]
+#[settings(domain = "dev.test_shaders", group = none)]
+pub struct TestShadersSettings {
+    /// The sources of the test shaders, relative to the root of the repository: each a folder,
+    /// whose `.slang` files are read, or one `.slang` file. A path where nothing lies yet gives
+    /// no source.
+    #[reflect(length(1..=16), path)]
+    #[setting(default = SettingList::of(&[String::from("crates/t3dd_metal_bridge/tests/shaders")]),
+              machine = none,
+              origin = "reasoning: the one writing of the test shaders, those of the boundary of Metal, which its realization reads too (docs/design/gpu.md, amendment 62, line 8 (c); docs/design/workspace.md, amendment 49, point 2)",
+              sources = "project, session", writer = author)]
+    pub sources: SettingList<String>,
+
+    /// The folder of the sealed package, relative to the target directory Cargo gives and under
+    /// it: folder names only, never `..`, never absolute. `cargo clean` removes it with the
+    /// builds.
+    #[reflect(length(1..=PATH_MOST_BYTES), path)]
+    #[setting(default = String::from("t3dd-test-shaders"), machine = none,
+              origin = "reasoning: a folder of its own under the target directory, which follows CARGO_TARGET_DIR, --target-dir and build.target-dir and goes with cargo clean (docs/design/workspace.md, amendment 49, point 2)",
+              sources = "project, session", writer = author)]
+    pub target_dir: String,
+
+    /// The compiler of the shaders, `slangc`, by its path; empty: the variable `T3DD_SLANGC`,
+    /// then the first `slangc` of the `PATH`.
+    #[reflect(length(0..=PATH_MOST_BYTES), path)]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: each machine installs slangc where it likes; the variable, then the PATH, find it without a value (docs/design/workspace.md, amendment 49, point 2)",
+              sources = "project, session", writer = author)]
+    pub slangc: String,
+}
+
 /// The settings of `dev.crate_graph.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "dev.crate_graph_settings", version = 1, default)]
@@ -814,6 +847,7 @@ pub static SETS: &[&SettingSetDecl] = &[
     HardcodedSettings::DECL,
     SettingsCoverageSettings::DECL,
     ShippedBuildSettings::DECL,
+    TestShadersSettings::DECL,
     CrateGraphSettings::DECL,
     BuildTimeSettings::DECL,
     BenchSettings::DECL,

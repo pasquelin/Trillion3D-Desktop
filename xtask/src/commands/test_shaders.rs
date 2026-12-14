@@ -1,0 +1,269 @@
+//! `dev.test_shaders.generate`: the test shaders compiled, their table signed by the key of
+//! development of the machine, the package written under the target directory
+//! (`crate::test_shaders`; docs/design/workspace.md, amendment 49).
+
+use t3dd_command::{command_args, command_result, command_set};
+
+use crate::settings::{Session, TestShadersSettings};
+use crate::test_shaders::{Sealed, SealedArtifact};
+
+/// The arguments of `dev.test_shaders.generate`: whether to make the package again, and the
+/// session of its settings, for a trial by hand; the checks pass none.
+#[command_args]
+#[reflect(name = "dev.test_shaders_generate_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SealArgs {
+    /// Make the package again even when nothing changed.
+    pub force: bool,
+    /// The sources of the test shaders, relative to the root of the repository, each a folder
+    /// or a `.slang` file (the setting `dev.test_shaders.sources`): the value of the project, or
+    /// the default of the setting, when absent.
+    #[reflect(path)]
+    pub sources: Option<Vec<String>>,
+    /// The folder of the package under the target directory (the setting
+    /// `dev.test_shaders.target_dir`): the value of the project, or the default of the setting,
+    /// when absent.
+    #[reflect(path)]
+    pub target_dir: Option<String>,
+    /// The path of `slangc` (the setting `dev.test_shaders.slangc`): the value of the project, or
+    /// the default of the setting, when absent.
+    #[reflect(path)]
+    pub slangc: Option<String>,
+}
+
+impl SealArgs {
+    /// The values these arguments give the settings.
+    fn session(&self) -> Session {
+        let mut session = Session::new();
+        session.give(
+            TestShadersSettings::SOURCES,
+            self.sources.as_deref().map(t3dd_settings::SettingList::of),
+        );
+        session.give(TestShadersSettings::TARGET_DIR, self.target_dir.clone());
+        session.give(TestShadersSettings::SLANGC, self.slangc.clone());
+        session
+    }
+}
+
+/// One artifact of the package.
+#[command_result]
+#[reflect(name = "dev.test_shaders_artifact", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArtifactEntry {
+    /// Its source, relative to the root of the repository.
+    #[reflect(untrusted)]
+    pub source: String,
+    /// The bytes of its `metallib`.
+    #[reflect(unit = "bytes")]
+    pub bytes: u64,
+    /// The BLAKE3 hash of its `metallib`, in hexadecimal.
+    #[reflect(trusted)]
+    pub hash: String,
+}
+
+impl ArtifactEntry {
+    /// The entry of `artifact`.
+    fn of(artifact: SealedArtifact) -> Self {
+        Self {
+            source: artifact.source,
+            bytes: artifact.bytes,
+            hash: artifact.hash,
+        }
+    }
+}
+
+/// What `dev.test_shaders.generate` did.
+#[command_result]
+#[reflect(name = "dev.test_shaders_sealed", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SealResult {
+    /// Why nothing was compiled: `not_apple`, the system has no Metal; `no_slangc`, `slangc`
+    /// was not found. Absent when the package is made.
+    #[reflect(trusted)]
+    pub skipped: Option<String>,
+    /// The folder of the package, whole.
+    #[reflect(untrusted)]
+    pub package_dir: String,
+    /// The public key of development of the machine, 64 hexadecimal digits.
+    #[reflect(trusted)]
+    pub trust_key: String,
+    /// The path of `slangc` and its version, as `slangc -v` writes it; absent when it was not
+    /// run.
+    #[reflect(untrusted)]
+    pub slangc: Option<String>,
+    /// Whether the package was made again.
+    pub resealed: bool,
+    /// The artifacts, by source: none when there is no source yet.
+    pub artifacts: Vec<ArtifactEntry>,
+    /// The two lines `export` a launch of the tests by hand takes again.
+    #[reflect(untrusted)]
+    pub shell_exports: Vec<String>,
+}
+
+impl SealResult {
+    /// The result of `sealed`.
+    fn of(sealed: Sealed) -> Self {
+        let shell_exports = crate::test_shaders::shell_exports(&sealed);
+        Self {
+            skipped: sealed.skipped.map(|skipped| skipped.name().to_owned()),
+            package_dir: sealed.package_dir.to_string_lossy().into_owned(),
+            trust_key: sealed.trust_key,
+            slangc: sealed
+                .slangc
+                .map(|slangc| format!("{} {}", slangc.path.display(), slangc.version)),
+            resealed: sealed.resealed,
+            artifacts: sealed
+                .artifacts
+                .into_iter()
+                .map(ArtifactEntry::of)
+                .collect(),
+            shell_exports,
+        }
+    }
+}
+
+/// The command of the seal of the test shaders.
+#[command_set]
+pub mod commands {
+    use std::env;
+    use std::io::{self, Write};
+
+    use t3dd_command::{CommandError, ObserveCtx, PersistCtx, Plan};
+
+    use super::{SealArgs, SealResult};
+    use crate::commands::events::{self, topics};
+    use crate::commands::{command_error, start_root, surroundings};
+    use crate::settings::{self, PROJECT_FILE_INVALID, TestShadersSettings};
+    use crate::test_shaders::{self, SealError, SealRequest};
+    use crate::workspace::Workspace;
+
+    t3dd_base::error_code!(
+        /// `slangc` refused a source, or could not say its version: the message names the
+        /// source.
+        pub COMPILE_FAILED = "dev.test_shaders.compile_failed"
+    );
+    t3dd_base::error_code!(
+        /// The file of the key of development is unreadable, damaged, or its rights are wider
+        /// than its owner's; or it could not be made. Never taken back in silence.
+        pub KEY_UNREADABLE = "dev.test_shaders.key_unreadable"
+    );
+    t3dd_base::error_code!(
+        /// The package could not be written, or the target directory not read.
+        pub WRITE_FAILED = "dev.test_shaders.write_failed"
+    );
+
+    /// The settings and the folder of the package of `args`.
+    fn asked(
+        args: &SealArgs,
+    ) -> Result<(std::path::PathBuf, TestShadersSettings, Workspace), CommandError> {
+        let root = start_root()?;
+        let held: TestShadersSettings = settings::resolve(&root, &args.session())?.set();
+        let workspace =
+            Workspace::load(&root).map_err(|error| command_error(&error, WRITE_FAILED))?;
+        Ok((root, held, workspace))
+    }
+
+    /// Seal the test shaders: compile them, sign their table, write their package.
+    ///
+    /// The table is signed with the key of development of the machine; the package is written
+    /// under the target directory.
+    ///
+    /// Draws the key of development of the machine at its first call, kept in the folder of data
+    /// of the person (`t3dd/dev-shader-key/seed`, `0600` in a folder `0700`). On a system with
+    /// Metal and with `slangc` (the setting `dev.test_shaders.slangc`, then `T3DD_SLANGC`, then
+    /// the `PATH`), compiles each source of `dev.test_shaders.sources` with `slangc -target
+    /// metallib`, writes the table of their BLAKE3 hashes, signed, in the folder of
+    /// `dev.test_shaders.target_dir` under the target directory; made again only when a source,
+    /// the version of `slangc` or the key changed, or with `force`. Without Metal or without
+    /// `slangc` it compiles nothing and says why (`skipped`). Answers the public key and the
+    /// folder, and the two lines `export` that give them to the tests. Fails with
+    /// `dev.test_shaders.compile_failed` when `slangc` refuses a source,
+    /// `dev.test_shaders.key_unreadable` when the file of the key is unreadable, damaged or open
+    /// to others, `dev.test_shaders.write_failed` when the package cannot be written,
+    /// `dev.settings.project_file_invalid` when the project file does not read. Its event,
+    /// `dev.test_shaders.sealed`.
+    #[command(name = "dev.test_shaders.generate", effect = persist, phase = immediate,
+              scope = global, errors(COMPILE_FAILED, KEY_UNREADABLE, WRITE_FAILED, PROJECT_FILE_INVALID),
+              example(args = r#"{"force": false}"#))]
+    pub fn generate(args: &SealArgs, ctx: &mut PersistCtx<'_>) -> Result<SealResult, CommandError> {
+        let (root, held, workspace) = asked(args)?;
+        let around = surroundings();
+        let slangc = test_shaders::find_slangc(
+            &held.slangc,
+            env::var_os(test_shaders::SLANGC_VARIABLE),
+            env::var_os("PATH").as_deref(),
+        );
+        let request = SealRequest {
+            root: &root,
+            target_directory: &workspace.target_directory,
+            settings: &held,
+            slangc,
+            data_folder: around.data_folder.as_deref(),
+            metal: test_shaders::host_has_metal(),
+            force: args.force,
+        };
+        let sealed = test_shaders::seal(&request).map_err(|failure| match failure {
+            SealError::Compile(error) => command_error(&error, COMPILE_FAILED),
+            SealError::Key(error) => command_error(&error, KEY_UNREADABLE),
+            SealError::Write(error) => command_error(&error, WRITE_FAILED),
+        })?;
+        if sealed.skipped.is_none() && sealed.artifacts.is_empty() {
+            // Nothing can be done if the error stream itself is closed.
+            let _said = writeln!(
+                io::stderr(),
+                "dev.test_shaders.generate: no source of test shaders in {}: the package holds none",
+                settings::texts(&held.sources).join(", ")
+            )
+            .is_ok();
+        }
+        let [year, release, patch] = sealed
+            .slangc
+            .as_ref()
+            .map_or([0; test_shaders::VERSION_NUMBERS], |slangc| {
+                test_shaders::version_numbers(&slangc.version)
+            });
+        let site = ctx.site();
+        events::announce(
+            site.registry(),
+            site.invocation(),
+            &topics::TEST_SHADERS_SEALED,
+            [
+                events::word(sealed.artifacts.len()),
+                u64::from(sealed.resealed),
+                year,
+                release,
+                patch,
+            ],
+        );
+        Ok(SealResult::of(sealed))
+    }
+
+    /// What `dev.test_shaders.generate` would do.
+    #[plan]
+    pub fn generate_plan(args: &SealArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let (root, held, workspace) = asked(args)?;
+        let package = test_shaders::package_dir(&workspace.target_directory, &held)
+            .map_err(|error| command_error(&error, WRITE_FAILED))?;
+        let sources = test_shaders::sources_of(&root, &settings::texts(&held.sources))
+            .map_err(|error| command_error(&error, COMPILE_FAILED))?;
+        let shown: Vec<&str> = sources.iter().map(|source| source.shown.as_str()).collect();
+        let key = if test_shaders::key_exists(surroundings().data_folder.as_deref()) {
+            "the key of development of the machine exists"
+        } else {
+            "the key of development of the machine would be drawn"
+        };
+        Ok(Plan {
+            summary: format!(
+                "would compile {} with slangc, on a system with Metal, into {}; {key}; writes \
+                 nothing now",
+                if shown.is_empty() {
+                    "no source (none yet)".to_owned()
+                } else {
+                    shown.join(", ")
+                },
+                package.display()
+            ),
+            ..Plan::default()
+        })
+    }
+}

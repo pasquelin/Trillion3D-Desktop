@@ -51,6 +51,12 @@ t3dd_collections = { path = "../crates/t3dd_collections" }
 # of a signature it refuses (docs/design/workspace.md, amendment 15).
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 
+# The seal of the test shaders (`dev.test_shaders.seal`, docs/design/workspace.md, amendment 49):
+# the key of development of the machine drawn by `getrandom` (the option `random`) and the table
+# signed with Ed25519; the BLAKE3 hashes of the artifacts and of the sources.
+ed25519-compact = { workspace = true, features = ["random"] }
+blake3 = { workspace = true }
+
 # The conformity check (`dev.conformity.check`), the generators of the crate map and of the
 # index of the specs, the lists of the maintainer, and the reader of TOML the checks of the
 # manifests share (docs/design/workspace.md, §15.7, §15.12).

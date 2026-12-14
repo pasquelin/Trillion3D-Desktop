@@ -96,6 +96,10 @@ raw-cpuid = "11.6.0"
 memory-stats = "1.2.0"
 getrandom = "0.4.3"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
+# The signature of the packages of shaders (docs/design/gpu.md §3.14, §10; docs/design/workspace.md,
+# amendment 49, point 9): Ed25519, MIT. Without its default options: a boundary verifies only; the
+# tooling, which draws the key of development and signs, turns on `random` (`getrandom`).
+ed25519-compact = { version = "2.6.1", default-features = false }
 memmap2 = "0.9.12"
 # The stop signals of the system (docs/design/core.md amendment 53): `signal-hook` on the systems
 # of the Unix family, only its iterator (a handler that raises a mark and writes one byte in a

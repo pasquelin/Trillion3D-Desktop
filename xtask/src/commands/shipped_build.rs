@@ -67,13 +67,18 @@ pub mod commands {
     };
 
     use super::ShippedBuildReport;
-    use crate::commands::{command_error, start_root};
+    use crate::commands::{command_error, start_root, surroundings};
     use crate::settings::{self, PROJECT_FILE_INVALID, Session, ShippedBuildSettings};
 
     t3dd_base::error_code!(
         /// A shipped program holds an option of the tests or a file of a module of aids: the
         /// result names each.
         pub TESTS_SHIPPED = "dev.shipped_build.tests_shipped"
+    );
+    t3dd_base::error_code!(
+        /// The variable of the build key of the shaders is the key of development of this
+        /// machine: a shipped build would trust every package it signs.
+        pub DEVELOPMENT_KEY = "dev.shipped_build.development_key"
     );
     t3dd_base::error_code!(
         /// The check could not read the graphs, build the programs or read what they were built
@@ -92,19 +97,34 @@ pub mod commands {
     /// beside the metadata of each of its units name no file of a module of aids the list names:
     /// the files of its shipped build, without making code nor linking. An executable that asks
     /// features its build by default does not turn on is not read: it is named in `skipped`.
+    /// Before anything, refuses with `dev.shipped_build.development_key` a variable
+    /// `T3DD_GPU_SHADER_TRUST_KEY`, which its builds inherit, that holds the key of development of
+    /// this machine (`dev.test_shaders.generate`).
     /// Fails with `dev.shipped_build.tests_shipped` when a program holds one, each in the result;
     /// with `dev.shipped_build.check_failed` when a graph, an analysis or a file of dependencies
     /// cannot be read, or reads empty, when no shipped program was read, or when
     /// `dev.shipped_build.target_dir` names no folder under the target directory; with
     /// `dev.settings.project_file_invalid` when the project file does not read.
     #[command(name = "dev.shipped_build.check", effect = control, phase = immediate,
-              scope = global, idempotent, errors(TESTS_SHIPPED, CHECK_FAILED, PROJECT_FILE_INVALID),
+              scope = global, idempotent,
+              errors(TESTS_SHIPPED, DEVELOPMENT_KEY, CHECK_FAILED, PROJECT_FILE_INVALID),
               example(args = "{}"))]
     pub fn check(
         _args: &NoArgs,
         result: &mut ShippedBuildReport,
         _ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
+        let variable = std::env::var(crate::test_shaders::TRUST_KEY_VARIABLE).ok();
+        crate::shipped_build::development_key_in_build(
+            variable.as_deref(),
+            surroundings().data_folder.as_deref(),
+        )
+        .map_err(|_| {
+            CommandError::new(
+                DEVELOPMENT_KEY,
+                t3dd_base::message!("a shipped build would trust the development key of this machine"; hint = "unset T3DD_GPU_SHADER_TRUST_KEY, or set it to the key of the project"),
+            )
+        })?;
         let root = start_root()?;
         let held: ShippedBuildSettings = settings::resolve(&root, &Session::new())?.set();
         let report = crate::shipped_build::check(&root, &held.target_dir)
