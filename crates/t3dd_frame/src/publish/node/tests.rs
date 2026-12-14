@@ -1452,14 +1452,14 @@ fn display_sets_follow_toggles() -> Outcome {
     // What the stage knows of each set, from the lanes of the sets alone.
     let mut stage_late = BTreeSet::new();
     let mut stage_cpu = BTreeSet::new();
-    let mut draw = 0x9e37_79b9_u32;
+    let mut draws = t3dd_base::test_support::Draws::new(0x9e37_79b9);
     for step in 0..40_u32 {
         let seen = bench.step(|world| {
             // A few entities flipped in or out, none moved.
             for _ in 0..3 {
-                draw = draw.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let at = (draw >> 8) as usize % members.len();
-                let key = if draw & 1 == 0 { late } else { cpu };
+                let drawn = draws.number();
+                let at = usize::try_from(drawn >> 8).unwrap_or(0) % members.len();
+                let key = if drawn & 1 == 0 { late } else { cpu };
                 let entity = members[at];
                 let on = world.is_enabled(entity, key)?;
                 world.set_enabled_now(entity, key, !on)?;
