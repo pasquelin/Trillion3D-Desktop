@@ -568,3 +568,461 @@ fn a_token_of_another_contribution_resolves_to_nothing() {
         );
     }
 }
+
+/// The objects of the card of the tests' account the device holds and does not retire.
+fn live(device: &GpuDevice) -> usize {
+    let account = t3dd_alloc::declare_account("render_graph.tests")
+        .unwrap_or_else(|error| panic!("an account: {error:?}"));
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    let mut count = 0;
+    loop {
+        let next = device.resource_list(None, Some(account), cursor, 64, &mut out);
+        count += out.iter().filter(|entry| !entry.retiring).count();
+        match next {
+            Some(next) => cursor = next,
+            None => return count,
+        }
+    }
+}
+
+/// The nodes of an owner that refuse to be placed once `broken`: a head ordered after a node
+/// that is not.
+struct Breaking {
+    log: Log,
+    broken: Arc<core::sync::atomic::AtomicBool>,
+}
+
+impl crate::output::OutputHooks for Breaking {
+    fn head(&self) -> Vec<t3dd_tasks::NodeSpec> {
+        let mut nodes = Hooks(Arc::clone(&self.log)).head();
+        if self.broken.load(core::sync::atomic::Ordering::Relaxed) {
+            for node in &mut nodes {
+                node.order
+                    .push(t3dd_tasks::OrderConstraint::After(usize::MAX));
+            }
+        }
+        nodes
+    }
+
+    fn before_submit(&self) -> Option<t3dd_tasks::NodeSpec> {
+        Hooks(Arc::clone(&self.log)).before_submit()
+    }
+
+    fn after_submit(&self) -> Vec<t3dd_tasks::NodeSpec> {
+        Hooks(Arc::clone(&self.log)).after_submit()
+    }
+}
+
+/// An output of `name` on `device` whose nodes refuse to be placed once `broken`.
+fn open_breaking(
+    graphs: &mut RenderGraphs,
+    device: &Arc<GpuDevice>,
+    name: &str,
+    log: &Log,
+    broken: &Arc<core::sync::atomic::AtomicBool>,
+) -> RenderOutputId {
+    graphs
+        .open_output(
+            OutputDesc {
+                name: name_key(name),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 1,
+                extent: [16, 16],
+                guard_band_permille: 0,
+                views: 1,
+            },
+            Box::new(Breaking {
+                log: Arc::clone(log),
+                broken: Arc::clone(broken),
+            }),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"))
+}
+
+/// A form refused after its objects were made gives them back, by the code of what refused it;
+/// refused again on a later arena, it is tried once, not at each service. Fault seen failing: the
+/// objects of a refused form held for the life of the module; a refusal tried and said at every
+/// point of service, under the code of an unknown output.
+#[test]
+fn a_refused_form_gives_back_what_it_made_and_is_tried_once() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let broken = Arc::new(core::sync::atomic::AtomicBool::new(false));
+    let mut graphs = graphs(4);
+    let id = open_breaking(&mut graphs, &device, "window", &log, &broken);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let before = live(&device);
+    broken.store(true, core::sync::atomic::Ordering::Relaxed);
+    // A larger output grows the arena: the first is bound again, and refused.
+    let large = open(&mut graphs, &device, "large", [16, 16], &log);
+    assert!(
+        graphs
+            .sink()
+            .deposit(large, contribution(&device, &log, 4_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 0);
+    let report = graphs.serve(&compiler, 0);
+    assert_eq!(report.failed, 1, "the rebinding refused");
+    let failure = graphs.failure(id);
+    assert!(
+        matches!(failure, Some(crate::RenderGraphError::Refused { .. })),
+        "{failure:?}"
+    );
+    let _ = graphs.take_ready_graph(large);
+    assert_eq!(graphs.serve(&compiler, 0).failed, 0, "not tried again");
+    assert_eq!(graphs.serve(&compiler, 0).failed, 0, "not tried again");
+    let after = live(&device);
+    // The large output made its own objects: only those, and the arena it grew, are more.
+    let image = graphs
+        .image(large)
+        .unwrap_or_else(|| panic!("the large output"));
+    let made_by_large = image.form().resources.len();
+    assert!(
+        after <= before + made_by_large + 1,
+        "before {before}, after {after}: the refused form gave its objects back"
+    );
+}
+
+/// The objects of a form replaced stay until the owner takes the new graph, then go. Fault seen
+/// failing: the objects of the form in place destroyed at the compilation, its graph, still in
+/// the stage, recording on handles gone.
+#[test]
+fn a_replaced_form_keeps_its_objects_until_the_new_graph_is_taken() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let first = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let scene = first
+        .bound()
+        .case(0, 0)
+        .and_then(|case| {
+            case.bound.iter().find_map(|bound| match bound {
+                crate::record::Bound::Texture { texture, .. } => Some(*texture),
+                crate::record::Bound::Buffer { .. } => None,
+            })
+        })
+        .unwrap_or_else(|| panic!("the scene"));
+    let alive = |device: &GpuDevice| {
+        device
+            .resource(t3dd_gpu::DeviceObject::Texture(scene))
+            .is_some_and(|entry| !entry.retiring)
+    };
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert!(alive(&device), "kept while the old graph is in the stage");
+    assert!(graphs.take_ready_graph(id).is_some());
+    assert!(!alive(&device), "given back once the new graph is taken");
+}
+
+/// An output whose arena is its own keeps its heaps from one point of service to the next: no
+/// form compiled again at each. Fault seen failing: the heaps of the output made anew at each
+/// service, the arena of the device raised, every output compiled again forever.
+#[test]
+fn an_arena_of_its_own_compiles_once() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = RenderGraphs::new(
+        ModuleName("render_graph"),
+        GraphSettings {
+            arena: Some(crate::policy::ArenaScope::Image),
+            ..settings()
+        },
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        Some(Box::new(Generous)),
+    );
+    let one = open(&mut graphs, &device, "one", [16, 16], &log);
+    let two = open(&mut graphs, &device, "two", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    for id in [one, two] {
+        assert!(
+            graphs
+                .sink()
+                .deposit(id, contribution(&device, &log, 1_000))
+                .is_ok()
+        );
+    }
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 2);
+    for _ in 0..3 {
+        assert_eq!(graphs.serve(&compiler, 0).compiled, 0);
+    }
+}
+
+/// Withdrawing every contribution stops the form: an empty one replaces it, and the arena no
+/// form needs is given back after its wait. A withdrawal on a full queue comes back. Fault seen
+/// failing: the last form left running after its contributions went, its arena held.
+#[test]
+fn withdrawing_every_contribution_stops_the_form() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(1);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(
+        sink.withdraw(id, ContributionId(1)),
+        Err(ContributionId(1)),
+        "the queue is full"
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert!(sink.withdraw(id, ContributionId(1)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "an empty form");
+    let passes = graphs.image(id).map(|image| image.form().passes.len());
+    assert_eq!(passes, Some(0));
+    assert_eq!(graphs.serve(&compiler, 10).arenas_released, 0);
+    assert_eq!(graphs.serve(&compiler, 10_000).arenas_released, 1);
+}
+
+/// A setting read by each image changes no form; one that changes the shape compiles again.
+/// Fault seen failing: every setting compiled every output again.
+#[test]
+fn a_setting_compiles_again_only_what_it_changes() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let mut changed = settings();
+    changed.switches.kept = false;
+    changed.switches.skip_unchanged = false;
+    changed.shrink_after_ns = 7;
+    graphs.apply_settings(changed);
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 0, "read by each image");
+    changed.order = OrderMode::Declared;
+    graphs.apply_settings(changed);
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "a change of shape");
+}
+
+/// A clear of the window, then an optional glow drawn over it, both stamped `stamp`.
+fn with_glow(device: &GpuDevice, log: &Log, stamp: u64) -> PassSet {
+    let (texture, _) = target(device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let mut pass = builder.pass(name_key("clear"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(stamp)),
+        block: None,
+    }));
+    let mut pass = builder.pass(name_key("glow"));
+    pass.color(out, LoadAction::Load, StoreAction::Store);
+    pass.optional();
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(stamp)),
+        block: None,
+    }));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// An optional pass switched off stays off in the forms compiled after; switching it again to
+/// the same state changes nothing. Fault seen failing: the switch kept in the image of a form, a
+/// recompilation switching the pass on again.
+#[test]
+fn a_pass_switched_off_stays_off_across_forms() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, with_glow(&device, &log, 1)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(graphs.switch(id, name_key("glow"), true), Ok(true));
+    assert_eq!(
+        graphs.switch(id, name_key("glow"), true),
+        Ok(false),
+        "nothing to change"
+    );
+    assert!(matches!(
+        graphs.switch(id, name_key("clear"), true),
+        Err(crate::RenderGraphError::NotOptional { .. })
+    ));
+    assert!(sink.deposit(id, with_glow(&device, &log, 2)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(
+        graphs.switch(id, name_key("glow"), true),
+        Ok(false),
+        "still off in the new form"
+    );
+}
+
+/// The passes skipped are said again from zero with a new form. Fault seen failing: the count
+/// said of the old form kept, the skips of the new one never said until they passed it.
+#[test]
+fn the_skips_said_start_again_with_a_new_form() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut me = attach(&scheduler);
+    let slot = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    let mut run = |graphs: &mut RenderGraphs, images: usize| {
+        let graph = graphs
+            .take_ready_graph(id)
+            .unwrap_or_else(|| panic!("a graph"));
+        let _ = scheduler.clear_graph(slot);
+        if let Err(refused) = scheduler.install_graph(slot, graph) {
+            panic!("installed: {}", refused.error);
+        }
+        for _ in 0..images {
+            run_once(&mut me, slot);
+        }
+    };
+    assert!(sink.deposit(id, with_glow(&device, &log, 1)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    assert_eq!(graphs.switch(id, name_key("glow"), true), Ok(true));
+    run(&mut graphs, 3);
+    let _ = graphs.serve(&compiler, 0);
+    let _: Vec<_> = graphs.take_said().collect();
+    assert!(sink.deposit(id, with_glow(&device, &log, 2)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    let _: Vec<_> = graphs.take_said().collect();
+    run(&mut graphs, 1);
+    let _ = graphs.serve(&compiler, 0);
+    let said: Vec<_> = graphs.take_said().collect();
+    assert!(
+        said.iter()
+            .any(|said| matches!(said, crate::graphs::Said::Skipped { .. })),
+        "{said:?}"
+    );
+}
+
+/// A use never bound by the recordings of its pass is said once the window of the watch passed.
+/// Fault seen failing: `render_graph.unused.window_ms` declared and read by nothing.
+#[test]
+fn a_use_never_bound_is_said_after_its_window() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 0);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let _: Vec<_> = graphs.take_said().collect();
+    let _ = graphs.serve(&compiler, 500);
+    assert!(
+        !graphs
+            .take_said()
+            .any(|said| matches!(said, crate::graphs::Said::Unused { .. })),
+        "within its window"
+    );
+    let _ = graphs.serve(&compiler, 2_000);
+    let unused = graphs
+        .take_said()
+        .filter(|said| matches!(said, crate::graphs::Said::Unused { .. }))
+        .count();
+    assert!(unused > 0, "the uses the tests' passes never bind");
+    let _ = graphs.serve(&compiler, 4_000);
+    assert!(
+        !graphs
+            .take_said()
+            .any(|said| matches!(said, crate::graphs::Said::Unused { .. })),
+        "said once"
+    );
+}
+
+/// The end of the module gives back every object and every heap it made: nothing of its account
+/// is left on the card. A line of policy forced for a device without an output is refused.
+/// Fault seen failing: the state dropped with its forms, its heaps and its neutral texture held
+/// by the card for its whole life.
+#[test]
+fn the_end_of_the_module_gives_everything_back() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let before = live(&device);
+    let mut graphs = graphs(4);
+    assert!(
+        graphs
+            .force_policy(
+                device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("{error}"))
+                    .group(),
+                crate::graphs::PolicyLine::Cuts(None)
+            )
+            .is_err(),
+        "no output on the device"
+    );
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let made = live(&device);
+    assert!(made > before);
+    drop(graphs);
+    // The window of the tests is the one object left: it is the owner's, never the graph's.
+    assert_eq!(live(&device), before + 1);
+}
+
+/// An output is found by its text without a text made: its slot and its generation read from it.
+/// Fault seen failing: a text made for each output compared, at each command.
+#[test]
+fn an_output_is_found_by_its_text() {
+    let (_scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    assert!(id.is_text(&id.to_text()));
+    for wrong in ["", "v", "0", "0v", "x1", "0v99", "99v1", "0v1v1"] {
+        assert!(!id.is_text(wrong) || wrong == id.to_text(), "{wrong}");
+    }
+}

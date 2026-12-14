@@ -370,3 +370,58 @@ fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphErro
     );
     Ok(())
 }
+
+/// A pass that writes a texture of a case per image in flight keeps a tape per case: one recorded
+/// for another stamp is never taken back, even when the case between had this stamp. Fault seen
+/// failing: the inputs of the last image kept per pass, the tape of the case recorded two images
+/// ago taken back for an input it never had.
+#[test]
+fn a_kept_tape_of_a_case_is_taken_back_only_for_its_own_inputs() -> Result<(), RenderGraphError> {
+    let stamp = Arc::new(AtomicU64::new(1));
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Varying(vec![
+            TextureId::from_raw(t3dd_base::RawHandle::new(1, core::num::NonZeroU32::MIN)),
+            TextureId::from_raw(t3dd_base::RawHandle::new(2, core::num::NonZeroU32::MIN)),
+        ]),
+        Use::Undefined,
+        Use::Present,
+    );
+    let mut pass = builder.pass(name_key("clear"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Stamped(Arc::clone(&stamp))));
+    let form = compile(
+        &[builder.finish()?],
+        &CompileInput {
+            api: ApiFamily::Metal,
+            order: OrderMode::Declared,
+            cuts: CutsMode::Precise,
+            alias: true,
+            arena: crate::policy::ArenaScope::Device,
+            capacity: [8, 8],
+            images_in_flight: 2,
+            budget_bytes: u64::MAX,
+            warn_permille: 250,
+            limit_passes: 64,
+            limit_resources: 64,
+            max_units: 4,
+            block_align: 256,
+        },
+        &Flat,
+    )?;
+    let mut plan = ImagePlan::new(&form);
+    let mut kept = Vec::new();
+    run(&mut plan, &form, 0, &mut kept);
+    stamp.store(2, Ordering::Relaxed);
+    run(&mut plan, &form, 1, &mut kept);
+    run(&mut plan, &form, 2, &mut kept);
+    assert_eq!(
+        plan.decision(0),
+        Some(PassDecision::Record),
+        "the tape of case 0 was recorded for the stamp 1"
+    );
+    run(&mut plan, &form, 3, &mut kept);
+    assert_eq!(plan.decision(0), Some(PassDecision::Reuse));
+    Ok(())
+}

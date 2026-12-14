@@ -358,3 +358,328 @@ fn a_pass_reads_its_image_block_where_the_lock_writes_it() {
     let lock = rig.image.block_address(slot);
     assert_eq!(rig.seen.load(Ordering::Relaxed), lock.offset);
 }
+
+/// An output image of `set` on `device`, its resources bound to `objects` by rank, its cases
+/// claimed through `claims`, compiled under `cuts` for the API of the device.
+fn output_image(
+    device: &Arc<GpuDevice>,
+    set: crate::declare::PassSet,
+    objects: &[Vec<CardObject>],
+    claims: Arc<AtomicU64>,
+    cuts: CutsMode,
+) -> Arc<OutputImage> {
+    let access = device
+        .image_access()
+        .unwrap_or_else(|error| panic!("the gate: {error}"));
+    let form = compile(
+        &[set],
+        &CompileInput {
+            api: device.capabilities().profile().column,
+            order: OrderMode::Memory,
+            cuts,
+            alias: true,
+            arena: crate::policy::ArenaScope::Device,
+            capacity: [SIDE, SIDE],
+            images_in_flight: 1,
+            budget_bytes: u64::MAX,
+            warn_permille: 250,
+            limit_passes: 64,
+            limit_resources: 64,
+            max_units: 4,
+            block_align: 256,
+        },
+        &Flat,
+    )
+    .unwrap_or_else(|error| panic!("compiled: {error}"));
+    let bound = bind(&form, objects).unwrap_or_else(|error| panic!("bound: {error}"));
+    let tapes = ImageTapesSlot::new(&access, form.kept_places())
+        .unwrap_or_else(|error| panic!("the case of the tapes: {error}"));
+    OutputImage::new(OutputImageParts {
+        form,
+        bound,
+        access,
+        slot: tapes,
+        claims,
+        extent: OutputExtent::new([SIDE, SIDE]),
+        images_in_flight: 1,
+        neutral: BindIndex(0),
+        switches: PlanSwitches {
+            skip_unchanged: true,
+            kept: true,
+            split: true,
+        },
+        service: Arc::default(),
+        switched_off: &[],
+        timing: false,
+    })
+}
+
+/// A long pass that reads an image block in its first unit alone.
+struct FirstReads {
+    block: ImageBlockId,
+}
+
+impl PassRecord for FirstReads {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(1)
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        if items.start == 0 {
+            let _ = ctx.image_block(self.block);
+        }
+        // A few draws, so that the pass weighs enough words to be cut.
+        for _ in items {
+            ctx.recorder().draw(&t3dd_gpu::DrawArgs::default());
+        }
+        Ok(())
+    }
+}
+
+/// A long render pass of `items` into the window, reading the block of the image in its first
+/// unit, and the window's object.
+fn long_pass(device: &GpuDevice, items: u32) -> (crate::declare::PassSet, Vec<Vec<CardObject>>) {
+    let (texture, index) = target(device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let block = builder.image_block(name_key("camera"), 64);
+    let mut pass = builder.pass(name_key("long"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.splittable(items);
+    pass.record(Box::new(FirstReads { block }));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    (set, vec![vec![CardObject::Texture { texture, index }]])
+}
+
+/// Opens every region of the upload ring of `device`, as the point of service does.
+fn open_regions(device: &GpuDevice) {
+    for region in 0..device.upload_ring().regions() {
+        let _ = device.begin_upload_region(region);
+    }
+}
+
+/// One image of `image` played node by node on the thread of the test: the plan, each unit
+/// recorded in order, the gathering; the tapes of the units given back to the caller first when
+/// `take` is set.
+fn play(image: &OutputImage, device: &GpuDevice, take: bool) -> Vec<t3dd_gpu::CommandTape> {
+    open_regions(device);
+    assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+    let facts = image.facts();
+    let units = image.unit_count();
+    for block in 0..units {
+        image.record(block, Some(device), facts);
+    }
+    let tapes = if take {
+        (0..units)
+            .filter_map(|block| image.take_tape(block))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let _ = image.gather();
+    tapes
+}
+
+/// A pass cut into units poses the cuts of its entry at its first unit and those of its exit at
+/// its last, never at each. Fault seen failing: each unit posing every cut of the pass, the
+/// barriers repeated as many times as units.
+#[test]
+fn a_pass_cut_into_units_poses_its_cuts_once() {
+    let (_scheduler, device) = reference();
+    let (set, objects) = long_pass(&device, 64);
+    let image = output_image(&device, set, &objects, Arc::default(), CutsMode::Coarse);
+    image.set_switches(PlanSwitches {
+        skip_unchanged: true,
+        kept: false,
+        split: true,
+    });
+    let _ = play(&image, &device, false);
+    let tapes = play(&image, &device, true);
+    assert!(tapes.len() > 1, "the pass is cut: {}", tapes.len());
+    let cuts: Vec<usize> = tapes
+        .iter()
+        .map(|tape| {
+            tape.read()
+                .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::Cuts)
+                .count()
+        })
+        .collect();
+    assert!(cuts.first().is_some_and(|&count| count > 0), "{cuts:?}");
+    assert!(cuts.last().is_some_and(|&count| count > 0), "{cuts:?}");
+    let middle = &cuts[1..cuts.len() - 1];
+    assert!(middle.iter().all(|&count| count == 0), "{cuts:?}");
+}
+
+/// A pass cut into units of which only the first reads a block of the image is not kept: the
+/// block read by any unit counts. Fault seen failing: the flag written by each unit, the last one
+/// that read nothing clearing it, the tape that names the ring kept and taken back.
+#[test]
+fn a_block_read_by_any_unit_keeps_no_tape() {
+    let (_scheduler, device) = reference();
+    let (set, objects) = long_pass(&device, 64);
+    let image = output_image(&device, set, &objects, Arc::default(), CutsMode::Precise);
+    for _ in 0..4 {
+        let _ = play(&image, &device, false);
+    }
+    assert_eq!(
+        image.decision(0),
+        Some(crate::image::PassDecision::Record),
+        "a pass that reads a block records at each image"
+    );
+}
+
+/// An image lost after its cases were claimed gives its claim back: the next image takes the
+/// same region. Fault seen failing: the count of the claims raised by a lost image, the rotation
+/// of the regions skipping one.
+#[test]
+fn a_lost_image_gives_its_claim_back() {
+    let (_scheduler, device) = reference();
+    let (texture, index) = target(&device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    // A block past what a region of the ring holds: the head of the image is refused.
+    let too_large = u32::MAX / 2;
+    builder.image_block(name_key("huge"), too_large);
+    let mut pass = builder.pass(name_key("clear"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Log::default(),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let claims = Arc::new(AtomicU64::new(0));
+    let image = output_image(
+        &device,
+        set,
+        &[vec![CardObject::Texture { texture, index }]],
+        Arc::clone(&claims),
+        CutsMode::Precise,
+    );
+    open_regions(&device);
+    assert_eq!(image.plan(None), ExclusiveOutcome::EndRun);
+    assert_eq!(claims.load(Ordering::Relaxed), 0, "the claim given back");
+    assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 1);
+}
+
+/// While an image holds the state of its nodes, a pass is switched and the decisions of the last
+/// image are read: neither waits for the image nor says « unknown » or « none ». Fault seen
+/// failing: the switch refused as an unknown pass, the decisions read « none », while an image
+/// ran.
+#[test]
+fn switches_and_decisions_are_read_while_an_image_runs() {
+    let mut rig = Rig::new();
+    let _ = rig.image();
+    let image = Arc::clone(&rig.image);
+    image.holding_the_state(|| {
+        assert_eq!(image.decision(0), Some(crate::image::PassDecision::Record));
+        assert!(matches!(
+            image.switch_pass(name_key("clear"), true),
+            Err(crate::RenderGraphError::NotOptional { .. })
+        ));
+    });
+}
+
+/// A pass of a stamp of its own that records one draw.
+struct Quiet;
+
+impl PassRecord for Quiet {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(1)
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        ctx.recorder().draw(&t3dd_gpu::DrawArgs::default());
+        Ok(())
+    }
+}
+
+/// Once warm, an image allocates nothing in the three nodes of the graph — the plan, the
+/// recording of each unit, the gathering — over a window of a hundred images, with passes
+/// recorded and an optional pass skipped. Fault seen failing: a list of the units made at each
+/// image.
+#[test]
+fn image_graph_allocates_nothing_once_warm() {
+    let (_scheduler, device) = reference();
+    let (texture, index) = target(&device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    // Passes that write no log: what the author does in `record` is its own (§6).
+    let mut pass = builder.pass(name_key("clear"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Quiet));
+    let mut pass = builder.pass(name_key("glow"));
+    pass.color(out, LoadAction::Load, StoreAction::Store);
+    pass.optional();
+    pass.record(Box::new(Quiet));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let image = output_image(
+        &device,
+        set,
+        &[vec![CardObject::Texture { texture, index }]],
+        Arc::default(),
+        CutsMode::Precise,
+    );
+    assert!(image.switch_pass(name_key("glow"), true).is_ok());
+    // Every pass records at each image: what is measured is the recording itself.
+    image.set_switches(PlanSwitches {
+        skip_unchanged: true,
+        kept: false,
+        split: true,
+    });
+    for _ in 0..4 {
+        let _ = play(&image, &device, false);
+    }
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..100 {
+            assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+            let facts = image.facts();
+            for block in 0..image.unit_count() {
+                image.record(block, Some(&device), facts);
+            }
+            assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+        }
+    });
+    assert_eq!(
+        counted.count_total, 0,
+        "the nodes of an image allocate nothing"
+    );
+}

@@ -1209,8 +1209,6 @@ impl RenderGraphs {
         output.capacity = capacity;
         output.scope = scope;
         output.arena_generation = generation;
-        output.skipped_said = 0;
-        output.lost_said = false;
         output.unused_since = Some(now);
         Ok(arena_made)
     }

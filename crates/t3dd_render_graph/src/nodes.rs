@@ -299,6 +299,28 @@ impl OutputImage {
         &self.bound
     }
 
+    /// The tape the unit `block` of this image recorded, taken out of its case.
+    #[cfg(test)]
+    pub(crate) fn take_tape(&self, block: u32) -> Option<CommandTape> {
+        self.tapes.write(block, Option::take).ok().flatten()
+    }
+
+    /// The units to record at this image.
+    #[cfg(test)]
+    pub(crate) fn unit_count(&self) -> u32 {
+        self.unit_count.load(Ordering::Acquire)
+    }
+
+    /// Runs `work` while the state of the images is held, as a node of a running image holds it.
+    #[cfg(test)]
+    pub(crate) fn holding_the_state(&self, work: impl FnOnce()) {
+        let held = self.state.pop();
+        work();
+        if let Some(state) = held {
+            let _ = self.state.push(state);
+        }
+    }
+
     /// The image block `name`, resolved once, off the image: what `block_address` reads at each
     /// image. `None` when the output has no block of that name.
     pub fn block_slot(&self, name: NameKey) -> Option<BlockSlot> {
@@ -354,7 +376,8 @@ impl OutputImage {
     }
 
     /// The uses never bound by the recordings of their pass, each by the position of its pass
-    /// and its rank in it, among the passes that recorded: off the image.
+    /// and its rank in it, among the passes that recorded: off the image. A target is posed by
+    /// the graph itself, never bound by the code of its pass: never said.
     pub(crate) fn unbound_uses(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         self.form
             .passes
@@ -367,11 +390,16 @@ impl OutputImage {
             })
             .flat_map(move |(position, pass)| {
                 pass.uses.clone().enumerate().filter_map(move |(rank, at)| {
+                    let target = self
+                        .form
+                        .uses
+                        .get(at)
+                        .is_some_and(|used| used.kind.is_target());
                     let bound = self
                         .bound_uses
                         .get(at)
                         .is_some_and(|flag| flag.load(Ordering::Relaxed));
-                    (!bound).then(|| {
+                    (!bound && !target).then(|| {
                         (
                             t3dd_base::noise::saturated_u32(position),
                             t3dd_base::noise::saturated_u32(rank),
