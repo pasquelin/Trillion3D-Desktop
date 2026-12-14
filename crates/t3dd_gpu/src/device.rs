@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use t3dd_base::{DisplayKey, MonotonicClock};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
-use t3dd_math::integer::{least_common_multiple, steps_multiple};
+use t3dd_math::integer::steps_multiple;
 
 use crate::backend::objects::NativeTableReading;
 use crate::backend::submit::ReadRingId;
@@ -28,6 +28,9 @@ use crate::system::GpuSystem;
 use crate::tape::chunk_pool::Tapes;
 use crate::tape::format::EXTENT_AXES;
 use crate::watch::DeviceWatch;
+
+/// Every texel holds in 32 bits: the step of a row of texels is a multiple of two steps of 32 bits.
+const _: () = assert!(TextureFormat::LARGEST_TEXEL <= u32::MAX as u64);
 
 /// How texels sent from the processor lie in the upload ring (`GpuDevice::texels_staging`), in
 /// bytes, each count already in the type its reader takes: nothing left to convert.
@@ -292,15 +295,16 @@ impl GpuDevice {
             return None;
         }
         let texel = format.texel_bytes().max(1);
-        let step = least_common_multiple(
-            widen_limit(
-                self.capabilities
-                    .profile()
-                    .limits
-                    .copy_row_pitch_align_bytes,
-            ),
-            texel,
-        )?;
+        // Two steps of 32 bits, whose multiple always fits 64 bits: no check left to a recording.
+        // A texel holds in 32 bits, checked at compile time above.
+        let step = steps_multiple(
+            self.capabilities
+                .profile()
+                .limits
+                .copy_row_pitch_align_bytes
+                .max(1),
+            texel as u32,
+        );
         let packed = u64::from(width).checked_mul(texel)?;
         let pitch = packed.checked_next_multiple_of(step)?;
         let row_bytes = u32::try_from(pitch).ok()?;
