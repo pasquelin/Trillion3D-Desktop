@@ -441,12 +441,25 @@ fn a_launcher_ignoring_sigchld_says_the_end_unread() -> Outcome {
         .args([IGNORING_TEST, "--exact", "--nocapture", "--test-threads=1"])
         .env(IGNORING_LAUNCHER, "1")
         .stdin(std::process::Stdio::null())
-        .output()?;
+        .output()
+        .map_err(|error| {
+            format!(
+                "`{shell}` could not be run ({error}): this test needs it to launch the test \
+                 binary with SIGCHLD ignored; install it, or play the case by hand: \
+                 {IGNORING_LAUNCHER}=1 {shell} {flag} \"{script}\" <test binary> {IGNORING_TEST} \
+                 --exact"
+            )
+        })?;
+    let said = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
-        "the launcher that ignores SIGCHLD: {}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        "the launcher that ignores SIGCHLD: {said}\n{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    // The name of the test is written by hand: a renaming would run no test, and pass.
+    assert!(
+        said.contains("test result: ok. 1 passed"),
+        "the launcher that ignores SIGCHLD ran no test named {IGNORING_TEST}: {said}"
     );
     Ok(())
 }
@@ -457,7 +470,13 @@ fn a_launcher_ignoring_sigchld_says_the_end_unread() -> Outcome {
 #[cfg(unix)]
 fn launches_with_sigchld_ignored() -> Outcome {
     if !t3dd_unix_signal_disposition::is_ignored(signal_hook::consts::SIGCHLD)? {
-        return Err("the shell did not pass SIGCHLD ignored: the case is not played".into());
+        return Err(format!(
+            "`{}` did not pass SIGCHLD ignored to the test binary, so the case is not played: \
+             run this test where `{}` passes a signal ignored by `trap ''` on to the program it \
+             runs (bash does, as documented)",
+            IGNORING_SHELL[0], IGNORING_SHELL[0]
+        )
+        .into());
     }
     let mut trial = TrialRuns::of(CAPACITY)?;
     let run = trial.start("exit7", "seven")?;

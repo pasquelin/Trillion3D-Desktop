@@ -53,6 +53,11 @@ t3dd_base::define_handle! {
 #[cfg(unix)]
 pub(crate) const LAUNCHER_IGNORES_SIGCHLD: &str = "the launcher ignores SIGCHLD";
 
+/// Fixed (format): what the reason of a launch says when the disposition of `SIGCHLD` could not
+/// be read.
+#[cfg(unix)]
+const SIGCHLD_DISPOSITION_UNKNOWN: &str = "the disposition of SIGCHLD is unknown";
+
 /// Fixed (format): the name of the one thread that waits for every end.
 const WAIT_THREAD: &str = "tool-runs-wait";
 
@@ -175,14 +180,14 @@ impl ToolRunEnd {
         }
     }
 
-    /// The end of a launch whose leader the system reaped before its end was read: the launcher
-    /// ignores `SIGCHLD`.
+    /// The end of a launch whose leader the system reaped before its end was read, by `cause`:
+    /// the launcher ignores `SIGCHLD`, or its disposition is unknown.
     #[cfg(unix)]
-    fn reaped_by_the_system() -> Self {
+    fn reaped_by_the_system(cause: &str) -> Self {
         Self::NotLaunched {
             reason: format!(
-                "the end of the program could not be read: {LAUNCHER_IGNORES_SIGCHLD}, so the \
-                 system reaped the program before its end was read"
+                "the end of the program could not be read: {cause}, so the system reaped the \
+                 program before its end was read"
             ),
         }
     }

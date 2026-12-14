@@ -16,8 +16,8 @@ use std::time::Instant;
 use rustix::process::{Pid, Signal};
 
 use super::{
-    LAUNCHER_IGNORES_SIGCHLD, OutputFiles, RunDeadline, Shared, StopAsk, Table, ToolRunEnd,
-    ToolRunId, WAIT_THREAD, launch_refused,
+    LAUNCHER_IGNORES_SIGCHLD, OutputFiles, RunDeadline, SIGCHLD_DISPOSITION_UNKNOWN, Shared,
+    StopAsk, Table, ToolRunEnd, ToolRunId, WAIT_THREAD, launch_refused,
 };
 use crate::locked;
 use crate::tree::{TreeHeld, is_reaped_elsewhere};
@@ -330,16 +330,18 @@ impl Backend {
         }
     }
 
-    /// Sends `ask` to the whole group of `run`, while its leader is not reaped.
+    /// Sends `ask` to the whole group of `run`, while its leader runs.
     pub(crate) fn ask_stop(&self, shared: &Shared, run: ToolRunId, ask: StopAsk) -> bool {
         let signal = match ask {
             StopAsk::Interrupt => Signal::INT,
             StopAsk::Terminate => Signal::TERM,
             StopAsk::Hangup => Signal::HUP,
         };
+        // A leader that ended already, not yet seen, is left: where the system reaps it (a
+        // launcher that ignores `SIGCHLD`), its group may be another's.
         locked(&shared.table)
             .run_mut(run)
-            .is_some_and(|live| live.tree.signal_group(signal))
+            .is_some_and(|live| !live.ended_already() && live.tree.signal_group(signal))
     }
 
     /// Stops the whole tree of `run`; its end, `Cancelled`, comes with the end of its leader. A
@@ -392,9 +394,13 @@ impl Run {
 /// so that nothing is put on it when the launcher ignores it.
 fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
     let launcher_ignores = t3dd_unix_signal_disposition::is_ignored(signal_hook::consts::SIGCHLD);
-    if matches!(launcher_ignores, Ok(true)) {
-        said_ignored_once();
-    }
+    // An end the system reaps is said by its cause: the launcher ignores `SIGCHLD`, or its
+    // disposition is unknown.
+    let reaped_by_the_system = match &launcher_ignores {
+        Ok(false) => None,
+        Ok(true) => Some(LAUNCHER_IGNORES_SIGCHLD),
+        Err(_) => Some(SIGCHLD_DISPOSITION_UNKNOWN),
+    };
     let ignored = match &launcher_ignores {
         Ok(true) => Some(io::Error::other(LAUNCHER_IGNORES_SIGCHLD)),
         Ok(false) => None,
@@ -412,12 +418,14 @@ fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
     let (signals, listener, refused) = grouped::open(ignored.is_some())?;
     #[cfg(test)]
     shared.probe.keep_pair(&listener);
-    if let Some(why) = ignored.or(refused) {
+    // A launcher that ignores `SIGCHLD` is said once, under its code, after the birth below.
+    if let Some(why) = ignored.or(refused)
+        && !matches!(launcher_ignores, Ok(true))
+    {
         said_alone_once(&why);
     }
     let signals = Arc::new(signals);
     let alone = Arc::new(Alone::default());
-    let reaped_by_the_system = matches!(launcher_ignores, Ok(true));
     let thread = {
         let (shared, signals, alone) =
             (Arc::clone(shared), Arc::clone(&signals), Arc::clone(&alone));
@@ -429,6 +437,9 @@ fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
     };
     #[cfg(test)]
     shared.probe.wait_thread_born();
+    if matches!(launcher_ignores, Ok(true)) {
+        said_ignored_once();
+    }
     Ok(Born {
         signals,
         alone,
@@ -585,7 +596,7 @@ fn wait_every_end(
     signals: &EndSignals,
     mut listener: EndListener,
     alone: &Alone,
-    reaped_by_the_system: bool,
+    reaped_by_the_system: Option<&'static str>,
 ) {
     let mut rounds = Rounds {
         events: grouped::event_buffer(),
@@ -777,7 +788,11 @@ fn stop_past_deadline(table: &mut Table, now: Instant, running: &[(ToolRunId, Pi
 
 /// At the destruction: stops every tree whose leader still runs, then reaps each through
 /// `finish`, with what is known of its end (said by its own thread, or asked now).
-fn close_every_run(table: &mut Table, signals: &EndSignals, reaped_by_the_system: bool) {
+fn close_every_run(
+    table: &mut Table,
+    signals: &EndSignals,
+    reaped_by_the_system: Option<&'static str>,
+) {
     for (_, live) in table.runs_mut() {
         if live.alone_end.is_none() {
             match grouped::leader_end(live.tree.leader()) {
@@ -819,7 +834,7 @@ fn finish(
     signals: &EndSignals,
     mut live: Run,
     end: io::Result<()>,
-    reaped_by_the_system: bool,
+    reaped_by_the_system: Option<&'static str>,
 ) -> ToolRunEnd {
     if let Some(watch) = live.watch.take() {
         signals.unwatch(watch);
@@ -834,8 +849,11 @@ fn finish(
     match (live.stopped.take(), reaped) {
         (Some(stopped), _) => stopped,
         (None, Ok(status)) => ToolRunEnd::Exited { status },
-        (None, Err(error)) if reaped_by_the_system && is_reaped_elsewhere(&error) => {
-            ToolRunEnd::reaped_by_the_system()
+        (None, Err(error))
+            if let Some(cause) = reaped_by_the_system
+                && is_reaped_elsewhere(&error) =>
+        {
+            ToolRunEnd::reaped_by_the_system(cause)
         }
         (None, Err(error)) => ToolRunEnd::unreadable(&error),
     }
