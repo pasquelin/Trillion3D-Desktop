@@ -139,11 +139,11 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
 /// world, the conductor, the scene, the modules declared and never run): a value written changes
 /// nothing yet, and their lines say so (the decision of the conductor of 2026-12-06, lot E2).
 const APPLIED_MODULES: &[&str] = &[
-    "setting",
-    "task",
+    t3dd_settings::commands::SETTING_MODULE.0,
+    t3dd_tasks::TASK_MODULE.0,
     "engine",
-    "editor",
-    "controls",
+    t3dd_command::grammar::EDITOR_MODULE.0,
+    t3dd_controls::MODULE_NAME.0,
     "system_ui",
 ];
 

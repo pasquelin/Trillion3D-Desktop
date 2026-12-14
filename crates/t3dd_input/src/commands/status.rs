@@ -194,7 +194,8 @@ const COMMAND_TIME: &str = "command";
 /// the producer `n` of the kit of a console.
 fn producer_name(kind: ProducerKind) -> String {
     match kind {
-        ProducerKind::Window => "window".to_owned(),
+        // The window producer is named after the module of the windows that lends its ring.
+        ProducerKind::Window => t3dd_module::MAIN_THREAD_MODULE.0.to_owned(),
         ProducerKind::GameController => "game_controller".to_owned(),
         ProducerKind::Pads => "pads".to_owned(),
         ProducerKind::Raw => "raw".to_owned(),
