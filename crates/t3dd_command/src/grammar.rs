@@ -12,6 +12,10 @@ use t3dd_reflect::{FieldDesc, FieldFlags, TypeDesc, TypeKind};
 /// of naming checked by test; changing it is an amendment of the design.
 pub use t3dd_base::NAME_MAX_BYTES;
 
+/// Whether two texts are the same, byte for byte, in a constant: a set checks with it, at
+/// compile time, that a topic named by the path of its constant meets no other topic of the set.
+pub use t3dd_base::same_text;
+
 /// Fixed (format): the longest `summary` of a command, in characters: a contract of the
 /// catalogue (the compact index and the first call of the `search` mode depend on it).
 pub const SUMMARY_MAX_CHARS: usize = 100;

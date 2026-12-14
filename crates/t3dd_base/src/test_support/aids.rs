@@ -406,29 +406,100 @@ pub fn is_comment_line(line: &str) -> bool {
 }
 
 /// `line`, of Rust, without the comment that ends it: cut at the first `//` outside
-/// a string, never at one written inside a string.
+/// a string, never at one written inside a string (`"…"`, raw `r"…"` or `r#"…"#`) or a
+/// character (`'"'`). A string still open at the end of the line keeps the whole line.
 pub fn without_line_comment(line: &str) -> &str {
-    let mut in_string = false;
-    let mut escaped = false;
-    for (at, c) in line.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
+    let bytes = line.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => match string_end(bytes, at + 1) {
+                Some(end) => at = end,
+                None => return line,
+            },
+            b'\'' => at = character_end(line, at),
+            b'r' if starts_token(bytes, at) => match raw_string_end(bytes, at) {
+                Some(Some(end)) => at = end,
+                Some(None) => return line,
+                None => at += 1,
+            },
+            _ if bytes[at..].starts_with(LINE_COMMENT.as_bytes()) => {
+                return line.get(..at).unwrap_or(line);
             }
-        } else if c == '"' {
-            in_string = true;
-        } else if line
-            .get(at..)
-            .is_some_and(|rest| rest.starts_with(LINE_COMMENT))
-        {
-            return line.get(..at).unwrap_or(line);
+            _ => at += 1,
         }
     }
     line
+}
+
+/// The position after the `"` that closes the string whose text starts at `from`, an
+/// escaped `\"` aside; `None` when the line ends inside it.
+fn string_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut at = from;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return Some(at + 1),
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// The position after the character literal opened by the `'` at `quote` (`'x'`,
+/// `'\''`, `'\u{…}'`); just after the `'` when it opens a lifetime or a label.
+fn character_end(line: &str, quote: usize) -> usize {
+    let body = quote + 1;
+    let rest = line.get(body..).unwrap_or_default();
+    let close = if let Some(escape) = rest.strip_prefix('\\') {
+        escape
+            .get(1..)
+            .and_then(|tail| tail.find('\''))
+            .map(|offset| 2 + offset)
+    } else {
+        rest.chars()
+            .next()
+            .map(char::len_utf8)
+            .filter(|&width| rest.get(width..).is_some_and(|tail| tail.starts_with('\'')))
+    };
+    close.map_or(body, |close| body + close + 1)
+}
+
+/// Whether the `r` at `at` begins a token: no letter, digit or `_` before it, a `b`
+/// (`br"…"`) or a `c` (`cr"…"`) that begins one aside.
+fn starts_token(bytes: &[u8], at: usize) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    match at.checked_sub(1).map(|before| bytes[before]) {
+        None => true,
+        Some(b'b' | b'c') => at < 2 || !word(bytes[at - 2]),
+        Some(before) => !word(before),
+    }
+}
+
+/// The end of the raw string opened by the `r` at `at`: `None` when no raw string
+/// opens there, `Some(None)` when the line ends inside it, `Some(Some(position))` after
+/// its closing `"` and hashes.
+fn raw_string_end(bytes: &[u8], at: usize) -> Option<Option<usize>> {
+    let hashes = bytes[at + 1..].iter().take_while(|&&b| b == b'#').count();
+    let open = at + 1 + hashes;
+    if bytes.get(open) != Some(&b'"') {
+        return None;
+    }
+    let mut search = open + 1;
+    Some(loop {
+        let Some(offset) = bytes[search..].iter().position(|&b| b == b'"') else {
+            break None;
+        };
+        let quote = search + offset;
+        let end = quote + 1 + hashes;
+        if bytes
+            .get(quote + 1..end)
+            .is_some_and(|tail| tail.iter().all(|&b| b == b'#'))
+        {
+            break Some(end);
+        }
+        search = quote + 1;
+    })
 }
 
 #[cfg(test)]
@@ -452,5 +523,45 @@ mod tests {
             r#"let quote = "\"//"; x"#
         );
         assert_eq!(without_line_comment("no comment"), "no comment");
+    }
+
+    #[test]
+    fn a_quote_between_apostrophes_opens_no_string() {
+        assert_eq!(
+            without_line_comment(r#"if c == '"' { x } // a quote"#),
+            r#"if c == '"' { x } "#
+        );
+        assert_eq!(
+            without_line_comment(r"let q = '''; // an apostrophe"),
+            r"let q = '''; "
+        );
+        assert_eq!(
+            without_line_comment(r#"fn f<'a>(s: &'a str) -> &'a str { "x" } // a lifetime"#),
+            r#"fn f<'a>(s: &'a str) -> &'a str { "x" } "#
+        );
+    }
+
+    #[test]
+    fn a_comment_inside_a_raw_string_is_kept() {
+        assert_eq!(
+            without_line_comment(r##"let a = r"C:\path//" ; // the path"##),
+            r##"let a = r"C:\path//" ; "##
+        );
+        assert_eq!(
+            without_line_comment(r###"let b = r#"say "a//b""#; // quoted"###),
+            r###"let b = r#"say "a//b""#; "###
+        );
+        assert_eq!(
+            without_line_comment(r###"let c = br#"a//b"#; // bytes"###),
+            r###"let c = br#"a//b"#; "###
+        );
+        assert_eq!(
+            without_line_comment(r###"let d = r#"still open // here"###),
+            r###"let d = r#"still open // here"###
+        );
+        assert_eq!(
+            without_line_comment("let rr = 1; // number"),
+            "let rr = 1; "
+        );
     }
 }

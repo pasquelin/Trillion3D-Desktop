@@ -35,11 +35,9 @@ impl File {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
 
-    /// The extension of its name, after its last `.`, if it has one (a name that starts with
-    /// its only `.` has the rest as its extension: `.cpp` is a C++ file).
+    /// The extension of its name ([`crate::layout::extension_of`]).
     pub fn extension(&self) -> Option<&str> {
-        let name = self.name();
-        name.rfind('.').and_then(|at| name.get(at + 1..))
+        crate::layout::extension_of(self.name())
     }
 
     /// Whether the file lies under the folder `folder` (written without its last `/`).

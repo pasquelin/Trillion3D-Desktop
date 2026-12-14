@@ -285,6 +285,33 @@ fn a_topic_declared_elsewhere_is_named_by_its_path() -> Result<(), String> {
 }
 
 #[test]
+fn a_topic_named_by_a_path_is_compared_to_the_others_at_compile_time() -> Result<(), String> {
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                /// The demo started.
+                #[event_topic(name = "demo.started")]
+                pub type SimStarted = NoResult;
+
+                /// The demo stepped.
+                #[event_topic(name = crate::STEPPED_TOPIC)]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    holds(
+        &code,
+        ":: t3dd_command :: grammar :: same_text (crate :: STEPPED_TOPIC . as_bytes () , \"demo.started\" . as_bytes ())",
+    )?;
+    holds(
+        &code,
+        "the topics `demo.started` and `crate::STEPPED_TOPIC` have the same name",
+    )?;
+    Ok(())
+}
+
+#[test]
 fn a_topic_name_neither_text_nor_path_is_refused_by_its_form() -> Result<(), String> {
     let text = refused(
         quote!(module = "demo"),

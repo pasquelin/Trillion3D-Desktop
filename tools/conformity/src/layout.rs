@@ -16,11 +16,17 @@ pub const TOML_EXTENSION: &str = "toml";
 /// The extension of a file of Markdown, the documents of the repository, as a path gives it.
 pub const MARKDOWN_EXTENSION: &str = "md";
 
-/// Whether the name or the path `name` ends with the extension `extension`, written after its
-/// last dot.
+/// The extension of the name or the path `name`: what follows the last `.` of its last part,
+/// if it has one (a name that starts with its only `.` has the rest as its extension: `.cpp`
+/// is a C++ file). The one writing of that rule, for a file and for a name.
+pub(crate) fn extension_of(name: &str) -> Option<&str> {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    last.rfind('.').and_then(|at| last.get(at + 1..))
+}
+
+/// Whether the name or the path `name` ends with the extension `extension` ([`extension_of`]).
 pub fn has_extension(name: &str, extension: &str) -> bool {
-    name.rsplit_once('.')
-        .is_some_and(|(_, last)| last == extension)
+    extension_of(name) == Some(extension)
 }
 
 /// The end of the name of a file of Rust.

@@ -1061,7 +1061,8 @@ fn check_conditions(attrs: &[Attribute], marked: bool, refusals: &mut Refusals) 
 }
 
 /// Refuses a topic that meets an earlier one of the set: the same name, or the same static;
-/// or whose static would be the list of the set, `SET`.
+/// or whose static would be the list of the set, `SET`. A name the path of a constant gives is
+/// compared at compile time (`same_name_checks`): its text here is the path.
 fn check_topic(topic: &Topic, earlier: &[Topic], refusals: &mut Refusals) {
     if earlier.iter().any(|other| other.text == topic.text) {
         refusals.at(
@@ -1090,6 +1091,37 @@ fn check_topic(topic: &Topic, earlier: &[Topic], refusals: &mut Refusals) {
             ),
         );
     }
+}
+
+/// The checks, at compile time, that `topic` has no name of `earlier` when one of the two is
+/// named by the path of its constant: its text is the path, not the name, so `check_topic`
+/// cannot compare them.
+fn same_name_checks(topic: &Topic, earlier: &[Topic]) -> TokenStream {
+    let c = command_crate();
+    let value = |topic: &Topic| match &topic.name {
+        NameAttr::Text(name) => quote!(#name),
+        NameAttr::Declared(path) => quote!(#path),
+    };
+    let name = value(topic);
+    earlier
+        .iter()
+        .filter(|other| {
+            matches!(topic.name, NameAttr::Declared(_))
+                || matches!(other.name, NameAttr::Declared(_))
+        })
+        .map(|other| {
+            let other_name = value(other);
+            check_at(
+                topic.name.span(),
+                &quote!(!#c::grammar::same_text(#name.as_bytes(), #other_name.as_bytes())),
+                &format!(
+                    "the topics `{}` and `{}` have the same name: a topic is declared once in \
+                     the set",
+                    other.text, topic.text
+                ),
+            )
+        })
+        .collect()
 }
 
 /// Reads one topic.
@@ -1616,7 +1648,7 @@ fn name_checks(name: &LitStr, value: &str, what: &str, verb: bool) -> TokenStrea
             if verb {
                 "its verb, `domain.verb` or `domain.verb_object`"
             } else {
-                "its event, `domain.event` or `domain.subdomain.event`"
+                "its event, `domain.event` up to `domain.subdomain.subdomain.event`"
             }
         ),
     ));
@@ -1889,7 +1921,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         markers.push(marker);
     }
     let mut topic_statics = Vec::with_capacity(topics.len());
-    for topic in topics {
+    for (at, topic) in topics.iter().enumerate() {
         let static_name = &topic.static_name;
         let (alias, vis) = (&topic.alias, &topic.vis);
         let summary = LitStr::new(&topic.summary, alias.span());
@@ -1909,8 +1941,9 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                     &quote!(#c::grammar::check_topic_name(#path).is_ok()),
                     &format!(
                         "the topic that `{}` names is outside the grammar of names: \
-                         `domain.event` or `domain.subdomain.event`, segments `[a-z][a-z0-9_]*` \
-                         joined by dots, at most `t3dd_command::grammar::NAME_MAX_BYTES` bytes",
+                         `domain.event` up to `domain.subdomain.subdomain.event`, segments \
+                         `[a-z][a-z0-9_]*` joined by dots, at most \
+                         `t3dd_command::grammar::NAME_MAX_BYTES` bytes",
                         topic.text
                     ),
                 ),
@@ -1921,6 +1954,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             &topic.summary,
             &format!("topic `{}`", topic.text),
         ));
+        checks.extend(same_name_checks(topic, &topics[..at]));
         written.extend(quote! {
             #[doc = #doc]
             #vis static #static_name: #c::TopicDecl = #c::TopicDecl {

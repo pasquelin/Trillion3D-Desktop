@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(layout.measure, layout.build.join("cold"));
         assert_eq!(
             layout.main_tree().manifest,
-            layout.measure.join("workspace").join("Cargo.toml")
+            layout.measure.join("workspace").join(MANIFEST)
         );
         assert_eq!(layout.target, layout.measure.join("target"));
         assert!(layout.path(&layout.build).is_dir());

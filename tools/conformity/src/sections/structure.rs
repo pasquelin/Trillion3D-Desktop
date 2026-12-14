@@ -3,7 +3,7 @@
 //! notions and no ceiling (DEC-057), with references to the rules under their current names.
 
 use super::{DESIGNS, Found, SPECS};
-use crate::layout::{MARKDOWN_EXTENSION, SECTION_HEADING, has_extension};
+use crate::layout::{MARKDOWN_EXTENSION, SECTION_HEADING};
 use crate::repository::File;
 use crate::spec_index::{DEFAULTS, SPEC_HEAD, SPEC_INDEX};
 use crate::text::numbered_lines;
@@ -59,9 +59,7 @@ fn kind(file: &File) -> Option<Kind> {
         (!NOT_DESIGNS.contains(&file.path.as_str())).then_some(Kind::Design)
     } else {
         directly_in(file, REFERENCES)
-            .filter(|name| {
-                name.starts_with(STUDY_PREFIX) && has_extension(name, MARKDOWN_EXTENSION)
-            })
+            .filter(|name| name.starts_with(STUDY_PREFIX))
             .map(|_| Kind::Study)
     }
 }
@@ -87,7 +85,7 @@ fn directly_in<'f>(file: &'f File, folder: &str) -> Option<&'f str> {
     file.path
         .strip_prefix(folder)
         .and_then(|rest| rest.strip_prefix('/'))
-        .filter(|name| !name.contains('/') && has_extension(name, MARKDOWN_EXTENSION))
+        .filter(|name| !name.contains('/') && file.extension() == Some(MARKDOWN_EXTENSION))
 }
 
 /// Refuses each section of `sections` that no line of `text`, the text of `file`, holds, and,
