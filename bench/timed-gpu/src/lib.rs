@@ -17,7 +17,7 @@ mod graph;
 mod lots;
 
 pub use graph::{Bands, GraphNames, ImageGraph, push};
-pub use lots::{LotCounts, LotSums, Refused, play_lots};
+pub use lots::{LotCounts, LotSums, Refused, play_lots, with_clock_step};
 /// The name of a module, as [`graph_names!`] writes the module of a program's nodes: taken here, so
 /// that a program that writes the macro needs no path of its own to it.
 pub use t3dd_base::ModuleName;
@@ -265,6 +265,7 @@ pub(crate) fn install(
 /// makes the cases a growth of the workers asks, and the plan never shares an image in more parts
 /// than cases were taken.
 pub fn options_for(parts: u32) -> Result<DeviceOptions, String> {
+    let refused = |e: GpuError| format!("the options of the device: {e}");
     let mut options = DeviceOptions::default();
     options.tapes.pools.image_cases = options.tapes.pools.image_cases.max(parts);
     match options.image_case_bound() {
@@ -275,11 +276,9 @@ pub fn options_for(parts: u32) -> Result<DeviceOptions, String> {
             options.tapes.pools.max_per_queue = u32::try_from(lowest)
                 .map_err(|_| format!("{key}: its floor {lowest} is past 32 bits"))?;
         }
-        Err(e) => return Err(format!("the options of the device: {e}")),
+        Err(e) => return Err(refused(e)),
     }
-    options
-        .image_case_bound()
-        .map_err(|e| format!("the options of the device: {e}"))?;
+    options.image_case_bound().map_err(refused)?;
     Ok(options)
 }
 

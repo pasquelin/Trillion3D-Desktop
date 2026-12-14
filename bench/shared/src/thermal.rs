@@ -20,6 +20,28 @@
 //! A pressure not read never makes a machine "not at rest": the result says it was not read,
 //! and on which system, and the run goes on.
 
+/// The program that reads the level of thermal pressure macOS publishes.
+const NOTIFY_PROGRAM: &str = "notifyutil";
+/// The name of that level, among the notifications of the system.
+const LEVEL_NAME: &str = "com.apple.system.thermalpressurelevel";
+
+/// The level of thermal pressure macOS publishes, read at once by `notifyutil` (0: nominal);
+/// `None` where it cannot be read: off macOS, the program is not found. The reading of the
+/// conditions of a run, for a measured program that reads it between its series.
+pub fn notified_thermal_level() -> Option<u64> {
+    let out = std::process::Command::new(NOTIFY_PROGRAM)
+        .args(["-g", LEVEL_NAME])
+        .output()
+        .ok()?;
+    level_of(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The level in what `notifyutil` prints (`<name> <level>`): its last word; none when it
+/// prints something else.
+fn level_of(printed: &str) -> Option<u64> {
+    printed.split_whitespace().last()?.parse().ok()
+}
+
 /// What a reading of the thermal pressure gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pressure {
@@ -66,31 +88,27 @@ fn not_read(why: &str, read_with: &'static str, zones: Option<Vec<String>>) -> P
 mod platform {
     //! macOS publishes its level of thermal pressure under a name of its notifications.
 
-    use super::Pressure;
+    use super::{LEVEL_NAME, NOTIFY_PROGRAM, Pressure};
     use std::process::{Child, Command};
-
-    /// The program that reads it.
-    const PROGRAM: &str = "notifyutil";
-    /// The name of the level, among the notifications of the system.
-    const LEVEL_NAME: &str = "com.apple.system.thermalpressurelevel";
     /// How it is read here.
     const READ_WITH: &str = "notifyutil -g com.apple.system.thermalpressurelevel";
 
     pub(super) type Started = Result<Child, String>;
 
     pub(super) fn start() -> Started {
-        crate::start(PROGRAM, Command::new(PROGRAM).args(["-g", LEVEL_NAME]))
+        crate::start(
+            NOTIFY_PROGRAM,
+            Command::new(NOTIFY_PROGRAM).args(["-g", LEVEL_NAME]),
+        )
     }
 
     /// The level: the last word of what the program prints (`<name> <level>`); none when it
     /// fails or prints something else.
     pub(super) fn finish(started: Started) -> Pressure {
         Pressure {
-            level: crate::collect(PROGRAM, started).ok().and_then(|text| {
-                text.split_whitespace()
-                    .last()
-                    .and_then(|level| level.parse::<u64>().ok())
-            }),
+            level: crate::collect(NOTIFY_PROGRAM, started)
+                .ok()
+                .and_then(|text| super::level_of(&text)),
             unread: None,
             read_with: READ_WITH,
             zones: None,

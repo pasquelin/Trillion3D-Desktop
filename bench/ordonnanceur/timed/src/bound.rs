@@ -48,6 +48,9 @@ use crate::common::{
 };
 use crate::pump::PumpOutcome as _;
 
+/// The refusal of a conductor attached without a place among the participants.
+const NO_PLACE: &str = "the conductor has no place of participant";
+
 /// The task of the bench's posts: it counts itself.
 static COUNT_POSTED: TaskKind = TaskKind {
     name: "bench.ordonnanceur.count_posted",
@@ -197,9 +200,7 @@ fn bound_nodes(
     bound: &Bound,
     scheduler_config: String,
 ) -> Result<Played, String> {
-    let me = conductor
-        .id()
-        .ok_or("the conductor has no place of participant")?;
+    let me = conductor.id().ok_or(NO_PLACE)?;
     let mut nodes = Vec::new();
     for _ in 0..bound.nodes {
         // The free node of the pair, at this place of the graph.
@@ -438,9 +439,7 @@ fn inbox_posts(
     bound: &Bound,
     scheduler_config: String,
 ) -> Result<Played, String> {
-    let to = conductor
-        .id()
-        .ok_or("the conductor has no place of participant")?;
+    let to = conductor.id().ok_or(NO_PLACE)?;
     let hold = match path {
         Path::InboxWaiting => Some(common::install(
             scheduler,

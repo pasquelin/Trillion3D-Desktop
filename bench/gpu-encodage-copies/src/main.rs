@@ -137,7 +137,7 @@ impl Bench for GpuCopies {
             )],
             after_builds: vec![("pinned_profile", json!(bench_runner::PINNED_GAME_RELEASE))],
             last: vec![(
-                "designed_not_measured_here",
+                bench_runner::DESIGNED_NOT_MEASURED_HERE,
                 json!(designed_not_measured_here()),
             )],
             ..Fields::default()

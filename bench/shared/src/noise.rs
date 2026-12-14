@@ -76,7 +76,11 @@ pub const NOT_MEASURED: &str = "not measured";
 
 /// The words a result writes of a case the design names that this machine cannot measure, the
 /// matter blocked only where the machine lacks it (DEC-142): another machine measures it.
-pub const BLOCKED_HERE: &str = "blocked here";
+pub(crate) const BLOCKED_HERE: &str = "blocked here";
+
+/// The field of a result that lists what the design names and this machine does not measure
+/// (DEC-142, DEC-148), each written by [`case_not_measured`] or [`machine_blocked_here`].
+pub const DESIGNED_NOT_MEASURED_HERE: &str = "designed_not_measured_here";
 
 /// What a result writes of a matter the design names that a run does not measure (DEC-142,
 /// DEC-148): `{ <kind>: <named>, "status": <status>, "why": <why> }`, in that order; the one
@@ -92,7 +96,7 @@ pub fn case_not_measured(case: &str, why: &str) -> Value {
 }
 
 /// A machine the design names that this one cannot measure for (DEC-142), and why: `machine`,
-/// then `status` [`BLOCKED_HERE`], then `why`.
+/// then `status` « blocked here » (`BLOCKED_HERE`), then `why`.
 pub fn machine_blocked_here(machine: &str, why: &str) -> Value {
     said_not_measured("machine", machine, BLOCKED_HERE, why)
 }

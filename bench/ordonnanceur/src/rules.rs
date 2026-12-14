@@ -8,7 +8,6 @@
 //! issues, which name the change a part measures and the paths that prove it; the settings of the
 //! scheduler of each build; the contrasts of two paths of one build; the text of its rule.
 
-use bench_runner::noise_rule_text_with_the_clock;
 use bench_runner::pair::{
     Build, Launch, NOT_SLOWER, SLOWER, SUMMARY, Side, Sides, TickRule, Words, blocked_on, gap_at,
 };
@@ -193,17 +192,14 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
     read
 }
 
+/// What this bench's rule says of its own: how the step of a path is given.
+const OWN_RULE: &str = "the step given is the largest resolution the launches wrote for the path (the step of the \
+     clock, or the sweep of `steal` when coarser), divided by the units N of a lot (its fires, its \
+     bound nodes, its batches, its tasks; per poster for `retake` and `task-end`)";
+
 /// The rule as the result writes it: the common text, then what is this bench's own.
 pub fn noise_rule() -> String {
-    format!(
-        "{}; the step given is the largest resolution the launches wrote for the path (the step of the \
-         clock, or the sweep of `steal` when coarser), divided by the units N of a lot (its fires, its bound nodes, its batches, its tasks; per \
-         poster for `retake` and `task-end`); the head is first, the reference second; at p50, the \
-         median of all the values of a build with their interquartile range; at p99, the median \
-         of the 99th percentiles of the executions of a build, each from its own lots, with the \
-         interquartile range of those percentiles; no relative threshold (DEC-130)",
-        noise_rule_text_with_the_clock()
-    )
+    bench_runner::pair::noise_rule(OWN_RULE)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@
 //! result as one JSON line, then ends. Between `start` and `stop`, the main thread is blocked on
 //! its input and the waiting thread is the only one to wake.
 
+use crate::fields;
 use bench_runner::NANOS_PER_SECOND;
 use bench_runner::ParamsReader;
 use bench_runner::whole_nanos;
@@ -112,7 +113,7 @@ pub fn run(r: &ParamsReader) -> Result<(), String> {
         "period_ns": period_ns,
         "wall_ns": whole_nanos(wall),
         "process_cpu_ns": whole_nanos(cpu1.saturating_sub(cpu0)),
-        "process_cpu_ns_per_second": cpu1.saturating_sub(cpu0).as_secs_f64() * NANOS_PER_SECOND as f64 / seconds,
+        fields::PROCESS_CPU_PER_SECOND: cpu1.saturating_sub(cpu0).as_secs_f64() * NANOS_PER_SECOND as f64 / seconds,
         "thread_returns": returns,
         "thread_returns_per_second": returns as f64 / seconds,
         "early_returns": early,

@@ -44,8 +44,12 @@ pub fn summary(sorted: &[f64]) -> Value {
 /// measured), never a figure of 0, which the rules would read as under the clock's resolution.
 pub fn lowest_mean(sorted: &[u64], kept_percent: u64) -> f64 {
     let whole = bench_runner::WHOLE_PERCENT;
-    // At most the count of `sorted`, a `usize` already: the conversion drops nothing.
-    let kept = (sorted.len() as u64 * kept_percent.min(whole)).div_ceil(whole) as usize;
+    let count = u64::try_from(sorted.len()).unwrap_or(u64::MAX);
+    let kept = count
+        .saturating_mul(kept_percent.min(whole))
+        .div_ceil(whole);
+    // At most the count of `sorted`, a `usize` already.
+    let kept = usize::try_from(kept).map_or(sorted.len(), |k| k.min(sorted.len()));
     if kept == 0 {
         return f64::NAN;
     }

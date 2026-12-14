@@ -410,11 +410,7 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
         let played = play(shape, &setup, &topology)?;
         paths.extend(played.written(setup.counts.images));
     }
-    let step = bench_runner::clock_step_or_refusal(setup.clock_step_changes)?;
-    for path in &mut paths {
-        path["resolution_ns"] = json!(step);
-    }
-    Ok(json!({ "paths": paths, "clock_step_ns": step }))
+    timed_gpu::with_clock_step(paths, setup.clock_step_changes)
 }
 
 #[cfg(test)]

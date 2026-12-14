@@ -155,9 +155,9 @@ pub struct Counts {
 
 impl Counts {
     /// The counts of a run of `frame`, their defaults when unset (`default_lots`,
-    /// `default_warmup_lots`, and [`DEFAULT_EXECUTIONS`]), read in that order: the lots and the
-    /// launches bounded by `enough_for_a_tail` alone, with their true bound; a lot of warm-up at
-    /// least in a measure, none needed in a trial.
+    /// `default_warmup_lots`, and [`DEFAULT_EXECUTIONS`], the launches of each build), read in that
+    /// order: the lots and the launches bounded by `enough_for_a_tail` alone, with their true
+    /// bound; a lot of warm-up at least in a measure, none needed in a trial.
     pub fn read(
         frame: &Frame,
         (default_lots, default_warmup_lots): (u64, u64),
@@ -407,6 +407,12 @@ pub fn units() -> Option<u64> {
     std::thread::available_parallelism()
         .ok()
         .map(|n| u64::try_from(n.get()).unwrap_or(u64::MAX))
+}
+
+/// [`units`], one when the system does not say them: the threads a bench takes when it is asked to
+/// read them on the machine.
+pub fn units_or_one() -> u64 {
+    units().unwrap_or(1)
 }
 
 /// Fixed (structure): the least a count of lots or of launches is read with before

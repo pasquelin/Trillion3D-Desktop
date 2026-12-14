@@ -30,6 +30,7 @@ mod faults;
 mod read;
 mod tally;
 mod timing;
+mod verdicts;
 mod write;
 
 use bench_runner::{OUTPUT_OPTION, PARAMS, PART_OPTION, ParamsReader, TimedLaunch};

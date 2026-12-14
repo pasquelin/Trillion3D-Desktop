@@ -10,6 +10,7 @@
 
 mod catalog;
 mod client;
+mod series_ids;
 mod server;
 mod servers;
 

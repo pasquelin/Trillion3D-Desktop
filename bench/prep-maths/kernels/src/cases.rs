@@ -34,6 +34,9 @@ use trillion3d_math::{matrix, quaternion, vector::vec3, vector::vecn};
 use wide::{f32x4, f32x8, f64x2, f64x4};
 use wide_for_ultraviolet::CmpGe;
 
+/// What M7 reads of the dot product of the maths library, at its least margin: its F32 case and its F64 reference.
+const DOT_LEAST_MARGIN: &str = "vecn::dot, the least margin";
+
 const BOTH: &[Precision] = &[F32, F64];
 const NOT_ASKED_WIDE: &str = "not requested by the demand; wide offers lanes only (no vector, \
      matrix or quaternion type): a reference loop would have to be written";
@@ -1097,7 +1100,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             ("M7", F32),
             Trillion3d,
             OneByOne,
-            "vecn::dot, the least margin",
+            DOT_LEAST_MARGIN,
             Reference(3),
             || {
                 let t32 = planes.map(|(n, d)| (f32s(n), d as f32));
@@ -1165,7 +1168,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
         want.reference(
             ("M7", F64),
             Trillion3d,
-            "vecn::dot, the least margin",
+            DOT_LEAST_MARGIN,
             Reference(3),
             move || {
                 map(spheres, move |s| {

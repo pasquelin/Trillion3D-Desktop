@@ -179,7 +179,7 @@ pub fn rate(text: &str) -> Result<Fraction, String> {
             .parse::<u32>()
             .ok()
             .filter(|&n| n >= 1)
-            .ok_or_else(|| format!("'{text}' is not a rate: two whole numbers from 1 to 2³² − 1"))
+            .ok_or_else(|| not_a_rate(text))
     };
     let (num, den) = (whole(num)?, whole(den)?);
     let common = gcd(num, den);
@@ -192,6 +192,11 @@ pub fn rate(text: &str) -> Result<Fraction, String> {
     Ok((num, den))
 }
 
+/// The refusal of `text`, which is no rate.
+fn not_a_rate(text: &str) -> String {
+    format!("'{text}' is not a rate: two whole numbers from 1 to 2³² − 1")
+}
+
 /// The refusal of a decimal rate, with the form to write: the whole rate when the value is
 /// whole (`24.0` is `24`); the known fraction whose value, rounded to the digits typed, is the
 /// value typed (`23.98` and `23.976` are `24000/1001`); otherwise an example, said as such.
@@ -199,7 +204,7 @@ fn decimal_hint(text: &str) -> String {
     let typed = text.trim();
     let digits = typed.split_once('.').map_or(0, |(_, d)| d.len());
     let Ok(value) = typed.parse::<f64>() else {
-        return format!("'{text}' is not a rate: two whole numbers from 1 to 2³² − 1");
+        return not_a_rate(text);
     };
     if value >= 1.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX) {
         return format!("'{text}' is a decimal; write the whole rate: {value:.0}");

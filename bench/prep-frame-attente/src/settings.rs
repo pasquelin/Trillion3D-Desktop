@@ -187,11 +187,6 @@ fn classes_need_part_a(parts: &[&str], conductor_classes: &[&str]) -> Result<(),
     Ok(())
 }
 
-/// The threads the machine runs at once ([`bench_runner::pair::units`]), one when unread.
-pub fn available_parallelism() -> u64 {
-    bench_runner::pair::units().unwrap_or(1)
-}
-
 /// The performance cores, as the system gives them; `None` on a machine with one kind of core
 /// or none read.
 fn performance_cores() -> Option<u64> {
@@ -211,7 +206,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         DEFAULT_IMAGES_PER_SECOND,
         1,
     )?;
-    let cores = available_parallelism();
+    let cores = bench_runner::pair::units_or_one();
 
     // Part A.
     let load_names = names("T3DD_PREP_FRAME_A_LOADS", &LOADS, &LOADS)?;
@@ -341,9 +336,10 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     )?;
 
     // Part D.
-    let mut threads: Vec<u64> = match setting_text("T3DD_PREP_FRAME_D_THREADS")?.as_deref() {
+    let d_threads = "T3DD_PREP_FRAME_D_THREADS";
+    let mut threads: Vec<u64> = match setting_text(d_threads)?.as_deref() {
         None | Some(DERIVED) => (1..=cores).collect(),
-        Some(_) => wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_D_THREADS", "", 1)?,
+        Some(_) => wholes_setting_in(&setting_text, d_threads, "", 1)?,
     };
     // The frame workers take every performance core (`ordonnanceur.md`, DEC-108 Q4).
     let performance = performance_cores();
@@ -440,7 +436,7 @@ impl Settings {
             "d": self.d,
             "d_frame_workers": self.frame_workers,
             "d_frame_workers_from": self.frame_workers_from,
-            "available_parallelism": available_parallelism(),
+            "available_parallelism": bench_runner::pair::units_or_one(),
         })
     }
 }

@@ -11,8 +11,26 @@ use serde_json::{Value, json};
 
 use super::Build;
 use crate::{
-    Gap, LOWER_QUARTILE, MEDIAN, P99, UPPER_QUARTILE, noise_gap, noise_threshold, quantile,
+    Gap, LOWER_QUARTILE, MEDIAN, P99, UPPER_QUARTILE, noise_gap, noise_rule_text_with_the_clock,
+    noise_threshold, quantile,
 };
+
+/// The end of the rule every bench of two builds writes, after what is its own: the order of the
+/// builds and the reading at p50 and p99 of this module.
+const READING_WORDS: &str = "the head is first, the reference second; at p50, the median of all \
+     the values of a build with their interquartile range; at p99, the median of the 99th \
+     percentiles of the executions of a build, each from its own lots, with the interquartile \
+     range of those percentiles; no relative threshold (DEC-130)";
+
+/// The rule as the result of a bench of two builds writes it: the common text of the noise rule,
+/// then `own`, what is the bench's own (how the step of a path is given), then the reading of the
+/// two builds.
+pub fn noise_rule(own: &str) -> String {
+    format!(
+        "{}; {own}; {READING_WORDS}",
+        noise_rule_text_with_the_clock()
+    )
+}
 
 /// What the rule reads of a set of values.
 #[derive(Clone, Copy, PartialEq, Debug)]

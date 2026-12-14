@@ -179,10 +179,7 @@ fn run(part: &str, a: &Args) -> Result<Option<Value>, String> {
             a.value("order-seed")?,
         )?,
         _ => {
-            return Err(format!(
-                "{}; see the head of src/main.rs",
-                bench_runner::unknown("part", part)
-            ));
+            return Err(bench_runner::unknown_in_program("part", part));
         }
     };
     Ok(Some(

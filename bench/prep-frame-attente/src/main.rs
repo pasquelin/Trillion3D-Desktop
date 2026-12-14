@@ -24,6 +24,9 @@
 // The verdicts of the drift, one file for the measured program and the rules.
 #[path = "../timed/src/drift.rs"]
 mod drift;
+// The fields of a series, one file for the measured program and the rules.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 mod rules;
 mod settings;
 
@@ -36,6 +39,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::time::Duration;
+
+/// The context switches per second that `top` read, as the result writes them and the rules read them.
+pub(crate) const CONTEXT_SWITCHES_PER_SECOND: &str = "context_switches_per_second";
 
 /// The timed program, its folders and the packages its result records.
 const TIMED_BUILD: TimedProgram<'static> =
@@ -278,7 +284,7 @@ fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
         "samples": rows.len(),
         "span_seconds": span,
         "span_from": span_from,
-        "context_switches_per_second": per_second(&csw),
+        CONTEXT_SWITCHES_PER_SECOND: per_second(&csw),
         "idle_wakeups_per_second": per_second(&idlew),
         "cpu_percent": column("cpu"),
         "csw": csw,

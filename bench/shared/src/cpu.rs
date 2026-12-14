@@ -33,6 +33,11 @@ macro_rules! preparatory_cpu_level {
     };
 }
 
+/// The field of a written level that says how its name was read.
+const LEVEL_READ_WITH_FIELD: &str = "level_read_with";
+/// The field that says how the features a build is checked against were read.
+const NATIVE_FEATURES_READ_WITH_FIELD: &str = "native_features_read_with";
+
 /// How each part of a [`CpuLevel`] is read, written in a result with it.
 const HOST_READ_WITH: &str = "rustc -vV (the line host:)";
 const LEVEL_READ_WITH: &str = "rustc --print target-cpus (what native stands for)";
@@ -469,6 +474,21 @@ impl CpuLevel {
         differing
     }
 
+    /// [`CpuLevel::written`] for a level a bench was given rather than read on the machine: how
+    /// its name (`level_read_with`) and the features a build is checked against
+    /// (`features_read_with`) were read, in place of how the machine's are.
+    pub fn written_given(
+        &self,
+        read_in: &str,
+        level_read_with: &str,
+        features_read_with: &str,
+    ) -> Value {
+        let mut written = self.written(read_in);
+        written[LEVEL_READ_WITH_FIELD] = json!(level_read_with);
+        written[NATIVE_FEATURES_READ_WITH_FIELD] = json!(features_read_with);
+        written
+    }
+
     /// What a result writes of the level: its parts, how each was read, and where (`read_in`,
     /// the folder given to [`machine_cpu`], as the bench names it).
     pub fn written(&self, read_in: &str) -> Value {
@@ -481,8 +501,8 @@ impl CpuLevel {
             "feature_gap": self.feature_gap(),
             "default_target_features": self.default_features,
             "host_read_with": HOST_READ_WITH,
-            "level_read_with": LEVEL_READ_WITH,
-            "native_features_read_with": NATIVE_FEATURES_READ_WITH,
+            LEVEL_READ_WITH_FIELD: LEVEL_READ_WITH,
+            NATIVE_FEATURES_READ_WITH_FIELD: NATIVE_FEATURES_READ_WITH,
             "level_features_read_with": LEVEL_FEATURES_READ_WITH,
             "default_features_read_with": DEFAULT_FEATURES_READ_WITH,
             "read_in": read_in,

@@ -13,6 +13,7 @@
 
 mod cost;
 mod drift;
+mod fields;
 mod forms;
 mod params;
 mod span;

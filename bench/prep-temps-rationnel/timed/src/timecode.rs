@@ -9,6 +9,7 @@
 //! names a skipped number refused; the days given apart; the public values of `PUBLISHED`. Timed:
 //! the conversion each way, on the frames drawn over a day.
 
+use crate::fields;
 use crate::forms::Rate;
 use crate::span::LARGEST_NOMINAL;
 use crate::stats::{nanos, series, stream, tag};
@@ -271,10 +272,10 @@ fn days_apart(format: Format, days: u64) -> Value {
     json!({
         "images_per_day_expected": expected,
         "images_per_day_right": format.per_day() == expected,
-        "last_image_of_a_day_right": last.is_some()
+        fields::LAST_IMAGE_OF_A_DAY_RIGHT: last.is_some()
             && reference_timecode_of_frame(expected - 1, format).ok() == last,
         "first_images_of_a_day_checked": days,
-        "first_images_of_a_day_wrong": first_wrong,
+        fields::FIRST_IMAGES_OF_A_DAY_WRONG: first_wrong,
     })
 }
 
@@ -423,8 +424,8 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
         "images_per_day": per_day,
         "in_a_row_from_0": in_a_row.written(),
         "drawn_over_a_day": over_a_day.written(),
-        "around_each_change_of_minute": minute_changes.written(),
-        "around_each_change_of_day": day_changes.written(),
+        fields::AROUND_EACH_CHANGE_OF_MINUTE: minute_changes.written(),
+        fields::AROUND_EACH_CHANGE_OF_DAY: day_changes.written(),
         "days_apart": days_apart(format, r.days),
         "skipped_codes": skipped_codes(format),
         "published_values": published(format),

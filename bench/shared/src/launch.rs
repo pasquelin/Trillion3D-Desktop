@@ -6,7 +6,7 @@ use crate::arguments::{WordKind, needed, read_word_value, read_words, word_list}
 use crate::params_reader::PARAMS;
 use crate::{
     AFTER_THE_NAME, EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description, read_json,
-    stream_json, unknown,
+    stream_json, unknown_in_program,
 };
 use serde_json::{Value, json};
 use std::process::ExitCode;
@@ -35,10 +35,7 @@ fn timed_arguments(
         } else if valued.contains(&word) {
             Ok(WordKind::Valued)
         } else {
-            Err(format!(
-                "{}; see the head of src/main.rs",
-                unknown("argument", word)
-            ))
+            Err(unknown_in_program("argument", word))
         }
     })
 }

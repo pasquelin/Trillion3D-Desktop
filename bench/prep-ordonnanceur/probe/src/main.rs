@@ -16,13 +16,17 @@
 //! The whole process counts its allocations (`stats_alloc`): every count is of the process,
 //! all its threads together.
 
+mod candidates;
 mod count;
+mod fields;
 mod mixes;
 mod participants;
 mod percentiles;
 mod placement;
 mod platform;
 mod pools;
+// The options the command gives the probe, one file for both.
+mod probe_options;
 mod queues;
 mod stats;
 mod stealing;

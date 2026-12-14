@@ -15,6 +15,7 @@
 //! `Mcp-Name`.
 
 use crate::catalog::{self, ECHO, PROTOCOL};
+use crate::series_ids;
 use crate::servers::SERVERS;
 use bench_runner::whole_nanos;
 use prep_commandes_probe::{Args, Series, Spawned};
@@ -176,7 +177,8 @@ impl Plan {
             let records = records.as_array().ok_or("the server gave no records")?;
             let mut at = 0;
             for (kind, measured) in kinds.iter().zip(timed) {
-                let mut s = Series::new(format!("{transport}/{mode}/{tools}/{kind}"))
+                let id = series_ids::series_id(transport, mode, tools, kind);
+                let mut s = Series::new(id.clone())
                     .info("transport", json!(transport))
                     .info("mode", json!(mode))
                     .info("tools", json!(tools))
@@ -185,11 +187,7 @@ impl Plan {
                     .info("requests_per_sample", json!(measured.per_sample));
                 let count = measured.requests;
                 let mine = records.get(at..at + count).ok_or_else(|| {
-                    format!(
-                        "{transport}/{mode}/{tools}/{kind}: {} records, {} wanted",
-                        records.len(),
-                        at + count
-                    )
+                    format!("{id}: {} records, {} wanted", records.len(), at + count)
                 })?;
                 at += count;
                 let warm = (self.warmup as usize) * measured.per_sample;

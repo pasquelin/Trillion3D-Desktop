@@ -8,6 +8,7 @@
 
 use crate::checksum::Checksum;
 use crate::events::{self, Cut, Form};
+use crate::forms;
 use crate::read::{expected, file, load};
 use crate::serde_forms;
 use bench_runner::timing::{self, Protocol, Timed};
@@ -97,7 +98,7 @@ pub fn parallel(
             let mut workers: Vec<Vec<Token>> = vec![Vec::new(); count];
             let mut head_tokens = Vec::new();
             let mut slices = Vec::new();
-            let id = format!("toml_parser/value-events/parallel/{chunk}/{count}");
+            let id = forms::parallel_case(chunk, count);
             let label = id.clone();
             cases.push(Timed::new(id, move || {
                 let head = events::probe_slices(toml.as_bytes(), chunk, finder, &mut slices);

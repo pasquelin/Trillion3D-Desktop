@@ -5,6 +5,11 @@
 
 #[path = "../probe/src/classes.rs"]
 mod classes;
+// What the tests of the benches of commands share (`Ground::for_tests`), behind two barriers: the
+// option `test-support`, which only a `[dev-dependencies]` asks, and the debug assertions, which no
+// build of a measure has.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+mod test_support;
 
 use bench_runner::{
     CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Stop, machine_cpu, mean,
@@ -75,12 +80,15 @@ impl Level {
     /// repository), and, for a level given by [`CPU_SETTING`], how its name and its features
     /// were read.
     pub fn written(&self) -> Value {
-        let mut written = self.cpu.written(LEVEL_READ_IN);
         if self.given {
-            written["level_read_with"] = json!(GIVEN_LEVEL_READ_WITH);
-            written["native_features_read_with"] = json!(GIVEN_FEATURES_READ_WITH);
+            self.cpu.written_given(
+                LEVEL_READ_IN,
+                GIVEN_LEVEL_READ_WITH,
+                GIVEN_FEATURES_READ_WITH,
+            )
+        } else {
+            self.cpu.written(LEVEL_READ_IN)
         }
-        written
     }
 }
 
@@ -139,16 +147,6 @@ impl Ground {
             temporary,
             recorded: bench_runner::rust_build_environment_or_stop()?,
         })
-    }
-
-    /// A ground for the tests of the benches of commands: the folder `/tmp`, read nowhere, and no
-    /// environment recorded.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn for_tests() -> Self {
-        Self {
-            temporary: PathBuf::from("/tmp"),
-            recorded: Map::new(),
-        }
     }
 
     /// Writes both in the settings of a result, `written`, after its own fields.

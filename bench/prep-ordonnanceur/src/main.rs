@@ -27,9 +27,15 @@
 //!   the main one (`SECOND_PASS_OUTPUT`);
 //! - it applies the demand's rules to what was measured (`rules.rs`).
 
+// The candidates of part D, one file for both.
+#[path = "../probe/src/candidates.rs"]
+mod candidates;
 // The probe's conversion of a count of a `Duration`, one file for both.
 #[path = "../probe/src/count.rs"]
 mod count;
+// The fields of the probe's parts that the rules read, one file for both.
+#[path = "../probe/src/fields.rs"]
+mod fields;
 // The names of the runs of part A, one file for both.
 #[path = "../probe/src/mixes.rs"]
 mod mixes;
@@ -37,6 +43,9 @@ mod params;
 // The percentiles of a summary, one file for both.
 #[path = "../probe/src/percentiles.rs"]
 mod percentiles;
+// The options the command gives the probe, one file for both.
+#[path = "../probe/src/probe_options.rs"]
+mod probe_options;
 mod rules;
 mod weight;
 
@@ -264,6 +273,19 @@ fn forwarded(p: &Params, pairs: &[(&'static str, &str)]) -> Vec<(&'static str, S
         .collect()
 }
 
+/// The settings of the probe's part A in A5 and A5start: those of part A at its slice, no mode nor
+/// thread count, the mix in the utility class alone, without the frame threads alone beside it.
+fn a5_args(p: &Params) -> Vec<(&'static str, String)> {
+    let mut args = placement_args(p, "A_SLICE_US");
+    args.extend([
+        ("modes", String::new()),
+        ("threads", String::new()),
+        ("mixes", mixes::MIX_UTILITY.to_owned()),
+        ("frame-alone-beside-mixes", "no".to_owned()),
+    ]);
+    args
+}
+
 /// The settings of the probe's part A, but the modes, the thread counts, the mixes, the
 /// kernel and the calibration; its slice from `slice`, `A_SLICE_US` or, in Aservice,
 /// `A_SERVICE_SLICE_US`.
@@ -290,20 +312,32 @@ fn probe_args(p: &Params) -> Vec<(&'static str, String)> {
     forwarded(
         p,
         &[
-            ("probe-count", "PROBE_COUNT"),
-            ("probe-iterations", "PROBE_ITERATIONS"),
-            ("probe-resolution-multiple", "PROBE_RESOLUTION_MULTIPLE"),
-            ("probe-calibration-runs", "PROBE_CALIBRATION_RUNS"),
-            ("probe-most-iterations", "PROBE_MOST_ITERATIONS"),
-            ("probe-interval-ms", "PROBE_INTERVAL_MS"),
-            ("probe-warm-us", "PROBE_WARM_US"),
-            ("probe-confirmations", "PROBE_CONFIRMATIONS"),
-            ("probe-levels-margin", "PROBE_LEVELS_MARGIN"),
-            ("probe-level-calibration-ms", "PROBE_LEVEL_CALIBRATION_MS"),
+            (probe_options::COUNT, "PROBE_COUNT"),
+            (probe_options::ITERATIONS, "PROBE_ITERATIONS"),
+            (
+                probe_options::RESOLUTION_MULTIPLE,
+                params::RESOLUTION_MULTIPLE_SETTING,
+            ),
+            (probe_options::CALIBRATION_RUNS, "PROBE_CALIBRATION_RUNS"),
+            (probe_options::MOST_ITERATIONS, "PROBE_MOST_ITERATIONS"),
+            (probe_options::INTERVAL_MS, "PROBE_INTERVAL_MS"),
+            (probe_options::WARM_US, "PROBE_WARM_US"),
+            (probe_options::CONFIRMATIONS, "PROBE_CONFIRMATIONS"),
+            (probe_options::LEVELS_MARGIN, params::LEVELS_MARGIN_SETTING),
+            (
+                probe_options::LEVEL_CALIBRATION_MS,
+                probe_options::LEVEL_CALIBRATION_SETTING,
+            ),
             // The rule of part A that tells an interrupted loop of the saturated measure.
-            ("probe-interrupt-factor", "A_INTERRUPT_FACTOR"),
-            ("probe-level-least-durations", "PROBE_LEVEL_LEAST_DURATIONS"),
-            ("probe-level-most-room-bytes", "PROBE_LEVEL_MOST_ROOM_BYTES"),
+            (probe_options::INTERRUPT_FACTOR, "A_INTERRUPT_FACTOR"),
+            (
+                probe_options::LEVEL_LEAST_DURATIONS,
+                probe_options::LEVEL_LEAST_DURATIONS_SETTING,
+            ),
+            (
+                probe_options::LEVEL_MOST_ROOM_BYTES,
+                probe_options::LEVEL_MOST_ROOM_BYTES_SETTING,
+            ),
         ],
     )
 }
@@ -352,11 +386,14 @@ fn probe_reference(
         .map(|(iterations, best_ns, ratio, read_as)| {
             let from = format!("part Aprobe of {source}");
             vec![
-                ("probe-reference-iterations", iterations.to_string()),
-                ("probe-reference-ns", best_ns.to_string()),
-                ("probe-reference-source", from.clone()),
-                ("probe-level-ratio", ratio.to_string()),
-                ("probe-level-ratio-source", format!("{from}: {read_as}")),
+                (probe_options::REFERENCE_ITERATIONS, iterations.to_string()),
+                (probe_options::REFERENCE_NS, best_ns.to_string()),
+                (probe_options::REFERENCE_SOURCE, from.clone()),
+                (probe_options::LEVEL_RATIO, ratio.to_string()),
+                (
+                    probe_options::LEVEL_RATIO_SOURCE,
+                    format!("{from}: {read_as}"),
+                ),
             ]
         })
         .map_err(|why| format!("{source} has no ratio of the levels of cores: {why}"))
@@ -447,12 +484,15 @@ fn aprobe_args(p: &Params) -> Vec<(&'static str, String)> {
         args.extend(forwarded(
             p,
             &[
-                ("probe-level-starts", "PROBE_LEVEL_STARTS"),
+                (probe_options::LEVEL_STARTS, params::LEVEL_STARTS_SETTING),
                 (
-                    "probe-level-long-calibration-ms",
-                    "PROBE_LEVEL_LONG_CALIBRATION_MS",
+                    probe_options::LEVEL_LONG_CALIBRATION_MS,
+                    params::LEVEL_LONG_CALIBRATION_SETTING,
                 ),
-                ("probe-level-start-pause-ms", "PROBE_LEVEL_START_PAUSE_MS"),
+                (
+                    probe_options::LEVEL_START_PAUSE_MS,
+                    params::LEVEL_START_PAUSE_SETTING,
+                ),
             ],
         ));
     }
@@ -619,12 +659,8 @@ impl PrepOrdonnanceur {
         let mut runs = Vec::new();
         for name in &bridles {
             let prefix = bridle(name);
-            let mut args = placement_args(p, "A_SLICE_US");
+            let mut args = a5_args(p);
             args.extend([
-                ("modes", String::new()),
-                ("threads", String::new()),
-                ("mixes", "mix-utility".to_owned()),
-                ("frame-alone-beside-mixes", "no".to_owned()),
                 ("calibrate", "no".to_owned()),
                 ("kernel", kernel.clone()),
                 ("saturation-threads", "0".to_owned()),
@@ -691,12 +727,8 @@ impl PrepOrdonnanceur {
     fn part_a5start(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         let main = main_result(context, p);
         let main_references = main_references(main.as_ref());
-        let mut args = placement_args(p, "A_SLICE_US");
+        let mut args = a5_args(p);
         args.extend([
-            ("modes", String::new()),
-            ("threads", String::new()),
-            ("mixes", "mix-utility".to_owned()),
-            ("frame-alone-beside-mixes", "no".to_owned()),
             (
                 "saturation-threads",
                 p.text("A_SATURATION_THREADS").to_owned(),
@@ -748,8 +780,8 @@ impl PrepOrdonnanceur {
                 Run::BridledUtility => "verified: the main thread of the measured program reads the utility class (the run refuses otherwise)",
                 _ => rules::BRIDLE_NOT_VERIFIED,
             },
-            "speed_probe_against_the_unbridled_reference": against_the_unbridled,
-            "speed_probe_launched_bridled": launched_bridled,
+            rules::SPEED_PROBE_AGAINST_UNBRIDLED: against_the_unbridled,
+            rules::SPEED_PROBE_LAUNCHED_BRIDLED: launched_bridled,
             "main_result": p.text("E2_MAIN_RESULT"),
             "main_result_found": main.is_some(),
             "main_result_commit": main.as_ref().map(|m| m["commit"].clone()),
@@ -792,7 +824,10 @@ impl PrepOrdonnanceur {
                 ("spread-factor", "B4_SPREAD_FACTOR"),
                 ("fallback-percentile", "B4_FALLBACK_PERCENTILE"),
                 ("frame-rate", "FRAME_RATE"),
-                ("spin-fraction-denominator", "SPIN_FRACTION_DENOMINATOR"),
+                (
+                    probe_options::SPIN_FRACTION_DENOMINATOR,
+                    params::SPIN_FRACTION_SETTING,
+                ),
                 ("waker-spin-us", "B_WAKER_SPIN_US"),
             ],
         );
@@ -1361,7 +1396,7 @@ mod tests {
             .map(|p| aprobe_args(&p))
         };
         let asks = |run: &str| {
-            options(run).map(|args| args.iter().any(|(o, _)| *o == "probe-level-starts"))
+            options(run).map(|args| args.iter().any(|(o, _)| *o == probe_options::LEVEL_STARTS))
         };
         assert_eq!(asks("calm"), Some(true));
         for run in [
@@ -1377,7 +1412,7 @@ mod tests {
         // The calm run's: the pause between two starts too.
         assert!(options("calm").is_some_and(|args| {
             args.iter()
-                .any(|(o, v)| *o == "probe-level-start-pause-ms" && v == "10")
+                .any(|(o, v)| *o == probe_options::LEVEL_START_PAUSE_MS && v == "10")
         }));
     }
 

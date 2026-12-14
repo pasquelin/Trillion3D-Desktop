@@ -133,7 +133,7 @@ impl Bench for Ordonnanceur {
             after_paths: vec![("contrasts", json!(rules::contrasts(&pairs, launches)))],
             after_builds: vec![("scheduler_config", rules::scheduler_configs(launches))],
             last: vec![(
-                "designed_not_measured_here",
+                bench_runner::DESIGNED_NOT_MEASURED_HERE,
                 json!(designed_not_measured_here(&cpu.arch, part)),
             )],
         })

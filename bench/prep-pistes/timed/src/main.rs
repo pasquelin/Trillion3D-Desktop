@@ -13,6 +13,7 @@
 mod curves;
 mod eval;
 mod evaluate;
+mod fields;
 mod params;
 mod roundtrip;
 

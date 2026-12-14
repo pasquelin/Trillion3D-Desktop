@@ -5,6 +5,7 @@
 
 use crate::data::{FORMAT_KEY, FORMAT_VALUE, Format, Val};
 use crate::tally::{Lines, Position, ROOT, Scalar, Sink, extend};
+use crate::verdicts;
 use serde_json::{Value, json};
 
 /// The keys of the settings of the small file.
@@ -280,12 +281,12 @@ pub fn record() -> Value {
                         "line": e.at.map(|a| a.line),
                         "column": e.at.map(|a| a.column),
                         "diagnostics": e.count,
-                        "names_the_fault_line": e.at.is_some_and(|a| a.line == fault_line),
+                        verdicts::NAMES_THE_FAULT_LINE: e.at.is_some_and(|a| a.line == fault_line),
                     });
                 }
                 Ok(Err(refused)) => {
                     entry["parsed"] = json!(true);
-                    entry["walk_refused"] = json!(refused);
+                    entry[verdicts::WALK_REFUSED] = json!(refused);
                 }
                 Ok(Ok(())) => {
                     let path = extend(section, key);
@@ -308,10 +309,10 @@ pub fn record() -> Value {
                         "key": key,
                         "expected_kind": expected,
                         "values_given": of_key,
-                        "kind_differs_so_a_strict_reader_refuses": flagged,
-                        "value_position_given": positioned,
-                        "points_to_fault_line": of_key.iter().any(|v| v["line"] == fault_line),
-                        "duplicate_kept_in_silence": fault.duplicate && of_key.len() < 2,
+                        verdicts::KIND_DIFFERS: flagged,
+                        verdicts::VALUE_POSITION_GIVEN: positioned,
+                        verdicts::POINTS_TO_FAULT_LINE: of_key.iter().any(|v| v["line"] == fault_line),
+                        verdicts::DUPLICATE_KEPT_IN_SILENCE: fault.duplicate && of_key.len() < 2,
                     });
                 }
             }

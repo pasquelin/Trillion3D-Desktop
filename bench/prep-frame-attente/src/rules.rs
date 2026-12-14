@@ -4,12 +4,16 @@
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
 use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
+use crate::fields;
 use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, NANOS_PER_MILLI, NANOS_PER_SECOND, ONE_STEP_FACTOR, noise_gap,
     noise_gap_of_means, noise_iqrs, noise_rule_text_with_the_clock,
 };
 use serde_json::{Value, json};
+
+/// The rule of the latency of B1, as its verdict writes it: p99 at most 50 µs.
+const LATENCY_HELD: &str = "latency_p99_at_most_50_us";
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
 const WINDOW_NS: (u64, u64) = (1_000_000, 33_333_334);
@@ -316,7 +320,7 @@ fn q_w2(a: &[Value]) -> Value {
 /// The one corrected cost of a series of part B, read by Q-W3 and Q-W4: the mean of its
 /// cheapest calls less the same mean of the empty clock pairs.
 fn corrected_cost(s: &Value) -> Option<f64> {
-    f(&s["waker_cost_lowest_mean_less_clock_ns"])
+    f(&s[fields::WAKER_COST_LOWEST_MEAN])
 }
 
 /// The corrected cost of a series of part B ([`corrected_cost`]) and the interquartile range of
@@ -385,8 +389,8 @@ impl Gates {
                 json!({
                     "waker": s["waker"], "conductor": s["conductor"],
                     "latency_p99_ns": s["latency_ns"]["p99"],
-                    "waker_cost_mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
-                    "waker_cost_lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
+                    fields::WAKER_COST_MEAN: s[fields::WAKER_COST_MEAN],
+                    fields::WAKER_COST_LOWEST_MEAN: s[fields::WAKER_COST_LOWEST_MEAN],
                     // At or under zero, the call costs no more than an empty pair of clock reads.
                     "below_the_clock_resolution": corrected_cost(s).map(|c| c <= 0.0),
                 })
@@ -414,7 +418,7 @@ impl Gates {
         json!({
             "figures": self.figures,
             "missing": self.lacks,
-            "latency_p99_at_most_50_us": self.latency,
+            LATENCY_HELD: self.latency,
             "cost_asleep_at_most_1_us": self.cost_asleep,
             "cost_awake_at_most_50_ns": self.cost_awake,
             "holds": self.holds(),
@@ -467,7 +471,7 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
         )
     };
     let gates = [
-        gate_missed("latency_p99_at_most_50_us", b1.latency, b1f.latency),
+        gate_missed(LATENCY_HELD, b1.latency, b1f.latency),
         gate_missed("cost_asleep_at_most_1_us", b1.cost_asleep, b1f.cost_asleep),
         gate_missed("cost_awake_at_most_50_ns", b1.cost_awake, b1f.cost_awake),
     ];
@@ -515,7 +519,7 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
                 json!({
                     "waker": s["waker"], "conductor": s["conductor"],
                     "b1_and_store_lowest_mean_less_clock_ns": explained.map(|e| e.0),
-                    "b1f_lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
+                    "b1f_lowest_mean_less_clock_ns": s[fields::WAKER_COST_LOWEST_MEAN],
                     "verdict": gap.words("B1F dearer than the write explains", "B1F cheaper"),
                     "stops": stops,
                 }),
@@ -573,7 +577,7 @@ fn q_w3(b: &Value) -> Value {
     };
     json!({
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure; once B1F (B1 on a flag, the engine's wait) ran, the rule is held or not by its figures, and its stops are read",
-        "cost_read_on": format!("the mean of the lowest {share} of the calls, less the same mean of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)"),
+        "cost_read_on": format!("the mean of the lowest {share} of the calls, less the same mean of the empty clock pairs ({lowest}); the mean of every call, less the clock, is published beside it ({mean})", lowest = fields::WAKER_COST_LOWEST_MEAN, mean = fields::WAKER_COST_MEAN),
         "kept_percent": kept_percent,
         "holds": holds,
         "holds_read_on": read_on,
@@ -622,10 +626,10 @@ fn q_w4(b: &Value) -> Value {
         };
         out.push(json!({
             "wake": s["wake"], "waker": s["waker"], "conductor": s["conductor"],
-            "b1_lowest_mean_less_clock_ns": b1["waker_cost_lowest_mean_less_clock_ns"],
-            "lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
-            "b1_mean_less_clock_ns": b1["waker_cost_mean_less_clock_ns"],
-            "mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
+            "b1_lowest_mean_less_clock_ns": b1[fields::WAKER_COST_LOWEST_MEAN],
+            "lowest_mean_less_clock_ns": s[fields::WAKER_COST_LOWEST_MEAN],
+            "b1_mean_less_clock_ns": b1[fields::WAKER_COST_MEAN],
+            "mean_less_clock_ns": s[fields::WAKER_COST_MEAN],
             "b1_median_ns": b1["waker_cost_ns"]["p50"], "median_ns": s["waker_cost_ns"]["p50"],
             "b1_iqr_ns": b1["waker_cost_ns"]["iqr"], "iqr_ns": s["waker_cost_ns"]["iqr"],
             "verdict_on_the_lowest_means": verdict,
@@ -654,8 +658,8 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
         .map(|x| {
             (
                 x["period_ns"].as_u64().unwrap_or(0),
-                f(&x["sleeper"]["process_cpu_ns_per_second"]),
-                f(&x["top"]["context_switches_per_second"]),
+                f(&x["sleeper"][fields::PROCESS_CPU_PER_SECOND]),
+                f(&x["top"][crate::CONTEXT_SWITCHES_PER_SECOND]),
                 f(&x["top"]["span_seconds"]),
             )
         })
@@ -681,8 +685,8 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
             };
             json!({
                 "period_ns": period,
-                "process_cpu_ns_per_second": cpu,
-                "context_switches_per_second": wakes,
+                fields::PROCESS_CPU_PER_SECOND: cpu,
+                crate::CONTEXT_SWITCHES_PER_SECOND: wakes,
                 "wakes_over_no_deadline_in_the_span": wake_gap,
                 "cpu_ns_per_wake_over_no_deadline": cost,
             })
@@ -692,7 +696,7 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
     json!({
         "rule": "checks the threshold of C-5 (frame.md §3.10: <= 1 wake per second for the whole process, <= 1 ms of CPU per second): if the measured wake makes the time threshold untenable at the wakes allowed, the time threshold is revised in the report of P1; the thresholds in counts do not move",
         "least_wake_gap": s.c_least_wake_gap,
-        "no_deadline": base.map(|r| json!({ "process_cpu_ns_per_second": r.1, "context_switches_per_second": r.2 })),
+        "no_deadline": base.map(|r| json!({ fields::PROCESS_CPU_PER_SECOND: r.1, crate::CONTEXT_SWITCHES_PER_SECOND: r.2 })),
         "per_period": per_wake,
         "process_cpu_ns_per_second_at_one_wake_per_second": one_second,
         "time_threshold_tenable_at_one_wake_per_second": one_second.map(|v| v <= C5_CPU_NS_PER_SECOND),
@@ -843,8 +847,8 @@ fn degraded_in_a_launch(a: &[Value], class: &str) -> bool {
 /// The thermal pressure level before and after a series of part A, as it published them.
 fn thermal_pressure(series: &Value) -> [&Value; 2] {
     [
-        &series["thermal_pressure_level_before"],
-        &series["thermal_pressure_level_after"],
+        &series[fields::THERMAL_BEFORE],
+        &series[fields::THERMAL_AFTER],
     ]
 }
 

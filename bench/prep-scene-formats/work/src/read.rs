@@ -3,7 +3,7 @@
 
 use crate::checksum::Checksum;
 use crate::events::{self, Blocks, Form};
-use crate::forms::FORMS;
+use crate::forms::{self, FORMS};
 use crate::{serde_forms, trees};
 use bench_runner::timing::{self, Protocol, Timed};
 use memchr::memmem;
@@ -29,42 +29,42 @@ enum How {
 
 pub const CASES: [Case; 8] = [
     Case {
-        id: "toml_parser/direct/whole",
+        id: forms::DIRECT_WHOLE,
         form: "toml",
         how: How::Whole(Form::Direct),
     },
     Case {
-        id: "toml_parser/direct/blocks",
+        id: forms::DIRECT_BLOCKS,
         form: "toml",
         how: How::Blocks(Form::Direct),
     },
     Case {
-        id: "toml_parser/value-events/whole",
+        id: forms::VALUE_EVENTS_WHOLE,
         form: "toml",
         how: How::Whole(Form::ValueEvents),
     },
     Case {
-        id: "toml_parser/value-events/blocks",
+        id: forms::VALUE_EVENTS_BLOCKS,
         form: "toml",
         how: How::Blocks(Form::ValueEvents),
     },
     Case {
-        id: "toml/tree",
+        id: forms::TOML_TREE,
         form: "toml",
         how: How::TomlTree,
     },
     Case {
-        id: "serde_json/jsonl",
+        id: forms::JSONL,
         form: "jsonl",
         how: How::Jsonl,
     },
     Case {
-        id: "ron/serde",
+        id: forms::RON,
         form: "ron",
         how: How::Ron,
     },
     Case {
-        id: "kdl/tree",
+        id: forms::KDL_TREE,
         form: "kdl",
         how: How::KdlTree,
     },

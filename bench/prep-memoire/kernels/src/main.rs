@@ -29,6 +29,7 @@
 //! launch so marked refuses to run without it.
 
 mod bucket;
+mod fields;
 mod global;
 mod harness;
 mod part_a;

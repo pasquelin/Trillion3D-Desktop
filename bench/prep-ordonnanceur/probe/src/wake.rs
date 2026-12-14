@@ -424,7 +424,7 @@ pub fn calibrate(args: &Args) -> Result<Value, String> {
     let spread_factor: f64 = args.value("spread-factor")?;
     let fallback_percentile: f64 = args.value("fallback-percentile")?;
     let frame_rate: f64 = args.value("frame-rate")?;
-    let denominator: f64 = args.value("spin-fraction-denominator")?;
+    let denominator: f64 = args.value(crate::probe_options::SPIN_FRACTION_DENOMINATOR)?;
     let cap_ns = 1e9 / frame_rate / denominator;
     // The method: back to back (the design's today), or each wake after the sleeper has slept a
     // short time (`asleep-us`, the waker spinning its last `waker-spin-us` as in part B).

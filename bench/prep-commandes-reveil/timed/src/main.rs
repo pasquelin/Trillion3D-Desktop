@@ -19,7 +19,9 @@
 //! the issue). While the receiver wakes, the waker sleeps.
 
 mod candidates;
+mod counters;
 mod idle;
+mod series_ids;
 mod wake;
 
 use bench_runner::whole_nanos;
@@ -186,7 +188,7 @@ impl Plan {
         // The receiver's error first: it is the cause when the waker saw it end.
         let seen = wake::finish(started, &shared)?;
         let paced = outcome.map_err(|_| "the waker panicked".to_owned())??;
-        let mut series = Series::new(format!("{load}/{candidate}/{rate}hz"))
+        let mut series = Series::new(series_ids::paced(load, candidate, rate))
             .info("candidate", json!(candidate))
             .info("load", json!(load))
             .info(
@@ -354,19 +356,16 @@ impl Plan {
             refused += one.refused;
             classes.push(one.class);
         }
-        let mut series = Series::new(format!(
-            "contention/{candidate}/{}threads",
-            self.contention_threads
-        ))
-        .info("candidate", json!(candidate))
-        .info("threads", json!(self.contention_threads))
-        .info("calls_per_block", json!(block))
-        .info("waker_classes", json!(classes))
-        .info("receiver_class", seen.class)
-        .samples("block_ns", &given)
-        .samples("refused_block_ns", &mixed)
-        .counter("calls", blocks * block * self.contention_threads as u64)
-        .counter("refused_wakes", refused);
+        let mut series = Series::new(series_ids::contention(candidate, self.contention_threads))
+            .info("candidate", json!(candidate))
+            .info("threads", json!(self.contention_threads))
+            .info("calls_per_block", json!(block))
+            .info("waker_classes", json!(classes))
+            .info("receiver_class", seen.class)
+            .samples("block_ns", &given)
+            .samples("refused_block_ns", &mixed)
+            .counter("calls", blocks * block * self.contention_threads as u64)
+            .counter("refused_wakes", refused);
         if let Some(counted) = counted {
             series = with_allocations(series, counted);
         }
@@ -440,9 +439,9 @@ fn slot_ahead(slot: u64, elapsed: u64, period: u64) -> (u64, bool) {
 fn with_allocations(series: Series, (before, after): (Allocations, Allocations)) -> Series {
     let used = after.since(&before);
     series
-        .counter("allocations_all_threads", used.allocations)
-        .counter("reallocations_all_threads", used.reallocations)
-        .counter("bytes_allocated_all_threads", used.bytes)
+        .counter(counters::ALLOCATIONS, used.allocations)
+        .counter(counters::REALLOCATIONS, used.reallocations)
+        .counter(counters::BYTES_ALLOCATED, used.bytes)
 }
 
 #[cfg(test)]

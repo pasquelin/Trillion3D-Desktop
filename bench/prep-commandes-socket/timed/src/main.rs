@@ -14,6 +14,7 @@
 //! warm-up, and those of the round trips checked after the timed ones.
 
 mod relay;
+mod resources;
 
 use bench_runner::whole_nanos;
 use prep_commandes_echo::{
@@ -461,13 +462,13 @@ fn compared_round_trips(
 /// not counted), hence their names.
 fn host_counters(used: &Usage, poll_wakes: Option<u64>) -> Vec<(&'static str, u64)> {
     let mut counters = vec![
-        ("host_user_ns", used.user_ns),
-        ("host_system_ns", used.system_ns),
-        ("host_voluntary_switches", used.voluntary_switches),
-        ("host_involuntary_switches", used.involuntary_switches),
+        (resources::USER_NS, used.user_ns),
+        (resources::SYSTEM_NS, used.system_ns),
+        (resources::VOLUNTARY_SWITCHES, used.voluntary_switches),
+        (resources::INVOLUNTARY_SWITCHES, used.involuntary_switches),
     ];
     if let Some(wakes) = poll_wakes {
-        counters.push(("host_poll_wakes", wakes));
+        counters.push((resources::POLL_WAKES, wakes));
     }
     counters
 }

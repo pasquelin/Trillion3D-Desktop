@@ -80,7 +80,7 @@ pub struct Topology {
 /// said, and no cache line. On macOS, the cache line is read by the bench itself
 /// ([`CACHE_LINE_ON_MACOS`]). The page by `getconf`.
 pub fn topology() -> Topology {
-    let parallelism = bench_runner::pair::units().unwrap_or(1);
+    let parallelism = bench_runner::pair::units_or_one();
     let page = bench_runner::page_by_getconf();
     let on_macos = cfg!(target_os = "macos");
     let cache_line_read_with = if on_macos {

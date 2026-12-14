@@ -23,6 +23,9 @@
 //! a runner, and is blocked when the target's standard library or the runner is missing; another
 //! architecture is measured by the same command on a host of it.
 
+// The counts of a round trip, one file for the measured program and the rules.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 mod machine;
 mod rules;
 mod settings;

@@ -27,6 +27,7 @@
 //! it against; whether that run comes before or after the mix is drawn, once per mix, from a
 //! sequence of its own derived from the same seed.
 
+use crate::fields;
 use crate::mixes::{FRAME_ALONE, MIX_BACKGROUND, MIX_UTILITY};
 use crate::platform::{self, Class};
 use crate::stats::{clock_step, summary, to_u64, two_groups};
@@ -447,7 +448,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
             "order": service_order,
             "period_us": to_u64(s.imaging.period.as_micros()),
             "imaging_us": to_u64(s.imaging.busy.as_micros()),
-            "reading": "a conductor thread raises the atomic flag « an image computes » at the start of each period and lowers it after imaging_us, the end of the computing part published as it raises it; the frame threads compute while it is up, beginning no slice that would end past that end, and sleep until the next image otherwise; the service threads spin all the time, each slice a task taken: economy in the utility class, idle in the background class, idle-while-imaging posing at each take the background class if an image computes and the utility class otherwise, only when its class must change (each switch timed, class_switch_cost_ns, and counted, class_switches_per_second; a failed one a failed pose)",
+            "reading": format!("a conductor thread raises the atomic flag « an image computes » at the start of each period and lowers it after imaging_us, the end of the computing part published as it raises it; the frame threads compute while it is up, beginning no slice that would end past that end, and sleep until the next image otherwise; the service threads spin all the time, each slice a task taken: economy in the utility class, idle in the background class, idle-while-imaging posing at each take the background class if an image computes and the utility class otherwise, only when its class must change (each switch timed, class_switch_cost_ns, and counted, {}; a failed one a failed pose)", fields::CLASS_SWITCHES_PER_SECOND),
         })),
         "speed_probe": speed_probe,
         "clock_step": clock_step,
@@ -470,7 +471,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
             "source": r.source,
         })).collect::<Vec<_>>(),
         "classification_rule": "a slice is classed by the nearer of the two reference speeds (absolute difference); a slice longer than interrupt_factor times the asked duration is interrupted and not classed",
-        "process_class_of_main_thread": bench_runner::thread_class(),
+        fields::PROCESS_CLASS_OF_MAIN_THREAD: bench_runner::thread_class(),
         "runs": runs,
     }))
 }
@@ -1064,7 +1065,7 @@ fn describe(
                     "references": r.source,
                     "classed_slices": kinds.len(),
                     "performance_share": share,
-                    "pooled_median_is_performance": pooled_median.map(|m| r.is_performance(m)),
+                    fields::POOLED_MEDIAN_IS_PERFORMANCE: pooled_median.map(|m| r.is_performance(m)),
                 })
             })
             .collect();
@@ -1082,13 +1083,13 @@ fn describe(
             role.to_owned(),
             json!({
                 "threads": members.len(),
-                "pooled_iterations_per_second": pooled_summary,
-                "thread_p10_iterations_per_second": summary(&mut thread_p10),
-                "thread_p50_iterations_per_second": summary(&mut thread_p50),
-                "thread_iterations_per_second_of_the_measure": summary(&mut progress),
+                fields::POOLED_ITERATIONS_PER_SECOND: pooled_summary,
+                fields::THREAD_P10_ITERATIONS_PER_SECOND: summary(&mut thread_p10),
+                fields::THREAD_P50_ITERATIONS_PER_SECOND: summary(&mut thread_p50),
+                fields::THREAD_ITERATIONS_PER_SECOND: summary(&mut progress),
                 "least_slices_per_second": least_progress,
                 "class_switches": class_switches,
-                "class_switches_per_second": class_switches as f64 / measure_s,
+                fields::CLASS_SWITCHES_PER_SECOND: class_switches as f64 / measure_s,
                 "class_switch_cost_ns": summary(
                     &mut members.iter().flat_map(|t| t.switch_costs_ns.iter().copied()).collect::<Vec<_>>()
                 ),

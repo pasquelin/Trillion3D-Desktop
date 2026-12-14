@@ -14,6 +14,7 @@
 //! allocations per key. The values read are published too: E2 compares them with the low power
 //! mode on. Nothing here changes the low power mode or any setting of the system: it is read.
 
+use crate::fields;
 use crate::platform;
 use crate::stats::{allocations, summary};
 use bench_runner::arguments::Args;
@@ -178,7 +179,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
             "gdt_cpus_detect": time(reads, warmup, 1, &mut || gdt_cpus::CpuInfo::detect().is_ok()),
             "available_parallelism": time(reads, warmup, 1, &mut || std::thread::available_parallelism().is_ok()),
             "sysctl_all_level_keys": time(reads, warmup, 1, &mut || Keys::open(&start_up_names).read()),
-            "sysctl_perflevel0_logicalcpu": time(reads, warmup, 1, &mut || level0.read()),
+            fields::SYSCTL_PERFLEVEL0_LOGICALCPU: time(reads, warmup, 1, &mut || level0.read()),
             "full_reread": time(reads, warmup, 1, &mut || reread(&available)),
             "class_read_back": time(reads, warmup, batch, &mut || black_box(bench_runner::thread_class_raw()) != i64::MIN as isize),
             "thermal_state": time(reads, warmup, batch, &mut || black_box(platform::thermal_state_raw()) >= 0),
@@ -194,7 +195,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
             "keys": level_keys,
             "and": ["thermal state", "low power mode"],
         },
-        "timed_keys": "the keys of the reread (full_reread, sysctl_perflevel0_logicalcpu) named and opened before the timed reads, those of the start-up (sysctl_all_level_keys) named before and opened in them (sysctl::Ctl::new); each read by value, which in sysctl 0.7.1 makes three system calls and about five allocations per key",
+        "timed_keys": format!("the keys of the reread (full_reread, {}) named and opened before the timed reads, those of the start-up (sysctl_all_level_keys) named before and opened in them (sysctl::Ctl::new); each read by value, which in sysctl 0.7.1 makes three system calls and about five allocations per key", fields::SYSCTL_PERFLEVEL0_LOGICALCPU),
         "timed_in_batches": "class_read_back, thermal_state, low_power_mode and active_processor_count: one pair of reads of the clock around reads_per_timing reads, the time divided by it; their centiles are those of means",
         "values": values,
         "costs": costs,

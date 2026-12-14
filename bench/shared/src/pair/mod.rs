@@ -39,12 +39,13 @@ pub use command::{PairCommand, PairSettings, Rules};
 pub use control::{Control, Measure};
 pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
 pub use reading::{
-    Launch, Reading, SUMMARY, Side, Sides, Summary, TickRule, blocked_on, gap_at, read_path,
+    Launch, Reading, SUMMARY, Side, Sides, Summary, TickRule, blocked_on, gap_at, noise_rule,
+    read_path,
 };
 pub use settings::{
-    Counts, DEFAULT_EXECUTIONS, DEFAULT_MAINLINE, LEAST_BANDS, LEAST_IMAGES, LEAST_PARTS,
-    LEAST_WAIT_LIMIT_MS, PROGRAM_THREADS, Revision, Session, differing, parts_fit, read_lots,
-    units, variant_parts,
+    Counts, DEFAULT_MAINLINE, LEAST_BANDS, LEAST_IMAGES, LEAST_PARTS, LEAST_WAIT_LIMIT_MS,
+    PROGRAM_THREADS, Revision, Session, differing, parts_fit, read_lots, units, units_or_one,
+    variant_parts,
 };
 
 /// The build folder, at the root of a copy.
@@ -247,6 +248,7 @@ struct WorkCopy {
 /// Unpacks the tree of `commit` — the `paths` of it, or all of it — into `into`, through
 /// `git archive` read by `tar`: nothing is written in the repository, not even its index.
 fn extract(repository: &Path, commit: &str, paths: &[&str], into: &Path) -> Result<(), Stop> {
+    let archive_failed = |e: std::io::Error| Stop::Failed(format!("git archive {commit}: {e}"));
     let mut archive = git_command(repository)
         .args(["archive", "--format=tar", commit, "--"])
         .args(paths)
@@ -254,7 +256,7 @@ fn extract(repository: &Path, commit: &str, paths: &[&str], into: &Path) -> Resu
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Stop::Failed(format!("git archive {commit}: {e}")))?;
+        .map_err(archive_failed)?;
     let stream = archive
         .stdout
         .take()
@@ -264,9 +266,7 @@ fn extract(repository: &Path, commit: &str, paths: &[&str], into: &Path) -> Resu
         .arg(into)
         .stdin(stream)
         .output();
-    let archived = archive
-        .wait_with_output()
-        .map_err(|e| Stop::Failed(format!("git archive {commit}: {e}")))?;
+    let archived = archive.wait_with_output().map_err(archive_failed)?;
     let unpacked = unpacked.map_err(|e| Stop::Failed(format!("tar: {e}")))?;
     // Both said when either failed: a `tar` that stops (a full disk) ends `git archive` on a
     // broken pipe, and a `git archive` that fails leaves `tar` an archive cut short.

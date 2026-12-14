@@ -55,6 +55,9 @@ pub fn summary_u64(values: &[u64]) -> Value {
     summary(&mut as_real)
 }
 
+/// The multiply-adds of an element of the load of a task, as the shape of C and D writes them.
+pub(crate) const MULTIPLY_ADDS_PER_ELEMENT: &str = "multiply_adds_per_element";
+
 /// Sub-buckets per power of two in a [`Histogram`]: a value is kept within 1/32 (3 %).
 const SUB_BUCKETS_LOG2: u32 = 5;
 /// Values under this are kept exactly.

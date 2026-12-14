@@ -139,15 +139,22 @@ pub const FIXED_CAPACITY: &str = "st3";
 /// The queues of C4 and C5 (the probe's `stealing.rs`).
 pub const QUEUES: [&str; 2] = [CHASE_LEV, FIXED_CAPACITY];
 /// The candidates of part D2nd: those of D, and those of the second pass.
-pub const SECOND_PASS_CANDIDATES: [&str; 7] = [
-    "sequential",
-    "rayon-core",
-    "rayon-core-scope",
-    "chili",
-    "forte",
-    "forte-scope",
-    "bevy-tasks",
-];
+pub const SECOND_PASS_CANDIDATES: [&str; 7] = crate::candidates::CANDIDATES;
+/// The candidates of part D, the first of [`SECOND_PASS_CANDIDATES`]: the second pass adds the
+/// others.
+const D_CANDIDATES: &[&str] = SECOND_PASS_CANDIDATES.split_at(4).0;
+/// The default of `D_CANDIDATES`, in a measure as in a trial: every candidate of part D.
+const D_CANDIDATES_DEFAULT: &str = "sequential,rayon-core,rayon-core-scope,chili";
+/// The default of `D2ND_CANDIDATES`, in a measure as in a trial: every candidate of part D2nd.
+const D2ND_CANDIDATES_DEFAULT: &str =
+    "sequential,rayon-core,rayon-core-scope,chili,forte,forte-scope,bevy-tasks";
+/// The default of `A_MODES`, in a measure as in a trial: every mode of part A.
+const A_MODES_DEFAULT: &str =
+    "none,interactive,interactive-4,user-initiated,default,utility,background,round-robin-47";
+/// The default of `A_SERVICE_SERIES`, in a measure as in a trial: every series.
+const A_SERVICE_SERIES_DEFAULT: &str = "economy,idle,idle-while-imaging";
+/// The default of `B_PAIRS`, in a measure as in a trial: every pair.
+const B_PAIRS_DEFAULT: &str = "frame-frame,frame-service,service-frame";
 /// The modes of part A (the demand's table), by the probe's names.
 pub const MODES: [&str; 8] = [
     "none",
@@ -176,6 +183,21 @@ pub const MOST_PACKET_ROOM: u64 = 1 << 20;
 /// of what the settings are, not settings (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_PROBE_ITERATIONS: u64 = 256;
 const MOST_PROBE_ITERATIONS: u64 = 1 << 20;
+// The settings of the probe's levels that the command reads and forwards, each named once; those
+// the probe's words name too are in `probe_options`.
+/// The starts of the comparison of the calm run.
+pub const LEVEL_STARTS_SETTING: &str = "PROBE_LEVEL_STARTS";
+/// The long measure of that comparison.
+pub const LEVEL_LONG_CALIBRATION_SETTING: &str = "PROBE_LEVEL_LONG_CALIBRATION_MS";
+/// The pause between two starts.
+pub const LEVEL_START_PAUSE_SETTING: &str = "PROBE_LEVEL_START_PAUSE_MS";
+/// The margin between the levels of cores.
+pub const LEVELS_MARGIN_SETTING: &str = "PROBE_LEVELS_MARGIN";
+/// The share of a period the waker of B4 spins, as the denominator of a fraction of it.
+pub const SPIN_FRACTION_SETTING: &str = "SPIN_FRACTION_DENOMINATOR";
+/// The resolutions of the clock a probe lasts at least.
+pub const RESOLUTION_MULTIPLE_SETTING: &str = "PROBE_RESOLUTION_MULTIPLE";
+
 /// The bounds of the saturated measure of the ratio of the levels of cores, in milliseconds, those
 /// of `task.throttle.level_calibration_ms` in the design: part of what the setting is, not a
 /// setting.
@@ -216,8 +238,8 @@ const SETTINGS: [Setting; 95] = [
     // A
     s(
         "A_MODES",
-        "none,interactive,interactive-4,user-initiated,default,utility,background,round-robin-47",
-        "none,interactive,interactive-4,user-initiated,default,utility,background,round-robin-47",
+        A_MODES_DEFAULT,
+        A_MODES_DEFAULT,
         Kind::Names(&MODES),
     ),
     s("A_THREADS", "1,4,8,12,16", "1,4,8", Kind::Wholes(1)),
@@ -253,8 +275,8 @@ const SETTINGS: [Setting; 95] = [
     // Aservice: the frame threads compute images at FRAME_RATE, this share of each period
     s(
         "A_SERVICE_SERIES",
-        "economy,idle,idle-while-imaging",
-        "economy,idle,idle-while-imaging",
+        A_SERVICE_SERIES_DEFAULT,
+        A_SERVICE_SERIES_DEFAULT,
         Kind::Names(&SERVICE_SERIES),
     ),
     s("A_IMAGING_SHARE", "0.5", "0.5", Kind::Real(0.01, 0.99)),
@@ -276,7 +298,7 @@ const SETTINGS: [Setting; 95] = [
         Kind::WholeIn(LEAST_PROBE_ITERATIONS, MOST_PROBE_ITERATIONS),
     ),
     s(
-        "PROBE_RESOLUTION_MULTIPLE",
+        RESOLUTION_MULTIPLE_SETTING,
         "100",
         "100",
         Kind::Real(10.0, 10_000.0),
@@ -286,21 +308,26 @@ const SETTINGS: [Setting; 95] = [
     s("PROBE_INTERVAL_MS", "2", "1", Kind::Whole(0)),
     s("PROBE_WARM_US", "1000", "1000", Kind::Whole(0)),
     s("PROBE_CONFIRMATIONS", "3", "3", Kind::Whole(1)),
-    s("PROBE_LEVELS_MARGIN", "0.25", "0.25", Kind::Real(0.1, 4.0)),
+    s(LEVELS_MARGIN_SETTING, "0.25", "0.25", Kind::Real(0.1, 4.0)),
     // The saturated measure of the ratio of the levels of cores, with the probe's loop: its
     // duration, bounded as the design bounds `task.throttle.level_calibration_ms`
     s(
-        "PROBE_LEVEL_CALIBRATION_MS",
+        crate::probe_options::LEVEL_CALIBRATION_SETTING,
         "20",
         "20",
         Kind::WholeIn(LEAST_LEVEL_CALIBRATION_MS, MOST_LEVEL_CALIBRATION_MS),
     ),
     // The fewest durations a participant of that measure keeps for its median to set the
     // duration an interrupted loop is told against
-    s("PROBE_LEVEL_LEAST_DURATIONS", "64", "64", Kind::Whole(1)),
+    s(
+        crate::probe_options::LEVEL_LEAST_DURATIONS_SETTING,
+        "64",
+        "64",
+        Kind::Whole(1),
+    ),
     // The most bytes the rooms of its participants take together: past it, refused (64 MiB)
     s(
-        "PROBE_LEVEL_MOST_ROOM_BYTES",
+        crate::probe_options::LEVEL_MOST_ROOM_BYTES_SETTING,
         "67108864",
         "67108864",
         Kind::WholeIn(1, MOST_LEVEL_ROOM_BYTES),
@@ -309,17 +336,17 @@ const SETTINGS: [Setting; 95] = [
     // one, compared by a variant of the common rule, with the clock's margin (`ordonnanceur.md`
     // §3.25 point 3); 5, the fewest odd
     // count whose quartiles are values observed, for about 4.1 s (4 pauses and 5 × 20 ms)
-    s("PROBE_LEVEL_STARTS", "5", "5", Kind::WholeIn(2, 1_000)),
+    s(LEVEL_STARTS_SETTING, "5", "5", Kind::WholeIn(2, 1_000)),
     // At most ten minutes of every core busy: past it, the comparison would weigh on the run
     s(
-        "PROBE_LEVEL_LONG_CALIBRATION_MS",
+        LEVEL_LONG_CALIBRATION_SETTING,
         "10000",
         "2000",
         Kind::WholeIn(1, 600_000),
     ),
     // The pause between two starts, the machine back to rest (as A_PAUSE_MS between two series)
     s(
-        "PROBE_LEVEL_START_PAUSE_MS",
+        LEVEL_START_PAUSE_SETTING,
         "1000",
         "10",
         Kind::WholeIn(0, 60_000),
@@ -340,8 +367,8 @@ const SETTINGS: [Setting; 95] = [
     ),
     s(
         "B_PAIRS",
-        "frame-frame,frame-service,service-frame",
-        "frame-frame,frame-service,service-frame",
+        B_PAIRS_DEFAULT,
+        B_PAIRS_DEFAULT,
         Kind::Names(&PAIRS),
     ),
     s(
@@ -372,12 +399,7 @@ const SETTINGS: [Setting; 95] = [
     s("B4_LOAD_SETTLE_MS", "1000", "100", Kind::Whole(0)),
     s("B4_LOAD_LIMIT_S", "600", "60", Kind::Whole(1)),
     s("FRAME_RATE", "120", "120", Kind::Real(1.0, 1e4)),
-    s(
-        "SPIN_FRACTION_DENOMINATOR",
-        "256",
-        "256",
-        Kind::Real(1.0, 1e9),
-    ),
+    s(SPIN_FRACTION_SETTING, "256", "256", Kind::Real(1.0, 1e9)),
     // C
     s(
         "C_SIZES",
@@ -428,9 +450,9 @@ const SETTINGS: [Setting; 95] = [
     s("D_THREADS", "1,2,4,8,12", "1,2", Kind::Wholes(1)),
     s(
         "D_CANDIDATES",
-        "sequential,rayon-core,rayon-core-scope,chili",
-        "sequential,rayon-core,rayon-core-scope,chili",
-        Kind::Names(&["sequential", "rayon-core", "rayon-core-scope", "chili"]),
+        D_CANDIDATES_DEFAULT,
+        D_CANDIDATES_DEFAULT,
+        Kind::Names(D_CANDIDATES),
     ),
     s("D_LOADS", "D1,D2,D3,D4", "D1,D2,D3,D4", Kind::Names(&LOADS)),
     s("D_CHUNKS", "1024", "64", Kind::Whole(1)),
@@ -443,8 +465,8 @@ const SETTINGS: [Setting; 95] = [
     // D2nd: the other settings of D are its own too
     s(
         "D2ND_CANDIDATES",
-        "sequential,rayon-core,rayon-core-scope,chili,forte,forte-scope,bevy-tasks",
-        "sequential,rayon-core,rayon-core-scope,chili,forte,forte-scope,bevy-tasks",
+        D2ND_CANDIDATES_DEFAULT,
+        D2ND_CANDIDATES_DEFAULT,
         Kind::Names(&SECOND_PASS_CANDIDATES),
     ),
     s("D2ND_THREADS", "1,2,4,fast,all", "1,2,fast", Kind::Counts),
@@ -709,7 +731,7 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
         },
         Kind::WholeOrAuto(least) => {
             if text == DERIVED {
-                let threads = bench_runner::pair::units().unwrap_or(1);
+                let threads = bench_runner::pair::units_or_one();
                 return Ok(threads.to_string());
             }
             Ok(whole(text, least)?.to_string())
@@ -807,10 +829,12 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     // The comparison is played by Aprobe of the calm run only: only there is it checked.
     if p.run() == Run::Calm
         && p.has_part("Aprobe")
-        && p.whole("PROBE_LEVEL_LONG_CALIBRATION_MS")? <= p.whole("PROBE_LEVEL_CALIBRATION_MS")?
+        && p.whole(LEVEL_LONG_CALIBRATION_SETTING)?
+            <= p.whole(crate::probe_options::LEVEL_CALIBRATION_SETTING)?
     {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PROBE_LEVEL_LONG_CALIBRATION_MS must be longer than {PREFIX}PROBE_LEVEL_CALIBRATION_MS: the long measure is what the short ones are compared to"
+            "{PREFIX}{LEVEL_LONG_CALIBRATION_SETTING} must be longer than {PREFIX}{}: the long measure is what the short ones are compared to",
+            crate::probe_options::LEVEL_CALIBRATION_SETTING
         )));
     }
     if p.real("A_INTERRUPT_FACTOR")? <= 1.0 {

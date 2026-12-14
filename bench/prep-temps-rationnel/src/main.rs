@@ -18,6 +18,9 @@
 //! reading the conditions of the machine after each; then it reads the figures against the
 //! demand's rule (`rules.rs`). Nothing is written but the result.
 
+// The checks of the measured program the rules read, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 mod rules;
 mod settings;
 // The placement of the groups of T1, one source with the timed program: a setting that would
@@ -145,7 +148,7 @@ impl Bench for PrepTime {
         self.built.result_with(json!({
             "noise_rule": rules::noise_rule(),
             "rules": rules,
-            "designed_not_measured_here": designed_not_measured_here(&cpu.arch, std::env::consts::OS),
+            bench_runner::DESIGNED_NOT_MEASURED_HERE: designed_not_measured_here(&cpu.arch, std::env::consts::OS),
             "t1": ran.get("t1"),
             "t2": ran.get("t2"),
             "t3": ran.get("t3"),

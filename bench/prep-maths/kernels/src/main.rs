@@ -81,11 +81,11 @@ fn params() -> Result<Option<Params>, String> {
     let mut sizes = line.counts("--sizes")?;
     sizes.sort_unstable();
     sizes.dedup();
-    // A count of elements, a `usize`: never past 64 bits, the conversion drops nothing.
+    // A count of elements past 64 bits, which no machine holds, is refused with the rest.
     if sizes.is_empty()
         || sizes
             .iter()
-            .map(|&n| n as u64)
+            .map(|&n| u64::try_from(n).unwrap_or(u64::MAX))
             .any(|n| n < 2 * group::WIDEST_GROUP || n % group::WIDEST_GROUP != 0)
     {
         return Err(group::sizes_rule());

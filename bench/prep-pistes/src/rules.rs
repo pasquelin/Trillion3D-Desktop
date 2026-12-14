@@ -3,8 +3,12 @@
 //! « Règles de décision »): the statistics of each case, the forms of the time read against each
 //! other by the shared noise rule, the share of an image's period, and the round trip.
 
+use crate::fields;
 use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold, spread};
 use serde_json::{Value, json};
+
+/// The step of the clock divided by the curves of a pass, in ns.
+const CLOCK_STEP_PER_CURVE: &str = "step_of_the_clock_ns_per_curve";
 
 /// The forms of the time, as the timed program names them: (a) first, the one read against the
 /// others.
@@ -99,7 +103,7 @@ fn compare(ticks: &Case, float: &Case) -> Option<(Gap, Value)> {
         "gap_ns_per_curve": a.0 - b.0,
         "ticks_over_float": a.0 / b.0,
         "threshold_ns_per_curve": noise_threshold(a.1, b.1),
-        "step_of_the_clock_ns_per_curve": step,
+        CLOCK_STEP_PER_CURVE: step,
         "verdict": verdict,
         "ticks_cost_more": gap == Gap::SecondLower,
         "decision": reading,
@@ -148,7 +152,7 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
                     "reading": c.reading,
                     "ns_per_curve": c.per_curve,
                     "ns_per_image": c.per_image,
-                    "step_of_the_clock_ns_per_curve": c.step,
+                    CLOCK_STEP_PER_CURVE: c.step,
                 })
             })
             .collect();
@@ -200,10 +204,12 @@ pub fn roundtrip(raw: &Value) -> Value {
         .flatten()
         .map(|c| {
             let zero = |key: &str| c[key].as_u64() == Some(0);
-            let back = zero("keys_differing") && zero("curves_differing") && zero("misplaced");
+            let back = zero(fields::KEYS_DIFFERING)
+                && zero(fields::CURVES_DIFFERING)
+                && zero(fields::MISPLACED);
             let mut c = c.clone();
             let verdict = if c["form"] == TICKS {
-                if back && zero("keys_on_another_image_exact") {
+                if back && zero(fields::KEYS_ON_ANOTHER_IMAGE_EXACT) {
                     "exact"
                 } else {
                     defects += 1;

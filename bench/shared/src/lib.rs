@@ -110,7 +110,7 @@ pub use load_limit::{
     MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, WHOLE_PERCENT, load_limit_rule, machine_core_levels,
 };
 pub use noise::{
-    BELOW_THE_CLOCK, BLOCKED_HERE, DEFAULT_NOISE_IQR_PERMILLE, Gap, IN_THE_NOISE,
+    BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, DESIGNED_NOT_MEASURED_HERE, Gap, IN_THE_NOISE,
     LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, NOT_MEASURED, case_not_measured,
     machine_blocked_here, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
     noise_rule_text_with_the_clock, noise_threshold,
@@ -127,6 +127,7 @@ pub use profile::{
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::{SPLIT_MIX_STEP, SplitMix64, order_by, shuffle_by};
+pub use thermal::notified_thermal_level;
 pub use thread_class::{CLASS_NAMES, CLASS_NOT_READ, thread_class};
 #[cfg(target_os = "macos")]
 pub use thread_class::{class_name, thread_class_raw};
@@ -1873,7 +1874,7 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>, Vec<String>) {
 
     let mut not_at_rest = Vec::new();
     if seen.trial {
-        not_at_rest.push("a trial does not wait for a quiet machine".to_owned());
+        not_at_rest.push(TRIAL_NOT_AT_REST.to_owned());
     }
     if !seen.wait.quiet {
         not_at_rest.push(format!(
@@ -1904,6 +1905,8 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>, Vec<String>) {
     (not_at_rest, integrity, not_read)
 }
 
+/// Why a trial is never read at rest: it does not wait.
+const TRIAL_NOT_AT_REST: &str = "a trial does not wait for a quiet machine";
 /// The total load of the other programs in the conditions, in percent of one core; `null`
 /// when not read.
 const LOAD_PERCENT: &str = "load_percent";
@@ -1977,7 +1980,7 @@ fn conditions_not_at_rest(
 ) -> Vec<String> {
     let mut because = Vec::new();
     if trial {
-        because.push("a trial does not wait for a quiet machine".to_owned());
+        because.push(TRIAL_NOT_AT_REST.to_owned());
     }
     for &(when, conditions) in readings {
         match conditions[LOAD_PERCENT].as_u64() {
@@ -3271,7 +3274,7 @@ pub fn machine_facts() -> Value {
     json!({
         "model": sysctl("hw.model"),
         "chip": sysctl("machdep.cpu.brand_string"),
-        "performance_cores": sysctl("hw.perflevel0.physicalcpu"),
+        "performance_cores": sysctl(PERFORMANCE_CORES_KEY),
         "efficiency_cores": sysctl("hw.perflevel1.physicalcpu"),
         "memory_bytes": sysctl("hw.memsize"),
         "os": { "name": sw("-productName"), "version": sw("-productVersion"), "build": sw("-buildVersion") },
@@ -3380,6 +3383,10 @@ pub fn joined(values: &[u64], separator: &str) -> String {
         .join(separator)
 }
 
+/// The key of `sysctl` that gives the physical cores of the fastest level, on the systems of
+/// Apple.
+pub const PERFORMANCE_CORES_KEY: &str = "hw.perflevel0.physicalcpu";
+
 /// The whole number the system gives for `key` (`sysctl -n`, on macOS and the BSDs); `None` when
 /// it is not read or not a number.
 pub fn sysctl_number(key: &str) -> Option<u64> {
@@ -3464,6 +3471,12 @@ pub const THE_CPU_LEVEL: &str = "the CPU level";
 /// programs.
 pub fn unknown(kind: &str, name: &str) -> String {
     format!("unknown {kind} '{name}'")
+}
+
+/// [`unknown`] in a measured program, which lists the words it knows at the head of its source:
+/// `unknown <kind> '<name>'; see the head of src/main.rs`.
+pub fn unknown_in_program(kind: &str, name: &str) -> String {
+    format!("{}; see the head of src/main.rs", unknown(kind, name))
 }
 
 /// [`unknown`], then the names known (`known`, as the caller lists them): `unknown <kind>

@@ -26,6 +26,7 @@
 //! before the start (`stats::clock_gaps`, interruptions left out). The allocations are those of
 //! the whole process in each frame kept. The series run in an order drawn from the seed.
 
+use crate::fields;
 use crate::participants::Machine;
 use crate::platform::{self, Class};
 use crate::pools;
@@ -747,7 +748,7 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
                 json!({
                     "count_in_the_frames_timing_their_operations": attempts(kind),
                     "per_frame_mean_ns": summary(&mut with),
-                    "per_frame_mean_less_the_clock_ns": summary(&mut less),
+                    fields::PER_FRAME_MEAN_LESS_THE_CLOCK: summary(&mut less),
                 }),
             )
         })
@@ -873,10 +874,10 @@ pub fn run(args: &Args) -> Result<Value, String> {
         "frames_timed_whole": shape.frames.div_ceil(2),
         "frames_timing_their_operations": shape.frames / 2,
         "elements_per_block": shape.chunk_len,
-        "multiply_adds_per_element": shape.fmas,
+        crate::stats::MULTIPLY_ADDS_PER_ELEMENT: shape.fmas,
         "order_seed": seed,
         "order": ran,
-        "timing": "the frames kept alternate: the first timed whole by participant 0 (frame_ns), the next timing its operations (C4: each push, pop and steal alone; C5: the run of the pushes and the run of the pops of each participant by one pair of reads, each steal alone; a thief's run ends with the round that found every queue empty, which it counts); per operation, for each participant and each frame that timed it, the sum of its timings divided by its count (per_frame_mean_ns), and the same less the mean cost of the pairs of reads it carries (per_frame_mean_less_the_clock_ns, the mean measured in each thread before the start, interruptions left out); the counts (count_in_the_frames_timing_their_operations, empty_steal_share) those of the frames that time their operations only, the frames timed whole counting nothing",
+        "timing": format!("the frames kept alternate: the first timed whole by participant 0 (frame_ns), the next timing its operations (C4: each push, pop and steal alone; C5: the run of the pushes and the run of the pops of each participant by one pair of reads, each steal alone; a thief's run ends with the round that found every queue empty, which it counts); per operation, for each participant and each frame that timed it, the sum of its timings divided by its count (per_frame_mean_ns), and the same less the mean cost of the pairs of reads it carries ({}, the mean measured in each thread before the start, interruptions left out); the counts (count_in_the_frames_timing_their_operations, empty_steal_share) those of the frames that time their operations only, the frames timed whole counting nothing", fields::PER_FRAME_MEAN_LESS_THE_CLOCK),
         "series": results,
     }))
 }

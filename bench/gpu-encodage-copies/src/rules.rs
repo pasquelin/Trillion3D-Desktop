@@ -9,7 +9,6 @@
 //! issues; the fields a launch writes; the text of its rule; the figures per command of the
 //! encoding paths.
 
-use bench_runner::noise_rule_text_with_the_clock;
 use bench_runner::pair::reading::SUMMARY;
 use bench_runner::pair::{Launch, TickRule, Words, read_path};
 use serde_json::{Value, json};
@@ -36,21 +35,17 @@ pub fn words() -> Words {
     Words::plain()
 }
 
+/// What this bench's rule says of its own: how the step of a path is given.
+const OWN_RULE: &str = "the step given is the resolution of one value: the largest step of the clock the launches \
+     wrote, times the readings of the clock that value sums (the calls of the parts of an image \
+     for an encoding path; for a turn of the surface, its calls of `link_update` until the update, \
+     the sleep between them never timed, and the interval of its acquisition and its present, the \
+     most one turn of the launch made); an encoding path is read in ns per image, its figure per \
+     command given beside it, never decided on";
+
 /// The rule as the result writes it: the common text, then what is this bench's own.
 pub fn noise_rule() -> String {
-    format!(
-        "{}; the step given is the resolution of one value: the largest step of the clock the \
-         launches wrote, times the readings of the clock that value sums (the calls of the parts \
-         of an image for an encoding path; for a turn of the surface, its calls of `link_update` \
-         until the update, the sleep between them never timed, and the interval of its \
-         acquisition and its present, the most one turn of the launch made); an encoding path \
-         is read in ns per image, its figure per command given beside it, never decided on; the \
-         head is first, the reference second; at p50, the median of all the values of a build \
-         with their interquartile range; at p99, the median of the 99th percentiles of the \
-         executions of a build, each from its own lots, with the interquartile range of those \
-         percentiles; no relative threshold (DEC-130)",
-        noise_rule_text_with_the_clock()
-    )
+    bench_runner::pair::noise_rule(OWN_RULE)
 }
 
 /// The figures per command of each encoding path among `paths`: the median of each build, in ns

@@ -34,6 +34,9 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the servers' records, outside the repository |
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
+// The ids of the series, one file for both.
+#[path = "../timed/src/series_ids.rs"]
+mod series_ids;
 #[path = "../timed/src/servers.rs"]
 mod servers;
 
@@ -42,6 +45,7 @@ use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, list_setting, metric, numbers_setting,
 };
 use serde_json::{Map, Value, json};
+use series_ids::series_id;
 use servers::SERVERS;
 use std::path::Path;
 use std::process::ExitCode;
@@ -304,11 +308,6 @@ fn spread(metric: &Value) -> Value {
     json!({ "p50": metric["p50"], "p99": metric["p99"], "max": metric["max"] })
 }
 
-/// The identifier of a series.
-fn id(transport: &str, mode: &str, tools: u64, kind: &str) -> String {
-    format!("{transport}/{mode}/{tools}/{kind}")
-}
-
 /// Whether a series of `kind`, by its `info`, is served as the rule asks: pages of
 /// [`RULE_PAGE_SIZE`] tools and, for the walk, [`RULE_WALK_PAGES`] requests per sample.
 fn as_the_rule_asks(info: &Value, kind: &str) -> bool {
@@ -337,11 +336,16 @@ fn list_rule(series: &[Value]) -> Value {
     let mut decided: Vec<Option<bool>> = Vec::new();
     for transport in RULE_TRANSPORTS {
         for (kind, limit) in [("page", PAGE_P99_NS), ("cursor", WALK_P99_NS)] {
-            let server =
-                |mode: &str| metric(series, &id(transport, mode, RULE_TOOLS, kind), "server_ns");
-            let rmcp_id = id(transport, "rmcp", RULE_TOOLS, kind);
+            let server = |mode: &str| {
+                metric(
+                    series,
+                    &series_id(transport, mode, RULE_TOOLS, kind),
+                    "server_ns",
+                )
+            };
+            let rmcp_id = series_id(transport, "rmcp", RULE_TOOLS, kind);
             let info = &common::series_of(series, &rmcp_id)["info"];
-            let plan_b_id = id(transport, "bytes", RULE_TOOLS, kind);
+            let plan_b_id = series_id(transport, "bytes", RULE_TOOLS, kind);
             let (rmcp, plan_b) = (metric(series, &rmcp_id, "server_ns"), server("bytes"));
             let over = rmcp["p99"]
                 .as_f64()
@@ -386,7 +390,7 @@ fn list_rule(series: &[Value]) -> Value {
     let full: Vec<Value> = RULE_TRANSPORTS
         .iter()
         .map(|transport| {
-            let server = |mode: &str| spread(metric(series, &id(transport, mode, RULE_TOOLS, "full"), "server_ns"));
+            let server = |mode: &str| spread(metric(series, &series_id(transport, mode, RULE_TOOLS, "full"), "server_ns"));
             json!({ "transport": transport, "rmcp_server_ns": server("rmcp"),
                     "bytes_server_ns": server("bytes"), "serialize_server_ns": server("serialize") })
         })
@@ -410,7 +414,7 @@ fn allocations_published(counted: &[Value], p: &Params) -> Value {
                     .servers
                     .iter()
                     .map(|mode| {
-                        let series = id(transport, mode, tools, kind);
+                        let series = series_id(transport, mode, tools, kind);
                         let count = metric(counted, &series, "server_allocations");
                         let grown = metric(counted, &series, "server_reallocations");
                         let bytes = metric(counted, &series, "server_bytes_allocated");
@@ -449,7 +453,7 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
     let mut out = Vec::new();
     for transport in &p.transports {
         for &n in &p.tools {
-            let id = |mode: &str| id(transport, mode, n, "call");
+            let id = |mode: &str| series_id(transport, mode, n, "call");
             let (rt, server) = (
                 metric(series, &id("rmcp"), "round_trip_ns"),
                 metric(series, &id("rmcp"), "server_ns"),
@@ -538,13 +542,13 @@ mod tests {
                     1.0
                 };
                 all.push(server(
-                    &id(transport, "rmcp", RULE_TOOLS, kind),
+                    &series_id(transport, "rmcp", RULE_TOOLS, kind),
                     1_000_000.0,
                     10_000.0,
                     p99,
                 ));
                 all.push(server(
-                    &id(transport, "bytes", RULE_TOOLS, kind),
+                    &series_id(transport, "bytes", RULE_TOOLS, kind),
                     plan_b,
                     10_000.0,
                     1.0,
@@ -585,7 +589,7 @@ mod tests {
         let mut short = cases(3_000_000.0, 1.0);
         for s in short
             .iter_mut()
-            .filter(|s| s["id"] == id("stdio", "rmcp", RULE_TOOLS, "cursor"))
+            .filter(|s| s["id"] == series_id("stdio", "rmcp", RULE_TOOLS, "cursor"))
         {
             s["info"]["requests_per_sample"] = json!(20);
         }
@@ -600,7 +604,7 @@ mod tests {
         let mut other_plan_b = cases(3_000_000.0, 1.0);
         for s in other_plan_b
             .iter_mut()
-            .filter(|s| s["id"] == id("http", "bytes", RULE_TOOLS, "page"))
+            .filter(|s| s["id"] == series_id("http", "bytes", RULE_TOOLS, "page"))
         {
             s["info"]["page_size"] = json!(50);
         }
@@ -649,14 +653,14 @@ mod tests {
         assert_eq!(list_rule(&[])["takes_plan_b"], bench_runner::NOT_MEASURED);
         // One case missing, the others under their limits: not measured.
         let mut lacking = cases(1.0, 1.0);
-        lacking.retain(|s| s["id"] != id("stdio", "rmcp", RULE_TOOLS, "cursor"));
+        lacking.retain(|s| s["id"] != series_id("stdio", "rmcp", RULE_TOOLS, "cursor"));
         assert_eq!(
             list_rule(&lacking)["takes_plan_b"],
             bench_runner::NOT_MEASURED
         );
         // Past the limit without plan B to compare: not measured.
         let mut alone = cases(3_000_000.0, 1.0);
-        alone.retain(|s| s["id"] != id("http", "bytes", RULE_TOOLS, "page"));
+        alone.retain(|s| s["id"] != series_id("http", "bytes", RULE_TOOLS, "page"));
         assert_eq!(
             list_rule(&alone)["takes_plan_b"],
             bench_runner::NOT_MEASURED

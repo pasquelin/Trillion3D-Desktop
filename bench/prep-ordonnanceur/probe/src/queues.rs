@@ -30,6 +30,7 @@
 //! The series (C1 at each size, C2 and C3 at each count of producers) run in an order drawn from
 //! the seed the bench's command gives.
 
+use crate::fields;
 use crate::participants;
 use crate::platform::{self, Class};
 use crate::stats::{
@@ -378,7 +379,7 @@ fn worker_and_stealers(
                 "owner_clock_overhead_ns": clock,
                 "push_ns_per_item": summary(&mut pushes),
                 "pop_ns_per_item": summary(&mut pops),
-                "push_plus_pop_ns_per_item": summary(&mut pushes_plus_pops),
+                fields::PUSH_PLUS_POP_NS_PER_ITEM: summary(&mut pushes_plus_pops),
                 "pop_frames_kept": pop_frames_kept,
                 "popped_kept": popped_kept,
                 "allocations_steady": {
@@ -769,7 +770,7 @@ fn shared_queue(
             "producer_clock_overhead_ns": producer_clock,
             "consumer_clock_overhead_ns": consumer_clock,
             "timing": "each operation timed alone by its own pair of reads of the clock: the histograms (push_ns, pop_item_ns…) are of single operations, multiples of a step of the clock (the part's clock_step), and give the tail; per_operation sums the same timings, on each thread and for each outcome, over full packets of packet_operations operations at first, the packets of an outcome whose room fills (refusals, empties, retries) doubling at each fold of the room (per_operation.<outcome>.packet_operations_at_the_end), every thread folded to the largest size before the means are pooled (pooled_packet_operations), and gives the statistics of the packets' means, each carrying one pair of reads (producer_clock_overhead_ns, consumer_clock_overhead_ns, measured in every thread), the median also given less its mean (p50_less_the_clock_ns); the operations after the last full packet of a thread are not kept",
-            "allocations_per_1000_items": allocated as f64 * 1000.0 / items as f64,
+            fields::ALLOCATIONS_PER_1000_ITEMS: allocated as f64 * 1000.0 / items as f64,
             "every_item_taken": got.count() == items,
         })
     })

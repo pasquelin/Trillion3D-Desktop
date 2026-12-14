@@ -7,6 +7,7 @@
 //! "not measured". A centile that the number of its samples does not let one read is
 //! "indicative": no rule reads it.
 
+use crate::fields;
 use crate::mixes::{FRAME_ALONE, MIX_BACKGROUND, MIX_UTILITY};
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use bench_runner::{
@@ -15,6 +16,31 @@ use bench_runner::{
     written_p50_iqr,
 };
 use serde_json::{Map, Value, json};
+
+/// The speed probe of A5start read against its own reference, launched bridled.
+pub(crate) const SPEED_PROBE_LAUNCHED_BRIDLED: &str = "speed_probe_launched_bridled";
+
+/// The speed probe of A5start read against the unbridled reference, as the result writes it.
+pub(crate) const SPEED_PROBE_AGAINST_UNBRIDLED: &str =
+    "speed_probe_against_the_unbridled_reference";
+
+/// The mean allocations of a frame.
+const ALLOCATIONS_PER_FRAME_MEAN: &str = "allocations_per_frame_mean";
+
+/// The worst 99.9th percentile of a push and a pop, in ns.
+const WORST_P999: &str = "worst_p999_ns_of_push_and_pop";
+
+/// The share of the wakes within the gap of B1 and under the duration.
+const SHARE_WITHIN_THE_GAP: &str = "share_within_the_gap_of_b1_and_under_the_duration";
+
+/// The case of the rule of DEC-130 that reads the step of the clock.
+const DEC_130_WITH_THE_CLOCK: &str = "dec_130_with_the_clock_case";
+
+/// Whether a candidate allocates in its steady state.
+const ALLOCATES_IN_STEADY_STATE: &str = "allocates_in_steady_state";
+
+/// The starts whose pose of a class failed, as a result writes them.
+const FAILED_POSES: &str = "starts_with_a_failed_pose";
 
 /// The noise rule as the result writes it: that of `bench_runner`, one definition under two
 /// names, in its words.
@@ -378,7 +404,7 @@ fn frame_class(a: &Value) -> Value {
         &round_robin["roles"]["thread"],
     );
     fn p10s(role: &Value) -> &Value {
-        &role["thread_p10_iterations_per_second"]
+        &role[fields::THREAD_P10_ITERATIONS_PER_SECOND]
     }
     let figures = |role: &Value| {
         (
@@ -389,7 +415,7 @@ fn frame_class(a: &Value) -> Value {
     };
     // The slices pooled, published beside, read by no rule.
     let pooled = |role: &Value| {
-        let slices = &role["pooled_iterations_per_second"];
+        let slices = &role[fields::POOLED_ITERATIONS_PER_SECOND];
         json!({ "p10": slices["p10"], "iqr": slices["iqr"] })
     };
     let (Some(share_i), Some(p10_i), Some(iqr_i)) = figures(role_i) else {
@@ -493,7 +519,7 @@ fn service_class(a: &Value) -> Value {
     // that of hundreds of thousands of slices, their interquartile range the spread of one slice
     // of A_SLICE_US, which would cover a real slowdown.
     let medians = |run: &Value| -> Value {
-        run["roles"]["frame"]["thread_p50_iterations_per_second"].clone()
+        run["roles"]["frame"][fields::THREAD_P50_ITERATIONS_PER_SECOND].clone()
     };
     let frame = |run: &Value| written_p50_iqr(&medians(run));
     let Some((m_alone, i_alone)) = frame(alone) else {
@@ -527,7 +553,7 @@ fn service_class(a: &Value) -> Value {
     let beyond = told(gap);
     // The slices pooled, published beside, read by no rule.
     let pooled = |run: &Value| {
-        let slices = &run["roles"]["frame"]["pooled_iterations_per_second"];
+        let slices = &run["roles"]["frame"][fields::POOLED_ITERATIONS_PER_SECOND];
         json!({ "p50": slices["p50"], "iqr": slices["iqr"] })
     };
     let background = pair(MIX_BACKGROUND).map(|(alone_b, with_b)| {
@@ -598,7 +624,7 @@ fn service_class(a: &Value) -> Value {
         // The verdict is the reading by DEC-130 to the letter.
         "verdict": dec_130,
         "dec_130": dec_130,
-        "dec_130_with_the_clock_case": dec_130_with_the_clock_case,
+        DEC_130_WITH_THE_CLOCK: dec_130_with_the_clock_case,
         "dec_130_rule": dec_130_service_rule(),
         "decided_by": DECIDED_BY_SERVICE,
         "frame_p50_iterations_per_second": { "alone": m_alone, "with_utility_service": m_with },
@@ -711,11 +737,10 @@ fn service_series(s: &Value) -> Value {
             unposed.push(kind);
         }
         let roles = &run["roles"];
-        let Some((fm, fi)) = of(&roles["frame"]["thread_p50_iterations_per_second"]) else {
+        let Some((fm, fi)) = of(&roles["frame"][fields::THREAD_P50_ITERATIONS_PER_SECOND]) else {
             return not_measured(&format!("the series {kind} lacks its frame figures"));
         };
-        let Some((sm, si)) = of(&roles["service"]["thread_iterations_per_second_of_the_measure"])
-        else {
+        let Some((sm, si)) = of(&roles["service"][fields::THREAD_ITERATIONS_PER_SECOND]) else {
             return not_measured(&format!("the series {kind} lacks its service figures"));
         };
         frame.push((kind, fm, fi));
@@ -725,7 +750,7 @@ fn service_series(s: &Value) -> Value {
             "frame_thread_medians_iterations_per_second": { "p50": fm, "iqr": fi },
             "service_thread_iterations_per_second_of_the_measure": { "p50": sm, "iqr": si },
             "service_slices_classed": roles["service"]["classification"],
-            "class_switches_per_second": roles["service"]["class_switches_per_second"],
+            fields::CLASS_SWITCHES_PER_SECOND: roles["service"][fields::CLASS_SWITCHES_PER_SECOND],
             "class_switch_cost_ns": roles["service"]["class_switch_cost_ns"],
         }));
     }
@@ -805,7 +830,7 @@ fn service_series(s: &Value) -> Value {
     json!({
         "verdict": verdict,
         "dec_130": dec_130,
-        "dec_130_with_the_clock_case": dec_130_with_the_clock_case,
+        DEC_130_WITH_THE_CLOCK: dec_130_with_the_clock_case,
         "winner_on_the_frame_speed": on_frame,
         "winner_on_the_frame_speed_with_the_clock_case": on_frame_clock,
         "winner_on_the_service_progress": on_service,
@@ -926,7 +951,7 @@ fn speed_probe(parts: &Value) -> Value {
         if !probe.is_null() {
             let prefix = run["command_prefix"].as_str().unwrap_or("?");
             let bridle = run["bridle"].as_str().unwrap_or("?");
-            let main_thread = &run["result"]["process_class_of_main_thread"];
+            let main_thread = &run["result"][fields::PROCESS_CLASS_OF_MAIN_THREAD];
             let mut case = probe_case(
                 &format!("A5, {prefix}"),
                 ProbeReading::Detection,
@@ -949,21 +974,21 @@ fn speed_probe(parts: &Value) -> Value {
             ProbeReading::FalseAlarm,
             e2_play,
             0,
-            &e2["placement"]["process_class_of_main_thread"],
+            &e2["placement"][fields::PROCESS_CLASS_OF_MAIN_THREAD],
         ));
     }
     let start = &parts["A5start"]["result"];
     if !start.is_null() {
         let bridle = start["bridle_asked"].as_str().unwrap_or("?");
-        let main_thread = &start["placement"]["process_class_of_main_thread"];
+        let main_thread = &start["placement"][fields::PROCESS_CLASS_OF_MAIN_THREAD];
         for (key, reading, how) in [
             (
-                "speed_probe_against_the_unbridled_reference",
+                SPEED_PROBE_AGAINST_UNBRIDLED,
                 ProbeReading::Detection,
                 "against the unbridled reference",
             ),
             (
-                "speed_probe_launched_bridled",
+                SPEED_PROBE_LAUNCHED_BRIDLED,
                 ProbeReading::DesignLimit,
                 "against its own reference",
             ),
@@ -1067,14 +1092,14 @@ fn bridled(a5: &Value, a: &Value) -> Value {
         let still_interactive = all_interactive(&frame["classes_read_at_start"])
             && all_interactive(&frame["classes_read_at_end"]);
         let at_efficiency_speed =
-            frame["classification"][0]["pooled_median_is_performance"] == json!(false);
+            frame["classification"][0][fields::POOLED_MEDIAN_IS_PERFORMANCE] == json!(false);
         needs_detection |= still_interactive && at_efficiency_speed;
         seen.push(json!({
             "bridle": run["bridle"],
             "frame_classes_read_at_start": frame["classes_read_at_start"],
             "frame_classes_read_at_end": frame["classes_read_at_end"],
             "frame_performance_share": frame["classification"][0]["performance_share"],
-            "frame_pooled_p10_iterations_per_second": frame["pooled_iterations_per_second"]["p10"],
+            "frame_pooled_p10_iterations_per_second": frame[fields::POOLED_ITERATIONS_PER_SECOND]["p10"],
             "frame_speed_is_that_of_efficiency_cores": at_efficiency_speed,
         }));
     }
@@ -1214,7 +1239,10 @@ fn spin(b: &Value, p: &Params) -> Result<Value, Stop> {
     if park.is_empty() {
         return Ok(not_measured(&format!("part B has no case of {B1}")));
     }
-    let (rate, denominator) = (p.real("FRAME_RATE")?, p.real("SPIN_FRACTION_DENOMINATOR")?);
+    let (rate, denominator) = (
+        p.real("FRAME_RATE")?,
+        p.real(crate::params::SPIN_FRACTION_SETTING)?,
+    );
     let cap_ns = 1e9 / rate / denominator;
     let cap_case = park_frame_case(b, ROTATION_CAP_SLEEP_US);
     let latency = cap_case.map(|c| &c["result"]["latency_ns"]);
@@ -1431,8 +1459,8 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             "round_trips": trips,
             "method": method,
             "starts": total,
-            "starts_with_a_failed_pose": failed_poses,
-            "share_within_the_gap_of_b1_and_under_the_duration": within.map(|w| w as f64 / total.max(1) as f64),
+            FAILED_POSES: failed_poses,
+            SHARE_WITHIN_THE_GAP: within.map(|w| w as f64 / total.max(1) as f64),
             "share_under_the_duration": under_the_duration as f64 / total.max(1) as f64,
             "share_using_the_fallback_percentile": fallback as f64 / total.max(1) as f64,
             "value_ns": {
@@ -1466,7 +1494,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     });
     let share_at_least =
         |x: &Value, key: &str| x[key].as_f64().is_some_and(|s| s >= CALIBRATION_SHARE);
-    let holds = |x: &Value| share_at_least(x, "share_within_the_gap_of_b1_and_under_the_duration");
+    let holds = |x: &Value| share_at_least(x, SHARE_WITHIN_THE_GAP);
     // The two methods (`ordonnanceur.md` §3.25 point 5), on the calm starts, at the design's count.
     let calm_short = per_round_trips(calm, first, AFTER_A_SHORT_SLEEP);
     let under_the_duration = |x: &Value| share_at_least(x, "share_under_the_duration");
@@ -1515,7 +1543,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     // no verdict, and what that machine gives is published beside.
     let calm_machine = &b4["calm_machine"];
     let at_rest = calm_machine["at_rest"] == json!(true);
-    let failed = |x: &Value| x["starts_with_a_failed_pose"].as_u64().unwrap_or(0);
+    let failed = |x: &Value| x[FAILED_POSES].as_u64().unwrap_or(0);
     // The guards of a reading of the calm starts, the main one and that of the methods alike:
     // B1 read and posed, the calibrations read posed, the machine at rest; why not, if not.
     // `beside`: where the reading of a machine not at rest is published.
@@ -1593,7 +1621,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
         "calm": [calm_first, calm_second],
         "methods": methods,
         "loaded": loaded,
-        "starts_with_a_failed_pose": {
+        FAILED_POSES: {
             "calm": unposed_starts(calm),
             "loaded": b4["loaded"].as_array().map(|l| unposed_starts(l)),
         },
@@ -1740,7 +1768,7 @@ fn bounded_queue_read(c: &Value) -> Value {
     };
     json!({
         "producers": C3_PRODUCERS,
-        "worst_p999_ns_of_push_and_pop": worst,
+        WORST_P999: worst,
         "verdict": verdict,
         "verdict_at_the_producers": many_verdict,
         "fitting_series": (!fitting.is_null()).then(|| json!({
@@ -1748,7 +1776,7 @@ fn bounded_queue_read(c: &Value) -> Value {
             "fits": fitting["fits"],
             "producers": run["producers"],
             "consumers": run["consumers"],
-            "worst_p999_ns_of_push_and_pop": worst_fitting,
+            WORST_P999: worst_fitting,
         })),
         "reading": "a push is timed alone; the refusals of a full queue and the wait for room are published apart, read by no rule",
     })
@@ -1786,7 +1814,7 @@ fn queues(c: &Value) -> Value {
     let c2_allocates = c2.is_some_and(|runs| {
         !runs.is_empty()
             && runs.iter().all(|x| {
-                x["allocations_per_1000_items"]
+                x[fields::ALLOCATIONS_PER_1000_ITEMS]
                     .as_f64()
                     .is_some_and(|a| a > 0.0)
             })
@@ -1798,14 +1826,14 @@ fn queues(c: &Value) -> Value {
                 "items_per_frame": x["items_per_frame"],
                 "read_by_the_rule": in_rule(x),
                 "frames_with_allocations": x["allocations_steady"]["frames_with_allocations"],
-                "allocations_per_frame_mean": x["allocations_steady"]["per_frame"]["mean"],
+                ALLOCATIONS_PER_FRAME_MEAN: x["allocations_steady"]["per_frame"]["mean"],
             })
         })
         .collect();
     let c2_by_producers: Vec<Value> = c2
         .into_iter()
         .flatten()
-        .map(|x| json!({ "producers": x["producers"], "allocations_per_1000_items": x["allocations_per_1000_items"] }))
+        .map(|x| json!({ "producers": x["producers"], fields::ALLOCATIONS_PER_1000_ITEMS: x[fields::ALLOCATIONS_PER_1000_ITEMS] }))
         .collect();
     // Each figure of C1 carries the cost of its reads of the clock, whose mean the probe measured
     // in the thread that timed it, at its class and by one function for all, before the start,
@@ -1838,7 +1866,7 @@ fn queues(c: &Value) -> Value {
             // The median of the push plus the pop of each packet, less the two clock costs: the
             // centre of the series whose spread is the noise of the sum, for DEC-130's reading.
             let per_packet_less_clock = less(
-                x["push_plus_pop_ns_per_item"]["p50"].as_f64(),
+                x[fields::PUSH_PLUS_POP_NS_PER_ITEM]["p50"].as_f64(),
                 push_clock.zip(pop_clock).map(|(a, b)| a + b),
             );
             json!({
@@ -1866,7 +1894,7 @@ fn queues(c: &Value) -> Value {
                     "c1_iqr_ns": {
                         "push": x["push_ns_per_item"]["iqr"],
                         "pop": x["pop_ns_per_item"]["iqr"],
-                        "push_plus_pop": x["push_plus_pop_ns_per_item"]["iqr"],
+                        "push_plus_pop": x[fields::PUSH_PLUS_POP_NS_PER_ITEM]["iqr"],
                         "steal_success": x["steal_success_ns"]["iqr"],
                     },
                 },
@@ -1943,7 +1971,7 @@ fn made_runs(d: &Value) -> Option<(Vec<&Value>, Vec<&Value>)> {
 /// reads back the driver's class, the engine's for its frame workers, and each thread a posing
 /// pass, a broadcast or a hook was to reach posed it (a run without the count is not).
 fn is_comparable(run: &Value) -> bool {
-    run["pool_threads_in_another_class"].as_u64() == Some(0)
+    run[fields::POOL_THREADS_IN_ANOTHER_CLASS].as_u64() == Some(0)
 }
 
 /// The thread counts of `runs`, sorted, each once.
@@ -2022,7 +2050,7 @@ fn speed_bar_of(
                 "threads": t,
                 "best_p50": best_p50.map(|e| json!({ "candidate": e.0, "frame_ns": e.1 })),
                 "best_p99": best_p99.map(|e| json!({ "candidate": e.0, "frame_ns": e.2 })),
-                "allocations_per_frame_mean": entries.iter().map(|e| json!({ "candidate": e.0, "mean": e.3 })).collect::<Vec<_>>(),
+                ALLOCATIONS_PER_FRAME_MEAN: entries.iter().map(|e| json!({ "candidate": e.0, "mean": e.3 })).collect::<Vec<_>>(),
             }));
         }
     }
@@ -2054,7 +2082,8 @@ fn speed_bar_of(
         )
     } else if parallel.is_empty() {
         format!(
-            "not measured: no comparable candidate run of a task library remains in {part} (pool_threads_in_another_class; {COMPARABLE}), the sequential witness being no bar alone; the figures of those set apart are published beside (not_comparable), no bar is set"
+            "not measured: no comparable candidate run of a task library remains in {part} ({}; {COMPARABLE}), the sequential witness being no bar alone; the figures of those set apart are published beside (not_comparable), no bar is set",
+            fields::POOL_THREADS_IN_ANOTHER_CLASS
         )
     } else {
         let apart = if set_apart.is_empty() {
@@ -2191,7 +2220,8 @@ fn speed_bar_second_pass(d: &Value) -> Value {
 
 /// The figures of one series of C4 or C5, as the rule reads them.
 fn stealing_row(part: &str, s: &Value) -> Value {
-    let op = |kind: &str| s["operations"][kind]["per_frame_mean_less_the_clock_ns"]["p50"].clone();
+    let op =
+        |kind: &str| s["operations"][kind][fields::PER_FRAME_MEAN_LESS_THE_CLOCK]["p50"].clone();
     let allocating = s["allocations_steady"]["frames_with_allocations"].as_u64();
     json!({
         "part": part,
@@ -2202,7 +2232,7 @@ fn stealing_row(part: &str, s: &Value) -> Value {
         "participants": s["participants"],
         "frame_ns": { "p50": s["frame_ns"]["p50"], "p99": s["frame_ns"]["p99"], "iqr": s["frame_ns"]["iqr"] },
         "frames_with_allocations": allocating,
-        "allocates_in_steady_state": allocating.is_none_or(|n| n > 0),
+        ALLOCATES_IN_STEADY_STATE: allocating.is_none_or(|n| n > 0),
         "less_the_clock_p50_ns": {
             "push": op("push"), "pop": op("pop"),
             "steal_success": op("steal_success"), "steal_empty": op("steal_empty"),
@@ -2253,7 +2283,7 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
     let mut admissibility: Vec<(Value, bool)> = Vec::new();
     for row in rows.iter().filter(|r| r["set_apart"] != json!(true)) {
         let key = json!({ "part": row["part"], "way": row["way"], "queue": row["queue"] });
-        let allocates = row["allocates_in_steady_state"] == json!(true);
+        let allocates = row[ALLOCATES_IN_STEADY_STATE] == json!(true);
         match admissibility.iter_mut().find(|(k, _)| *k == key) {
             Some((_, any)) => *any |= allocates,
             None => admissibility.push((key, allocates)),
@@ -2262,7 +2292,7 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
     let admissibility: Vec<Value> = admissibility
         .into_iter()
         .map(|(mut key, allocates)| {
-            key["allocates_in_steady_state"] = json!(allocates);
+            key[ALLOCATES_IN_STEADY_STATE] = json!(allocates);
             key["admissible_as_the_engines_local_queue"] = json!(!allocates);
             key
         })
@@ -2400,8 +2430,8 @@ fn not_comparable(run: &Value) -> Value {
         "candidate": run["candidate"],
         "threads": run["threads"],
         "label": label,
-        "why": "a thread of its pool reads back another class than the driver's, the engine's for its frame workers (pool_threads_in_another_class): its frames do not run in the class the engine's will",
-        "pool_threads_in_another_class": run["pool_threads_in_another_class"],
+        "why": format!("a thread of its pool reads back another class than the driver's, the engine's for its frame workers ({}): its frames do not run in the class the engine's will", fields::POOL_THREADS_IN_ANOTHER_CLASS),
+        fields::POOL_THREADS_IN_ANOTHER_CLASS: run[fields::POOL_THREADS_IN_ANOTHER_CLASS],
         "pool_threads_not_posed": run["pool_threads_not_posed"],
         "pool_classes_read": run["pool_classes_read"],
         "pool_classes_read_at_end": run["pool_classes_read_at_end"],
@@ -2415,7 +2445,7 @@ fn reread(e: &Value) -> Value {
         return not_measured("part E did not run");
     }
     let full = costs["full_reread"]["microseconds"]["p99"].as_f64();
-    let key = costs["sysctl_perflevel0_logicalcpu"]["microseconds"]["p99"].as_f64();
+    let key = costs[fields::SYSCTL_PERFLEVEL0_LOGICALCPU]["microseconds"]["p99"].as_f64();
     let verdict = match (full, key) {
         (Some(f), _) if f <= REREAD_P99_US => format!("{REREAD_INTERVAL_MS} ms, the full reading"),
         (_, Some(k)) if k <= REREAD_P99_US => format!(

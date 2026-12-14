@@ -3,6 +3,7 @@
 //! and `core.md` §12), read on the figures of the timed program. The bench reads; it sets
 //! nothing to pass.
 
+use crate::fields;
 use crate::span::{DAY_END, START};
 use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold};
 use serde_json::{Value, json};
@@ -244,11 +245,7 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
         for rate in r.list(t2, "T2", &["rates"]) {
             let name = r.text(rate, "T2", &["rate"]);
             let not_floor = r.count(rate, name, &["rational", "instants_not_the_floor"]);
-            let gap_ns = r.count(
-                rate,
-                name,
-                &["rational", "largest_gap_to_the_floor_of_the_fraction_ns"],
-            );
+            let gap_ns = r.count(rate, name, &["rational", fields::LARGEST_GAP_TO_THE_FLOOR]);
             // A count above 0 is a fault, whether the other is known or not.
             if not_floor.is_some_and(|n| n > 0) || gap_ns.is_some_and(|n| n > 0) {
                 forward = true;
@@ -264,7 +261,7 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
             let at_end = r.count(
                 rate,
                 name,
-                &["rational", "index_at_instant_k_plus_1_less_1_ns_not_k"],
+                &["rational", fields::INDEX_BEFORE_THE_NEXT_NOT_K],
             );
             // One image lost or doubled is enough; a detail not found is said not measured.
             if let Some(lost) = lost
@@ -292,8 +289,8 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
             for family in [
                 "in_a_row_from_0",
                 "drawn_over_a_day",
-                "around_each_change_of_minute",
-                "around_each_change_of_day",
+                fields::AROUND_EACH_CHANGE_OF_MINUTE,
+                fields::AROUND_EACH_CHANGE_OF_DAY,
             ] {
                 if let Some(n) = r.count(format, name, &[family, "round_trips_wrong"])
                     && n > 0
@@ -308,15 +305,22 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
                     format["days_apart"]["images_per_day_expected"]
                 ));
             }
-            if r.flag(format, name, &["days_apart", "last_image_of_a_day_right"]) == Some(false) {
+            if r.flag(
+                format,
+                name,
+                &["days_apart", fields::LAST_IMAGE_OF_A_DAY_RIGHT],
+            ) == Some(false)
+            {
                 r.gaps.push(format!(
                     "{name}: the last image of a day is not 23:59:59 and the last image of a \
                      second"
                 ));
             }
-            if let Some(wrong) =
-                r.count(format, name, &["days_apart", "first_images_of_a_day_wrong"])
-                && wrong > 0
+            if let Some(wrong) = r.count(
+                format,
+                name,
+                &["days_apart", fields::FIRST_IMAGES_OF_A_DAY_WRONG],
+            ) && wrong > 0
             {
                 r.gaps.push(format!(
                     "{name}: {wrong} first images of a day not given their days apart"

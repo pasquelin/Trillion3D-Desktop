@@ -149,12 +149,6 @@ impl Drop for Spawned {
     }
 }
 
-/// The number of logical cores the system gives this process ([`bench_runner::pair::units`]), one
-/// when unread.
-pub fn logical_cores() -> u64 {
-    bench_runner::pair::units().unwrap_or(1)
-}
-
 /// Load threads that occupy cores with pure computation: an arithmetic chain on registers, no
 /// allocation, no memory shared but the stop flag, no system call. Default class (the class a
 /// thread of the process gets when it sets none): the « normal priority » of the demand.
@@ -372,7 +366,7 @@ pub fn describe() -> Value {
     let mut described = bench_runner::build_description();
     described["counts_allocations"] = json!(COUNTS_ALLOCATIONS);
     described["clock_read_ns"] = json!(clock_read_ns(CLOCK_READ_TRIES));
-    described["logical_cores"] = json!(logical_cores());
+    described["logical_cores"] = json!(bench_runner::pair::units_or_one());
     described["pid"] = json!(std::process::id());
     let changes = bench_runner::clock_step_changes();
     if let Err(message) = &changes {

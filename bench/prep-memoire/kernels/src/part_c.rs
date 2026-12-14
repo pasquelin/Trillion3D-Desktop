@@ -1,6 +1,7 @@
 //! Part C: pools of generational handles, the libraries against the two witnesses in safe Rust
 //! (`pools.rs`).
 
+use crate::fields;
 use crate::harness::{Histogram, Job, Record, laid_out, split};
 use crate::part_b::Obj;
 use crate::pools::{BlockPool, FlatPool, Handle};
@@ -313,7 +314,7 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
         record.histogram("growing_insert_ns", &growing);
         record.resolution("growing_insert_ns", t.clock_step_ns);
         record.samples("growths_per_fill", "count", &growths);
-        record.samples("stale_handles_answered_after_reuse", "count", &answered);
+        record.samples(fields::STALE_HANDLES_ANSWERED, "count", &answered);
         Ok(())
     })
 }

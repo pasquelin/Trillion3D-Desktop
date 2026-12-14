@@ -3,11 +3,17 @@
 //! décision »). The rules are the design's to apply: what is written here is a reading aid,
 //! the numbers next to the budget each rule names.
 
-use crate::forms::FORMS;
+use crate::forms::{self, FORMS};
 use crate::{PARSER_CASES, READ_CASES, form_of};
 use bench_runner::{Gap, noise_gap, noise_threshold, spread};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+
+/// The memory the reading adds with the file text it reads, times the file.
+const READING_AND_FILE_OVER_FILE: &str = "reading_and_file_over_file";
+
+/// The memory the reading adds, times the file.
+const READING_OVER_FILE: &str = "reading_over_file";
 
 /// Bytes in a megabyte (the demand's Mo/s: 10^6 bytes per second).
 const MEGABYTE: f64 = 1e6;
@@ -252,7 +258,7 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     let cut_medians =
         ["lines", "memmem"].map(|cut| (cut, by_id.get(&format!("cut/{cut}")).and_then(median)));
     let mut forms = Vec::new();
-    for form in ["toml_parser/value-events", "serde_json/jsonl"] {
+    for form in [forms::VALUE_EVENTS, forms::JSONL] {
         let mut per_chunk = Vec::new();
         for &chunk in &chunks {
             let base = by_id
@@ -284,8 +290,7 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     // Rule 3, on toml_parser at the most threads. The real speed-up is against the best time on
     // the fewest threads, whatever its slice size; the one against the same slice size on the
     // fewest threads is kept beside it.
-    let parallel =
-        |c: u64, t: u64| by_id.get(&format!("toml_parser/value-events/parallel/{c}/{t}"));
+    let parallel = |c: u64, t: u64| by_id.get(&forms::parallel_case(c, t));
     let best_fewest = chunks
         .iter()
         .filter_map(|&c| parallel(c, fewest).and_then(median))
@@ -405,8 +410,8 @@ fn q_sc3(raw: &Value, kdl_by_size: &Value, generated: &Value, largest: u64) -> V
                 "baseline_footprint_median": base,
                 "reading_bytes": extra,
                 // The memory the reading adds, then with the file text it reads, times the file.
-                "reading_over_file": extra.zip(file).map(|(e, f)| e / f),
-                "reading_and_file_over_file": extra.zip(file).map(|(e, f)| (e + f) / f),
+                READING_OVER_FILE: extra.zip(file).map(|(e, f)| e / f),
+                READING_AND_FILE_OVER_FILE: extra.zip(file).map(|(e, f)| (e + f) / f),
             })
         })
         .collect();
@@ -581,8 +586,8 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
     let memory = |case: &str| {
         find(sc3, "case", case).map(|c| {
             json!({
-                "reading_over_file": c["reading_over_file"],
-                "reading_and_file_over_file": c["reading_and_file_over_file"],
+                READING_OVER_FILE: c[READING_OVER_FILE],
+                READING_AND_FILE_OVER_FILE: c[READING_AND_FILE_OVER_FILE],
             })
         })
     };
@@ -625,7 +630,7 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             .filter_map(|t| median(&t["ns_per_pass"]))
             .reduce(f64::min)
     };
-    let toml_best = best_parallel("toml_parser/value-events");
+    let toml_best = best_parallel(forms::VALUE_EVENTS);
     // The demand's pass cuts, then reads: the best probing pass plus the whole cut by memmem.
     let cut_by_memmem = median(&sc2["cut"]["memmem"]);
     let sc6 = items(&result("q_sc6")["cases"]);
@@ -659,14 +664,14 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             "memory_factor": RULE1_MEMORY_FACTOR,
             "objects": largest,
             "value_events_mb_per_s": {
-                "base_whole": rate("base", "toml_parser/value-events/whole"),
-                "base_blocks": rate("base", "toml_parser/value-events/blocks"),
-                "simd_whole": rate("simd", "toml_parser/value-events/whole"),
-                "simd_blocks": rate("simd", "toml_parser/value-events/blocks"),
+                "base_whole": rate("base", forms::VALUE_EVENTS_WHOLE),
+                "base_blocks": rate("base", forms::VALUE_EVENTS_BLOCKS),
+                "simd_whole": rate("simd", forms::VALUE_EVENTS_WHOLE),
+                "simd_blocks": rate("simd", forms::VALUE_EVENTS_BLOCKS),
             },
             "value_events_memory": {
-                "whole": memory("toml_parser/value-events/whole"),
-                "blocks": memory("toml_parser/value-events/blocks"),
+                "whole": memory(forms::VALUE_EVENTS_WHOLE),
+                "blocks": memory(forms::VALUE_EVENTS_BLOCKS),
             },
         },
         "rule_2": {

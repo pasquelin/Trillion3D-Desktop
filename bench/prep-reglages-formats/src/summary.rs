@@ -2,6 +2,7 @@
 //! a build put together, their statistics, the comparisons, and the figures each rule of
 //! decision of the demand reads.
 
+use crate::verdicts;
 use bench_runner::{noise_gap, noise_threshold, quantile};
 use serde_json::{Value, json};
 
@@ -20,8 +21,12 @@ pub const BUDGET_F3_KEYS: u64 = 200;
 pub const BUDGET_F6_BYTES: u64 = 150 * 1024;
 /// The sets of F6 the rule 2 reads (`toml_edit` with the parser's `simd`, the chain the engine
 /// links), and the one published beside it without a verdict.
-const F6_TOML_EDIT: &str = "serde_json+toml_edit";
-const F6_TOML_EDIT_NO_SIMD: &str = "serde_json+toml_edit-no-simd";
+pub(crate) const F6_TOML_EDIT: &str = "serde_json+toml_edit";
+pub(crate) const F6_TOML_EDIT_NO_SIMD: &str = "serde_json+toml_edit-no-simd";
+/// What F6 writes of a set against `serde_json` alone: the bytes of the program it adds.
+pub(crate) const BYTES_ADDED: &str = "bytes_added_to_serde_json_alone";
+/// The same, section by section.
+pub(crate) const SECTION_BYTES_ADDED: &str = "section_bytes_added_to_serde_json_alone";
 /// The base of F6 the rule 2 reads, the letter of the demand (against `serde_json` alone), and
 /// the one published beside it without a verdict (README of the bench, F6): the names F6 writes
 /// its two builds of each set under.
@@ -216,15 +221,15 @@ fn faults_hold(faults: &Value, candidate: &str) -> Value {
     json!({
         "faults": of.len(),
         "syntax_errors": syntax.len(),
-        "syntax_errors_on_their_line": every(&syntax, |f| f["error"]["names_the_fault_line"] == true),
+        "syntax_errors_on_their_line": every(&syntax, |f| f["error"][verdicts::NAMES_THE_FAULT_LINE] == true),
         "parsed": typed.len(),
         "kinds_differ_for_every_value": every(&wrong_kind, |f| {
-            f["setting"]["kind_differs_so_a_strict_reader_refuses"] == true
+            f["setting"][verdicts::KIND_DIFFERS] == true
         }),
-        "values_with_a_position": every(&typed, |f| f["setting"]["value_position_given"] == true),
-        "values_on_the_fault_line": every(&typed, |f| f["setting"]["points_to_fault_line"] == true),
-        "duplicates_kept_in_silence": of.iter().any(|f| f["setting"]["duplicate_kept_in_silence"] == true),
-        "walks_refused": of.iter().filter(|f| f["walk_refused"].is_string()).count(),
+        "values_with_a_position": every(&typed, |f| f["setting"][verdicts::VALUE_POSITION_GIVEN] == true),
+        "values_on_the_fault_line": every(&typed, |f| f["setting"][verdicts::POINTS_TO_FAULT_LINE] == true),
+        "duplicates_kept_in_silence": of.iter().any(|f| f["setting"][verdicts::DUPLICATE_KEPT_IN_SILENCE] == true),
+        "walks_refused": of.iter().filter(|f| f[verdicts::WALK_REFUSED].is_string()).count(),
     })
 }
 
@@ -274,10 +279,7 @@ pub fn rules(
             .find(|s| s["set"] == set)
             .map(|s| &s[base]);
         let added = |field: &str| one.and_then(|o| o[field].as_i64());
-        (
-            added("bytes_added_to_serde_json_alone"),
-            added("section_bytes_added_to_serde_json_alone"),
-        )
+        (added(BYTES_ADDED), added(SECTION_BYTES_ADDED))
     };
     let added_by = |set: &str, base: &str| {
         let (bytes, sections) = of_set(set, base);

@@ -79,6 +79,9 @@
 //! | `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | the same on a structural change (DEC-130: none), from 0 to 10; other than 0 in a trial only |
 
 mod derive;
+// The key of the allocations a case expects, one file for both.
+#[path = "../loops/src/expected.rs"]
+mod expected;
 mod stats;
 
 use bench_runner::{
@@ -191,7 +194,8 @@ fn read_page() -> Option<u64> {
 }
 
 fn read_fast_cores() -> Option<u64> {
-    bench_runner::sysctl_number("hw.perflevel0.physicalcpu").or_else(bench_runner::pair::units)
+    bench_runner::sysctl_number(bench_runner::PERFORMANCE_CORES_KEY)
+        .or_else(bench_runner::pair::units)
 }
 
 /// The target size of a chunk for `fraction` of the cache: the largest power of two not above
@@ -719,7 +723,7 @@ impl Bench for PrepEcs {
             "machine_facts_for_the_rules": {
                 "l1d_bytes": { "value": p.l1d.0, "found": p.l1d.1, "key": "hw.perflevel0.l1dcachesize (fastest level), else hw.l1dcachesize, else Linux sysfs" },
                 "page_bytes": { "value": p.page.0, "found": p.page.1 },
-                "fast_cores": { "value": p.fast_cores.0, "found": p.fast_cores.1, "key": "hw.perflevel0.physicalcpu, else the available parallelism" },
+                "fast_cores": { "value": p.fast_cores.0, "found": p.fast_cores.1, "key": format!("{}, else the available parallelism", bench_runner::PERFORMANCE_CORES_KEY) },
                 "chunk_sizes": p.b1.iter().map(|(l, f, t)| json!({ "label": l, "fraction_of_l1d": f, "target_bytes": t })).collect::<Vec<_>>(),
             },
             "protocol_of_the_inputs": gathered.protocol,

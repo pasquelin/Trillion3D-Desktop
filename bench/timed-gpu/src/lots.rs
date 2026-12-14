@@ -31,6 +31,18 @@ impl Refused {
     }
 }
 
+/// What a launch prints of its `paths`, read once every shape was played: the step of the clock,
+/// over `changes` changes of it ([`bench_runner::clock_step_or_refusal`]), outside any lot, given
+/// to each path as its resolution (`resolution_ns`), the finest one reading of its time is read
+/// to, and beside them (`clock_step_ns`).
+pub fn with_clock_step(mut paths: Vec<Value>, changes: u64) -> Result<Value, String> {
+    let step = bench_runner::clock_step_or_refusal(changes)?;
+    for path in &mut paths {
+        path["resolution_ns"] = json!(step);
+    }
+    Ok(json!({ "paths": paths, "clock_step_ns": step }))
+}
+
 /// The counts of the lots of a shape.
 #[derive(Clone, Copy, Debug)]
 pub struct LotCounts {

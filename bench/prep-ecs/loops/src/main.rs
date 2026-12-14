@@ -25,6 +25,7 @@ mod alloc_count;
 mod class;
 mod components;
 mod data;
+mod expected;
 mod kernel;
 mod part_a;
 mod part_a7;
@@ -437,6 +438,9 @@ fn measure(name: &str, cases: &mut [Case], p: &ParamsReader) -> Result<Vec<Value
     Ok(records)
 }
 
+/// Why T1b has no case of its own in A4 and A5: its structural changes are those of T1.
+const T1B_LIKE_T1: &str = "structural changes take a store exclusive and reach its chunks by `get_mut`, without an atomic operation: the code of T1";
+
 /// The cells of the coverage with no case, and why.
 const ABSENT: &[(&str, &str, &str)] = &[
     (
@@ -450,16 +454,8 @@ const ABSENT: &[(&str, &str, &str)] = &[
         "one archetype and no handles: nothing to create or destroy but a push",
     ),
     ("A6", "t0", "no change detection"),
-    (
-        "A4",
-        "t1b",
-        "structural changes take a store exclusive and reach its chunks by `get_mut`, without an atomic operation: the code of T1",
-    ),
-    (
-        "A5",
-        "t1b",
-        "structural changes take a store exclusive and reach its chunks by `get_mut`, without an atomic operation: the code of T1",
-    ),
+    ("A4", "t1b", T1B_LIKE_T1),
+    ("A5", "t1b", T1B_LIKE_T1),
     (
         "A6",
         "t1b",
@@ -542,7 +538,7 @@ fn allocations(p: &ParamsReader) -> Result<(Value, bool), String> {
             r["warmup_passes"] = json!(warmup);
             // A form that must allocate nothing in steady state: whether it held, allocations
             // and reallocations alike (published; the measure goes on either way).
-            let expected = &case.config[part_a::ALLOCATIONS_EXPECTED];
+            let expected = &case.config[expected::ALLOCATIONS_EXPECTED];
             if let (Some(expected), Some(c)) = (expected.as_f64(), &counted) {
                 let per = |key: &str| c[key].as_f64();
                 r["allocations_as_expected"] = json!(

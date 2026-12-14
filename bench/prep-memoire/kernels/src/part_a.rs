@@ -1,6 +1,7 @@
 //! Part A: the global allocator of this build, under the loads A1 to A5 (A6 is read at the
 //! start of `main`).
 
+use crate::fields;
 use crate::harness::{Job, Record, difference_mib, low_byte, mib, on_threads, sample, split, warm};
 use crate::platform::{Kinds, Memory, footprint, kinds, memory};
 use crate::{Timing, global};
@@ -334,7 +335,7 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
         let (times, full): (Vec<_>, Vec<_>) = per_thread.into_iter().unzip();
         record.samples("us_per_cycle", "us", &times.concat());
         record.resolution("us_per_cycle", t.clock_step_ns / 1e3);
-        record.samples("footprint_growth_at_full_mib", "MiB", &full.concat());
+        record.samples(fields::FOOTPRINT_GROWTH_AT_FULL, "MiB", &full.concat());
         record.samples(
             "footprint_kept_after_mib",
             "MiB",
@@ -617,7 +618,7 @@ pub fn a5(r: &Release) -> Record {
     let (gain_share, moot_because) =
         reusable_share(r, &peak, series.last(), &kinds_before, &kinds_after);
     record.samples(
-        &format!("reclaimable_gain_share_of_kept_resident_at_{last}ms"),
+        &fields::reclaimable_gain_share(last),
         "share",
         &[gain_share],
     );

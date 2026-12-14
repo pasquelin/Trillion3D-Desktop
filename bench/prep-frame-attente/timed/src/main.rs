@@ -15,6 +15,7 @@
 
 mod class;
 mod drift;
+mod fields;
 mod load;
 mod memory;
 mod sleeper;

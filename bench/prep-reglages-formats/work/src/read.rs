@@ -123,12 +123,17 @@ pub fn kdl_offset(_entry: &kdl::KdlEntry) -> Option<usize> {
     None
 }
 
+/// The refusal of an integer `i` past the range of `i64`, the one a sink takes.
+fn out_of_range(i: impl std::fmt::Display) -> String {
+    format!("integer out of range: {i}")
+}
+
 /// A value of `kdl` as the format typed it.
 pub fn kdl_scalar(value: &kdl::KdlValue) -> Result<Scalar<'_>, String> {
     match value {
         kdl::KdlValue::Integer(i) => i64::try_from(*i)
             .map(Scalar::Int)
-            .map_err(|_| format!("integer out of range: {i}")),
+            .map_err(|_| out_of_range(i)),
         kdl::KdlValue::Float(f) => Ok(Scalar::Float(*f)),
         kdl::KdlValue::Bool(b) => Ok(Scalar::Bool(*b)),
         kdl::KdlValue::String(s) => Ok(Scalar::Text(s)),
@@ -259,7 +264,7 @@ pub fn ron_scalar(value: &ron::Value) -> Result<Scalar<'_>, String> {
             Number::U32(i) => Ok(Scalar::Int(i64::from(*i))),
             Number::U64(i) => i64::try_from(*i)
                 .map(Scalar::Int)
-                .map_err(|_| format!("integer out of range: {i}")),
+                .map_err(|_| out_of_range(i)),
             Number::F32(f) => Ok(Scalar::Float(f64::from(f.get()))),
             Number::F64(f) => Ok(Scalar::Float(f.get())),
             other => Err(format!("unexpected number {other:?}")),

@@ -67,6 +67,9 @@ fn levels_of(info: &gdt_cpus::CpuInfo) -> Value {
     })
 }
 
+/// Why a cache is unread: `gdt-cpus` read its size as 0, its word for a value it did not read.
+const NO_SIZE: &str = "gdt-cpus read no size (0)";
+
 /// One cache as `gdt-cpus` read it, its line being `line` when the bench reads the line itself
 /// (macOS): unread when its size or its line is 0, `gdt-cpus`'s word for a value it did not
 /// read, or when the bench's line is unread.
@@ -77,7 +80,7 @@ fn cache_of(c: &gdt_cpus::CacheInfo, line: Option<&Result<u64, String>>) -> Valu
         None => Ok(u64::from(c.line_bytes)),
     };
     written(match line {
-        _ if c.size_bytes == 0 => Err("gdt-cpus read no size (0)".to_owned()),
+        _ if c.size_bytes == 0 => Err(NO_SIZE.to_owned()),
         Ok(0) => Err("gdt-cpus read no line (0)".to_owned()),
         Ok(line) => Ok(json!({ "size_bytes": c.size_bytes, "line_bytes": line })),
         Err(why) => Err(format!("the line: {why}")),
@@ -116,7 +119,7 @@ fn caches_of(
         .iter()
         .map(|d| {
             written(if d.size_bytes == 0 {
-                Err("gdt-cpus read no size (0)".to_owned())
+                Err(NO_SIZE.to_owned())
             } else {
                 Ok(json!(d.size_bytes))
             })

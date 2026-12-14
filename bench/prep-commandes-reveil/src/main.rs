@@ -55,6 +55,12 @@
 
 #[path = "../timed/src/candidates.rs"]
 mod candidates;
+// The counters of the allocations, one file for both.
+#[path = "../timed/src/counters.rs"]
+mod counters;
+// The ids of the series, one file for both.
+#[path = "../timed/src/series_ids.rs"]
+mod series_ids;
 
 use bench_runner::{
     Bench, Context, ONE_STEP_FACTOR, Stop, VariantOutput, noise_rule_text_with_the_clock,
@@ -68,6 +74,12 @@ use prep_commandes_common::{
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::process::ExitCode;
+
+/// The rule of the saturated series, as its verdict writes it: p99 under one step.
+const SATURATED_HELD: &str = "saturated_p99_under_one_step";
+
+/// The rule of the latency at rest, as its verdict writes it: p99 at most 100 µs.
+const LATENCY_HELD: &str = "latency_p99_at_most_100_us";
 
 const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
@@ -133,15 +145,17 @@ fn variant_parts(series: &[String]) -> Vec<String> {
     run.into_iter().map(str::to_owned).collect()
 }
 
+/// The setting of the class of the control series.
+const CONTROL_CLASS: &str = "T3DD_PREP_REVEIL_CONTROL_CLASS";
+
 /// `T3DD_PREP_REVEIL_CONTROL_CLASS=none`, which used to turn the control series off: refused,
 /// whatever the series; `T3DD_PREP_REVEIL_SERIES` chooses them.
 fn refuse_no_control_class(set_to: Option<&str>) -> Result<(), Stop> {
     if set_to.map(str::trim) == Some("none") {
-        return Err(Stop::Usage(
-            "T3DD_PREP_REVEIL_CONTROL_CLASS: none is no longer read: the control series are \
-             chosen by T3DD_PREP_REVEIL_SERIES"
-                .into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{CONTROL_CLASS}: none is no longer read: the control series are chosen by \
+             T3DD_PREP_REVEIL_SERIES"
+        )));
     }
     Ok(())
 }
@@ -296,7 +310,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     }
     let temporary = common::temporary_folder(root)?;
     common::socket_room(&temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
-    refuse_no_control_class(setting_text("T3DD_PREP_REVEIL_CONTROL_CLASS")?.as_deref())?;
+    refuse_no_control_class(setting_text(CONTROL_CLASS)?.as_deref())?;
     // The contention series, and the counting build, which counts the allocations under
     // contention too.
     let contended_by: Vec<&str> = [CONTENTION, COUNTING_SERIES]
@@ -336,11 +350,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         contention_threads,
         contention_calls,
         contention_block: whole_setting("T3DD_PREP_REVEIL_CONTENTION_BLOCK", 32, 1)?,
-        control_class: choice_setting(
-            "T3DD_PREP_REVEIL_CONTROL_CLASS",
-            "standard",
-            &common::CLASSES,
-        )?,
+        control_class: choice_setting(CONTROL_CLASS, "standard", &common::CLASSES)?,
         control_when: choice_setting(
             "T3DD_PREP_REVEIL_CONTROL_WHEN",
             CONTROL_WHEN_MISSED,
@@ -526,7 +536,7 @@ impl Bench for PrepCommandesReveil {
         let p = self.params()?;
         let load_threads = p
             .load_threads
-            .unwrap_or_else(|| bench_runner::pair::units().unwrap_or(1));
+            .unwrap_or_else(bench_runner::pair::units_or_one);
         let step = common::step_ns(p.rate_hz);
         let program = TIMED.program_path(&context.root);
         // The paced series and the contention share the runs of the timed build; a series left
@@ -880,7 +890,7 @@ fn paced<'a>(series: &'a [Value], id: &str) -> Paced<'a> {
 /// cores: one step, the limit of the « saturated cores » variant.
 fn control_of_load(load: &str, step: f64) -> (&'static str, f64, &'static str) {
     if load == IDLE {
-        (CONTROL, LATENCY_P99_NS, "latency_p99_at_most_100_us")
+        (CONTROL, LATENCY_P99_NS, LATENCY_HELD)
     } else {
         (CONTROL_SATURATED, step, "latency_p99_under_one_step")
     }
@@ -913,7 +923,7 @@ fn control_needed(
                 .copied()
                 .filter(|rate| {
                     always
-                        || !paced(series, &format!("{load}/{candidate}/{rate}hz"))
+                        || !paced(series, &series_ids::paced(load, candidate, rate))
                             .latency_within(limit)
                 })
                 .collect();
@@ -988,10 +998,17 @@ fn control_on(read: &Read, p: &Params, candidate: &str, load: &str, step: f64) -
         .rates
         .iter()
         .filter_map(|rate| {
-            let id = format!("control/{class}/{load}/{candidate}/{rate}hz");
+            let id = format!(
+                "control/{class}/{}",
+                series_ids::paced(load, candidate, rate)
+            );
             let s = paced(read.control, &id);
             (!s.series.is_null()).then(|| {
-                let replay_id = format!("replay/{}/{load}/{candidate}/{rate}hz", p.endpoint_class);
+                let replay_id = format!(
+                    "replay/{}/{}",
+                    p.endpoint_class,
+                    series_ids::paced(load, candidate, rate)
+                );
                 let replay = paced(read.replays, &replay_id);
                 let mut entry = json!({
                     "rate_hz": rate,
@@ -1037,7 +1054,7 @@ fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
             "not run: '{CONTENTION}' is not in T3DD_PREP_REVEIL_SERIES"
         ));
     }
-    let id = format!("contention/{candidate}/{}threads", p.contention_threads);
+    let id = series_ids::contention(candidate, p.contention_threads);
     let s = series_of(read.series, &id);
     if s.is_null() {
         return json!(bench_runner::NOT_MEASURED);
@@ -1092,9 +1109,15 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
             .counted
             .iter()
             .filter(|s| s["info"]["candidate"] == candidate.as_str())
-            .map(|s| json!({ "series": s["id"], "allocations_all_threads": s["counters"]["allocations_all_threads"],
-                             "reallocations_all_threads": s["counters"]["reallocations_all_threads"],
-                             "bytes_allocated_all_threads": s["counters"]["bytes_allocated_all_threads"] }))
+            .map(|s| {
+                let counted = &s["counters"];
+                json!({
+                    "series": s["id"],
+                    counters::ALLOCATIONS: counted[counters::ALLOCATIONS],
+                    counters::REALLOCATIONS: counted[counters::REALLOCATIONS],
+                    counters::BYTES_ALLOCATED: counted[counters::BYTES_ALLOCATED],
+                })
+            })
             .collect();
         let allocates =
             counted.then(|| allocations.is_empty() || allocations.iter().any(allocates_in));
@@ -1119,13 +1142,13 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
             "form": form_of(candidate),
             "rates": rates,
             "waker_p99_at_most_5_us": on_idle(cost_ok),
-            "latency_p99_at_most_100_us": on_idle(latency_ok),
+            LATENCY_HELD: on_idle(latency_ok),
             "allocations": if counted { json!(allocations) } else { json!(bench_runner::NOT_MEASURED) },
             "allocates": allocates,
             "lock": { "takes_a_lock": takes_lock, "read": source },
             "contention": contention_of(read, p, candidate),
             "holds": holds,
-            "saturated_p99_under_one_step": if saturated_measured { json!(saturated_ok) } else { Value::Null },
+            SATURATED_HELD: if saturated_measured { json!(saturated_ok) } else { Value::Null },
             "step_ns": step,
             "control": if candidate == "T" { Value::Null } else { control_of(read, p, candidate, step) },
         }));
@@ -1137,7 +1160,7 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
 /// `String` that grows, or shrunk) is a call to the allocator too; a count missing is read as
 /// one.
 fn allocates_in(counted: &Value) -> bool {
-    ["allocations_all_threads", "reallocations_all_threads"]
+    [counters::ALLOCATIONS, counters::REALLOCATIONS]
         .iter()
         .any(|key| counted[*key].as_u64().is_none_or(|n| n > 0))
 }
@@ -1167,7 +1190,7 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
             .collect();
         let saturated: Vec<&Value> = holds
             .iter()
-            .filter(|c| c["saturated_p99_under_one_step"] == true)
+            .filter(|c| c[SATURATED_HELD] == true)
             .map(|c| &c["candidate"])
             .collect();
         let holding: Vec<&Value> = holds.iter().map(|c| &c["candidate"]).collect();

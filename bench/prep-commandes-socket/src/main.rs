@@ -42,6 +42,10 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
+// The counters of the host's resources, one file for both.
+#[path = "../timed/src/resources.rs"]
+mod resources;
+
 use bench_runner::{Bench, Context, Gap, Stop, VariantOutput, noise_rule_text, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, list_setting, metric,
@@ -307,7 +311,7 @@ impl Bench for PrepCommandesSocket {
         let program = TIMED.program_path(&context.root);
         let load_threads = p
             .load_threads
-            .unwrap_or_else(|| bench_runner::pair::units().unwrap_or(1));
+            .unwrap_or_else(bench_runner::pair::units_or_one);
         let args_of = |run: u64, output: &Path| -> Vec<String> {
             let mut args = vec!["run".to_owned()];
             let mut pair = |name: &str, value: String| {
@@ -407,11 +411,13 @@ fn with_host_per_round_trip(mut series: Value) -> Value {
         let per = |name: &str| counters[name].as_u64().map(|v| v as f64 / trips as f64);
         let per_round_trip = json!({
             "covers": HOST_ONLY,
-            "voluntary_switches": per("host_voluntary_switches"),
-            "involuntary_switches": per("host_involuntary_switches"),
-            "cpu_ns": per("host_user_ns").zip(per("host_system_ns")).map(|(u, s)| u + s),
+            "voluntary_switches": per(resources::VOLUNTARY_SWITCHES),
+            "involuntary_switches": per(resources::INVOLUNTARY_SWITCHES),
+            "cpu_ns": per(resources::USER_NS)
+                .zip(per(resources::SYSTEM_NS))
+                .map(|(u, s)| u + s),
             // Counted by form B only (`null` in A and C): the wakes of its wait for events.
-            "poll_wakes": per("host_poll_wakes"),
+            "poll_wakes": per(resources::POLL_WAKES),
         });
         series["host_per_round_trip"] = per_round_trip;
     }

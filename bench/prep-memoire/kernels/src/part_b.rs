@@ -4,6 +4,7 @@
 //! slice, then the reset of what holds them. Every thread is in the same frame: barriers open
 //! and close it, as a frame of the engine would.
 
+use crate::fields;
 use crate::global::{self, Count};
 use crate::harness::{Job, OwnLine, Record, difference_mib, own_lines, split};
 use crate::platform::memory;
@@ -104,7 +105,7 @@ pub fn cases<'a>(
             "b_frames"
         })?,
         warmup: p.count("b_warmup_frames")?,
-        per_sample: p.count("b_frames_per_reset_sample")?.max(1),
+        per_sample: p.count(fields::B_FRAMES_PER_RESET_SAMPLE)?.max(1),
     };
     let (sizes, thread_counts) = (p.counts("b_sizes")?, p.counts("b_threads")?);
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
@@ -394,16 +395,12 @@ impl Outcome {
         let summed = step / 1e3 / frames.per_sample_made() as f64;
         record.resolution("reset_us_per_frame", summed);
         if self.shared_reset {
-            record.samples(
-                "member_take_and_give_back_us_per_frame",
-                "us",
-                &self.member_us,
-            );
-            record.resolution("member_take_and_give_back_us_per_frame", summed);
+            record.samples(fields::MEMBER_TAKE_AND_GIVE_BACK, "us", &self.member_us);
+            record.resolution(fields::MEMBER_TAKE_AND_GIVE_BACK, summed);
         }
         if !self.allocations.is_empty() {
             record.samples(
-                "global_allocations_per_frame",
+                fields::GLOBAL_ALLOCATIONS_PER_FRAME,
                 "allocations",
                 &self.allocations,
             );
@@ -412,17 +409,17 @@ impl Outcome {
             record.samples("global_bytes_per_frame", "bytes", &self.bytes);
         }
         record.samples(
-            "footprint_kept_after_reset_mib",
+            fields::FOOTPRINT_KEPT_AFTER_RESET,
             "MiB",
             &[self.footprint_kept_mib],
         );
         record.samples(
-            "resident_kept_after_reset_mib",
+            fields::RESIDENT_KEPT_AFTER_RESET,
             "MiB",
             &[self.resident_kept_mib],
         );
         if let Some(live) = self.live_bytes_kept {
-            record.samples("live_bytes_kept_after_reset", "bytes", &[live as f64]);
+            record.samples(fields::LIVE_BYTES_KEPT_AFTER_RESET, "bytes", &[live as f64]);
         }
         if round == 0 {
             record.note(json!({

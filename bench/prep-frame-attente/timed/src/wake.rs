@@ -10,6 +10,7 @@
 //! call left (the token, the message, the flag) without waiting. The mechanisms take turns in
 //! rounds shuffled from the seed; each round has a conductor thread of its own.
 
+use crate::fields;
 use crate::stats;
 use crate::{Line, load};
 use bench_runner::NANOS_PER_MICRO;
@@ -542,8 +543,8 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                     "latency_p99_per_round": per_round,
                     "waker_cost_ns": cost,
                     "clock_pair_ns": clock_pairs_ns,
-                    "waker_cost_mean_less_clock_ns": corrected,
-                    "waker_cost_lowest_mean_less_clock_ns": lowest_corrected,
+                    fields::WAKER_COST_MEAN: corrected,
+                    fields::WAKER_COST_LOWEST_MEAN: lowest_corrected,
                     "wakes_refused": s.refused,
                     "spurious_returns": s.seen.spurious,
                     "issued_before_waiting": s.seen.issued_before_waiting,

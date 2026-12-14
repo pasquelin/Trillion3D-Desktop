@@ -12,6 +12,12 @@ use crate::settings::{FORMS, WRITERS};
 use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold};
 use serde_json::{Value, json};
 
+/// Whether the second series of a comparison is lower beyond the noise.
+const SECOND_LOWER: &str = "second_lower_beyond_the_noise";
+
+/// Whether the first series of a comparison is lower beyond the noise.
+const FIRST_LOWER: &str = "first_lower_beyond_the_noise";
+
 /// What a reading says when one of its two series, or one of its figures, is absent.
 const NOT_MEASURED_SERIES_ABSENT: &str = "not measured: a series or its figures absent";
 
@@ -93,8 +99,8 @@ fn compare(
     let gap = noise_gap(a, b, step);
     json!({
         "verdict": gap.words(first_lower, second_lower),
-        "first_lower_beyond_the_noise": gap == Gap::FirstLower,
-        "second_lower_beyond_the_noise": gap == Gap::SecondLower,
+        FIRST_LOWER: gap == Gap::FirstLower,
+        SECOND_LOWER: gap == Gap::SecondLower,
         "first_read_ns_p50": read_a.0,
         "second_read_ns_p50": read_b.0,
         "gap_per_read_ns": read_a.0 - read_b.0,
@@ -136,9 +142,9 @@ pub fn read(launches: &[Value]) -> Value {
             // load; R1 cheaper than R0 means the control itself is off (it cannot cost less than
             // a value in a register), and nothing is read against it until it is explained.
             let named = json!({ "readers": readers, "writer": writer });
-            if reading["second_lower_beyond_the_noise"] == true {
+            if reading[SECOND_LOWER] == true {
                 r1_dearer.push(named);
-            } else if reading["first_lower_beyond_the_noise"] == true {
+            } else if reading[FIRST_LOWER] == true {
                 r1_cheaper.push(named);
             }
             r1_against_r0.push(json!({

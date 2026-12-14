@@ -6,6 +6,7 @@
 //! witnesses (what a rational rate avoids): their drift in images and in nanoseconds at each
 //! checkpoint. Counts, not times: nothing here is timed.
 
+use crate::fields;
 use crate::forms::{Rate, reference_rational, reference_rational_inverse};
 use crate::params::RateParams;
 use crate::span::first_of_next_day;
@@ -67,9 +68,9 @@ fn exactness(rate: Rate, day_seconds: u64, examples: u64) -> Result<Value, Strin
         "indices_checked": last + 1,
         "first_index_of_next_day": last,
         "instants_not_the_floor": not_floor,
-        "largest_gap_to_the_floor_of_the_fraction_ns": largest_gap,
+        fields::LARGEST_GAP_TO_THE_FLOOR: largest_gap,
         "index_at_instant_k_not_k": instant_not_in_its_image,
-        "index_at_instant_k_plus_1_less_1_ns_not_k": end_not_in_its_image,
+        fields::INDEX_BEFORE_THE_NEXT_NOT_K: end_not_in_its_image,
         "images_lost_or_doubled": lost_or_doubled,
         "first_cases": first_cases,
     }))

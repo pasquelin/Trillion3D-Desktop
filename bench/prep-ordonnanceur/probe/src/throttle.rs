@@ -34,6 +34,7 @@
 
 use crate::participants;
 use crate::platform::{self, Class};
+use crate::probe_options as option;
 use crate::stats::{clock_overhead, clock_step, summary, to_u64, two_groups};
 use crate::wake;
 use bench_runner::arguments::Args;
@@ -145,25 +146,25 @@ pub struct GivenRatio {
 impl Settings {
     /// The probe's settings, when `--probe-count` is given.
     pub fn read(args: &Args) -> Result<Option<Settings>, String> {
-        let Some(count) = args.optional("probe-count") else {
+        let Some(count) = args.optional(option::COUNT) else {
             return Ok(None);
         };
         let settings = Settings {
             count: count
                 .parse()
-                .map_err(|_| format!("--probe-count: cannot read '{count}'"))?,
-            iterations: args.value("probe-iterations")?,
-            most_iterations: args.value("probe-most-iterations")?,
-            resolution_multiple: args.value("probe-resolution-multiple")?,
-            calibration_runs: args.value("probe-calibration-runs")?,
-            interval: Duration::from_millis(args.value("probe-interval-ms")?),
-            warm: Duration::from_micros(args.value("probe-warm-us")?),
-            confirmations: args.value("probe-confirmations")?,
-            levels_margin: args.value("probe-levels-margin")?,
-            level_calibration: Duration::from_millis(args.value("probe-level-calibration-ms")?),
-            interrupt_factor: args.value("probe-interrupt-factor")?,
-            level_least_durations: args.value("probe-level-least-durations")?,
-            level_most_room_bytes: args.value("probe-level-most-room-bytes")?,
+                .map_err(|_| format!("--{}: cannot read '{count}'", option::COUNT))?,
+            iterations: args.value(option::ITERATIONS)?,
+            most_iterations: args.value(option::MOST_ITERATIONS)?,
+            resolution_multiple: args.value(option::RESOLUTION_MULTIPLE)?,
+            calibration_runs: args.value(option::CALIBRATION_RUNS)?,
+            interval: Duration::from_millis(args.value(option::INTERVAL_MS)?),
+            warm: Duration::from_micros(args.value(option::WARM_US)?),
+            confirmations: args.value(option::CONFIRMATIONS)?,
+            levels_margin: args.value(option::LEVELS_MARGIN)?,
+            level_calibration: Duration::from_millis(args.value(option::LEVEL_CALIBRATION_MS)?),
+            interrupt_factor: args.value(option::INTERRUPT_FACTOR)?,
+            level_least_durations: args.value(option::LEVEL_LEAST_DURATIONS)?,
+            level_most_room_bytes: args.value(option::LEVEL_MOST_ROOM_BYTES)?,
         };
         if settings.count == 0
             || settings.iterations == 0
@@ -206,16 +207,19 @@ impl Settings {
 
 /// The ratio given by `--probe-level-ratio` and `--probe-level-ratio-source`, when given.
 pub fn given_ratio(args: &Args) -> Result<Option<GivenRatio>, String> {
-    let Some(ratio) = args.optional("probe-level-ratio") else {
+    let Some(ratio) = args.optional(option::LEVEL_RATIO) else {
         return Ok(None);
     };
     let ratio: f64 = ratio
         .parse()
-        .map_err(|_| format!("--probe-level-ratio: cannot read '{ratio}'"))?;
-    let source = args.text("probe-level-ratio-source")?.to_owned();
+        .map_err(|_| format!("--{}: cannot read '{ratio}'", option::LEVEL_RATIO))?;
+    let source = args.text(option::LEVEL_RATIO_SOURCE)?.to_owned();
     // The slower level over the faster one: a finite number of at least 1.
     if !ratio.is_finite() || ratio < 1.0 {
-        return Err("--probe-level-ratio must be a finite number of at least 1".into());
+        return Err(format!(
+            "--{} must be a finite number of at least 1",
+            option::LEVEL_RATIO
+        ));
     }
     Ok(Some(GivenRatio { ratio, source }))
 }
@@ -223,14 +227,17 @@ pub fn given_ratio(args: &Args) -> Result<Option<GivenRatio>, String> {
 /// The reference given by `--probe-reference-iterations`, `--probe-reference-ns` and
 /// `--probe-reference-source`, when given.
 pub fn given(args: &Args) -> Result<Option<Given>, String> {
-    let Some(iterations) = args.optional("probe-reference-iterations") else {
+    let Some(iterations) = args.optional(option::REFERENCE_ITERATIONS) else {
         return Ok(None);
     };
-    let iterations: u64 = iterations
-        .parse()
-        .map_err(|_| format!("--probe-reference-iterations: cannot read '{iterations}'"))?;
-    let best_ns: f64 = args.value("probe-reference-ns")?;
-    let source = args.text("probe-reference-source")?.to_owned();
+    let iterations: u64 = iterations.parse().map_err(|_| {
+        format!(
+            "--{}: cannot read '{iterations}'",
+            option::REFERENCE_ITERATIONS
+        )
+    })?;
+    let best_ns: f64 = args.value(option::REFERENCE_NS)?;
+    let source = args.text(option::REFERENCE_SOURCE)?.to_owned();
     if iterations == 0 || best_ns.is_nan() || best_ns <= 0.0 {
         return Err("the reference given needs positive iterations and duration".into());
     }
@@ -586,7 +593,8 @@ fn measure_level_ratio(
             return refused(
                 json!({ "logical_processors": processors, "room_bytes_wanted": wanted_bytes }),
                 format!(
-                    "the rooms of the {processors} participants would take about {wanted_bytes:.0} bytes, more than PROBE_LEVEL_MOST_ROOM_BYTES ({most_room_bytes}); the measure is not played and the ratio is not measured; raise the bound, or shorten the measure"
+                    "the rooms of the {processors} participants would take about {wanted_bytes:.0} bytes, more than {most_room} ({most_room_bytes}); the measure is not played and the ratio is not measured; raise the bound, or shorten the measure",
+                    most_room = option::LEVEL_MOST_ROOM_BYTES_SETTING,
                 ),
             );
         }
@@ -601,8 +609,10 @@ fn measure_level_ratio(
                 "room_bytes": room_bytes,
             }),
             format!(
-                "PROBE_LEVEL_LEAST_DURATIONS ({}) is more than a participant can keep ({room}: {LEVEL_ROOM_FACTOR} times the durations the loop lets one play over the measure): no participant could reach it, the measure is not played and the ratio is not measured; lower it, or lengthen PROBE_LEVEL_CALIBRATION_MS",
-                interrupt.least_durations
+                "{least} ({}) is more than a participant can keep ({room}: {LEVEL_ROOM_FACTOR} times the durations the loop lets one play over the measure): no participant could reach it, the measure is not played and the ratio is not measured; lower it, or lengthen {calibration}",
+                interrupt.least_durations,
+                least = option::LEVEL_LEAST_DURATIONS_SETTING,
+                calibration = option::LEVEL_CALIBRATION_SETTING,
             ),
         );
     }
@@ -679,14 +689,14 @@ pub struct LevelStarts {
 /// The comparison, when `--probe-level-starts` is given (part Aprobe of the calm run only), with
 /// `--probe-level-long-calibration-ms` and `--probe-level-start-pause-ms`.
 pub fn level_starts(args: &Args) -> Result<Option<LevelStarts>, String> {
-    let Some(starts) = args.optional("probe-level-starts") else {
+    let Some(starts) = args.optional(option::LEVEL_STARTS) else {
         return Ok(None);
     };
     let starts: usize = starts
         .parse()
-        .map_err(|_| format!("--probe-level-starts: cannot read '{starts}'"))?;
-    let long = Duration::from_millis(args.value("probe-level-long-calibration-ms")?);
-    let pause = Duration::from_millis(args.value("probe-level-start-pause-ms")?);
+        .map_err(|_| format!("--{}: cannot read '{starts}'", option::LEVEL_STARTS))?;
+    let long = Duration::from_millis(args.value(option::LEVEL_LONG_CALIBRATION_MS)?);
+    let pause = Duration::from_millis(args.value(option::LEVEL_START_PAUSE_MS)?);
     if starts < 2 || long.is_zero() {
         return Err(
             "the comparison needs at least two starts and a long measure of more than 0 ms".into(),
@@ -793,16 +803,18 @@ fn measure_starts(
         "start_ratios_spread": spread,
         "measured_as": if ratio.is_some() {
             format!(
-                "the median of the {measured} of the {} starts that measured a ratio at PROBE_LEVEL_CALIBRATION_MS, in this play, by the saturated method with the probe's loop",
-                starts.starts
+                "the median of the {measured} of the {} starts that measured a ratio at {}, in this play, by the saturated method with the probe's loop",
+                starts.starts,
+                option::LEVEL_CALIBRATION_SETTING
             )
         } else {
             format!(
-                "not measured: only {measured} of {} starts measured a ratio at PROBE_LEVEL_CALIBRATION_MS",
-                starts.starts
+                "not measured: only {measured} of {} starts measured a ratio at {}",
+                starts.starts,
+                option::LEVEL_CALIBRATION_SETTING
             )
         },
-        "threshold_ratio_from": "the median of the starts that measured a ratio, each a measure at PROBE_LEVEL_CALIBRATION_MS as the engine takes it, when they are a majority of the starts asked; the long measure only compares",
+        "threshold_ratio_from": format!("the median of the starts that measured a ratio, each a measure at {} as the engine takes it, when they are a majority of the starts asked; the long measure only compares", option::LEVEL_CALIBRATION_SETTING),
         "pose_failures": pose_failures,
     });
     if ratio.is_none() {
@@ -870,11 +882,14 @@ fn compare_long(
     });
     // Only « apart » decides, and against the default; under the bounds nothing is decided.
     let verdict = if gap > rule_bound.max(clock_bound) {
-        "apart beyond the noise and the clock: the measures at the engine's length do not read the long measure's ratio; against the default of PROBE_LEVEL_CALIBRATION_MS"
+        format!(
+            "apart beyond the noise and the clock: the measures at the engine's length do not read the long measure's ratio; against the default of {}",
+            option::LEVEL_CALIBRATION_SETTING
+        )
     } else if tick.is_some() && clock_bound >= rule_bound {
-        "below the clock's resolution: nothing is said; the default stays by the fallback rule; to measure again"
+        "below the clock's resolution: nothing is said; the default stays by the fallback rule; to measure again".to_owned()
     } else {
-        "in the noise: fallback rule (DEC-103): the default stays"
+        "in the noise: fallback rule (DEC-103): the default stays".to_owned()
     };
     let median = |starts: (f64, f64), long: f64| {
         json!({
@@ -1315,7 +1330,7 @@ fn play_with(
 /// unbridled reference the bench's command gives to the bridled cases.
 pub fn run(args: &Args) -> Result<Value, String> {
     let Some(settings) = Settings::read(args)? else {
-        return Err("--probe-count is missing".into());
+        return Err(format!("--{} is missing", option::COUNT));
     };
     let given = given(args)?;
     let given_ratio = given_ratio(args)?;

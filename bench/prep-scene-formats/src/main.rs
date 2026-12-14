@@ -72,6 +72,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
+/// What an interrupted run left in a folder of the bench, removed at the start.
+const LEFT_AND_REMOVED: &str = "left_by_an_interrupted_run_and_removed";
+
 /// One build of the measured program.
 struct Variant {
     name: &'static str,
@@ -103,16 +106,15 @@ const PARSER_WINNOW: &str = "winnow@1.0.5";
 /// The reading cases of `work/src/read.rs` (a test reads them there), the toml_parser ones
 /// first: those are the only ones the `simd` build times.
 pub(crate) const READ_CASES: [&str; 8] = [
-    "toml_parser/direct/whole",
-    "toml_parser/direct/blocks",
-    "toml_parser/value-events/whole",
-    "toml_parser/value-events/blocks",
-    "toml/tree",
-    "serde_json/jsonl",
-    "ron/serde",
-    "kdl/tree",
+    forms::DIRECT_WHOLE,
+    forms::DIRECT_BLOCKS,
+    forms::VALUE_EVENTS_WHOLE,
+    forms::VALUE_EVENTS_BLOCKS,
+    forms::TOML_TREE,
+    forms::JSONL,
+    forms::RON,
+    forms::KDL_TREE,
 ];
-const KDL_CASE: &str = "kdl/tree";
 /// The start of the ids of the toml_parser cases.
 pub(crate) const PARSER_CASES: &str = "toml_parser/";
 
@@ -228,7 +230,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let (merge_threads, merge_threads_from) =
         match bench_runner::derived_or_whole("T3DD_PREP_SCENE_FORMATS_MERGE_THREADS")? {
             None => (
-                bench_runner::pair::units().unwrap_or(1),
+                bench_runner::pair::units_or_one(),
                 format!(
                     "{}: std::thread::available_parallelism",
                     bench_runner::DERIVED
@@ -689,7 +691,7 @@ impl PrepSceneFormats {
                     |form: &str| summary::bytes_of(&generated, n, form).unwrap_or(0.0) as u64;
                 let alongside: u64 = FORMS
                     .iter()
-                    .filter(|f| **f != form_of(KDL_CASE))
+                    .filter(|f| **f != form_of(forms::KDL_TREE))
                     .map(|f| bytes(f))
                     .sum();
                 let (alone, from) = match last {
@@ -698,7 +700,7 @@ impl PrepSceneFormats {
                         "kdl's peak measured at the size below, times the objects",
                     ),
                     None => (
-                        bytes(form_of(KDL_CASE)).saturating_mul(p.kdl_first_factor),
+                        bytes(form_of(forms::KDL_TREE)).saturating_mul(p.kdl_first_factor),
                         "the kdl file times T3DD_PREP_SCENE_FORMATS_KDL_FIRST_FACTOR",
                     ),
                 };
@@ -716,7 +718,7 @@ impl PrepSceneFormats {
                 if skipped {
                     kdl_skipped.push(n);
                 } else {
-                    let measured = peak_runs(&runner, p, n, KDL_CASE)?;
+                    let measured = peak_runs(&runner, p, n, forms::KDL_TREE)?;
                     if let Some(footprint) = measured["footprint"]["median"].as_f64() {
                         last = Some((n, footprint as u64));
                     }
@@ -731,7 +733,7 @@ impl PrepSceneFormats {
         if p.runs_part("peak") {
             let n = p.largest();
             let mut cases = Vec::new();
-            for case in READ_CASES.iter().filter(|c| **c != KDL_CASE) {
+            for case in READ_CASES.iter().filter(|c| **c != forms::KDL_TREE) {
                 cases.push(json!({ "case": case, "objects": n, "measured": peak_runs(&runner, p, n, case)? }));
             }
             let mut baselines = Vec::new();
@@ -752,7 +754,7 @@ impl PrepSceneFormats {
             let variants: Vec<&Variant> = p.variants().collect();
             let skip: Vec<String> = kdl_skipped
                 .iter()
-                .map(|n| format!("{KDL_CASE}@{n}"))
+                .map(|n| format!("{}@{n}", forms::KDL_TREE))
                 .collect();
             // The toml_parser cases, the same list in both builds (rule 7 compares them), the
             // builds in turn; then the other cases, in the base build, in a launch of their own.
@@ -907,13 +909,13 @@ impl PrepSceneFormats {
             "scratch": {
                 "folder": p.scratch.folder.display().to_string(),
                 "filesystem": filesystem,
-                "left_by_an_interrupted_run_and_removed": left,
+                LEFT_AND_REMOVED: left,
                 "removed_at_the_end": true,
             },
             "durable": {
                 "folder": p.durable_dir.folder.display().to_string(),
                 "filesystem": durable_filesystem,
-                "left_by_an_interrupted_run_and_removed": durable_left,
+                LEFT_AND_REMOVED: durable_left,
             },
             // The shared rule between two medians, no step of the clock given: each sample is
             // a time per pass, a pass lasting many steps of the clock.
@@ -1009,26 +1011,24 @@ mod tests {
     use super::*;
     use bench_runner::test_support::{self, pinned_profile_mismatch};
 
+    /// The form `form_of` gives each case is the one the measured program reads it in: the ids
+    /// are one source (`forms.rs`), the forms of its table are read here.
     #[test]
-    fn the_read_cases_are_those_of_the_measured_program() {
+    fn each_read_case_has_the_form_of_the_measured_program() {
         let source = include_str!("../work/src/read.rs");
         let table = source
             .split("pub const CASES")
             .nth(1)
             .and_then(|rest| rest.split("];").next())
             .unwrap_or("");
-        // Each case's id and form, in the order of the table, without the spaces rustfmt puts.
+        // Each case's form, in the order of the table, without the spaces rustfmt puts.
         let flat: String = table.split_whitespace().collect();
-        let found: Vec<(&str, &str)> = flat
-            .split("id:\"")
+        let found: Vec<&str> = flat
+            .split("form:\"")
             .skip(1)
-            .filter_map(|c| {
-                let (id, rest) = c.split_once('"')?;
-                let form = rest.split("form:\"").nth(1)?.split('"').next()?;
-                Some((id, form))
-            })
+            .filter_map(|c| c.split('"').next())
             .collect();
-        let ours: Vec<(&str, &str)> = READ_CASES.iter().map(|c| (*c, form_of(c))).collect();
+        let ours: Vec<&str> = READ_CASES.iter().map(|c| form_of(c)).collect();
         assert_eq!(found, ours);
     }
 

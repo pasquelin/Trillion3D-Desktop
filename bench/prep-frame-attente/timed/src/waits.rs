@@ -11,6 +11,7 @@
 //! hotter machine shows it.
 
 use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
+use crate::fields;
 use crate::stats;
 use crate::{class, load, thread_cpu};
 use bench_runner::NANOS_PER_SECOND;
@@ -259,12 +260,13 @@ impl<'a> Waiter<'a> {
 
     /// Runs `task` on this waiting thread, and waits for its series.
     fn run(&self, task: Task<'a>) -> Result<Series, String> {
-        self.tasks
-            .send(task)
-            .map_err(|e| format!("the waiting thread of the class {}: {e}", self.class))?;
-        self.done
-            .recv()
-            .map_err(|e| format!("the waiting thread of the class {}: {e}", self.class))?
+        self.tasks.send(task).map_err(|e| self.failed(e))?;
+        self.done.recv().map_err(|e| self.failed(e))?
+    }
+
+    /// The refusal of this waiting thread, `e` what failed.
+    fn failed(&self, e: impl std::fmt::Display) -> String {
+        format!("the waiting thread of the class {}: {e}", self.class)
     }
 }
 
@@ -462,7 +464,7 @@ fn measure<'a>(
             }
         }
     }
-    let mut pressure = thermal_pressure();
+    let mut pressure = bench_runner::notified_thermal_level();
     // A grid runs in one piece: its classes follow one another. The class that goes first is
     // drawn once for the launch, then turns with the index of the form (in the setting, not in
     // the shuffled order) and with the rate (`grid_first`): every form, W1 included, goes first
@@ -485,7 +487,8 @@ fn measure<'a>(
                 let missed = s.lateness.iter().filter(|&&l| l >= step_ns).count();
                 let drift = drift(&s.lateness, hz, tick);
                 // Read once the series is over, outside the timed waits.
-                let before = std::mem::replace(&mut pressure, thermal_pressure());
+                let before =
+                    std::mem::replace(&mut pressure, bench_runner::notified_thermal_level());
                 let (out, samples) = s.finish(
                     id,
                     form,
@@ -500,8 +503,8 @@ fn measure<'a>(
                         "position_at_this_rate": position,
                         "missed_deadlines": missed,
                         "drift": drift,
-                        "thermal_pressure_level_before": before,
-                        "thermal_pressure_level_after": pressure,
+                        fields::THERMAL_BEFORE: before,
+                        fields::THERMAL_AFTER: pressure,
                     }),
                 );
                 series.push(out);
@@ -510,20 +513,6 @@ fn measure<'a>(
         }
     }
     Ok(())
-}
-
-/// The thermal pressure level of the machine (0: nominal), as the system notifies it; `None`
-/// where it cannot be read. The same reading as the conditions of the bench's command.
-fn thermal_pressure() -> Option<u64> {
-    let out = std::process::Command::new("notifyutil")
-        .args(["-g", "com.apple.system.thermalpressurelevel"])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .last()?
-        .parse()
-        .ok()
 }
 
 /// The offset of deadline `n` of a grid at `hz` from its start, in whole nanoseconds:

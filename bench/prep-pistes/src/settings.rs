@@ -169,14 +169,10 @@ fn read_in(lookup: Lookup, trial: bool) -> Result<Settings, Stop> {
         seconds,
         "T3DD_PREP_PISTES_SECONDS",
     )?;
-    let roundtrip_seconds = wholes_setting_in(
-        lookup,
-        "T3DD_PREP_PISTES_ROUNDTRIP_SECONDS",
-        DEFAULT_ROUNDTRIP_SECONDS,
-        1,
-    )?;
+    let roundtrip = "T3DD_PREP_PISTES_ROUNDTRIP_SECONDS";
+    let roundtrip_seconds = wholes_setting_in(lookup, roundtrip, DEFAULT_ROUNDTRIP_SECONDS, 1)?;
     for &s in &roundtrip_seconds {
-        keys_fit(keys, &curve_rates, s, "T3DD_PREP_PISTES_ROUNDTRIP_SECONDS")?;
+        keys_fit(keys, &curve_rates, s, roundtrip)?;
     }
     let least_samples = bench_runner::least_samples(trial);
     let wasm_runner: Vec<String> = lookup("T3DD_PREP_PISTES_WASM_RUNNER")?

@@ -26,6 +26,8 @@
 //! The thread counts are said by what the machine has (`participants.rs`, DEC-148): a number,
 //! `fast` or `all`.
 
+use crate::candidates::CANDIDATES;
+use crate::fields;
 use crate::participants::Machine;
 use crate::platform::{self, Class};
 use crate::stats::{allocations, now_ns, summary, to_u64};
@@ -67,19 +69,6 @@ impl Load {
         }
     }
 }
-
-/// The candidates, by name. `rayon-core-scope` and `forte-scope` run D3 only, as chains of
-/// `spawn` in a scope (each task spawns the next); `bevy-tasks` runs D3 the same way, its only
-/// way; the others run D3 as chains of `join`.
-const CANDIDATES: [&str; 7] = [
-    "sequential",
-    "rayon-core",
-    "rayon-core-scope",
-    "chili",
-    "forte",
-    "forte-scope",
-    "bevy-tasks",
-];
 
 /// The candidates that run D3 only.
 const D3_ONLY: [&str; 2] = ["rayon-core-scope", "forte-scope"];
@@ -969,7 +958,7 @@ fn candidate(
                     "candidate": name,
                     "threads": threads,
                     "pose_failures": usize::from(platform::pose_failed(&posed)),
-                    "pool_threads_in_another_class": in_another_class,
+                    fields::POOL_THREADS_IN_ANOTHER_CLASS: in_another_class,
                     "driver_posed": posed,
                     "driver_class_read": driver_class,
                     "pool_classes_read": classes,
@@ -1040,7 +1029,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     Ok(json!({
         "elements_per_chunk": shape.chunk_len,
         "chunks": shape.chunks,
-        "multiply_adds_per_element": shape.fmas,
+        crate::stats::MULTIPLY_ADDS_PER_ELEMENT: shape.fmas,
         "chunks_per_leaf": shape.leaf_chunks,
         "chains": shape.chains,
         "tasks_per_chain": shape.chain_len,

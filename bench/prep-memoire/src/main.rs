@@ -29,6 +29,9 @@
 
 #[path = "../kernels/src/bucket.rs"]
 mod bucket;
+// The names the loads and the command both write, one file for both.
+#[path = "../kernels/src/fields.rs"]
+mod fields;
 /// The one variable of mimalloc the bench gives ([`PURGE_DELAY_VARIABLE`]), and only to the
 /// process of a launch of the mode `purge-zero` (by `Command::env`, never to itself nor to a
 /// build): the purge delay at zero, « purge directly » in `mi_arena_schedule_purge` of `arena.c`
@@ -266,6 +269,54 @@ const ALLOCATOR_CHANGING_PREFIXES: [&str; 15] = [
     "Malloc",
 ];
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `a1_batch`.
+const A1_BATCH_VAR: &str = "T3DD_PREP_MEMOIRE_A1_BATCH";
+/// The variable of the setting `a1_sizes`.
+const A1_SIZES_VAR: &str = "T3DD_PREP_MEMOIRE_A1_SIZES";
+/// The variable of the setting `a2_pairs`.
+const A2_PAIRS_VAR: &str = "T3DD_PREP_MEMOIRE_A2_PAIRS";
+/// The variable of the setting `a3_alternate`.
+const A3_ALTERNATE_VAR: &str = "T3DD_PREP_MEMOIRE_A3_ALTERNATE";
+/// The variable of the setting `a3_cycles`.
+const A3_CYCLES_VAR: &str = "T3DD_PREP_MEMOIRE_A3_CYCLES";
+/// The variable of the setting `a5_block_bytes`.
+const A5_BLOCK_BYTES_VAR: &str = "T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES";
+/// The variable of the setting `a5_bytes`.
+const A5_BYTES_VAR: &str = "T3DD_PREP_MEMOIRE_A5_BYTES";
+/// The variable of the setting `a5_modes`.
+const A5_MODES_VAR: &str = "T3DD_PREP_MEMOIRE_A5_MODES";
+/// The variable of the setting `a5_nudge_delay_ms`.
+const A5_NUDGE_DELAY_MS_VAR: &str = "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS";
+/// The variable of the setting `a5_processes`.
+const A5_PROCESSES_VAR: &str = "T3DD_PREP_MEMOIRE_A5_PROCESSES";
+/// The variable of the setting `a5_times_ms`.
+const A5_TIMES_MS_VAR: &str = "T3DD_PREP_MEMOIRE_A5_TIMES_MS";
+/// The variable of the setting `a_threads`.
+const A_THREADS_VAR: &str = "T3DD_PREP_MEMOIRE_A_THREADS";
+/// The variable of the setting `b_count_frames`.
+const B_COUNT_FRAMES_VAR: &str = "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES";
+/// The variable of the setting `b_frames`.
+const B_FRAMES_VAR: &str = "T3DD_PREP_MEMOIRE_B_FRAMES";
+/// The variable of the setting `b_small_slice_max`.
+const B_SMALL_SLICE_MAX_VAR: &str = "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX";
+/// The variable of the setting `b_small_slice_min`.
+const B_SMALL_SLICE_MIN_VAR: &str = "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN";
+/// The variable of the setting `complements`.
+const COMPLEMENTS_VAR: &str = "T3DD_PREP_MEMOIRE_COMPLEMENTS";
+/// The variable of the setting `d1_monotony_calls`.
+const D1_MONOTONY_CALLS_VAR: &str = "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS";
+/// The variable of the setting `d1_monotony_processes`.
+const D1_MONOTONY_PROCESSES_VAR: &str = "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES";
+/// The variable of the setting `d2_sysctl_name`.
+const D2_SYSCTL_NAME_VAR: &str = "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME";
+/// The variable of the setting `parts`.
+const PARTS_VAR: &str = "T3DD_PREP_MEMOIRE_PARTS";
+/// The variable of the setting `samples`.
+const SAMPLES_VAR: &str = "T3DD_PREP_MEMOIRE_SAMPLES";
+/// The variable of the setting `variants`.
+const VARIANTS_VAR: &str = "T3DD_PREP_MEMOIRE_VARIANTS";
+
 /// A setting of the bench: its variable, its key in the parameters of the loads, its default,
 /// and its least value (for a list, of each item).
 struct Setting {
@@ -364,17 +415,12 @@ const SETTINGS: [Setting; 57] = [
     ),
     // Over all runs; per case, and per thread for a threaded load. Its least is checked apart
     // (10 for a measure).
-    whole("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", 21, 1),
+    whole(SAMPLES_VAR, "samples_total", 21, 1),
     whole("T3DD_PREP_MEMOIRE_ROUNDS", "rounds", 2, 1),
     whole("T3DD_PREP_MEMOIRE_SAMPLE_MS", "sample_ms", 10, 1),
     whole("T3DD_PREP_MEMOIRE_WARMUP_MS", "warmup_ms", 100, 1),
     whole("T3DD_PREP_MEMOIRE_SEED", "seed", 20_261_117, 0),
-    list(
-        "T3DD_PREP_MEMOIRE_A_THREADS",
-        "a_threads",
-        &[1, 4, 8, 12],
-        1,
-    ),
+    list(A_THREADS_VAR, "a_threads", &[1, 4, 8, 12], 1),
     list(
         "T3DD_PREP_MEMOIRE_COUNTING_THREADS",
         "counting_threads",
@@ -383,17 +429,11 @@ const SETTINGS: [Setting; 57] = [
     ),
     // Complement 1 adds 512 and 4 096 bytes: whether the gap of mimalloc 3 follows the size of a
     // page (README.md, « Complément 1 »).
-    list(
-        "T3DD_PREP_MEMOIRE_A1_SIZES",
-        "a1_sizes",
-        &[16, 64, 256, 1024],
-        1,
-    )
-    .for_complements(&[16, 64, 256, 512, 1024, 4096]),
+    list(A1_SIZES_VAR, "a1_sizes", &[16, 64, 256, 1024], 1)
+        .for_complements(&[16, 64, 256, 512, 1024, 4096]),
     // The allocations of a batch of A1; complement 1 runs three.
-    list("T3DD_PREP_MEMOIRE_A1_BATCH", "a1_batches", &[1000], 1)
-        .for_complements(&[100, 1000, 10_000]),
-    list("T3DD_PREP_MEMOIRE_A2_PAIRS", "a2_pairs", &[1, 4], 1),
+    list(A1_BATCH_VAR, "a1_batches", &[1000], 1).for_complements(&[100, 1000, 10_000]),
+    list(A2_PAIRS_VAR, "a2_pairs", &[1, 4], 1),
     whole(
         "T3DD_PREP_MEMOIRE_A2_QUEUE_CAPACITY",
         "a2_queue_capacity",
@@ -418,14 +458,9 @@ const SETTINGS: [Setting; 57] = [
         &[262_144, 4_194_304, 67_108_864],
         1,
     ),
-    ordered_list(
-        "T3DD_PREP_MEMOIRE_A3_ALTERNATE",
-        "a3_alternate",
-        &[122_880, 139_264],
-        1,
-    ),
+    ordered_list(A3_ALTERNATE_VAR, "a3_alternate", &[122_880, 139_264], 1),
     // Over all runs, per thread.
-    whole("T3DD_PREP_MEMOIRE_A3_CYCLES", "a3_cycles", 1000, 1),
+    whole(A3_CYCLES_VAR, "a3_cycles", 1000, 1),
     whole(
         "T3DD_PREP_MEMOIRE_A3_WARMUP_CYCLES",
         "a3_warmup_cycles",
@@ -433,21 +468,16 @@ const SETTINGS: [Setting; 57] = [
         0,
     ),
     whole("T3DD_PREP_MEMOIRE_A3_PUSH_BYTES", "a3_push_bytes", 4096, 1),
-    whole("T3DD_PREP_MEMOIRE_A5_BYTES", "a5_bytes", 1 << 30, 1),
-    whole(
-        "T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES",
-        "a5_block_bytes",
-        65_536,
-        1,
-    ),
+    whole(A5_BYTES_VAR, "a5_bytes", 1 << 30, 1),
+    whole(A5_BLOCK_BYTES_VAR, "a5_block_bytes", 65_536, 1),
     list(
-        "T3DD_PREP_MEMOIRE_A5_TIMES_MS",
+        A5_TIMES_MS_VAR,
         "a5_times_ms",
         &[0, 10, 100, 1000, 1500, 5000],
         0,
     ),
     // Over all runs, per build and per mode: fresh processes of A5, each one also reads A6.
-    whole("T3DD_PREP_MEMOIRE_A5_PROCESSES", "a5_processes", 10, 1),
+    whole(A5_PROCESSES_VAR, "a5_processes", 10, 1),
     whole("T3DD_PREP_MEMOIRE_A5_ACTIVITY_MS", "a5_activity_ms", 1, 1),
     whole(
         "T3DD_PREP_MEMOIRE_A5_ACTIVITY_BYTES",
@@ -463,12 +493,7 @@ const SETTINGS: [Setting; 57] = [
         64 << 20,
         1,
     ),
-    whole(
-        "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS",
-        "a5_nudge_delay_ms",
-        1100,
-        0,
-    ),
+    whole(A5_NUDGE_DELAY_MS_VAR, "a5_nudge_delay_ms", 1100, 0),
     list(
         "T3DD_PREP_MEMOIRE_B_COUNTS",
         "b_counts",
@@ -478,9 +503,9 @@ const SETTINGS: [Setting; 57] = [
     list("T3DD_PREP_MEMOIRE_B_SIZES", "b_sizes", &[16, 64, 256], 16),
     list("T3DD_PREP_MEMOIRE_B_THREADS", "b_threads", &[1, 4, 8], 1),
     // Over all runs.
-    whole("T3DD_PREP_MEMOIRE_B_FRAMES", "b_frames", 1000, 1),
+    whole(B_FRAMES_VAR, "b_frames", 1000, 1),
     // Over all runs, in the counting builds.
-    whole("T3DD_PREP_MEMOIRE_B_COUNT_FRAMES", "b_count_frames", 100, 1),
+    whole(B_COUNT_FRAMES_VAR, "b_count_frames", 100, 1),
     whole(
         "T3DD_PREP_MEMOIRE_B_WARMUP_FRAMES",
         "b_warmup_frames",
@@ -489,23 +514,13 @@ const SETTINGS: [Setting; 57] = [
     ),
     whole(
         "T3DD_PREP_MEMOIRE_B_FRAMES_PER_RESET_SAMPLE",
-        "b_frames_per_reset_sample",
+        fields::B_FRAMES_PER_RESET_SAMPLE,
         20,
         1,
     ),
     whole("T3DD_PREP_MEMOIRE_B_SMALL_SLICES", "b_small_slices", 16, 0),
-    whole(
-        "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN",
-        "b_small_slice_min",
-        1024,
-        1,
-    ),
-    whole(
-        "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX",
-        "b_small_slice_max",
-        4096,
-        1,
-    ),
+    whole(B_SMALL_SLICE_MIN_VAR, "b_small_slice_min", 1024, 1),
+    whole(B_SMALL_SLICE_MAX_VAR, "b_small_slice_max", 4096, 1),
     whole(
         "T3DD_PREP_MEMOIRE_B_LARGE_SLICE",
         "b_large_slice",
@@ -526,12 +541,7 @@ const SETTINGS: [Setting; 57] = [
         1,
     ),
     // Over all runs.
-    whole(
-        "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS",
-        "d1_monotony_calls",
-        100_000_000,
-        1,
-    ),
+    whole(D1_MONOTONY_CALLS_VAR, "d1_monotony_calls", 100_000_000, 1),
     whole(
         "T3DD_PREP_MEMOIRE_D1_MONOTONY_THREADS",
         "d1_monotony_threads",
@@ -539,12 +549,7 @@ const SETTINGS: [Setting; 57] = [
         1,
     ),
     // Over all runs: fresh processes of the monotony; the calls are split between them.
-    whole(
-        "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
-        "d1_monotony_processes",
-        10,
-        1,
-    ),
+    whole(D1_MONOTONY_PROCESSES_VAR, "d1_monotony_processes", 10, 1),
     whole(
         "T3DD_PREP_MEMOIRE_D2_COUNT_READS",
         "d2_count_reads",
@@ -593,7 +598,7 @@ const SETTINGS: [Setting; 57] = [
     whole("T3DD_PREP_MEMOIRE_G_SINGLE_EVERY", "g_single_every", 16, 2),
     // The one text: the name of the pressure reading of D2.
     text(
-        "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME",
+        D2_SYSCTL_NAME_VAR,
         "d2_sysctl_name",
         "kern.memorystatus_vm_pressure_level",
     ),
@@ -775,11 +780,7 @@ fn read_setting(
 }
 
 /// The variables of the lists of names that the complements fix themselves: refused with them.
-const FIXED_BY_THE_COMPLEMENTS: [&str; 3] = [
-    "T3DD_PREP_MEMOIRE_VARIANTS",
-    "T3DD_PREP_MEMOIRE_PARTS",
-    "T3DD_PREP_MEMOIRE_A5_MODES",
-];
+const FIXED_BY_THE_COMPLEMENTS: [&str; 3] = [VARIANTS_VAR, PARTS_VAR, A5_MODES_VAR];
 
 /// The settings of `bench/shared` left free with the complements: the pause after the build
 /// loads nothing, and the load is checked after it all the same; how many programs the
@@ -825,11 +826,9 @@ fn read_params(
     lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
     trial: bool,
 ) -> Result<Params, Stop> {
-    let complements = match lookup("T3DD_PREP_MEMOIRE_COMPLEMENTS")? {
+    let complements = match lookup(COMPLEMENTS_VAR)? {
         None => Vec::new(),
-        Some(_) => {
-            bench_runner::known_names_in(lookup, "T3DD_PREP_MEMOIRE_COMPLEMENTS", &COMPLEMENTS)?
-        }
+        Some(_) => bench_runner::known_names_in(lookup, COMPLEMENTS_VAR, &COMPLEMENTS)?,
     };
     let chose_complements = !complements.is_empty();
     if chose_complements && !trial {
@@ -860,29 +859,25 @@ fn read_params(
         .and_then(Value::as_array)
         .is_some_and(|a| a.len() != 2)
     {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MEMOIRE_A3_ALTERNATE: two sizes".into(),
-        ));
+        return Err(Stop::Usage(format!("{A3_ALTERNATE_VAR}: two sizes")));
     }
     // A5 allocates whole blocks: fewer bytes than one block would allocate nothing.
     if a5_allocated_bytes(&values) == 0 {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MEMOIRE_A5_BYTES is below T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES: A5 allocates \
-             whole blocks, and would allocate nothing"
-                .into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{A5_BYTES_VAR} is below {A5_BLOCK_BYTES_VAR}: A5 allocates whole blocks, and would \
+             allocate nothing"
+        )));
     }
     if whole_in(&values, "b_small_slice_min") > whole_in(&values, "b_small_slice_max") {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN is above T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX"
-                .into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{B_SMALL_SLICE_MIN_VAR} is above {B_SMALL_SLICE_MAX_VAR}"
+        )));
     }
     let (chosen, parts, a5_modes) = if chose_complements {
         for variable in FIXED_BY_THE_COMPLEMENTS {
             if lookup(variable)?.is_some() {
                 return Err(Stop::Usage(format!(
-                    "{variable}: the complements (T3DD_PREP_MEMOIRE_COMPLEMENTS) choose their \
+                    "{variable}: the complements ({COMPLEMENTS_VAR}) choose their \
                      builds, parts and modes of A5 themselves; unset it"
                 )));
             }
@@ -916,9 +911,9 @@ fn read_params(
     } else {
         let variant_names: Vec<&'static str> = VARIANTS.iter().map(|v| v.name).collect();
         (
-            bench_runner::known_names_in(lookup, "T3DD_PREP_MEMOIRE_VARIANTS", &variant_names)?,
-            bench_runner::known_names_in(lookup, "T3DD_PREP_MEMOIRE_PARTS", &ALL_PARTS)?,
-            bench_runner::known_names_in(lookup, "T3DD_PREP_MEMOIRE_A5_MODES", &A5_MODES)?,
+            bench_runner::known_names_in(lookup, VARIANTS_VAR, &variant_names)?,
+            bench_runner::known_names_in(lookup, PARTS_VAR, &ALL_PARTS)?,
+            bench_runner::known_names_in(lookup, A5_MODES_VAR, &A5_MODES)?,
         )
     };
     let p = Params {
@@ -933,11 +928,9 @@ fn read_params(
     };
     check_complements(&p, trial)?;
     if plan_launches(&p, 0).is_empty() {
-        return Err(Stop::Usage(
-            "no build of T3DD_PREP_MEMOIRE_VARIANTS runs a part of T3DD_PREP_MEMOIRE_PARTS: \
-             nothing would be measured"
-                .into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "no build of {VARIANTS_VAR} runs a part of {PARTS_VAR}: nothing would be measured"
+        )));
     }
     check_floors(&p, trial)?;
     Ok(p)
@@ -952,8 +945,8 @@ fn check_complements(p: &Params, trial: bool) -> Result<(), Stop> {
     let nudge = p.whole("a5_nudge_delay_ms");
     if p.chose(COMPLEMENT_RETURN) && nudge > last {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS ({nudge}) is after the last reading of \
-             T3DD_PREP_MEMOIRE_A5_TIMES_MS ({last}): the nudge would never be made"
+            "{A5_NUDGE_DELAY_MS_VAR} ({nudge}) is after the last reading of {A5_TIMES_MS_VAR} \
+             ({last}): the nudge would never be made"
         )));
     }
     if trial {
@@ -975,34 +968,18 @@ fn check_complements(p: &Params, trial: bool) -> Result<(), Stop> {
         }
     };
     if p.chose(COMPLEMENT_VERSIONS) {
-        missing(
-            "T3DD_PREP_MEMOIRE_A_THREADS",
-            "a_threads",
-            &[Q_A2_RULE_THREADS],
-        )?;
-        missing("T3DD_PREP_MEMOIRE_A1_SIZES", "a1_sizes", &Q_A2_RULE_SIZES)?;
-        missing(
-            "T3DD_PREP_MEMOIRE_A1_BATCH",
-            "a1_batches",
-            &[Q_A2_RULE_A1_BATCH],
-        )?;
-        missing(
-            "T3DD_PREP_MEMOIRE_A2_PAIRS",
-            "a2_pairs",
-            &[Q_A2_RULE_A2_PAIRS],
-        )?;
+        missing(A_THREADS_VAR, "a_threads", &[Q_A2_RULE_THREADS])?;
+        missing(A1_SIZES_VAR, "a1_sizes", &Q_A2_RULE_SIZES)?;
+        missing(A1_BATCH_VAR, "a1_batches", &[Q_A2_RULE_A1_BATCH])?;
+        missing(A2_PAIRS_VAR, "a2_pairs", &[Q_A2_RULE_A2_PAIRS])?;
     }
     if p.chose(COMPLEMENT_RETURN) {
-        missing(
-            "T3DD_PREP_MEMOIRE_A5_TIMES_MS",
-            "a5_times_ms",
-            &[Q_A3_BIS_AT_MS],
-        )?;
+        missing(A5_TIMES_MS_VAR, "a5_times_ms", &[Q_A3_BIS_AT_MS])?;
         // The way `nudge` is read at that instant: a nudge made after it would be judged on
         // readings it had no part in.
         if nudge > Q_A3_BIS_AT_MS {
             return Err(Stop::Usage(format!(
-                "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS ({nudge}) is after the instant the rule of \
+                "{A5_NUDGE_DELAY_MS_VAR} ({nudge}) is after the instant the rule of \
                  Q-A3 bis reads ({Q_A3_BIS_AT_MS} ms): the way nudge would be judged before its \
                  nudge"
             )));
@@ -1033,14 +1010,10 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     let least_samples = bench_runner::least_samples(trial);
     // Each of them gives one sample per case, or per process.
     for (variable, key, parts) in [
-        ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", SAMPLED_PARTS),
+        (SAMPLES_VAR, "samples_total", SAMPLED_PARTS),
+        (A5_PROCESSES_VAR, "a5_processes", &["A5", "A6"][..]),
         (
-            "T3DD_PREP_MEMOIRE_A5_PROCESSES",
-            "a5_processes",
-            &["A5", "A6"][..],
-        ),
-        (
-            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
+            D1_MONOTONY_PROCESSES_VAR,
             "d1_monotony_processes",
             &["D1"][..],
         ),
@@ -1058,43 +1031,38 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     let runs_rounds = runs * p.whole("rounds");
     for (variable, key, least, concerned) in [
         (
-            "T3DD_PREP_MEMOIRE_SAMPLES",
+            SAMPLES_VAR,
             "samples_total",
             runs_rounds,
             runs_any(SAMPLED_PARTS),
         ),
         (
-            "T3DD_PREP_MEMOIRE_A3_CYCLES",
+            A3_CYCLES_VAR,
             "a3_cycles",
             runs_rounds,
             runs_any(&["A3", "A4"]),
         ),
+        (B_FRAMES_VAR, "b_frames", runs_rounds, runs_b(false)),
         (
-            "T3DD_PREP_MEMOIRE_B_FRAMES",
-            "b_frames",
-            runs_rounds,
-            runs_b(false),
-        ),
-        (
-            "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES",
+            B_COUNT_FRAMES_VAR,
             "b_count_frames",
             runs_rounds,
             runs_b(true),
         ),
         (
-            "T3DD_PREP_MEMOIRE_A5_PROCESSES",
+            A5_PROCESSES_VAR,
             "a5_processes",
             runs,
             runs_any(&["A5", "A6"]),
         ),
         (
-            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
+            D1_MONOTONY_PROCESSES_VAR,
             "d1_monotony_processes",
             runs,
             runs_any(&["D1"]),
         ),
         (
-            "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS",
+            D1_MONOTONY_CALLS_VAR,
             "d1_monotony_calls",
             p.whole("d1_monotony_processes") * p.whole("d1_monotony_threads"),
             runs_any(&["D1"]),
@@ -1583,7 +1551,7 @@ impl Bench for PrepMemoire {
                 && compiled["pressure_reading"]["value"].is_null()
             {
                 return Err(Stop::Usage(format!(
-                    "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME: the build {} cannot read it: {}",
+                    "{D2_SYSCTL_NAME_VAR}: the build {} cannot read it: {}",
                     variant.name, compiled["pressure_reading"]
                 )));
             }
@@ -2464,27 +2432,30 @@ const READINGS: &[Reading] = &[
     (
         "Q-B1: global allocations per frame once warm (counting builds)",
         "B",
-        &["global_allocations_per_frame", "global_bytes_per_frame"],
+        &[
+            fields::GLOBAL_ALLOCATIONS_PER_FRAME,
+            "global_bytes_per_frame",
+        ],
     ),
     (
         "Q-B2: taking and giving back a member of a shared arena, per frame",
         "B",
-        &["member_take_and_give_back_us_per_frame"],
+        &[fields::MEMBER_TAKE_AND_GIVE_BACK],
     ),
     (
         "Q-B: memory kept after the reset (live bytes: counting builds)",
         "B",
         &[
-            "footprint_kept_after_reset_mib",
-            "resident_kept_after_reset_mib",
-            "live_bytes_kept_after_reset",
+            fields::FOOTPRINT_KEPT_AFTER_RESET,
+            fields::RESIDENT_KEPT_AFTER_RESET,
+            fields::LIVE_BYTES_KEPT_AFTER_RESET,
         ],
     ),
     (
         "Q-C1, Q-C2: stale handles answered after reuse, growths, insertions that grew",
         "C",
         &[
-            "stale_handles_answered_after_reuse",
+            fields::STALE_HANDLES_ANSWERED,
             "growths_per_fill",
             "worst_insert_us",
             "worst_growing_insert_us",
@@ -2525,7 +2496,7 @@ const READINGS: &[Reading] = &[
 /// The footprints of A3 and A4, read the same way in both.
 const A_FOOTPRINT_QUESTION: &str = "A3, A4: footprint at full over the reading before the first cycle; kept, over the reading before the round";
 const A_FOOTPRINT: &[&str] = &[
-    "footprint_growth_at_full_mib",
+    fields::FOOTPRINT_GROWTH_AT_FULL,
     "footprint_kept_after_mib",
     "resident_kept_after_mib",
 ];
@@ -2692,9 +2663,7 @@ fn reusable_row(c: &Merged, last: u64, ruled: bool) -> (Value, Reusable) {
     let before = series("reclaimable_before_allocation_mib");
     let after = series(&format!("reclaimable_at_{last}ms_mib"));
     // Per process, as the loads wrote it: null when G is under the moot share.
-    let covered = series(&format!(
-        "reclaimable_gain_share_of_kept_resident_at_{last}ms"
-    ));
+    let covered = series(&fields::reclaimable_gain_share(last));
     let g: Vec<f64> = footprint.iter().zip(resident).map(|(f, r)| f - r).collect();
     let rise: Vec<f64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
     let stats = |values: &[f64]| Stats::of_samples(values).unwrap_or_else(|| Stats::nothing(0));

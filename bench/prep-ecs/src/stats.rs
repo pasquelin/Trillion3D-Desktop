@@ -10,6 +10,12 @@ use bench_runner::{
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Whether three columns run at least 1.3 times faster than one.
+const THREE_COLUMNS_FASTER: &str = "three_columns_at_least_1_3_times_faster";
+
+/// Whether the borrows of a system cost more than the claims beyond the noise.
+const BORROWS_COST_SEEN: &str = "cost_of_the_borrows_beyond_the_noise";
+
 // The thresholds of the rules of the first round, each written once, each from the demand
 // (`docs/plan/P1-bancs-preparatoires/ecs.md`, « Ce que chaque mesure tranche, et la règle qui
 // décidera »), with its question. DEC-130 removed every relative threshold: they decide
@@ -494,6 +500,19 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
             "4: no hot row reads beyond the noise (and the margin) in favour of hecs: our storage stays",
         ),
     };
+    // The rows of a kind against `hecs`: how many each verdict counts; the hot ones with the case
+    // of the rule they give.
+    let against_hecs = |hot: bool| {
+        json!({
+            "hecs_faster_beyond_the_noise_and_the_margin": count(hot, HECS_FASTER),
+            "hecs_faster_beyond_the_noise_within_the_margin": count(hot, HECS_WITHIN_THE_MARGIN),
+            "t1_faster_beyond_the_noise": count(hot, T1_FASTER),
+            "in_the_noise": count(hot, IN_THE_NOISE),
+            "below_the_clocks_resolution": count(hot, BELOW_THE_CLOCK),
+        })
+    };
+    let mut hot_rows = against_hecs(true);
+    hot_rows["case_of_the_rule"] = json!(case_of_the_rule);
     json!({
         "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103, the common rule of bench_runner: the gap past {} the larger interquartile range), in it, or below the clock's resolution; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows; the margin spares T1 only: hecs faster counts beyond the noise and the margin, T1 faster beyond the noise alone. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(noise_iqrs()), percent(margins.hot), percent(margins.structure)),
         "margins": margins.json(),
@@ -501,21 +520,8 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
         "first_round_rule": format!("T1 kept if within {} of the best library on every hot operation (A1, A2, A3, A7; DEC-114); the architect's reading: within {} on the structural changes (A4, A5); read again in `rows[].first_round_margin`, `within_the_first_round_margin`, `noise_against_the_first_round_margin`", percent(first.hot), percent(first.structure)),
         "run_margin_fields": Q_ECS1_RUN_MARGIN_FIELDS,
         "thresholds": Q_ECS1_FIRST_ROUND_THRESHOLDS,
-        "hot_rows_against_hecs": {
-            "hecs_faster_beyond_the_noise_and_the_margin": hecs_wins,
-            "hecs_faster_beyond_the_noise_within_the_margin": count(true, HECS_WITHIN_THE_MARGIN),
-            "t1_faster_beyond_the_noise": t1_wins,
-            "in_the_noise": count(true, IN_THE_NOISE),
-            "below_the_clocks_resolution": count(true, BELOW_THE_CLOCK),
-            "case_of_the_rule": case_of_the_rule,
-        },
-        "structural_rows_against_hecs": {
-            "hecs_faster_beyond_the_noise_and_the_margin": count(false, HECS_FASTER),
-            "hecs_faster_beyond_the_noise_within_the_margin": count(false, HECS_WITHIN_THE_MARGIN),
-            "t1_faster_beyond_the_noise": count(false, T1_FASTER),
-            "in_the_noise": count(false, IN_THE_NOISE),
-            "below_the_clocks_resolution": count(false, BELOW_THE_CLOCK),
-        },
+        "hot_rows_against_hecs": hot_rows,
+        "structural_rows_against_hecs": against_hecs(false),
         "rows": rows,
         "a7_scaling": a7_scaling(c),
     })
@@ -1103,7 +1109,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
                     "borrows_iqr": borrows.iqr,
                     "claims_iqr": claims.iqr,
                     "borrows_against_claims_noise": noise(borrows, claims),
-                    "cost_of_the_borrows_beyond_the_noise": noise(borrows, claims) == "b faster",
+                    BORROWS_COST_SEEN: noise(borrows, claims) == "b faster",
                     "within_1_percent": against(net, loop_net, Q_ECS10_BORROWS_SHARE),
                 }))
             })
@@ -1152,7 +1158,7 @@ fn q_ecs7(c: &Cases) -> Value {
                     "op": op, "n": n,
                     "one_column": o.json(), "three_columns": t.json(), "f32": single.map(Stat::json),
                     "three_columns_speedup": o.median / t.median,
-                    "three_columns_at_least_1_3_times_faster": o.median >= Q_ECS7_THREE_COLUMNS_SPEEDUP * t.median,
+                    THREE_COLUMNS_FASTER: o.median >= Q_ECS7_THREE_COLUMNS_SPEEDUP * t.median,
                     "one_column_iqr": o.iqr,
                     "three_columns_iqr": t.iqr,
                     "noise": noise(o, t),
@@ -1170,7 +1176,7 @@ fn q_ecs7(c: &Cases) -> Value {
     let at_largest = |out_of_noise: bool| {
         rows.iter()
             .filter(|r| r["n"].as_u64() == largest)
-            .filter(|r| r["three_columns_at_least_1_3_times_faster"] == true)
+            .filter(|r| r[THREE_COLUMNS_FASTER] == true)
             .filter(|r| !out_of_noise || r["noise_against_1_3_times"] == "a faster")
             .count()
     };
@@ -1272,7 +1278,7 @@ fn q_ecs10(c: &Cases) -> Value {
             "n": x["n"], "threads": k,
             "borrows_over_loop": net.median / loop_net.median,
             "borrows_against_dispatch_noise": noise(b, e),
-            "cost_of_the_borrows_beyond_the_noise": noise(b, e) == "b faster",
+            BORROWS_COST_SEEN: noise(b, e) == "b faster",
             "within_1_percent": against(net, loop_net, Q_ECS10_BORROWS_SHARE),
             "loop": l.json(), "borrows_only": b.json(), "dispatch_only": e.json(),
         }));
@@ -1478,7 +1484,7 @@ pub fn allocations_expected(cases: &Value) -> Value {
         .map(|c| {
             json!({
                 "case": c["id"],
-                "expected_per_pass": c["config"]["allocations_expected_per_pass"],
+                "expected_per_pass": c["config"][crate::expected::ALLOCATIONS_EXPECTED],
                 "allocations_per_pass": c["allocations"]["allocations_per_pass"],
                 "reallocations_per_pass": c["allocations"]["reallocations_per_pass"],
                 "held": c["allocations_as_expected"],

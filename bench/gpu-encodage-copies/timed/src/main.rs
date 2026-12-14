@@ -33,7 +33,6 @@ use std::process::ExitCode;
 /// resolution (`resolution_ns`), the finest one reading of its time is read to.
 #[cfg(target_os = "macos")]
 fn measure(params: &ParamsReader) -> Result<Value, String> {
-    use serde_json::json;
     use setup::{Setup, Shape};
 
     let setup = &Setup::read(params)?;
@@ -45,11 +44,7 @@ fn measure(params: &ParamsReader) -> Result<Value, String> {
             Shape::Surface => surface::play(setup)?,
         });
     }
-    let step = bench_runner::clock_step_or_refusal(setup.clock_step_changes)?;
-    for path in &mut paths {
-        path["resolution_ns"] = json!(step);
-    }
-    Ok(json!({ "paths": paths, "clock_step_ns": step }))
+    timed_gpu::with_clock_step(paths, setup.clock_step_changes)
 }
 
 /// Off the systems of Apple: the realization measured does not exist there.

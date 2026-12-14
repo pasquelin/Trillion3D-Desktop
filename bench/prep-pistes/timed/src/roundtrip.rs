@@ -7,6 +7,7 @@
 
 use crate::curves::{CaseKind, Forms, IN, Kind, OUT, Rate, Shape, frame_of_seconds, rescale_floor};
 use crate::evaluate::{FORMS, Form};
+use crate::fields;
 use crate::params::TrackParams;
 use bench_runner::ParamsReader;
 use serde_json::{Value, json};
@@ -498,12 +499,12 @@ fn case(w: &Forms, frame_rate: Rate, seconds: u64) -> Vec<Value> {
                 "keys_written": keys,
                 "curves_read": c.curves_read,
                 "keys_read": c.keys_read,
-                "curves_differing": c.curves_differing + curves.abs_diff(c.curves_read),
-                "keys_differing": c.keys_differing + keys.saturating_sub(c.keys_read),
+                fields::CURVES_DIFFERING: c.curves_differing + curves.abs_diff(c.curves_read),
+                fields::KEYS_DIFFERING: c.keys_differing + keys.saturating_sub(c.keys_read),
                 "keys_at_an_image_start": c.keys_at_an_image_start,
-                "keys_on_another_image_exact": c.keys_on_another_image_exact,
+                fields::KEYS_ON_ANOTHER_IMAGE_EXACT: c.keys_on_another_image_exact,
                 "keys_on_another_image_in_float": c.keys_on_another_image_in_float,
-                "misplaced": c.misplaced,
+                fields::MISPLACED: c.misplaced,
             })
         })
         .collect()

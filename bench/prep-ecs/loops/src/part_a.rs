@@ -5,6 +5,7 @@
 
 use crate::components::{Health, HealthSummarised, Mass, Position, Velocity};
 use crate::data::{Population, Rng, rank_of};
+use crate::expected;
 use crate::kernel::{
     Case, GroupFields, IntegrationCheck, Kernel, Metric, check_exact, simple, timed_passes,
 };
@@ -695,10 +696,17 @@ fn changes<S: 'static>(
     })
 }
 
-/// The key of a case's configuration that says how many heap allocations and reallocations a
-/// pass of it must make in steady state (the corrected forms of T1 in A4 and A5: none); the
-/// count of the allocations reads it (`main.rs`).
-pub const ALLOCATIONS_EXPECTED: &str = "allocations_expected_per_pass";
+/// The check after a round of destructions: `alive` of the `handles` kept still alive, and the
+/// world holding `entities`, all of them; refused otherwise, with the three counts.
+fn all_alive(alive: usize, handles: usize, entities: usize) -> Result<usize, String> {
+    if alive == handles && entities == alive {
+        Ok(alive)
+    } else {
+        Err(format!(
+            "{alive} of {handles} handles alive, {entities} entities"
+        ))
+    }
+}
 
 /// `rule` with every chunk a column empties kept in its reserve, without a ceiling (second
 /// round, correction 3: the design gives memory back at its step `trim` only).
@@ -785,7 +793,7 @@ pub fn change_cases(
             ),
         );
         if kept {
-            made.config[ALLOCATIONS_EXPECTED] = json!(0);
+            made.config[expected::ALLOCATIONS_EXPECTED] = json!(0);
         }
         cases.push(made);
     }
@@ -1034,15 +1042,7 @@ pub fn lifecycle_cases(
                 },
                 |s: &(t1::World, Vec<Handle>)| {
                     let alive = s.1.iter().filter(|&&h| s.0.locate(h).is_some()).count();
-                    if alive == s.1.len() && s.0.len() == alive {
-                        Ok(alive)
-                    } else {
-                        Err(format!(
-                            "{alive} of {} handles alive, {} entities",
-                            s.1.len(),
-                            s.0.len()
-                        ))
-                    }
+                    all_alive(alive, s.1.len(), s.0.len())
                 },
                 &fresh,
                 &picks,
@@ -1106,7 +1106,7 @@ pub fn lifecycle_cases(
             ),
         );
         // The corrected form of T1 must allocate nothing in steady state.
-        made.config[ALLOCATIONS_EXPECTED] = json!(0);
+        made.config[expected::ALLOCATIONS_EXPECTED] = json!(0);
         cases.push(made);
     }
     for batch in [false, true] {
@@ -1190,15 +1190,11 @@ pub fn lifecycle_cases(
                 },
                 |s: &(hecs::World, Vec<hecs::Entity>)| {
                     let alive = s.1.iter().filter(|&&e| s.0.contains(e)).count();
-                    if alive == s.1.len() && s.0.len() as usize == alive {
-                        Ok(alive)
-                    } else {
-                        Err(format!(
-                            "{alive} of {} handles alive, {} entities",
-                            s.1.len(),
-                            s.0.len()
-                        ))
-                    }
+                    all_alive(
+                        alive,
+                        s.1.len(),
+                        usize::try_from(s.0.len()).unwrap_or(usize::MAX),
+                    )
                 },
                 &fresh,
                 &picks,
@@ -1661,7 +1657,7 @@ mod tests {
         let expecting: Vec<String> = changes
             .iter()
             .chain(&lives)
-            .filter(|c| c.config[ALLOCATIONS_EXPECTED] == 0)
+            .filter(|c| c.config[expected::ALLOCATIONS_EXPECTED] == 0)
             .map(Case::id)
             .collect();
         assert_eq!(

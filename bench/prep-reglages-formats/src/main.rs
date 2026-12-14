@@ -44,6 +44,9 @@
 //! | `T3DD_PREP_REGLAGES_FORMATS_SCRATCH` | the system's temporary folder | folder of the builds of F5 and F6, in its `t3dd-prep-reglages-formats`; outside the repository |
 
 mod summary;
+// What the measured program writes of each fault, one file for both.
+#[path = "../work/src/verdicts.rs"]
+mod verdicts;
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, PINNED_DEV, REPOSITORY_CARGO_CONFIG, Replays, Resolved,
@@ -114,9 +117,9 @@ const BUILD_SETS: [(&str, &str, &str); 8] = [
 /// `simd` among them).
 const SIZE_SETS: [(&str, &str); 8] = [
     ("serde_json", "json"),
-    ("serde_json+toml_edit", "json,toml-edit,simd"),
+    (summary::F6_TOML_EDIT, "json,toml-edit,simd"),
     ("serde_json+kdl", "json,kdl"),
-    ("serde_json+toml_edit-no-simd", "json,toml-edit"),
+    (summary::F6_TOML_EDIT_NO_SIMD, "json,toml-edit"),
     ("serde_json+kdl-span", "json,kdl-span"),
     ("serde_json+toml", "json,toml,simd"),
     ("serde_json+ron", "json,ron"),
@@ -267,6 +270,19 @@ fn with_option(features: &str, option: Option<&str>) -> String {
         Some(o) => format!("{features},{o}"),
         None => features.to_owned(),
     }
+}
+
+/// The build of the minimal program as a result writes it: [`minimal_build_args`] run in the
+/// copy, into a target folder the line does not name.
+fn minimal_build_line(features: &str, release: bool) -> String {
+    format!(
+        "(cd <minimal copy> && cargo {})",
+        command_line(&minimal_build_args(
+            features,
+            release,
+            Path::new("<target>")
+        ))
+    )
 }
 
 /// The build of the minimal program with the candidates `features`, in release or dev, into
@@ -439,10 +455,7 @@ impl PrepReglagesFormats {
                     "section_bytes": section_bytes,
                     "section_bytes_by_segment": sections,
                     "output_bytes": printed.len(),
-                    "build": format!(
-                        "(cd <minimal copy> && cargo {})",
-                        command_line(&minimal_build_args(&features, true, Path::new("<target>")))
-                    ),
+                    "build": minimal_build_line(&features, true),
                 });
             }
             sets.push(of_set);
@@ -460,8 +473,8 @@ impl PrepReglagesFormats {
                 if let (Some(bytes), Some(sections)) =
                     (one["bytes"].as_u64(), one["section_bytes"].as_u64())
                 {
-                    one["bytes_added_to_serde_json_alone"] = json!(bytes as i64 - alone as i64);
-                    one["section_bytes_added_to_serde_json_alone"] =
+                    one[summary::BYTES_ADDED] = json!(bytes as i64 - alone as i64);
+                    one[summary::SECTION_BYTES_ADDED] =
                         json!(sections as i64 - alone_sections as i64);
                 }
             }
@@ -549,10 +562,7 @@ impl PrepReglagesFormats {
                     "incremental_ms": summary::statistics(&incremental[k]),
                     "cold_samples_ms": cold[k],
                     "incremental_samples_ms": incremental[k],
-                    "build": format!(
-                        "(cd <minimal copy> && cargo {})",
-                        command_line(&minimal_build_args(features, false, Path::new("<target>")))
-                    ),
+                    "build": minimal_build_line(features, false),
                 })
             })
             .collect();
