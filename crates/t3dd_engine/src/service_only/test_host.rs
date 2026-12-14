@@ -49,10 +49,12 @@ pub(crate) fn host(more: &[&str]) -> TestHost {
     FILES.with(|held| *held.borrow_mut() = Some(Arc::clone(&files)));
     let mut arguments = vec![String::from("--project=/t3dd-test/project")];
     arguments.extend(user_fact_arguments(std::path::Path::new("/t3dd-test")));
-    arguments.push(format!(
-        "--set={}=0",
-        MemoryPressureSettings::POLL_INTERVAL_MS_NAME
-    ));
+    arguments.push(String::from(t3dd_base::joined_text!(
+        t3dd_settings::file::SET_FLAG,
+        "=",
+        MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
+        "=0"
+    )));
     arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
     let launch = HostLaunch {
         kind: HostKind::Tool,

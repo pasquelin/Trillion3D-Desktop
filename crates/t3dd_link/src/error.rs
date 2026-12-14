@@ -154,25 +154,32 @@ impl LinkError {
     }
 }
 
+/// The way out of a private folder refused or absent, said by the error and by the refusal of
+/// the module alike.
+pub(crate) const OWN_DIR_HINT: &str =
+    t3dd_base::joined_text!("set ", LinkSettings::SOCKET_DIR_NAME, " to a folder of yours alone");
+
+/// The way out of a socket path too long, said by the error and by the refusal of the module
+/// alike.
+pub(crate) const SHORTER_DIR_HINT: &str =
+    t3dd_base::joined_text!("set ", LinkSettings::SOCKET_DIR_NAME, " to a shorter folder");
+
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsafeDir { path, why } => write!(
                 f,
-                "the private folder {} is refused: {why}; set {setting} to a folder of yours alone, in 0700",
+                "the private folder {} is refused: {why}; {OWN_DIR_HINT}, in 0700",
                 path.display(),
-                setting = LinkSettings::SOCKET_DIR_NAME,
             ),
             Self::NoPrivateDir => f.write_str(t3dd_base::joined_text!(
-                "no private folder of the user: set ",
-                LinkSettings::SOCKET_DIR_NAME,
-                " to a folder of yours alone",
+                "no private folder of the user: ",
+                OWN_DIR_HINT,
             )),
             Self::SocketPathTooLong { path } => write!(
                 f,
-                "the path of the socket {} is too long for the system, and so is its fallback; set {setting} to a shorter folder",
+                "the path of the socket {} is too long for the system, and so is its fallback; {SHORTER_DIR_HINT}",
                 path.display(),
-                setting = LinkSettings::SOCKET_DIR_NAME,
             ),
             Self::LocalTransportUnavailable { why } => write!(
                 f,

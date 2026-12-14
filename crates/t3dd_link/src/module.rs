@@ -32,7 +32,7 @@ use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError, TaskSettings};
 
 use crate::doorbell::LinkDoorbell;
 use crate::endpoint::{Endpoint, EndpointHandle, HostDescription};
-use crate::error::{LinkError, codes};
+use crate::error::{LinkError, OWN_DIR_HINT, SHORTER_DIR_HINT, codes};
 use crate::settings::LinkSettings;
 
 /// Fixed (format): the name of the thread of the entry point, as the list of the threads
@@ -154,23 +154,15 @@ fn refused(error: &LinkError) -> EngineError {
     let message = match error {
         LinkError::UnsafeDir { .. } => t3dd_base::message!(
             "the module link does not start: its private folder is not the user's alone; the journal names it";
-            hint = t3dd_base::joined_text!(
-                "set ",
-                LinkSettings::SOCKET_DIR_NAME,
-                " to a folder of yours alone, in 0700"
-            )
+            hint = t3dd_base::joined_text!(OWN_DIR_HINT, ", in 0700")
         ),
         LinkError::NoPrivateDir => t3dd_base::message!(
             "the module link does not start: the system gives no private folder of the user";
-            hint = t3dd_base::joined_text!(
-                "set ",
-                LinkSettings::SOCKET_DIR_NAME,
-                " to a folder of yours alone"
-            )
+            hint = OWN_DIR_HINT
         ),
         LinkError::SocketPathTooLong { .. } => t3dd_base::message!(
             "the module link does not start: the path of its socket is too long for the system, and so is its fallback";
-            hint = t3dd_base::joined_text!("set ", LinkSettings::SOCKET_DIR_NAME, " to a shorter folder")
+            hint = SHORTER_DIR_HINT
         ),
         LinkError::LocalTransportUnavailable { .. } => t3dd_base::message!(
             t3dd_base::joined_text!(

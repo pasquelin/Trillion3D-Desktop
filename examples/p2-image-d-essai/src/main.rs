@@ -344,14 +344,14 @@ impl Options {
     fn engine_arguments(&self, launch: Vec<String>) -> Vec<String> {
         let mut arguments = launch;
         arguments.extend([
-            "--set".to_owned(),
+            t3dd_settings::file::SET_FLAG.to_owned(),
             format!("{}={}", GpuSettings::BACKEND_NAME, self.backend.as_str()),
-            "--set".to_owned(),
-            format!("{}=offscreen", GpuSettings::HEADLESS_NAME),
+            t3dd_settings::file::SET_FLAG.to_owned(),
+            t3dd_base::joined_text!(GpuSettings::HEADLESS_NAME, "=offscreen").to_owned(),
         ]);
         if let Some(ms) = self.prepare_warn_ms {
             arguments.extend([
-                "--set".to_owned(),
+                t3dd_settings::file::SET_FLAG.to_owned(),
                 format!("{}={ms}", EngineSettings::MODULE_PREPARE_WARN_MS_NAME),
             ]);
         }

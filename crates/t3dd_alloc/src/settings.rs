@@ -638,6 +638,7 @@ pub mod names {
     /// `memory.unread_total_bytes`.
     pub const MEMORY_UNREAD_TOTAL_BYTES: &str = "memory.unread_total_bytes";
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -151,15 +151,21 @@ pub struct TrackTable {
     growths: u32,
 }
 
+/// A limit of the table is at most `u16::MAX`, so that every place has an identifier: the
+/// setting arrives checked against its bounds.
+fn debug_check_limit(limit: usize) {
+    debug_assert!(
+        limit <= TRACK_IDS,
+        "a limit past the identifiers of a track: {setting} arrives checked against its bounds",
+        setting = FrameTracksSettings::LIMIT_NAME
+    );
+}
+
 impl TrackTable {
     /// An empty table with room for `initial` tracks, holding at most `limit`, itself at
     /// most `u16::MAX`: every place then has an identifier.
     pub fn new(initial: usize, limit: usize) -> Self {
-        debug_assert!(
-            limit <= TRACK_IDS,
-            "a limit past the identifiers of a track: {setting} arrives checked against its bounds",
-            setting = FrameTracksSettings::LIMIT_NAME
-        );
+        debug_check_limit(limit);
         Self {
             tracks: Vec::with_capacity(initial),
             // A place reserved per place of the table at most (`reserve_places_room`).
@@ -335,11 +341,7 @@ impl TrackTable {
     /// `frame.tracks.limit` changes, while the table runs: a lower limit removes no track,
     /// it refuses the next ones. At most `u16::MAX`.
     pub fn set_limit(&mut self, limit: usize) {
-        debug_assert!(
-            limit <= TRACK_IDS,
-            "a limit past the identifiers of a track: {setting} arrives checked against its bounds",
-            setting = FrameTracksSettings::LIMIT_NAME
-        );
+        debug_check_limit(limit);
         self.limit = limit;
     }
 
