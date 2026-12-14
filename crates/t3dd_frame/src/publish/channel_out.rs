@@ -29,9 +29,9 @@ use std::sync::{Arc, OnceLock};
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, FrameBuffer, MemoryAccount};
 use t3dd_base::{ModuleName, NameKey};
-use t3dd_ecs::change::{VersionRange, WorldVersion};
+use t3dd_ecs::change::{RemovalsAfter, VersionRange, WorldVersion};
 use t3dd_ecs::{EcsError, NeedBuild, NeedPlan, RunCtx, StorageShare, StructureRecord, SystemNeed};
-use t3dd_tasks::BlockOutput;
+use t3dd_tasks::{BlockOutput, OutputError};
 
 use super::channel::{PublishChannel, SlotChannels};
 use super::lanes::TrimShare;
@@ -70,8 +70,15 @@ const IN_A_FAMILY: &str = "it writes a channel, which a member of a family may m
 /// Fixed (format): why `ChannelOut` is refused before the query that gives its blocks.
 const BEFORE_ITS_QUERY: &str = "it writes one case per block of its query, which no query built before it gives: write ChannelOut after the query that gives its blocks";
 
-/// Fixed (format): why `ChannelOut` is refused when the registry refuses its channel.
-const CHANNEL_REFUSED: &str = "the registry of the channels refuses its channel (frame.channels_full: raise frame.channels.max; frame.channel_type_mismatch: name the channel by one type of values)";
+/// Fixed (format): why `ChannelOut` is refused when every rank of the registry is taken.
+const CHANNELS_FULL_REASON: &str = "frame.channels_full: every rank of the registry of the channels is taken: raise frame.channels.max";
+
+/// Fixed (format): why `ChannelOut` is refused when its channel is declared with another type.
+const TYPE_MISMATCH_REASON: &str = "frame.channel_type_mismatch: its channel is declared under its name with another type of values: name the channel by one type";
+
+/// Fixed (format): why `ChannelOut` is refused when the memory account of its channel cannot be
+/// declared.
+const ACCOUNT_REFUSED_REASON: &str = "memory.accounts_full: the memory account of its channel cannot be declared: declare fewer accounts";
 
 /// Fixed (format): a round never filled: no version of a step is 0.
 const NEVER_FILLED: u64 = 0;
@@ -94,16 +101,25 @@ impl<T> ChannelCase<T> {
         }
     }
 
-    /// Makes room for `need` values, plus what it missed at its last round, which it forgets:
-    /// whether it was grown. Its values are never read before its next filling: a case smaller
-    /// than its need is made again, empty. At the plan, off the image.
+    /// Makes room for `need` values, plus what it missed at its last round, which it keeps until
+    /// its next filling (`for_round`): a plan that fails after it reserves the same again. Whether
+    /// it was grown. Its values are never read before its next filling: a case smaller than its
+    /// need is made again, empty. At the plan, off the image.
     fn reserve(&mut self, need: usize) -> bool {
-        let need = need.saturating_add(core::mem::take(&mut self.missed));
+        let need = need.saturating_add(self.missed);
         if self.values.capacity() >= need {
             return false;
         }
         self.values = FrameBuffer::new(self.values.account(), need);
         true
+    }
+
+    /// Gives back the room past `keep` values, its values emptied: at the first plan after a trim
+    /// of the world, off the image.
+    #[cold]
+    fn give_room_back(&mut self, keep: usize) {
+        self.values.recycle();
+        let _ = self.values.release_capacity(keep);
     }
 
     /// The case, for a filling of the round `round`: emptied first when it was last filled in
@@ -167,13 +183,12 @@ impl<T> ChannelFill<'_, T> {
     /// counted, and repaired by a complete publication at the next step.
     #[inline]
     pub fn push(&mut self, value: T) -> bool {
-        if self.values.len() < self.values.capacity() {
-            self.values.push(value);
-            true
-        } else {
+        // One comparison with the room, never a growth.
+        let taken = self.values.push_within_capacity(value).is_ok();
+        if !taken {
             self.lost = self.lost.saturating_add(1);
-            false
         }
+        taken
     }
 
     /// The values the room still takes.
@@ -266,13 +281,17 @@ impl<T: Copy + Send + Sync + 'static> ChannelWriter for WriterCases<T> {
             Ok(mut head) => values += head.hand_to(round, lanes.head),
             Err(_) => lost = lost.saturating_add(1),
         }
-        match self.blocks.try_borrow() {
-            Ok(output) => {
-                for block in 0..output.cases() {
-                    match output.write(block, |case| case.hand_to(round, lanes.blocks)) {
-                        Ok(handed) => values = values.saturating_add(handed),
-                        Err(_) => lost = lost.saturating_add(1),
-                    }
+        // Node 10 is exclusive, the tasks of the step done: the output is held alone, its cases
+        // walked without a borrow each, those the round did not write skipped.
+        match self.blocks.try_borrow_mut() {
+            Ok(mut output) => {
+                let cases = output.cases() as usize;
+                for (_, case) in output
+                    .cases_mut()
+                    .take(cases)
+                    .filter(|(written, _)| *written)
+                {
+                    values = values.saturating_add(case.hand_to(round, lanes.blocks));
                 }
             }
             Err(_) => lost = lost.saturating_add(1),
@@ -321,12 +340,24 @@ pub(crate) struct ChannelRounds {
     opened: AtomicU64,
     /// The version of the last round node 10 handed over.
     handed: AtomicU64,
+    /// Whether node 10 ever handed a round over: a feed that did never takes a resume as it is.
+    handed_once: AtomicBool,
+    /// The removals after the cursor at this step (`removals`): 0 when no writer read them yet,
+    /// emptied by node 1 at each step.
+    removals: AtomicU64,
     /// `frame.pipeline.trim_keep_permille`, posted by node 1: what the plan of a writer keeps of
-    /// the room of its head case after a trim.
+    /// the room of its cases after a trim.
     trim_keep_permille: AtomicU32,
     /// The writers of the graph, sealed after its assembly; none for a graph without a writer.
     sealed: OnceLock<Sealed>,
 }
+
+/// Fixed (format): the bits of the word of the removals that hold their count.
+const REMOVALS_COUNT: u64 = u32::MAX as u64;
+/// Fixed (format): the bit of the word of the removals that says the log keeps them all.
+const REMOVALS_KEPT: u64 = 1 << 32;
+/// Fixed (format): the bit of the word of the removals that says a writer read them this step.
+const REMOVALS_READ: u64 = 1 << 33;
 
 impl ChannelRounds {
     /// The rounds of a feed just made: the cursor « never », nothing owed, no writer yet.
@@ -337,6 +368,8 @@ impl ChannelRounds {
             owed: AtomicU64::new(0),
             opened: AtomicU64::new(NEVER_FILLED),
             handed: AtomicU64::new(NEVER_FILLED),
+            handed_once: AtomicBool::new(false),
+            removals: AtomicU64::new(0),
             trim_keep_permille: AtomicU32::new(trim_keep_permille),
             sealed: OnceLock::new(),
         }
@@ -377,6 +410,8 @@ impl ChannelRounds {
         self.open
             .store(writers && slot && publishes, Ordering::Relaxed);
         if writers {
+            // The removals of this step are read again by its first writer that asks.
+            self.removals.store(0, Ordering::Relaxed);
             let opened = self.opened.load(Ordering::Relaxed);
             if opened > self.handed.load(Ordering::Relaxed) {
                 self.owe();
@@ -393,15 +428,43 @@ impl ChannelRounds {
     #[inline(never)]
     pub(crate) fn resume(&self, resume: PublishCursor, fresh: bool) {
         let held = self.cursor();
-        let cursor = if fresh {
-            resume
-        } else {
-            PublishCursor::older(held, resume)
-        };
+        // Taken as it is only by a feed that never handed a round over: its « never » is that of
+        // its birth, its writers run at their first plan anyway. A feed that handed rounds over —
+        // the first graph of a world whose slots were taken back — goes back and owes a round.
+        if fresh && !self.handed_once.load(Ordering::Relaxed) {
+            self.cursor.store(resume.raw(), Ordering::Relaxed);
+            return;
+        }
+        let cursor = PublishCursor::older(held, resume);
         self.cursor.store(cursor.raw(), Ordering::Relaxed);
-        if !fresh && cursor != held {
+        if cursor != held {
             self.owe();
         }
+    }
+
+    /// At most how many removals the structure log holds after the cursor, and whether it keeps
+    /// them all: read once per step, by the first writer that asks, then shared by every writer of
+    /// the step (the cursor moves only at nodes 1 and 10, and no removal is applied in the phase
+    /// `publish`). `ecs.busy` when the log refused its borrow, a fault of construction.
+    fn removals(
+        &self,
+        share: &StorageShare,
+        since: WorldVersion,
+    ) -> Result<RemovalsAfter, EcsError> {
+        let held = self.removals.load(Ordering::Relaxed);
+        if held & REMOVALS_READ != 0 {
+            return Ok(RemovalsAfter {
+                count: u32::try_from(held & REMOVALS_COUNT).unwrap_or(u32::MAX),
+                kept: held & REMOVALS_KEPT != 0,
+            });
+        }
+        let after = share.removals_after(since)?;
+        let kept = if after.kept { REMOVALS_KEPT } else { 0 };
+        self.removals.store(
+            REMOVALS_READ | kept | u64::from(after.count),
+            Ordering::Relaxed,
+        );
+        Ok(after)
     }
 
     /// Seals the writers of the graph, `first_rank` the smallest rank of a writer or of a
@@ -428,16 +491,25 @@ impl ChannelRounds {
     /// Node 10 of the step `step`: with the step open, hands the cases of each writer whose round
     /// is of the step over to the slot, then moves the cursor just before the version of the
     /// first writer of the graph — or, when a writer lost a value, to « never », a round owed, so
-    /// that the next step is a complete publication — and notes the rounds handed over. A step
-    /// not open reads one word.
+    /// that the next step is a complete publication — and notes the rounds handed over. The slot
+    /// then notes the publication of the step after and through the older of the two cursors,
+    /// those of the placements (`placed`, before and after their node 10) and of the channels:
+    /// a resume read from the slot is never later than what the channels published
+    /// (`frame.md` amendment 58 point 13). A step not open reads one word.
     #[inline]
-    pub(crate) fn hand_over(&self, slot: Option<&mut FrameSlot>, step: Option<VersionRange>) {
+    pub(crate) fn hand_over(
+        &self,
+        slot: Option<&mut FrameSlot>,
+        step: Option<VersionRange>,
+        placed: (PublishCursor, PublishCursor),
+    ) {
         if !self.open.load(Ordering::Relaxed) {
             return;
         }
         let (Some(sealed), Some(slot), Some(step)) = (self.sealed.get(), slot, step) else {
             return;
         };
+        let before = self.cursor();
         let registry = sealed.board.channels();
         let channels = slot.publication_mut().channels_mut();
         let mut lost_any = false;
@@ -477,6 +549,12 @@ impl ChannelRounds {
         self.cursor.store(cursor.raw(), Ordering::Relaxed);
         self.handed
             .store(self.opened.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.handed_once.store(true, Ordering::Relaxed);
+        let (placed_before, placed_after) = placed;
+        slot.publication_mut().note_published(
+            PublishCursor::older(placed_before, before),
+            PublishCursor::older(placed_after, cursor),
+        );
     }
 }
 
@@ -583,24 +661,41 @@ impl ChannelHost {
     }
 }
 
-/// The host, its feed and its board, when a host has both; otherwise the parameter rests, said
-/// once per graph in the journal (`frame.channel_out_idle`), once per building without a host.
-fn lend(host: Option<&ChannelHost>) -> Option<(&ChannelHost, &Arc<PublishFeed>, &OutputBoard)> {
+/// The host, its feed and its board, when a host has both; otherwise the parameter of the
+/// system `system` (its name and the rank of its node) rests, said in the journal
+/// (`frame.channel_out_idle`) once per graph, or without a host once per building of a system.
+fn lend<'h>(
+    host: Option<&'h ChannelHost>,
+    system: (&'static str, u32),
+) -> Option<(&'h ChannelHost, &'h Arc<PublishFeed>, &'h OutputBoard)> {
     let lent = host.and_then(|host| {
         let (feed, board) = host.feed.as_ref().zip(host.board.as_ref())?;
         Some((host, feed, board))
     });
     if lent.is_none() {
-        say_idle(host);
+        let _ = say_idle(host, system);
     }
     lent
 }
 
-/// Says once per graph (once per host; once per building without one) that a parameter of a
-/// channel rests: its gate stays shut, its system never runs. Off the frame.
-fn say_idle(host: Option<&ChannelHost>) {
-    if host.is_some_and(|host| host.idle_said.swap(true, Ordering::Relaxed)) {
-        return;
+thread_local! {
+    /// The system, by its name and the rank of its node, whose building said last, on this
+    /// thread, that a parameter of a channel rests without a host: its other parameters say it
+    /// no more (a building is on one thread).
+    static IDLE_SAID_FOR: core::cell::Cell<Option<(&'static str, u32)>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// Says once per graph, or without a host once per building of the system `system`, that a
+/// parameter of a channel rests: its gate stays shut, its system never runs. Whether it said it.
+/// Off the frame.
+fn say_idle(host: Option<&ChannelHost>, system: (&'static str, u32)) -> bool {
+    let said = match host {
+        Some(host) => host.idle_said.swap(true, Ordering::Relaxed),
+        None => IDLE_SAID_FOR.with(|last| last.replace(Some(system)) == Some(system)),
+    };
+    if said {
+        return false;
     }
     t3dd_journal::journal!(
         info,
@@ -608,6 +703,7 @@ fn say_idle(host: Option<&ChannelHost>) {
         code = super::codes::CHANNEL_OUT_IDLE,
         "a system writes a channel in a graph without the publication of its world or without the board of the outputs (StepTemplate::with_channels): it rests, and never runs"
     );
+    true
 }
 
 /// What a parameter of a channel keeps of the rounds from one plan to the next (`ChannelOut` and
@@ -668,7 +764,7 @@ impl RoundWatch {
         rounds
             .cursor()
             .since()
-            .is_none_or(|since| match share.removals_after(since) {
+            .is_none_or(|since| match rounds.removals(share, since) {
                 Ok(after) => after.count > 0 || !after.kept,
                 Err(_) => true,
             })
@@ -676,18 +772,19 @@ impl RoundWatch {
 
     /// Plans a run: the version it reads the changes after — « never » for a cursor « never » or
     /// for a gap of the log after the cursor, so that the publication is complete — given to the
-    /// run, which reads every row then (version 0). Whether a round owed made it run again.
+    /// run, which reads every row then (version 0). The rounds owed it saw, which the parameter
+    /// keeps (`keep_owed`) only once its whole plan succeeded: a plan that fails runs again.
     ///
     /// # Errors
     ///
     /// `ecs.busy`: the log refused its shared borrow, a fault of construction, never a wait.
-    pub(crate) fn plan(&mut self, plan: &mut NeedPlan<'_>) -> Result<bool, EcsError> {
+    pub(crate) fn plan(&mut self, plan: &mut NeedPlan<'_>) -> Result<u64, EcsError> {
         let Some(feed) = &self.feed else {
-            return Ok(false);
+            return Ok(self.owed);
         };
         let rounds = feed.rounds();
         let (since, removals) = match rounds.cursor().since() {
-            Some(since) => match plan.share().removals_after(since)? {
+            Some(since) => match rounds.removals(plan.share(), since)? {
                 after if after.kept => (Some(since), after.count),
                 _ => (None, 0),
             },
@@ -696,10 +793,14 @@ impl RoundWatch {
         plan.read_changes_since(since.unwrap_or(WorldVersion(0)));
         self.since = since;
         self.removals = removals;
-        let owed = rounds.owed();
-        let redone = owed != self.owed;
-        self.owed = owed;
-        Ok(redone)
+        Ok(rounds.owed())
+    }
+
+    /// Keeps `owed`, the rounds owed its plan saw, once the plan succeeded: whether a round owed
+    /// made it run again.
+    #[inline]
+    pub(crate) fn keep_owed(&mut self, owed: u64) -> bool {
+        core::mem::replace(&mut self.owed, owed) != owed
     }
 
     /// The version after which its run reads the changes; none for a complete publication.
@@ -737,7 +838,7 @@ pub(crate) fn build_watch<'s>(
 /// The watch of a `PublishSince` built for `need` with `host`: its rank noted among those of the
 /// graph, or resting without the feed or the board.
 pub(crate) fn since_watch(need: &NeedBuild<'_>, host: Option<&ChannelHost>) -> RoundWatch {
-    let Some((host, feed, _)) = lend(host) else {
+    let Some((host, feed, _)) = lend(host, (need.system(), need.rank().0)) else {
         return RoundWatch::resting();
     };
     host.note_rank(need.rank().0);
@@ -894,7 +995,7 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
             });
         }
         need.want_block_runs();
-        let Some((host, feed, board)) = lend(host) else {
+        let Some((host, feed, board)) = lend(host, (need.system(), need.rank().0)) else {
             return Ok(ChannelOutState {
                 watch: RoundWatch::resting(),
                 link: None,
@@ -903,9 +1004,9 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
         let channel = board
             .channels()
             .declare_value::<C>(ModuleName(need.module()))
-            .map_err(|_| EcsError::DeclarationRefused {
+            .map_err(|refused| EcsError::DeclarationRefused {
                 ty: need.system(),
-                reason: CHANNEL_REFUSED,
+                reason: refusal_reason(&refused),
             })?;
         let cases = Arc::new(WriterCases::new(channel));
         host.keep(Arc::clone(&cases) as Writer);
@@ -922,25 +1023,34 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
     }
 
     fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
-        let redone = state.watch.plan(plan)?;
+        let owed = state.watch.plan(plan)?;
         let (Some(link), Some(feed)) = (&mut state.link, &state.watch.feed) else {
+            let _ = state.watch.keep_owed(owed);
             return Ok(());
         };
         let rank = link.cases.channel.rank().raw();
-        if redone {
-            link.board.channels().note_redone(rank);
-        }
         let rounds = feed.rounds();
         let blocks = plan.blocks().unwrap_or(0);
         let version = plan.version().0;
-        let keep_permille = rounds.trim_keep_permille.load(Ordering::Relaxed);
-        let grown = reserve_blocks::<C>(&link.cases, plan, blocks)?
-            + reserve_head::<C>(link, plan.share(), state.watch.removals, keep_permille)?;
+        // The first plan after a trim of the world gives back the room the cases held past their
+        // need, by `frame.pipeline.trim_keep_permille`.
+        let trims = plan.share().trims();
+        let trimmed =
+            (trims != link.trims).then(|| rounds.trim_keep_permille.load(Ordering::Relaxed));
+        // The rounds owed are kept, and the trim noted, only once every case is reserved: a plan
+        // that fails runs again, and reserves again what its cases missed.
+        let grown = reserve_blocks::<C>(&link.cases, plan, blocks, trimmed)?
+            + reserve_head::<C>(link, state.watch.removals, trimmed)?;
+        link.trims = trims;
+        link.cases.round.store(version, Ordering::Relaxed);
+        rounds.opened.fetch_max(version, Ordering::Relaxed);
         if grown > 0 {
             link.board.channels().note_grown(rank, grown);
         }
-        link.cases.round.store(version, Ordering::Relaxed);
-        rounds.opened.fetch_max(version, Ordering::Relaxed);
+        let registry = link.board.channels();
+        if state.watch.keep_owed(owed) {
+            registry.note_redone(rank);
+        }
         Ok(())
     }
 
@@ -972,34 +1082,71 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
     }
 }
 
+/// The error of the plan for what the output of the cases refused: a room refused is
+/// `ecs.full` (the output could not grow, `task.output_needs_growth`), a case still borrowed
+/// `ecs.busy` (a fault of construction). An error of a parameter is one of the world: it carries
+/// no code of `t3dd_tasks` (`frame.md` amendment 58 point 15).
+fn output_refused(error: OutputError) -> EcsError {
+    match error {
+        OutputError::NeedsGrowth { .. } => EcsError::Full,
+        OutputError::Busy | OutputError::OutOfRange { .. } => EcsError::Busy,
+    }
+}
+
+/// The reason a `ChannelOut` is refused when the registry refuses its channel, the code the
+/// registry gave at its head, and its remedy: an error of a parameter is one of the world, which
+/// carries no code of the frame (`frame.md` amendment 58 point 3).
+fn refusal_reason(refused: &crate::track::FrameError) -> &'static str {
+    if refused.code == super::codes::CHANNELS_FULL {
+        CHANNELS_FULL_REASON
+    } else if refused.code == super::codes::CHANNEL_TYPE_MISMATCH {
+        TYPE_MISMATCH_REASON
+    } else {
+        ACCOUNT_REFUSED_REASON
+    }
+}
+
 /// Reserves the cases of the blocks of a run (`frame.md` amendment 57 point 4 (d)): the output
 /// grown to `blocks` cases, each case of a block reserved for the rows of a block of its own
-/// archetype times the values a row gives at most, plus what it missed at its last round. A case
-/// whose room suffices costs one read. The cases grown. At the plan, the only moment a case
-/// allocates.
+/// archetype times the values a row gives at most, plus what it missed at its last round. After
+/// a trim of the world (`trimmed`, the thousandths kept), the cases past `blocks` give their room
+/// back, and the others the room past that share of their need (`frame.md` amendment 58 point
+/// 14). Held alone between node 10 of the step before and the tasks of this one: the cases are
+/// walked without a borrow each, a case whose room suffices costs one read. The cases grown. At
+/// the plan, the only moment a case allocates.
 fn reserve_blocks<C: ChannelValue>(
     cases: &WriterCases<C::Value>,
     plan: &NeedPlan<'_>,
     blocks: u32,
+    trimmed: Option<u32>,
 ) -> Result<u64, EcsError> {
     let account = cases.channel.account();
-    // Free between node 10 of the step before and the tasks of this one: never a wait.
     let mut output = cases.blocks.try_borrow_mut().map_err(|_| EcsError::Busy)?;
     if output.capacity() < blocks {
         output.grow(blocks, || ChannelCase::new(account));
     }
-    output.begin(blocks).map_err(|_| EcsError::Busy)?;
+    output.begin_exclusive(blocks).map_err(output_refused)?;
     let per_row = usize::try_from(C::MOST_PER_ROW).unwrap_or(usize::MAX);
-    let mut grown = 0_u64;
-    for run in plan.block_runs() {
+    // The need of each block, archetype by archetype in the order of the query: the runs cover
+    // the blocks of the plan, in order.
+    let mut needs = plan.block_runs().iter().flat_map(|run| {
         let need = usize::try_from(run.rows_per_block)
             .unwrap_or(usize::MAX)
             .saturating_mul(per_row);
-        for block in run.blocks.clone() {
-            let made = output
-                .write(block, |case| case.reserve(need))
-                .map_err(|_| EcsError::Busy)?;
-            grown += u64::from(made);
+        run.blocks.clone().map(move |_| need)
+    });
+    let mut grown = 0_u64;
+    for (_, case) in output.cases_mut() {
+        let need = needs.next();
+        // A case keeps its need, what it is reserved for at once: any share of it would grow
+        // again at this plan.
+        if trimmed.is_some() {
+            case.give_room_back(need.unwrap_or(0));
+        }
+        match need {
+            Some(need) => grown += u64::from(case.reserve(need)),
+            None if trimmed.is_some() => {}
+            None => break,
         }
     }
     Ok(grown)
@@ -1007,15 +1154,14 @@ fn reserve_blocks<C: ChannelValue>(
 
 /// Reserves the head case (`frame.md` amendment 57 point 4 (d), point 10): for `removals`, the
 /// removals the log holds at most after the version the run reads after (none for a complete
-/// publication), times the values of a removal, plus the head of the step; the
-/// head of the step alone for a complete publication. At the first plan after a trim of the world,
-/// the room past what the head of the last step needed is given back first, by
-/// `frame.pipeline.trim_keep_permille` (`keep_permille`). The case grown, 1 or 0.
+/// publication), times the values of a removal, plus the head of the step. At the first plan
+/// after a trim of the world (`trimmed`, the thousandths kept), the room past that share of what
+/// the head of the last step needed is given back first, never under this need: a burst of
+/// removals does not keep its room. The case grown, 1 or 0.
 fn reserve_head<C: ChannelValue>(
     link: &mut WriterLink<C::Value>,
-    share: &StorageShare,
     removals: u32,
-    keep_permille: u32,
+    trimmed: Option<u32>,
 ) -> Result<u64, EcsError> {
     let need = usize::try_from(removals)
         .unwrap_or(usize::MAX)
@@ -1027,25 +1173,14 @@ fn reserve_head<C: ChannelValue>(
         .0
         .try_borrow_mut()
         .map_err(|_| EcsError::Busy)?;
-    let trims = share.trims();
-    if trims != link.trims {
-        link.trims = trims;
-        give_head_room_back(&mut head, link.head_need, need, keep_permille);
+    if let Some(keep_permille) = trimmed {
+        let keep = TrimShare::OfNeed { keep_permille }
+            .kept(link.head_need, 0)
+            .max(need);
+        head.give_room_back(keep);
     }
     link.head_need = need;
     Ok(u64::from(head.reserve(need)))
-}
-
-/// The cold path of `reserve_head`: the room of the head case past `keep_permille` thousandths of
-/// what the head of the last step needed (`last`) given back, never under `need`, as the trim of
-/// the lot of service gives back the room of the lanes of a free slot. A burst of removals does
-/// not keep its room.
-#[cold]
-#[inline(never)]
-fn give_head_room_back<T>(head: &mut ChannelCase<T>, last: usize, need: usize, keep_permille: u32) {
-    let keep = TrimShare::OfNeed { keep_permille }.kept(last, 0).max(need);
-    head.values.recycle();
-    let _ = head.values.release_capacity(keep);
 }
 
 #[cfg(test)]
@@ -2082,5 +2217,186 @@ mod tests {
         assert_eq!(given, written, "the very buffers the writer filled");
         assert!(lanes.values().copied().eq([0, 10, 1, 11, 2, 12]));
         Ok(())
+    }
+
+    /// The channel of a world that shrinks, under an account of its own: what its bytes say.
+    struct Shrinks;
+
+    impl ChannelValue for Shrinks {
+        type Value = Said;
+        const NAME: t3dd_base::NameKey = match t3dd_base::NameKey::new("channel_test_shrinks") {
+            Ok(name) => name,
+            Err(_) => panic!("the name of the channel of the tests"),
+        };
+        const ACCOUNT: &'static str = "channel_test.shrinks";
+        const MOST_PER_ROW: u32 = 1;
+        const PER_REMOVAL: u32 = 1;
+        const HEAD: u32 = 1;
+    }
+
+    /// The writer of the shrinks.
+    #[system(module = "channel_test", phase = "publish")]
+    fn write_shrinks(
+        mut rows: Query<'_, &Glow, RowsChanged<Glow>>,
+        since: PublishSince,
+        mut out: ChannelOut<'_, Shrinks>,
+    ) -> Result<(), EcsError> {
+        write(&mut rows, since, &mut out)
+    }
+
+    /// A feed that handed rounds over goes back on a resume and owes a round: the first graph of
+    /// a world, whose slots were taken back, has its writers read again from the resume although
+    /// nothing they watch moved since (`frame.md` amendment 58 point 13).
+    #[test]
+    fn a_resume_on_a_feed_that_handed_rounds_reads_again() -> Outcome {
+        let (world, entities) = scene(40, 0)?;
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let _ = bench.play::<Glows>(2, nothing)?;
+        let resume = bench.lot()?.world.version();
+        let changed = BTreeSet::from([*entities.get(5).ok_or("an entity")?]);
+        let (seen, _) = bench.play::<Glows>(2, |lot| glow(&mut lot.world, &changed, brighter))?;
+        let index = entities.get(5).ok_or("an entity")?.raw().index();
+        assert_eq!(seen.first().map(StepSeen::rows), Some(vec![index]));
+        // The slot that held that step was taken back: the lot carries the resume, nothing moves.
+        let (seen, _) = bench.play::<Glows>(1, |lot| {
+            lot.resume = Some(PublishCursor::at(WorldVersion(resume.0.saturating_sub(1))));
+            Ok(())
+        })?;
+        assert_eq!(
+            seen.first().map(StepSeen::rows),
+            Some(vec![index]),
+            "read again from the resume: {seen:?}"
+        );
+        Ok(())
+    }
+
+    /// What a slot says it published is never later than the cursor of the channels: a resume
+    /// read from it makes the channels publish again all that a stage lost (`frame.md` amendment
+    /// 58 point 13).
+    #[test]
+    fn the_slot_never_says_later_than_the_channels() -> Outcome {
+        let (world, entities) = scene(40, 0)?;
+        let all: BTreeSet<EntityHandle> = entities.iter().copied().collect();
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        for _ in 0..3 {
+            let _ = bench.play::<Glows>(2, |lot| glow(&mut lot.world, &all, brighter))?;
+            let through = bench
+                .lot()?
+                .slot
+                .as_ref()
+                .and_then(|slot| slot.publication().through())
+                .ok_or("the slot published")?;
+            let cursor = bench.feed.rounds().cursor();
+            assert!(
+                through.no_later_than(cursor),
+                "{through:?} later than {cursor:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A plan that fails keeps the rounds owed it saw unkept: its next plan runs again
+    /// (`frame.md` amendment 58 point 16).
+    #[test]
+    fn a_plan_that_fails_keeps_no_round_owed() -> Outcome {
+        let (world, _) = scene(4, 0)?;
+        let bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut watch = super::RoundWatch::of(&bench.feed);
+        let rounds = bench.feed.rounds();
+        rounds.owe();
+        let owed = rounds.owed();
+        // The plan failed: nothing kept, the watch still sees a round owed.
+        assert_ne!(watch.owed, owed);
+        assert!(watch.keep_owed(owed), "kept once the plan succeeds");
+        assert!(!watch.keep_owed(owed), "and only once");
+        Ok(())
+    }
+
+    /// The cases of the blocks give their room back at the first plan after a trim: a world grown
+    /// then emptied keeps none of the room of its biggest step (`frame.md` amendment 58 point 14).
+    #[test]
+    fn the_cases_of_blocks_give_their_room_back_after_a_trim() -> Outcome {
+        let (world, entities) = scene(3_000, 0)?;
+        let account = t3dd_alloc::declare_account(Shrinks::ACCOUNT)?;
+        let mut bench = Bench::of(world, &[core(&WRITE_SHRINKS)])?;
+        let _ = bench.play::<Shrinks>(2, nothing)?;
+        let peak = account.stats().reserved_bytes;
+        let kept: BTreeSet<EntityHandle> = entities.iter().skip(2_960).copied().collect();
+        let _ = bench.play::<Shrinks>(2, |lot| {
+            for entity in entities.iter().take(2_960) {
+                lot.world.destroy_now(*entity)?;
+            }
+            Ok(())
+        })?;
+        bench.trim()?;
+        let _ = bench.play::<Shrinks>(2, |lot| glow(&mut lot.world, &kept, brighter))?;
+        let after = account.stats().reserved_bytes;
+        assert!(
+            after < peak / 4,
+            "the room of the biggest step kept: {peak} {after}"
+        );
+        Ok(())
+    }
+
+    /// A channel the registry refuses says the code the registry gave and its remedy.
+    #[test]
+    fn a_channel_refused_by_the_registry_says_its_code() -> Outcome {
+        let (world, _) = scene(4, 0)?;
+        let board = OutputBoard::new(
+            WakeHandle::of_current_thread(),
+            t3dd_base::MonotonicClock::start(),
+            0,
+            &OutputBoardSettings::default(),
+        );
+        let account = t3dd_alloc::declare_account("channel_test.full")?;
+        for at in 0..crate::settings::FrameChannelSettings::default().max {
+            let name = format!("filler_{at}");
+            board.channels().declare::<u32>(
+                t3dd_base::test_support::name_key(&name),
+                MODULE,
+                account,
+            )?;
+        }
+        let refused = StepTemplate::ordinary()
+            .with_channels(board)
+            .assemble(&StepTarget::of(&world), &[core(&WRITE_GLOWS)]);
+        let Err(error) = refused else {
+            return Err("a full registry refuses the channel".into());
+        };
+        let text = error.to_string();
+        assert!(text.contains("frame.channels_full: every rank"), "{text}");
+        assert!(!text.contains("frame.channel_type_mismatch"), "{text}");
+        Ok(())
+    }
+
+    /// What the output of the cases refuses is said by its own error of the world: a room refused
+    /// is `ecs.full`, a case borrowed `ecs.busy`.
+    #[test]
+    fn a_refusal_of_the_output_keeps_its_kind() {
+        assert_eq!(
+            super::output_refused(t3dd_tasks::OutputError::NeedsGrowth {
+                wanted: 2,
+                capacity: 1
+            }),
+            EcsError::Full
+        );
+        assert_eq!(
+            super::output_refused(t3dd_tasks::OutputError::Busy),
+            EcsError::Busy
+        );
+    }
+
+    /// Without a host, a system whose parameters rest says it once per building of the system.
+    #[test]
+    fn a_system_at_rest_says_it_once() {
+        assert!(super::say_idle(None, ("channel_test.once", 3)));
+        assert!(
+            !super::say_idle(None, ("channel_test.once", 3)),
+            "its other parameter"
+        );
+        assert!(
+            super::say_idle(None, ("channel_test.once", 4)),
+            "another node"
+        );
     }
 }

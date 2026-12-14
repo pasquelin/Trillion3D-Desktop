@@ -437,8 +437,9 @@ impl PublishFeed {
         mut slot: Option<&mut FrameSlot>,
         step: Option<VersionRange>,
     ) -> Result<u64, OutputError> {
+        let before = self.cursor();
         let sheared = self.hand_placements(slot.as_deref_mut(), step)?;
-        self.rounds.hand_over(slot, step);
+        self.rounds.hand_over(slot, step, (before, self.cursor()));
         Ok(sheared)
     }
 

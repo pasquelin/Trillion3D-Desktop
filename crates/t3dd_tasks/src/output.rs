@@ -202,6 +202,37 @@ impl<T: Send> BlockOutput<T> {
             .extend((have..wanted).map(|_| Case::aligned(make())));
     }
 
+    /// Starts a round of `cases` cases, all marked not written, by whoever holds the output in
+    /// `&mut`: no borrow of a case is checked, none can be held. Without allocation.
+    ///
+    /// # Errors
+    ///
+    /// `NeedsGrowth` past the capacity.
+    pub fn begin_exclusive(&mut self, cases: u32) -> Result<(), OutputError> {
+        let capacity = self.capacity();
+        if cases > capacity {
+            return Err(OutputError::NeedsGrowth {
+                wanted: cases,
+                capacity,
+            });
+        }
+        for case in self.cases.iter_mut().take(cases as usize) {
+            *case.0.written.get_mut() = false;
+        }
+        *self.round.get_mut() = cases;
+        Ok(())
+    }
+
+    /// Every case, the round's first, in the order of the blocks, with whether this round wrote
+    /// it (meaningful under `cases()` only), by whoever holds the output in `&mut`: no atomic
+    /// borrow, nothing marked written. What its owner walks between two rounds, to read the
+    /// cases written or to fit the room of each case.
+    pub fn cases_mut(&mut self) -> impl Iterator<Item = (bool, &mut T)> {
+        self.cases
+            .iter_mut()
+            .map(|case| (*case.0.written.get_mut(), case.0.value.get_mut()))
+    }
+
     /// Writes the case of `block`, by the batch that treats it, alone to touch it.
     ///
     /// # Errors
@@ -310,6 +341,30 @@ mod tests {
                 (true, Some(4))
             ]
         );
+    }
+
+    /// Held in `&mut`, a round begins and its cases are walked without a borrow: each case says
+    /// whether the round wrote it, and the cases past the round are reached too.
+    #[test]
+    fn an_output_held_alone_walks_its_cases() {
+        let mut output = BlockOutput::with_capacity(4, || 0_u32);
+        assert_eq!(output.begin_exclusive(3), Ok(()));
+        assert_eq!(output.write(1, |value| *value = 7), Ok(()));
+        let walked: Vec<(bool, u32)> = output
+            .cases_mut()
+            .map(|(written, value)| {
+                *value += 1;
+                (written, *value)
+            })
+            .collect();
+        assert_eq!(walked, [(false, 1), (true, 8), (false, 1), (false, 1)]);
+        assert_eq!(output.cases(), 3);
+        assert!(matches!(
+            output.begin_exclusive(5),
+            Err(OutputError::NeedsGrowth { .. })
+        ));
+        assert_eq!(output.begin_exclusive(2), Ok(()));
+        assert!(output.cases_mut().all(|(written, _)| !written));
     }
 
     /// Its room follows its cases, each alone on its line, and its growth.

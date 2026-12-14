@@ -39,7 +39,9 @@ impl SystemNeed for PublishSince {
     }
 
     fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
-        state.plan(plan).map(|_| ())
+        let owed = state.plan(plan)?;
+        let _ = state.keep_owed(owed);
+        Ok(())
     }
 
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
