@@ -32,7 +32,7 @@ use crate::platform::{self, Class};
 use crate::stats::{clock_step, summary, to_u64, two_groups};
 use crate::throttle;
 use bench_runner::arguments::Args;
-use bench_runner::{SplitMix64, quantile};
+use bench_runner::{MEDIAN, SplitMix64, quantile};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::Barrier;
@@ -484,7 +484,7 @@ fn calibrate_with(shape: Shape, pause: Duration) -> (Value, f64, f64) {
     let mut slow_rates = uninterrupted_rates(&slow, &shape);
     // `summary` sorts the rates, which the medians read.
     let (fast_summary, slow_summary) = (summary(&mut fast_rates), summary(&mut slow_rates));
-    let (p, e) = (quantile(&fast_rates, 0.5), quantile(&slow_rates, 0.5));
+    let (p, e) = (quantile(&fast_rates, MEDIAN), quantile(&slow_rates, MEDIAN));
     let read = |group: &[ThreadRun]| {
         group
             .first()
@@ -520,7 +520,7 @@ fn calibrate_saturated(shape: Shape, threads: usize) -> (Value, f64, f64) {
     let share = cut as f64 / rates.len().max(1) as f64;
     let (slower, faster) = rates.split_at_mut(cut);
     let (slow, fast) = (summary(slower), summary(faster));
-    let (p, e) = (quantile(faster, 0.5), quantile(slower, 0.5));
+    let (p, e) = (quantile(faster, MEDIAN), quantile(slower, MEDIAN));
     let figures = json!({
         "threads": threads,
         "pose_failures": platform::pose_failures(group.iter().map(|t| &t.posed)),
@@ -1054,7 +1054,7 @@ fn describe(
             .fold(f64::INFINITY, f64::min);
         // `summary` sorts the pooled speeds, which the median reads.
         let pooled_summary = summary(&mut pooled);
-        let pooled_median = (!pooled.is_empty()).then(|| quantile(&pooled, 0.5));
+        let pooled_median = (!pooled.is_empty()).then(|| quantile(&pooled, MEDIAN));
         let shares: Vec<Value> = references
             .iter()
             .map(|r| {

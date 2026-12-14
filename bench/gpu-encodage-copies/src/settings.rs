@@ -270,6 +270,36 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         MOST_MOST_LINK_CALLS,
     )?;
     let control_named = setting_text(CONTROL)?;
+    // The settings written after the counts, each by its key, its variable, its value and its
+    // default: one list for the parameters, the variables and the defaults, in their order.
+    let after_counts = [
+        (
+            "wait_limit_ms",
+            WAIT_LIMIT_MS,
+            wait_limit_ms,
+            DEFAULT_WAIT_LIMIT_MS,
+        ),
+        ("side", SIDE, side, DEFAULT_SIDE),
+        ("rate_hz", RATE_HZ, rate_hz, DEFAULT_RATE_HZ),
+        (
+            "link_latency",
+            LINK_LATENCY,
+            link_latency,
+            DEFAULT_LINK_LATENCY,
+        ),
+        (
+            "update_limit_ms",
+            UPDATE_LIMIT_MS,
+            update_limit_ms,
+            DEFAULT_UPDATE_LIMIT_MS,
+        ),
+        (
+            "most_link_calls",
+            MOST_LINK_CALLS,
+            most_link_calls,
+            DEFAULT_MOST_LINK_CALLS,
+        ),
+    ];
 
     let same_crate = session.same_crate();
     let mut differing = pair::differing(&[
@@ -300,14 +330,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "turns": turns,
     });
     counts.write_params(&mut params);
-    for (key, value) in [
-        ("wait_limit_ms", wait_limit_ms),
-        ("side", side),
-        ("rate_hz", rate_hz),
-        ("link_latency", link_latency),
-        ("update_limit_ms", update_limit_ms),
-        ("most_link_calls", most_link_calls),
-    ] {
+    for (key, _, value, _) in after_counts {
         params[key] = json!(value);
     }
     // Every setting of the bench by its variable, as in force: what a control of the session
@@ -326,14 +349,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         by_variable[variable] = value;
     }
     counts.write_by_variable(&FRAME, &mut by_variable);
-    for (variable, value) in [
-        (WAIT_LIMIT_MS, wait_limit_ms),
-        (SIDE, side),
-        (RATE_HZ, rate_hz),
-        (LINK_LATENCY, link_latency),
-        (UPDATE_LIMIT_MS, update_limit_ms),
-        (MOST_LINK_CALLS, most_link_calls),
-    ] {
+    for (_, variable, value, _) in after_counts {
         by_variable[variable] = json!(value);
     }
     let control = session.control(&FRAME, control_named.as_deref(), &by_variable)?;
@@ -351,15 +367,8 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "turns": DEFAULT_TURNS,
     });
     counts.write_defaults(&mut defaults);
-    for (key, value) in [
-        ("wait_limit_ms", DEFAULT_WAIT_LIMIT_MS),
-        ("side", DEFAULT_SIDE),
-        ("rate_hz", DEFAULT_RATE_HZ),
-        ("link_latency", DEFAULT_LINK_LATENCY),
-        ("update_limit_ms", DEFAULT_UPDATE_LIMIT_MS),
-        ("most_link_calls", DEFAULT_MOST_LINK_CALLS),
-    ] {
-        defaults[key] = json!(value);
+    for (key, _, _, default) in after_counts {
+        defaults[key] = json!(default);
     }
     written["defaults"] = defaults;
     Ok(Settings {

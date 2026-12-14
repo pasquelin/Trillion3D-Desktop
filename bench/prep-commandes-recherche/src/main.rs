@@ -729,7 +729,7 @@ impl Bench for PrepCommandesRecherche {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = prep_commandes_common::Level::read_before(&self.level)?;
+        let level = bench_runner::read_before(&self.level, bench_runner::THE_CPU_LEVEL)?;
         self.toolchain = level.cpu.toolchain()?;
         self.builds = vec![TIMED.run(context, level)?];
         Ok(())

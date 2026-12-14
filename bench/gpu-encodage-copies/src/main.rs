@@ -60,12 +60,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut GpuCopies::default())
 }
 
-/// `case` said not measured by default: a run that sets its setting measures it.
-fn not_measured_by_default(mut case: Value) -> Value {
-    case["status"] = json!("not measured by default");
-    case
-}
-
 /// What the design names that this run does not measure (DEC-142, DEC-148), each said and why.
 fn designed_not_measured_here() -> Vec<Value> {
     vec![
@@ -82,11 +76,13 @@ fn designed_not_measured_here() -> Vec<Value> {
             "the design names two commands for this bench; each other command finds its \
                     resources by the same `named`, `buffer` and `texture` of the realization",
         ),
-        not_measured_by_default(bench_runner::case_not_measured(
-            "an encoding in several parts on the threads of the machine",
-            "one part by default, the cost per command without the threads of a machine \
-             (DEC-148); a run sets T3DD_GPU_COPIES_PARTS, named apart",
-        )),
+        // Not measured by default only: a run that sets its setting measures it.
+        json!({
+            "case": "an encoding in several parts on the threads of the machine",
+            "status": "not measured by default",
+            "why": "one part by default, the cost per command without the threads of a machine \
+                    (DEC-148); a run sets T3DD_GPU_COPIES_PARTS, named apart",
+        }),
         bench_runner::case_not_measured(
             "another backend than Metal (Vulkan, D3D12)",
             "the lines measured are the realization of Metal and its boundary; the other \

@@ -38,8 +38,8 @@ use crate::stats::{clock_overhead, clock_step, summary, to_u64, two_groups};
 use crate::wake;
 use bench_runner::arguments::Args;
 use bench_runner::{
-    Gap, MMIX_INCREMENT, MMIX_MULTIPLIER, ONE_STEP_FACTOR, noise_gap, noise_iqrs, noise_threshold,
-    quantile,
+    Gap, MEDIAN, MMIX_INCREMENT, MMIX_MULTIPLIER, ONE_STEP_FACTOR, noise_gap, noise_iqrs,
+    noise_threshold, quantile,
 };
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -391,7 +391,7 @@ fn without_interrupted(
     let expected = by_participant
         .iter()
         .filter(|durations| durations.len() >= rule.least_durations)
-        .map(|durations| quantile(durations, 0.5))
+        .map(|durations| quantile(durations, MEDIAN))
         .reduce(f64::max)?;
     let longest = rule.factor * expected;
     let mut kept = Vec::with_capacity(by_participant.iter().map(Vec::len).sum());
@@ -782,7 +782,7 @@ fn measure_starts(
     let mut ratios: Vec<f64> = measured_starts.iter().map(|m| m.2).collect();
     let measured = ratios.len();
     let spread = summary(&mut ratios);
-    let ratio = majority(measured, starts.starts).then(|| quantile(&ratios, 0.5));
+    let ratio = majority(measured, starts.starts).then(|| quantile(&ratios, MEDIAN));
     let pose_failures = runs.iter().map(|m| m.pose_failures).sum();
     let mut described = json!({
         "starts": starts.starts,
@@ -1021,7 +1021,7 @@ fn calibrate(settings: &Settings, resolution: f64, seed: &mut u64) -> (u64, Vec<
             .map(|_| one_probe(iterations, seed, f64::INFINITY).0)
             .collect();
         runs.sort_by(f64::total_cmp);
-        let median = quantile(&runs, 0.5);
+        let median = quantile(&runs, MEDIAN);
         tries.push(json!({ "iterations": iterations, "median_ns": median }));
         if median >= settings.resolution_multiple * resolution {
             return (iterations, tries, true);
@@ -1286,7 +1286,7 @@ fn play_with(
                 "phase": match phase { Phase::AsIs => json!("as is"), Phase::Loaded(t) => json!({ "loaded_threads": t }) },
                 "probes": probes.len(),
                 "duration_ns": summary(&mut sorted),
-                "median_over_the_resolution": quantile(&sorted, 0.5) / resolution,
+                "median_over_the_resolution": quantile(&sorted, MEDIAN) / resolution,
                 "ratio_to_the_reference": summary(&mut ratio_figures),
                 "probes_above_the_threshold": above,
                 "rate_per_probe": (!probes.is_empty()).then(|| above as f64 / probes.len() as f64),

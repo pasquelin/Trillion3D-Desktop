@@ -191,11 +191,7 @@ fn read_page() -> Option<u64> {
 }
 
 fn read_fast_cores() -> Option<u64> {
-    bench_runner::sysctl_number("hw.perflevel0.physicalcpu").or_else(|| {
-        std::thread::available_parallelism()
-            .ok()
-            .map(|n| n.get() as u64)
-    })
+    bench_runner::sysctl_number("hw.perflevel0.physicalcpu").or_else(bench_runner::pair::units)
 }
 
 /// The target size of a chunk for `fraction` of the cache: the largest power of two not above
@@ -646,7 +642,7 @@ impl Bench for PrepEcs {
         versions.sort_by_key(|v| v.to_string());
         versions.dedup();
         self.versions = json!(versions);
-        let level = bench_runner::cpu_level_read_before(&self.level)?;
+        let level = bench_runner::read_before(&self.level, bench_runner::THE_CPU_LEVEL)?;
         self.toolchain = level.toolchain()?;
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);

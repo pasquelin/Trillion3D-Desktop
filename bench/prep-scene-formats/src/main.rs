@@ -647,7 +647,7 @@ impl PrepSceneFormats {
             };
         let runner = Runner {
             context,
-            cpu: bench_runner::cpu_level_read_before(&self.cpu)?,
+            cpu: bench_runner::read_before(&self.cpu, bench_runner::THE_CPU_LEVEL)?,
             run_folder: scratch_run.path().to_path_buf(),
             sample_ms: p.sample_ms,
             warmup_ms: p.warmup_ms,

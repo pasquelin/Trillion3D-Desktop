@@ -10,8 +10,8 @@
 use crate::mixes::{FRAME_ALONE, MIX_BACKGROUND, MIX_UTILITY};
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use bench_runner::{
-    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, ONE_STEP_FACTOR, Stop, noise_gap, noise_gap_of_means,
-    noise_iqrs, noise_rule_text_with_the_clock, noise_threshold, quantile,
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, MEDIAN, ONE_STEP_FACTOR, P999, Stop, noise_gap,
+    noise_gap_of_means, noise_iqrs, noise_rule_text_with_the_clock, noise_threshold, quantile,
 };
 use serde_json::{Map, Value, json};
 
@@ -1258,7 +1258,7 @@ fn spin(b: &Value, p: &Params) -> Result<Value, Stop> {
         }
         let latency = &c["result"]["latency_ns"];
         match latency["p50"].as_f64() {
-            Some(p50) if readable(latency, 0.5) => service_p50 = service_p50.max(p50),
+            Some(p50) if readable(latency, MEDIAN) => service_p50 = service_p50.max(p50),
             p50 => service_indicative.push(json!({
                 "asleep_us": c["asleep_us"],
                 "wakes": latency["count"],
@@ -1445,7 +1445,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
                 "max": found.last(),
             },
             "median_value_minus_b1_median_ns": by_sleep(&b1_medians, |m| median - m),
-            "duration_ms": { "p50": quantile(&durations, 0.5), "p90": quantile(&durations, 0.9), "max": durations.last() },
+            "duration_ms": { "p50": quantile(&durations, MEDIAN), "p90": quantile(&durations, 0.9), "max": durations.last() },
             "fallback_percentile_minus_b1_ns": p10_gap,
         })
     };
@@ -1700,7 +1700,7 @@ fn bounded_queue_read(c: &Value) -> Value {
             .map(|(a, b)| a.max(b))
     };
     let readable_run =
-        |run: &Value| readable(&run["push_ns"], 0.999) && readable(&run["pop_item_ns"], 0.999);
+        |run: &Value| readable(&run["push_ns"], P999) && readable(&run["pop_item_ns"], P999);
     let Some(worst) = worst_of(x) else {
         return not_measured("the C3 series lacks its figures");
     };

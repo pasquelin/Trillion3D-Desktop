@@ -48,12 +48,6 @@ pub struct Level {
 }
 
 impl Level {
-    /// The level of the build, which the settings read: [`bench_runner::read_before`], named as
-    /// every bench names it ([`bench_runner::THE_CPU_LEVEL`]).
-    pub fn read_before(slot: &Option<Level>) -> Result<&Level, Stop> {
-        bench_runner::read_before(slot, bench_runner::THE_CPU_LEVEL)
-    }
-
     /// Reads the level with the toolchain of the repository at `root`: the machine's by
     /// `bench_runner::machine_cpu`; a level given by [`CPU_SETTING`], by `CpuLevel::named`, the
     /// one read of a level a bench names: refused when `rustc` does not know it or when it is
@@ -625,7 +619,7 @@ pub fn summary(values: &mut [f64]) -> Value {
         "q3": q3,
         "iqr": q3 - q1,
         "p99": quantile(values, bench_runner::P99),
-        "p999": quantile(values, 0.999),
+        "p999": quantile(values, bench_runner::P999),
         "max": values[values.len() - 1],
         "mean": mean(values),
     })

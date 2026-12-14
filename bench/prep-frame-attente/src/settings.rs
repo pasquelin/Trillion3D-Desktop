@@ -187,12 +187,9 @@ fn classes_need_part_a(parts: &[&str], conductor_classes: &[&str]) -> Result<(),
     Ok(())
 }
 
-/// The threads the machine runs at once.
+/// The threads the machine runs at once ([`bench_runner::pair::units`]), one when unread.
 pub fn available_parallelism() -> u64 {
-    std::thread::available_parallelism()
-        .ok()
-        .and_then(|n| u64::try_from(usize::from(n)).ok())
-        .unwrap_or(1)
+    bench_runner::pair::units().unwrap_or(1)
 }
 
 /// The performance cores, as the system gives them; `None` on a machine with one kind of core

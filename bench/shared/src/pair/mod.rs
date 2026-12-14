@@ -379,7 +379,7 @@ impl Pair {
 
     /// The CPU level of the machine, read by [`Pair::build`].
     pub(crate) fn cpu(&self) -> Result<&CpuLevel, Stop> {
-        crate::cpu_level_read_before(&self.cpu)
+        crate::read_before(&self.cpu, crate::THE_CPU_LEVEL)
     }
 
     /// The environment of the builds, as a result writes it, read once before the lock: refused

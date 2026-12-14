@@ -691,16 +691,14 @@ impl Bench for PrepReglagesFormats {
         std::fs::create_dir_all(&loads).map_err(bench_runner::failed_on(&loads))?;
         let printed = bench_runner::printed_json(
             PROGRAM,
-            Command::new(work_program(root, &VARIANTS[0]))
-                .args([
-                    bench_runner::PART_OPTION,
-                    "loads",
-                    bench_runner::PARAMS,
-                    &self.params()?.work_settings(1, 0),
-                ])
-                .arg("--folder")
-                .arg(&loads)
-                .args([bench_runner::OUTPUT_OPTION, "-"]),
+            bench_runner::add_part(
+                &mut Command::new(work_program(root, &VARIANTS[0])),
+                "loads",
+                &self.params()?.work_settings(1, 0),
+            )
+            .arg("--folder")
+            .arg(&loads)
+            .args([bench_runner::OUTPUT_OPTION, "-"]),
         )?;
         self.loads = printed["result"].clone();
         self.sizes = self.sizes(&loads)?;
@@ -720,17 +718,15 @@ impl Bench for PrepReglagesFormats {
                     variant.name
                 );
                 let output = context.raw.join(format!("{}-run{run}.json", variant.name));
-                let status = Command::new(work_program(&context.root, variant))
-                    .args([
-                        bench_runner::PART_OPTION,
-                        "measure",
-                        bench_runner::PARAMS,
-                        &p.work_settings(samples, run),
-                    ])
-                    .arg(bench_runner::OUTPUT_OPTION)
-                    .arg(&output)
-                    .status()
-                    .map_err(bench_runner::not_run(PROGRAM))?;
+                let status = bench_runner::add_part(
+                    &mut Command::new(work_program(&context.root, variant)),
+                    "measure",
+                    &p.work_settings(samples, run),
+                )
+                .arg(bench_runner::OUTPUT_OPTION)
+                .arg(&output)
+                .status()
+                .map_err(bench_runner::not_run(PROGRAM))?;
                 if !status.success() {
                     return Err(Stop::Failed(format!(
                         "the measured program, {}, failed ({status})",

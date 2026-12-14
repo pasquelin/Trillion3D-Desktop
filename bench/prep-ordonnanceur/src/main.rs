@@ -33,8 +33,8 @@ mod count;
 // The names of the runs of part A, one file for both.
 #[path = "../probe/src/mixes.rs"]
 mod mixes;
-// The percentiles of a summary, one file for both.
 mod params;
+// The percentiles of a summary, one file for both.
 #[path = "../probe/src/percentiles.rs"]
 mod percentiles;
 mod rules;

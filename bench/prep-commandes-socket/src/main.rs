@@ -289,7 +289,7 @@ impl Bench for PrepCommandesSocket {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = common::Level::read_before(&self.level)?;
+        let level = bench_runner::read_before(&self.level, bench_runner::THE_CPU_LEVEL)?;
         self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,

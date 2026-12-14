@@ -260,9 +260,10 @@ impl Stat {
     /// The statistic a summary holds ([`summary`] with its `clock_tick_ns`, or [`Stat::json`]);
     /// `None` without a median or an interquartile range.
     fn from_json(v: &Value) -> Option<Stat> {
+        let (median, iqr) = bench_runner::written_median_iqr(v)?;
         Some(Stat {
-            median: v["median"].as_f64()?,
-            iqr: v["iqr"].as_f64()?,
+            median,
+            iqr,
             tick: v["clock_tick_ns"].as_f64(),
         })
     }

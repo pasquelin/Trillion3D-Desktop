@@ -878,11 +878,10 @@ impl TimedProgram<'_> {
     }
 
     /// The command that launches the program built under `root` on its part `part`, given
-    /// `params` ([`PART_OPTION`], [`PARAMS`]): the one writing of a launch of a part; the caller
-    /// adds what else it gives.
+    /// `params` ([`add_part`]); the caller adds what else it gives.
     pub fn part_command(&self, root: &Path, part: &str, params: &Value) -> Command {
         let mut command = Command::new(self.program_path(root));
-        command.args([PART_OPTION, part, PARAMS, &params.to_string()]);
+        add_part(&mut command, part, &params.to_string());
         command
     }
 
@@ -927,7 +926,7 @@ impl TimedBuild {
 
     /// The CPU level of the build, read by [`build_at_machine_level`](Self::build_at_machine_level).
     pub fn cpu_level(&self) -> Result<&CpuLevel, Stop> {
-        cpu_level_read_before(&self.cpu)
+        read_before(&self.cpu, THE_CPU_LEVEL)
     }
 
     /// The result of a bench of one timed program: what its build was (`toolchain`,
@@ -3409,17 +3408,19 @@ pub fn read_before<'a, T>(slot: &'a Option<T>, what: &str) -> Result<&'a T, Stop
     slot.as_ref().ok_or_else(|| not_read_before(what))
 }
 
+/// Adds to `command` its part `part` and the settings `params` it is given ([`PART_OPTION`],
+/// [`PARAMS`]): the one writing of a launch of a part of a measured program, whatever launches
+/// it; the caller adds what else it gives.
+pub fn add_part<'c>(command: &'c mut Command, part: &str, params: &str) -> &'c mut Command {
+    command.args([PART_OPTION, part, PARAMS, params])
+}
+
 /// What names the settings of a bench, which [`Bench::settings`] read, in the refusal of
 /// [`read_before`]: the one name of them for every bench.
 pub const THE_SETTINGS: &str = "the settings";
 /// What names the CPU level of a build in the refusal of [`read_before`]: the one name of it for
 /// every bench.
 pub const THE_CPU_LEVEL: &str = "the CPU level";
-
-/// The CPU level of a build, which the build read: [`read_before`] for every bench.
-pub fn cpu_level_read_before(slot: &Option<CpuLevel>) -> Result<&CpuLevel, Stop> {
-    read_before(slot, THE_CPU_LEVEL)
-}
 
 /// The refusal of a name of the kind `kind` (a part, a mode, a shape…) that is none of those
 /// known: `unknown <kind> '<name>'`, the one writing of it for the benches and their measured
@@ -4128,13 +4129,15 @@ pub fn derived_or_whole(name: &str) -> Result<Option<u64>, Stop> {
 /// Fixed (math): the quantile of the median, the 50th percentile ([`quantile`]).
 pub const MEDIAN: f64 = 0.5;
 /// Fixed (math): the quantile of the lower quartile.
-pub(crate) const LOWER_QUARTILE: f64 = 0.25;
+pub const LOWER_QUARTILE: f64 = 0.25;
 /// Fixed (math): the quantile of the upper quartile.
-pub(crate) const UPPER_QUARTILE: f64 = 0.75;
+pub const UPPER_QUARTILE: f64 = 0.75;
 /// Fixed (math): the quantile of the 95th percentile.
 pub const P95: f64 = 0.95;
 /// Fixed (math): the quantile of the 99th percentile.
 pub const P99: f64 = 0.99;
+/// Fixed (math): the quantile of the 99.9th percentile.
+pub const P999: f64 = 0.999;
 
 /// The first quartile, the median and the third quartile of `sorted` values ([`quantile`]), in
 /// that order: the one reading of the three for every summary of the benches.

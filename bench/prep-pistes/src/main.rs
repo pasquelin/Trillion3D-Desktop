@@ -260,14 +260,8 @@ impl PrepPistes {
             Some(Wasm::Blocked(missing)) => Ok(wasm_blocked_written(missing, s)),
             Some(Wasm::Built { program, compiled }) => {
                 let mut runner = under_runner(s, program);
-                runner.args([
-                    bench_runner::PART_OPTION,
-                    "evaluate",
-                    bench_runner::PARAMS,
-                    &s.evaluate().to_string(),
-                    bench_runner::OUTPUT_OPTION,
-                    "-",
-                ]);
+                bench_runner::add_part(&mut runner, "evaluate", &s.evaluate().to_string())
+                    .args([bench_runner::OUTPUT_OPTION, "-"]);
                 let mut read =
                     bench_runner::printed_json("the part evaluate under the runner", &mut runner)?;
                 let raw = context.raw.join("wasm-evaluate.json");

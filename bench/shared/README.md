@@ -651,7 +651,8 @@ amendement 52) :
   `Frame` d'un banc à deux bâtis, `timed_build!` de `prep-commandes-common` pour ses builds et le
   dossier du build WebAssembly de `prep-pistes` ; un programme mesuré se nomme par
   `env!("CARGO_PKG_NAME")`. `TimedProgram::part_command(racine, partie, réglages)` lance une
-  partie du programme bâti. `preparatory_cpu_level!` écrit `PREPARATORY_CPU_LEVEL` en texte, pour
+  partie du programme bâti ; `add_part(commande, partie, réglages)` ajoute la partie et ses
+  réglages à toute autre commande (une variante, un programme sous un lanceur). `preparatory_cpu_level!` écrit `PREPARATORY_CPU_LEVEL` en texte, pour
   un nom de variante qui en est tiré (`prep-maths`).
 - **Les règles des échantillons** : `least_in(essai, mesure)` (un dans un essai, `mesure` sinon :
   le seul choix entre les deux), `least_samples(essai)` (dix dans une mesure : médiane et
@@ -666,11 +667,11 @@ amendement 52) :
   `PREPARATORY_CPU_LEVEL` (le niveau que nomment les demandes des bancs préparatoires),
   `GAME_RELEASE`, `PINNED_DEV`, `REPOSITORY_CARGO_CONFIG`, `WORD_BYTES` (le mot des bancs de
   `t3dd_gpu`, que `bench/timed-gpu` tient égal à `FILL_ALIGN` de `t3dd_gpu` dès sa
-  compilation), `MEDIAN`, `P95`, `P99`, `WHOLE_PERCENT`, `SECONDS_PER_DAY`, `SECONDS_PER_HOUR`,
+  compilation), `MEDIAN`, `LOWER_QUARTILE`, `UPPER_QUARTILE`, `P95`, `P99`, `P999`, `WHOLE_PERCENT`, `SECONDS_PER_DAY`, `SECONDS_PER_HOUR`,
   `SECONDS_PER_MINUTE` ; `case_not_measured(cas, pourquoi)` et `machine_blocked_here(machine,
   pourquoi)` (ce que le design nomme et que ce lancement ne mesure pas).
 - **Les refus** : `unknown(sorte, nom)` et `unknown_among(sorte, nom, connus)` (« unknown part
-  'x'; known: … »), `read_before(case, THE_SETTINGS)` et `cpu_level_read_before`,
+  'x'; known: … »), `read_before(case, THE_SETTINGS)` et `read_before(niveau, THE_CPU_LEVEL)`,
   `not_run(programme)` (un programme qui ne se lance pas), `failed_on(fichier)` partout, et
   `io_failed_on(fichier)` pour ce qui répond par des mots (un programme mesuré),
   `clock_step_or_refusal(changements)` (le pas de l'horloge, refusé sans changement demandé).
