@@ -14,13 +14,19 @@ const SECOND: u64 = 0x94D0_49BB_1331_11EB;
 /// Fixed (math): the shifts of the finaliser of SplitMix64.
 const SHIFTS: [u32; 3] = [30, 27, 31];
 
+/// The finaliser of SplitMix64 alone: `value` mixed, without the increment of a step. What a
+/// format that fixed these bits mixes by (the shards of a scene).
+#[must_use]
+pub const fn finalize(value: u64) -> u64 {
+    let value = (value ^ (value >> SHIFTS[0])).wrapping_mul(FIRST);
+    let value = (value ^ (value >> SHIFTS[1])).wrapping_mul(SECOND);
+    value ^ (value >> SHIFTS[2])
+}
+
 /// One step of SplitMix64 from `value`: `value` advanced by its increment, then finalised.
 #[must_use]
 pub const fn split_mix(value: u64) -> u64 {
-    let mut value = value.wrapping_add(GAMMA);
-    value = (value ^ (value >> SHIFTS[0])).wrapping_mul(FIRST);
-    value = (value ^ (value >> SHIFTS[1])).wrapping_mul(SECOND);
-    value ^ (value >> SHIFTS[2])
+    finalize(value.wrapping_add(GAMMA))
 }
 
 /// Mixes `value` into `state`: one step of SplitMix64 from their sum.
@@ -31,13 +37,15 @@ pub const fn mix_into(state: u64, value: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{mix_into, split_mix};
+    use super::{finalize, mix_into, split_mix};
 
     /// The first output of SplitMix64 from the seed 0, as its authors publish it: the mixer is
     /// the one named. Fault seen failing: a shift of the finaliser changed.
     #[test]
     fn split_mix_is_the_published_one() {
         assert_eq!(split_mix(0), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(finalize(0), 0, "the finaliser keeps zero");
+        assert_eq!(split_mix(0), finalize(0x9E37_79B9_7F4A_7C15));
         assert_ne!(mix_into(1, 2), mix_into(2, 2));
     }
 }

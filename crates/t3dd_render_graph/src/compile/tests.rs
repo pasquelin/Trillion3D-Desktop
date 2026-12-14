@@ -539,13 +539,9 @@ struct Draws(u64);
 impl Draws {
     /// The next number under `bound`.
     fn below(&mut self, bound: u32) -> u32 {
-        // SplitMix64, the mixer of the generators of the engine's tests.
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut mixed = self.0;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        mixed ^= mixed >> 31;
-        u32::try_from(mixed % u64::from(bound.max(1))).unwrap_or(0)
+        // The one mixer of the foundation (SplitMix64), each draw mixing the one before.
+        self.0 = t3dd_base::mix::split_mix(self.0);
+        u32::try_from(self.0 % u64::from(bound.max(1))).unwrap_or(0)
     }
 }
 

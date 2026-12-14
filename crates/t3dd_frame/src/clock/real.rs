@@ -188,14 +188,12 @@ mod tests {
                 same(unit, span);
             }
         }
-        // A sweep from a fixed seed (splitmix64): spans of every width, speeds of every size.
+        // A sweep from a fixed seed, by the one mixer of the foundation (SplitMix64): spans of
+        // every width, speeds of every size.
         let mut state = 0x005E_ED0F_C10C_u64;
         let mut draw = || {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
+            state = t3dd_base::mix::split_mix(state);
+            state
         };
         for _ in 0..100_000 {
             let span = draw() >> (draw() % 64);
