@@ -396,18 +396,68 @@ takes at most `frame.consumers.max_channels` channels (8 by default); past them,
 is refused (`frame.consumers_full`, `frame.channels_full`).
 
 **Channels.** A module declares each channel it publishes beside the transforms once, by the
-registry of the channels (`OutputBoard::channels`, `ChannelRegistry::declare`, with its module
-name, which `frame.channel.list` shows): a name and the
-type of its values give a rank. The same name and type give the same rank again, so a module that
-starts again finds its channels; the same name with another type is refused
-(`frame.channel_type_mismatch`); past `frame.channels.max` ranks (64 by default), a channel is
-refused (`frame.channels_full`). A system of a module that writes a channel at each step, and
-the values of the last step in `frame.channel.list`, are not written yet.
+registry of the channels (`OutputBoard::channels`, with its module name, which
+`frame.channel.list` shows): a name and the type of its values give a rank. The same name and type
+give the same rank again, so a module that starts again finds its channels; the same name with
+another type is refused (`frame.channel_type_mismatch`); past `frame.channels.max` ranks (64 by
+default), a channel is refused (`frame.channels_full`). A module names a channel by a type of its
+own (`ChannelValue`) and declares it by `ChannelRegistry::declare_value`: its point of service
+(for its consumer) and the systems that write it then find the same rank, whichever declares
+first.
+
+### Writing a channel
+
+A module writes a channel from a system of the phase `publish`, through the parameter
+`ChannelOut`. The steps of each track then hand what it wrote to the consumers that want the
+channel, without a copy.
+
+- **The channel is a type.** `ChannelValue` gives its name, the memory account of its lanes, the
+  type of its values (plain data), and the **shape** of what a system writes in it: at most
+  `MOST_PER_ROW` values for each row it walks, `PER_REMOVAL` values for each removal, and `HEAD`
+  values for the head of each step (where the system says, for instance, that the step is a
+  complete publication). The room is reserved on that shape: nothing grows while the system
+  writes.
+- **After its query.** `ChannelOut` comes after the query whose blocks the system walks: it holds
+  one **case per block** of that query, reserved before the step for the rows of a block of that
+  archetype. The system writes each run of rows the walk gives into the case of its block,
+  `fill(view.block(), |fill| …)` (or `push(view.block(), value)` for one value); a block given in
+  several runs fills one case. The cases are handed over in the order of the blocks: the values
+  come in the order of the rows, whatever the number of workers.
+- **The head case.** `head(|fill| …)` writes the head of the step and the removals
+  (`ChannelOut::removals`, the entities destroyed or their components removed since the last
+  publication). It is taken by the task that starts at the first block. The system is called once
+  even when its query has no block left (a world that emptied), so that the head always goes.
+- **Two families of lanes.** In each slot a channel keeps its head lanes apart from the lanes of
+  its blocks: a consumer reads, for each step, `TakenSlot::channel(channel, step)`, the head lanes
+  first (`head`), then the lanes of the blocks in their order (`blocks`); `values()` walks them
+  all. A burst of removals never swells the lanes of the blocks.
+- **Since when.** `PublishSince` says since when the system publishes: `since()` is `None` for a
+  **complete publication** — every row, which the system says in its head, even when there is no
+  row — and `Some(version)` for the changes after that version, which its queries already read.
+  A complete publication comes at the first step, when a consumer is added, when a display that
+  skipped slots needs them again, and after a gap of the structure log.
+- **Only when it can be handed.** The system runs only at a step that has a slot to hand its
+  values to (and, for a track that publishes only the last step of each lot, at that step), and
+  only when something it reads changed, a removal happened, or a round must be written again.
+  Rounds never lost: a step that failed after the system ran is written again at the next one.
+- **A value past the room.** A system that writes more than its shape loses the values past the
+  room of its case: they are counted, the loss is said once per run of losses in the journal by
+  the loop between two cycles, and the next step is a complete publication, in cases grown by
+  what they missed. Nothing is ever approximated.
+- **Rules.** `ChannelOut` and `PublishSince` are refused outside the phase `publish`, in a family,
+  in a system that changes the structure, and `ChannelOut` before the query that gives its blocks;
+  each refusal says what to change; no exclusive system runs in the phase `publish`, where it
+  would change the world at once (`frame.structure_in_publish`). A graph without the board of the outputs
+  (`StepTemplate::with_channels`), or for a world that publishes nothing, builds them at rest:
+  the system never runs, and the journal says it once (`frame.channel_out_idle`).
+
+The memory follows the world: the cases hold the rows of the query rounded to the block, the head
+case the removals of a step, and the trim of the point of service gives back the room of a burst.
 
 | Command | What it tells |
 |---------|---------------|
 | `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds (counted again at the image of its stage after each listing, so that no image pays for a count nobody reads), and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled, the state of each lease that waits (`waiting`: its case, the stage and the generation it names, and `waiting`, `added_unread`, `refused_unread` with its code, or `cancelled`), the packages thrown because a consumer panicked in its call (`packages_thrown`) and those calls (`consumer_panics`). A stage named that does not exist gives `frame.unknown_output` |
-| `frame.channel.list` | each channel of the registry: its rank, its name, the type of its values, the module that declared it, the consumers that take it, and whether none does (what its module writes is then thrown when its slot is free again) |
+| `frame.channel.list` | each channel of the registry: its rank, its name, the type of its values, the module that declared it, the consumers that take it, and whether none does (what its module writes is then thrown when its slot is free again); the values it received at the last step that wrote it (`values_last_step`), the values its writers lost (`values_lost`, each repaired by a complete publication), the reserves of their cases (`cases_grown`), and the times they ran again (`rounds_redone`) |
 
 Each consumer inscribed emits `frame.consumer_added {output, consumer, generation}`; each that
 leaves `frame.consumer_removed {output, consumer, generation, cause}`, its cause
@@ -622,3 +672,4 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.consumers_full` | the stage holds `frame.consumers.max_per_stage` consumers already, every place of a consumer is held, or the reserve is made for more slots an image takes than `frame.tracks.limit` or more images in flight than a reserve holds (64): the inscription is refused |
 | `frame.channels_full` | every rank of the registry of the channels is taken (`frame.channels.max`), or a consumer wants more channels than `frame.consumers.max_channels`, or a channel its reserve was not made for |
 | `frame.channel_type_mismatch` | a channel declared again under its name with another type, or the lanes a consumer gives for a channel not of the type it is declared with, or a reserve made for other channels than the consumer wants (the order does not count) |
+| `frame.structure_in_publish` | a system of the phase `publish` is exclusive, and would change the world at once under the systems of publication: the graph of the step is refused at its assembly; declare the system in `simulate` or `react`, or give it a deferred writer (its deferred changes wait for the next point of application) |

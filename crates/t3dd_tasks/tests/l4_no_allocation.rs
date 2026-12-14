@@ -141,6 +141,7 @@ fn marked(_ctx: &TaskContext<'_>) {
 const WAITED_UNBLOCKING: JobTraits = JobTraits {
     priority: JobPriority::Interactive,
     blocking: false,
+    indivisible: false,
 };
 
 /// The third phase: rounds of warm-up then counted, jobs per round of each kind (blocking, not
@@ -372,11 +373,14 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
             } else {
                 JobPriority::Normal
             };
+            // The second job of each round is indivisible: its steps go to their own shelf
+            // (`core.md` amendment 88), which allocates nothing more.
             handles.push(spawner.spawn_job(
                 job,
                 JobTraits {
                     priority,
                     blocking: false,
+                    indivisible: at == 1,
                 },
             )?);
         }

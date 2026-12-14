@@ -2,7 +2,8 @@
 //! quantiles (none for an empty series, written `null`), the noise rule of DEC-103 and the step
 //! of the clock it reads are bench/shared's.
 
-use bench_runner::{SplitMix64, quantile};
+use crate::fields;
+use bench_runner::{SplitMix64, quartiles};
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -18,16 +19,16 @@ pub fn nanos(start: Instant) -> u64 {
 pub fn series(samples: &[f64]) -> Value {
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let q = |p| quantile(&sorted, p);
+    let (q1, median, q3) = quartiles(&sorted);
     json!({
         "count": sorted.len(),
-        "median": q(0.5),
-        "q1": q(0.25),
-        "q3": q(0.75),
-        "iqr": q(0.75) - q(0.25),
+        "median": median,
+        "q1": q1,
+        "q3": q3,
+        "iqr": q3 - q1,
         "min": sorted.first().copied().unwrap_or(f64::NAN),
         "max": sorted.last().copied().unwrap_or(f64::NAN),
-        "samples": samples,
+        fields::SAMPLES: samples,
     })
 }
 

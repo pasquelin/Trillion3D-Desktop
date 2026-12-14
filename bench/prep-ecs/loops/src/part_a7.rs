@@ -17,6 +17,7 @@
 use crate::class::Tally;
 use crate::components::{Position, Velocity};
 use crate::data::Population;
+use crate::fields;
 use crate::kernel::{Case, GroupFields, Kernel};
 use crate::part_a::{
     BevyIntegrate, bevy_position, bevy_state, integrate_kernel, pass_kernel, t1_position,
@@ -133,12 +134,12 @@ pub fn cases(
     let rows_per_batch = layout.rows_per_chunk.unwrap_or(n).min(n).max(1);
     let rows_per_thread = n.div_ceil(rows_per_batch).div_ceil(threads).max(1) * rows_per_batch;
     let group = GroupFields {
-        part: "A",
-        op: "A7",
+        part: fields::A,
+        op: fields::A7,
         n,
         config: json!({
             "shape": Shape::Moving.name(),
-            "threads": threads,
+            fields::THREADS: threads,
             "chunk_layout": layout.json(),
             "hecs_rows_per_batch": rows_per_thread,
         }),
@@ -160,7 +161,7 @@ pub fn cases(
     let classes = scope_classes();
     let posing = Arc::clone(&classes);
     case(
-        "t0",
+        fields::T0,
         "scope",
         "reference loop: the two Vecs cut into one contiguous part per thread, `std::thread::scope` (the last part on the calling thread)",
         integrate_kernel(
@@ -189,7 +190,7 @@ pub fn cases(
     let classes = scope_classes();
     let posing = Arc::clone(&classes);
     case(
-        "t1",
+        fields::T1,
         "scope",
         "reference loop: the chunks of the column cut into one contiguous range per thread, `std::thread::scope` (the last range on the calling thread), each chunk marked at once",
         integrate_kernel(
@@ -232,12 +233,11 @@ pub fn cases(
 
     let (w, handles) = worlds::t1(pop, Shape::Moving, rule)?;
     let archetypes = w.matching(t1::bit(t1::POSITION) | t1::bit(t1::VELOCITY));
-    let s = SegmentedWorld::from_world(w, rule.segment_blocks)
-        .ok_or("the witness T1 could not be arranged by segments")?;
+    let s = SegmentedWorld::of_the_witness(w, rule.segment_blocks)?;
     let classes = scope_classes();
     let posing = Arc::clone(&classes);
     case(
-        "t1",
+        fields::T1,
         "scope-segmented",
         "reference loop: the chunks of the column side by side in segments (second round, correction 2), cut into one contiguous range of chunks per thread as `scope` cuts them (a range is the end of a segment, whole segments, the start of the next, cut by `split_at_mut`), the velocities cut at the same places and walked with them, `std::thread::scope` (the last range on the calling thread), each chunk marked at once",
         integrate_kernel(
@@ -314,9 +314,9 @@ pub fn cases(
             )
         };
         case(
-            "t1b",
+            fields::T1B,
             if borrows_only {
-                "workers-borrows-only"
+                fields::WORKERS_BORROWS_ONLY
             } else {
                 "workers"
             },
@@ -335,7 +335,7 @@ pub fn cases(
         let classes = scope_classes();
         let posing = Arc::clone(&classes);
         case(
-            "hecs",
+            fields::HECS,
             "iter-batched-scope",
             "its query on `&World` cut by `iter_batched` into one batch per thread (whole T1 chunks of rows), each batch on a thread made in `std::thread::scope`, the last on the calling thread",
             integrate_kernel(
@@ -372,7 +372,7 @@ pub fn cases(
             .thread_name("prep-ecs-hecs-pool".to_owned())
             .build();
         case(
-            "hecs",
+            fields::HECS,
             "iter-batched-pool",
             "its query on `&World` cut by `iter_batched` into one batch per thread (whole T1 chunks of rows), each batch a task on a pool of persistent threads of its own (`bevy_tasks::TaskPool` sized to the threads, not that of bevy_ecs: the form of the switch on workers)",
             integrate_kernel(
@@ -398,7 +398,7 @@ pub fn cases(
 
     for contiguous in [false, true] {
         case(
-            "bevy_ecs",
+            fields::BEVY_ECS,
             if contiguous {
                 "contiguous-par-iter"
             } else {
@@ -439,8 +439,8 @@ pub fn cases(
     let classes = scope_classes();
     let posing = Arc::clone(&classes);
     case(
-        "overhead",
-        "scope-empty",
+        fields::OVERHEAD,
+        fields::SCOPE_EMPTY,
         "`std::thread::scope` making the k − 1 threads of a pass, each posing the class and doing nothing else: what the scoped forms pay per pass besides the loop",
         pass_kernel((), n, move |_, _| {
             scoped(0..threads, Some(&posing), |_| {});
@@ -449,8 +449,8 @@ pub fn cases(
         Some(&classes),
     );
     case(
-        "overhead",
-        "scope-empty-unposed",
+        fields::OVERHEAD,
+        fields::SCOPE_EMPTY_UNPOSED,
         "`scope-empty` less the pose: the same k − 1 threads of a pass, doing nothing, the class not posed; what `scope-empty` costs more is the pose",
         pass_kernel((), n, move |_, _| {
             scoped(0..threads, None, |_| {});
@@ -467,8 +467,8 @@ pub fn cases(
         let pool = Pool::new(threads, Some(Arc::clone(&classes)))?;
         let task: Arc<dyn Task> = Arc::new(Nothing);
         case(
-            "overhead",
-            "workers-empty",
+            fields::OVERHEAD,
+            fields::WORKERS_EMPTY,
             "a dispatch to the persistent workers, each doing nothing: what T1-B pays per pass besides its borrows and its loop",
             pass_kernel((pool, task), n, |s, _| s.0.run(&s.1)),
             Some(&classes),

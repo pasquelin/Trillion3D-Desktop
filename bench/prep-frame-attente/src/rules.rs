@@ -3,12 +3,21 @@
 //! demand's, not settings: changing one would change the question. The bench gives the figures
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
+use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
+use crate::fields;
 use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, NANOS_PER_MILLI, NANOS_PER_SECOND, ONE_STEP_FACTOR, noise_gap,
     noise_gap_of_means, noise_iqrs, noise_rule_text_with_the_clock,
 };
 use serde_json::{Value, json};
+
+/// The rule of the latency of B1, as its verdict writes it: p99 at most 50 µs.
+const LATENCY_HELD: &str = "latency_p99_at_most_50_us";
+/// The gate of B1 on the cost of a wake of a sleeping thread (1 µs at most), as published.
+const COST_ASLEEP_HELD: &str = "cost_asleep_at_most_1_us";
+/// The gate of B1 on the cost of a wake of a thread awake (50 ns at most), as published.
+const COST_AWAKE_HELD: &str = "cost_awake_at_most_50_ns";
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
 const WINDOW_NS: (u64, u64) = (1_000_000, 33_333_334);
@@ -58,7 +67,7 @@ fn f(v: &Value) -> Option<f64> {
 
 /// The series of one launch of the timed program.
 fn launch_series(launch: &Value) -> Vec<&Value> {
-    launch["result"]["series"]
+    launch["result"][fields::SERIES]
         .as_array()
         .into_iter()
         .flatten()
@@ -69,7 +78,7 @@ fn launch_series(launch: &Value) -> Vec<&Value> {
 fn a_series(a: &[Value]) -> Vec<(&str, &Value)> {
     a.iter()
         .flat_map(|launch| {
-            let load = launch["result"]["load"].as_str().unwrap_or("");
+            let load = launch["result"][fields::LOAD].as_str().unwrap_or("");
             launch_series(launch).into_iter().map(move |s| (load, s))
         })
         .collect()
@@ -77,7 +86,9 @@ fn a_series(a: &[Value]) -> Vec<(&str, &Value)> {
 
 /// The deadline of a series in ns: the relative deadline, or the step of a grid.
 fn deadline_ns(s: &Value) -> Option<u64> {
-    s["deadline_ns"].as_u64().or_else(|| s["step_ns"].as_u64())
+    s[fields::DEADLINE_NS]
+        .as_u64()
+        .or_else(|| s[fields::STEP_NS].as_u64())
 }
 
 fn in_window(s: &Value) -> bool {
@@ -88,10 +99,10 @@ fn in_window(s: &Value) -> bool {
 fn worst<'a>(series: &[(&'a str, &'a Value)], key: &str) -> Value {
     series
         .iter()
-        .filter_map(|(load, s)| f(&s["lateness_ns"][key]).map(|v| (v, load, s)))
+        .filter_map(|(load, s)| f(&s[fields::LATENESS_NS][key]).map(|v| (v, load, s)))
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map_or(Value::Null, |(v, load, s)| {
-            json!({ "ns": v, "load": load, "kind": s["kind"], "deadline_ns": deadline_ns(s) })
+            json!({ "ns": v, fields::LOAD: load, fields::KIND: s[fields::KIND], fields::DEADLINE_NS: deadline_ns(s) })
         })
 }
 
@@ -112,18 +123,24 @@ fn all_known(items: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
 fn missing(all: &[(&str, &Value)], form: &str) -> Vec<Value> {
     let has = |load: &str, test: &dyn Fn(&Value) -> bool| {
         all.iter()
-            .any(|(l, s)| *l == load && s["form"] == form && test(s))
+            .any(|(l, s)| *l == load && s[fields::FORM] == form && test(s))
     };
     let mut out = Vec::new();
     for load in Q_W1_LOADS {
         for d in RULE_RELATIVE_NS {
-            if !has(load, &|s| s["kind"] == "relative" && s["deadline_ns"] == d) {
-                out.push(json!({ "load": load, "kind": "relative", "deadline_ns": d }));
+            if !has(load, &|s| {
+                s[fields::KIND] == fields::RELATIVE && s[fields::DEADLINE_NS] == d
+            }) {
+                out.push(json!({ fields::LOAD: load, fields::KIND: fields::RELATIVE, fields::DEADLINE_NS: d }));
             }
         }
         for hz in RULE_GRID_HZ {
-            if !has(load, &|s| s["kind"] == "grid" && s["grid_hz"] == hz) {
-                out.push(json!({ "load": load, "kind": "grid", "grid_hz": hz }));
+            if !has(load, &|s| {
+                s[fields::KIND] == fields::GRID && s[fields::GRID_HZ] == hz
+            }) {
+                out.push(
+                    json!({ fields::LOAD: load, fields::KIND: fields::GRID, fields::GRID_HZ: hz }),
+                );
             }
         }
     }
@@ -133,10 +150,12 @@ fn missing(all: &[(&str, &Value)], form: &str) -> Vec<Value> {
 /// The drift of a grid against the rule: only growing delays are an accumulation; unknown when
 /// the grid has no verdict.
 fn no_accumulation(s: &Value) -> Option<bool> {
-    if s["kind"] != "grid" {
+    if s[fields::KIND] != fields::GRID {
         return Some(true);
     }
-    s["drift"]["verdict"].as_str().map(|v| v != "delays grow")
+    s[fields::DRIFT][fields::VERDICT]
+        .as_str()
+        .map(|v| v != DELAYS_GROW)
 }
 
 fn q_w1(s: &Settings, a: &[Value]) -> Value {
@@ -148,21 +167,22 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
         .collect();
     let of = |form: &str| -> Vec<(&str, &Value)> {
         read.iter()
-            .filter(|(_, s)| s["form"] == form)
+            .filter(|(_, s)| s[fields::FORM] == form)
             .copied()
             .collect()
     };
-    let at_most = |s: &Value, key: &str, limit: f64| f(&s["lateness_ns"][key]).map(|v| v <= limit);
-    let w1 = of("W1");
-    let w1_missing = missing(&all, "W1");
+    let at_most =
+        |s: &Value, key: &str, limit: f64| f(&s[fields::LATENESS_NS][key]).map(|v| v <= limit);
+    let w1 = of(fields::W1);
+    let w1_missing = missing(&all, fields::W1);
     // A load, a deadline or a grid missing, or a figure unknown (a 99.9th percentile under a
     // thousand waits, a grid with no drift verdict): not measured, unless a figure misses.
     let w1_holds = all_known(
         w1.iter()
             .flat_map(|(_, s)| {
                 [
-                    at_most(s, "p99", W1_P99_NS),
-                    at_most(s, "p99_9", W1_P99_9_NS),
+                    at_most(s, fields::P99, W1_P99_NS),
+                    at_most(s, fields::P99_9, W1_P99_9_NS),
                     no_accumulation(s),
                 ]
             })
@@ -170,14 +190,17 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
     );
     let grids_by = |verdict: Option<&str>| {
         w1.iter()
-            .filter(|(_, s)| s["kind"] == "grid" && s["drift"]["verdict"].as_str() == verdict)
+            .filter(|(_, s)| {
+                s[fields::KIND] == fields::GRID
+                    && s[fields::DRIFT][fields::VERDICT].as_str() == verdict
+            })
             .count()
     };
     let mut margins: Vec<(u64, String)> = read
         .iter()
-        .filter_map(|(_, s)| s["form"].as_str())
+        .filter_map(|(_, s)| s[fields::FORM].as_str())
         .filter_map(|id| {
-            id.strip_prefix("W3-")
+            id.strip_prefix(fields::W3)
                 .and_then(|m| m.parse().ok())
                 .map(|m| (m, id.to_owned()))
         })
@@ -192,7 +215,7 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             let p99_holds = all_known(
                 series
                     .iter()
-                    .map(|(_, s)| at_most(s, "p99", W3_P99_NS))
+                    .map(|(_, s)| at_most(s, fields::P99, W3_P99_NS))
                     .chain([lacks.is_empty().then_some(true)]),
             );
             // The grid at the step rate, on both loads; unknown when it was not run on one.
@@ -202,19 +225,19 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
                     all.iter()
                         .find(|(l, x)| {
                             l == load
-                                && x["form"] == id.as_str()
-                                && x["grid_hz"].as_u64() == Some(s.steps_per_second)
+                                && x[fields::FORM] == id.as_str()
+                                && x[fields::GRID_HZ].as_u64() == Some(s.steps_per_second)
                         })
-                        .and_then(|(_, x)| f(&x["cpu_share_of_a_core"]))
+                        .and_then(|(_, x)| f(&x[fields::CPU_SHARE_OF_A_CORE]))
                 })
                 .collect::<Option<Vec<f64>>>()
                 .and_then(|c| c.into_iter().reduce(f64::max));
             let cost_holds = cost_max.map(|c| c <= W3_CPU_SHARE);
             let holds = all_known([p99_holds, cost_holds]);
             let row = json!({
-                "form": id,
+                fields::FORM: id,
                 "margin_us": margin,
-                "worst_p99": worst(&series, "p99"),
+                "worst_p99": worst(&series, fields::P99),
                 "missing": lacks,
                 "p99_at_most_50_us": p99_holds,
                 "cpu_share_of_a_core_at_step_rate": cost_max,
@@ -238,7 +261,7 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
         .collect();
     let smallest: Option<Option<Value>> = match first_not_known_to_miss {
         _ if !not_run.is_empty() => None,
-        Some((Some(true), row)) => Some(Some(row["form"].clone())),
+        Some((Some(true), row)) => Some(Some(row[fields::FORM].clone())),
         Some(_) => None,
         None => (!w3.is_empty()).then_some(None),
     };
@@ -271,18 +294,18 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
     };
     json!({
         "rule": "W1 if, on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), and no accumulation on the grids; otherwise W3 with the smallest margin giving p99 <= 50 us, if its CPU cost at the step rate stays <= 2 % of a core; otherwise W1 all the same",
-        "deadlines_of_the_rule": { "relative_ns": RULE_RELATIVE_NS, "grid_hz": RULE_GRID_HZ },
+        "deadlines_of_the_rule": { "relative_ns": RULE_RELATIVE_NS, fields::GRID_HZ: RULE_GRID_HZ },
         "loads_read": Q_W1_LOADS
             .iter()
             .filter(|l| all.iter().any(|(load, _)| load == *l))
             .collect::<Vec<_>>(),
         "step_rate_hz": s.steps_per_second,
         "w1": {
-            "worst_p99": worst(&w1, "p99"),
-            "worst_p99_9": worst(&w1, "p99_9"),
+            "worst_p99": worst(&w1, fields::P99),
+            "worst_p99_9": worst(&w1, fields::P99_9),
             "missing": w1_missing,
-            "grids_with_growing_delays": grids_by(Some("delays grow")),
-            "grids_with_shrinking_delays": grids_by(Some("delays shrink")),
+            "grids_with_growing_delays": grids_by(Some(DELAYS_GROW)),
+            "grids_with_shrinking_delays": grids_by(Some(DELAYS_SHRINK)),
             "grids_with_no_drift_verdict": grids_by(None),
             "holds": w1_holds,
         },
@@ -297,17 +320,17 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
 fn q_w2(a: &[Value]) -> Value {
     let full: Vec<(&str, &Value)> = a_series(a)
         .into_iter()
-        .filter(|(load, s)| *load == "A-charge-12" && s["form"] == "W1")
+        .filter(|(load, s)| *load == "A-charge-12" && s[fields::FORM] == fields::W1)
         .collect();
     let over: Vec<Value> = full
         .iter()
-        .filter(|(_, s)| f(&s["lateness_ns"]["p99"]).is_some_and(|v| v > FULL_LOAD_P99_NS))
-        .map(|(_, s)| json!({ "kind": s["kind"], "deadline_ns": deadline_ns(s), "p99_ns": s["lateness_ns"]["p99"] }))
+        .filter(|(_, s)| f(&s[fields::LATENESS_NS][fields::P99]).is_some_and(|v| v > FULL_LOAD_P99_NS))
+        .map(|(_, s)| json!({ fields::KIND: s[fields::KIND], fields::DEADLINE_NS: deadline_ns(s), "p99_ns": s[fields::LATENESS_NS][fields::P99] }))
         .collect();
     json!({
         "rule": "published; past p99 > 1 ms, the design notes that the conductor asks for the highest service class",
         "measured": !full.is_empty(),
-        "worst_p99": worst(&full, "p99"),
+        "worst_p99": worst(&full, fields::P99),
         "series_past_1_ms": over,
     })
 }
@@ -315,13 +338,22 @@ fn q_w2(a: &[Value]) -> Value {
 /// The one corrected cost of a series of part B, read by Q-W3 and Q-W4: the mean of its
 /// cheapest calls less the same mean of the empty clock pairs.
 fn corrected_cost(s: &Value) -> Option<f64> {
-    f(&s["waker_cost_lowest_mean_less_clock_ns"])
+    f(&s[fields::WAKER_COST_LOWEST_MEAN])
+}
+
+/// The corrected cost of a series of part B ([`corrected_cost`]) and the interquartile range of
+/// its calls: the two figures Q-W3 and Q-W4 compare by the rule on means.
+fn corrected_cost_iqr(s: &Value) -> Option<(f64, f64)> {
+    Some((
+        corrected_cost(s)?,
+        f(&s[fields::WAKER_COST_NS][fields::IQR])?,
+    ))
 }
 
 /// The share of the calls the corrected cost keeps, as the notes of Q-W3 and Q-W4 write it: the
 /// share part B ran with, or "not measured" when part B did not run, as for the clock's tick.
 fn kept_share(b: &Value) -> String {
-    b["result"]["kept_percent"].as_u64().map_or_else(
+    b["result"][fields::KEPT_PERCENT].as_u64().map_or_else(
         || "share (kept_percent: not measured)".to_owned(),
         |k| format!("{k} %"),
     )
@@ -340,16 +372,20 @@ struct Gates {
 impl Gates {
     /// The gates of `wake` among `all`, the series of one launch of part B.
     fn of(all: &[&Value], wake: &str) -> Self {
-        let series: Vec<&Value> = all.iter().copied().filter(|s| s["wake"] == wake).collect();
+        let series: Vec<&Value> = all
+            .iter()
+            .copied()
+            .filter(|s| s[fields::WAKE] == wake)
+            .collect();
         let asleep: Vec<&Value> = series
             .iter()
             .copied()
-            .filter(|s| s["conductor"] == "asleep")
+            .filter(|s| s[fields::CONDUCTOR] == fields::ASLEEP)
             .collect();
         let awake: Vec<&Value> = series
             .iter()
             .copied()
-            .filter(|s| s["conductor"] == "awake")
+            .filter(|s| s[fields::CONDUCTOR] == fields::AWAKE)
             .collect();
         // A gate is read only on every figure of its series: one missing (`null`, a series with
         // no call), and the gate is not measured, never failed.
@@ -368,25 +404,29 @@ impl Gates {
             .filter(|&(w, c)| {
                 !series
                     .iter()
-                    .any(|s| s["waker"] == w && s["conductor"] == c)
+                    .any(|s| s[fields::WAKER] == w && s[fields::CONDUCTOR] == c)
             })
-            .map(|(w, c)| json!({ "waker": w, "conductor": c }))
+            .map(|(w, c)| json!({ fields::WAKER: w, fields::CONDUCTOR: c }))
             .collect();
         let figures = series
             .iter()
             .map(|s| {
                 json!({
-                    "waker": s["waker"], "conductor": s["conductor"],
-                    "latency_p99_ns": s["latency_ns"]["p99"],
-                    "waker_cost_mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
-                    "waker_cost_lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
+                    fields::WAKER: s[fields::WAKER], fields::CONDUCTOR: s[fields::CONDUCTOR],
+                    "latency_p99_ns": s[fields::LATENCY_NS][fields::P99],
+                    fields::WAKER_COST_MEAN: s[fields::WAKER_COST_MEAN],
+                    fields::WAKER_COST_LOWEST_MEAN: s[fields::WAKER_COST_LOWEST_MEAN],
                     // At or under zero, the call costs no more than an empty pair of clock reads.
                     "below_the_clock_resolution": corrected_cost(s).map(|c| c <= 0.0),
                 })
             })
             .collect();
         Gates {
-            latency: all_at_most(&asleep, &|s| f(&s["latency_ns"]["p99"]), B1_LATENCY_P99_NS),
+            latency: all_at_most(
+                &asleep,
+                &|s| f(&s[fields::LATENCY_NS][fields::P99]),
+                B1_LATENCY_P99_NS,
+            ),
             cost_asleep: all_at_most(&asleep, &corrected_cost, B1_COST_ASLEEP_NS),
             cost_awake: all_at_most(&awake, &corrected_cost, B1_COST_AWAKE_NS),
             lacks,
@@ -407,9 +447,9 @@ impl Gates {
         json!({
             "figures": self.figures,
             "missing": self.lacks,
-            "latency_p99_at_most_50_us": self.latency,
-            "cost_asleep_at_most_1_us": self.cost_asleep,
-            "cost_awake_at_most_50_ns": self.cost_awake,
+            LATENCY_HELD: self.latency,
+            COST_ASLEEP_HELD: self.cost_asleep,
+            COST_AWAKE_HELD: self.cost_awake,
             "holds": self.holds(),
         })
     }
@@ -418,7 +458,9 @@ impl Gates {
 /// The series of `wake` in the states of `like`, among `all`.
 fn same_states<'a>(all: &[&'a Value], wake: &str, like: &Value) -> Option<&'a Value> {
     all.iter().copied().find(|x| {
-        x["wake"] == wake && x["waker"] == like["waker"] && x["conductor"] == like["conductor"]
+        x[fields::WAKE] == wake
+            && x[fields::WAKER] == like[fields::WAKER]
+            && x[fields::CONDUCTOR] == like[fields::CONDUCTOR]
     })
 }
 
@@ -460,20 +502,21 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
         )
     };
     let gates = [
-        gate_missed("latency_p99_at_most_50_us", b1.latency, b1f.latency),
-        gate_missed("cost_asleep_at_most_1_us", b1.cost_asleep, b1f.cost_asleep),
-        gate_missed("cost_awake_at_most_50_ns", b1.cost_awake, b1f.cost_awake),
+        gate_missed(LATENCY_HELD, b1.latency, b1f.latency),
+        gate_missed(COST_ASLEEP_HELD, b1.cost_asleep, b1f.cost_asleep),
+        gate_missed(COST_AWAKE_HELD, b1.cost_awake, b1f.cost_awake),
     ];
-    let flags: Vec<&Value> = all.iter().copied().filter(|s| s["wake"] == "B1F").collect();
-    let per_round = |s: &Value| {
-        let read = &s["latency_p99_per_round"];
-        Some((f(&read["median"])?, f(&read["iqr"])?))
-    };
+    let flags: Vec<&Value> = all
+        .iter()
+        .copied()
+        .filter(|s| s[fields::WAKE] == fields::B1F)
+        .collect();
+    let per_round = |s: &Value| bench_runner::written_median_iqr(&s[fields::LATENCY_P99_PER_ROUND]);
     let latencies: Vec<(Value, Option<bool>)> = flags
         .iter()
-        .filter(|s| s["conductor"] == "asleep")
+        .filter(|s| s[fields::CONDUCTOR] == fields::ASLEEP)
         .map(|s| {
-            let one = same_states(all, "B1", s);
+            let one = same_states(all, fields::B1, s);
             let gap = match (one.and_then(per_round), per_round(s)) {
                 (Some(one), Some(flag)) => noise_gap(one, flag, tick),
                 _ => Gap::NotMeasured,
@@ -481,22 +524,22 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
             let stops = (gap != Gap::NotMeasured).then_some(gap == Gap::FirstLower);
             (
                 json!({
-                    "waker": s["waker"],
-                    "b1": one.map(|one| &one["latency_p99_per_round"]),
-                    "b1f": s["latency_p99_per_round"],
-                    "verdict": gap.words("B1 lower", "B1F lower"),
+                    fields::WAKER: s[fields::WAKER],
+                    "b1": one.map(|one| &one[fields::LATENCY_P99_PER_ROUND]),
+                    "b1f": s[fields::LATENCY_P99_PER_ROUND],
+                    fields::VERDICT: gap.words("B1 lower", "B1F lower"),
                     "stops": stops,
                 }),
                 stops,
             )
         })
         .collect();
-    let cost = |x: &Value| Some((corrected_cost(x)?, f(&x["waker_cost_ns"]["iqr"])?));
+    let cost = corrected_cost_iqr;
     let costs: Vec<(Value, Option<bool>)> = flags
         .iter()
         .map(|s| {
-            let one = same_states(all, "B1", s).and_then(cost);
-            let store = same_states(all, "B1F-store", s).and_then(cost);
+            let one = same_states(all, fields::B1, s).and_then(cost);
+            let store = same_states(all, fields::B1F_STORE, s).and_then(cost);
             // A write cheaper than the empty pair of clock reads costs nothing: it never lowers
             // what B1 alone explains.
             let explained = one
@@ -509,10 +552,10 @@ fn flag_stops(all: &[&Value], b1: &Gates, b1f: &Gates, tick: Option<f64>) -> Val
             let stops = (gap != Gap::NotMeasured).then_some(gap == Gap::FirstLower);
             (
                 json!({
-                    "waker": s["waker"], "conductor": s["conductor"],
+                    fields::WAKER: s[fields::WAKER], fields::CONDUCTOR: s[fields::CONDUCTOR],
                     "b1_and_store_lowest_mean_less_clock_ns": explained.map(|e| e.0),
-                    "b1f_lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
-                    "verdict": gap.words("B1F dearer than the write explains", "B1F cheaper"),
+                    "b1f_lowest_mean_less_clock_ns": s[fields::WAKER_COST_LOWEST_MEAN],
+                    fields::VERDICT: gap.words("B1F dearer than the write explains", "B1F cheaper"),
                     "stops": stops,
                 }),
                 stops,
@@ -551,26 +594,26 @@ fn cost_gap(explained: (f64, f64), flag: (f64, f64), tick: Option<f64>) -> Gap {
 /// the figures of B1F (`frame.md` amendment 32 point 3), the wake the engine waits on.
 fn q_w3(b: &Value) -> Value {
     let all = launch_series(b);
-    let tick = f(&b["result"]["clock_tick_ns"]);
+    let tick = f(&b["result"][fields::CLOCK_TICK_NS]);
     // The cost gates read the mean of the cheapest calls (`kept_percent`), less the clock pair
     // read the same way: a few calls a preemption stretches (a hundred of 50 us add 50 ns to a
     // mean of 10^5) would otherwise decide the 50 ns gate. The mean of every call is published
     // beside it.
-    let (kept_percent, share) = (&b["result"]["kept_percent"], kept_share(b));
-    let b1 = Gates::of(&all, "B1");
-    let flag_ran = all.iter().any(|s| s["wake"] == "B1F");
+    let (kept_percent, share) = (&b["result"][fields::KEPT_PERCENT], kept_share(b));
+    let b1 = Gates::of(&all, fields::B1);
+    let flag_ran = all.iter().any(|s| s[fields::WAKE] == fields::B1F);
     let (b1f, stops, holds, read_on) = if flag_ran {
-        let b1f = Gates::of(&all, "B1F");
+        let b1f = Gates::of(&all, fields::B1F);
         let stops = flag_stops(&all, &b1, &b1f, tick);
         let holds = b1f.holds();
-        (b1f.published(), stops, holds, "B1F")
+        (b1f.published(), stops, holds, fields::B1F)
     } else {
-        (Value::Null, Value::Null, b1.holds(), "B1")
+        (Value::Null, Value::Null, b1.holds(), fields::B1)
     };
     json!({
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure; once B1F (B1 on a flag, the engine's wait) ran, the rule is held or not by its figures, and its stops are read",
-        "cost_read_on": format!("the mean of the lowest {share} of the calls, less the same mean of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)"),
-        "kept_percent": kept_percent,
+        "cost_read_on": format!("the mean of the lowest {share} of the calls, less the same mean of the empty clock pairs ({lowest}); the mean of every call, less the clock, is published beside it ({mean})", lowest = fields::WAKER_COST_LOWEST_MEAN, mean = fields::WAKER_COST_MEAN),
+        fields::KEPT_PERCENT: kept_percent,
         "holds": holds,
         "holds_read_on": read_on,
         "b1": b1.published(),
@@ -595,47 +638,49 @@ fn means_verdict(b1: (f64, f64), other: (f64, f64)) -> &'static str {
 
 fn q_w4(b: &Value) -> Value {
     let all = launch_series(b);
-    let tick = f(&b["result"]["clock_tick_ns"]);
+    let tick = f(&b["result"][fields::CLOCK_TICK_NS]);
     let share = kept_share(b);
     let mut out = Vec::new();
     // Q-W4 reads wakes only: B1F-store, which wakes nothing and would be the cheapest series,
     // never enters its comparison.
     for s in all
         .iter()
-        .filter(|s| s["wake"] != "B1" && s["wake"] != "B1F-store")
+        .filter(|s| s[fields::WAKE] != fields::B1 && s[fields::WAKE] != fields::B1F_STORE)
     {
         let Some(b1) = all.iter().find(|x| {
-            x["wake"] == "B1" && x["waker"] == s["waker"] && x["conductor"] == s["conductor"]
+            x[fields::WAKE] == fields::B1
+                && x[fields::WAKER] == s[fields::WAKER]
+                && x[fields::CONDUCTOR] == s[fields::CONDUCTOR]
         }) else {
             continue;
         };
         // The one corrected cost of a series, the one Q-W3 reads: a preemption does not turn the
         // verdict.
-        let read = |x: &Value| Some((corrected_cost(x)?, f(&x["waker_cost_ns"]["iqr"])?));
+        let read = corrected_cost_iqr;
         let verdict = match (read(b1), read(s)) {
             (Some(one), Some(other)) => json!(means_verdict(one, other)),
             _ => Value::Null,
         };
         out.push(json!({
-            "wake": s["wake"], "waker": s["waker"], "conductor": s["conductor"],
-            "b1_lowest_mean_less_clock_ns": b1["waker_cost_lowest_mean_less_clock_ns"],
-            "lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
-            "b1_mean_less_clock_ns": b1["waker_cost_mean_less_clock_ns"],
-            "mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
-            "b1_median_ns": b1["waker_cost_ns"]["p50"], "median_ns": s["waker_cost_ns"]["p50"],
-            "b1_iqr_ns": b1["waker_cost_ns"]["iqr"], "iqr_ns": s["waker_cost_ns"]["iqr"],
+            fields::WAKE: s[fields::WAKE], fields::WAKER: s[fields::WAKER], fields::CONDUCTOR: s[fields::CONDUCTOR],
+            "b1_lowest_mean_less_clock_ns": b1[fields::WAKER_COST_LOWEST_MEAN],
+            "lowest_mean_less_clock_ns": s[fields::WAKER_COST_LOWEST_MEAN],
+            "b1_mean_less_clock_ns": b1[fields::WAKER_COST_MEAN],
+            "mean_less_clock_ns": s[fields::WAKER_COST_MEAN],
+            "b1_median_ns": b1[fields::WAKER_COST_NS][fields::P50], "median_ns": s[fields::WAKER_COST_NS][fields::P50],
+            "b1_iqr_ns": b1[fields::WAKER_COST_NS][fields::IQR], "iqr_ns": s[fields::WAKER_COST_NS][fields::IQR],
             "verdict_on_the_lowest_means": verdict,
         }));
     }
     // The tick of this run's clock, as part B measured it, not a figure of a given machine.
     let measured_tick = tick.map_or_else(
-        || "not measured".to_owned(),
+        || bench_runner::NOT_MEASURED.to_owned(),
         |t| format!("{t} ns as measured here"),
     );
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
         "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {share} of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, and only then: a mean falls between the ticks, true to a small share of one, and a gap under a tick is read; then 'in the noise' (DEC-103) when the means part by at most {iqrs} times the larger of the two interquartile ranges; otherwise the lower mean", iqrs = noise_iqrs()),
-        "clock_tick_ns": tick,
+        fields::CLOCK_TICK_NS: tick,
         "comparisons": out,
     })
 }
@@ -649,9 +694,9 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
         .iter()
         .map(|x| {
             (
-                x["period_ns"].as_u64().unwrap_or(0),
-                f(&x["sleeper"]["process_cpu_ns_per_second"]),
-                f(&x["top"]["context_switches_per_second"]),
+                x[fields::PERIOD_NS].as_u64().unwrap_or(0),
+                f(&x[fields::SLEEPER][fields::PROCESS_CPU_PER_SECOND]),
+                f(&x["top"][crate::CONTEXT_SWITCHES_PER_SECOND]),
                 f(&x["top"]["span_seconds"]),
             )
         })
@@ -676,9 +721,9 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
                 _ => Value::Null,
             };
             json!({
-                "period_ns": period,
-                "process_cpu_ns_per_second": cpu,
-                "context_switches_per_second": wakes,
+                fields::PERIOD_NS: period,
+                fields::PROCESS_CPU_PER_SECOND: cpu,
+                crate::CONTEXT_SWITCHES_PER_SECOND: wakes,
                 "wakes_over_no_deadline_in_the_span": wake_gap,
                 "cpu_ns_per_wake_over_no_deadline": cost,
             })
@@ -688,7 +733,7 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
     json!({
         "rule": "checks the threshold of C-5 (frame.md §3.10: <= 1 wake per second for the whole process, <= 1 ms of CPU per second): if the measured wake makes the time threshold untenable at the wakes allowed, the time threshold is revised in the report of P1; the thresholds in counts do not move",
         "least_wake_gap": s.c_least_wake_gap,
-        "no_deadline": base.map(|r| json!({ "process_cpu_ns_per_second": r.1, "context_switches_per_second": r.2 })),
+        "no_deadline": base.map(|r| json!({ fields::PROCESS_CPU_PER_SECOND: r.1, crate::CONTEXT_SWITCHES_PER_SECOND: r.2 })),
         "per_period": per_wake,
         "process_cpu_ns_per_second_at_one_wake_per_second": one_second,
         "time_threshold_tenable_at_one_wake_per_second": one_second.map(|v| v <= C5_CPU_NS_PER_SECOND),
@@ -697,31 +742,31 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
 
 /// Q-W6: the two strategies of W4 it sets against each other, yielding the core and the spin
 /// hint.
-const Q_W6_FORMS: [&str; 2] = ["W4-default", "W4-spin-hint"];
+const Q_W6_FORMS: [&str; 2] = [fields::W4_DEFAULT, fields::W4_SPIN_HINT];
 
 fn q_w6(a: &[Value]) -> Value {
     let all = a_series(a);
     let [yielding, hinting] = Q_W6_FORMS;
     let mut out = Vec::new();
-    for (load, s) in all.iter().filter(|(_, s)| s["form"] == yielding) {
+    for (load, s) in all.iter().filter(|(_, s)| s[fields::FORM] == yielding) {
         let Some((_, hint)) = all.iter().find(|(l, x)| {
             l == load
-                && x["form"] == hinting
-                && x["kind"] == s["kind"]
+                && x[fields::FORM] == hinting
+                && x[fields::KIND] == s[fields::KIND]
                 && deadline_ns(x) == deadline_ns(s)
         }) else {
             continue;
         };
         out.push(json!({
-            "load": load, "kind": s["kind"], "deadline_ns": deadline_ns(s),
-            "yield_p99_ns": s["lateness_ns"]["p99"], "spin_hint_p99_ns": hint["lateness_ns"]["p99"],
-            "yield_p99_9_ns": s["lateness_ns"]["p99_9"], "spin_hint_p99_9_ns": hint["lateness_ns"]["p99_9"],
-            "yield_cpu_share": s["cpu_share_of_a_core"], "spin_hint_cpu_share": hint["cpu_share_of_a_core"],
+            fields::LOAD: load, fields::KIND: s[fields::KIND], fields::DEADLINE_NS: deadline_ns(s),
+            "yield_p99_ns": s[fields::LATENESS_NS][fields::P99], "spin_hint_p99_ns": hint[fields::LATENESS_NS][fields::P99],
+            "yield_p99_9_ns": s[fields::LATENESS_NS][fields::P99_9], "spin_hint_p99_9_ns": hint[fields::LATENESS_NS][fields::P99_9],
+            "yield_cpu_share": s[fields::CPU_SHARE_OF_A_CORE], "spin_hint_cpu_share": hint[fields::CPU_SHARE_OF_A_CORE],
         }));
     }
     let not_run: Vec<&str> = Q_W6_FORMS
         .into_iter()
-        .filter(|form| all.iter().all(|(_, s)| s["form"] != *form))
+        .filter(|form| all.iter().all(|(_, s)| s[fields::FORM] != *form))
         .collect();
     let reading = if not_run.is_empty() {
         "published: the two strategies, load by load and deadline by deadline".to_owned()
@@ -740,25 +785,31 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
     let at = |pass: &str, threads: u64| -> Option<f64> {
         series
             .iter()
-            .find(|x| x["pass"] == pass && x["n"] == Q_W7_ENTITIES && x["threads"] == threads)
-            .and_then(|x| f(&x["ns_per_pass"]["p50"]))
+            .find(|x| {
+                x[fields::PASS] == pass
+                    && x[fields::N] == Q_W7_ENTITIES
+                    && x[fields::THREADS] == threads
+            })
+            .and_then(|x| f(&x[fields::NS_PER_PASS][fields::P50]))
     };
     let fastest = |pass: &str| -> Option<u64> {
         series
             .iter()
             .find(|x| {
-                x["pass"] == pass && x["n"] == Q_W7_ENTITIES && x.get("fastest_threads").is_some()
+                x[fields::PASS] == pass
+                    && x[fields::N] == Q_W7_ENTITIES
+                    && x.get(fields::FASTEST_THREADS).is_some()
             })
-            .and_then(|x| x["fastest_threads"].as_u64())
+            .and_then(|x| x[fields::FASTEST_THREADS].as_u64())
     };
     let per_second =
         |ns: Option<f64>| ns.map(|v| v * s.images_per_second as f64 / NANOS_PER_MILLI as f64);
     let d1 = |threads: Option<u64>| {
-        let ns = threads.and_then(|t| at("D1", t));
-        json!({ "threads": threads, "ns_per_pass_median": ns, "ms_per_second_at_image_rate": per_second(ns) })
+        let ns = threads.and_then(|t| at(fields::D1, t));
+        json!({ fields::THREADS: threads, "ns_per_pass_median": ns, "ms_per_second_at_image_rate": per_second(ns) })
     };
-    let publication = at("D2", s.frame_workers);
-    let d2_fastest = fastest("D2");
+    let publication = at(fields::D2, s.frame_workers);
+    let d2_fastest = fastest(fields::D2);
     json!({
         "rule": format!("the time of the 'processor at every image' path at 10^6 entities, times {} images per second (image_rate_hz; the demand says 120), is published; the publication of 10^6 entities must hold under 1.5 ms on all the frame workers, otherwise the design says so before the gate and proposes the 'double-buffered columns' amendment", s.images_per_second),
         "image_rate_hz": s.images_per_second,
@@ -766,11 +817,11 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
         "d1_processor_at_every_image": {
             "one_thread": d1(Some(1)),
             "frame_workers": d1(Some(s.frame_workers)),
-            "fastest": d1(fastest("D1")),
+            "fastest": d1(fastest(fields::D1)),
         },
         "d2_publication_on_the_frame_workers_ns": publication,
         "d2_publication_at_most_1_5_ms": publication.map(|v| v <= PUBLICATION_NS),
-        "d2_fastest": { "threads": d2_fastest, "ns_per_pass_median": d2_fastest.and_then(|t| at("D2", t)) },
+        "d2_fastest": { fields::THREADS: d2_fastest, "ns_per_pass_median": d2_fastest.and_then(|t| at(fields::D2, t)) },
     })
 }
 
@@ -783,17 +834,17 @@ fn class_rule() -> String {
 }
 
 /// The class read against `unset`: the highest.
-const POSED_CLASS: &str = "critical";
+const POSED_CLASS: &str = fields::CRITICAL;
 /// The class of a new thread, none posed: what the posed class is read against.
-const UNPOSED_CLASS: &str = "unset";
+const UNPOSED_CLASS: &str = fields::UNSET;
 
 /// The launches of part A with only the series of `class` in each.
 fn of_class(a: &[Value], class: &str) -> Vec<Value> {
     a.iter()
         .map(|launch| {
             let mut kept = launch.clone();
-            if let Some(series) = kept["result"]["series"].as_array_mut() {
-                series.retain(|s| s["class"] == class);
+            if let Some(series) = kept["result"][fields::SERIES].as_array_mut() {
+                series.retain(|s| s[fields::CLASS] == class);
             }
             kept
         })
@@ -828,19 +879,19 @@ fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
 /// Whether the system degraded the pose of `class` on the waiting thread of a launch of part A.
 fn degraded_in_a_launch(a: &[Value], class: &str) -> bool {
     a.iter().any(|l| {
-        l["result"]["conductor_classes"]
+        l["result"][fields::CONDUCTOR_CLASSES]
             .as_array()
             .into_iter()
             .flatten()
-            .any(|c| c["class"] == class && c["born"]["degraded"] == true)
+            .any(|c| c[fields::CLASS] == class && c[fields::BORN][fields::DEGRADED] == true)
     })
 }
 
 /// The thermal pressure level before and after a series of part A, as it published them.
 fn thermal_pressure(series: &Value) -> [&Value; 2] {
     [
-        &series["thermal_pressure_level_before"],
-        &series["thermal_pressure_level_after"],
+        &series[fields::THERMAL_BEFORE],
+        &series[fields::THERMAL_AFTER],
     ]
 }
 
@@ -853,12 +904,12 @@ fn tally(counts: &mut serde_json::Map<String, Value>, verdict: &str) {
 /// A series in the class critical against the same series in the class unset, by the noise rule
 /// on the median delays and the step of the clock of the launch.
 fn class_verdict(posed: &Value, unposed: &Value, tick: Option<f64>) -> &'static str {
-    let read = |s: &Value| Some((f(&s["p50"])?, f(&s["iqr"])?));
+    let read = bench_runner::written_p50_iqr;
     match (read(posed), read(unposed)) {
         (Some(a), Some(b)) => {
             bench_runner::noise_gap(a, b, tick).words("lower in critical", "higher in critical")
         }
-        _ => "not measured",
+        _ => bench_runner::NOT_MEASURED,
     }
 }
 
@@ -870,7 +921,7 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
     let born: Vec<Value> = a
         .iter()
         .map(
-            |l| json!({ "load": l["result"]["load"], "classes": l["result"]["conductor_classes"] }),
+            |l| json!({ fields::LOAD: l["result"][fields::LOAD], "classes": l["result"][fields::CONDUCTOR_CLASSES] }),
         )
         .collect();
     let both = [POSED_CLASS, UNPOSED_CLASS]
@@ -885,14 +936,14 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
         let (mut counts, mut w1_counts) = (serde_json::Map::new(), serde_json::Map::new());
         let mut pairs = Vec::new();
         for launch in a {
-            let tick = f(&launch["result"]["clock_tick_ns"]);
-            let load = launch["result"]["load"].as_str().unwrap_or("");
+            let tick = f(&launch["result"][fields::CLOCK_TICK_NS]);
+            let load = launch["result"][fields::LOAD].as_str().unwrap_or("");
             let all = launch_series(launch);
-            for x in all.iter().filter(|x| x["class"] == POSED_CLASS) {
+            for x in all.iter().filter(|x| x[fields::CLASS] == POSED_CLASS) {
                 let Some(y) = all.iter().find(|y| {
-                    y["class"] == UNPOSED_CLASS
-                        && y["form"] == x["form"]
-                        && y["kind"] == x["kind"]
+                    y[fields::CLASS] == UNPOSED_CLASS
+                        && y[fields::FORM] == x[fields::FORM]
+                        && y[fields::KIND] == x[fields::KIND]
                         && deadline_ns(y) == deadline_ns(x)
                 }) else {
                     continue;
@@ -900,7 +951,7 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
                 // Two grids, one after the other: under another thermal pressure, the class is
                 // not what they compare.
                 let (x_pressure, y_pressure) = (thermal_pressure(x), thermal_pressure(y));
-                let grid = x["kind"] == "grid";
+                let grid = x[fields::KIND] == fields::GRID;
                 let unread = x_pressure.iter().chain(&y_pressure).any(|v| v.is_null());
                 let verdict = if grid && unread {
                     // Outside macOS, the pressure is not read (DEC-148): nothing tells the two
@@ -909,31 +960,31 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
                 } else if grid && x_pressure != y_pressure {
                     "not read: the thermal pressure differed between the two grids"
                 } else {
-                    class_verdict(&x["lateness_ns"], &y["lateness_ns"], tick)
+                    class_verdict(&x[fields::LATENESS_NS], &y[fields::LATENESS_NS], tick)
                 };
                 tally(&mut counts, verdict);
-                if x["form"] == "W1" {
+                if x[fields::FORM] == fields::W1 {
                     tally(&mut w1_counts, verdict);
                 }
                 pairs.push(json!({
-                    "load": load, "form": x["form"], "kind": x["kind"], "deadline_ns": deadline_ns(x),
-                    "first_class": x["first_class"],
-                    "critical_p50_ns": x["lateness_ns"]["p50"], "critical_iqr_ns": x["lateness_ns"]["iqr"],
-                    "unset_p50_ns": y["lateness_ns"]["p50"], "unset_iqr_ns": y["lateness_ns"]["iqr"],
-                    "critical_p99_ns": x["lateness_ns"]["p99"], "unset_p99_ns": y["lateness_ns"]["p99"],
-                    "critical_p99_9_ns": x["lateness_ns"]["p99_9"], "unset_p99_9_ns": y["lateness_ns"]["p99_9"],
+                    fields::LOAD: load, fields::FORM: x[fields::FORM], fields::KIND: x[fields::KIND], fields::DEADLINE_NS: deadline_ns(x),
+                    fields::FIRST_CLASS: x[fields::FIRST_CLASS],
+                    "critical_p50_ns": x[fields::LATENESS_NS][fields::P50], "critical_iqr_ns": x[fields::LATENESS_NS][fields::IQR],
+                    "unset_p50_ns": y[fields::LATENESS_NS][fields::P50], "unset_iqr_ns": y[fields::LATENESS_NS][fields::IQR],
+                    "critical_p99_ns": x[fields::LATENESS_NS][fields::P99], "unset_p99_ns": y[fields::LATENESS_NS][fields::P99],
+                    "critical_p99_9_ns": x[fields::LATENESS_NS][fields::P99_9], "unset_p99_9_ns": y[fields::LATENESS_NS][fields::P99_9],
                     "critical_thermal_pressure_before_after": x_pressure,
                     "unset_thermal_pressure_before_after": y_pressure,
-                    "clock_tick_ns": tick,
-                    "verdict": verdict,
+                    fields::CLOCK_TICK_NS: tick,
+                    fields::VERDICT: verdict,
                 }));
             }
         }
         json!({ "verdicts": counts, "verdicts_of_w1": w1_counts, "pairs": pairs })
     };
     json!({
-        "asked": s.conductor_classes,
-        "born": born,
+        fields::ASKED: s.conductor_classes,
+        fields::BORN: born,
         "rule": class_rule(),
         "critical_against_unset": against,
     })
@@ -1252,7 +1303,7 @@ mod tests {
 
     #[test]
     fn q_w1_counts_only_growing_delays_as_an_accumulation() {
-        let shrink = both_loads(|| every("W1", 1.0, 1.0, 0.001, "delays shrink"));
+        let shrink = both_loads(|| every("W1", 1.0, 1.0, 0.001, DELAYS_SHRINK));
         let read = q_w1(&settings(), &shrink);
         assert_eq!(read["w1"]["holds"], json!(true));
         assert_eq!(read["w1"]["grids_with_shrinking_delays"], json!(8));
@@ -1288,7 +1339,7 @@ mod tests {
         assert!(
             read["reading"]
                 .as_str()
-                .is_some_and(|r| r.contains("not measured"))
+                .is_some_and(|r| r.contains(bench_runner::NOT_MEASURED))
         );
     }
 

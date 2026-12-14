@@ -2,6 +2,7 @@
 //! be forgotten in silence (the coverage table refuses a cell that has neither a case nor a
 //! reason for its absence).
 
+use crate::fields;
 use crate::kernel::Kernel;
 
 /// The precision a case computes in.
@@ -16,7 +17,7 @@ pub enum Precision {
 impl Precision {
     pub fn name(self) -> &'static str {
         match self {
-            Precision::F32 => "f32",
+            Precision::F32 => fields::F32,
             Precision::F64 => "f64",
             Precision::F64ToF32 => "f64-to-f32",
         }
@@ -47,10 +48,10 @@ impl Candidate {
 
     pub fn name(self) -> &'static str {
         match self {
-            Candidate::Glam => "glam",
-            Candidate::Trillion3d => "trillion3d-math",
-            Candidate::Wide => "wide",
-            Candidate::Ultraviolet => "ultraviolet",
+            Candidate::Glam => fields::GLAM,
+            Candidate::Trillion3d => fields::TRILLION3D_MATH,
+            Candidate::Wide => fields::WIDE,
+            Candidate::Ultraviolet => fields::ULTRAVIOLET,
         }
     }
 }
@@ -97,18 +98,18 @@ pub enum Timed {
 impl Timed {
     pub fn parse(text: &str) -> Option<Timed> {
         match text {
-            "all" => Some(Timed::All),
-            "glam" => Some(Timed::Glam),
-            "f32" => Some(Timed::F32),
+            fields::ALL => Some(Timed::All),
+            fields::GLAM => Some(Timed::Glam),
+            fields::F32 => Some(Timed::F32),
             _ => None,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Timed::All => "all",
-            Timed::Glam => "glam",
-            Timed::F32 => "f32",
+            Timed::All => fields::ALL,
+            Timed::Glam => fields::GLAM,
+            Timed::F32 => fields::F32,
         }
     }
 

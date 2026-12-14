@@ -3,13 +3,15 @@
 //! « Règles de décision »): the statistics of each case, the forms of the time read against each
 //! other by the shared noise rule, the share of an image's period, and the round trip.
 
+use crate::fields;
 use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold, spread};
 use serde_json::{Value, json};
 
-/// The forms of the time, as the timed program names them: (a) first, the one read against the
-/// others.
-pub const TICKS: &str = "ticks";
-pub const FLOAT_FORMS: [&str; 2] = ["f32-seconds", "f64-seconds"];
+/// The step of the clock divided by the curves of a pass, in ns.
+const CLOCK_STEP_PER_CURVE: &str = "step_of_the_clock_ns_per_curve";
+
+/// The forms of the time in seconds, read against the ticks ([`fields::TICKS`]).
+pub const FLOAT_FORMS: [&str; 2] = [fields::F32_SECONDS, fields::F64_SECONDS];
 
 /// The rule as the result writes it: the shared words, then what is this bench's own.
 pub fn noise_rule() -> String {
@@ -46,24 +48,15 @@ struct Case {
     step: Option<f64>,
 }
 
-fn median_iqr(stats: &Value) -> Option<(f64, f64)> {
-    Some((stats["median"].as_f64()?, stats["iqr"].as_f64()?))
-}
-
 /// The cases of a group, read from the timed program's samples (ns per pass, a pass being one
 /// image of `curves` curves).
 fn cases(group: &Value, curves: f64, clock_step_ns: Option<f64>, period_ns: f64) -> Vec<Case> {
-    group["cases"]
+    group[fields::CASES]
         .as_array()
         .into_iter()
         .flatten()
         .map(|c| {
-            let per_pass: Vec<f64> = c["samples_ns_per_pass"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_f64)
-                .collect();
+            let per_pass: Vec<f64> = bench_runner::written_numbers(&c["samples_ns_per_pass"]);
             let per_curve: Vec<f64> = per_pass.iter().map(|ns| ns / curves).collect();
             let passes = c["passes_per_sample"].as_f64().unwrap_or(1.0);
             let mut per_image = spread(&per_pass);
@@ -71,8 +64,8 @@ fn cases(group: &Value, curves: f64, clock_step_ns: Option<f64>, period_ns: f64)
                 per_image["median_share_of_the_image_period"] = json!(m / period_ns);
             }
             Case {
-                form: c["form"].as_str().unwrap_or("").to_owned(),
-                reading: c["reading"].as_str().unwrap_or("").to_owned(),
+                form: c[fields::FORM].as_str().unwrap_or("").to_owned(),
+                reading: c[fields::READING].as_str().unwrap_or("").to_owned(),
                 per_curve: spread(&per_curve),
                 per_image,
                 step: clock_step_ns.map(|s| s / (passes * curves)),
@@ -83,7 +76,10 @@ fn cases(group: &Value, curves: f64, clock_step_ns: Option<f64>, period_ns: f64)
 
 /// The ticks against one float form, in one reading: the gap and the comparison as written.
 fn compare(ticks: &Case, float: &Case) -> Option<(Gap, Value)> {
-    let (a, b) = (median_iqr(&ticks.per_curve)?, median_iqr(&float.per_curve)?);
+    let (a, b) = (
+        bench_runner::written_median_iqr(&ticks.per_curve)?,
+        bench_runner::written_median_iqr(&float.per_curve)?,
+    );
     let step = ticks.step.zip(float.step).map(|(x, y)| x.max(y));
     let gap = noise_gap(a, b, step);
     let verdict = gap.words("ticks lower", "float seconds lower");
@@ -99,13 +95,13 @@ fn compare(ticks: &Case, float: &Case) -> Option<(Gap, Value)> {
     };
     let written = json!({
         "against": float.form,
-        "reading": ticks.reading,
+        fields::READING: ticks.reading,
         "ticks_ns_per_curve": a.0,
         "float_ns_per_curve": b.0,
         "gap_ns_per_curve": a.0 - b.0,
         "ticks_over_float": a.0 / b.0,
         "threshold_ns_per_curve": noise_threshold(a.1, b.1),
-        "step_of_the_clock_ns_per_curve": step,
+        CLOCK_STEP_PER_CURVE: step,
         "verdict": verdict,
         "ticks_cost_more": gap == Gap::SecondLower,
         "decision": reading,
@@ -115,23 +111,23 @@ fn compare(ticks: &Case, float: &Case) -> Option<(Gap, Value)> {
 
 /// The part `evaluate`, read: every case's statistics, every comparison, and their count.
 pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
-    let curves = raw["curves"].as_f64().unwrap_or(1.0);
-    let clock_step_ns = raw["clock_step_ns"].as_f64();
+    let curves = raw[fields::CURVES].as_f64().unwrap_or(1.0);
+    let clock_step_ns = raw[fields::CLOCK_STEP_NS].as_f64();
     let mut groups = Vec::new();
     let (mut more, mut less, mut none) = (0u64, 0u64, 0u64);
     let mut costing_more = Vec::new();
-    for group in raw["groups"].as_array().into_iter().flatten() {
+    for group in raw[fields::GROUPS].as_array().into_iter().flatten() {
         let cases = cases(group, curves, clock_step_ns, period_ns);
         let mut comparisons = Vec::new();
-        for ticks in cases.iter().filter(|c| c.form == TICKS) {
+        for ticks in cases.iter().filter(|c| c.form == fields::TICKS) {
             for float in cases
                 .iter()
                 .filter(|c| c.reading == ticks.reading && FLOAT_FORMS.contains(&c.form.as_str()))
             {
                 if let Some((gap, mut c)) = compare(ticks, float) {
                     // Every comparison says its group, so that each reads alone.
-                    c["curve_rate"] = group["curve_rate"].clone();
-                    c["kind"] = group["kind"].clone();
+                    c[fields::CURVE_RATE] = group[fields::CURVE_RATE].clone();
+                    c[fields::KIND] = group[fields::KIND].clone();
                     match gap {
                         Gap::SecondLower => {
                             more += 1;
@@ -150,30 +146,30 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
             .iter()
             .map(|c| {
                 json!({
-                    "form": c.form,
-                    "reading": c.reading,
+                    fields::FORM: c.form,
+                    fields::READING: c.reading,
                     "ns_per_curve": c.per_curve,
                     "ns_per_image": c.per_image,
-                    "step_of_the_clock_ns_per_curve": c.step,
+                    CLOCK_STEP_PER_CURVE: c.step,
                 })
             })
             .collect();
         // Null when nothing was compared: no check is not a check that holds.
-        let holds: Option<bool> = group["sequential_equals_random"]
+        let holds: Option<bool> = group[fields::SEQUENTIAL_EQUALS_RANDOM]
             .as_object()
             .into_iter()
             .flat_map(|m| m.values())
-            .filter_map(|v| v["values_differing"].as_u64())
+            .filter_map(|v| v[fields::VALUES_DIFFERING].as_u64())
             .map(|differing| differing == 0)
             .reduce(|a, b| a && b);
         groups.push(json!({
-            "curve_rate": group["curve_rate"],
-            "kind": group["kind"],
-            "last_tick": group["last_tick"],
-            "cases": read,
+            fields::CURVE_RATE: group[fields::CURVE_RATE],
+            fields::KIND: group[fields::KIND],
+            fields::LAST_TICK: group[fields::LAST_TICK],
+            fields::CASES: read,
             "comparisons": comparisons,
-            "agreement": group["agreement"],
-            "sequential_equals_random": group["sequential_equals_random"],
+            fields::AGREEMENT: group[fields::AGREEMENT],
+            fields::SEQUENTIAL_EQUALS_RANDOM: group[fields::SEQUENTIAL_EQUALS_RANDOM],
             "sequential_equals_random_holds": holds,
         }));
     }
@@ -182,34 +178,36 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
         "image_period_ns": period_ns,
         // The scale of the values evaluated, which `largest_difference_on_the_same_keys` of each
         // group is read against.
-        "data_ranges": raw["data_ranges"],
+        fields::DATA_RANGES: raw[fields::DATA_RANGES],
         // The step of the clock, read in the measured process, and the changes it was read over
         // (bench_runner, clock_step_ns): the noise rule's step comes from it.
-        "clock_step_ns": raw["clock_step_ns"],
-        "clock_step_changes": raw["clock_step_changes"],
+        fields::CLOCK_STEP_NS: raw[fields::CLOCK_STEP_NS],
+        fields::CLOCK_STEP_CHANGES: raw[fields::CLOCK_STEP_CHANGES],
         "comparisons": {
             "ticks_cost_more_beyond_the_noise": more,
             "ticks_cost_less_beyond_the_noise": less,
             "no_gap_told": none,
         },
         "where_the_ticks_cost_more": costing_more,
-        "groups": groups,
+        fields::GROUPS: groups,
     })
 }
 
 /// The part `roundtrip`, read: each case with its verdict.
 pub fn roundtrip(raw: &Value) -> Value {
     let mut defects = 0u64;
-    let cases: Vec<Value> = raw["cases"]
+    let cases: Vec<Value> = raw[fields::CASES]
         .as_array()
         .into_iter()
         .flatten()
         .map(|c| {
             let zero = |key: &str| c[key].as_u64() == Some(0);
-            let back = zero("keys_differing") && zero("curves_differing") && zero("misplaced");
+            let back = zero(fields::KEYS_DIFFERING)
+                && zero(fields::CURVES_DIFFERING)
+                && zero(fields::MISPLACED);
             let mut c = c.clone();
-            let verdict = if c["form"] == TICKS {
-                if back && zero("keys_on_another_image_exact") {
+            let verdict = if c[fields::FORM] == fields::TICKS {
+                if back && zero(fields::KEYS_ON_ANOTHER_IMAGE_EXACT) {
                     "exact"
                 } else {
                     defects += 1;
@@ -227,7 +225,7 @@ pub fn roundtrip(raw: &Value) -> Value {
     json!({
         "rule": ROUNDTRIP_RULE,
         "ticks_defects": defects,
-        "cases": cases,
+        fields::CASES: cases,
     })
 }
 

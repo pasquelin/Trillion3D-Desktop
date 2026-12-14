@@ -4,6 +4,7 @@
 //! (`not_as_asked`). The first image that did not run as asked refuses its lot, and the shape stops
 //! on it. Each program gives only what it sums of an image ([`LotSums`]).
 
+use bench_runner::ParamsReader;
 use serde_json::{Value, json};
 
 use crate::{Reading, not_as_asked};
@@ -30,6 +31,18 @@ impl Refused {
     }
 }
 
+/// What a launch prints of its `paths`, read once every shape was played: the step of the clock,
+/// over `changes` changes of it ([`bench_runner::clock_step_or_refusal`]), outside any lot, given
+/// to each path as its resolution (`resolution_ns`), the finest one reading of its time is read
+/// to, and beside them (`clock_step_ns`).
+pub fn with_clock_step(mut paths: Vec<Value>, changes: u64) -> Result<Value, String> {
+    let step = bench_runner::clock_step_or_refusal(changes)?;
+    for path in &mut paths {
+        path["resolution_ns"] = json!(step);
+    }
+    Ok(json!({ "paths": paths, "clock_step_ns": step }))
+}
+
 /// The counts of the lots of a shape.
 #[derive(Clone, Copy, Debug)]
 pub struct LotCounts {
@@ -41,6 +54,26 @@ pub struct LotCounts {
     pub lots: u64,
     /// The blocks every plan must share the bands in: the parts asked.
     pub blocks: u64,
+}
+
+impl LotCounts {
+    /// The counts `params` gives (`images`, then the lots and the lots of warm-up,
+    /// `bench_runner::pair::read_lots`), the blocks the `parts` asked: the one reading of them for
+    /// every measured program of `t3dd_gpu`.
+    ///
+    /// # Errors
+    ///
+    /// A count absent from `params`, or not a whole number.
+    pub fn read(params: &ParamsReader, parts: u32) -> Result<LotCounts, String> {
+        let images = params.whole("images")?;
+        let (lots, warmup_lots) = bench_runner::pair::read_lots(params)?;
+        Ok(LotCounts {
+            images,
+            warmup_lots,
+            lots,
+            blocks: u64::from(parts),
+        })
+    }
 }
 
 /// What a program sums of the images of a lot.

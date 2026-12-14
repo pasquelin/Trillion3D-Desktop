@@ -515,6 +515,8 @@ mod tests {
 
     /// The directory of the tests: no module beyond those present.
     static DIRECTORY: &[KnownModule] = &[];
+    /// The name of the module of the windows, as the board and the switches give it.
+    const WINDOW: &str = super::MODULE_NAME.0;
 
     /// The reference realisation, made on the thread of the loop.
     fn reference() -> Result<Box<dyn WindowBackend>, WindowError> {
@@ -562,19 +564,19 @@ mod tests {
     );
     static P_WINDOW: PresentModule = PresentModule::new(
         super::MODULE_NAME,
-        &["input"],
+        &[super::INPUT_MODULE],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE,
     );
     static P_WINDOW_BARE: PresentModule = PresentModule::new(
         super::MODULE_NAME,
-        &["input"],
+        &[super::INPUT_MODULE],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_BARE,
     );
     static P_WINDOW_NOTED: PresentModule = PresentModule::new(
         super::MODULE_NAME,
-        &["input"],
+        &[super::INPUT_MODULE],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_NOTED,
     );
@@ -727,7 +729,7 @@ mod tests {
     fn without_a_door_the_window_is_blocked_by_its_name() -> Outcome {
         let (host, given, _asker, scheduler) = prepared(false, true)?;
         assert_eq!(
-            host.board().state_of("window"),
+            host.board().state_of(WINDOW),
             Some(ModuleState::Blocked {
                 capability: MAIN_THREAD_CAPABILITY
             })
@@ -746,7 +748,7 @@ mod tests {
     fn the_preparation_gives_the_door_a_loop_and_touches_no_main_thread() -> Outcome {
         let (host, given, asker, scheduler) = prepared(true, true)?;
         assert_ne!(
-            host.board().state_of("window"),
+            host.board().state_of(WINDOW),
             Some(ModuleState::Blocked {
                 capability: MAIN_THREAD_CAPABILITY
             })
@@ -777,7 +779,7 @@ mod tests {
             world: &mut world,
             output: None,
         };
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
             return Err("a loop was given".into());
         };
@@ -789,10 +791,10 @@ mod tests {
             .waker
             .get()
             .is_some()));
-        switch(&host, "window", false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
-        switch(&host, "window", true, 2)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        switch(&host, WINDOW, false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
+        switch(&host, WINDOW, true, 2)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         // No second loop at the door: the new life went to the loop already running.
         assert!(
             given
@@ -817,10 +819,10 @@ mod tests {
             world: &mut world,
             output: None,
         };
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
-        switch(&host, "window", false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        switch(&host, WINDOW, false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
         let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
             return Err("a loop was given".into());
         };
@@ -838,8 +840,8 @@ mod tests {
             "the loop runs without a life, no fault"
         );
         assert_eq!(link.main_class(), None, "nothing attached by a life ended");
-        switch(&host, "window", true, 2)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        switch(&host, WINDOW, true, 2)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         made_then_left(&mut host, &mut ctx, asker, main, scheduler, "a life after")
     }
 
@@ -889,10 +891,10 @@ mod tests {
             world: &mut world,
             output: None,
         };
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
-        switch(&host, "window", false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        switch(&host, WINDOW, false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
         let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
             return Err("a loop was given".into());
         };
@@ -907,8 +909,8 @@ mod tests {
                     .is_some()),
                 "the loop runs without a life"
             );
-            switch(&host, "window", true, 2)?;
-            assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+            switch(&host, WINDOW, true, 2)?;
+            assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
             let left = main.join().map_err(|_| "the loop ran")?;
             assert_eq!(left, Some(full), "the loop leaves on the refusal");
             assert!(link.failed.load(Ordering::Acquire), "the clients refuse");
@@ -944,7 +946,7 @@ mod tests {
             world: &mut world,
             output: None,
         };
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
         let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
             return Err("a loop was given".into());
@@ -954,14 +956,14 @@ mod tests {
             .waker
             .get()
             .is_some()));
-        switch(&host, "window", false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        switch(&host, WINDOW, false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
         let Some(asker) = asker else {
             return Err("the door is published".into());
         };
         asker.ask();
         assert!(main.join().unwrap_or(false), "it leaves without an error");
-        switch(&host, "window", true, 2)?;
+        switch(&host, WINDOW, true, 2)?;
         assert!(
             until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
                 let wanted = host.board().wanted_generation();
@@ -973,10 +975,10 @@ mod tests {
                         budget: None,
                     },
                 );
-                host.board().state_of("window") == Some(ModuleState::On)
+                host.board().state_of(WINDOW) == Some(ModuleState::On)
             }),
             "the module prepares a next life: {:?}",
-            host.board().state_of("window")
+            host.board().state_of(WINDOW)
         );
         assert!(link.next.pop().is_none(), "no life kept in the link");
         host.stop_all(&mut ctx, ChangeCause::HostStop);
@@ -1056,12 +1058,12 @@ mod tests {
         assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             CANCELLED_LOOP_MADE.load(Ordering::SeqCst)
         }));
-        assert_eq!(host.board().state_of("window"), Some(ModuleState::Starting));
-        switch(&host, "window", false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
-        switch(&host, "window", true, 2)?;
+        assert_eq!(host.board().state_of(WINDOW), Some(ModuleState::Starting));
+        switch(&host, WINDOW, false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
+        switch(&host, WINDOW, true, 2)?;
         assert!(
-            serve_until(&mut host, &mut ctx, "window", ModuleState::On),
+            serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On),
             "the second start takes the ring the first gave back"
         );
         made_then_left(
@@ -1083,7 +1085,7 @@ mod tests {
             world: &mut world,
             output: None,
         };
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
             return Err("a loop was given".into());
         };
@@ -1096,21 +1098,21 @@ mod tests {
         assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
         }));
-        switch(&host, "window", false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
-        switch(&host, "window", true, 2)?;
+        switch(&host, WINDOW, false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
+        switch(&host, WINDOW, true, 2)?;
         assert!(serve_until(
             &mut host,
             &mut ctx,
-            "window",
+            WINDOW,
             ModuleState::Blocked {
                 capability: super::DISPLAY_CAPABILITY
             }
         ));
         assert!(client.shared.link.awaits_display());
         // Switched off while blocked: the wait forgotten, nothing read for it any more.
-        switch(&host, "window", false, 3)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        switch(&host, WINDOW, false, 3)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
         assert!(!client.shared.link.awaits_display());
         let Some(asker) = asker else {
             return Err("the door is published".into());
@@ -1135,7 +1137,7 @@ mod tests {
             world: &mut world,
             output: None,
         };
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
             return Err("a loop was given".into());
         };
@@ -1144,13 +1146,13 @@ mod tests {
         assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
         }));
-        switch(&host, "window", false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
-        switch(&host, "window", true, 2)?;
+        switch(&host, WINDOW, false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
+        switch(&host, WINDOW, true, 2)?;
         assert!(serve_until(
             &mut host,
             &mut ctx,
-            "window",
+            WINDOW,
             ModuleState::Blocked {
                 capability: super::DISPLAY_CAPABILITY
             }
@@ -1171,8 +1173,8 @@ mod tests {
             .map(|error| error.0.to_string())
             .unwrap_or_default();
         assert!(said.contains(super::DISPLAY_CAPABILITY), "{said}");
-        switch(&host, "window", false, 3)?;
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        switch(&host, WINDOW, false, 3)?;
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
         let Some(asker) = asker else {
             return Err("the door is published".into());
         };
@@ -1189,7 +1191,7 @@ mod tests {
         let before = threads.thread_list().len();
         threads.stop();
         let (host, given, _asker, scheduler) = prepared(true, false)?;
-        assert_eq!(host.board().state_of("window"), Some(ModuleState::Off));
+        assert_eq!(host.board().state_of(WINDOW), Some(ModuleState::Off));
         // No loop given, no thread of its own.
         assert!(
             given
@@ -1251,7 +1253,7 @@ mod tests {
             world: &mut world,
             output: None,
         };
-        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
             return Err("a loop was given".into());
         };

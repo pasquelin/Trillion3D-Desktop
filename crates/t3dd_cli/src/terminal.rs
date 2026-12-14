@@ -9,7 +9,7 @@
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Map, Value};
-use t3dd_base::MessageTemplate;
+use t3dd_base::{ErrorCode, MessageTemplate, exit_status};
 use t3dd_command::grammar::NAME_MIN_SEGMENTS;
 use t3dd_command::{
     CALL_BY_NAME, CatalogCommand, CatalogSchema, CommandError, Status, WrittenEnvelope, codes,
@@ -69,19 +69,6 @@ const FILE_ID: &str = "t3dd:file";
 const TOPICS_ID: &str = "t3dd:topics";
 /// See [`ARGS_ID`].
 const AFTER_ID: &str = "t3dd:after";
-
-/// Fixed (structure): the exit status of `done` or `unchanged` (§3.12.1).
-pub(crate) const STATUS_DONE: u8 = 0;
-/// Fixed (structure): the exit status of a command that failed.
-pub(crate) const STATUS_FAILED: u8 = 1;
-/// Fixed (structure): the exit status of a command line not understood.
-pub(crate) const STATUS_USAGE: u8 = 2;
-/// Fixed (structure): the exit status of a call refused.
-pub(crate) const STATUS_REFUSED: u8 = 3;
-/// Fixed (structure): the exit status of the link: no host, a link broken, no answer in time.
-pub(crate) const STATUS_LINK: u8 = 4;
-/// Fixed (structure): the exit status of a lot that went on past a failed step.
-pub(crate) const STATUS_PARTIAL: u8 = 5;
 
 /// Fixed (structure): the words of the terminal that follow the events of topics, and the command
 /// they call again (§3.12.1: `t3dd events follow --topics …`, `event.read` called again with
@@ -579,53 +566,46 @@ static UNREAD_FILE: MessageTemplate = MessageTemplate::checked(
 /// The exit status of the terminal for an envelope (§3.12.1): 0 `done` or `unchanged`; 1 a
 /// failure; 2 a command line not understood; 3 a refusal; 4 the link; 5 a lot that went on past
 /// a failed step.
-pub(crate) fn exit_status(envelope: &[u8]) -> u8 {
+pub(crate) fn envelope_status(envelope: &[u8]) -> u8 {
     status_of(WrittenEnvelope::read(envelope).as_ref())
 }
 
 /// The exit status of the terminal for an envelope already read, `None` when it is not one.
 pub(crate) fn status_of(read: Option<&WrittenEnvelope>) -> u8 {
     let Some(read) = read else {
-        return STATUS_FAILED;
+        return exit_status::FAILED;
     };
     match read.status() {
         Status::Done | Status::Unchanged => {
             if read.result_text(RESULT_STATUS_KEY) == Some(PARTIAL_STATUS) {
-                STATUS_PARTIAL
+                exit_status::PARTIAL
             } else {
-                STATUS_DONE
+                exit_status::DONE
             }
         }
-        Status::Pending => STATUS_DONE,
+        // A pending answer is a job accepted: the terminal ends on it, done.
+        Status::Pending => exit_status::DONE,
         Status::Failed => code_status(read.error_code().unwrap_or_default()),
     }
 }
 
-/// The exit status of a failure of `code`.
+/// The codes of the link: no host, a link broken, no answer in time, which end the terminal with
+/// the status of the link.
+const LINK_CODES: &[ErrorCode] = &[
+    codes::LINK_INTERRUPTED,
+    codes::TIMEOUT,
+    HOST_NONE,
+    HOST_UNREACHABLE,
+    HOST_AMBIGUOUS,
+];
+
+/// The exit status of a failure of `code`: the status of the link for its codes, else the rule
+/// of every program (`codes::failure_exit_status`).
 pub(crate) fn code_status(code: &str) -> u8 {
-    let refused = [
-        codes::PERMISSION_DENIED,
-        codes::NEEDS_CONFIRMATION,
-        codes::UNAVAILABLE,
-        codes::UNSUPPORTED_IN_MODE,
-        codes::MODULE_OFF,
-        codes::MODULE_ABSENT,
-    ];
-    let link = [
-        codes::LINK_INTERRUPTED,
-        codes::TIMEOUT,
-        HOST_NONE,
-        HOST_UNREACHABLE,
-        HOST_AMBIGUOUS,
-    ];
-    if code == codes::UNKNOWN_COMMAND.as_str() || code == codes::INVALID_ARGUMENTS.as_str() {
-        STATUS_USAGE
-    } else if refused.iter().any(|known| known.as_str() == code) {
-        STATUS_REFUSED
-    } else if link.iter().any(|known| known.as_str() == code) {
-        STATUS_LINK
+    if LINK_CODES.iter().any(|known| known.as_str() == code) {
+        exit_status::LINK
     } else {
-        STATUS_FAILED
+        codes::failure_exit_status(code)
     }
 }
 
@@ -885,45 +865,48 @@ mod tests {
             )
         };
         assert_eq!(
-            exit_status(br#"{"format":"t3dd.result.v1","status":"done"}"#),
+            envelope_status(br#"{"format":"t3dd.result.v1","status":"done"}"#),
             0
         );
         assert_eq!(
-            exit_status(br#"{"format":"t3dd.result.v1","status":"unchanged"}"#),
+            envelope_status(br#"{"format":"t3dd.result.v1","status":"unchanged"}"#),
             0
         );
         assert_eq!(
-            exit_status(
+            envelope_status(
                 br#"{"format":"t3dd.result.v1","status":"done","result":{"status":"partial"}}"#
             ),
             5
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.internal").as_bytes()),
+            envelope_status(envelope("failed", "command.internal").as_bytes()),
             1
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.unknown_command").as_bytes()),
+            envelope_status(envelope("failed", "command.unknown_command").as_bytes()),
             2
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.invalid_arguments").as_bytes()),
+            envelope_status(envelope("failed", "command.invalid_arguments").as_bytes()),
             2
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.permission_denied").as_bytes()),
+            envelope_status(envelope("failed", "command.permission_denied").as_bytes()),
             3
         );
         assert_eq!(
-            exit_status(envelope("failed", "command.module_off").as_bytes()),
+            envelope_status(envelope("failed", "command.module_off").as_bytes()),
             3
         );
         assert_eq!(
-            exit_status(envelope("failed", "link.interrupted").as_bytes()),
+            envelope_status(envelope("failed", "link.interrupted").as_bytes()),
             4
         );
-        assert_eq!(exit_status(envelope("failed", "host.none").as_bytes()), 4);
-        assert_eq!(exit_status(b"not an envelope"), 1);
+        assert_eq!(
+            envelope_status(envelope("failed", "host.none").as_bytes()),
+            4
+        );
+        assert_eq!(envelope_status(b"not an envelope"), 1);
     }
 
     /// For a person: `key: value`, a list of objects as a table, an error with its hint.

@@ -7,10 +7,10 @@
 //! `unwind`; its variables and its words. The copies, the builds, their check and the launches in
 //! turn are the common frame's.
 
-use bench_runner::PINNED_GAME_RELEASE;
 use bench_runner::pair::Frame;
+use bench_runner::{GAME_RELEASE, PINNED_GAME_RELEASE};
 
-use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE};
+use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE, WARMUP_LOTS, WORK};
 
 /// The crates measured, relative to the root of the repository: the words the layer and the
 /// boundary share, the layer, its realization on Metal and the boundary of that realization, whose
@@ -23,29 +23,26 @@ const MEASURED_CRATES: &[&str] = &[
     "crates/t3dd_metal_bridge",
 ];
 /// The measured program, relative to the root.
-const TIMED: &str = "bench/gpu-encodage-copies/timed";
-/// The profile the measured program is built with: that of a shipped game, which unwinds
-/// (DEC-204): the code of the encoding and of the presentation a game ships, its cleanup pads
-/// included.
-const PROFILE: &str = "game-release";
+const TIMED: &str = bench_runner::timed_folder!("timed");
 /// The measured program, as `ps` names it.
-pub const TIMED_PROGRAM: &str = "gpu-encodage-copies-timed";
+pub const TIMED_PROGRAM: &str = bench_runner::timed_program_name!("timed");
 
 /// The frame of the two builds of this bench.
 pub static FRAME: Frame = Frame {
-    bench: "gpu-encodage-copies",
+    bench: env!("CARGO_PKG_NAME"),
     crates: MEASURED_CRATES,
     timed: TIMED,
     program: TIMED_PROGRAM,
-    profile: PROFILE,
+    profile: GAME_RELEASE,
     pinned: &PINNED_GAME_RELEASE,
     panic: Some("unwind"),
-    run_marker: ".gpu-encodage-copies-run",
     head: HEAD,
     reference: REFERENCE,
     mainline: MAINLINE,
     control: CONTROL,
+    work: WORK,
     lots: LOTS,
+    warmup_lots: WARMUP_LOTS,
     executions: EXECUTIONS,
     cite: "",
     raise: "more copies in a band (a reading of the clock over more commands; a variant, named \
@@ -63,13 +60,13 @@ mod tests {
     fn the_pinned_profile_is_the_one_of_the_measured_program() {
         let manifest = include_str!("../timed/Cargo.toml");
         assert_eq!(
-            pinned_profile_mismatch(manifest, PROFILE, &PINNED_GAME_RELEASE),
+            pinned_profile_mismatch(manifest, GAME_RELEASE, &PINNED_GAME_RELEASE),
             None
         );
     }
 
     /// Every crate the frame puts back is built into the measured program: its lock file holds
-    /// each; and the frame names the program's folder.
+    /// each.
     #[test]
     fn the_measured_program_holds_every_crate_put_back() {
         let lock = include_str!("../timed/Cargo.lock");
@@ -77,6 +74,5 @@ mod tests {
             let name = dir.rsplit('/').next().unwrap_or(dir);
             assert!(lock.contains(&format!("name = \"{name}\"")), "{name}");
         }
-        assert!(TIMED.ends_with(&format!("{}/timed", FRAME.bench)));
     }
 }

@@ -30,10 +30,11 @@ use super::switch_queue::{PlaceUse, Taken};
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
 use super::waiting::{Waiting, sweep};
 use super::{ModuleHost, Phase, SetOwner, SupplierOffer, TakenPlace, step_failed};
+use crate::background::{BackgroundEnd, TakenEnd};
 use crate::codes;
 use crate::commands::ChangeSaid;
 use crate::commands::Ends;
-use crate::contract::ServiceContext;
+use crate::contract::{RunningModule, ServiceContext};
 use crate::declarations::ModuleDeclarations;
 use crate::offer::OfferPlace;
 use crate::opener::ModuleOpener;
@@ -101,6 +102,110 @@ impl ServeReport {
         ]
         .into_iter()
         .fold(0_u32, u32::saturating_add)
+    }
+}
+
+/// What the hand of the ends of a module's works of the background left to its service, with
+/// whether an end was handed — which its `serve` follows, in this lot or the next.
+enum EndsLeft {
+    /// Every end waiting taken: its `serve` may come.
+    Taken { handed: bool },
+    /// The lock of a case was held: the rest waits for the next lot.
+    Retry { handed: bool },
+    /// The share of the lot is spent: the rest waits for the next lot, the pass stops.
+    ShareSpent { handed: bool },
+    /// `background_done` panicked: it goes off.
+    Panicked,
+}
+
+/// Measures a unit begun at `began`, of the step `step` of `who`, by one reading of `clock`, where
+/// the next unit begins: past the share of one unit, it is said and counted in `counts`.
+fn unit_measured(
+    (clock, counts): (&MonotonicClock, &HostCounts),
+    began: Nanos,
+    (who, step): (&str, &str),
+    share: &mut Share,
+) -> bool {
+    share.done_one = true;
+    let ended = clock.now();
+    share.last = ended;
+    share.stale = false;
+    let took = ended.saturating_since(began);
+    let over = share.unit.is_some_and(|unit| took > unit);
+    if over {
+        counts.overran.fetch_add(1, Ordering::Relaxed);
+        t3dd_journal::journal!(
+            warn,
+            "module",
+            code = codes::SERVICE_OVERRAN,
+            "the {} of {} took {} ns at node S3, past the share of the lot",
+            step,
+            who,
+            took.0
+        );
+    }
+    over
+}
+
+/// Hands `running`, the module at `place` on `board` whose living life is `living`, the ends of
+/// its works of the background, one by one, before its `serve` (`docs/design/core.md`
+/// amendment 86 point 5 (d)): an end of another life, or let go, gives its case back without a
+/// word, as work the units do not measure; an end of its life gives its case back, then is
+/// handed (`background_done`), under the guard of its other steps, one unit of the share each —
+/// one at least per pass. The lock of a case held, the end goes back to its queue for the next
+/// lot; the share spent with ends left, likewise. Nothing allocated: the box changes hands.
+fn take_ends(
+    running: &mut dyn RunningModule,
+    (board, place, living): (&Arc<ModuleBoard>, usize, u32),
+    clock: &MonotonicClock,
+    (ctx, share, report): (&mut ServiceContext<'_>, &mut Share, &mut ServeReport),
+) -> EndsLeft {
+    // A module that never posted, or whose works have not ended, pays a few loads.
+    let Some((entry, shelf)) = board.shelf(place).filter(|(_, shelf)| shelf.ends_waiting()) else {
+        return EndsLeft::Taken { handed: false };
+    };
+    let mut handed = false;
+    loop {
+        let began = share.unit_start(clock);
+        if !share.may_go(began) {
+            return EndsLeft::ShareSpent { handed };
+        }
+        let done = match shelf.take_end(living) {
+            TakenEnd::Empty => return EndsLeft::Taken { handed },
+            TakenEnd::Retry => {
+                board
+                    .counts
+                    .background_retried
+                    .fetch_add(1, Ordering::Relaxed);
+                return EndsLeft::Retry { handed };
+            }
+            TakenEnd::Dropped(ended) => {
+                board.drop_end(entry.name, ended);
+                share.moved_on();
+                continue;
+            }
+            TakenEnd::Handed(done) => done,
+        };
+        if matches!(done.end, BackgroundEnd::Interrupted) {
+            board
+                .counts
+                .background_interrupted
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        handed = true;
+        let panicked = caught(|| running.background_done(done, ctx)).is_none();
+        // Measured, a panic included: the time it took is the share's.
+        if unit_measured(
+            (clock, &board.counts),
+            began,
+            (entry.name.0, "background_done"),
+            share,
+        ) {
+            report.overran += 1;
+        }
+        if panicked {
+            return EndsLeft::Panicked;
+        }
     }
 }
 
@@ -193,7 +298,7 @@ pub(super) fn caught<R>(call: impl FnOnce() -> R) -> Option<R> {
 /// its drop: a drop that panics leaves nothing to undo. A panic caught is counted in `counts`
 /// (`module.status`, `drop_panicked`) and said in the journal (`module.drop_panicked`); without
 /// a panic, a call.
-pub(super) fn drop_caught<T>(counts: &HostCounts, module: ModuleName, value: T) {
+pub(crate) fn drop_caught<T>(counts: &HostCounts, module: ModuleName, value: T) {
     if panicked_as_dropped(counts, value) {
         t3dd_journal::journal!(
             error,
@@ -273,6 +378,8 @@ impl ModuleHost {
     ) -> Result<(), EngineError> {
         self.spawner = Some(spawner.clone());
         self.opener = Some(opener.clone());
+        // The commands of the works of the background read the jobs through it; given once.
+        let _ = self.board.tasks.set(opener.clone());
         // This thread is woken by each outcome while the launch lasts; a host prepares once at
         // its start. The flag goes up before the thread is set and before any preparation is
         // posted, and down at each end of the launch, an early end on an error included.
@@ -643,6 +750,7 @@ impl ModuleHost {
             self.raise_passed_dues(now);
         }
         if had_work {
+            self.end_lives_left();
             // The requests deposited first, in the order of the queue, each applied whole by
             // the decider; one deposited from here waits for the next pass, which its wake
             // plays.
@@ -785,28 +893,9 @@ impl ModuleHost {
         }
     }
 
-    /// Measures the unit begun at `began` of the module at `place`, by one reading of the
-    /// clock, where the next unit begins: past the share of one unit, it is said and counted.
+    /// `unit_measured` on its clock and its counts.
     fn unit_done(&self, began: Nanos, who: &str, step: &str, share: &mut Share) -> bool {
-        share.done_one = true;
-        let ended = self.clock.now();
-        share.last = ended;
-        share.stale = false;
-        let took = ended.saturating_since(began);
-        let over = share.unit.is_some_and(|unit| took > unit);
-        if over {
-            self.board.counts.overran.fetch_add(1, Ordering::Relaxed);
-            t3dd_journal::journal!(
-                warn,
-                "module",
-                code = codes::SERVICE_OVERRAN,
-                "the {} of {} took {} ns at node S3, past the share of the lot",
-                step,
-                who,
-                took.0
-            );
-        }
-        over
+        unit_measured((&self.clock, &self.board.counts), began, (who, step), share)
     }
 
     /// The stops the decider says due, in the reverse order of the sort: a module running
@@ -1046,7 +1135,9 @@ impl ModuleHost {
     }
 
     /// Calls `serve` on each module running whose service was asked, its flag cleared just
-    /// before: each call one unit of the share of the lot. Whether the pass may go on.
+    /// before, after handing it the ends of its works of the background one by one
+    /// (`take_ends`): each end handed and each call one unit of the share of the lot. Whether the
+    /// pass may go on.
     fn serve_asked(
         &mut self,
         ctx: &mut ServiceContext<'_>,
@@ -1058,20 +1149,64 @@ impl ModuleHost {
             if !matches!(self.modules[place].phase, Phase::On(_)) {
                 continue;
             }
-            let asked = self
-                .board
-                .entries
-                .get(place)
-                .is_some_and(|entry| entry.service_asked());
-            if !asked {
+            // The entry looked up once: its flags read, then taken.
+            let Some(entry) = self.board.entries.get(place) else {
+                continue;
+            };
+            if !entry.service_asked() && !entry.ends_asked() {
                 continue;
             }
             let began = share.unit_start(&self.clock);
             if !share.may_go(began) {
                 return false;
             }
-            if !self.take_service(place) {
+            // Both flags taken: the service a request asked, and the ends a work that ended
+            // asked (`docs/design/core.md` amendment 88 point 8).
+            let service = entry.take_service();
+            let ends = entry.take_ends_asked();
+            if !service && !ends {
                 continue;
+            }
+            let living = self.modules[place].instance;
+            let clock = self.clock;
+            let Phase::On(running) = &mut self.modules[place].phase else {
+                continue;
+            };
+            let taken = take_ends(
+                running.as_mut(),
+                (&self.board, place, living),
+                &clock,
+                (ctx, share, report),
+            );
+            let handed = match taken {
+                EndsLeft::Taken { handed } => handed,
+                // A case held by a post: its ends at the next lot, and its `serve` with them when
+                // it was asked or an end was handed in this one.
+                EndsLeft::Retry { handed } => {
+                    self.ask_again(place, (service || handed, true));
+                    continue;
+                }
+                // The share spent: the same, and the pass stops.
+                EndsLeft::ShareSpent { handed } => {
+                    self.ask_again(place, (service || handed, true));
+                    return false;
+                }
+                EndsLeft::Panicked => {
+                    report.failed += self.fail_running(place, ctx, registry, "background_done");
+                    continue;
+                }
+            };
+            // Asked for its ends alone, none handed: nothing for its `serve`.
+            if !service && !handed {
+                continue;
+            }
+            // Its `serve` begins where its ends left the share: the clock read again only after
+            // work the units did not measure.
+            let began = share.unit_start(&self.clock);
+            if !share.may_go(began) {
+                // Every end taken: its `serve` alone waits for the next lot.
+                self.ask_again(place, (true, false));
+                return false;
             }
             let Phase::On(running) = &mut self.modules[place].phase else {
                 continue;
@@ -1101,6 +1236,30 @@ impl ModuleHost {
             }
         }
         true
+    }
+
+    /// Tries again the end of the works of the lives that ended, for each module whose end of a
+    /// life left a case a list or a cancel held (`end_lives`): a walk of the modules present, in a
+    /// pass with work only; the next lot asked while one is still left.
+    fn end_lives_left(&mut self) {
+        for place in 0..self.modules.len() {
+            if !self.modules[place].works_left {
+                continue;
+            }
+            let left = self.board.end_life_works(place, self.opener.as_ref());
+            self.modules[place].works_left = left;
+            if left {
+                self.board.wake();
+            }
+        }
+    }
+
+    /// Asks again the next lot for the module at `place`, a pass leaving it work: its service
+    /// and its ends, as `flags` says — the conductor woken once.
+    fn ask_again(&self, place: usize, flags: (bool, bool)) {
+        if let Some(module) = self.modules.get(place) {
+            self.board.request_flags(place, module.instance, flags);
+        }
     }
 
     /// Keeps `due`, the due the module at `place` gave at the end of its service, `ended`: a due
@@ -1538,6 +1697,7 @@ impl ModuleHost {
         let traits = JobTraits {
             priority: JobPriority::Interactive,
             blocking: true,
+            indivisible: false,
         };
         let spawned = spawner.spawn_job(Box::new(job), traits);
         if spawned.is_err() && !again {
@@ -2299,6 +2459,17 @@ impl ModuleHost {
         if let Some(entry) = self.board.entries.get(place) {
             entry.end_life();
         }
+        // Its works of the background, after the revocation and the box of its facts emptied:
+        // each cancelled, the ends waiting dropped, their cases given back (amendment 86 point 6
+        // (c)). Never a wait: what a list or a cancel held is tried again at the next pass.
+        // Every life left before is tried with it: none is ever overwritten.
+        let left = self.board.end_life_works(place, self.opener.as_ref());
+        if let Some(module) = self.modules.get_mut(place) {
+            module.works_left = left;
+        }
+        if left {
+            self.board.wake();
+        }
         // The places of its offers go: a lease still out keeps its own, until it drops. The next
         // life starts as never blocked.
         if let Some(module) = self.modules.get_mut(place) {
@@ -2744,6 +2915,9 @@ impl ModuleHost {
         if let Some(switches) = &self.board.switches {
             switches.close();
         }
+        // No end of a work of the background is handed any more: those waiting drop caught, as
+        // those that come later (amendment 86 point 6 (e)).
+        self.board.close_background();
         self.refuse_deposited();
         for place in (0..self.modules.len()).rev() {
             // What it placed in the world stays there: the gate keeps its flag up, its

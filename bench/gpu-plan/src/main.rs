@@ -24,6 +24,9 @@
 mod copies;
 mod rules;
 mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
 use bench_runner::pair::{Fields, PairCommand, Rules};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
@@ -32,12 +35,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
-
 /// The result file: `bench/resultats/P2/gpu-plan.json` with the defaults; otherwise named after
 /// the shapes played and the settings that change the figures (`settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P2/gpu-plan.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P2"));
 
 struct GpuPlan {
     /// The settings read and the two builds, the frame's.
@@ -59,44 +59,30 @@ fn main() -> ExitCode {
 /// What the design names that this run does not measure (DEC-142, DEC-148), each said and why.
 fn designed_not_measured_here() -> Vec<Value> {
     vec![
-        json!({
-            "case": "a kept form chosen",
-            "status": "not measured",
-            "why": "forms are made at the service point of the module alone, which no public call \
+        bench_runner::case_not_measured(
+            "a kept form chosen",
+            "forms are made at the service point of the module alone, which no public call \
                     of t3dd_gpu reaches outside the module; the bands kept here have their part \
                     and their form asked, never made, and the reads of line 8 are the same \
                     instructions whether the form is chosen or not (README.md)",
-        }),
-        json!({
-            "case": "the plan under a realization of a card",
-            "status": "not measured",
-            "why": "the plan is the same code above every backend, measured on the reference \
+        ),
+        bench_runner::case_not_measured(
+            "the plan under a realization of a card",
+            "the plan is the same code above every backend, measured on the reference \
                     backend; a realization changes the parts and the submission, not the plan",
-        }),
-        json!({
-            "case": "the cost of the flag line 7 adds to the submission",
-            "status": "not measured",
-            "why": "the submission on the reference backend runs every command of the image on the processor, so a path `*-submit` holds that execution: it does not show the cost of the flag line 7 adds (`round_taken`, set by `fill_lists`, which no public call times alone), and it is worth nothing for a card; the paths `*-submit` are read by the rule as any other, a loss there an \
-                    issue 2"
-        }),
+        ),
+        bench_runner::case_not_measured(
+            "the cost of the flag line 7 adds to the submission",
+            "the submission on the reference backend runs every command of the image on the processor, so a path `*-submit` holds that execution: it does not show the cost of the flag line 7 adds (`round_taken`, set by `fill_lists`, which no public call times alone), and it is worth nothing for a card; the paths `*-submit` are read by the rule as any other, a loss there an \
+                    issue 2",
+        ),
     ]
 }
 
 impl Bench for GpuPlan {
-    fn name(&self) -> &'static str {
-        FRAME.bench
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED_PROGRAM],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -118,27 +104,10 @@ impl Bench for GpuPlan {
         self.command.run(context, &rules, &|_, _| Fields {
             after_builds: vec![("pinned_profile", json!(bench_runner::PINNED_GAME_RELEASE))],
             last: vec![(
-                "designed_not_measured_here",
+                bench_runner::DESIGNED_NOT_MEASURED_HERE,
                 json!(designed_not_measured_here()),
             )],
             ..Fields::default()
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The paths the command reads are those the measured program prints.
-    #[test]
-    fn the_paths_read_are_those_of_the_measured_program() {
-        let program = include_str!("../timed/src/image.rs");
-        for shape in settings::SHAPE_NAMES {
-            assert!(program.contains(&format!("=> \"{shape}\"")), "{shape}");
-        }
-        for stage in settings::STAGES {
-            assert!(program.contains(&format!("path(\"{stage}\"")), "{stage}");
-        }
     }
 }

@@ -811,7 +811,12 @@ impl ConfigurationFile {
 
 /// The fingerprint of a content, named after its algorithm.
 pub fn fingerprint(content: &[u8]) -> String {
-    let hash = bench_runner::fnv1a(bench_runner::FNV_OFFSET_BASIS, content);
+    let hash = t3dd_base::Fnv::start().bytes(content).value();
+    fingerprint_text(hash)
+}
+
+/// The text of a fingerprint `hash`, named after its algorithm.
+fn fingerprint_text(hash: u64) -> String {
     format!("{FINGERPRINT_ALGORITHM}:{hash:016x}")
 }
 
@@ -1014,8 +1019,22 @@ mod tests {
 
     #[test]
     fn fingerprints_a_content_with_its_algorithm() {
-        assert_eq!(fingerprint(b""), "fnv1a-64:cbf29ce484222325");
+        // The published test vectors of FNV-1a on 64 bits.
+        assert_eq!(fingerprint(b""), fingerprint_text(0xcbf2_9ce4_8422_2325));
+        assert_eq!(fingerprint(b"a"), fingerprint_text(0xaf63_dc4c_8601_ec8c));
+        assert_eq!(
+            fingerprint(b"foobar"),
+            fingerprint_text(0x8594_4171_f739_67e8)
+        );
+        // The form of a fingerprint, pinned on a published vector: the algorithm, a colon, sixteen
+        // hexadecimal digits.
         assert_eq!(fingerprint(b"a"), "fnv1a-64:af63dc4c8601ec8c");
+        // The same fingerprint as the benches write, whose FNV-1a is their own.
+        let content = b"[build]\njobs = 4\n";
+        assert_eq!(
+            fingerprint(content),
+            fingerprint_text(bench_runner::fnv1a(bench_runner::FNV_OFFSET_BASIS, content))
+        );
         assert_ne!(fingerprint(b"jobs = 1"), fingerprint(b"jobs = 2"));
     }
 

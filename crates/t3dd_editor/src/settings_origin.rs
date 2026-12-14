@@ -981,6 +981,7 @@ mod tests {
             origin: String::from(origin),
             masked,
         };
+        let line = format!("{}:4", t3dd_settings::PROJECT_FILE);
         let row = ProvenanceOut {
             state: SettingState {
                 derived_reads: vec![String::from("cpu.cores")],
@@ -989,16 +990,16 @@ mod tests {
             // The values as the host writes them, in JSON: what the bubble writes as a number.
             candidates: vec![
                 candidate("session", "12.0", "setting.set", false),
-                candidate("project", "8.0", "settings/project.toml:4", true),
+                candidate("project", "8.0", &line, true),
                 candidate("default, by its rule", "4", "", true),
             ],
-            would_return: Some(candidate("project", "8.0", "settings/project.toml:4", true)),
+            would_return: Some(candidate("project", "8.0", &line, true)),
         };
         let mut bubble = String::new();
         write_origin(&mut bubble, &Origin::of(&row), None, english());
         for part in [
             "Trial: 12 (setting.set)",
-            "Project: 8 (settings/project.toml:4) · masked",
+            &format!("Project: 8 ({line}) · masked"),
             "Default: 4 · masked",
             "Comes back: Project (8)",
             "cpu.cores",

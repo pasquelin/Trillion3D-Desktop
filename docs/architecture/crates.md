@@ -86,7 +86,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_metal_bridge` | P2 | `gpu.md` | Boundary crate to Metal and its presentation layer: safe calls over the native API, sole owner of the native objects. |
 | `t3dd_gpu_module` | P2 | `gpu.md` | The module gpu: the GPU layer with the realizations of its platform. |
 | `t3dd_shader` | P2 | `shaders-et-pipelines.md` | Shader front ends (Slang and Rust), pipeline creation at load time and on-disk pipeline cache. |
-| `t3dd_render_graph` | P2 | `render-graph.md` | Render graph with automatic barriers, transient aliasing and async compute scheduling. |
+| `t3dd_render_graph` | P2 | `render-graph.md` | Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy. |
 | `t3dd_present` | P2 | `presentation.md` | Presentation, frame pacing, FPS limiter and latency markers. |
 | `t3dd_io` | P4 | `io-et-streaming.md` | Native asynchronous I/O backends. |
 

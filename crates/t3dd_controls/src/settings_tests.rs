@@ -1,7 +1,7 @@
 //! The settings of the controls: they freeze in a registry of every host, their defaults are the
 //! chart the controls drew with, and a value changed changes what is made from it.
 
-use t3dd_base::{HostKind, HostProfile, KnownModule, ModuleName};
+use t3dd_base::{HostKind, HostProfile, KnownModule};
 use t3dd_settings::SettingsBuilder;
 
 use super::{LookValues, SETTING_SETS, TextValues};
@@ -18,7 +18,7 @@ fn the_sets_of_the_controls_freeze_on_every_host() {
         for profile in HostProfile::ALL {
             let mut builder = SettingsBuilder::new(DIRECTORY, host, profile);
             for set in SETTING_SETS {
-                if let Err(error) = builder.add_set(ModuleName("controls"), set) {
+                if let Err(error) = builder.add_set(crate::MODULE_NAME, set) {
                     panic!("{error}");
                 }
             }

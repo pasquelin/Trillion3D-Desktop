@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::layout::{Layout, Tree, remove_if_present, text_of};
-use super::{JSON_EXTENSION, LOG_EXTENSION, Options, TRIAL_STEP};
+use super::{LOG_EXTENSION, Options, TRIAL_STEP};
 use crate::document::Shape;
 use crate::error::{Error, FailureOutput, Result};
 use crate::process;
@@ -307,7 +307,7 @@ impl Builder<'_> {
     /// compiler. A build that produced nothing is refused: a measure of it would time
     /// nothing.
     pub(super) fn priming_build(&self) -> Result<(Vec<Unit>, String)> {
-        let (messages_path, messages) = self.log(PRIMING_STEP, JSON_EXTENSION)?;
+        let (messages_path, messages) = self.log(PRIMING_STEP, t3dd_base::JSON_EXTENSION_NAME)?;
         let mut command = self.command()?;
         command
             .arg(MESSAGE_FORMAT)

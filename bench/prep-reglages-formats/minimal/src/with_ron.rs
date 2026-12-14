@@ -25,12 +25,12 @@ fn integer(value: &ron::Value) -> Option<i64> {
 pub fn read_write(text: &str) -> Result<String, String> {
     let mut doc: BTreeMap<String, ron::Value> = ron::from_str(text).map_err(|e| e.to_string())?;
     let Some(ron::Value::Map(values)) = doc.get_mut("values") else {
-        return Err("no table of values".into());
+        return Err(crate::NO_TABLE_OF_VALUES.into());
     };
     let slot = values
         .values_mut()
         .find(|v| integer(v).is_some())
-        .ok_or("no integer setting")?;
+        .ok_or(crate::NO_INTEGER_SETTING)?;
     let old = integer(slot).unwrap_or_default();
     *slot = ron::Value::Number(ron::value::Number::from(old.wrapping_add(MARK + 1)));
     ron::ser::to_string_pretty(&doc, ron::ser::PrettyConfig::default()).map_err(|e| e.to_string())

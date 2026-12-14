@@ -58,6 +58,13 @@ pub fn clock_step_ns(changes: u64) -> Option<f64> {
     step_of(&mut seen)
 }
 
+/// [`clock_step_ns`] for a program that cannot go on without the step: refused, as its message
+/// says, when no change is asked (`changes` zero). The one writing of that refusal.
+pub fn clock_step_or_refusal(changes: u64) -> Result<f64, String> {
+    clock_step_ns(changes)
+        .ok_or_else(|| "the step of the clock was not read: no change asked".into())
+}
+
 /// The step of a clock from the `changes` (ns) seen between successive distinct reads: the mean
 /// of those of one step (at most [`ONE_STEP_FACTOR`] times the smallest); `None` without one.
 fn step_of(changes: &mut [f64]) -> Option<f64> {

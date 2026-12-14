@@ -109,10 +109,6 @@ const GAME_ERRORS_FILE: &str = "game.err";
 /// door of the game lives under it, and a path of a local socket is bounded by the system.
 const RUN_FOLDER_PREFIX: &str = "t3dd-coverage-";
 
-/// Fixed (format): the extension of the file a game writes, in a folder of its runtime folder,
-/// to announce itself to the tool: the tool is called only once it is there.
-const ANNOUNCEMENT_EXTENSION: &str = "json";
-
 /// Fixed (format): the words of the tool that call a command of the host it attaches to, by its
 /// name, its envelope written as JSON (docs/design/commandes.md §3.12.1).
 const ATTACH_OPTION: &str = "--attach";
@@ -441,7 +437,8 @@ impl RunFolder {
         folders.flatten().any(|folder| {
             std::fs::read_dir(folder.path()).is_ok_and(|files| {
                 files.flatten().any(|file| {
-                    file.path().extension() == Some(std::ffi::OsStr::new(ANNOUNCEMENT_EXTENSION))
+                    file.path().extension()
+                        == Some(std::ffi::OsStr::new(t3dd_base::JSON_EXTENSION_NAME))
                 })
             })
         })
@@ -632,8 +629,9 @@ fn game_read(game: &str, result: &Value) -> Result<(GameRead, Vec<NamedConstant>
             .iter()
             .map(|row| {
                 format!(
-                    "{}: {}",
+                    "{}{}{}",
                     row[NAME_FIELD].as_str().unwrap_or_default(),
+                    t3dd_base::CODE_SEPARATOR,
                     shape
                         .strings(row, LACKS_FIELD)
                         .unwrap_or_default()

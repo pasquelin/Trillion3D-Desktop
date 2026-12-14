@@ -3,12 +3,13 @@
 //! form of a file.
 
 use crate::data::{EDIT_KEYS_LEAST, Format, Load, Node, Val, after_value, key_text};
+use crate::fields;
 use crate::read::Reader;
 use crate::tally::{ROOT, Scalar, Tally, entry_hash, extend};
 use serde_json::{Value, json};
 
 /// The table of the settings in a settings file.
-pub const SECTION: &str = "values";
+pub const SECTION: &str = fields::VALUES;
 
 /// `toml_edit`: the value replaced, its decor (the spaces and comments around it) kept.
 pub fn toml_edit_set(
@@ -263,7 +264,7 @@ pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> 
         });
         let forms: [Form<'_>; 4] = [
             Form {
-                candidate: "toml_edit",
+                candidate: fields::TOML_EDIT,
                 way: "kept decor",
                 format: Format::Toml,
                 before: toml,
@@ -281,7 +282,7 @@ pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> 
                 after: kdl_from_text(kdl_text, &key, &new),
             },
             Form {
-                candidate: "toml_edit",
+                candidate: fields::TOML_EDIT,
                 way: "plain assignment (not timed)",
                 format: Format::Toml,
                 before: toml,
@@ -319,19 +320,19 @@ pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> 
                 .zip(line_after)
                 .is_some_and(|(a, b)| written_in_place(a, b, (&old, &new), format, &tail));
             out.push(json!({
-                "candidate": candidate,
-                "way": way,
-                "kind": kind,
+                fields::CANDIDATE: candidate,
+                fields::WAY: way,
+                fields::KIND: kind,
                 "key": key,
-                "trailing_comment": trailing,
+                fields::TRAILING_COMMENT: trailing,
                 "lines": before.lines().count(),
-                "lines_changed": changed_lines(before, &after),
-                "value_written_in_place": in_place,
-                "trailing_comment_kept": trailing
+                fields::LINES_CHANGED: changed_lines(before, &after),
+                fields::VALUE_WRITTEN_IN_PLACE: in_place,
+                fields::TRAILING_COMMENT_KEPT: trailing
                     .as_ref()
                     .map(|_| line_after.is_some_and(|l| l.ends_with(&*tail))),
                 "reads_back": read.is_ok(),
-                "holds_the_new_value": read.is_ok() && tally.without_positions() == expected,
+                fields::HOLDS_THE_NEW_VALUE: read.is_ok() && tally.without_positions() == expected,
                 "line_before": line_before,
                 "line_after": line_after,
             }));

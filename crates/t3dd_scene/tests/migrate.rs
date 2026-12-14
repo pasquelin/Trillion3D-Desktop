@@ -464,7 +464,8 @@ fn format_too_new_is_refused_cleanly() -> Outcome {
     assert_eq!(*error, SceneError::FormatTooNew { read: 2, engine: 1 });
     // A message, with its code and both versions.
     let message = error.to_string();
-    assert!(message.starts_with("scene.format_too_new: "), "{message}");
+    let head = format!("{}{}", codes::FORMAT_TOO_NEW, t3dd_base::CODE_SEPARATOR);
+    assert!(message.starts_with(&head), "{message}");
     assert!(
         message.contains("version 2") && message.contains("up to version 1"),
         "{message}"

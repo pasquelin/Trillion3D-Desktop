@@ -76,10 +76,23 @@ const JSON_TYPE: &str = t3dd_command::JSON_MEDIA_TYPE;
 const LOOPBACK_NAMES: &[&str] = &["127.0.0.1", "localhost"];
 /// Fixed (format): the start of the names of the files of the tool in the private folder.
 const TOOL_FILE_PREFIX: &str = "t";
+/// Fixed (format): what marks a file of the server of the tool, before its extension.
+const HTTP_MARK: &str = ".http";
 /// Fixed (format): the end of the name of the announcement of the server of the tool.
-const ANNOUNCEMENT_SUFFIX: &str = ".http.json";
+const ANNOUNCEMENT_SUFFIX: &str = t3dd_base::joined_text!(HTTP_MARK, t3dd_base::JSON_EXTENSION);
 /// Fixed (format): the end of the name of the file of its token.
-const TOKEN_SUFFIX: &str = ".http.token";
+const TOKEN_SUFFIX: &str = t3dd_base::joined_text!(HTTP_MARK, t3dd_link::TOKEN_SUFFIX);
+
+/// The name of the announcement of the server of the tool of process `pid`, in the private
+/// folder.
+pub fn tool_announcement_file_name(pid: u32) -> String {
+    format!("{TOOL_FILE_PREFIX}{pid}{ANNOUNCEMENT_SUFFIX}")
+}
+
+/// The name of the file of the token of the server of the tool of process `pid`.
+pub fn tool_token_file_name(pid: u32) -> String {
+    format!("{TOOL_FILE_PREFIX}{pid}{TOKEN_SUFFIX}")
+}
 /// Fixed (format): the name of the thread of the server.
 const HTTP_THREAD: &str = "t3dd-cli-http";
 /// Fixed (structure): the length of the window in which the requests of a connection are
@@ -233,9 +246,8 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
         .max_blocking_threads(gate.blocking_threads)
         .build()?;
     let shared = Arc::new(Shared::default());
-    let name = format!("{TOOL_FILE_PREFIX}{}", std::process::id());
-    let token_file = dir.join(format!("{name}{TOKEN_SUFFIX}"));
-    let announcement = dir.join(format!("{name}{ANNOUNCEMENT_SUFFIX}"));
+    let token_file = dir.join(tool_token_file_name(std::process::id()));
+    let announcement = dir.join(tool_announcement_file_name(std::process::id()));
     // The server is a value from here: a failure below stops it, its files removed.
     let running = HttpRunning {
         address,
@@ -818,7 +830,11 @@ mod tests {
     fn the_private_folder_is_made_or_refused_by_name() -> t3dd_base::test_support::Outcome {
         use std::os::unix::fs::PermissionsExt as _;
         let folder = t3dd_base::test_support::TestFolder::new("cli-http-private");
-        let deep = folder.path().join("a").join("b").join("t3dd");
+        let deep = folder
+            .path()
+            .join("a")
+            .join("b")
+            .join(t3dd_user_folders::ENGINE_USER_FOLDER);
         make_private_folder(&deep)?;
         assert!(deep.is_dir());
         let open = folder.path().join("open");
@@ -872,12 +888,9 @@ mod tests {
     fn a_server_is_announced_only_once_held() -> t3dd_base::test_support::Outcome {
         let folder = t3dd_base::test_support::TestFolder::new("cli-http-announced");
         let gate = test_gate(&[&t3dd_command::CORE_SET])?;
-        let dir = folder.path().join("t3dd");
+        let dir = folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
         let running = start(gate, 0, &dir)?;
-        let announcement = dir.join(format!(
-            "{TOOL_FILE_PREFIX}{}{ANNOUNCEMENT_SUFFIX}",
-            std::process::id()
-        ));
+        let announcement = dir.join(tool_announcement_file_name(std::process::id()));
         assert!(!announcement.exists(), "announced before it is held");
         running.announce()?;
         let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&announcement)?)?;
@@ -978,7 +991,11 @@ mod tests {
         use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
         let folder = TestFolder::new("cli-http-stop");
         let gate = test_gate(&[&t3dd_command::CORE_SET, &look_commands::SET])?;
-        let running = start(Arc::clone(&gate), 0, &folder.path().join("t3dd"))?;
+        let running = start(
+            Arc::clone(&gate),
+            0,
+            &folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER),
+        )?;
         let context = CONTEXT_OF_TEST.get_or_init(|| crate::commands::ToolContext {
             private_dir: None,
             private_folder_words: Vec::new(),

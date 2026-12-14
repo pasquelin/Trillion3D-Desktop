@@ -33,7 +33,7 @@ use t3dd_base::{FrameIndex, ModuleName, NameKey, TrackId};
 pub use reserve::ConsumerReserve;
 pub(crate) use reserve::Package;
 
-use super::channel::{ChannelRank, PublishChannel};
+use super::channel::{ChannelRank, PublishChannel, StepLanes};
 use super::record::TransformRecord;
 use crate::clock::{RealAnchor, SimClock};
 use crate::interp::DisplayInstant;
@@ -382,27 +382,30 @@ impl<'f> TakenSlot<'f> {
         }
     }
 
-    /// The values `channel` published at `step`; empty for a channel the consumer does not
-    /// want, or a slot its key took already.
+    /// The lanes `channel` published at `step`, its head lanes apart from the lanes of its blocks
+    /// (`frame.md` amendment 57 point 8 (b)); empty for a channel the consumer does not want, or
+    /// a slot its key took already.
     #[inline]
     pub fn channel<T: Copy + Send + 'static>(
         &self,
         channel: PublishChannel<T>,
         step: &TakenStep,
-    ) -> &'f [T] {
+    ) -> StepLanes<'f, T> {
         let rank = step.rank as usize;
         match self.source {
             TakenSource::Package(package) => self
                 .channels
                 .place_of(channel.rank())
-                .map_or(&[], |place| package.channel_of_step::<T>(place, rank)),
+                .map_or_else(StepLanes::default, |place| {
+                    package.channel_of_step::<T>(place, rank)
+                }),
             TakenSource::Slot(slot) => {
                 if self.channels.place_of(channel.rank()).is_none() {
-                    return &[];
+                    return StepLanes::default();
                 }
                 slot.publication().channels().of_step(channel, rank)
             }
-            TakenSource::Taken => &[],
+            TakenSource::Taken => StepLanes::default(),
         }
     }
 

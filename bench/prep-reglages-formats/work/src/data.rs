@@ -5,6 +5,7 @@
 //! two measures of the same commit and the same seed read the same files. The bounds below are
 //! the protocol, written once.
 
+use crate::fields;
 use crate::tally::{Position, ROOT, Scalar, Sink, Tally, extend};
 use bench_runner::SplitMix64;
 use std::borrow::Cow;
@@ -59,7 +60,14 @@ const GROUPS: [&str; 8] = [
     "quality", "budget", "limits", "debug", "filter", "cache", "pool", "timing",
 ];
 const NAMES: [&str; 8] = [
-    "size", "count", "scale", "enabled", "mode", "bias", "distance", "rate",
+    fields::SIZE,
+    fields::COUNT,
+    "scale",
+    "enabled",
+    "mode",
+    "bias",
+    "distance",
+    "rate",
 ];
 /// The number after the group of a dotted key is drawn in [0, GROUP_NUMBERS).
 const GROUP_NUMBERS: usize = 10;
@@ -67,7 +75,7 @@ const GROUP_NUMBERS: usize = 10;
 const SELECTORS: [&str; 5] = ["platform", "quality", "device", "network", "accessibility"];
 pub const EXTENDS_KEY: &str = "extends";
 /// The profile the first profile of a selector extends.
-const BASE_PROFILE: &str = "base";
+const BASE_PROFILE: &str = fields::BASE;
 /// The entries of the `[select]` table of the user file (design §3.11), one profile chosen per
 /// selector.
 const USER_SELECTIONS: usize = 3;
@@ -278,10 +286,10 @@ impl Format {
     /// Its name, and the extension of its files.
     pub fn name(self) -> &'static str {
         match self {
-            Format::Toml => "toml",
-            Format::Kdl => "kdl",
-            Format::Json => "json",
-            Format::Ron => "ron",
+            Format::Toml => fields::TOML,
+            Format::Kdl => fields::KDL,
+            Format::Json => fields::JSON,
+            Format::Ron => fields::RON,
         }
     }
 }
@@ -355,7 +363,7 @@ pub fn flat(seed: u64, keys: usize, name: &str) -> Load {
         name: name.into(),
         root: vec![
             format_item(),
-            Item::branch("values", settings(&mut rng, keys, true)),
+            Item::branch(fields::VALUES, settings(&mut rng, keys, true)),
         ],
     }
 }
@@ -397,7 +405,7 @@ pub const EDIT_KEYS_LEAST: usize = 12;
 /// C2: `profiles` profiles of `keys` keys each, in `[profiles.<selector>.<name>]` tables, each
 /// with an `extends` key; the selectors take the profiles in turn.
 pub fn profiles(seed: u64, profiles: usize, keys: usize) -> Load {
-    let mut rng = Rng::new(seed, "profiles");
+    let mut rng = Rng::new(seed, fields::PROFILES);
     let mut by_selector: Vec<Vec<Item>> = vec![Vec::new(); SELECTORS.len()];
     for p in 0..profiles {
         let of_selector = &mut by_selector[p % SELECTORS.len()];
@@ -415,8 +423,8 @@ pub fn profiles(seed: u64, profiles: usize, keys: usize) -> Load {
         .map(|(s, items)| Item::branch(*s, items))
         .collect();
     Load {
-        name: "profiles".into(),
-        root: vec![format_item(), Item::branch("profiles", selectors)],
+        name: fields::PROFILES.into(),
+        root: vec![format_item(), Item::branch(fields::PROFILES, selectors)],
     }
 }
 
@@ -436,7 +444,7 @@ pub fn user(seed: u64, keys: usize) -> Load {
         root: vec![
             format_item(),
             Item::branch("meta", meta),
-            Item::branch("values", settings(&mut rng, keys, false)),
+            Item::branch(fields::VALUES, settings(&mut rng, keys, false)),
             Item::branch("select", select),
         ],
     }

@@ -46,8 +46,9 @@ use self::memory::{
 };
 use crate::boot::error::{self, EngineError};
 
-/// The module the facade declares its two sets for: the foundation.
-pub(crate) const FACADE_MODULE: ModuleName = ModuleName("engine");
+/// The module the facade declares its two sets for: the foundation; the editor puts its settings
+/// in force under it.
+pub const FACADE_MODULE: ModuleName = ModuleName("engine");
 
 /// The sets `EngineCoreSettings` gathers: the crates of layer 0 and the engine.
 pub(crate) fn engine_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {

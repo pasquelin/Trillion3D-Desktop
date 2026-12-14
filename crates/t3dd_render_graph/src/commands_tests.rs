@@ -1,0 +1,339 @@
+//! The tests of the commands of the domain `render_graph` on the reference backend
+//! (`docs/design/render-graph.md` §9), one per command, each named by the fault it catches.
+
+use std::sync::Arc;
+
+use t3dd_command::test_support::{CommandGate, ResourceList, test_registry};
+use t3dd_gpu::GpuDevice;
+
+use super::set::{
+    GraphResult, MemoryResult, OutputList, PassEntry, PassList, PolicyList, ResourceEntry,
+    ResourceList as ResourceListResult, StatsResult, StatusResult, Switched, TimingResult, Trimmed,
+};
+use crate::graphs_tests::{contribution, graphs, open, with_glow};
+use crate::module::RenderGraphState;
+use crate::nodes_tests::{Log, play, reference};
+use crate::settings::RenderGraphSettings;
+
+/// The commands of the tests: a gate, and the world it reads, holding the state of the module.
+struct Rig {
+    gate: CommandGate,
+    world: ResourceList,
+    output: String,
+    // Dropped last: the device outlives the state that holds its objects.
+    _device: Arc<GpuDevice>,
+    _scheduler: t3dd_tasks::Scheduler,
+}
+
+impl Rig {
+    /// An output `window` on the reference device, its form compiled from the scene of the
+    /// tests (a transient drawn, copied into the window), or the clear and its optional glow
+    /// when `glow`, and `images` images played.
+    fn new(glow: bool, images: u32) -> Self {
+        let (scheduler, device) = reference();
+        let log: Log = Arc::default();
+        let mut graphs = graphs(4);
+        let id = open(&mut graphs, &device, "window", [16, 16], &log);
+        let set = if glow {
+            with_glow(&device, &log, 1)
+        } else {
+            contribution(&device, &log, 1_000)
+        };
+        assert!(graphs.sink().deposit(id, set).is_ok());
+        assert_eq!(graphs.serve(&scheduler.graph_compiler(), 0).compiled, 1);
+        let _ = graphs.take_ready_graph(id);
+        if let Some(image) = graphs.image(id) {
+            for _ in 0..images {
+                let _ = play(&image, &device, false);
+            }
+        }
+        let registry = test_registry(&[&super::SET], Vec::new())
+            .unwrap_or_else(|error| panic!("the registry: {error}"));
+        let gate = CommandGate::open(&Arc::new(registry))
+            .unwrap_or_else(|error| panic!("the gate: {error}"));
+        let state = RenderGraphState {
+            graphs,
+            settings: RenderGraphSettings::default(),
+        };
+        Self {
+            gate,
+            world: ResourceList::new(vec![Box::new(state)]),
+            output: id.to_text(),
+            _device: device,
+            _scheduler: scheduler,
+        }
+    }
+
+    /// The result of `name` called with `args`.
+    fn call<T: t3dd_reflect::Reflect + Clone>(&mut self, name: &str, args: &str) -> T {
+        self.gate
+            .result(&mut self.world, name, args)
+            .unwrap_or_else(|error| panic!("{name} {args}: {error}"))
+    }
+
+    /// The code of the refusal of `name` called with `args`.
+    fn refusal(&mut self, name: &str, args: &str) -> Option<t3dd_base::ErrorCode> {
+        self.gate
+            .answer(&mut self.world, t3dd_command::CallRequest::json(name, args))
+            .unwrap_or_else(|error| panic!("{name} {args}: {error}"))
+            .error_code()
+    }
+
+    /// `{"output":"<the output>"}` and `more`.
+    fn args(&self, more: &str) -> String {
+        format!("{{\"output\":\"{}\"{more}}}", self.output)
+    }
+}
+
+/// `render_graph.status` says each device and its arena, each output with its shape key, its
+/// extent, its capacity and its counts, and the paths blocked by what they wait for. Fault seen
+/// failing: a status of counts only, the devices, the shape keys and the extents missing.
+#[test]
+fn status_says_devices_outputs_and_blocked_paths() {
+    let mut rig = Rig::new(false, 2);
+    let status: StatusResult = rig.call("render_graph.status", "{}");
+    assert_eq!(status.devices.len(), 1);
+    assert!(status.devices.iter().all(|device| device.arena_bytes > 0));
+    let [output] = status.outputs.as_slice() else {
+        panic!("one output: {status:?}");
+    };
+    assert_eq!(output.name, "window");
+    assert_eq!(output.shape_key.len(), 16);
+    assert_eq!(output.extent, [16, 16]);
+    assert_eq!(output.counts.images, 2);
+    assert_eq!(output.counts.compiled, 1);
+    assert!(output.failed_code.is_empty());
+    assert!(
+        status
+            .blocked
+            .iter()
+            .all(|path| !path.capability.is_empty())
+    );
+}
+
+/// `render_graph.output.list` says the device and the contributions of each output. Fault seen
+/// failing: the device of an output and its contributions missing from the list.
+#[test]
+fn output_list_says_device_and_contributions() {
+    let mut rig = Rig::new(false, 0);
+    let list: OutputList = rig.call("render_graph.output.list", "{}");
+    let [entry] = list.outputs.as_slice() else {
+        panic!("one output: {list:?}");
+    };
+    assert_eq!(entry.contributions, 1);
+    assert_eq!(entry.passes, 2);
+    assert_eq!(entry.shape_key.len(), 16);
+}
+
+/// `render_graph.graph.get` says as much as `detail` asks: the summary alone by default, the
+/// passes with `passes`, their cuts and the resources with `full`. Fault seen failing: one
+/// answer whatever the detail, the resources of a form never said.
+#[test]
+fn graph_get_follows_its_detail() {
+    let mut rig = Rig::new(false, 0);
+    let summary: GraphResult = rig.call("render_graph.graph.get", &rig.args(""));
+    assert_eq!((summary.pass_count, summary.passes.len()), (2, 0));
+    assert!(summary.memory.region_arena_bytes > 0);
+    let passes: GraphResult = rig.call(
+        "render_graph.graph.get",
+        &rig.args(",\"detail\":\"passes\""),
+    );
+    assert_eq!(passes.passes.len(), 2);
+    assert!(passes.passes.iter().all(|pass| pass.cuts.is_empty()));
+    assert!(
+        passes.passes.iter().all(|pass| !pass.uses.is_empty()),
+        "the uses of each pass, as the detail `passes` says"
+    );
+    assert!(passes.resources.is_empty());
+    let full: GraphResult = rig.call("render_graph.graph.get", &rig.args(",\"detail\":\"full\""));
+    assert!(full.passes.iter().any(|pass| !pass.cuts.is_empty()));
+    assert_eq!(full.resources.len(), 2);
+}
+
+/// `render_graph.graph.check` replays the form in place: a right form finds nothing; an unknown
+/// output is refused by its code. Fault seen failing: the replay of another output's form.
+#[test]
+fn graph_check_replays_the_form_in_place() {
+    let mut rig = Rig::new(false, 0);
+    let checked: super::set::CheckResult = rig.call("render_graph.graph.check", &rig.args(""));
+    assert!(checked.findings.is_empty(), "{checked:?}");
+    assert_eq!(
+        rig.refusal("render_graph.graph.check", "{\"output\":\"9v9\"}"),
+        Some(crate::codes::UNKNOWN_OUTPUT)
+    );
+}
+
+/// `render_graph.pass.list` says each pass, its contribution, queue, units, what the last image
+/// did with it and the words of its tape, without its details. Fault seen failing: the words of
+/// the tape and the contribution missing; the details of every pass in a list.
+#[test]
+fn pass_list_says_what_each_pass_did() {
+    let mut rig = Rig::new(false, 1);
+    let list: PassList = rig.call("render_graph.pass.list", &rig.args(""));
+    assert_eq!(list.passes.len(), 2);
+    for pass in &list.passes {
+        assert_eq!((pass.contribution, pass.queue.as_str()), (1, "main"));
+        assert_eq!(pass.last, "recorded");
+        assert!(pass.tape_words > 0, "{pass:?}");
+        assert!(pass.uses.is_empty() && pass.stamp.is_empty());
+    }
+}
+
+/// `render_graph.pass.get` names its pass by `pass` and says its uses, its cuts, its group and
+/// its stamp; an unknown pass is refused. Fault seen failing: the argument named `name`, the
+/// stamp and the group missing.
+#[test]
+fn pass_get_says_uses_cuts_group_and_stamp() {
+    let mut rig = Rig::new(true, 1);
+    let glow: PassEntry = rig.call("render_graph.pass.get", &rig.args(",\"pass\":\"glow\""));
+    assert_eq!(glow.name, "glow");
+    assert_eq!(glow.uses.len(), 1);
+    assert_eq!(glow.group, ["glow"]);
+    assert_eq!(glow.stamp, format!("{:016x}", 1));
+    assert_eq!(
+        rig.refusal("render_graph.pass.get", &rig.args(",\"pass\":\"none\"")),
+        Some(crate::codes::UNKNOWN_RESOURCE)
+    );
+}
+
+/// `render_graph.pass.disable` and `render_graph.pass.enable` switch an optional pass by
+/// `pass`, and refuse one that is not optional. Fault seen failing: a pass not optional
+/// switched off, the output losing its image.
+#[test]
+fn pass_enable_and_disable_switch_an_optional_pass() {
+    let mut rig = Rig::new(true, 0);
+    let off: Switched = rig.call("render_graph.pass.disable", &rig.args(",\"pass\":\"glow\""));
+    assert!(off.off);
+    let on: Switched = rig.call("render_graph.pass.enable", &rig.args(",\"pass\":\"glow\""));
+    assert!(!on.off);
+    assert_eq!(
+        rig.refusal(
+            "render_graph.pass.disable",
+            &rig.args(",\"pass\":\"clear\"")
+        ),
+        Some(crate::codes::NOT_OPTIONAL)
+    );
+}
+
+/// `render_graph.resource.list` says each resource's kind, description, life and place;
+/// `render_graph.resource.get`, by `resource`, its uses. Fault seen failing: the description
+/// and the uses of a resource missing; the argument named `name`.
+#[test]
+fn resource_list_and_get_say_kind_description_and_uses() {
+    let mut rig = Rig::new(false, 0);
+    let list: ResourceListResult = rig.call("render_graph.resource.list", &rig.args(""));
+    let scene = list
+        .resources
+        .iter()
+        .find(|resource| resource.name == "scene")
+        .unwrap_or_else(|| panic!("the scene: {list:?}"));
+    assert_eq!(scene.kind, "transient");
+    assert!(scene.description.starts_with("texture"));
+    assert!(scene.place.is_some());
+    let window: ResourceEntry = rig.call(
+        "render_graph.resource.get",
+        &rig.args(",\"resource\":\"window\""),
+    );
+    assert_eq!(window.kind, "imported");
+    assert_eq!(window.uses.len(), 1, "{window:?}");
+}
+
+/// `render_graph.memory.get` without an output says every device and every output; with one,
+/// that output alone, its transients by range. Fault seen failing: an output required, the
+/// arena of the device never said.
+#[test]
+fn memory_get_says_devices_or_one_output() {
+    let mut rig = Rig::new(false, 0);
+    let all: MemoryResult = rig.call("render_graph.memory.get", "{}");
+    assert_eq!((all.devices.len(), all.outputs.len()), (1, 1));
+    let one: MemoryResult = rig.call("render_graph.memory.get", &rig.args(""));
+    assert!(one.devices.is_empty());
+    let [output] = one.outputs.as_slice() else {
+        panic!("one output: {one:?}");
+    };
+    assert_eq!(output.ranges.len(), 1, "the scene");
+    assert!(output.lower_bound > 0);
+}
+
+/// `render_graph.timing.read` says the times of the processor of the three nodes of each image
+/// played, the newest first, at most `images`. Fault seen failing: no time at all until the
+/// times of the card are read back.
+#[test]
+fn timing_read_says_the_times_of_the_three_nodes() {
+    let mut rig = Rig::new(false, 3);
+    let all: TimingResult = rig.call("render_graph.timing.read", &rig.args(""));
+    assert_eq!(all.images.len(), 3);
+    assert!(
+        all.images
+            .windows(2)
+            .all(|pair| pair[0].image > pair[1].image)
+    );
+    assert!(
+        all.images
+            .iter()
+            .all(|image| image.plan_ns > 0 || image.gather_ns > 0)
+    );
+    assert!(all.card_ns.is_empty() && !all.card_why.is_empty());
+    let two: TimingResult = rig.call("render_graph.timing.read", &rig.args(",\"images\":2"));
+    assert_eq!(two.images.len(), 2);
+}
+
+/// `render_graph.stats.read` names each count, those of the compilations with them. Fault seen
+/// failing: the counts a list of numbers in an order the caller had to know.
+#[test]
+fn stats_read_names_each_count() {
+    let mut rig = Rig::new(false, 2);
+    let stats: StatsResult = rig.call("render_graph.stats.read", &rig.args(""));
+    assert_eq!(stats.counts.images, 2);
+    assert_eq!(
+        stats.counts.recorded + stats.counts.kept,
+        4,
+        "two passes at each image, recorded or taken back"
+    );
+    assert_eq!(stats.counts.compiled, 1);
+}
+
+/// `render_graph.policy.list` says each line as fields, the device filtered by `device`;
+/// `render_graph.policy.set` forces a line and refuses a key on a kind of one line. Fault seen
+/// failing: a line a text to cut; a key taken and ignored.
+#[test]
+fn policy_list_and_set_say_and_force_a_line() {
+    let mut rig = Rig::new(false, 0);
+    let list: PolicyList = rig.call("render_graph.policy.list", "{}");
+    let device = list
+        .lines
+        .first()
+        .map_or_else(|| panic!("a line"), |line| line.device);
+    assert!(list.lines.iter().all(|line| line.how == "unmeasured"));
+    let none: PolicyList = rig.call(
+        "render_graph.policy.list",
+        &format!("{{\"device\":{}}}", device + 1),
+    );
+    assert!(none.lines.is_empty());
+    let forced: PolicyList = rig.call(
+        "render_graph.policy.set",
+        &format!("{{\"device\":{device},\"kind\":\"cuts\",\"choice\":\"coarse\"}}"),
+    );
+    assert_eq!(
+        forced.lines.first().map(|line| line.how.as_str()),
+        Some("forced")
+    );
+    assert_eq!(
+        rig.refusal(
+            "render_graph.policy.set",
+            &format!(
+                "{{\"device\":{device},\"kind\":\"cuts\",\"key\":\"a\",\"choice\":\"coarse\"}}"
+            ),
+        ),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS)
+    );
+}
+
+/// `render_graph.memory.trim` gives back what the forms in place do not need: nothing, when
+/// the arena is the size of its form. Fault seen failing: an arena given back under its form.
+#[test]
+fn memory_trim_gives_back_only_what_no_form_needs() {
+    let mut rig = Rig::new(false, 0);
+    let trimmed: Trimmed = rig.call("render_graph.memory.trim", "{}");
+    assert_eq!(trimmed.bytes, 0);
+}

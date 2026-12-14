@@ -25,6 +25,7 @@
 //! within its limit (the screen asleep or locked, the window hidden), the launch stops with the
 //! reason: the path is not measured on this machine now.
 
+use crate::fields;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -41,8 +42,8 @@ use t3dd_collections::intern;
 use t3dd_gpu::{
     AccessMask, DeviceOptions, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalPath,
     FinalStep, FrameRateRange, GpuDevice, GpuSurface, Layout, MainThreadToken, OutputLastWrite,
-    StageMask, SubresourceRange, SurfaceColorSpace, SurfaceDesc, SurfaceTarget, SurfaceWindow,
-    SyncCut, TextureFormat, TextureId, TimelinePoint,
+    StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget, SurfaceWindow, SyncCut,
+    TextureFormat, TextureId, TimelinePoint,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -64,13 +65,6 @@ const NO_WAIT: NanoDuration = NanoDuration(0);
 /// Fixed (structure): the reading of the clock of a turn around its acquisition and its present,
 /// added to those of its calls of `link_update`.
 const PRESENT_READING: u64 = 1;
-/// Fixed (structure): the first level and layer, the only ones of the output.
-const FIRST_LEVEL: SubresourceRange = SubresourceRange {
-    first_mip: 0,
-    mips: 1,
-    first_layer: 0,
-    layers: 1,
-};
 /// Fixed (format): the final step of the presents: on `copy`, from an output last written as the
 /// destination of a copy, its layout changed so before the first turn, and given back so by each
 /// present.
@@ -229,8 +223,8 @@ impl Presenter {
 
     /// The first turn, the warm-up, then the lots kept.
     fn lots(&mut self, surface: &mut GpuSurface) -> Result<Lots, String> {
-        let (warmup_lots, turns) = (self.setup.warmup_lots, self.setup.turns);
-        let all = warmup_lots.saturating_add(self.setup.lots);
+        let (warmup_lots, turns) = (self.setup.counts.warmup_lots, self.setup.turns);
+        let all = warmup_lots.saturating_add(self.setup.counts.lots);
         let mut out = Lots::default();
         if let Err(why) = self.turn(surface)? {
             out.refused = Some(json!({ "lot": null, "turn": 0, "why": why }));
@@ -273,12 +267,12 @@ impl Presenter {
         let table = json!({
             "turns_per_lot": self.setup.turns,
             "extent": surface.extent(),
-            "path": format!("{:?}", surface.path()),
+            fields::PATH: format!("{:?}", surface.path()),
             "presented_times_held": surface.presented_times().len(),
             "counters": format!("{:?}", surface.counters()),
             "rate_hz_asked": self.setup.rate_hz,
-            "link_latency": self.setup.link_latency,
-            "most_link_calls": self.setup.most_link_calls,
+            fields::LINK_LATENCY: self.setup.link_latency,
+            fields::MOST_LINK_CALLS: self.setup.most_link_calls,
             "turns_by_calls_of_link_update": self
                 .calls_per_turn
                 .iter()
@@ -350,7 +344,7 @@ impl OnMain {
         device::run_outside(&device, limit, |pass| {
             pass.cuts(&[SyncCut::Layout {
                 texture: output,
-                range: FIRST_LEVEL,
+                range: device::FIRST_LEVEL,
                 from: Layout::Undefined,
                 to: Layout::CopyDestination,
             }]);
@@ -480,13 +474,13 @@ pub fn play(setup: &Setup) -> Result<Value, String> {
         json!(lots.most_readings)
     };
     Ok(json!({
-        "path": Shape::Surface.path(),
-        "units_per_lot": setup.turns,
+        fields::PATH: Shape::Surface.path(),
+        fields::UNITS_PER_LOT: setup.turns,
         "values": lots.values,
-        "readings_per_unit": readings,
-        "commands_per_unit": Value::Null,
-        "refused": lots.refused,
-        "table": table,
+        fields::READINGS_PER_UNIT: readings,
+        fields::COMMANDS_PER_UNIT: Value::Null,
+        fields::REFUSED: lots.refused,
+        fields::TABLE: table,
     }))
 }
 
