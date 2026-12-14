@@ -272,15 +272,8 @@ pub(crate) fn kind_name(kind: InputKind) -> &'static str {
 
 /// The word of the source of the time of the records, as `input.os_timestamp` takes it: the name
 /// the reflection publishes for the choice.
-pub(crate) fn time_source_word(choice: OsTimestamp) -> &'static str {
-    let rank = match t3dd_settings::SettingType::to_value(&choice) {
-        t3dd_settings::SettingValue::Choice(rank) => usize::from(rank),
-        _ => return "",
-    };
-    <OsTimestamp as t3dd_reflect::Reflected>::TYPE_DESC
-        .variants
-        .get(rank)
-        .map_or("", |variant| variant.name)
+pub(crate) const fn time_source_word(choice: OsTimestamp) -> &'static str {
+    <OsTimestamp as t3dd_reflect::Reflected>::TYPE_DESC.variants[choice.rank()].name
 }
 
 /// The identifier of `id`, as the commands write it.

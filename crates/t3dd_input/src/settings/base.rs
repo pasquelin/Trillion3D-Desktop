@@ -21,6 +21,7 @@ pub(crate) const INJECT_MAX_EVENTS_MOST: u32 = 65_536;
     Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
 )]
 #[reflect(name = "input.os_timestamp_choice")]
+#[setting_choice(table, crate)]
 pub enum OsTimestamp {
     /// The system's time when the path gives one, within `input.timestamp.max_skew_ms`.
     Auto,
