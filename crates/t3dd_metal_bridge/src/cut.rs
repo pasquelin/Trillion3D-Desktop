@@ -47,57 +47,23 @@ use objc2_metal::{
     MTLComputeCommandEncoder, MTLFence, MTLRenderCommandEncoder, MTLRenderStages, MTLStages,
 };
 
+pub use t3dd_gpu_words::PassKinds;
+
 use crate::BridgeError;
 
-/// What a side of a cut names: the work of the batch it waits for, or the work that waits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct PassStages(u32);
-
-impl PassStages {
-    /// The copies of a pass of copy.
-    pub const COPY: Self = Self(1);
-    /// A render pass, its attachments included.
-    pub const RENDER: Self = Self(1 << 1);
-    /// The dispatches of a pass of compute (`docs/design/gpu.md` amendment 62 line 3 (e)).
-    pub const COMPUTE: Self = Self(1 << 2);
-
-    /// Both sets of stages.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
+/// The stages of Metal 4 of a set of sorts of passes, the side of a cut.
+fn metal4_stages(kinds: PassKinds) -> MTLStages {
+    let mut native = MTLStages::empty();
+    if kinds.contains(PassKinds::COPY) {
+        native |= MTLStages::Blit;
     }
-
-    /// Whether every stage of `other` is in this set.
-    #[inline]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
+    if kinds.contains(PassKinds::RENDER) {
+        native |= METAL4_RENDER_STAGES;
     }
-
-    #[inline]
-    const fn is_empty(self) -> bool {
-        self.0 == 0
+    if kinds.contains(PassKinds::COMPUTE) {
+        native |= MTLStages::Dispatch;
     }
-
-    /// The stages of this set that are not in `other`.
-    #[inline]
-    const fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
-
-    /// The stages of Metal 4 of this set.
-    fn metal4(self) -> MTLStages {
-        let mut native = MTLStages::empty();
-        if self.contains(Self::COPY) {
-            native |= MTLStages::Blit;
-        }
-        if self.contains(Self::RENDER) {
-            native |= METAL4_RENDER_STAGES;
-        }
-        if self.contains(Self::COMPUTE) {
-            native |= MTLStages::Dispatch;
-        }
-        native
-    }
+    native
 }
 
 /// Fixed (structure): the stages of a render pass of Metal 4 a barrier names: every stage a render
@@ -122,9 +88,9 @@ const RENDER_PASS_STAGES: MTLRenderStages = MTLRenderStages::Vertex
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cut {
     /// The work waited for.
-    pub before: PassStages,
+    pub before: PassKinds,
     /// The work that waits.
-    pub after: PassStages,
+    pub after: PassKinds,
 }
 
 impl Cut {
@@ -150,7 +116,7 @@ impl Cut {
 
     /// The cut that still holds back the work of `after` other than `taken`, once a pass of
     /// `taken` waited for it: none if `taken` was all of it.
-    pub(crate) fn left_after(self, taken: PassStages) -> Option<Self> {
+    pub(crate) fn left_after(self, taken: PassKinds) -> Option<Self> {
         let after = self.after.without(taken);
         (!after.is_empty()).then_some(Self {
             before: self.before,
@@ -164,8 +130,8 @@ impl Cut {
 /// wait in one call, the caches flushed to the memory of the device. One message.
 pub(crate) fn metal4_barrier(encoder: &ProtocolObject<dyn MTL4CommandEncoder>, cut: Cut) -> u32 {
     encoder.barrierAfterQueueStages_beforeStages_visibilityOptions(
-        cut.before.metal4(),
-        cut.after.metal4(),
+        metal4_stages(cut.before),
+        metal4_stages(cut.after),
         MTL4VisibilityOptions::Device,
     );
     1
@@ -180,15 +146,15 @@ pub(crate) fn metal4_barrier(encoder: &ProtocolObject<dyn MTL4CommandEncoder>, c
 pub(crate) fn metal4_barriers_in_pass(
     encoder: &ProtocolObject<dyn MTL4CommandEncoder>,
     cut: Cut,
-    kind: PassStages,
+    kind: PassKinds,
 ) -> u32 {
     let queue = metal4_barrier(encoder, cut);
     if !cut.before.contains(kind) || !cut.after.contains(kind) {
         return queue;
     }
     encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
-        kind.metal4(),
-        kind.metal4(),
+        metal4_stages(kind),
+        metal4_stages(kind),
         MTL4VisibilityOptions::Device,
     );
     queue + 1
@@ -312,7 +278,7 @@ pub(crate) fn metal3_render_opens(
 
 #[cfg(test)]
 mod tests {
-    use super::{Cut, PassStages};
+    use super::{Cut, PassKinds};
     use crate::common::paths;
     use crate::encode::tests::Stage;
     use crate::encode::{BufferFill, ReadSource};
@@ -392,8 +358,8 @@ mod tests {
         const RUNS: u16 = 8;
         /// A cut from the render passes to the copies.
         const RENDER_TO_COPY: Cut = Cut {
-            before: PassStages::RENDER,
-            after: PassStages::COPY,
+            before: PassKinds::RENDER,
+            after: PassKinds::COPY,
         };
         for (_, api) in paths() {
             if api != ApiPath::Metal3 {

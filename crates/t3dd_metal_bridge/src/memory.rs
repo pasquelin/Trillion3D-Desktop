@@ -27,6 +27,7 @@ use objc2_metal::{
     MTLHeapDescriptor, MTLHeapType, MTLPixelFormat, MTLResourceOptions, MTLStorageMode, MTLTexture,
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
+pub use t3dd_gpu_words::{BufferUsage, Footprint, MemoryKind, TextureFormat, TextureUsage};
 
 use crate::access::AccessLease;
 use crate::argument_table::Binding;
@@ -48,253 +49,76 @@ const NEUTRAL_TEXTURE_SIDE: u32 = 1;
 /// texture, its neutral buffer, its block of push data of zeros, its block of samplers of zeros.
 const KEPT_BY_A_BIND_TABLE: usize = 5;
 
-/// Fixed (structure): the cases of samplers a pass binds as zeros until the table of the samplers
-/// exists (amendment 65 line 4 (e)): the fewest cases of that table, the lower bound of
-/// `gpu.table.sampler_slots` (`t3dd_gpu::SAMPLER_SLOTS_LOWEST`, held equal to it by an assertion
-/// at compilation in `t3dd_gpu_metal`), so that a shader that reads within the smallest table
-/// reads within this block.
-pub const SAMPLER_CASES_LEAST: u32 = 16;
+/// The cases of samplers a pass binds as zeros until the table of the samplers exists (amendment
+/// 65 line 4 (e)): the fewest cases of that table, the lower bound of `gpu.table.sampler_slots`
+/// itself (`t3dd_gpu_words`, amendment 68), so that a shader that reads within the smallest
+/// table reads within this block.
+const SAMPLER_CASES_LEAST: u32 = t3dd_gpu_words::SAMPLER_SLOTS_LOWEST;
 
 /// Fixed (format): the case that says "none": the end of the stack of the cases waiting for
 /// residency. The cases of a table stay below it.
 const NO_CASE: u32 = u32::MAX;
 
-/// The kind of memory of a resource (`docs/design/gpu.md` §3.8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryKind {
-    /// Read by the GPU, the fastest: private to the GPU.
-    Device,
-    /// Written by the processor, read by the GPU: shared, write-combined.
-    Upload,
-    /// Written by the GPU, read by the processor: shared, cached. Only the readback slots of the
-    /// boundary have it: a buffer of this kind is made by the boundary alone.
-    Readback,
-    /// Memory of the GPU the processor writes directly: shared, on a unified memory.
-    DeviceVisible,
-}
-
-impl MemoryKind {
-    /// Whether the processor sees this memory: no shader may write it (invariant 2).
-    #[inline]
-    pub(crate) fn visible_to_processor(self) -> bool {
-        !matches!(self, Self::Device)
-    }
-
-    fn storage_mode(self) -> MTLStorageMode {
-        match self {
-            Self::Device => MTLStorageMode::Private,
-            Self::Upload | Self::Readback | Self::DeviceVisible => MTLStorageMode::Shared,
+/// The storage of Metal for memory of `kind` (`docs/design/gpu.md` §3.8): private to the GPU for
+/// `Device`, shared for every kind the processor sees.
+fn storage_mode(kind: MemoryKind) -> MTLStorageMode {
+    match kind {
+        MemoryKind::Device => MTLStorageMode::Private,
+        MemoryKind::Upload | MemoryKind::Readback | MemoryKind::DeviceVisible => {
+            MTLStorageMode::Shared
         }
-    }
-
-    fn cache_mode(self) -> MTLCPUCacheMode {
-        match self {
-            Self::Upload | Self::DeviceVisible => MTLCPUCacheMode::WriteCombined,
-            Self::Device | Self::Readback => MTLCPUCacheMode::DefaultCache,
-        }
-    }
-
-    /// The options of a resource of this kind. No resource is tracked by the driver: the order
-    /// between two commands that touch it is the engine's, by the cuts of §3.9 (EX-15) the caller
-    /// gives a batch (F16j, P139).
-    pub(crate) fn options(self) -> MTLResourceOptions {
-        let storage = match self.storage_mode() {
-            MTLStorageMode::Private => MTLResourceOptions::StorageModePrivate,
-            _ => MTLResourceOptions::StorageModeShared,
-        };
-        let cache = match self.cache_mode() {
-            MTLCPUCacheMode::WriteCombined => MTLResourceOptions::CPUCacheModeWriteCombined,
-            _ => MTLResourceOptions::CPUCacheModeDefaultCache,
-        };
-        storage | cache | MTLResourceOptions::HazardTrackingModeUntracked
     }
 }
 
-/// What a buffer is used for, compared with each use in a command (class: kind).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct BufferUsage(u32);
-
-impl BufferUsage {
-    /// The source of a copy.
-    pub const COPY_SOURCE: Self = Self(1);
-    /// The destination of a copy.
-    pub const COPY_DESTINATION: Self = Self(1 << 1);
-    /// Read by a shader, through its case in the table.
-    pub const SHADER_READ: Self = Self(1 << 2);
-    /// Written by a shader, through its case in the table.
-    pub const SHADER_WRITE: Self = Self(1 << 3);
-    /// The arguments of an indirect draw or dispatch, read by the GPU (P214; `docs/design/gpu.md`
-    /// amendment 62 line 5 (b)): Metal has no use of a buffer, so the boundary translates it into
-    /// nothing; it compares it.
-    pub const INDIRECT: Self = Self(1 << 4);
-
-    /// Both sets of uses.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether every use of `other` is in this set.
-    #[inline]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
+/// The cache of the processor for memory of `kind`: write-combined for what the processor writes
+/// and the GPU reads, the default cache for what the processor reads.
+fn cache_mode(kind: MemoryKind) -> MTLCPUCacheMode {
+    match kind {
+        MemoryKind::Upload | MemoryKind::DeviceVisible => MTLCPUCacheMode::WriteCombined,
+        MemoryKind::Device | MemoryKind::Readback => MTLCPUCacheMode::DefaultCache,
     }
 }
 
-/// What a texture is used for, compared with each use in a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TextureUsage(u32);
-
-impl TextureUsage {
-    /// The source of a copy.
-    pub const COPY_SOURCE: Self = Self(1);
-    /// The destination of a copy.
-    pub const COPY_DESTINATION: Self = Self(1 << 1);
-    /// Read by a shader.
-    pub const SHADER_READ: Self = Self(1 << 2);
-    /// Written by a shader.
-    pub const SHADER_WRITE: Self = Self(1 << 3);
-    /// A target of a render pass.
-    pub const RENDER_TARGET: Self = Self(1 << 4);
-
-    /// Both sets of uses.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether every use of `other` is in this set.
-    #[inline]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    fn native(self) -> MTLTextureUsage {
-        let mut usage = MTLTextureUsage::empty();
-        if self.contains(Self::SHADER_READ) {
-            usage |= MTLTextureUsage::ShaderRead;
-        }
-        if self.contains(Self::SHADER_WRITE) {
-            usage |= MTLTextureUsage::ShaderWrite;
-        }
-        if self.contains(Self::RENDER_TARGET) {
-            usage |= MTLTextureUsage::RenderTarget;
-        }
-        usage
-    }
-}
-
-/// Fixed (format): the channels of a format named `RGBA` or `BGRA`.
-const FOUR_CHANNELS: usize = 4;
-
-/// Fixed (format): the channels of a format of one channel (`R`, depth).
-const ONE_CHANNEL: usize = 1;
-
-/// The formats of textures the boundary takes; any other is refused before any native call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextureFormat {
-    /// Four channels of 8 bits, normalized.
-    Rgba8Unorm,
-    /// Four channels of 8 bits, normalized, in the order of the presentation layer.
-    Bgra8Unorm,
-    /// Four channels of 16-bit floats.
-    Rgba16Float,
-    /// Four channels of 32-bit floats.
-    Rgba32Float,
-    /// One channel of a 32-bit float.
-    R32Float,
-    /// Depth, a 32-bit float.
-    Depth32Float,
-}
-
-impl TextureFormat {
-    /// Fixed (structure): every format admitted, the variants of this type.
-    const ALL: [Self; 6] = [
-        Self::Rgba8Unorm,
-        Self::Bgra8Unorm,
-        Self::Rgba16Float,
-        Self::Rgba32Float,
-        Self::R32Float,
-        Self::Depth32Float,
-    ];
-
-    /// The bytes of the largest pixel of the formats admitted.
-    pub(crate) const LARGEST_TEXEL: u64 = {
-        let mut largest = 0;
-        let mut index = 0;
-        while index < Self::ALL.len() {
-            let bytes = Self::ALL[index].texel_bytes();
-            if bytes > largest {
-                largest = bytes;
-            }
-            index += 1;
-        }
-        largest
+/// The options of a resource of memory of `kind`. No resource is tracked by the driver: the
+/// order between two commands that touch it is the engine's, by the cuts of §3.9 (EX-15) the
+/// caller gives a batch (F16j, P139).
+pub(crate) fn resource_options(kind: MemoryKind) -> MTLResourceOptions {
+    let storage = match storage_mode(kind) {
+        MTLStorageMode::Private => MTLResourceOptions::StorageModePrivate,
+        _ => MTLResourceOptions::StorageModeShared,
     };
+    let cache = match cache_mode(kind) {
+        MTLCPUCacheMode::WriteCombined => MTLResourceOptions::CPUCacheModeWriteCombined,
+        _ => MTLResourceOptions::CPUCacheModeDefaultCache,
+    };
+    storage | cache | MTLResourceOptions::HazardTrackingModeUntracked
+}
 
-    /// The least common multiple of `bytes` and of the bytes of a texel of every format admitted:
-    /// an offset that is a multiple of it is a multiple of `bytes` and suits a copy from a buffer
-    /// to a texture of any format. No power of two is assumed. `bytes` is not zero.
-    pub(crate) const fn texel_multiple(bytes: u64) -> u64 {
-        /// The greatest common divisor of `a` and `b`, by Euclid's algorithm.
-        const fn divisor(mut a: u64, mut b: u64) -> u64 {
-            while b != 0 {
-                let rest = a % b;
-                a = b;
-                b = rest;
-            }
-            a
-        }
-        let mut multiple = bytes;
-        let mut index = 0;
-        while index < Self::ALL.len() {
-            let texel = Self::ALL[index].texel_bytes();
-            multiple = multiple / divisor(multiple, texel) * texel;
-            index += 1;
-        }
-        multiple
+/// The uses of Metal for a texture of `usage`: the uses of a copy ask none, and a transient
+/// target is refused before (`gpu.invalid_description`).
+fn texture_usage(usage: TextureUsage) -> MTLTextureUsage {
+    let mut native = MTLTextureUsage::empty();
+    if usage.contains(TextureUsage::SHADER_READ) {
+        native |= MTLTextureUsage::ShaderRead;
     }
-
-    /// Whether the bytes of a texel of every format admitted divide `bytes`: an offset that is a
-    /// multiple of `bytes` suits a copy from a buffer to a texture of any format.
-    pub(crate) const fn every_texel_divides(bytes: u64) -> bool {
-        let mut index = 0;
-        while index < Self::ALL.len() {
-            if !bytes.is_multiple_of(Self::ALL[index].texel_bytes()) {
-                return false;
-            }
-            index += 1;
-        }
-        true
+    if usage.contains(TextureUsage::SHADER_WRITE) {
+        native |= MTLTextureUsage::ShaderWrite;
     }
-
-    /// The bytes of one texel (each format's definition).
-    pub(crate) const fn texel_bytes(self) -> u64 {
-        const fn bytes_of<T>(channels: usize) -> u64 {
-            (size_of::<T>() * channels) as u64
-        }
-        match self {
-            Self::Rgba8Unorm | Self::Bgra8Unorm => bytes_of::<u8>(FOUR_CHANNELS),
-            Self::Rgba16Float => bytes_of::<u16>(FOUR_CHANNELS),
-            Self::Rgba32Float => bytes_of::<f32>(FOUR_CHANNELS),
-            Self::R32Float | Self::Depth32Float => bytes_of::<f32>(ONE_CHANNEL),
-        }
+    if usage.contains(TextureUsage::RENDER_TARGET) {
+        native |= MTLTextureUsage::RenderTarget;
     }
+    native
+}
 
-    /// Whether the format is a depth format.
-    pub(crate) fn is_depth(self) -> bool {
-        matches!(self, Self::Depth32Float)
-    }
-
-    pub(crate) fn native(self) -> MTLPixelFormat {
-        match self {
-            Self::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
-            Self::Bgra8Unorm => MTLPixelFormat::BGRA8Unorm,
-            Self::Rgba16Float => MTLPixelFormat::RGBA16Float,
-            Self::Rgba32Float => MTLPixelFormat::RGBA32Float,
-            Self::R32Float => MTLPixelFormat::R32Float,
-            Self::Depth32Float => MTLPixelFormat::Depth32Float,
-        }
+/// The format of pixels of Metal for `format`.
+pub(crate) fn pixel_format(format: TextureFormat) -> MTLPixelFormat {
+    match format {
+        TextureFormat::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
+        TextureFormat::Bgra8Unorm => MTLPixelFormat::BGRA8Unorm,
+        TextureFormat::Rgba16Float => MTLPixelFormat::RGBA16Float,
+        TextureFormat::Rgba32Float => MTLPixelFormat::RGBA32Float,
+        TextureFormat::R32Float => MTLPixelFormat::R32Float,
+        TextureFormat::Depth32Float => MTLPixelFormat::Depth32Float,
     }
 }
 
@@ -564,9 +388,7 @@ fn check_buffer(desc: &BufferDesc, limits: &MemoryLimits) -> Result<(), BridgeEr
         if !desc.kind.visible_to_processor() {
             return Err(BridgeError::InvalidDescription);
         }
-        if desc.usage.contains(BufferUsage::COPY_DESTINATION)
-            || desc.usage.contains(BufferUsage::SHADER_WRITE)
-        {
+        if desc.usage.gpu_writes() {
             return Err(BridgeError::UsageMismatch);
         }
     }
@@ -581,19 +403,21 @@ fn buffer_shape(
 ) -> Result<(usize, MTLResourceOptions), BridgeError> {
     check_buffer(desc, limits)?;
     let length = usize::try_from(desc.bytes).map_err(|_| BridgeError::InvalidDescription)?;
-    Ok((length, desc.kind.options()))
+    Ok((length, resource_options(desc.kind)))
 }
 
 /// Checks a texture description (P9): not empty, within the family's limits; a render target
 /// only on memory private to the GPU; a depth format only as a render target, which no shader
-/// writes.
+/// writes; never transient, the memory of tiles the boundary does not make yet (the layer's use,
+/// which the realization refuses before the boundary is asked).
 pub(crate) fn check_texture(desc: &TextureDesc, limits: &MemoryLimits) -> Result<(), BridgeError> {
     let sides_fit = desc.width != 0
         && desc.height != 0
         && desc.width <= limits.max_texture_side
         && desc.height <= limits.max_texture_side;
     let kind_fits = desc.kind != MemoryKind::Readback
-        && (!desc.usage.contains(TextureUsage::RENDER_TARGET) || desc.kind == MemoryKind::Device);
+        && (!desc.usage.contains(TextureUsage::RENDER_TARGET) || desc.kind == MemoryKind::Device)
+        && !desc.usage.contains(TextureUsage::TRANSIENT);
     let depth_fits = !desc.format.is_depth()
         || (desc.usage.contains(TextureUsage::RENDER_TARGET)
             && !desc.usage.contains(TextureUsage::SHADER_WRITE));
@@ -607,15 +431,15 @@ pub(crate) fn check_texture(desc: &TextureDesc, limits: &MemoryLimits) -> Result
 fn texture_descriptor(desc: &TextureDesc) -> Retained<MTLTextureDescriptor> {
     let native = MTLTextureDescriptor::new();
     native.setTextureType(MTLTextureType::Type2D);
-    native.setPixelFormat(desc.format.native());
+    native.setPixelFormat(pixel_format(desc.format));
     // SAFETY: P9 — the width is not zero and at most the family's largest side
     // (`check_texture`).
     unsafe { native.setWidth(desc.width as usize) };
     // SAFETY: P9 — the height is not zero and at most the family's largest side
     // (`check_texture`).
     unsafe { native.setHeight(desc.height as usize) };
-    native.setUsage(desc.usage.native());
-    native.setResourceOptions(desc.kind.options());
+    native.setUsage(texture_usage(desc.usage));
+    native.setResourceOptions(resource_options(desc.kind));
     native
 }
 
@@ -692,7 +516,7 @@ pub(crate) fn new_readback_buffer(
     }
     let length = usize::try_from(bytes).map_err(|_| BridgeError::InvalidDescription)?;
     device
-        .newBufferWithLength_options(length, MemoryKind::Readback.options())
+        .newBufferWithLength_options(length, resource_options(MemoryKind::Readback))
         .map(SharedBuffer)
         .ok_or(BridgeError::NativeRefused)
 }
@@ -875,8 +699,8 @@ pub(crate) fn new_heap(
     let native = MTLHeapDescriptor::new();
     native.setType(MTLHeapType::Placement);
     native.setSize(bytes);
-    native.setStorageMode(desc.kind.storage_mode());
-    native.setCpuCacheMode(desc.kind.cache_mode());
+    native.setStorageMode(storage_mode(desc.kind));
+    native.setCpuCacheMode(cache_mode(desc.kind));
     native.setHazardTrackingMode(MTLHazardTrackingMode::Untracked);
     let heap = device
         .newHeapWithDescriptor(&native)
@@ -892,16 +716,6 @@ pub enum ResourceDesc {
     Buffer(BufferDesc),
     /// A 2D texture.
     Texture(TextureDesc),
-}
-
-/// The room a resource takes in a heap (F6, P10), as the device gives it: its bytes, and the
-/// multiple its offset keeps, a power of two.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Footprint {
-    /// The bytes it takes from its offset.
-    pub bytes: u64,
-    /// The multiple of bytes its offset keeps.
-    pub align: u64,
 }
 
 impl BridgeDevice {
@@ -1381,7 +1195,7 @@ pub(crate) fn new_view(
             let Some(native) = texture
                 .native
                 .0
-                .newTextureViewWithPixelFormat(texture.format.native())
+                .newTextureViewWithPixelFormat(pixel_format(texture.format))
             else {
                 table.give_back(desc.case);
                 return Err(BridgeError::NativeRefused);

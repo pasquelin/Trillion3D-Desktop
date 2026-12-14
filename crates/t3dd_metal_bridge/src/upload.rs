@@ -23,6 +23,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use crossbeam_utils::CachePadded;
 use objc2::rc::Retained;
 use objc2_metal::MTLBuffer;
+pub use t3dd_gpu_words::RegionOutcome;
 
 use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
@@ -43,7 +44,8 @@ const UPLOAD_SLICE_ALIGNMENT: usize =
 // 32-bit count.
 const _: () = assert!(
     (UPLOAD_SLICE_ALIGNMENT as u64).is_multiple_of(APPLE_BUFFER_COPY_ALIGNMENT)
-        && TextureFormat::every_texel_divides(UPLOAD_SLICE_ALIGNMENT as u64)
+        && TextureFormat::texel_multiple(UPLOAD_SLICE_ALIGNMENT as u64)
+            == UPLOAD_SLICE_ALIGNMENT as u64
         && UPLOAD_SLICE_ALIGNMENT <= u32::MAX as usize
 );
 
@@ -90,6 +92,9 @@ enum RegionState {
     Retired,
 }
 
+// Each state at its rank, which is also the value its bits hold in the word of a region.
+t3dd_base::define_choice_table!(pub(crate) RegionState { Closed, Open, Reopening, Retired } read);
+
 /// The one atomic word of a region (§3.8, F12, P190): its state, its generation, and the count of
 /// its live slices. The generation tells two turns apart, so that a compare-and-swap that read the
 /// word of a turn before fails.
@@ -108,15 +113,10 @@ impl RegionWord {
     /// [`RegionWord::opened`] write a state, a count moves only the count).
     fn state(self) -> RegionState {
         let state = (self.0 & STATE_MASK) >> LIVE_BITS;
-        if state == RegionState::Open as u64 {
-            RegionState::Open
-        } else if state == RegionState::Reopening as u64 {
-            RegionState::Reopening
-        } else if state == RegionState::Retired as u64 {
-            RegionState::Retired
-        } else {
-            RegionState::Closed
-        }
+        usize::try_from(state)
+            .ok()
+            .and_then(RegionState::from_rank)
+            .unwrap_or(RegionState::Closed)
     }
 
     /// Its slices alive.
@@ -169,9 +169,9 @@ pub struct UploadFull {
 }
 
 impl UploadFull {
-    /// The stable code of the refusal; constant, checked by the backend against its declaration.
+    /// The stable code of the refusal; constant: the one the layer declares.
     pub const fn code(&self) -> &'static str {
-        "gpu.upload_full"
+        t3dd_gpu_words::codes::UPLOAD_FULL.as_str()
     }
 }
 
@@ -205,16 +205,6 @@ pub enum RetireOutcome {
     /// Every region is retired: no slice of the ring lives, and none is taken any more.
     Retired,
     /// A slice of a region lives, or another call holds a region: nothing changed.
-    NotYet,
-}
-
-/// What [`UploadRing::begin_region`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegionOutcome {
-    /// The region is open: empty, for a new turn; or, given no value, open already, as it was.
-    Opened,
-    /// The value it waits for is not reached yet, or a slice of the region lives: nothing changed,
-    /// and nothing waited.
     NotYet,
 }
 
@@ -631,7 +621,7 @@ mod tests {
     fn reached_value(device: &BridgeDevice) -> NativeWait {
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue).must();
-        let mut batches = vec![device.open_batch(&mut pool, BatchKind::Frame).must()];
+        let mut batches = vec![device.open_batch(&mut pool, BatchKind::Image).must()];
         let mut spent = Vec::with_capacity(1);
         let value = device.submit(&mut batches, &[], &mut spent).must();
         // Under Metal 4, the feedback of the commit too: the parts are then free as they die.
@@ -946,7 +936,7 @@ mod tests {
             ring.upload_slice(0, 3).must();
             let slice = ring.upload_slice(0, usize::try_from(texel).must()).must();
             let mut pool = device.create_pool(device.queue(0).must()).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let copy = BufferToTexture {
                 source: ring.slot(),
                 source_offset: slice.offset(),
@@ -986,7 +976,7 @@ mod tests {
             );
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
-            let batch: NativeBatch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let batch: NativeBatch = device.open_batch(&mut pool, BatchKind::Image).must();
             let event = batch.hold_on_gpu(device);
             let mut batches = vec![batch];
             let mut spent = Vec::with_capacity(1);

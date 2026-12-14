@@ -34,7 +34,7 @@ use objc2_metal::{
 use crate::BridgeError;
 use crate::device::BridgeDevice;
 use crate::encode::APPLE_COLOR_TARGETS_PER_PASS;
-use crate::memory::{NativeObject, TextureFormat};
+use crate::memory::{NativeObject, TextureFormat, pixel_format};
 use crate::queue::ApiPath;
 use crate::seal::{NeedSet, SealedArtifact};
 use crate::table::NativeSlot;
@@ -282,11 +282,13 @@ fn write_mask(mask: u8) -> MTLColorWriteMask {
     })
 }
 
-/// Fixed (standard): the most bytes a block of push data may have, the upper bound of
-/// `gpu.push_data_bytes` (§9: the largest root signature of Direct3D 12, 64 words of 32 bits, which
-/// a larger block could not hold as root constants). The realization compares a pipeline with the
-/// setting itself; the boundary bounds what any shader may read past its binding (P19).
-pub const PUSH_DATA_MOST_BYTES: u32 = 256;
+/// The most bytes a block of push data may have: the upper bound of `gpu.push_data_bytes` itself
+/// (`t3dd_gpu_words`, amendment 68), as a count of 32 bits, which it fits. The realization
+/// compares a pipeline with the setting itself; the boundary bounds what any shader may read past
+/// its binding (P19).
+pub(crate) const PUSH_DATA_MOST_BYTES: u32 = t3dd_gpu_words::PUSH_DATA_HIGHEST as u32;
+
+const _: () = assert!(PUSH_DATA_MOST_BYTES as u64 == t3dd_gpu_words::PUSH_DATA_HIGHEST);
 
 /// Fixed (format): the bits of `ColorTargetState::write_mask` that name a channel.
 const WRITE_ALL: u8 = WRITE_RED | WRITE_GREEN | WRITE_BLUE | WRITE_ALPHA;
@@ -441,7 +443,7 @@ impl BridgeDevice {
             // `APPLE_COLOR_TARGETS_PER_PASS` (checked by `check_render`), the color targets every
             // descriptor of the floor has: inside the array.
             let attachment = unsafe { attachments.objectAtIndexedSubscript(index) };
-            attachment.setPixelFormat(color.format.native());
+            attachment.setPixelFormat(pixel_format(color.format));
             attachment.setWriteMask(write_mask(color.write_mask));
             match &color.blend {
                 Some(blend) => {
@@ -481,7 +483,7 @@ impl BridgeDevice {
             // SAFETY: P40 — as under Metal 4 just above: `index` below the targets of the
             // description, at most `APPLE_COLOR_TARGETS_PER_PASS` (checked by `check_render`).
             let attachment = unsafe { attachments.objectAtIndexedSubscript(index) };
-            attachment.setPixelFormat(color.format.native());
+            attachment.setPixelFormat(pixel_format(color.format));
             attachment.setWriteMask(write_mask(color.write_mask));
             attachment.setBlendingEnabled(color.blend.is_some());
             if let Some(blend) = &color.blend {
@@ -494,8 +496,7 @@ impl BridgeDevice {
             }
         }
         pipeline.setDepthAttachmentPixelFormat(
-            desc.depth
-                .map_or(MTLPixelFormat::Invalid, TextureFormat::native),
+            desc.depth.map_or(MTLPixelFormat::Invalid, pixel_format),
         );
         // P21: the permission of the indirect command buffers, always.
         pipeline.setSupportIndirectCommandBuffers(true);

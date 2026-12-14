@@ -1,0 +1,183 @@
+//! The codes of the refusals of the domain `gpu`, each with what to do: written once, for the
+//! layer that declares them to the registry of codes (`t3dd_gpu`, its module `gpu`) and for the
+//! boundaries under it that give them (`t3dd_metal_bridge`), which see the same constant.
+
+t3dd_base::error_codes! {
+    /// An adapter under the floor of its API: listed with what it misses, never chosen.
+    /// What to do: choose an adapter whose verdict is `meets` (`gpu.adapter.list`).
+    pub ADAPTER_BELOW_FLOOR = "gpu.adapter_below_floor";
+    /// The adapter asked for is not in the list (an identifier absent, a rank past its
+    /// end). What to do: read the adapters again (`gpu.adapter.reread`) and choose one of
+    /// the list.
+    pub ADAPTER_NOT_FOUND = "gpu.adapter_not_found";
+    /// No adapter of the list meets the floor, or the only ones run on the processor and
+    /// `gpu.adapter.allow_software` refuses them. What to do: read the verdict of each
+    /// adapter in the journal, channel gpu (`journal.read`), written as the module blocks;
+    /// on a machine of tests, allow the adapters that run on the processor; once an adapter
+    /// is there, turn the module off and on.
+    pub NO_USABLE_ADAPTER = "gpu.no_usable_adapter";
+    /// A path the device does not carry, or that a setting turned off. What to do: read
+    /// its reason (`gpu.capability.get`), and change the setting that forces it.
+    pub PATH_BLOCKED = "gpu.path_blocked";
+    /// The API refused to make an object. What to do: read the journal of the device.
+    pub NATIVE_REFUSED = "gpu.native_refused";
+    /// A table of the device is full: its cases, or its handles of one kind. It never
+    /// grows while the device runs. What to do: give objects back, or raise the setting it
+    /// names, which takes effect at the next opening.
+    pub TABLE_FULL = "gpu.table_full";
+    /// A resource not resident yet: a buffer view asked on a buffer that awaits its
+    /// residency. Nothing was taken. What to do: make the view again once `buffer_state`
+    /// says `Ready`, an image later.
+    pub NOT_RESIDENT_YET = "gpu.not_resident_yet";
+    /// A handle whose object is gone: given back, its slot taken again, or of another
+    /// device. What to do: drop the handle.
+    pub STALE_HANDLE = "gpu.stale_handle";
+    /// An object destroyed twice. What to do: destroy it once.
+    pub ALREADY_RETIRING = "gpu.already_retiring";
+    /// An object named after its destruction. What to do: name a live object.
+    pub USE_AFTER_DESTROY = "gpu.use_after_destroy";
+    /// A range, an index of a case or a placement outside its resource, its table or its
+    /// heap. What to do: keep it inside.
+    pub OUT_OF_BOUNDS = "gpu.out_of_bounds";
+    /// A description refused for another reason than its bounds: a size of zero, a kind
+    /// of memory that does not fit. What to do: read the reason and correct the
+    /// description.
+    pub INVALID_DESCRIPTION = "gpu.invalid_description";
+    /// A resource asked for a use it was not made for. What to do: make it with that use.
+    pub USAGE_MISMATCH = "gpu.usage_mismatch";
+    /// The case asked for a view or a sampler holds one already. What to do: take a free
+    /// case.
+    pub CASE_TAKEN = "gpu.case_taken";
+    /// The region of the upload ring of this image is full: it never grows while the
+    /// device runs. What to do: send less in this image, or raise
+    /// `gpu.upload.bytes_per_image`, which takes effect when the ring is made again.
+    pub UPLOAD_FULL = "gpu.upload_full";
+    /// A region of the upload ring written again after its image was submitted: the GPU
+    /// may read it already, nothing is written. What to do: write into the region of the
+    /// image in progress.
+    pub REGION_SUBMITTED = "gpu.region_submitted";
+    /// The queue of retirements, or its second queue, is full: every place of
+    /// `gpu.retire.capacity` is taken, the destruction was refused, nothing marked. What to
+    /// do: destroy it again after the next service point, or raise
+    /// `gpu.retire.capacity`.
+    pub RETIRE_FULL = "gpu.retire_full";
+    /// The realization `gpu.backend` names is not in this binary, or the binary holds no
+    /// realization of its platform for `auto`. What to do: choose a realization the binary
+    /// holds, as the refusal lists them (`gpu.backend`), or a binary that holds the one
+    /// asked; `auto` takes only the realizations of the platform, never `reference`.
+    pub BACKEND_ABSENT = "gpu.backend_absent";
+    /// A name of the layer (an adapter's, an extension's, that of a part of the device that
+    /// takes memory of its own) the table of interned names refused; the API refused
+    /// nothing. What to do: read the code of the table it carries (`name.table_full`,
+    /// `name.too_long`); for a name too long, raise `name.max_bytes`.
+    pub NAME_REFUSED = "gpu.name_refused";
+    /// An account of the memory a part of the device asks (the blocks of its heaps, its
+    /// upload ring) could not be declared: the table of the accounts of the process is
+    /// full (`memory.accounts_full`); off the frame, when the part is made. What to do:
+    /// declare fewer accounts in the modules of the project.
+    pub ACCOUNT_REFUSED = "gpu.account_refused";
+    /// The system refused the processor memory a part of the device keeps for itself; the
+    /// API refused nothing, and nothing was made on the card. What to do: free processor
+    /// memory, or ask for a smaller object; the error of the system is in the journal,
+    /// channel gpu.
+    pub PROCESSOR_MEMORY_REFUSED = "gpu.processor_memory_refused";
+    /// A size of the device set outside the range of its setting by a code that does not
+    /// go through the registry (the options of the objects filled by hand): never brought
+    /// back in silence. What to do: set it inside the range the message gives
+    /// (`setting.out_of_range` for the registry).
+    pub SETTING_OUT_OF_RANGE = "gpu.setting_out_of_range";
+    /// The reservoir of chunks of the tapes was empty while a pass recorded: the whole pass
+    /// is refused, never half of it, and the commands it lost are counted. What to do:
+    /// skip the pass for this image, and raise `gpu.tape.chunks`, which takes effect at the
+    /// next opening.
+    pub TAPE_FULL = "gpu.tape_full";
+    /// The submission token of the queue is held: nothing was submitted, the batches are
+    /// left as they were. What to do: submit them again once the token is given back.
+    pub QUEUE_BUSY = "gpu.queue_busy";
+    /// A batch, a kept form or a ring of another device. What to do: give it to the device
+    /// that made it.
+    pub WRONG_DEVICE = "gpu.wrong_device";
+    /// Every case of the ring of reading back is taken, each by a ticket not read nor
+    /// abandoned yet; counted, nothing recorded. What to do: read or abandon the tickets
+    /// already given, or make the ring with more cases.
+    pub READBACK_FULL = "gpu.readback_full";
+    /// A case of a ring of reading back that a writer or a reader holds: written by a batch
+    /// not finished, borrowed, or abandoned while its copy runs on the card. The command
+    /// that would write it is skipped; the ring is not given back. What to do: read or
+    /// abandon its ticket, then try again after the next service point.
+    pub READBACK_IN_USE = "gpu.readback_in_use";
+    /// A case of a ring of reading back that nothing was asked of: no copy written there,
+    /// or its bytes read already. What to do: read a ticket once, the one `read_back` gave.
+    pub READBACK_NOT_REQUESTED = "gpu.readback_not_requested";
+    /// A case of a ring of reading back abandoned by its ticket: nothing is to read. What
+    /// to do: drop the ticket.
+    pub READBACK_ABANDONED = "gpu.readback_abandoned";
+    /// A tape that writes a case of a ring of reading back is never kept: each submission
+    /// again would write the case without asking it. What to do: record that pass anew at
+    /// each image, or keep it without its reading back.
+    pub KEPT_TAPE_WRITES_READBACK = "gpu.kept_tape_writes_readback";
+    /// A reservoir the image needs is empty: the image is skipped before anything is
+    /// recorded or submitted, and no image of the chain is taken. What to do: nothing for an
+    /// image; the refusal names the reservoir and the settings that size it.
+    pub POOL_EXHAUSTED = "gpu.pool_exhausted";
+    /// A tape that reads the upload ring is never kept: each submission again would read
+    /// bytes the ring gave to another image since. The tape is given back, nothing kept.
+    /// What to do: send the lasting bytes once into a buffer of your own and keep the tape
+    /// that reads that buffer.
+    pub KEPT_TAPE_NAMES_UPLOAD_RING = "gpu.kept_tape_names_upload_ring";
+    /// A wait for the card asked on a thread of the image: a frame worker, the conductor,
+    /// or a thread that runs a task of the frame bands; nothing waited for. What to do: ask
+    /// it from a background job or a tool.
+    pub WAIT_IN_FRAME = "gpu.wait_in_frame";
+    /// A submission outside an image, a lease of a background region or a reread after a
+    /// call that held a token, asked on a thread of the image; nothing encoded. What to do:
+    /// make it from a background job or a tool.
+    pub BACKGROUND_IN_FRAME = "gpu.background_in_frame";
+    /// The value waited for is not reached at the deadline. It is not a hang, which
+    /// `gpu.watch.hang_ms` says. What to do: wait again, or ask a longer delay, up to
+    /// `gpu.wait.max_ms`.
+    pub WAIT_TIMED_OUT = "gpu.wait_timed_out";
+    /// A rank of queue the device has not. What to do: name a queue of the device
+    /// (`gpu.queue.list`).
+    pub UNKNOWN_QUEUE = "gpu.unknown_queue";
+    /// A wait for a value not submitted yet on its queue: it would never come. What to do:
+    /// wait for a value the queue was given (`gpu.queue.list` says the last).
+    pub WAIT_NOT_SUBMITTED = "gpu.wait_not_submitted";
+    /// Every background region of the upload ring is leased or waits for its value; nothing
+    /// taken, counted. What to do: try again after the next service point, or raise
+    /// `gpu.upload.background_regions`.
+    pub UPLOAD_REGION_BUSY = "gpu.upload_region_busy";
+    /// A call that touches the display layer, made off the main thread; nothing done. What
+    /// to do: call it from the main thread, with its `MainThreadToken`.
+    pub NOT_MAIN_THREAD = "gpu.not_main_thread";
+    /// The window of the surface is unavailable: the system took the native window back (an
+    /// application sent to the background); nothing executed. What to do: destroy the
+    /// surface, and make it again when the window comes back.
+    pub SURFACE_WINDOW_UNAVAILABLE = "gpu.surface.window_unavailable";
+    /// A window of a kind the realization does not take; nothing made. What to do: give the
+    /// window of the platform (AppKit under macOS, UIKit under the other systems of Apple).
+    pub SURFACE_WINDOW_KIND_UNSUPPORTED = "gpu.surface.window_kind_unsupported";
+    /// The surface refuses the path `copy`, and no other path is left; nothing made nor
+    /// changed. What to do: read the paths tried and the refusal of each in the message;
+    /// choose a path the surface takes in `gpu.surface.final_copy`.
+    pub SURFACE_COPY_UNSUPPORTED = "gpu.surface.copy_unsupported";
+    /// An image whose size, format or path are no longer those of its chain: let go, never
+    /// held.
+    /// What to do: acquire again; after a change of size, once the chain is recreated.
+    pub SURFACE_IMAGE_STALE = "gpu.surface.image_stale";
+    /// A target time, or a least duration, given to a present while the surface has a live
+    /// display link, or a display link asked while a present at a time waits; nothing
+    /// presented. What to do: present without a time under a link, or end the link.
+    pub SURFACE_TARGET_TIME_WITH_LINK = "gpu.surface.target_time_with_link";
+    /// A control of a display link whose surface is destroyed or whose link was replaced;
+    /// nothing done. What to do: drop the control, and use the one of the live link.
+    pub SURFACE_LINK_ENDED = "gpu.surface.link_ended";
+    /// A latency or a range of rates of a display link outside what the API takes; nothing
+    /// changed. What to do: give a value within the bounds the message names.
+    pub SURFACE_LINK_OUT_OF_BOUNDS = "gpu.surface.link_out_of_bounds";
+    /// A gate of the image asked of a device whose watcher does not run (never started, or
+    /// ended as the device closes); nothing given. What to do: for a device opened outside
+    /// the module, start its watcher (`GpuDevice::start_watch_on`); for the device of the
+    /// module, ask again once `module_device` gives another device.
+    pub DEVICE_UNWATCHED = "gpu.device_unwatched";
+}

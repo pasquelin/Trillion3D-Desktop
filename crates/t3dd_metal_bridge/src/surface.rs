@@ -87,12 +87,17 @@ use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
 use crate::memory::{
     MemoryKind, NativeObject, SharedTexture, TextureFormat, TextureObject, TextureUsage,
+    pixel_format,
 };
 use crate::pool::{PresentReserves, ReserveLease};
 use crate::queue::{NativeQueue, QueueObject};
 use crate::residency::ServiceHome;
 use crate::table::{NativeSlot, NativeTable};
 use crate::times::{PresentedTime, PresentedTimesMode, TimeKeeper};
+
+pub use t3dd_gpu_words::{
+    DisplayLinkDesc, DisplayLinkSink, FrameRateRange, HdrMetadata, SurfaceColorSpace,
+};
 
 /// Fixed (standard): the latencies a display link admits, in images (`docs/design/gpu.md` §9,
 /// `APPLE_LINK_LATENCY_FRAMES`; page `preferredFrameLatency` of `CAMetalDisplayLink`: "the only
@@ -168,23 +173,6 @@ pub enum FinalCopy {
     Copy,
 }
 
-/// The color space of the images of a layer (F21 `configure`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LayerColorSpace {
-    /// sRGB.
-    Srgb,
-    /// Display P3.
-    DisplayP3,
-    /// sRGB extended past its range.
-    ExtendedSrgb,
-    /// sRGB, linear, extended past its range.
-    ExtendedLinearSrgb,
-    /// The perceptual quantizer of BT.2100 (HDR10).
-    Pq,
-    /// Hybrid log-gamma of BT.2100.
-    Hlg,
-}
-
 /// What a layer is made with, and set to again by [`BridgeSurface::configure`] (F21, P84, P111).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerDesc {
@@ -195,7 +183,7 @@ pub struct LayerDesc {
     /// Whether it shows content of extended range (`wantsExtendedDynamicRangeContent`).
     pub extended_range: bool,
     /// The color space of its images.
-    pub color_space: LayerColorSpace,
+    pub color_space: SurfaceColorSpace,
     /// Whether it is opaque (`setOpaque`), always set, so the default of the class never counts:
     /// `true` is a layer the system shows without its alpha. `false` lets what lies under the
     /// layer show through where its alpha is below one, for a floating window with a transparent
@@ -235,34 +223,6 @@ pub struct SurfaceTimes {
     pub history_images: NonZeroUsize,
     /// Whether an image presented is kept until its time (`gpu.metal.presented_times`).
     pub mode: PresentedTimesMode,
-}
-
-/// The range of rates a display link is asked for, in images per second (§4, P155).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FrameRateRange {
-    /// The lowest.
-    pub minimum_hz: f32,
-    /// The highest.
-    pub maximum_hz: f32,
-    /// The rate preferred inside the range, if any.
-    pub preferred_hz: Option<f32>,
-}
-
-/// What a display link is made with (§4, P155).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DisplayLinkDesc {
-    /// The images in flight: 1 or 2 ([`APPLE_LINK_LATENCY_FRAMES`]).
-    pub latency_frames: u8,
-    /// The range of its rates.
-    pub rate: FrameRateRange,
-}
-
-/// What the caller gives a display link (§4): the thread the delegate wakes after every update,
-/// which replaces the one not taken. No code of the caller runs on the main thread.
-#[derive(Debug, Clone)]
-pub struct DisplayLinkSink {
-    /// The thread to wake (`unpark`): the thread of presentation.
-    pub wake: Thread,
 }
 
 /// The newest update of a display link (§4): its two times, in the clock of
@@ -309,24 +269,6 @@ pub struct SurfaceCounters {
     /// has images while Core Animation gives its textures again from one image to the next; one
     /// per acquisition if it does not. Zero on the path `copy`.
     pub fresh_images: u64,
-}
-
-/// The metadata of extended range given to a layer (F21 `set_hdr_metadata`, P112; the
-/// constructors of `CAEDRMetadata`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum HdrMetadata {
-    /// HDR10, from the luminances of the display the content was made on, in nits, and the
-    /// scale of the optical output (the nits of the value 1.0).
-    Hdr10 {
-        /// The lowest luminance.
-        min_nits: f32,
-        /// The highest luminance.
-        max_nits: f32,
-        /// The nits of the value 1.0.
-        optical_output_scale: f32,
-    },
-    /// Hybrid log-gamma, with the environment of viewing of the system.
-    Hlg,
 }
 
 /// The layer of a surface, moved between the threads of the surface (P177).
@@ -1398,14 +1340,10 @@ impl TurnReads {
     }
 }
 
-/// Fixed (format): the nanoseconds of a second, between the clock of Core Animation, in seconds,
-/// and a count of nanoseconds.
-pub const NANOSECONDS_PER_SECOND: f64 = 1e9;
-
 /// A time of the clock of Core Animation, in seconds, as whole nanoseconds: none if negative or not
 /// a number, the largest count past it (a conversion that saturates, named).
 pub fn nanoseconds(seconds: f64) -> u64 {
-    let counted = (seconds * NANOSECONDS_PER_SECOND).round();
+    let counted = (seconds * t3dd_base::NS_PER_SECOND as f64).round();
     if counted.is_nan() || counted <= 0.0 {
         0
     } else if counted >= u64::MAX as f64 {
@@ -1470,7 +1408,7 @@ fn check_extent(extent: LayerExtent, largest_side: u32) -> Result<(), BridgeErro
 /// Off the image; the color space is made here, in the pool of the call (P181).
 fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) -> Result<(), BridgeError> {
     set_color_space(layer, desc.color_space)?;
-    layer.setPixelFormat(desc.format.native());
+    layer.setPixelFormat(pixel_format(desc.format));
     layer.setFramebufferOnly(desc.final_copy == FinalCopy::Compose);
     layer.setWantsExtendedDynamicRangeContent(desc.extended_range);
     layer.setOpaque(desc.opaque);
@@ -1485,25 +1423,25 @@ fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) -> Result<(), BridgeError>
 /// come from their names, read from Core Graphics. A space the system does not make is refused,
 /// the layer's as it was (`gpu.path_blocked`).
 #[cfg(target_os = "macos")]
-fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) -> Result<(), BridgeError> {
+fn set_color_space(layer: &CAMetalLayer, space: SurfaceColorSpace) -> Result<(), BridgeError> {
     let from_app_kit = |named: Retained<NSColorSpace>| {
         let made = named.CGColorSpace().ok_or(BridgeError::PathBlocked)?;
         layer.setColorspace(Some(&made));
         Ok(())
     };
     let name = match space {
-        LayerColorSpace::Srgb => return from_app_kit(NSColorSpace::sRGBColorSpace()),
-        LayerColorSpace::DisplayP3 => return from_app_kit(NSColorSpace::displayP3ColorSpace()),
-        LayerColorSpace::ExtendedSrgb => {
+        SurfaceColorSpace::Srgb => return from_app_kit(NSColorSpace::sRGBColorSpace()),
+        SurfaceColorSpace::DisplayP3 => return from_app_kit(NSColorSpace::displayP3ColorSpace()),
+        SurfaceColorSpace::ExtendedSrgb => {
             return from_app_kit(NSColorSpace::extendedSRGBColorSpace());
         }
         // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
         // `objc2-core-graphics` links; read once per `configure`, off the image.
-        LayerColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
+        SurfaceColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
         // SAFETY: P191 — as above.
-        LayerColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
+        SurfaceColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
         // SAFETY: P191 — as above.
-        LayerColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
+        SurfaceColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
     };
     let made = CGColorSpace::with_name(Some(name)).ok_or(BridgeError::PathBlocked)?;
     layer.setColorspace(Some(&made));
@@ -1514,21 +1452,23 @@ fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) -> Result<(), B
 /// the six spaces come from their names, read from Core Graphics. A space the system does not make
 /// is refused, the layer's as it was (`gpu.path_blocked`).
 #[cfg(not(target_os = "macos"))]
-fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) -> Result<(), BridgeError> {
+fn set_color_space(layer: &CAMetalLayer, space: SurfaceColorSpace) -> Result<(), BridgeError> {
     let name = match space {
         // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
         // `objc2-core-graphics` links; read once per `configure`, off the image.
-        LayerColorSpace::Srgb => unsafe { objc2_core_graphics::kCGColorSpaceSRGB },
+        SurfaceColorSpace::Srgb => unsafe { objc2_core_graphics::kCGColorSpaceSRGB },
         // SAFETY: P191 — as above.
-        LayerColorSpace::DisplayP3 => unsafe { objc2_core_graphics::kCGColorSpaceDisplayP3 },
+        SurfaceColorSpace::DisplayP3 => unsafe { objc2_core_graphics::kCGColorSpaceDisplayP3 },
         // SAFETY: P191 — as above.
-        LayerColorSpace::ExtendedSrgb => unsafe { objc2_core_graphics::kCGColorSpaceExtendedSRGB },
+        SurfaceColorSpace::ExtendedSrgb => unsafe {
+            objc2_core_graphics::kCGColorSpaceExtendedSRGB
+        },
         // SAFETY: P191 — as above.
-        LayerColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
+        SurfaceColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
         // SAFETY: P191 — as above.
-        LayerColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
+        SurfaceColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
         // SAFETY: P191 — as above.
-        LayerColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
+        SurfaceColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
     };
     let made = CGColorSpace::with_name(Some(name)).ok_or(BridgeError::PathBlocked)?;
     layer.setColorspace(Some(&made));
@@ -1919,7 +1859,7 @@ impl BridgeSurface {
         texture: &Retained<ProtocolObject<dyn MTLTexture>>,
         mark: u64,
     ) -> Result<(usize, NativeSlot), BridgeError> {
-        if texture.pixelFormat() != self.desc.format.native() {
+        if texture.pixelFormat() != pixel_format(self.desc.format) {
             return Err(BridgeError::SurfaceImageStale);
         }
         let held = &self.shared.held_places;
@@ -2209,17 +2149,20 @@ impl BridgeSurface {
             }
             // P112: metadata only with the space they describe (§3.20).
             let space = match metadata {
-                HdrMetadata::Hdr10 { .. } => LayerColorSpace::Pq,
-                HdrMetadata::Hlg => LayerColorSpace::Hlg,
+                HdrMetadata::Hdr10 { .. } => SurfaceColorSpace::Pq,
+                HdrMetadata::Hlg => SurfaceColorSpace::Hlg,
             };
             if self.desc.color_space != space {
                 return Err(BridgeError::PathBlocked);
             }
             let made = match *metadata {
+                // The luminances of the content are not taken by Metal (§3.20): only those of the
+                // display and the scale of the optical output.
                 HdrMetadata::Hdr10 {
                     min_nits,
                     max_nits,
                     optical_output_scale,
+                    ..
                 } => {
                     let fine = |value: f32| value.is_finite() && value >= 0.0;
                     let positive = |value: f32| fine(value) && value > 0.0;
@@ -2287,7 +2230,7 @@ impl BridgeSurface {
     pub(crate) fn fits(&self, texture: &ProtocolObject<dyn MTLTexture>) -> bool {
         texture.width() == self.extent.width as usize
             && texture.height() == self.extent.height as usize
-            && texture.pixelFormat() == self.desc.format.native()
+            && texture.pixelFormat() == pixel_format(self.desc.format)
             && (self.desc.final_copy == FinalCopy::Compose || !texture.isFramebufferOnly())
     }
 

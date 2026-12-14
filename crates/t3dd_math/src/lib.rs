@@ -72,6 +72,11 @@
 //! [`half`] is the one conversion of the engine between a float of 32 bits and the bits of a float
 //! of 16 bits, rounded as a graphics card rounds: on integers only, so the same bits everywhere.
 //!
+//! # Whole numbers
+//!
+//! [`integer`] holds the arithmetic of whole numbers the crates share: the least common multiple
+//! of two sizes, on which an alignment that suits both is built.
+//!
 //! # Directions, triangles and double precision
 //!
 //! [`octahedral`] is the one code of a unit direction on two whole numbers (normals, tangents,
@@ -84,6 +89,7 @@ pub mod double;
 pub mod draw;
 mod fixed;
 pub mod half;
+pub mod integer;
 pub mod lanes;
 pub mod octahedral;
 mod packed;

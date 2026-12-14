@@ -20,8 +20,9 @@ design = "docs/design/gpu.md"
 # the scheduler runs; t3dd_frame through the handle that wakes the conductor, which `arm_wake`
 # takes; t3dd_ecs through the world `module_device` reads the device of the module from;
 # raw-window-handle through the window a surface owns, whose trait `SurfaceWindow` inherits its
-# two traits of handles.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_tasks", "t3dd_frame", "t3dd_ecs", "raw-window-handle"]
+# two traits of handles; t3dd_gpu_words through the words it shares with its boundaries, which it
+# re-exports (the kinds of memory, the uses, the formats, the words of a surface, the codes).
+public-deps = ["t3dd_gpu_words", "t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_tasks", "t3dd_frame", "t3dd_ecs", "raw-window-handle"]
 
 [features]
 # The reference backend, named by `gpu.backend = reference`: it runs on the processor,
@@ -42,6 +43,11 @@ conformance = ["reference-backend"]
 test-support = []
 
 [dependencies]
+# The words the layer shares with its boundaries, written once (docs/design/gpu.md amendment 68):
+# the kinds of memory, the uses of a buffer and of a texture, the formats, the room of a resource
+# in a heap, what opening a region gave, what a batch is for, the words of a surface, and the
+# codes of the refusals of the domain `gpu`.
+t3dd_gpu_words = { path = "../t3dd_gpu_words" }
 # The handles, the codes of the refusals, the profile of the host.
 t3dd_base = { path = "../t3dd_base" }
 # The one conversion to floats of 16 bits, which the reference backend clears a texture of half

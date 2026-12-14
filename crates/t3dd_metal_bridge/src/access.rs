@@ -60,29 +60,21 @@ use std::sync::{Arc, OnceLock};
 use t3dd_alloc::{zeroed_atomics_u32, zeroed_atomics_u64};
 use t3dd_collections::RankStock;
 
+pub use t3dd_gpu_words::{AccessMask, QueueRole, StageMask};
+
 use crate::BridgeError;
 use crate::device::BridgeDevice;
 use crate::memory::NativeObject;
 use crate::table::NativeSlot;
 
-/// The stages of a declared access or of a side of a cut: the bits of the stages of the engine
-/// (`StageMask` of `t3dd_gpu`), the same values, which the realization copies (the boundary uses no
-/// crate of the engine).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct StageBits(pub u32);
+/// The logical queue of the rank `rank` a record holds in its bits of a queue ([`QUEUE_MASK`]):
+/// every such rank names one of the logical queues.
+fn queue_of(rank: u8) -> QueueRole {
+    QueueRole::ALL[usize::from(rank)]
+}
 
-/// The accesses of a declared access or of a side of a cut: the bits of the accesses of the engine
-/// (`AccessMask` of `t3dd_gpu`), the same values, which the realization copies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct AccessBits(pub u32);
-
-/// One of the four logical queues of the engine (`QueueRole`, §3.9): main, compute, copy,
-/// background, by its index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LogicalQueue(pub u8);
-
-/// Fixed (structure): the logical queues of the engine (`QueueRole`, §3.9): four by construction.
-pub const LOGICAL_QUEUES: usize = 4;
+// Two bits of a queue name every logical queue, and only them.
+const _: () = assert!(QUEUE_MASK as usize + 1 == QueueRole::COUNT);
 
 /// A declared access of a pass to a resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,9 +82,9 @@ pub struct AccessEntry {
     /// The buffer or the texture.
     pub resource: NativeSlot,
     /// The stages that access it.
-    pub stages: StageBits,
+    pub stages: StageMask,
     /// The accesses.
-    pub access: AccessBits,
+    pub access: AccessMask,
     /// Whether the pass writes it.
     pub write: bool,
 }
@@ -102,14 +94,14 @@ pub struct AccessEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LastAccess {
     /// The logical queue of its pass.
-    pub queue: LogicalQueue,
+    pub queue: QueueRole,
     /// The value its submission signaled; `PENDING` (`u64::MAX`) for an access of the very
     /// submission being judged, whose value is not known yet (no wait reaches it).
     pub value: u64,
     /// Its stages: of the writer, or the stages read on that queue since it.
-    pub stages: StageBits,
+    pub stages: StageMask,
     /// Its accesses (none for reads, which the record keeps by their stages).
-    pub access: AccessBits,
+    pub access: AccessMask,
     /// Whether it wrote.
     pub write: bool,
 }
@@ -118,13 +110,13 @@ pub struct LastAccess {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutEntry {
     /// The stages waited for.
-    pub before: StageBits,
+    pub before: StageMask,
     /// The stages that wait.
-    pub after: StageBits,
+    pub after: StageMask,
     /// The accesses made visible.
-    pub before_access: AccessBits,
+    pub before_access: AccessMask,
     /// The accesses they are made visible to.
-    pub after_access: AccessBits,
+    pub after_access: AccessMask,
 }
 
 /// A wait of the submission: a logical queue, and the value it is waited at. The values are those
@@ -132,7 +124,7 @@ pub struct CutEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WaitEntry {
     /// The queue waited for.
-    pub queue: LogicalQueue,
+    pub queue: QueueRole,
     /// The value.
     pub value: u64,
 }
@@ -141,7 +133,7 @@ pub struct WaitEntry {
 #[derive(Debug, Clone, Copy)]
 pub struct PassEntry<'a> {
     /// Its logical queue.
-    pub queue: LogicalQueue,
+    pub queue: QueueRole,
     /// Its declared accesses.
     pub accesses: &'a [AccessEntry],
     /// The cuts at its border, joined into one as the boundary writes them.
@@ -177,7 +169,7 @@ pub enum AccessCheck {
         memory_permille: u16,
         /// The native queue that serves each logical queue, by the index of the logical queue
         /// (`QueueMap`, §3.9): known at the opening of the realization, given once here.
-        queues: [crate::queue::NativeQueue; LOGICAL_QUEUES],
+        queues: [crate::queue::NativeQueue; QueueRole::COUNT],
     },
 }
 
@@ -197,7 +189,7 @@ const WORDS_PER_READER: usize = 2;
 /// Fixed (structure): the words of a record of access: the writer (its value, its stages and
 /// accesses, its flags and the serial of the submission that saved it), its owner, and per
 /// logical queue the value of its last read and the stages read. 96 bytes.
-const RECORD_WORDS: usize = READERS + WORDS_PER_READER * LOGICAL_QUEUES;
+const RECORD_WORDS: usize = READERS + WORDS_PER_READER * QueueRole::COUNT;
 
 /// Fixed (structure): the bytes of a record (§3.9: a number of form, not a setting).
 pub const ACCESS_RECORD_BYTES: u64 = (RECORD_WORDS * size_of::<u64>()) as u64;
@@ -240,7 +232,7 @@ const WRITER_QUEUE_SHIFT: u32 = 1;
 const READERS_SHIFT: u32 = 3;
 /// Fixed (format): the bits of a queue, and of the mask of the queues.
 const QUEUE_MASK: u64 = 0b11;
-const READERS_MASK: u64 = (1 << LOGICAL_QUEUES) - 1;
+const READERS_MASK: u64 = (1 << QueueRole::COUNT) - 1;
 /// Fixed (format): where the serial starts in the flags.
 const SERIAL_SHIFT: u32 = 8;
 
@@ -293,7 +285,7 @@ fn record_capacity(budget: u64, permille: u64, resources: u64) -> u32 {
 struct Record {
     writer: Option<Writer>,
     readers: u8,
-    reads: [(u64, u32); LOGICAL_QUEUES],
+    reads: [(u64, u32); QueueRole::COUNT],
 }
 
 /// The last writer of a resource.
@@ -349,7 +341,7 @@ const fn reader_word(queue: usize) -> usize {
 fn waited(waits: &[WaitEntry], queue: u8, value: u64) -> bool {
     waits
         .iter()
-        .any(|wait| wait.queue.0 == queue && wait.value >= value)
+        .any(|wait| wait.queue.byte() == queue && wait.value >= value)
 }
 
 /// The table of the records, reserved once.
@@ -378,11 +370,11 @@ pub(crate) struct AccessTable {
     stamp: AtomicU64,
     /// The index of the native queue that serves each logical queue (`QueueMap`, §3.9), given at
     /// the reservation.
-    queues: [usize; LOGICAL_QUEUES],
+    queues: [usize; QueueRole::COUNT],
 }
 
 impl AccessTable {
-    fn new(capacity: u32, queues: [usize; LOGICAL_QUEUES]) -> Result<Self, BridgeError> {
+    fn new(capacity: u32, queues: [usize; QueueRole::COUNT]) -> Result<Self, BridgeError> {
         let words_count = (capacity as usize)
             .checked_mul(RECORD_WORDS)
             .ok_or(BridgeError::InvalidDescription)?;
@@ -409,13 +401,10 @@ impl AccessTable {
         })
     }
 
-    /// The index of the native queue that serves the logical queue `queue`: refused past the four
-    /// (`gpu.invalid_description`).
-    fn served(&self, queue: LogicalQueue) -> Result<usize, BridgeError> {
-        self.queues
-            .get(usize::from(queue.0))
-            .copied()
-            .ok_or(BridgeError::InvalidDescription)
+    /// The index of the native queue that serves the logical queue `queue`: every logical queue
+    /// has one, the type naming the four alone.
+    fn served(&self, queue: QueueRole) -> usize {
+        self.queues[queue.rank()]
     }
 
     /// The bytes the table holds at most.
@@ -517,7 +506,7 @@ impl AccessTable {
                 reads: high_half(line),
             }
         });
-        let mut reads = [(0, 0); LOGICAL_QUEUES];
+        let mut reads = [(0, 0); QueueRole::COUNT];
         for (queue, read) in reads.iter_mut().enumerate() {
             *read = (
                 self.word(record, reader_word(queue))
@@ -571,7 +560,7 @@ impl AccessTable {
                     self.word(record, WRITER_BITS)
                         .store(halves(writer.stages, writer.access), Ordering::Relaxed);
                 }
-                (0..LOGICAL_QUEUES).for_each(&mut write_reader);
+                (0..QueueRole::COUNT).for_each(&mut write_reader);
                 self.word(record, OWNER).store(owner, Ordering::Relaxed);
             }
         }
@@ -617,7 +606,8 @@ impl AccessTable {
         let count = self.saved.swap(0, Ordering::Relaxed);
         for index in 0..count as usize {
             let record = self.saved_records[index].load(Ordering::Relaxed);
-            for word in core::iter::once(WRITER_VALUE).chain((0..LOGICAL_QUEUES).map(reader_word)) {
+            for word in core::iter::once(WRITER_VALUE).chain((0..QueueRole::COUNT).map(reader_word))
+            {
                 let slot = self.word(record, word);
                 if slot.load(Ordering::Relaxed) == PENDING {
                     slot.store(value, Ordering::Relaxed);
@@ -698,7 +688,7 @@ impl AccessHome {
     /// A table of `capacity` records, for the tests that fill it.
     #[cfg(test)]
     pub(crate) fn reserve_records(&self, capacity: u32) -> Result<AccessCheckReport, BridgeError> {
-        self.reserve_table(capacity, [0; LOGICAL_QUEUES])
+        self.reserve_table(capacity, [0; QueueRole::COUNT])
     }
 
     /// Reserves the table of `capacity` records: refused for none, once a buffer or a texture was
@@ -706,7 +696,7 @@ impl AccessHome {
     fn reserve_table(
         &self,
         capacity: u32,
-        queues: [usize; LOGICAL_QUEUES],
+        queues: [usize; QueueRole::COUNT],
     ) -> Result<AccessCheckReport, BridgeError> {
         // A table of no record would refuse every buffer and texture: refused itself.
         if capacity == 0 || self.state.load(Ordering::Acquire) != OPEN {
@@ -841,7 +831,7 @@ impl BridgeDevice {
         };
         // What the queues ask, before the token: a refusal here touches nothing.
         for pass in declared.passes {
-            if table.served(pass.queue)? != native
+            if table.served(pass.queue) != native
                 || pass
                     .cuts
                     .iter()
@@ -855,7 +845,7 @@ impl BridgeDevice {
             }
         }
         for wait in declared.waits {
-            let served = table.served(wait.queue)?;
+            let served = table.served(wait.queue);
             let met = native_waits.iter().any(|native_wait| {
                 native_wait.queue.index() == served && native_wait.value >= wait.value
             });
@@ -876,7 +866,7 @@ impl BridgeDevice {
             table.serial.load(Ordering::Relaxed).wrapping_add(1) & (u64::MAX >> SERIAL_SHIFT);
         table.serial.store(serial, Ordering::Relaxed);
         for (index, pass) in declared.passes.iter().enumerate() {
-            let queue = pass.queue.0;
+            let queue = pass.queue.byte();
             let cut = JoinedCut::of(pass.cuts);
             let stamp = table.next_stamp();
             // Each access once, in its order, judged against its record as it stands before the
@@ -962,30 +952,30 @@ fn ordered(
     let (stages, accesses) = (access.stages.0, access.access.0);
     // Ordered after `last`: by the cut on its queue, by a wait of the submission on another.
     let after = |last: LastAccess| {
-        let held = if last.queue.0 == queue {
+        let held = if last.queue.byte() == queue {
             let written = last.write.then_some((last.access.0, accesses));
             cut.covers(last.stages.0, stages, written)
         } else {
-            waited(waits, last.queue.0, last.value)
+            waited(waits, last.queue.byte(), last.value)
         };
         if held { Ok(()) } else { Err(last) }
     };
     if let Some(writer) = state.writer {
         if !access.write || state.readers == 0 {
             after(LastAccess {
-                queue: LogicalQueue(writer.queue),
+                queue: queue_of(writer.queue),
                 value: writer.value,
-                stages: StageBits(writer.stages),
-                access: AccessBits(writer.access),
+                stages: StageMask(writer.stages),
+                access: AccessMask(writer.access),
                 write: true,
             })?;
         }
         if access.write && writer.reads != 0 {
             after(LastAccess {
-                queue: LogicalQueue(writer.queue),
+                queue: queue_of(writer.queue),
                 value: writer.value,
-                stages: StageBits(writer.reads),
-                access: AccessBits(0),
+                stages: StageMask(writer.reads),
+                access: AccessMask(0),
                 write: false,
             })?;
         }
@@ -993,15 +983,16 @@ fn ordered(
     if !access.write {
         return Ok(());
     }
-    (0..LOGICAL_QUEUES as u8)
-        .filter(|reader| state.readers & (1 << reader) != 0)
+    QueueRole::ALL
+        .into_iter()
+        .filter(|reader| state.readers & (1 << reader.rank()) != 0)
         .try_for_each(|reader| {
-            let (value, read_stages) = state.reads[usize::from(reader)];
+            let (value, read_stages) = state.reads[reader.rank()];
             after(LastAccess {
-                queue: LogicalQueue(reader),
+                queue: reader,
                 value,
-                stages: StageBits(read_stages),
-                access: AccessBits(0),
+                stages: StageMask(read_stages),
+                access: AccessMask(0),
                 write: false,
             })
         })
@@ -1038,7 +1029,7 @@ fn note(state: &mut Record, used: PassUse, queue: u8) {
             reads: used.read_stages,
         });
         state.readers = 0;
-        state.reads = [(0, 0); LOGICAL_QUEUES];
+        state.reads = [(0, 0); QueueRole::COUNT];
     } else {
         let read = &mut state.reads[usize::from(queue)];
         read.0 = PENDING;
@@ -1076,10 +1067,10 @@ mod tests {
     const SETTLING_SERVICE_POINTS: usize = 4;
 
     /// The bits of stages and accesses of these tests: any values do, the check compares them.
-    const WRITES: StageBits = StageBits(1);
-    const READS: StageBits = StageBits(1 << 1);
-    const WRITTEN: AccessBits = AccessBits(1);
-    const READ: AccessBits = AccessBits(1 << 1);
+    const WRITES: StageMask = StageMask(1);
+    const READS: StageMask = StageMask(1 << 1);
+    const WRITTEN: AccessMask = AccessMask(1);
+    const READ: AccessMask = AccessMask(1 << 1);
 
     /// The cut that makes what `WRITES` wrote visible to `READS`.
     const WRITE_TO_READ: CutEntry = CutEntry {
@@ -1093,8 +1084,8 @@ mod tests {
     const READ_TO_WRITE: CutEntry = CutEntry {
         before: READS,
         after: WRITES,
-        before_access: AccessBits(0),
-        after_access: AccessBits(0),
+        before_access: AccessMask(0),
+        after_access: AccessMask(0),
     };
 
     /// A buffer of these tests.
@@ -1107,7 +1098,7 @@ mod tests {
 
     /// The native queues of the logical ones of these tests: the logical queue 1 on the native queue
     /// 1, every other on the native queue 0.
-    fn map(device: &crate::device::BridgeDevice) -> [crate::queue::NativeQueue; LOGICAL_QUEUES] {
+    fn map(device: &crate::device::BridgeDevice) -> [crate::queue::NativeQueue; QueueRole::COUNT] {
         let (first, second) = (device.queue(0).must(), device.queue(1).must());
         [first, second, first, first]
     }
@@ -1155,7 +1146,7 @@ mod tests {
         fn batch(&mut self, queue: usize) -> NativeBatch {
             self.opened
                 .device
-                .open_batch(&mut self.pools[queue], BatchKind::Frame)
+                .open_batch(&mut self.pools[queue], BatchKind::Image)
                 .must()
         }
 
@@ -1190,7 +1181,7 @@ mod tests {
     /// One pass of the logical queue `queue` declaring `accesses`, with `cuts` at its border.
     fn pass<'a>(queue: u8, accesses: &'a [AccessEntry], cuts: &'a [CutEntry]) -> PassEntry<'a> {
         PassEntry {
-            queue: LogicalQueue(queue),
+            queue: queue_of(queue),
             accesses,
             cuts,
         }
@@ -1226,7 +1217,7 @@ mod tests {
     /// The last access a write of `queue` at `value` is.
     fn writer(queue: u8, value: u64) -> LastAccess {
         LastAccess {
-            queue: LogicalQueue(queue),
+            queue: queue_of(queue),
             value,
             stages: WRITES,
             access: WRITTEN,
@@ -1237,10 +1228,10 @@ mod tests {
     /// The last access the reads of `queue` at `value` are.
     fn reader(queue: u8, value: u64) -> LastAccess {
         LastAccess {
-            queue: LogicalQueue(queue),
+            queue: queue_of(queue),
             value,
             stages: READS,
-            access: AccessBits(0),
+            access: AccessMask(0),
             write: false,
         }
     }
@@ -1315,7 +1306,7 @@ mod tests {
             let written = checked.submit(0, &wrote, &[]).must();
             let read_passes = [pass(1, &reads, &[])];
             let lower = [WaitEntry {
-                queue: LogicalQueue(0),
+                queue: QueueRole::Main,
                 value: written - 1,
             }];
             let native_lower = [checked.wait(0, written - 1)];
@@ -1331,7 +1322,7 @@ mod tests {
                 );
             }
             let waits = [WaitEntry {
-                queue: LogicalQueue(0),
+                queue: QueueRole::Main,
                 value: written,
             }];
             let declared = SubmitEntry {
@@ -1366,7 +1357,7 @@ mod tests {
             let written = checked.submit(0, &first, &[]).must();
             let elsewhere = [pass(1, &reads, &[])];
             let waits = [WaitEntry {
-                queue: LogicalQueue(0),
+                queue: QueueRole::Main,
                 value: written,
             }];
             let elsewhere = SubmitEntry {
@@ -1376,7 +1367,7 @@ mod tests {
             let native = [checked.wait(0, written)];
             let read_there = checked.submit(1, &elsewhere, &native).must();
             let wait_there = [WaitEntry {
-                queue: LogicalQueue(1),
+                queue: QueueRole::Compute,
                 value: read_there,
             }];
             let native_there = [checked.wait(1, read_there)];
@@ -1551,7 +1542,7 @@ mod tests {
             let written = checked.submit(0, &wrote, &[]).must();
             let read_passes = [pass(1, &reads, &[])];
             let waits = [WaitEntry {
-                queue: LogicalQueue(0),
+                queue: QueueRole::Main,
                 value: written,
             }];
             let declared = SubmitEntry {
@@ -1595,7 +1586,7 @@ mod tests {
         const RESOURCES: u64 = 1 << 20;
         let capacity = record_capacity(BUDGET, SHARE, RESOURCES);
         assert!(capacity > 0);
-        let bytes = AccessTable::new(capacity, [0; LOGICAL_QUEUES])
+        let bytes = AccessTable::new(capacity, [0; QueueRole::COUNT])
             .must()
             .bytes();
         assert!(
@@ -1697,9 +1688,9 @@ mod tests {
                 .must();
             let both = CutEntry {
                 before: WRITES,
-                after: StageBits(WRITES.0 | READS.0),
+                after: StageMask(WRITES.0 | READS.0),
                 before_access: WRITTEN,
-                after_access: AccessBits(WRITTEN.0 | READ.0),
+                after_access: AccessMask(WRITTEN.0 | READ.0),
             };
             let (writes, read_then_write) = ([write(buffer)], [read(buffer), write(buffer)]);
             let cuts = [both];
@@ -1726,19 +1717,19 @@ mod tests {
                 .service(&checked.opened.device)
                 .must();
             let no_stage = AccessEntry {
-                stages: StageBits(0),
+                stages: StageMask(0),
                 ..read(buffer)
             };
             let no_access = AccessEntry {
-                access: AccessBits(0),
+                access: AccessMask(0),
                 ..read(buffer)
             };
             let no_before = CutEntry {
-                before: StageBits(0),
+                before: StageMask(0),
                 ..WRITE_TO_READ
             };
             let no_after = CutEntry {
-                after: StageBits(0),
+                after: StageMask(0),
                 ..WRITE_TO_READ
             };
             let reads = [read(buffer)];
@@ -1771,8 +1762,8 @@ mod tests {
     #[test]
     fn one_pass_keeps_all_its_stages_of_a_resource() {
         /// Two stages a pass writes by.
-        const FIRST: StageBits = StageBits(1 << 2);
-        const SECOND: StageBits = StageBits(1 << 3);
+        const FIRST: StageMask = StageMask(1 << 2);
+        const SECOND: StageMask = StageMask(1 << 3);
         for (adapter, api) in paths() {
             let mut checked = Checked::new(adapter, api);
             let buffer = checked.buffer();
@@ -1812,7 +1803,7 @@ mod tests {
                 after_access: WRITTEN,
             };
             let both = CutEntry {
-                before: StageBits(WRITES.0 | READS.0),
+                before: StageMask(WRITES.0 | READS.0),
                 ..write_only
             };
             let writes = [write(buffer)];
@@ -1849,7 +1840,7 @@ mod tests {
             let writes = [write(buffer)];
             let passes = [pass(0, &writes, &[])];
             let waits = [WaitEntry {
-                queue: LogicalQueue(1),
+                queue: QueueRole::Compute,
                 value: 0,
             }];
             let declared = SubmitEntry {
@@ -1912,7 +1903,7 @@ mod tests {
     #[test]
     fn a_read_after_a_pass_that_read_and_wrote_waits_for_its_write_alone() {
         /// The stage the second pass reads by.
-        const LATER: StageBits = StageBits(1 << 4);
+        const LATER: StageMask = StageMask(1 << 4);
         for (adapter, api) in paths() {
             let mut checked = Checked::new(adapter, api);
             let buffer = checked.buffer();
@@ -1949,10 +1940,10 @@ mod tests {
             // The first pass after the reads and the write of the submission before: a cut that
             // orders them.
             let first = [CutEntry {
-                before: StageBits(WRITES.0 | READS.0 | LATER.0),
-                after: StageBits(WRITES.0 | READS.0),
+                before: StageMask(WRITES.0 | READS.0 | LATER.0),
+                after: StageMask(WRITES.0 | READS.0),
                 before_access: WRITTEN,
-                after_access: AccessBits(WRITTEN.0 | READ.0),
+                after_access: AccessMask(WRITTEN.0 | READ.0),
             }];
             let passes = [
                 pass(0, &read_write, &first),
@@ -1977,7 +1968,7 @@ mod tests {
     #[test]
     fn first_refused_access_of_a_pass_is_named() {
         /// A stage the cut does not order.
-        const UNORDERED: StageBits = StageBits(1 << 5);
+        const UNORDERED: StageMask = StageMask(1 << 5);
         for (adapter, api) in paths() {
             let mut checked = Checked::new(adapter, api);
             let (first, second) = (checked.buffer(), checked.buffer());

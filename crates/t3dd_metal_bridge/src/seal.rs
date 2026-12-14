@@ -29,6 +29,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLDevice, MTLGPUFamily, MTLLibrary};
 use t3dd_base::{HEX_DIGITS_PER_BYTE, hex_digit_value};
+use t3dd_gpu_words::PathId;
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -69,16 +70,17 @@ enum Reading {
     OtherApi,
 }
 
-/// A capability the boundary knows: its name in the table of the paths, and how it is read.
+/// A capability the boundary knows: its path in the table of the paths, whose name a package
+/// names, and how it is read.
 #[derive(Debug, Clone, Copy)]
 struct Need {
-    name: &'static str,
+    path: PathId,
     reading: Reading,
 }
 
 /// Fixed (format): the capabilities an artifact may need, by the names of the table of the paths
-/// (`crates/t3dd_gpu/src/model/path.rs`, §3.5), the bit of each its rank here; the names are held
-/// equal to the table's by `t3dd_gpu_metal` (`bridge_codes.rs`). Each capability is read on every
+/// (`t3dd_gpu_words`, §3.5), the bit of each its rank here; each name is the path's own, never a
+/// second text (`docs/design/gpu.md` amendment 68). Each capability is read on every
 /// family that carries it, as Apple's tables list them: the edition of 2022-06-06, the last that
 /// has a column `Mac2` (archived by the Wayback Machine on 2023-05-30, read on 2026-12-14), gives
 /// "Mesh shading" on `Metal3`, Apple7, Apple8 and `Mac2`, all of which carry `Metal3`, read alone;
@@ -90,58 +92,46 @@ struct Need {
 /// to the driver.
 const KNOWN_NEEDS: [Need; 10] = [
     Need {
-        name: "mesh_shader",
+        path: PathId::MESH_SHADER,
         reading: Reading::Families(&[MTLGPUFamily::Metal3]),
     },
     Need {
-        name: "simdgroup_matrix",
+        path: PathId::SIMDGROUP_MATRIX,
         reading: Reading::Families(&[MTLGPUFamily::Apple7]),
     },
     Need {
-        name: "shader_int64",
+        path: PathId::SHADER_INT64,
         reading: Reading::Families(&[MTLGPUFamily::Apple3, MTLGPUFamily::Metal3]),
     },
     Need {
-        name: "ray_query",
+        path: PathId::RAY_QUERY,
         reading: Reading::Rays,
     },
     Need {
-        name: "dxr",
+        path: PathId::DXR,
         reading: Reading::OtherApi,
     },
     Need {
-        name: "cooperative_matrix",
+        path: PathId::COOPERATIVE_MATRIX,
         reading: Reading::OtherApi,
     },
     Need {
-        name: "shader_model_matrix",
+        path: PathId::SHADER_MODEL_MATRIX,
         reading: Reading::OtherApi,
     },
     Need {
-        name: "fragment_shading_rate",
+        path: PathId::FRAGMENT_SHADING_RATE,
         reading: Reading::OtherApi,
     },
     Need {
-        name: "variable_rate_shading",
+        path: PathId::VARIABLE_RATE_SHADING,
         reading: Reading::OtherApi,
     },
     Need {
-        name: "work_graphs",
+        path: PathId::WORK_GRAPHS,
         reading: Reading::OtherApi,
     },
 ];
-
-/// The names of the capabilities the boundary knows, in the order of their bits: what
-/// `t3dd_gpu_metal` holds equal to the names of the table of the paths.
-pub const KNOWN_NEED_NAMES: [&str; KNOWN_NEEDS.len()] = {
-    let mut names = [""; KNOWN_NEEDS.len()];
-    let mut index = 0;
-    while index < KNOWN_NEEDS.len() {
-        names[index] = KNOWN_NEEDS[index].name;
-        index += 1;
-    }
-    names
-};
 
 // Every known capability has a bit of a `NeedSet`.
 const _: () = assert!(KNOWN_NEEDS.len() <= u64::BITS as usize);
@@ -162,7 +152,7 @@ impl NeedSet {
             .iter()
             .enumerate()
             .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
-            .map(|(_, need)| need.name)
+            .map(|(_, need)| need.path.name())
     }
 
     /// The capabilities of this set that `carried` does not hold.
@@ -174,7 +164,7 @@ impl NeedSet {
     pub(crate) fn of_name(name: &[u8]) -> Result<Self, BridgeError> {
         KNOWN_NEEDS
             .iter()
-            .position(|need| need.name.as_bytes() == name)
+            .position(|need| need.path.name().as_bytes() == name)
             .map(|bit| Self(1 << bit))
             .ok_or(BridgeError::ArtifactUnsealed)
     }

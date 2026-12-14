@@ -71,9 +71,9 @@ pub struct PoolExhausted {
 }
 
 impl PoolExhausted {
-    /// The stable code of the refusal; constant, checked by the backend against its declaration.
+    /// The stable code of the refusal; constant: the one the layer declares.
     pub const fn code(&self) -> &'static str {
-        "gpu.pool_exhausted"
+        t3dd_gpu_words::codes::POOL_EXHAUSTED.as_str()
     }
 }
 
@@ -1130,8 +1130,8 @@ mod tests {
                 device.create_frame_pool(queue).must(),
                 device.create_frame_pool(queue).must(),
             ];
-            let first = device.open_batch(&mut frames[0], BatchKind::Frame).must();
-            let second = device.open_batch(&mut frames[1], BatchKind::Frame).must();
+            let first = device.open_batch(&mut frames[0], BatchKind::Image).must();
+            let second = device.open_batch(&mut frames[1], BatchKind::Image).must();
             crate::prime_this_thread();
             let (counted, reserved) = allocations(|| device.reserve_frame_pools(&mut frames));
             assert_eq!(reserved, Ok(()), "{api:?}");
@@ -1139,8 +1139,8 @@ mod tests {
             let home = device.pool_home();
             assert_eq!(home.len(queue, Reservoir::Spare), 0, "{api:?}");
             assert_eq!(home.len(queue, Reservoir::Background), 0, "{api:?}");
-            let third = device.open_batch(&mut frames[0], BatchKind::Frame).must();
-            let fourth = device.open_batch(&mut frames[1], BatchKind::Frame).must();
+            let third = device.open_batch(&mut frames[0], BatchKind::Image).must();
+            let fourth = device.open_batch(&mut frames[1], BatchKind::Image).must();
             drop((first, second));
             opened.service.service(&opened.device).must();
             let device = &opened.device;
@@ -1152,7 +1152,7 @@ mod tests {
             );
             // Another worker takes one spare: the next reservation fails half way.
             let mut other = [device.create_frame_pool(queue).must()];
-            let fifth = device.open_batch(&mut other[0], BatchKind::Frame).must();
+            let fifth = device.open_batch(&mut other[0], BatchKind::Image).must();
             device.reserve_frame_pools(&mut other).must();
             let refused = device.pool_counts().spare_refused;
             assert_eq!(
@@ -1199,7 +1199,7 @@ mod tests {
                 let device = &opened.device;
                 let queue = device.queue(0).must();
                 let mut frames = [device.create_frame_pool(queue).must()];
-                let mut batches = vec![device.open_batch(&mut frames[0], BatchKind::Frame).must()];
+                let mut batches = vec![device.open_batch(&mut frames[0], BatchKind::Image).must()];
                 let mut spent = Vec::with_capacity(batches.len());
                 let value = device.submit(&mut batches, &[], &mut spent).must();
                 let spent = spent.pop().must();
@@ -1215,7 +1215,7 @@ mod tests {
                 assert!(!frames[0].is_free(), "{api:?}: its parts are out");
                 assert_eq!(
                     device
-                        .open_batch(&mut frames[0], BatchKind::Frame)
+                        .open_batch(&mut frames[0], BatchKind::Image)
                         .map(|_| ())
                         .err(),
                     Some(BridgeError::PoolBusy),
@@ -1250,14 +1250,14 @@ mod tests {
                 );
                 // A worker whose own pool is busy takes the spare: the pool that came home.
                 let mut others = [device.create_frame_pool(queue).must()];
-                let busy = device.open_batch(&mut others[0], BatchKind::Frame).must();
+                let busy = device.open_batch(&mut others[0], BatchKind::Image).must();
                 device.reserve_frame_pools(&mut others).must();
                 assert_eq!(
                     others[0].parts_address(),
                     Some(parts),
                     "{api:?}: home with its parts"
                 );
-                let again = device.open_batch(&mut others[0], BatchKind::Frame).must();
+                let again = device.open_batch(&mut others[0], BatchKind::Image).must();
                 assert_eq!(
                     others[0].sets_made(),
                     1,
@@ -1296,8 +1296,8 @@ mod tests {
         );
         drop(held);
         let mut batches = vec![
-            device.open_batch(&mut pool, BatchKind::Frame).must(),
-            device.open_batch(&mut frame, BatchKind::Frame).must(),
+            device.open_batch(&mut pool, BatchKind::Image).must(),
+            device.open_batch(&mut frame, BatchKind::Image).must(),
         ];
         let mut spent = Vec::with_capacity(batches.len());
         assert!(device.submit(&mut batches, &[], &mut spent).is_ok());
@@ -1392,7 +1392,7 @@ mod tests {
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut frames = [device.create_frame_pool(queue).must()];
-        let batch = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+        let batch = device.open_batch(&mut frames[0], BatchKind::Image).must();
         let held = batch.hold_on_gpu(device);
         let mut batches = vec![batch];
         let mut spent = Vec::with_capacity(batches.len());
@@ -1445,7 +1445,7 @@ mod tests {
     /// its parts home: they die while the GPU runs, so they go to the guard of the device.
     fn let_one_go(device: &BridgeDevice, queue: NativeQueue) -> OneLetGo {
         let mut pool = device.create_pool(queue).must();
-        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let held = batch.hold_on_gpu(device);
         let mut batches = vec![batch];
         let mut spent = Vec::with_capacity(batches.len());
@@ -1742,7 +1742,7 @@ mod tests {
                     .spawn(|| {
                         let _background = device.take_background_pool(queue).must();
                         let mut frames = [device.create_frame_pool(queue).must()];
-                        let _open = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+                        let _open = device.open_batch(&mut frames[0], BatchKind::Image).must();
                         device.reserve_frame_pools(&mut frames).must();
                         panic!("the thread dies with its pools in hand");
                     })

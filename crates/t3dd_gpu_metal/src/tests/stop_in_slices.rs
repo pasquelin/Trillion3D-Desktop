@@ -92,7 +92,7 @@ fn a_stop_in_slices_ends_within_close_wait() {
         .create_pool(queue)
         .unwrap_or_else(|error| panic!("a pool: {error:?}"));
     let mut batch = bridge
-        .open_batch(&mut pool, bridge::BatchKind::Frame)
+        .open_batch(&mut pool, bridge::BatchKind::Image)
         .unwrap_or_else(|error| panic!("a batch: {error:?}"));
     let hold = batch
         .hold_until_released(bridge)

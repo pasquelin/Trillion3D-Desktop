@@ -571,7 +571,7 @@ fn leaked_guard_stalls_and_is_reported() {
         .unwrap_or_else(|error| panic!("a pool: {error:?}"));
     let leaked = realization
         .bridge()
-        .open_batch(&mut pool, bridge::BatchKind::Frame)
+        .open_batch(&mut pool, bridge::BatchKind::Image)
         .unwrap_or_else(|error| panic!("a batch: {error:?}"));
     // The guard is kept out of its batch: never submitted nor let go until the end of the test.
     let first = card.device.completed(QueueRole::Main);

@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use t3dd_base::{DisplayKey, MonotonicClock};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
+use t3dd_math::integer::least_common_multiple;
 
 use crate::backend::objects::NativeTableReading;
 use crate::backend::submit::ReadRingId;
@@ -16,7 +17,7 @@ use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
 use crate::image_gate::ImageGate;
 use crate::memory::kinds::TextureFormat;
-use crate::model::capability::{GpuCapabilities, least_common_multiple, widen_limit};
+use crate::model::capability::{GpuCapabilities, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{DriverIdentity, GpuAdapterInfo};

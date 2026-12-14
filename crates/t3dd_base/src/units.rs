@@ -17,6 +17,9 @@ pub const MS_PER_SECOND: u64 = 1_000;
 /// Fixed (math): microseconds in a second.
 pub const US_PER_SECOND: u64 = NS_PER_SECOND / NS_PER_US;
 
+/// Fixed (math): microseconds in a millisecond.
+pub const US_PER_MS: u64 = NS_PER_MS / NS_PER_US;
+
 /// Fixed (math): thousandths in a whole, the unit of a share written per mille.
 pub const PERMILLE: u64 = 1_000;
 

@@ -99,6 +99,24 @@ enum ReadState {
     Dropped,
 }
 
+// Each state at its rank, which is also the value the word of a slot holds it as.
+t3dd_base::define_choice_table!(pub(crate) ReadState {
+    Free,
+    Writing,
+    Written,
+    Borrowed,
+    WritingDropped,
+    Dropped
+} read);
+
+impl ReadState {
+    /// The state the word of a slot holds; `None` for a word no state has.
+    #[inline]
+    fn of_word(word: u32) -> Option<Self> {
+        usize::try_from(word).ok().and_then(Self::from_rank)
+    }
+}
+
 /// One readback slot.
 #[derive(Debug)]
 struct ReadbackSlot {
@@ -746,8 +764,8 @@ impl ReadbackSlots {
     ) -> Result<ReadOutcome<'_>, BridgeError> {
         let read = self.read(slot)?;
         let target = read.ring()?.0.slot(slot.index)?;
-        match target.state.load(Ordering::Acquire) {
-            state if state == ReadState::Written as u32 => {
+        match ReadState::of_word(target.state.load(Ordering::Acquire)) {
+            Some(ReadState::Written) => {
                 if !target.writer_done(values) {
                     return Ok(ReadOutcome::NotYet);
                 }
@@ -763,10 +781,12 @@ impl ReadbackSlots {
                     Err(_) => Err(BridgeError::ReadbackAbandoned),
                 }
             }
-            state if state == ReadState::Writing as u32 => Ok(ReadOutcome::NotYet),
-            state if state == ReadState::Borrowed as u32 => Err(BridgeError::ReadbackInUse),
-            state if state == ReadState::Free as u32 => Err(BridgeError::ReadbackNotRequested),
-            _ => Err(BridgeError::ReadbackAbandoned),
+            Some(ReadState::Writing) => Ok(ReadOutcome::NotYet),
+            Some(ReadState::Borrowed) => Err(BridgeError::ReadbackInUse),
+            Some(ReadState::Free) => Err(BridgeError::ReadbackNotRequested),
+            Some(ReadState::WritingDropped | ReadState::Dropped) | None => {
+                Err(BridgeError::ReadbackAbandoned)
+            }
         }
     }
 
@@ -781,16 +801,14 @@ impl ReadbackSlots {
         let target = ring.slot(slot.index)?;
         loop {
             let state = target.state.load(Ordering::Relaxed);
-            let to = if state == ReadState::Writing as u32 {
-                ReadState::WritingDropped
-            } else if state == ReadState::Written as u32 {
-                ReadState::Dropped
-            } else if state == ReadState::Borrowed as u32 {
-                return Err(BridgeError::ReadbackInUse);
-            } else if state == ReadState::Free as u32 {
-                return Err(BridgeError::ReadbackNotRequested);
-            } else {
-                return Err(BridgeError::ReadbackAbandoned);
+            let to = match ReadState::of_word(state) {
+                Some(ReadState::Writing) => ReadState::WritingDropped,
+                Some(ReadState::Written) => ReadState::Dropped,
+                Some(ReadState::Borrowed) => return Err(BridgeError::ReadbackInUse),
+                Some(ReadState::Free) => return Err(BridgeError::ReadbackNotRequested),
+                Some(ReadState::WritingDropped | ReadState::Dropped) | None => {
+                    return Err(BridgeError::ReadbackAbandoned);
+                }
             };
             // Counted before the slot turns `Dropped`.
             let dropped = to == ReadState::Dropped;

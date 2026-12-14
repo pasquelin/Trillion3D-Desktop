@@ -78,6 +78,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_platform` | P2 | `presentation.md` | Windowing and OS event pump. |
 | `t3dd_window_buttons_plan` | P2 | `presentation.md` | The readings, writings and plans of the three buttons of the system in the header of a window, shared by the boundary that reads and writes them and the platform that decides. |
 | `t3dd_input` | P2 | `presentation.md` | Raw input, gamepads and late input sampling. |
+| `t3dd_gpu_words` | P2 | `gpu.md` | The words of the GPU layer shared by the layer and its boundaries: kinds of memory, uses, formats, colour spaces, the metadata of a display, and the codes of the refusals of the domain gpu. |
 | `t3dd_gpu` | P2 | `gpu.md` | Thin bindless GPU abstraction: types and backend interface. |
 | `t3dd_gpu_metal` | P2 | `gpu.md` | Metal backend of t3dd_gpu. |
 | `t3dd_gpu_vulkan` | P2 | `gpu.md` | Vulkan backend of t3dd_gpu. |
@@ -150,13 +151,13 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-77 crates.
+78 crates.
 
 | Chantier | Crates |
 |:---:|--------|
 | P0 | `t3dd_profiling` |
 | P1 | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_apple_pressure_signal`, `t3dd_unix_signal_disposition`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_user_folders`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_scene`, `t3dd_module`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_link`, `t3dd_engine`, `t3dd_project`, `t3dd_project_settings`, `t3dd_process_transport` |
-| P2 | `t3dd_platform`, `t3dd_window_buttons_plan`, `t3dd_input`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_gpu_module`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
+| P2 | `t3dd_platform`, `t3dd_window_buttons_plan`, `t3dd_input`, `t3dd_gpu_words`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_gpu_module`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
 | P3 | `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels` |
 | P3b | `t3dd_ui`, `t3dd_controls`, `t3dd_editor` |
 | P3c | `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` |

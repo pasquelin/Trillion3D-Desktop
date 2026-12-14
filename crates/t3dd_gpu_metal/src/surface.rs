@@ -38,7 +38,6 @@ use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, SurfaceShared, refusal};
 use crate::encode_base::pass_stages;
-use crate::memory::format_of;
 use crate::table::{Found, Native, widen};
 
 /// Fixed (standard): the formats and colour spaces a layer of Metal is announced with: 8-bit BGRA
@@ -127,7 +126,7 @@ impl ClockGap {
 
 /// An instant of the engine, in seconds.
 fn seconds_of(at: Nanos) -> f64 {
-    at.0 as f64 / bridge::NANOSECONDS_PER_SECOND
+    at.0 as f64 / t3dd_base::NS_PER_SECOND as f64
 }
 
 /// The cut a presentation on `copy` puts before its copy (`docs/design/gpu.md` amendment 17 line
@@ -140,19 +139,7 @@ fn entry_cut(last_write: OutputLastWrite) -> Option<bridge::Cut> {
         before: pass_stages(last_write.stages),
         after: pass_stages(StageMask::COPY),
     };
-    (cut.before != bridge::PassStages::default()).then_some(cut)
-}
-
-/// The colour space of the boundary for one of the layer.
-const fn space_of(space: SurfaceColorSpace) -> bridge::LayerColorSpace {
-    match space {
-        SurfaceColorSpace::Srgb => bridge::LayerColorSpace::Srgb,
-        SurfaceColorSpace::DisplayP3 => bridge::LayerColorSpace::DisplayP3,
-        SurfaceColorSpace::ExtendedSrgb => bridge::LayerColorSpace::ExtendedSrgb,
-        SurfaceColorSpace::ExtendedLinearSrgb => bridge::LayerColorSpace::ExtendedLinearSrgb,
-        SurfaceColorSpace::Pq => bridge::LayerColorSpace::Pq,
-        SurfaceColorSpace::Hlg => bridge::LayerColorSpace::Hlg,
-    }
+    (!cut.before.is_empty()).then_some(cut)
 }
 
 /// `mode`, if the layer is announced with it; else `gpu.invalid_description`.
@@ -187,10 +174,10 @@ fn layer_of(desc: &SurfaceDesc, mode: PresentMode) -> Result<bridge::LayerDesc, 
     }
     mode_announced(mode)?;
     Ok(bridge::LayerDesc {
-        format: format_of(desc.format),
+        format: desc.format,
         final_copy: bridge::FinalCopy::Copy,
         extended_range: desc.extended_range,
-        color_space: space_of(desc.color_space),
+        color_space: desc.color_space,
         opaque: desc.opaque,
         images: desc.images,
         display_sync: mode != PresentMode::Immediate,
@@ -307,21 +294,16 @@ impl PresentedBook {
         let Some(frame) = take_pending(&mut self.pending, time.drawable_id) else {
             return;
         };
-        let kind = match time.kind {
-            bridge::PresentedKind::Shown => PresentedKind::Displayed,
-            bridge::PresentedKind::Replaced => PresentedKind::Replaced,
-            bridge::PresentedKind::Estimated => {
-                self.estimated += 1;
-                PresentedKind::Estimated
-            }
-        };
+        if time.kind == PresentedKind::Estimated {
+            self.estimated += 1;
+        }
         let dropped = push_presented_time(
             &mut self.history,
             self.history_images,
             PresentedTime {
                 frame,
                 at: gap.engine(time.seconds),
-                kind,
+                kind: time.kind,
             },
         );
         self.overwritten += u64::from(dropped);
@@ -597,21 +579,7 @@ impl SurfaceBackend for MetalSurface {
         _lent: &SurfaceTarget,
         metadata: &HdrMetadata,
     ) -> Result<(), GpuError> {
-        // The luminances of the content are not taken by Metal (§3.20).
-        let metadata = match *metadata {
-            HdrMetadata::Hdr10 {
-                min_nits,
-                max_nits,
-                optical_output_scale,
-                ..
-            } => bridge::HdrMetadata::Hdr10 {
-                min_nits,
-                max_nits,
-                optical_output_scale,
-            },
-            HdrMetadata::Hlg => bridge::HdrMetadata::Hlg,
-        };
-        self.surface.set_hdr_metadata(&metadata).map_err(refusal)
+        self.surface.set_hdr_metadata(metadata).map_err(refusal)
     }
 
     /// Takes the size `resize_layer` set; `extent` is not read. The images of the chain before
@@ -668,14 +636,7 @@ impl SurfaceBackend for MetalSurface {
         let main = main_thread()?;
         let control = self
             .surface
-            .display_link(
-                &bridge::DisplayLinkDesc {
-                    latency_frames: desc.latency_frames,
-                    rate: rate_of(desc.rate),
-                },
-                bridge::DisplayLinkSink { wake: sink.wake },
-                main,
-            )
+            .display_link(desc, sink, main)
             .map_err(refusal)?;
         Ok(Box::new(MetalLink(control)))
     }
@@ -717,15 +678,6 @@ impl SurfaceBackend for MetalSurface {
     }
 }
 
-/// The range of rates of the boundary for one of the layer.
-const fn rate_of(rate: FrameRateRange) -> bridge::FrameRateRange {
-    bridge::FrameRateRange {
-        minimum_hz: rate.minimum_hz,
-        maximum_hz: rate.maximum_hz,
-        preferred_hz: rate.preferred_hz,
-    }
-}
-
 /// The settings of a display link of Metal, on the main thread.
 #[derive(Debug)]
 struct MetalLink(bridge::DisplayLinkControl);
@@ -741,7 +693,7 @@ impl DisplayLinkBackend for MetalLink {
 
     fn set_rate_range(&self, range: FrameRateRange) -> Result<(), GpuError> {
         self.0
-            .set_rate_range(rate_of(range), main_thread()?)
+            .set_rate_range(range, main_thread()?)
             .map_err(refusal)
     }
 }

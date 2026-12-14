@@ -1,5 +1,7 @@
 //! The cases of copies, fills, clears and uploads.
 
+use t3dd_math::integer::least_common_multiple;
+
 use crate::backend::objects::RegionOutcome;
 use crate::backend::submit::{EncodeReport, SkipReason};
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
@@ -8,7 +10,7 @@ use crate::conformance::{
 };
 use crate::memory::kinds::{TextureFormat, TextureUsage};
 use crate::memory::range_buffer::RangeBuffer;
-use crate::model::capability::{least_common_multiple, widen_limit};
+use crate::model::capability::widen_limit;
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;

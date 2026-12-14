@@ -3493,6 +3493,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_frame",
  "t3dd_gpu",
+ "t3dd_gpu_words",
  "t3dd_journal",
  "t3dd_math",
  "t3dd_module",
@@ -3549,6 +3550,14 @@ dependencies = [
 [[package]]
 name = "t3dd_gpu_vulkan"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_gpu_words"
+version = "0.0.0"
+dependencies = [
+ "t3dd_base",
+ "t3dd_math",
+]
 
 [[package]]
 name = "t3dd_hot_reload"
@@ -3675,6 +3684,7 @@ dependencies = [
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+ "t3dd_gpu_words",
  "t3dd_math",
  "t3dd_platform",
  "t3dd_window_buttons_plan",

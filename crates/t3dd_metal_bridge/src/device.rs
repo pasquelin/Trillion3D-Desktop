@@ -630,6 +630,9 @@ pub(crate) enum ObjectKind {
     Pipeline,
 }
 
+// Each kind at its rank, its place in the counts and the limits of `ObjectCounts`.
+t3dd_base::define_choice_table!(pub(crate) ObjectKind { Buffer, Texture, Heap, Pipeline });
+
 /// The objects of each kind alive, against their limits (`gpu.objects.*`).
 #[derive(Debug)]
 pub(crate) struct ObjectCounts {
@@ -641,7 +644,7 @@ pub(crate) struct ObjectCounts {
 }
 
 /// Fixed (structure): the kinds the boundary counts: buffers, textures, heaps, pipelines.
-const KINDS_COUNTED: usize = 4;
+const KINDS_COUNTED: usize = ObjectKind::ALL.len();
 
 /// Fixed (structure): the kinds the table holds room for, of which the boundary makes no object
 /// yet (§14): acceleration structures.
@@ -664,8 +667,8 @@ impl ObjectCounts {
     /// The buffers and the textures the device may hold: the bound of the records of the check of
     /// the declared accesses (§3.9).
     pub(crate) fn resources(&self) -> usize {
-        self.limits[ObjectKind::Buffer as usize]
-            .saturating_add(self.limits[ObjectKind::Texture as usize])
+        self.limits[ObjectKind::Buffer.rank()]
+            .saturating_add(self.limits[ObjectKind::Texture.rank()])
     }
 
     /// The slots of the table: the sum of the five limits.
@@ -680,7 +683,7 @@ impl ObjectCounts {
     /// Counts one more object of `kind`, refused at its limit (`gpu.table_full`). One
     /// compare-and-swap, off the image.
     pub(crate) fn take(&self, kind: ObjectKind) -> Result<(), BridgeError> {
-        let index = kind as usize;
+        let index = kind.rank();
         self.alive[index]
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |alive| {
                 (alive < self.limits[index]).then_some(alive + 1)
@@ -691,7 +694,7 @@ impl ObjectCounts {
 
     /// One object of `kind` less: given back, or never made.
     pub(crate) fn give(&self, kind: ObjectKind) {
-        self.alive[kind as usize].fetch_sub(1, Ordering::Relaxed);
+        self.alive[kind.rank()].fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -1406,7 +1409,7 @@ pub(crate) mod tests {
     use crate::common::{
         FAULT_DELAY, NO_ADAPTER_AT_THE_FLOOR, allocations, floor_adapter, options, paths,
     };
-    use crate::cut::{Cut, PassStages};
+    use crate::cut::{Cut, PassKinds};
     use crate::encode::{
         BufferCopy, BufferFill, BufferToTexture, CommandPool, NativeBatch, ReadSource, SpentBatch,
         TextureCopy, TextureToBuffer,
@@ -1730,6 +1733,28 @@ pub(crate) mod tests {
         );
     }
 
+    /// A transient texture, a use of the layer the boundary shares and does not make yet (memory
+    /// of tiles), is refused before any native call, never made as a texture of its own memory.
+    #[test]
+    fn transient_texture_is_refused() {
+        let limits = MemoryLimits {
+            max_buffer_bytes: BUFFER_BYTES,
+            max_texture_side: SIDE,
+        };
+        let transient = TextureUsage::RENDER_TARGET.with(TextureUsage::TRANSIENT);
+        assert_eq!(
+            memory::check_texture(&texture_desc(transient, MemoryKind::Device), &limits),
+            Err(BridgeError::InvalidDescription)
+        );
+        assert_eq!(
+            memory::check_texture(
+                &texture_desc(TextureUsage::RENDER_TARGET, MemoryKind::Device),
+                &limits
+            ),
+            Ok(())
+        );
+    }
+
     #[test]
     fn identities_are_never_given_twice() {
         let first = DeviceId::new();
@@ -1818,7 +1843,7 @@ pub(crate) mod tests {
             let second = device.queue(1).must();
             let mut pool_a = device.create_pool(first).must();
             let mut pool_b = device.create_pool(second).must();
-            let mut batch = device.open_batch(&mut pool_a, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool_a, BatchKind::Image).must();
             // Not resident before the service point that commits the residency set.
             assert_eq!(
                 batch.clear(device, texture, [1.0, 0.0, 0.0, 1.0]),
@@ -1827,7 +1852,7 @@ pub(crate) mod tests {
             drop(batch);
             opened.service.service(&opened.device).must();
             let device = &opened.device;
-            let mut batch = device.open_batch(&mut pool_a, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool_a, BatchKind::Image).must();
             batch.clear(device, texture, [1.0, 0.0, 0.0, 1.0]).must();
             let cleared = send(device, batch, &[]);
             let wait = NativeWait {
@@ -1835,7 +1860,7 @@ pub(crate) mod tests {
                 value: cleared.value,
             };
             let slot = device.readback_slot(0).must();
-            let mut batch = device.open_batch(&mut pool_b, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool_b, BatchKind::Image).must();
             batch.read_back(device, whole_read(texture), slot).must();
             // `readback_writer_blocks_borrow`: marked by a batch not yet submitted.
             assert!(matches!(device.try_take(slot), Ok(ReadOutcome::NotYet)));
@@ -1893,7 +1918,7 @@ pub(crate) mod tests {
             };
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             assert_eq!(
                 batch.read_back(device, from, slot),
                 Err(BridgeError::NotResidentYet),
@@ -1902,7 +1927,7 @@ pub(crate) mod tests {
             drop(batch);
             opened.service.service(&opened.device).must();
             let device = &opened.device;
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             batch.read_back(device, from, slot).must();
             let sent = send(device, batch, &[]);
             assert_eq!(
@@ -1958,7 +1983,7 @@ pub(crate) mod tests {
         slot: ReadSlot,
     ) -> Sent {
         let device = &opened.device;
-        let mut batch = device.open_batch(pool, BatchKind::Frame).must();
+        let mut batch = device.open_batch(pool, BatchKind::Image).must();
         let from = ReadSource::Buffer {
             buffer: source,
             offset: 0,
@@ -1988,13 +2013,13 @@ pub(crate) mod tests {
         let ring = device.create_readback_ring(2, BUFFER_BYTES).must();
         assert_eq!(ring.place, 1);
         assert!(ring.buffer_slot().rank() >= objects.len());
-        let alive = device.counts.alive[ObjectKind::Buffer as usize].load(Ordering::Relaxed);
+        let alive = device.counts.alive[ObjectKind::Buffer.rank()].load(Ordering::Relaxed);
         assert_eq!(
             device.create_readback_ring(2, BUFFER_BYTES).err(),
             Some(BridgeError::TableFull)
         );
         assert_eq!(
-            device.counts.alive[ObjectKind::Buffer as usize].load(Ordering::Relaxed),
+            device.counts.alive[ObjectKind::Buffer.rank()].load(Ordering::Relaxed),
             alive,
             "no buffer made for a ring refused"
         );
@@ -2097,7 +2122,7 @@ pub(crate) mod tests {
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
             let slot = device.readback_slot(0).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
             let cleared = send(device, batch, &[]);
             let own = [NativeWait {
@@ -2107,13 +2132,13 @@ pub(crate) mod tests {
             pool.recycle(cleared.spent).must();
             let mut other = device.create_pool(queue).must();
             let kept = device.own_queue_waits_kept();
-            let mut batch = device.open_batch(&mut other, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut other, BatchKind::Image).must();
             batch
                 .cut(
                     device,
                     &Cut {
-                        before: PassStages::RENDER,
-                        after: PassStages::COPY,
+                        before: PassKinds::RENDER,
+                        after: PassKinds::COPY,
                     },
                 )
                 .must();
@@ -2127,7 +2152,7 @@ pub(crate) mod tests {
             assert_read(&opened, queue, read.value, slot, [0, 0, 255, 255], api);
             other.recycle(read.spent).must();
             // Without the cut, the wait stays, counted.
-            let mut batch = device.open_batch(&mut other, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut other, BatchKind::Image).must();
             batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
             let waited = send(device, batch, &own);
             assert_eq!(
@@ -2157,7 +2182,7 @@ pub(crate) mod tests {
             let mut other = device.create_pool(queue).must();
             let first = send(
                 device,
-                device.open_batch(&mut pool, BatchKind::Frame).must(),
+                device.open_batch(&mut pool, BatchKind::Image).must(),
                 &[],
             );
             let own = [NativeWait {
@@ -2165,18 +2190,18 @@ pub(crate) mod tests {
                 value: first.value,
             }];
             let to_copy = Cut {
-                before: PassStages::RENDER,
-                after: PassStages::COPY,
+                before: PassKinds::RENDER,
+                after: PassKinds::COPY,
             };
             let kept = device.own_queue_waits_kept();
-            let mut batch = device.open_batch(&mut other, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut other, BatchKind::Image).must();
             batch.cut(device, &to_copy).must();
             let empty = send(device, batch, &own);
             assert_eq!(device.own_queue_waits_kept(), kept + 1, "{api:?}: no pass");
             wait_done(&opened, queue, empty.value);
             other.recycle(empty.spent).must();
             let device = &opened.device;
-            let mut batch = device.open_batch(&mut other, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut other, BatchKind::Image).must();
             batch.cut(device, &to_copy).must();
             batch.clear(device, texture, [1.0, 1.0, 1.0, 1.0]).must();
             let cleared = send(device, batch, &own);
@@ -2210,7 +2235,7 @@ pub(crate) mod tests {
         let mut pool_b = device.create_pool(second).must();
         let earlier = send(
             device,
-            device.open_batch(&mut pool_b, BatchKind::Frame).must(),
+            device.open_batch(&mut pool_b, BatchKind::Image).must(),
             &[],
         );
         let wait = NativeWait {
@@ -2219,7 +2244,7 @@ pub(crate) mod tests {
         };
         let waiting = send(
             device,
-            device.open_batch(&mut pool_a, BatchKind::Frame).must(),
+            device.open_batch(&mut pool_a, BatchKind::Image).must(),
             &[wait],
         );
         assert_eq!(waiting.spent.metal3_retains(), Some((true, Some(true))));
@@ -2280,7 +2305,7 @@ pub(crate) mod tests {
                     .must();
                 opened.service.service(&opened.device).must();
                 let device = &opened.device;
-                let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+                let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
                 batch.clear(device, texture, [1.0, 1.0, 0.0, 1.0]).must();
                 batch
                     .copy_buffer(device, &whole_copy(placed, copied))
@@ -2293,7 +2318,7 @@ pub(crate) mod tests {
                     value: cleared.value,
                 };
                 let slot = device.readback_slot(0).must();
-                let mut reading = device.open_batch(&mut after, BatchKind::Frame).must();
+                let mut reading = device.open_batch(&mut after, BatchKind::Image).must();
                 reading.read_back(device, whole_read(texture), slot).must();
                 let waited = send(device, reading, &[wait]);
                 wait_done(&opened, other, waited.value);
@@ -2354,7 +2379,7 @@ pub(crate) mod tests {
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
             let slot = device.readback_slot(0).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             batch.refuse_next_encoder();
             assert_eq!(
                 batch.clear(device, texture, [1.0, 0.0, 1.0, 1.0]),
@@ -2363,8 +2388,8 @@ pub(crate) mod tests {
             );
             batch.clear(device, texture, [1.0, 0.0, 1.0, 1.0]).must();
             let cut = Cut {
-                before: PassStages::RENDER,
-                after: PassStages::COPY,
+                before: PassKinds::RENDER,
+                after: PassKinds::COPY,
             };
             batch.cut(device, &cut).must();
             let before = batch.cut_messages();
@@ -2412,13 +2437,13 @@ pub(crate) mod tests {
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
             let slot = device.readback_slot(0).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             assert_eq!(
                 batch.cut(
                     device,
                     &Cut {
-                        before: PassStages::default(),
-                        after: PassStages::COPY,
+                        before: PassKinds::default(),
+                        after: PassKinds::COPY,
                     },
                 ),
                 Err(BridgeError::InvalidDescription)
@@ -2428,8 +2453,8 @@ pub(crate) mod tests {
                 .cut(
                     device,
                     &Cut {
-                        before: PassStages::RENDER,
-                        after: PassStages::COPY,
+                        before: PassKinds::RENDER,
+                        after: PassKinds::COPY,
                     },
                 )
                 .must();
@@ -2467,8 +2492,8 @@ pub(crate) mod tests {
 
     /// A cut from the render pass and the copies to the copies.
     const RENDER_TO_COPY: Cut = Cut {
-        before: PassStages::RENDER.with(PassStages::COPY),
-        after: PassStages::COPY,
+        before: PassKinds::RENDER.with(PassKinds::COPY),
+        after: PassKinds::COPY,
     };
 
     /// `metal3_fence_wait_covers_every_earlier_update` (P139, §13.3): under Metal 3, in one batch,
@@ -2528,12 +2553,12 @@ pub(crate) mod tests {
         let mut pool = device.create_pool(queue).must();
         let slot = device.readback_slot(0).must();
         let copies_to_copies = Cut {
-            before: PassStages::COPY,
-            after: PassStages::COPY,
+            before: PassKinds::COPY,
+            after: PassKinds::COPY,
         };
         for round in 0..ROUNDS {
             let which = round % PATTERNS.len();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let copy = BufferCopy {
                 source: ring.slot(),
                 source_offset: sources[which],
@@ -2589,7 +2614,7 @@ pub(crate) mod tests {
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
             let slot = device.readback_slot(0).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             batch.clear(device, x, [0.0, 0.0, 1.0, 1.0]).must();
             batch.copy_buffer(device, &whole_copy(y, z)).must();
             let before = batch.watch_encoder().must().load().must();
@@ -2630,10 +2655,10 @@ pub(crate) mod tests {
             let mut clearing = device.create_pool(queue).must();
             let mut reading = device.create_pool(queue).must();
             let slot = device.readback_slot(0).must();
-            let mut batch = device.open_batch(&mut clearing, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut clearing, BatchKind::Image).must();
             batch.clear(device, x, [1.0, 1.0, 0.0, 1.0]).must();
             let cleared = send(device, batch, &[]);
-            let mut batch = device.open_batch(&mut reading, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut reading, BatchKind::Image).must();
             batch.cut(device, &RENDER_TO_COPY).must();
             assert_eq!(
                 batch.cut_messages(),
@@ -2668,10 +2693,10 @@ pub(crate) mod tests {
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let copy_to_render = Cut {
-                before: PassStages::COPY,
-                after: PassStages::RENDER,
+                before: PassKinds::COPY,
+                after: PassKinds::RENDER,
             };
             batch.copy_buffer(device, &whole_copy(y, z)).must();
             batch.cut(device, &copy_to_render).must();
@@ -2697,8 +2722,8 @@ pub(crate) mod tests {
                 .cut(
                     device,
                     &Cut {
-                        before: PassStages::RENDER,
-                        after: PassStages::RENDER.with(PassStages::COPY),
+                        before: PassKinds::RENDER,
+                        after: PassKinds::RENDER.with(PassKinds::COPY),
                     },
                 )
                 .must();
@@ -2744,15 +2769,15 @@ pub(crate) mod tests {
                 device.readback_slot(0).must(),
                 device.readback_slot(1).must(),
             );
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             batch.clear(device, x, [1.0, 0.0, 1.0, 1.0]).must();
             batch.cut(device, &RENDER_TO_COPY).must();
             batch.read_back(device, whole_read(x), first).must();
             assert_eq!(batch.cut_messages(), 1);
             let open = batch.watch_encoder().must().load().must();
             let copies = Cut {
-                before: PassStages::COPY,
-                after: PassStages::COPY,
+                before: PassKinds::COPY,
+                after: PassKinds::COPY,
             };
             batch.cut(device, &copies).must();
             batch.cut(device, &copies).must();
@@ -2791,7 +2816,7 @@ pub(crate) mod tests {
                 offset: 0,
                 bytes: 16,
             };
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             for slot in slots {
                 batch.read_back(device, from, slot).must();
                 assert!(matches!(device.try_take(slot), Ok(ReadOutcome::NotYet)));
@@ -2804,7 +2829,7 @@ pub(crate) mod tests {
                     "{api:?}"
                 );
             }
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             batch.read_back(device, from, slots[0]).must();
             drop(batch);
             assert_eq!(
@@ -2828,7 +2853,7 @@ pub(crate) mod tests {
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             batch.copy_buffer(device, &whole_copy(from, to)).must();
             let copied = send(device, batch, &[]);
             pool.recycle(copied.spent).must();
@@ -2838,7 +2863,7 @@ pub(crate) mod tests {
                 queue,
                 value: copied.value,
             };
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let (slot_a, slot_b) = (
                 device.readback_slot(1).must(),
                 device.readback_slot(2).must(),
@@ -2868,7 +2893,7 @@ pub(crate) mod tests {
             drop((a, b));
             pool.recycle(read.spent).must();
             // Out of bounds, misaligned, overlapping in one buffer: refused before any call.
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let copy = |source_offset, destination_offset, bytes, destination| BufferCopy {
                 source: from,
                 source_offset,
@@ -2935,10 +2960,10 @@ pub(crate) mod tests {
         let queue = a.device.queue(0).must();
         let mut pool = a.device.create_pool(queue).must();
         assert_eq!(
-            b.device.open_batch(&mut pool, BatchKind::Frame).err(),
+            b.device.open_batch(&mut pool, BatchKind::Image).err(),
             Some(BridgeError::WrongDevice)
         );
-        let batch = a.device.open_batch(&mut pool, BatchKind::Frame).must();
+        let batch = a.device.open_batch(&mut pool, BatchKind::Image).must();
         let mut batches = vec![batch];
         let mut spent = Vec::new();
         assert_eq!(
@@ -3063,7 +3088,7 @@ pub(crate) mod tests {
             Some(BridgeError::ViewNotAllowed)
         );
         let mut pool = device.create_pool(device.queue(0).must()).must();
-        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
         assert_eq!(
             batch.copy_buffer(device, &whole_copy(source, marked)),
             Err(BridgeError::UsageMismatch)
@@ -3353,7 +3378,7 @@ pub(crate) mod tests {
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue).must();
-        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let held = batch.hold_on_gpu(device);
         batch.copy_buffer(device, &whole_copy(placed, into)).must();
         let sent = send(device, batch, &[]);
@@ -3478,7 +3503,7 @@ pub(crate) mod tests {
         };
         assert_eq!(refused, BridgeError::WrongDevice);
         given_back(&a.device, heap);
-        let heaps = &a.device.object_counts().alive[ObjectKind::Heap as usize];
+        let heaps = &a.device.object_counts().alive[ObjectKind::Heap.rank()];
         assert_eq!(heaps.load(Ordering::Relaxed), 0, "its count went back");
         assert_eq!(a.device.is_ready(anchor), Err(BridgeError::StaleHandle));
         let made: Vec<NewHeap> = (0..options(ApiPath::Metal3).max_heaps)
@@ -3665,7 +3690,7 @@ pub(crate) mod tests {
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let held = batch.hold_on_gpu(device);
             batch.copy_buffer(device, &whole_copy(read, into)).must();
             let sent = send(device, batch, &[]);
@@ -3702,20 +3727,20 @@ pub(crate) mod tests {
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue).must();
-        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
         assert_eq!(
-            device.open_batch(&mut pool, BatchKind::Frame).err(),
+            device.open_batch(&mut pool, BatchKind::Image).err(),
             Some(BridgeError::PoolBusy)
         );
         drop(batch);
-        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let submitted = send(device, batch, &[]);
         pool.recycle(submitted.spent).must();
         wait_done(&opened, queue, submitted.value);
         assert!(
             opened
                 .device
-                .open_batch(&mut pool, BatchKind::Frame)
+                .open_batch(&mut pool, BatchKind::Image)
                 .is_ok()
         );
         // A wait on a value not submitted is refused at the submission (P74), the batch left as
@@ -3728,7 +3753,7 @@ pub(crate) mod tests {
         let mut batches = vec![
             opened
                 .device
-                .open_batch(&mut other, BatchKind::Frame)
+                .open_batch(&mut other, BatchKind::Image)
                 .must(),
         ];
         let mut spent = Vec::new();
@@ -3753,8 +3778,8 @@ pub(crate) mod tests {
             let queue = device.queue(0).must();
             let mut pool_a = device.create_pool(queue).must();
             let mut pool_b = device.create_pool(queue).must();
-            let b1 = device.open_batch(&mut pool_b, BatchKind::Frame).must();
-            let a1 = device.open_batch(&mut pool_a, BatchKind::Frame).must();
+            let b1 = device.open_batch(&mut pool_b, BatchKind::Image).must();
+            let a1 = device.open_batch(&mut pool_a, BatchKind::Image).must();
             let submitted = send(device, a1, &[]);
             let value = submitted.value;
             assert_eq!(
@@ -3763,25 +3788,25 @@ pub(crate) mod tests {
             );
             // B's batch is still its own, open: B opens nothing more, and takes it back.
             assert_eq!(
-                device.open_batch(&mut pool_b, BatchKind::Frame).err(),
+                device.open_batch(&mut pool_b, BatchKind::Image).err(),
                 Some(BridgeError::PoolBusy)
             );
             assert_eq!(pool_a.discard(b1).err(), Some(BridgeError::PoolMismatch));
-            let b2 = device.open_batch(&mut pool_b, BatchKind::Frame).must();
+            let b2 = device.open_batch(&mut pool_b, BatchKind::Image).must();
             pool_b.discard(b2).must();
             // A's parts came home by its box with the refused batch: A takes them again, and
             // makes none. Their value is the one noted at their submission: recycled while the
             // GPU holds the batch, they are not reused before the GPU reached it.
             wait_done(&opened, queue, value);
             let device = &opened.device;
-            let a2 = device.open_batch(&mut pool_a, BatchKind::Frame).must();
+            let a2 = device.open_batch(&mut pool_a, BatchKind::Image).must();
             assert_eq!(pool_a.sets_made(), 1, "{api:?}: A's parts came home");
             let held = a2.hold_on_gpu(device);
             let again = send(device, a2, &[]);
             assert!(again.value > value);
             pool_a.recycle(again.spent).must();
             assert_eq!(
-                device.open_batch(&mut pool_a, BatchKind::Frame).err(),
+                device.open_batch(&mut pool_a, BatchKind::Image).err(),
                 Some(BridgeError::PoolBusy)
             );
             held.setSignaledValue(1);
@@ -3789,7 +3814,7 @@ pub(crate) mod tests {
             assert!(
                 opened
                     .device
-                    .open_batch(&mut pool_a, BatchKind::Frame)
+                    .open_batch(&mut pool_a, BatchKind::Image)
                     .is_ok()
             );
         }
@@ -3827,7 +3852,7 @@ pub(crate) mod tests {
                 for _ in 0..BATCHES {
                     let mut watched = Vec::new();
                     let mut pool = device.create_pool(queue).must();
-                    let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+                    let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
                     batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
                     batch.copy_buffer(device, &whole_copy(from, to)).must();
                     watched.extend(batch.watch_encoder());
@@ -3909,7 +3934,7 @@ pub(crate) mod tests {
         };
         let queue = opened.device.queue(0).must();
         let mut pool = opened.device.create_pool(queue).must();
-        let batch = opened.device.open_batch(&mut pool, BatchKind::Frame).must();
+        let batch = opened.device.open_batch(&mut pool, BatchKind::Image).must();
         let home = Arc::clone(opened.device.service_home());
         home.end_surface(crate::surface::unshown_end(&opened.device));
         settle(&mut opened);
@@ -3983,7 +4008,7 @@ pub(crate) mod tests {
                     .must();
                 let queue = device.queue(0).must();
                 let mut pool = device.create_pool(queue).must();
-                let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+                let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
                 let held = (at_close != AtClose::Done).then(|| batch.hold_on_gpu(device));
                 batch.copy_buffer(device, &whole_copy(from, to)).must();
                 let submitted = send(device, batch, &[]);
@@ -4133,7 +4158,7 @@ pub(crate) mod tests {
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
-            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let held = batch.hold_on_gpu(device);
             batch.copy_buffer(device, &whole_copy(from, to)).must();
             let submitted = send(device, batch, &[]);
@@ -4197,7 +4222,7 @@ pub(crate) mod tests {
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue).must();
-        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let held = batch.hold_on_gpu(device);
         drop((send(device, batch, &[]), pool));
         // The first step of the end of the placer: the way back is still open.
@@ -4235,7 +4260,7 @@ pub(crate) mod tests {
                 let device = &opened.device;
                 let queue = device.queue(0).must();
                 let mut pool = device.create_pool(queue).must();
-                let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+                let batch = device.open_batch(&mut pool, BatchKind::Image).must();
                 let held = in_flight.then(|| batch.hold_on_gpu(device));
                 let submitted = send(device, batch, &[]);
                 let value = submitted.value;
@@ -4284,7 +4309,7 @@ pub(crate) mod tests {
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
-            let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let submitted = send(device, batch, &[]);
             assert!(submitted.spent.pool_alive(), "{api:?}");
             drop(pool);
@@ -4315,7 +4340,7 @@ pub(crate) mod tests {
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
             for _ in 0..ROUNDS {
-                let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+                let batch = device.open_batch(&mut pool, BatchKind::Image).must();
                 let Sent { value, spent } = send(device, batch, &[]);
                 wait_done(&opened, queue, value);
                 std::thread::scope(|scope| {
@@ -4324,7 +4349,7 @@ pub(crate) mod tests {
                     let start = std::time::Instant::now();
                     let batch = loop {
                         if pool.is_free()
-                            && let Ok(batch) = device.open_batch(&mut pool, BatchKind::Frame)
+                            && let Ok(batch) = device.open_batch(&mut pool, BatchKind::Image)
                         {
                             break batch;
                         }
@@ -4560,7 +4585,7 @@ pub(crate) mod tests {
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
-            let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let batch = device.open_batch(&mut pool, BatchKind::Image).must();
             let Sent { value, spent } = send(device, batch, &[]);
             wait_done(&opened, queue, value);
             pool.recycle(spent).must();
@@ -4817,7 +4842,7 @@ pub(crate) mod tests {
                 let (count, ()) = allocations(|| drop(slice));
                 counted(count, "the end of a slice");
                 let (count, batch) =
-                    allocations(|| device.open_batch(&mut frames[0], BatchKind::Frame));
+                    allocations(|| device.open_batch(&mut frames[0], BatchKind::Image));
                 counted(count, "open_batch");
                 let mut batch = batch.must();
                 let (count, cleared) =
@@ -4825,8 +4850,8 @@ pub(crate) mod tests {
                 counted(count, "clear");
                 cleared.must();
                 let after_the_clear = Cut {
-                    before: PassStages::RENDER,
-                    after: PassStages::COPY,
+                    before: PassKinds::RENDER,
+                    after: PassKinds::COPY,
                 };
                 let (count, cut) = allocations(|| batch.cut(device, &after_the_clear));
                 counted(count, "cut");
@@ -4897,7 +4922,7 @@ pub(crate) mod tests {
                 }
                 // The recycled parts are taken again, without being made anew.
                 let (count, batch) =
-                    allocations(|| device.open_batch(&mut frames[0], BatchKind::Frame));
+                    allocations(|| device.open_batch(&mut frames[0], BatchKind::Image));
                 counted(count, "open_batch after recycle");
                 let batch = batch.must();
                 let (count, discarded) = allocations(|| frames[0].discard(batch));
@@ -4905,7 +4930,7 @@ pub(crate) mod tests {
                 discarded.must();
                 // A spent batch let go: its parts come home by the box of their pool, and the
                 // next opening takes them from it.
-                batches.push(device.open_batch(&mut frames[0], BatchKind::Frame).must());
+                batches.push(device.open_batch(&mut frames[0], BatchKind::Image).must());
                 // With a wait towards the other queue, at the last value submitted on it.
                 let across = [NativeWait {
                     queue: far,
@@ -4921,7 +4946,7 @@ pub(crate) mod tests {
                 wait_done(&opened, queue, value);
                 let device = &opened.device;
                 let (count, batch) =
-                    allocations(|| device.open_batch(&mut frames[0], BatchKind::Frame));
+                    allocations(|| device.open_batch(&mut frames[0], BatchKind::Image));
                 counted(count, "open_batch after the return by the box");
                 frames[0].discard(batch.must()).must();
                 // Parts let go in flight, their pool dead, on the other queue, which the GPU holds:
@@ -4929,7 +4954,7 @@ pub(crate) mod tests {
                 let (count, ()) = allocations(|| device.pool_home().serve_guard());
                 counted(count, "the service of an empty guard");
                 let mut lone = device.create_pool(far).must();
-                let batch = device.open_batch(&mut lone, BatchKind::Frame).must();
+                let batch = device.open_batch(&mut lone, BatchKind::Image).must();
                 let held = batch.hold_on_gpu(device);
                 batches.push(batch);
                 let value = device.submit(&mut batches, &[], &mut spent).must();
@@ -5126,7 +5151,7 @@ pub(crate) mod tests {
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue).must();
-        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let first = batch.hold_until_released(device).must();
         let second = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             batch.hold_until_released(device)
@@ -5167,7 +5192,7 @@ pub(crate) mod tests {
             .must();
         assert!(room.is_multiple_of(READBACK_SLOT_ALIGNMENT));
         let mut pool = device.create_pool(device.queue(0).must()).must();
-        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let row = u64::from(SIDE) * 4;
         let copy = |source_offset, bytes_per_row| BufferToTexture {
             source: rows,
@@ -5203,7 +5228,7 @@ pub(crate) mod tests {
         opened.service.service(&opened.device).must();
         let device = &opened.device;
         let mut pool = device.create_pool(device.queue(0).must()).must();
-        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let copy = |destination| BufferToTexture {
             source: rows,
             source_offset: 0,
@@ -5258,7 +5283,7 @@ pub(crate) mod tests {
             .device
             .create_pool(opened.device.queue(0).must())
             .must();
-        let mut batch = opened.device.open_batch(&mut pool, BatchKind::Frame).must();
+        let mut batch = opened.device.open_batch(&mut pool, BatchKind::Image).must();
         assert_eq!(
             batch.copy_buffer(&opened.device, &copy),
             Err(BridgeError::NotResidentYet)
@@ -5266,7 +5291,7 @@ pub(crate) mod tests {
         pool.discard(batch).must();
         opened.service.service(&opened.device).must();
         assert_eq!(opened.device.is_ready(from), Ok(true));
-        let mut batch = opened.device.open_batch(&mut pool, BatchKind::Frame).must();
+        let mut batch = opened.device.open_batch(&mut pool, BatchKind::Image).must();
         assert_eq!(batch.copy_buffer(&opened.device, &copy), Ok(()));
         pool.discard(batch).must();
         // Retired, it is not ready any more: no batch names it.
@@ -5289,12 +5314,12 @@ pub(crate) mod tests {
                 device.create_pool(second).must(),
                 device.create_pool(second).must(),
             );
-            let held_batch = device.open_batch(&mut pool_a, BatchKind::Frame).must();
+            let held_batch = device.open_batch(&mut pool_a, BatchKind::Image).must();
             let held = held_batch.hold_on_gpu(device);
             let before = send(device, held_batch, &[]);
             let mut batches = vec![
-                device.open_batch(&mut pool_b, BatchKind::Frame).must(),
-                device.open_batch(&mut pool_c, BatchKind::Frame).must(),
+                device.open_batch(&mut pool_b, BatchKind::Image).must(),
+                device.open_batch(&mut pool_c, BatchKind::Image).must(),
             ];
             let mut spent = Vec::with_capacity(2);
             let wait = NativeWait {
@@ -5339,8 +5364,8 @@ pub(crate) mod tests {
             device.create_pool(queue).must(),
             device.create_pool(queue).must(),
         );
-        let first = device.open_batch(&mut pool_a, BatchKind::Frame).must();
-        let second = device.open_batch(&mut pool_b, BatchKind::Frame).must();
+        let first = device.open_batch(&mut pool_a, BatchKind::Image).must();
+        let second = device.open_batch(&mut pool_b, BatchKind::Image).must();
         let held = second.hold_on_gpu(device);
         let mut batches = vec![first, second];
         let mut spent = Vec::with_capacity(2);
@@ -5390,7 +5415,7 @@ pub(crate) mod tests {
             .must()
             .hold;
         hold.armed.store(true, SeqCst);
-        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
         pool.recycle(send(device, batch, &[]).spent).must();
         for round in 1..=ROUNDS {
             wait_until("the feedback never came", || {
@@ -5402,7 +5427,7 @@ pub(crate) mod tests {
                 "the block called once per setting"
             );
             // The thread of Metal held in the block: reopened, and sent again.
-            let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let batch = device.open_batch(&mut pool, BatchKind::Image).must();
             pool.recycle(send(device, batch, &[]).spent).must();
             hold.reopened.store(round, SeqCst);
             assert!(!hold.let_go.load(SeqCst), "the block let go, round {round}");
@@ -5436,7 +5461,7 @@ pub(crate) mod tests {
         let mut batches = Vec::with_capacity(1);
         let mut spent = Vec::with_capacity(1);
         for commit in 1..=COMMITS {
-            batches.push(device.open_batch(&mut pool, BatchKind::Frame).must());
+            batches.push(device.open_batch(&mut pool, BatchKind::Image).must());
             if commit % REFUSED_EVERY == 0 {
                 let held = device.timelines().take_token(queue).must();
                 assert_eq!(
@@ -5474,7 +5499,7 @@ pub(crate) mod tests {
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue).must();
         let place = pool.place_index().must();
-        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let held = batch.hold_on_gpu(device);
         let Sent { value, spent } = send(device, batch, &[]);
         let watched = spent.watch();
@@ -5676,7 +5701,7 @@ pub(crate) mod tests {
         let queue = device.queue(0).must();
         let in_flight = device.pool_home().in_flight_parts();
         let mut pool = device.create_pool(queue).must();
-        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let held = batch.hold_on_gpu(device);
         pool.recycle(send(device, batch, &[]).spent).must();
         assert!(kept_by(|| drop(opened)) > 0, "the device kept nothing");
@@ -5707,7 +5732,7 @@ pub(crate) mod tests {
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue).must();
         let place = pool.place_index().must();
-        let orphan = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let orphan = device.open_batch(&mut pool, BatchKind::Image).must();
         drop(pool);
         let other = device.create_pool(queue).must();
         assert_ne!(
@@ -5745,8 +5770,8 @@ pub(crate) mod tests {
         ];
         let [first, second] = &mut pools;
         let mut batches = vec![
-            device.open_batch(first, BatchKind::Frame).must(),
-            device.open_batch(second, BatchKind::Frame).must(),
+            device.open_batch(first, BatchKind::Image).must(),
+            device.open_batch(second, BatchKind::Image).must(),
         ];
         let held = batches[0].hold_on_gpu(device);
         let mut spent = Vec::with_capacity(batches.len());
@@ -5762,14 +5787,14 @@ pub(crate) mod tests {
         for pool in &mut pools {
             assert!(!pool.is_free(), "free before the feedback of its commit");
             assert_eq!(
-                device.open_batch(pool, BatchKind::Frame).err(),
+                device.open_batch(pool, BatchKind::Image).err(),
                 Some(BridgeError::PoolBusy)
             );
         }
         held.setSignaledValue(1);
         for pool in &mut pools {
             wait_until("the feedback never came", || pool.is_free());
-            let batch = device.open_batch(pool, BatchKind::Frame).must();
+            let batch = device.open_batch(pool, BatchKind::Image).must();
             assert_eq!(pool.sets_made(), 1, "its own parts, reopened");
             pool.discard(batch).must();
         }
@@ -5790,7 +5815,7 @@ pub(crate) mod tests {
             (0..3).map(|_| device.create_pool(queue).must()).collect();
         let mut batches: Vec<NativeBatch> = pools
             .iter_mut()
-            .map(|pool| device.open_batch(pool, BatchKind::Frame).must())
+            .map(|pool| device.open_batch(pool, BatchKind::Image).must())
             .collect();
         let mut spent = Vec::with_capacity(batches.len());
         let before = device.timelines().commits(queue);
@@ -5841,7 +5866,7 @@ pub(crate) mod tests {
         let mut batches = Vec::with_capacity(1);
         let mut spent = Vec::with_capacity(1);
         for _ in 0..IMAGES {
-            batches.push(device.open_batch(&mut pool, BatchKind::Frame).must());
+            batches.push(device.open_batch(&mut pool, BatchKind::Image).must());
             let value = device.submit(&mut batches, &[], &mut spent).must();
             wait_done(&opened, queue, value);
             pool.recycle(spent.pop().must()).must();
@@ -5869,7 +5894,7 @@ pub(crate) mod tests {
             match device.create_pool(queue) {
                 Ok(mut pool) => {
                     taken.push(pool.place_index().must());
-                    batches.push(device.open_batch(&mut pool, BatchKind::Frame).must());
+                    batches.push(device.open_batch(&mut pool, BatchKind::Image).must());
                 }
                 Err(refused) => break refused,
             }

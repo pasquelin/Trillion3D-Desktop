@@ -25,15 +25,16 @@ use std::time::Instant;
 
 use objc2_quartz_core::CACurrentMediaTime;
 use raw_window_handle::HasWindowHandle;
+use t3dd_gpu::{GpuBindSettings, GpuWatchSettings};
 use t3dd_metal_bridge::{
     AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, BufferDesc,
     BufferToTexture, BufferUsage, CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc,
-    DisplayLinkSink, FinalCopy, FloorVerdict, FrameRateRange, LayerColorSpace, LayerDesc,
-    LayerExtent, LinkUpdate, MainThreadMarker, MemoryKind, NativeBatch, NativeQueue, NativeSlot,
-    NativeWait, OpenOptions, PassStages, PoolSizes, PresentReserves, PresentedKind,
-    PresentedTimesMode, RegionOutcome, ReleaseRefusal, ServicePoint, SpentBatch, SurfaceImage,
-    SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, UploadRing, Watcher, adapters,
-    create_surface, main_thread, open,
+    DisplayLinkSink, FinalCopy, FloorVerdict, FrameRateRange, LayerDesc, LayerExtent, LinkUpdate,
+    MainThreadMarker, MemoryKind, NativeBatch, NativeQueue, NativeSlot, NativeWait, OpenOptions,
+    PassKinds, PoolSizes, PresentReserves, PresentedKind, PresentedTimesMode, RegionOutcome,
+    ReleaseRefusal, ServicePoint, SpentBatch, SurfaceColorSpace, SurfaceImage, SurfaceTimes,
+    TextureDesc, TextureFormat, TextureUsage, UploadRing, Watcher, adapters, create_surface,
+    main_thread, open,
 };
 use winit::event_loop::EventLoopProxy;
 use winit::monitor::MonitorHandle;
@@ -81,7 +82,7 @@ pub(crate) const fn layer(opaque: bool) -> LayerDesc {
         format: LAYER_FORMAT,
         final_copy: FinalCopy::Copy,
         extended_range: false,
-        color_space: LayerColorSpace::Srgb,
+        color_space: SurfaceColorSpace::Srgb,
         opaque,
         // Fixed (count): the layer's own number of images, none asked of it.
         images: None,
@@ -147,12 +148,7 @@ impl ScreenOf {
 /// The range of rates asked of the display link of a window on a screen of period `period_ms`:
 /// the rate of the screen, so that the window follows every update of it, never half of them.
 fn link_rate(period_ms: f32) -> FrameRateRange {
-    let rate_hz = (MILLI / f64::from(period_ms)) as f32;
-    FrameRateRange {
-        minimum_hz: rate_hz,
-        maximum_hz: rate_hz,
-        preferred_hz: Some(rate_hz),
-    }
+    FrameRateRange::exactly((MILLI / f64::from(period_ms)) as f32)
 }
 
 /// Fixed (format): the bytes of a pixel of the layer's format.
@@ -193,8 +189,9 @@ const MAX_HEAPS: usize = 1;
 /// Fixed (structure): the cases of the table of resources: none used, a few reserved.
 const TABLE_CASES: usize = 16;
 
-/// The bytes of the neutral buffer of the table of resources.
-const NEUTRAL_BUFFER_BYTES: u64 = 1 << 16;
+/// The bytes of the neutral buffer of the table of resources: the default of
+/// `gpu.bind.neutral_buffer_bytes`, the one the engine makes.
+const NEUTRAL_BUFFER_BYTES: u64 = GpuBindSettings::NEUTRAL_BUFFER_BYTES_DEFAULT as u64;
 
 /// Fixed (structure): the readback slots of the device: none used, one reserved, of a few bytes.
 const READBACK_SLOTS: usize = 1;
@@ -205,8 +202,9 @@ const READBACK_SLOT_BYTES: u64 = 256;
 /// Fixed (structure): the rings of readback slots: the one of the opening.
 const READBACK_RINGS: usize = 1;
 
-/// The sleep of the end of the device between two looks at the GPU.
-const CLOSE_STEP: Duration = Duration::from_millis(1);
+/// The sleep of the end of the device between two looks at the GPU: the default of
+/// `gpu.device.metal_close_step_us`, the slice of the watcher (`gpu.watch.metal_slice_us`).
+const CLOSE_STEP: Duration = Duration::from_micros(GpuWatchSettings::METAL_SLICE_US_DEFAULT as u64);
 
 /// Fixed (count): the reserves of presentation each surface brings to the background reservoir
 /// of its queue, the fewest the bridge takes: the editor presents from its own pools.
@@ -235,8 +233,8 @@ const POOLS: PoolSizes = {
 /// The cut between two copies that touch the same image: the copy of the image before (and of
 /// the batches before) finishes before the next one begins.
 const COPY_AFTER_COPY: Cut = Cut {
-    before: PassStages::COPY,
-    after: PassStages::COPY,
+    before: PassKinds::COPY,
+    after: PassKinds::COPY,
 };
 
 /// Fixed (structure): the room for rectangles a set of changes holds, the highest value of
@@ -1393,7 +1391,7 @@ impl Screen for WindowScreen {
             surface.take_presented_times(&mut |time| {
                 if kept.times.len() < kept.times.capacity() {
                     kept.times
-                        .push((time.seconds, time.kind == PresentedKind::Shown));
+                        .push((time.seconds, time.kind == PresentedKind::Displayed));
                 } else {
                     kept.lost += 1;
                 }
@@ -1432,7 +1430,7 @@ impl Screen for WindowScreen {
             return Ok(Shown::Later);
         }
         let pool = &mut self.pools[self.next];
-        let mut batch = match device.open_batch(pool, BatchKind::Frame) {
+        let mut batch = match device.open_batch(pool, BatchKind::Image) {
             Ok(batch) => batch,
             Err(BridgeError::PoolBusy) => return Ok(Shown::Later),
             Err(error) => return Err(refused("a batch", error)),

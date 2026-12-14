@@ -10,6 +10,7 @@ use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration, Nanos, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
+use t3dd_math::integer::least_common_multiple;
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeTableReading,
@@ -41,9 +42,7 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::{
-    CapabilityProfile, GpuCapabilities, least_common_multiple, widen_limit,
-};
+use crate::model::capability::{CapabilityProfile, GpuCapabilities, widen_limit};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};

@@ -28,7 +28,7 @@ use objc2_metal::{
 use crate::BridgeError;
 use crate::access::AccessEntry;
 use crate::argument_table::{Binding, pose};
-use crate::cut::PassStages;
+use crate::cut::PassKinds;
 use crate::device::BridgeDevice;
 use crate::encode::{
     APPLE_COLOR_TARGETS_PER_PASS, BatchNative, ClearColor, NativeBatch, Parts, RenderEncoder,
@@ -619,7 +619,7 @@ impl BatchNative {
         options: MTL4RenderEncoderOptions,
     ) -> Result<(), BridgeError> {
         let bindings = device.bind_table().pass_bindings();
-        let made = self.open_encoder(PassStages::RENDER, |parts, cut| match parts {
+        let made = self.open_encoder(PassKinds::RENDER, |parts, cut| match parts {
             Parts::Metal4 {
                 buffer,
                 pass,
@@ -1149,7 +1149,7 @@ impl NativeBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::{AccessBits, AccessEntry, CutEntry, LogicalQueue, PassEntry, StageBits};
+    use crate::access::{AccessEntry, AccessMask, CutEntry, PassEntry, QueueRole, StageMask};
     use crate::common::{allocations, paths};
     use crate::cut::Cut;
     use crate::sealed_tests::{DrawStage, ONE_TRIANGLE, SIDE};
@@ -1181,8 +1181,8 @@ mod tests {
         measure(&mut || batch.dispatch([1, 1, 1]).must());
         measure(&mut || batch.dispatch_indirect(device, objects.groups, 0).must());
         let to_render = Cut {
-            before: PassStages::COMPUTE,
-            after: PassStages::RENDER,
+            before: PassKinds::COMPUTE,
+            after: PassKinds::RENDER,
         };
         measure(&mut || batch.cut(device, &to_render).must());
         measure(&mut || batch.end_compute());
@@ -1211,8 +1211,8 @@ mod tests {
         ]
         .map(|(resource, write)| AccessEntry {
             resource,
-            stages: StageBits(2),
-            access: AccessBits(2),
+            stages: StageMask(2),
+            access: AccessMask(2),
             write,
         });
         measure(&mut || batch.declare_pass(device, &declared_pass).must());
@@ -1241,38 +1241,38 @@ mod tests {
         let accesses = [
             AccessEntry {
                 resource: objects.args,
-                stages: StageBits(1),
-                access: AccessBits(1),
+                stages: StageMask(1),
+                access: AccessMask(1),
                 write: true,
             },
             AccessEntry {
                 resource: objects.args,
-                stages: StageBits(2),
-                access: AccessBits(2),
+                stages: StageMask(2),
+                access: AccessMask(2),
                 write: false,
             },
         ];
         let cut = [CutEntry {
-            before: StageBits(1),
-            after: StageBits(2),
-            before_access: AccessBits(1),
-            after_access: AccessBits(2),
+            before: StageMask(1),
+            after: StageMask(2),
+            before_access: AccessMask(1),
+            after_access: AccessMask(2),
         }];
         // The read of the run before ordered before this write.
         let read_to_write = [CutEntry {
-            before: StageBits(2),
-            after: StageBits(1),
-            before_access: AccessBits(0),
-            after_access: AccessBits(0),
+            before: StageMask(2),
+            after: StageMask(1),
+            before_access: AccessMask(0),
+            after_access: AccessMask(0),
         }];
         let passes = [
             PassEntry {
-                queue: LogicalQueue(0),
+                queue: QueueRole::Main,
                 accesses: &accesses[..1],
                 cuts: &read_to_write,
             },
             PassEntry {
-                queue: LogicalQueue(0),
+                queue: QueueRole::Main,
                 accesses: &accesses[1..],
                 cuts: &cut,
             },
