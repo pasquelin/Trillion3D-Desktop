@@ -223,6 +223,30 @@ pub static GENERAL: &[&ErrorCode] = &[
     &INTERNAL,
 ];
 
+/// The codes of a call refused, which end a program with the status of a refusal.
+const REFUSED_CODES: [ErrorCode; 6] = [
+    PERMISSION_DENIED,
+    NEEDS_CONFIRMATION,
+    UNAVAILABLE,
+    UNSUPPORTED_IN_MODE,
+    MODULE_OFF,
+    MODULE_ABSENT,
+];
+
+/// The exit status (docs/design/commandes.md §3.12.1) of a program that ends on a failure of
+/// `code`: a command line not understood (an unknown command, arguments refused), a call refused,
+/// or else a failure. The one rule of the terminal and of the tooling; the terminal adds the
+/// status of the link, for its own codes.
+pub fn failure_exit_status(code: &str) -> u8 {
+    if code == UNKNOWN_COMMAND.as_str() || code == INVALID_ARGUMENTS.as_str() {
+        t3dd_base::exit_status::USAGE
+    } else if REFUSED_CODES.iter().any(|refused| refused.as_str() == code) {
+        t3dd_base::exit_status::REFUSED
+    } else {
+        t3dd_base::exit_status::FAILED
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
