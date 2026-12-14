@@ -212,9 +212,17 @@ static LOST: MessageTemplate = MessageTemplate::checked(
 );
 
 /// The command a call reaches, through each `command.call` it names, and its arguments: its own
-/// name and arguments for any other call.
+/// name and arguments for any other call. The arguments are read only for a command whose
+/// arguments say where it goes or what it holds (`command.call`, `command.run_batch`,
+/// `script.run`, `setting.*`): null for any other, which nothing here reads.
 fn reached(name: &str, args: &str) -> (String, Value) {
-    let value = serde_json::from_str::<Value>(args).unwrap_or(Value::Null);
+    let read =
+        matches!(name, CALL_BY_NAME | RUN_BATCH | SCRIPT_RUN) || domain_of(name) == SETTING_DOMAIN;
+    let value = if read {
+        serde_json::from_str::<Value>(args).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     reached_value(name.to_owned(), value)
 }
 
@@ -388,6 +396,10 @@ impl ToolHost {
     /// `call` sent where it goes, and where that is: the registry that answered it, for
     /// `job.wait`. Its arguments are read once.
     pub(crate) fn call_routed(&self, call: &HostCall<'_>) -> (Route, Vec<u8>) {
+        // No host and no refusal for one: the gate of the registry answers, nothing is read here.
+        if self.remote.is_none() && self.no_host.is_none() {
+            return (Route::Tool, self.local.call(call));
+        }
         let (called, called_args) = reached(call.name, call.args);
         let route = self.route_of(&called, &called_args);
         let answer = self
@@ -686,6 +698,9 @@ impl McpHost for ToolHost {
     }
 
     fn call_value(&self, call: &HostCall<'_>) -> Value {
+        if self.remote.is_none() && self.no_host.is_none() {
+            return self.local.call_value(call);
+        }
         let (called, called_args) = reached(call.name, call.args);
         let route = self.route_of(&called, &called_args);
         match self.answered_here(route, call, &called, &called_args) {

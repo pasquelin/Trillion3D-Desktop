@@ -148,13 +148,15 @@ impl RemoteHost {
         let answered = client.call(call);
         // Taken by a cut already: the connection is cut, never given back.
         let cutter = self.forget(number);
-        match (&answered, cutter) {
-            (Ok(_) | Err(LinkError::TooLarge { .. } | LinkError::Refused { .. }), Some(cutter))
-                if !self.cut.load(Ordering::Acquire) =>
-            {
-                locked(&self.idle).push((client, cutter));
+        if let (Ok(_) | Err(LinkError::TooLarge { .. } | LinkError::Refused { .. }), Some(cutter)) =
+            (&answered, cutter)
+        {
+            // The mark read under the lock of the idle connections: a cut that comes after
+            // empties them once this one is in.
+            let mut idle = locked(&self.idle);
+            if !self.cut.load(Ordering::Acquire) {
+                idle.push((client, cutter));
             }
-            _ => {}
         }
         answered.map(|envelope| envelope.bytes().to_vec())
     }
@@ -217,12 +219,15 @@ fn keep(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_by_rename(path, bytes, false)
 }
 
-/// Writes `bytes` at `path` by a file beside it, of the number of the process, renamed over it: a
-/// reader finds the whole file or none, and two processes never write the same file beside.
-/// Readable by the user alone when `private`. The file beside is removed when it fails.
+/// Writes `bytes` at `path` by a file beside it, named by the process and by the write, renamed
+/// over it: a reader finds the whole file or none, and two writes — of two processes, or of two
+/// threads of one — never share the file beside. Readable by the user alone when `private`. The
+/// file beside is removed when it fails.
 pub(crate) fn write_by_rename(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
     let mut beside = path.as_os_str().to_owned();
-    beside.push(format!(".{}", std::process::id()));
+    beside.push(format!(".{}.{write}", std::process::id()));
     let beside = PathBuf::from(beside);
     let written = if private {
         t3dd_link::write_private_file(&beside, bytes).map_err(io::Error::other)
