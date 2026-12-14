@@ -33,6 +33,8 @@ pub(crate) const FOUNDATION_LISTS: &[(CodeOwner, &CodeList)] = &[
     of_crate("t3dd_command", &t3dd_command::codes::MODULE_CODES),
     of_crate("t3dd_ecs", &t3dd_ecs::codes::LIST),
     of_crate("t3dd_module", &t3dd_module::codes::LIST),
+    // Written by the board of the modules, which opens the window of loading.
+    of_crate("t3dd_module", &t3dd_module::codes::loading::LIST),
     of_crate("t3dd_frame", &t3dd_frame::conductor::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::family::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::interp::codes::LIST),

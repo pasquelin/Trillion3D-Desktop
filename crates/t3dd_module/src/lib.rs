@@ -14,6 +14,8 @@
 //! - [`opener`]: what it opens of the scheduler, out of a step, under its own name.
 //! - [`background`]: a work of the background it posts in a box, and takes back at its service
 //!   point.
+//! - [`loading`]: the window of loading, which a module holds until its work is done, and
+//!   [`depot`]: the depots through which a module hands values to another during it.
 //! - [`facts`]: the facts it gives, published through its outbox.
 //! - [`TopicEmitter`]: what emits its own topics, for one life of it.
 //! - [`main_thread`]: the door through which a module gives the main thread its loop.
@@ -36,10 +38,12 @@ pub mod codes;
 pub mod commands;
 pub mod contract;
 pub mod declarations;
+pub mod depot;
 mod emitter;
 pub mod facts;
 pub mod fingerprint;
 pub mod host;
+pub mod loading;
 pub mod main_thread;
 pub mod offer;
 pub mod opener;
@@ -65,6 +69,7 @@ pub use contract::{
 pub use declarations::{
     ChannelLevel, DeclaredAccount, DeclaredChannel, DeclaredKeys, ModuleDeclarations,
 };
+pub use depot::{DepotFull, LoadingDepot, LoadingDepotIntake};
 pub use emitter::TopicEmitter;
 pub use facts::FactOutbox;
 pub use fingerprint::check_load_fingerprint;
@@ -72,6 +77,10 @@ pub use host::{
     ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
     ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecipeId, RecordedState, ServeLent,
     ServeReport, Switch, SwitchDeposit, SwitchOutcome, SwitchSense,
+};
+pub use loading::{
+    LoadingDepotRow, LoadingHeld, LoadingHold, LoadingHoldRow, LoadingPhase, LoadingRelay,
+    LoadingReport, LoadingWatch,
 };
 pub use main_thread::{
     EngineEnd, LeaveAsker, LoopLeave, MAIN_THREAD_MODULE, MainThreadDoor, MainThreadLoop,

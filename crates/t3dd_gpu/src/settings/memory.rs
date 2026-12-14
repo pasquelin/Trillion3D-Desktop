@@ -71,8 +71,9 @@ pub struct GpuFlightSettings {
 pub(crate) const RESOURCE_SLOTS_LOWEST: u32 = 1_024;
 /// Setting bound (gpu.table.resource_slots): the most cases of the resource table.
 pub(crate) const RESOURCE_SLOTS_HIGHEST: u32 = 16_777_216;
-/// Setting bound (gpu.table.sampler_slots): the fewest cases of the sampler table.
-pub const SAMPLER_SLOTS_LOWEST: u32 = 16;
+/// The lower bound of `gpu.table.sampler_slots`, written once with the boundaries
+/// (`t3dd_gpu_words`).
+pub use t3dd_gpu_words::SAMPLER_SLOTS_LOWEST;
 /// Setting bound (gpu.table.sampler_slots): the most cases of the sampler table.
 pub(crate) const SAMPLER_SLOTS_HIGHEST: u32 = 1_048_576;
 /// Setting bound (gpu.table.memory_permille): the least share of the budget.

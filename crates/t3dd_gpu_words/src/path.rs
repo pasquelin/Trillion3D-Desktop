@@ -1,0 +1,194 @@
+//! The names of the paths of the table of paths (`docs/design/gpu.md` §3.5): a path is a byte,
+//! the rank of its name in one table of names, so that a capability is read in a frame by one
+//! indexed load and compared by one byte, never by a text. The table of the paths itself, its
+//! chains, its links and its rules, is the layer's (`t3dd_gpu`); the names are words the
+//! boundaries say too, written once here.
+
+use core::fmt;
+
+use t3dd_base::{is_name_segment, same_text};
+
+/// A path: the rank of its name in `PATH_NAMES`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct PathId(u8);
+
+/// Writes the one table of path names and one constant of `PathId` per name, in the same
+/// order: a name is written once.
+macro_rules! path_names {
+    ($($constant:ident = $name:literal,)*) => {
+        /// Fixed (format): the names of the paths, by rank; `off` is rank 0.
+        static PATH_NAMES: &[&str] = &[$($name,)*];
+
+        impl PathId {
+            $(
+                #[doc = concat!("The path `", $name, "`.")]
+                pub const $constant: Self = Self::of($name);
+            )*
+        }
+    };
+}
+
+path_names! {
+    OFF = "off",
+    ARGUMENT_TABLE = "argument_table",
+    ARGUMENT_BUFFER = "argument_buffer",
+    DESCRIPTOR_HEAP = "descriptor_heap",
+    DESCRIPTOR_BUFFER = "descriptor_buffer",
+    DESCRIPTOR_INDEXING = "descriptor_indexing",
+    KIT = "kit",
+    BOUNDED = "bounded",
+    SHARED_EVENT = "shared_event",
+    TIMELINE_SEMAPHORE = "timeline_semaphore",
+    FENCE = "fence",
+    FOLDED_QUEUE = "folded_queue",
+    QUEUE_BARRIER = "queue_barrier",
+    FENCE_AND_MEMORY_BARRIER = "fence_and_memory_barrier",
+    SYNCHRONIZATION2 = "synchronization2",
+    ENHANCED_BARRIER = "enhanced_barrier",
+    IMPLICIT = "implicit",
+    SECOND_QUEUE = "second_queue",
+    COMPUTE_FAMILY = "compute_family",
+    COMPUTE_QUEUE = "compute_queue",
+    MAIN_QUEUE = "main_queue",
+    COPY_QUEUE = "copy_queue",
+    TRANSFER_FAMILY = "transfer_family",
+    GLOBAL_PRIORITY = "global_priority",
+    IDLE_PRIORITY = "idle_priority",
+    SLICES = "slices",
+    ICB_RANGE_ADDRESS = "icb_range_address",
+    ICB_RANGE_OFFSET = "icb_range_offset",
+    DRAW_INDIRECT_COUNT = "draw_indirect_count",
+    MULTI_DRAW_ZEROED = "multi_draw_zeroed",
+    EXECUTE_INDIRECT = "execute_indirect",
+    DRAW_INDIRECT = "draw_indirect",
+    INDIRECT_LOOP = "indirect_loop",
+    INDIRECT_PIPELINE_COMMANDS = "indirect_pipeline_commands",
+    GENERATED_COMMANDS = "generated_commands",
+    EXECUTE_INDIRECT_STATE = "execute_indirect_state",
+    SHADER_ENQUEUE = "shader_enqueue",
+    WORK_GRAPHS = "work_graphs",
+    MESH_SHADER = "mesh_shader",
+    COMPUTE_AND_INDIRECT = "compute_and_indirect",
+    MEMORYLESS = "memoryless",
+    LAZILY_ALLOCATED = "lazily_allocated",
+    RENDER_PASS = "render_pass",
+    SEPARATE_PASSES = "separate_passes",
+    PLACEMENT_HEAP = "placement_heap",
+    BOUND_AT_OFFSET = "bound_at_offset",
+    PLACED = "placed",
+    DEDICATED = "dedicated",
+    PLACEMENT_SPARSE = "placement_sparse",
+    SPARSE_TEXTURE = "sparse_texture",
+    SPARSE_BINDING = "sparse_binding",
+    RESERVED = "reserved",
+    SOFTWARE_TABLE = "software_table",
+    SAMPLER_FEEDBACK = "sampler_feedback",
+    SOFTWARE_FEEDBACK = "software_feedback",
+    IO_QUEUE = "io_queue",
+    DIRECT_STORAGE = "direct_storage",
+    ENGINE_READ_AND_UPLOAD = "engine_read_and_upload",
+    INTERSECTOR = "intersector",
+    RAY_QUERY = "ray_query",
+    DXR = "dxr",
+    SOFTWARE_RAYS = "software_rays",
+    TENSOR = "tensor",
+    SIMDGROUP_MATRIX = "simdgroup_matrix",
+    COOPERATIVE_MATRIX = "cooperative_matrix",
+    SHADER_MODEL_MATRIX = "shader_model_matrix",
+    PLAIN_COMPUTE = "plain_compute",
+    RASTERIZATION_RATE_MAP = "rasterization_rate_map",
+    FRAGMENT_SHADING_RATE = "fragment_shading_rate",
+    VARIABLE_RATE_SHADING = "variable_rate_shading",
+    FULL_RATE = "full_rate",
+    COUNTER_HEAP = "counter_heap",
+    STAGE_BOUNDARY_SAMPLES = "stage_boundary_samples",
+    TIMESTAMP_QUERY = "timestamp_query",
+    COMMAND_BUFFER = "command_buffer",
+    MARKERS_AND_ENCODER_STATUS = "markers_and_encoder_status",
+    DEVICE_FAULT = "device_fault",
+    DRED = "dred",
+    DEVICE_LOST_REPORT = "device_lost_report",
+    MARKERS_ONLY = "markers_only",
+    PIPELINE_ARCHIVE = "pipeline_archive",
+    BINARY_ARCHIVE = "binary_archive",
+    PIPELINE_BINARY = "pipeline_binary",
+    PIPELINE_CACHE = "pipeline_cache",
+    PIPELINE_LIBRARY = "pipeline_library",
+    COMPILE_AT_LOAD = "compile_at_load",
+    EXTERNAL_MEMORY = "external_memory",
+    SHARED_HEAP = "shared_heap",
+    SINGLE_GPU = "single_gpu",
+    SHARED_SURFACE = "shared_surface",
+    SHARED_HANDLE = "shared_handle",
+    CPU_COPY = "cpu_copy",
+    VERTEX_AMPLIFICATION = "vertex_amplification",
+    MULTIVIEW = "multiview",
+    VIEW_INSTANCING = "view_instancing",
+    PASS_PER_VIEW = "pass_per_view",
+    ATOMIC64 = "atomic64",
+    SHADER_INT64 = "shader_int64",
+    TWO_WRITES = "two_writes",
+    DEPTH_COPY = "depth_copy",
+    WHOLE_SUBRESOURCE_COPY = "whole_subresource_copy",
+    FORWARD_PROGRESS = "forward_progress",
+    LOCK_FREE = "lock_free",
+    EXTENDED_RANGE = "extended_range",
+    SWAPCHAIN_COLORSPACE = "swapchain_colorspace",
+    DXGI_COLORSPACE = "dxgi_colorspace",
+    BROWSER = "browser",
+    SDR = "sdr",
+    COMPOSITOR_SERVICES = "compositor_services",
+    OPENXR_VULKAN = "openxr_vulkan",
+    OPENXR_D3D12 = "openxr_d3d12",
+}
+
+// Every rank fits the byte of a `PathId`; every name is one segment of a name of the engine,
+// and none is written twice (`PathId::of` takes the first).
+const _: () = {
+    assert!(PATH_NAMES.len() <= 1 << u8::BITS);
+    let mut rank = 0;
+    while rank < PATH_NAMES.len() {
+        assert!(is_name_segment(PATH_NAMES[rank]));
+        let mut other = rank + 1;
+        while other < PATH_NAMES.len() {
+            assert!(!same_text(
+                PATH_NAMES[rank].as_bytes(),
+                PATH_NAMES[other].as_bytes()
+            ));
+            other += 1;
+        }
+        rank += 1;
+    }
+};
+
+impl PathId {
+    /// The path named `name`; a name outside the table fails the build.
+    const fn of(name: &str) -> Self {
+        let mut rank = 0;
+        while rank < PATH_NAMES.len() {
+            if same_text(PATH_NAMES[rank].as_bytes(), name.as_bytes()) {
+                return Self(rank as u8);
+            }
+            rank += 1;
+        }
+        panic!("a path is named in PATH_NAMES")
+    }
+
+    /// Its name: for the commands, the messages and the settings, and for the capabilities a
+    /// boundary knows by name (the needs of a sealed artifact under Metal).
+    pub const fn name(self) -> &'static str {
+        PATH_NAMES[self.rank()]
+    }
+
+    /// Its rank in the table of names: what a constant function compares, where `==` is not
+    /// constant.
+    pub const fn rank(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl fmt::Display for PathId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}

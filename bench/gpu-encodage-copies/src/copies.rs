@@ -1,6 +1,7 @@
 //! The data of this bench in the frame of its two builds (`bench_runner::pair`): the crates
-//! measured, `t3dd_gpu`, `t3dd_gpu_metal` and `t3dd_metal_bridge`, put back together (the changes
-//! of docs/design/gpu.md amendment 34, lines 1 and 2, span them); its measured program; its
+//! measured, `t3dd_gpu_words`, `t3dd_gpu`, `t3dd_gpu_metal` and `t3dd_metal_bridge`, put back
+//! together (the changes of docs/design/gpu.md amendment 34, lines 1 and 2, span them, and the
+//! words of amendment 68 lie under all three); its measured program; its
 //! profile, `game-release`, the profile of a shipped game, which unwinds (DEC-204), pinned
 //! (`bench_runner::PINNED_GAME_RELEASE`); the panic strategy a build must be described with,
 //! `unwind`; its variables and its words. The copies, the builds, their check and the launches in
@@ -11,10 +12,12 @@ use bench_runner::{GAME_RELEASE, PINNED_GAME_RELEASE};
 
 use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE, WARMUP_LOTS, WORK};
 
-/// The crates measured, relative to the root of the repository: the layer, its realization on
-/// Metal and the boundary of that realization, whose interfaces the lines measured change
-/// together.
+/// The crates measured, relative to the root of the repository: the words the layer and the
+/// boundary share, the layer, its realization on Metal and the boundary of that realization, whose
+/// interfaces the lines measured change together. A reference older than the words keeps the
+/// bench's, which its crates never call (`bench_runner::pair`).
 const MEASURED_CRATES: &[&str] = &[
+    "crates/t3dd_gpu_words",
     "crates/t3dd_gpu",
     "crates/t3dd_gpu_metal",
     "crates/t3dd_metal_bridge",

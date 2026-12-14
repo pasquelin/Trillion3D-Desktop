@@ -60,6 +60,7 @@ pub use switch_outcomes::{OutcomeRecord, SwitchOutcome};
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule, RunningModule};
 use crate::declarations::{ModuleDeclarations, declared_twice, declared_twice_by};
+use crate::loading::{HostLoading, LoadingRelay};
 use crate::offer::OfferPlace;
 use crate::order::place;
 use crate::output::{LeftOver, StartOutput};
@@ -321,6 +322,10 @@ pub struct ModuleHost {
     min_gap: Option<NanoDuration>,
     /// `module.start_wait_look_us` in force; `None`: one nominal step of the main track.
     wait_look: Option<NanoDuration>,
+    /// What the host keeps of the window of loading: its relay, the first window armed, the last
+    /// window said open, the instant past which the window open is said late
+    /// (`docs/design/core.md` amendment 90).
+    loading: HostLoading,
 }
 
 impl core::fmt::Debug for ModuleHost {
@@ -358,7 +363,9 @@ impl ModuleHost {
     /// loop (`module.requires_unknown`, `module.requires_cycle`); a `declare` that failed
     /// (`module.step_failed`, the module and its code named); a name declared by two modules
     /// (`module.declared_twice`, both named), or an error code or an offer declared twice by one
-    /// module (`module.declared_twice`); an offer taken twice (`module.offer_taken_twice`).
+    /// module (`module.declared_twice`); an offer taken twice (`module.offer_taken_twice`); two
+    /// takers of one depot of loading (`module.declared_twice`); depots of loading that close a
+    /// loop (`module.loading_depot_loop`, the modules of the loop named).
     pub fn declare(
         present: &[&'static PresentModule],
         directory: &'static [KnownModule],
@@ -415,6 +422,7 @@ impl ModuleHost {
             });
         }
         check_names(&modules)?;
+        check_depot_loops(&modules)?;
         check_offers(&modules)?;
         let suppliers: Vec<Vec<SupplierOffer>> = modules
             .iter()
@@ -595,6 +603,7 @@ impl ModuleHost {
             main_step: None,
             min_gap: None,
             wait_look: None,
+            loading: HostLoading::for_modules(count),
         })
     }
 
@@ -603,10 +612,25 @@ impl ModuleHost {
     /// request; `None` for none. Node S3 writes it in the load of the main track at the end of
     /// each pass (`MainServiceLoad::modules_due`).
     pub fn service_due(&self) -> Option<Nanos> {
-        match (self.nearest_due, self.wait_due) {
-            (Some(due), Some(wait)) => Some(due.min(wait)),
-            (due, wait) => due.or(wait),
-        }
+        [self.nearest_due, self.wait_due, self.loading.late_due]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Gives the host the relay of the window of loading, `relay`, and arms the first window: it
+    /// opens, of the kind `LoadingScreen`, at the first service point after which every module
+    /// asked on runs or failed (`docs/design/core.md` amendment 90 point 2 (a)): a module asked on
+    /// that waits blocked — a device missing — keeps it shut until it runs or fails; past the
+    /// delay of the relay (`LoadingRelay::late_after`), the journal names each such module once
+    /// (`engine.loading_first_waits`). The service point is asked. By the facade at its start.
+    pub fn open_first_loading(&mut self, relay: Box<dyn LoadingRelay>) {
+        // Past the delay a window is said late after, the modules asked on that keep the first
+        // window shut are named once in the journal.
+        self.loading.late_due = Some(self.clock.now().saturating_add(relay.late_after()));
+        self.loading.relay = Some(relay);
+        self.loading.first_armed = true;
+        self.board.wake();
     }
 
     /// The nominal step of the main track, `step`: the default of the gap after the service of
@@ -1052,6 +1076,7 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
                 + declared.families().len()
                 + declared.keyed_sets().len()
                 + declared.codes().len()
+                + declared.depots_taken().len()
         })
         .sum();
     let mut seen: FastMap<(&'static str, &str), ModuleName> =
@@ -1102,6 +1127,16 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
                 return Err(declared_twice_by("error code", code.as_str(), name));
             }
         }
+        // One taker per depot of loading (`docs/design/core.md` amendment 90 point 3 (b)).
+        for depot in declared.depots_taken() {
+            if note("taker of a depot of loading", depot, name)? {
+                return Err(declared_twice_by(
+                    "taker of a depot of loading",
+                    depot,
+                    name,
+                ));
+            }
+        }
         for &capability in declared.capabilities() {
             check_capability(capability, name)?;
         }
@@ -1115,6 +1150,80 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
         }
     }
     Ok(())
+}
+
+/// Refuses depots of loading that close a loop (`module.loading_depot_loop`): a module that
+/// posts in a depot it takes from, or modules each posting in a depot the next one takes from,
+/// back to the first. A taker says the window done after each of its posters
+/// (`docs/design/core.md` amendment 90 point 2 (c)): in a loop, each would wait for the other, and
+/// the window would never close. The one order of a graph of the engine
+/// (`t3dd_collections::stable_order`) finds a module of the loop, the shortest way back to it
+/// names the others; at the launch only, after `check_names` (one taker per depot); nothing
+/// built when no module posts in a depot.
+fn check_depot_loops(modules: &[Hosted]) -> Result<(), EngineError> {
+    if modules
+        .iter()
+        .all(|module| module.declarations.depots_posted().is_empty())
+    {
+        return Ok(());
+    }
+    let mut taker_of: FastMap<&str, usize> = FastMap::default();
+    for (place, module) in modules.iter().enumerate() {
+        for &name in module.declarations.depots_taken() {
+            taker_of.insert(name, place);
+        }
+    }
+    // The modules each module feeds: the takers of the depots it posts in.
+    let feeds: Vec<Vec<usize>> = modules
+        .iter()
+        .map(|module| {
+            module
+                .declarations
+                .depots_posted()
+                .iter()
+                .filter_map(|name| taker_of.get(name).copied())
+                .collect()
+        })
+        .collect();
+    let Err(t3dd_collections::OnCycle { node }) = t3dd_collections::stable_order(&feeds) else {
+        return Ok(());
+    };
+    // The shortest way from `node` back to itself, breadth first: each module reached keeps the
+    // module it was reached from.
+    let mut reached_from: Vec<Option<usize>> = vec![None; modules.len()];
+    let mut file = std::collections::VecDeque::from([node]);
+    'walk: while let Some(at) = file.pop_front() {
+        for &next in &feeds[at] {
+            if reached_from[next].is_none() {
+                reached_from[next] = Some(at);
+                if next == node {
+                    break 'walk;
+                }
+                file.push_back(next);
+            }
+        }
+    }
+    let mut back = Vec::new();
+    let mut at = reached_from[node];
+    while let Some(place) = at.filter(|&place| place != node) {
+        back.push(modules[place].present.name.0);
+        at = reached_from[place];
+    }
+    back.push(modules[node].present.name.0);
+    back.reverse();
+    Err(depot_loop(&back.join(", ")))
+}
+
+/// The refusal of depots of loading that close a loop between `modules`.
+fn depot_loop(modules: &str) -> EngineError {
+    EngineError::new(
+        codes::LOADING_DEPOT_LOOP,
+        t3dd_base::message!(
+            "the depots of loading close a loop between the modules {modules}: each taker waits for its posters, and the window would never close",
+            modules = modules;
+            hint = "post in a depot a module does not take from, directly or through another"
+        ),
+    )
 }
 
 /// Refuses an offer declared twice by its module (`module.declared_twice`: it would hold two
