@@ -246,6 +246,13 @@ mod tests {
                 "{code:?}"
             );
         }
-        assert_eq!(BRIDGE_CODES.codes.len(), BRIDGE_CODES.about.len());
+        for (index, code) in BRIDGE_CODES.codes.iter().enumerate() {
+            assert!(
+                BRIDGE_CODES.codes[index + 1..]
+                    .iter()
+                    .all(|other| other.as_str() != code.as_str()),
+                "{code:?}"
+            );
+        }
     }
 }

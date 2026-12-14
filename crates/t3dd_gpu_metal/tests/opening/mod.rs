@@ -140,7 +140,8 @@ pub fn child_opening() -> bool {
 /// The times of each of `series`, each opening in a fresh process: the binary of this test
 /// relaunched on the test `test`, [`OPENINGS`] times per series. The series take their turns one
 /// opening at a time, the first of a turn moving by one each turn, so that a load of the machine
-/// that comes and goes weighs on each alike and the medians compared stay comparable. `None` on a machine without an adapter at the floor.
+/// that comes and goes weighs on each alike and the medians compared stay comparable. `None` on a
+/// machine without an adapter at the floor.
 pub fn fresh_series<const N: usize>(test: &str, series: [Series; N]) -> Option<[Vec<Opening>; N]> {
     let binary =
         std::env::current_exe().unwrap_or_else(|error| panic!("the binary of the test: {error}"));
