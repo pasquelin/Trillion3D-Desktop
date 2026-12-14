@@ -115,8 +115,13 @@ pub(crate) fn private_folder_words(taken: &[String]) -> Vec<String> {
             continue;
         };
         let value = if inline { None } else { words.next() };
-        // The value inline follows `--`, the name and `=`.
-        let given = value.map_or_else(|| &word[flag.name.len() + 3..], String::as_str);
+        // A flag that ends the line without its value chooses nothing.
+        let Some(given) = value.map_or_else(
+            || word.split_once('=').map(|(_, given)| given),
+            |value| Some(value.as_str()),
+        ) else {
+            continue;
+        };
         if flag.name == PROJECT_FLAG || (Some(flag.name) == fact && given.starts_with(&runtime)) {
             chosen.push(word.clone());
             chosen.extend(value.cloned());
@@ -1639,7 +1644,7 @@ mod tests {
     }
 
     /// The words that choose the private folder are kept, inline or not, in their order; the
-    /// other words of the facade are not.
+    /// other words of the facade are not, nor a flag that ends the line without its value.
     #[test]
     fn the_words_of_the_private_folder_are_kept() {
         let taken: Vec<String> = [
@@ -1655,6 +1660,7 @@ mod tests {
             "--fact=os.user_cache_dir=/k",
             "--project=/q",
             "--grant=control",
+            "--project",
         ]
         .map(str::to_owned)
         .to_vec();
