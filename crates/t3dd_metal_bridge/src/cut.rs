@@ -219,16 +219,25 @@ pub(crate) fn metal3_compute_produces(
     1
 }
 
-/// Metal 3: a cut inside the pass of compute `encoder`, before its next dispatch (§3.9; amendment 5
-/// line 1): the wait for `fence`, which orders the passes before; then the barrier of memory, which
-/// orders the dispatches of this pass before the cut, the dispatches before it keeping their
-/// overlap. At the start of the pass the barrier orders nothing more, and is written all the same:
-/// one shape. Two messages.
+/// Metal 3: the pass of compute `encoder` waits for `fence` before its first dispatch (the
+/// consuming side, P139). One message.
 pub(crate) fn metal3_compute_consumes(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     fence: &ProtocolObject<dyn MTLFence>,
 ) -> u32 {
     encoder.waitForFence(fence);
+    1
+}
+
+/// Metal 3: a cut inside the pass of compute `encoder`, before its next dispatch (§3.9; amendment 5
+/// line 1): the wait for `fence`, which orders the passes before (Metal evaluates it at the start
+/// of the pass, which orders no less); then the barrier of memory, which orders the dispatches of
+/// this pass before the cut, the dispatches before it keeping their overlap. Two messages.
+pub(crate) fn metal3_compute_cut_in_pass(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    fence: &ProtocolObject<dyn MTLFence>,
+) -> u32 {
+    metal3_compute_consumes(encoder, fence);
     encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers | MTLBarrierScope::Textures);
     WAIT_AND_BARRIER
 }

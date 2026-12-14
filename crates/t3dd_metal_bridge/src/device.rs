@@ -1218,6 +1218,7 @@ impl BridgeDevice {
             })?;
             held = Some(SharedBuffer(Retained::clone(&made.0)));
             Ok(NativeObject::Buffer(BufferObject {
+                gpu_address: objc2_metal::MTLBuffer::gpuAddress(&*made.0),
                 native: made,
                 bytes,
                 kind: MemoryKind::Readback,

@@ -19,7 +19,9 @@ use crate::BridgeError;
 use crate::argument_table::{Binding, pose};
 use crate::cut::PassStages;
 use crate::device::BridgeDevice;
-use crate::draw::{ComputeWork, OpenWork, PosedCompute, indirect_arguments, push_fits};
+use crate::draw::{
+    ComputeWork, OpenWork, PosedCompute, indirect_arguments, on_either_encoder, push_fits,
+};
 use crate::encode::{NativeBatch, Parts};
 use crate::memory::NativeObject;
 use crate::table::NativeSlot;
@@ -82,23 +84,16 @@ impl NativeBatch {
             return Ok(());
         }
         native.end_pass();
-        let refused = native.refusal_injected();
-        let cut = native.take_cut(PassStages::COMPUTE);
-        let bind = device.bind_table();
-        let resources = bind.cases_buffer();
-        let samplers = bind.samplers_stand_in();
-        // Given to be released later: a pool where a command makes an encoder (P181).
-        let made = crate::autorelease::per_call(|| match &native.parts {
-            _ if refused => None,
+        let bindings = device.bind_table().pass_bindings();
+        let made = native.open_encoder(PassStages::COMPUTE, |parts, cut| match parts {
             Parts::Metal4 { buffer, tables, .. } => buffer.computeCommandEncoder().map(|encoder| {
                 let written = cut.map_or(0, |cut| {
                     crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
                 });
-                let table = &tables.compute;
-                pose(table, Binding::Resources, resources.gpuAddress());
-                pose(table, Binding::Samplers, samplers.gpuAddress());
-                pose(table, Binding::Push, samplers.gpuAddress());
-                encoder.setArgumentTable(Some(table));
+                for (binding, _, address) in bindings {
+                    pose(&tables.compute, binding, address);
+                }
+                encoder.setArgumentTable(Some(&tables.compute));
                 (ComputeEncoder::Metal4(encoder), written)
             }),
             Parts::Metal3 {
@@ -108,24 +103,14 @@ impl NativeBatch {
             } => buffer.computeCommandEncoder().map(|encoder| {
                 let written =
                     cut.map_or(0, |_| crate::cut::metal3_compute_consumes(&encoder, fence));
-                for (binding, bound) in [
-                    (Binding::Resources, resources),
-                    (Binding::Samplers, samplers),
-                    (Binding::Push, samplers),
-                ] {
+                for (binding, bound, _) in bindings {
                     metal3_bind(&encoder, binding, bound, 0);
                 }
                 (ComputeEncoder::Metal3(encoder), written)
             }),
             // Never: a command is encoded only in an open batch.
             Parts::Metal3 { buffer: None, .. } => None,
-        });
-        let Some((made, written)) = made else {
-            native.put_back_cut(cut);
-            return Err(BridgeError::NativeRefused);
-        };
-        native.count_cut_messages(written);
-        native.pass_opened(cut.is_some());
+        })?;
         native.compute = Some(made);
         native.work = OpenWork::Compute(ComputeWork::default());
         Ok(())
@@ -147,11 +132,9 @@ impl NativeBatch {
         let NativeObject::ComputePipeline(posed) = &*read else {
             return Err(BridgeError::UsageMismatch);
         };
-        match &self.parts.native.compute {
-            Some(ComputeEncoder::Metal4(encoder)) => encoder.setComputePipelineState(&posed.native),
-            Some(ComputeEncoder::Metal3(encoder)) => encoder.setComputePipelineState(&posed.native),
-            None => return Err(BridgeError::InvalidDescription),
-        }
+        on_either_encoder!(&self.parts.native.compute, ComputeEncoder, encoder => {
+            encoder.setComputePipelineState(&posed.native);
+        });
         work.pipeline = Some(PosedCompute {
             group: size_of_group(posed.group_size),
             push_bytes: posed.push_bytes,
@@ -160,18 +143,26 @@ impl NativeBatch {
         Ok(())
     }
 
-    /// The pipeline posed in the open pass of compute, its block of push data within its block
-    /// (P45); then the cut that holds back the dispatches, if one waits, written in the pass.
-    fn ready_to_dispatch(&mut self) -> Result<PosedCompute, BridgeError> {
-        let native = &mut self.parts.native;
+    /// The pipeline posed in the open pass of compute, its block of push data bound within its
+    /// block (P45): refused outside a pass of compute or without a pipeline
+    /// (`gpu.invalid_description`), and past the block (`gpu.out_of_bounds`).
+    fn posed_compute(&self) -> Result<PosedCompute, BridgeError> {
         let OpenWork::Compute(ComputeWork {
             pipeline: Some(posed),
             push,
-        }) = native.work
+        }) = self.parts.native.work
         else {
             return Err(BridgeError::InvalidDescription);
         };
         push_fits(push, posed.push_bytes)?;
+        Ok(posed)
+    }
+
+    /// [`Self::posed_compute`]; then the cut that holds back the dispatches, if one waits, written
+    /// in the pass.
+    fn ready_to_dispatch(&mut self) -> Result<PosedCompute, BridgeError> {
+        let posed = self.posed_compute()?;
+        let native = &mut self.parts.native;
         if let Some(cut) = native.take_cut(PassStages::COMPUTE) {
             let written = match (&native.compute, &native.parts) {
                 (Some(ComputeEncoder::Metal4(encoder)), _) => crate::cut::metal4_barriers_in_pass(
@@ -180,7 +171,7 @@ impl NativeBatch {
                     PassStages::COMPUTE,
                 ),
                 (Some(ComputeEncoder::Metal3(encoder)), Parts::Metal3 { fence, .. }) => {
-                    crate::cut::metal3_compute_consumes(encoder, fence)
+                    crate::cut::metal3_compute_cut_in_pass(encoder, fence)
                 }
                 _ => 0,
             };
@@ -195,26 +186,13 @@ impl NativeBatch {
     pub fn dispatch(&mut self, groups: [u32; GROUP_AXES]) -> Result<(), BridgeError> {
         if groups.contains(&0) {
             // Checked as a dispatch is, then nothing to run.
-            let OpenWork::Compute(ComputeWork {
-                pipeline: Some(posed),
-                push,
-            }) = self.parts.native.work
-            else {
-                return Err(BridgeError::InvalidDescription);
-            };
-            return push_fits(push, posed.push_bytes);
+            return self.posed_compute().map(drop);
         }
         let posed = self.ready_to_dispatch()?;
         let grid = size_of_group(groups);
-        match &self.parts.native.compute {
-            Some(ComputeEncoder::Metal4(encoder)) => {
-                encoder.dispatchThreadgroups_threadsPerThreadgroup(grid, posed.group);
-            }
-            Some(ComputeEncoder::Metal3(encoder)) => {
-                encoder.dispatchThreadgroups_threadsPerThreadgroup(grid, posed.group);
-            }
-            None => return Err(BridgeError::InvalidDescription),
-        }
+        on_either_encoder!(&self.parts.native.compute, ComputeEncoder, encoder => {
+            encoder.dispatchThreadgroups_threadsPerThreadgroup(grid, posed.group);
+        });
         Ok(())
     }
 

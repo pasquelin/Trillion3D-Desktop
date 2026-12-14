@@ -595,6 +595,13 @@ impl BatchParts {
 }
 
 impl Parts {
+    /// The first color attachment of the pass descriptor, which a clearing pass sets.
+    pub(crate) fn clearing_attachment(&self) -> &MTLRenderPassColorAttachmentDescriptor {
+        match self {
+            Self::Metal4 { attachment, .. } | Self::Metal3 { attachment, .. } => attachment,
+        }
+    }
+
     /// Whether parts whose last submission signals `value` are free to reopen (P38): under Metal
     /// 4, once the mark that submission noted returned the value (one atomic read), and, for parts
     /// that `presented` an image, once the GPU reached it too; under Metal 3, once the GPU reached
@@ -1197,7 +1204,7 @@ pub enum ReadSource {
 
 /// The range `offset .. offset + bytes` of a resource of `length` bytes, refused past it (P53).
 #[inline]
-fn range_inside(offset: u64, bytes: u64, length: u64) -> Result<(), BridgeError> {
+pub(crate) fn range_inside(offset: u64, bytes: u64, length: u64) -> Result<(), BridgeError> {
     match offset.checked_add(bytes) {
         Some(end) if end <= length => Ok(()),
         _ => Err(BridgeError::OutOfBounds),
@@ -1210,7 +1217,7 @@ fn aligned(value: u64) -> bool {
 }
 
 #[inline]
-fn to_native(value: u64) -> Result<usize, BridgeError> {
+pub(crate) fn to_native(value: u64) -> Result<usize, BridgeError> {
     usize::try_from(value).map_err(|_| BridgeError::OutOfBounds)
 }
 
@@ -1487,6 +1494,32 @@ impl BatchNative {
         }
     }
 
+    /// Opens the encoder of a pass of `kind`: the cut not yet written that holds back that work is
+    /// taken and given to `make`, which makes the encoder from the parts, writes the cut at its
+    /// start and says how many messages that took; a pool made around the making alone takes what
+    /// Metal gives to be released later (P181). An encoder not made, or refused by the tests,
+    /// puts the cut back for the next command (`gpu.native_refused`).
+    pub(crate) fn open_encoder<E>(
+        &mut self,
+        kind: PassStages,
+        make: impl FnOnce(&Parts, Option<Cut>) -> Option<(E, u32)>,
+    ) -> Result<E, BridgeError> {
+        let refused = self.refusal_injected();
+        let cut = self.take_cut(kind);
+        let made = if refused {
+            None
+        } else {
+            crate::autorelease::per_call(|| make(&self.parts, cut))
+        };
+        let Some((made, written)) = made else {
+            self.put_back_cut(cut);
+            return Err(BridgeError::NativeRefused);
+        };
+        self.count_cut_messages(written);
+        self.pass_opened(cut.is_some());
+        Ok(made)
+    }
+
     /// The open pass of copy, opened unless one is: copies follow each other in it; an open
     /// render pass ends first. A cut not yet written that holds back the copies is written before
     /// the next copy: under Metal 4 in the open pass of copy, the barrier of the queue then the
@@ -1512,12 +1545,8 @@ impl BatchNative {
             }
             return Ok(self.copy.insert(open));
         }
-        let cut = self.take_cut(PassStages::COPY);
-        let refused = self.refusal_injected();
-        // Given to be released later: a pool where a command makes an encoder, at most one per
-        // pass, nothing per command (P181).
-        let made = crate::autorelease::per_call(|| match &self.parts {
-            _ if refused => None,
+        // At most one encoder per pass, nothing per command (P181).
+        let made = self.open_encoder(PassStages::COPY, |parts, cut| match parts {
             Parts::Metal4 { buffer, .. } => buffer.computeCommandEncoder().map(|encoder| {
                 let written = cut.map_or(0, |cut| {
                     crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
@@ -1534,13 +1563,7 @@ impl BatchNative {
             }),
             // Never: a command is encoded only in an open batch.
             Parts::Metal3 { buffer: None, .. } => None,
-        });
-        let Some((made, written)) = made else {
-            self.put_back_cut(cut);
-            return Err(BridgeError::NativeRefused);
-        };
-        self.count_cut_messages(written);
-        self.pass_opened(cut.is_some());
+        })?;
         Ok(self.copy.insert(made))
     }
 
@@ -1805,23 +1828,11 @@ impl BatchNative {
     /// command; the cut not yet written is written at its start (P139).
     fn clear(&mut self, texture: &TextureObject, color: ClearColor) -> Result<(), BridgeError> {
         self.end_pass();
-        let refused = self.refusal_injected();
-        let cut = self.take_cut(PassStages::RENDER);
-        let [red, green, blue, alpha] = color;
         let target: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
-        let attachment = match &self.parts {
-            Parts::Metal4 { attachment, .. } | Parts::Metal3 { attachment, .. } => attachment,
-        };
+        let attachment = self.parts.clearing_attachment();
         attachment.setTexture(Some(target));
-        attachment.setClearColor(MTLClearColor {
-            red,
-            green,
-            blue,
-            alpha,
-        });
-        // Given to be released later: a pool where a command makes an encoder (P181).
-        let made = crate::autorelease::per_call(|| match &self.parts {
-            _ if refused => None,
+        attachment.setClearColor(native_clear(color));
+        let made = self.open_encoder(PassStages::RENDER, |parts, cut| match parts {
             Parts::Metal4 { buffer, pass, .. } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| {
@@ -1846,14 +1857,8 @@ impl BatchNative {
             Parts::Metal3 { buffer: None, .. } => None,
         });
         // The descriptor keeps no texture past the making of the pass, which copied it.
-        attachment.setTexture(None);
-        let Some((made, written)) = made else {
-            self.put_back_cut(cut);
-            return Err(BridgeError::NativeRefused);
-        };
-        self.count_cut_messages(written);
-        self.pass_opened(cut.is_some());
-        self.render = Some(made);
+        self.parts.clearing_attachment().setTexture(None);
+        self.render = Some(made?);
         Ok(())
     }
 }
@@ -2838,9 +2843,20 @@ impl BridgeDevice {
     }
 }
 
+/// `color` as Metal takes a value of clearing.
+pub(crate) fn native_clear(color: ClearColor) -> MTLClearColor {
+    let [red, green, blue, alpha] = color;
+    MTLClearColor {
+        red,
+        green,
+        blue,
+        alpha,
+    }
+}
+
 /// The attachment of a clearing pass: cleared at its load, stored at its end, set once, and set
 /// again by a pass of drawing that used it.
-pub(crate) fn clearing(
+fn clearing(
     attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
 ) -> Retained<MTLRenderPassColorAttachmentDescriptor> {
     attachment.setLoadAction(MTLLoadAction::Clear);

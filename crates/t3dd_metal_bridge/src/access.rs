@@ -250,6 +250,12 @@ impl JoinedCut {
     }
 }
 
+/// The first word of the line of the reading queue `queue` in a record: the value of its last read,
+/// then its stages read.
+const fn reader_word(queue: usize) -> usize {
+    READERS + WORDS_PER_READER * queue
+}
+
 /// Whether `waits` waits `queue` at `value` or later.
 fn waited(waits: &[WaitEntry], queue: u8, value: u64) -> bool {
     waits
@@ -310,11 +316,13 @@ impl AccessTable {
         &self.words[record as usize * RECORD_WORDS + word]
     }
 
-    /// The state of `record` for the resource `owner`: "no access yet" when the record belongs to
-    /// another (a resource just made). The holder of the token alone writes records: `Relaxed`.
-    fn read(&self, record: u32, owner: u64) -> Record {
+    /// The state of `record` for the resource `owner`, and the serial of the submission that last
+    /// saved it; `None` when the record belongs to another (a resource just made), read as "no
+    /// access yet", not saved by this submission. The holder of the token alone writes records:
+    /// `Relaxed`.
+    fn read(&self, record: u32, owner: u64) -> Option<(Record, u64)> {
         if self.word(record, OWNER).load(Ordering::Relaxed) != owner {
-            return Record::default();
+            return None;
         }
         let flags = self.word(record, FLAGS).load(Ordering::Relaxed);
         let writer = (flags & HAS_WRITER != 0).then(|| {
@@ -329,45 +337,65 @@ impl AccessTable {
         let mut reads = [(0, 0); LOGICAL_QUEUES];
         for (queue, read) in reads.iter_mut().enumerate() {
             *read = (
-                self.word(record, READERS + WORDS_PER_READER * queue)
+                self.word(record, reader_word(queue))
                     .load(Ordering::Relaxed),
-                self.word(record, READERS + WORDS_PER_READER * queue + 1)
+                self.word(record, reader_word(queue) + 1)
                     .load(Ordering::Relaxed) as u32,
             );
         }
-        Record {
+        let state = Record {
             writer,
             readers: ((flags >> READERS_SHIFT) & READERS_MASK) as u8,
             reads,
-        }
+        };
+        Some((state, flags >> SERIAL_SHIFT))
     }
 
-    /// Writes `state` in `record`, for `owner`, saved by the submission `serial`.
-    fn write(&self, record: u32, owner: u64, state: &Record, serial: u64) {
+    /// Writes `state` in `record`, for `owner`, saved by the submission `serial`: whole when
+    /// `only_reader` is `None` (a write, or a record taken by its resource), else the line of that
+    /// reading queue and the flags alone, the rest of the record being the resource's already.
+    fn write(
+        &self,
+        record: u32,
+        owner: u64,
+        state: &Record,
+        serial: u64,
+        only_reader: Option<usize>,
+    ) {
         let mut flags = (u64::from(state.readers) << READERS_SHIFT) | (serial << SERIAL_SHIFT);
         if let Some(writer) = state.writer {
             flags |= HAS_WRITER | (u64::from(writer.queue) << WRITER_QUEUE_SHIFT);
-            self.word(record, WRITER_VALUE)
-                .store(writer.value, Ordering::Relaxed);
-            self.word(record, WRITER_BITS).store(
-                u64::from(writer.stages) | (u64::from(writer.access) << u32::BITS),
-                Ordering::Relaxed,
-            );
         }
-        for (queue, &(value, stages)) in state.reads.iter().enumerate() {
-            self.word(record, READERS + WORDS_PER_READER * queue)
+        let mut write_reader = |queue: usize| {
+            let (value, stages) = state.reads[queue];
+            self.word(record, reader_word(queue))
                 .store(value, Ordering::Relaxed);
-            self.word(record, READERS + WORDS_PER_READER * queue + 1)
+            self.word(record, reader_word(queue) + 1)
                 .store(u64::from(stages), Ordering::Relaxed);
+        };
+        match only_reader {
+            Some(queue) => write_reader(queue),
+            None => {
+                if let Some(writer) = state.writer {
+                    self.word(record, WRITER_VALUE)
+                        .store(writer.value, Ordering::Relaxed);
+                    self.word(record, WRITER_BITS).store(
+                        u64::from(writer.stages) | (u64::from(writer.access) << u32::BITS),
+                        Ordering::Relaxed,
+                    );
+                }
+                (0..LOGICAL_QUEUES).for_each(&mut write_reader);
+                self.word(record, OWNER).store(owner, Ordering::Relaxed);
+            }
         }
         self.word(record, FLAGS).store(flags, Ordering::Relaxed);
-        self.word(record, OWNER).store(owner, Ordering::Relaxed);
     }
 
-    /// Saves `record` before its first write of the submission `serial`; once only.
-    fn save(&self, record: u32, serial: u64) {
-        let flags = self.word(record, FLAGS).load(Ordering::Relaxed);
-        if flags >> SERIAL_SHIFT == serial {
+    /// Saves `record`, last saved by the submission `saved_by` (none for a record taken by its
+    /// resource, which this submission has not written), before its first write of the submission
+    /// `serial`; once only.
+    fn save(&self, record: u32, saved_by: Option<u64>, serial: u64) {
+        if saved_by == Some(serial) {
             return;
         }
         let index = self.saved.load(Ordering::Relaxed);
@@ -402,9 +430,7 @@ impl AccessTable {
         let count = self.saved.swap(0, Ordering::Relaxed);
         for index in 0..count as usize {
             let record = self.saved_records[index].load(Ordering::Relaxed);
-            for word in core::iter::once(WRITER_VALUE)
-                .chain((0..LOGICAL_QUEUES).map(|queue| READERS + WORDS_PER_READER * queue))
-            {
+            for word in core::iter::once(WRITER_VALUE).chain((0..LOGICAL_QUEUES).map(reader_word)) {
                 let slot = self.word(record, word);
                 if slot.load(Ordering::Relaxed) == PENDING {
                     slot.store(value, Ordering::Relaxed);
@@ -434,14 +460,12 @@ impl Drop for AccessLease {
 
 /// Fixed (structure): a state of the reservation of a device: none made yet.
 const OPEN: u8 = 0;
-/// Fixed (structure): a state of the reservation: a buffer or a texture was made before any
-/// reservation, none is taken any more.
-const CREATED: u8 = 1;
+/// Fixed (structure): a state of the reservation: none is taken any more, a buffer or a texture
+/// having been made before any, or the check turned off at its reservation.
+const CLOSED: u8 = 1;
 /// Fixed (structure): a state of the reservation: the table is reserved, every buffer and texture
 /// made takes a record.
 const RESERVED: u8 = 2;
-/// Fixed (structure): a state of the reservation: the check was turned off at its reservation.
-const TURNED_OFF: u8 = 3;
 
 /// What a device holds of the check: whether, and its table.
 #[derive(Debug, Default)]
@@ -466,15 +490,13 @@ impl AccessHome {
     /// name when the table is full (`gpu.access_records_full`), so that a full table costs no
     /// native call. One atomic read, then one take of the stock. Off the image.
     pub(crate) fn lease(&self, slot: NativeSlot) -> Result<Option<AccessLease>, BridgeError> {
+        // A creation before any reservation: no reservation is taken after it. A reservation
+        // that came first is read by the `Acquire` of the exchange, which fails then.
+        let _ = self
+            .state
+            .compare_exchange(OPEN, CLOSED, Ordering::AcqRel, Ordering::Acquire);
         let Some(table) = self.reserved() else {
-            // A creation before any reservation: no reservation is taken after it.
-            let _ = self
-                .state
-                .compare_exchange(OPEN, CREATED, Ordering::AcqRel, Ordering::Acquire);
-            return match self.reserved() {
-                Some(_) => self.lease(slot),
-                None => Ok(None),
-            };
+            return Ok(None);
         };
         let record = table.stock.take().ok_or(BridgeError::AccessRecordsFull {
             capacity: table.capacity,
@@ -495,7 +517,7 @@ impl AccessHome {
     /// Reserves the table of `capacity` records: refused once a buffer or a texture was made, or
     /// once a reservation was made (`gpu.invalid_description`).
     fn reserve_table(&self, capacity: u32) -> Result<AccessCheckReport, BridgeError> {
-        if self.state.load(Ordering::Acquire) != OPEN || self.table.get().is_some() {
+        if self.state.load(Ordering::Acquire) != OPEN {
             return Err(BridgeError::InvalidDescription);
         }
         let table = Arc::new(AccessTable::new(capacity)?);
@@ -556,7 +578,7 @@ impl BridgeDevice {
         match check {
             AccessCheck::Off => {
                 home.state
-                    .compare_exchange(OPEN, TURNED_OFF, Ordering::AcqRel, Ordering::Acquire)
+                    .compare_exchange(OPEN, CLOSED, Ordering::AcqRel, Ordering::Acquire)
                     .map_err(|_| BridgeError::InvalidDescription)?;
                 Ok(AccessCheckReport {
                     records: 0,
@@ -620,17 +642,18 @@ impl BridgeDevice {
                     continue;
                 };
                 let owner = access.resource.packed();
-                let mut state = table.read(record, owner);
-                let pass_index = u32::try_from(index).unwrap_or(u32::MAX);
+                let held = table.read(record, owner);
+                let mut state = held.map(|(state, _)| state).unwrap_or_default();
                 if !ordered(&state, access, queue, cut, declared.waits) {
                     return Err(BridgeError::CutMissing {
-                        pass: pass_index,
+                        pass: u32::try_from(index).unwrap_or(u32::MAX),
                         resource: access.resource,
                     });
                 }
                 note(&mut state, access, queue);
-                table.save(record, serial);
-                table.write(record, owner, &state, serial);
+                table.save(record, held.map(|(_, saved_by)| saved_by), serial);
+                let only_reader = (held.is_some() && !access.write).then_some(usize::from(queue));
+                table.write(record, owner, &state, serial, only_reader);
             }
         }
         Ok(Some(judged))
@@ -725,7 +748,7 @@ mod tests {
     use crate::test_support::Must;
 
     /// The thousandths of the budget the check of these tests reserves.
-    const PERMILLE: u16 = 10;
+    const TEST_PERMILLE: u16 = 10;
 
     /// The service points after which an object retired outside any batch can be given back: its
     /// epoch closed, then reached.
@@ -773,7 +796,7 @@ mod tests {
             opened
                 .device
                 .reserve_access_check(AccessCheck::On {
-                    memory_permille: PERMILLE,
+                    memory_permille: TEST_PERMILLE,
                 })
                 .must();
             let pools = [0, 1].map(|index| {
@@ -1100,7 +1123,7 @@ mod tests {
     fn access_check_reserved_late_is_refused() {
         for (adapter, api) in paths() {
             let on = AccessCheck::On {
-                memory_permille: PERMILLE,
+                memory_permille: TEST_PERMILLE,
             };
             let late = open(adapter, &options(api)).must();
             late.device.create_buffer(&BUFFER).must();

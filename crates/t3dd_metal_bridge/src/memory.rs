@@ -29,6 +29,7 @@ use objc2_metal::{
 };
 
 use crate::access::AccessLease;
+use crate::argument_table::Binding;
 use crate::device::{BridgeDevice, ObjectKind};
 use crate::residency::ServiceHome;
 use crate::table::{NativeSlot, NativeTable, ViewWait};
@@ -398,6 +399,8 @@ impl OwnedHeap {
 #[derive(Debug)]
 pub(crate) struct BufferObject {
     pub(crate) native: SharedBuffer,
+    /// Its address on the GPU, read once at its making: fixed for its life.
+    pub(crate) gpu_address: u64,
     pub(crate) bytes: u64,
     pub(crate) kind: MemoryKind,
     pub(crate) usage: BufferUsage,
@@ -629,6 +632,7 @@ pub(crate) fn new_buffer(
         .newBufferWithLength_options(length, options)
         .ok_or(BridgeError::NativeRefused)?;
     Ok(BufferObject {
+        gpu_address: native.gpuAddress(),
         native: SharedBuffer(native),
         bytes: desc.bytes,
         kind: desc.kind,
@@ -968,6 +972,7 @@ pub(crate) fn place_buffer(
     }
     .ok_or(BridgeError::NativeRefused)?;
     Ok(BufferObject {
+        gpu_address: native.gpuAddress(),
         native: SharedBuffer(native),
         bytes: desc.bytes,
         kind: desc.kind,
@@ -1005,6 +1010,10 @@ pub(crate) fn place_texture(
     Ok(texture_object(texture, desc, true))
 }
 
+/// Fixed (structure): the bindings a pass poses at its start: the resources, the samplers, the
+/// push data (amendment 65 line 4 (c)).
+const PASS_BINDINGS: usize = 3;
+
 /// The table of resources the shaders read by index (§3.7, Metal 4: a buffer of identifiers),
 /// written by the boundary alone. Each case is written by the view that holds it, and holds the
 /// neutral resource of the kind of its view while empty: the identifier of the neutral texture
@@ -1013,6 +1022,8 @@ pub(crate) fn place_texture(
 pub(crate) struct BindTable {
     /// The cases, in memory the GPU reads and the processor writes.
     buffer: SharedBuffer,
+    /// Their address on the GPU, posed at the start of each pass (P138).
+    cases_address: u64,
     /// Whether a view holds each case.
     taken: Box<[AtomicBool]>,
     /// The cases whose view waits for its resource to be resident (P180): a stack without a lock,
@@ -1065,6 +1076,7 @@ impl BindTable {
         let neutral_buffer = new_neutral_buffer(device, neutral_buffer_bytes, limits)?;
         let table = Self {
             buffer: buffer.native,
+            cases_address: buffer.gpu_address,
             taken: (0..cases).map(|_| AtomicBool::new(false)).collect(),
             waiting: AtomicU32::new(NO_CASE),
             waiting_next: (0..cases).map(|_| AtomicU32::new(NO_CASE)).collect(),
@@ -1097,16 +1109,20 @@ impl BindTable {
         ]
     }
 
-    /// The buffer of the cases, whose address a pass of render or of compute poses at the binding
-    /// of the resources (§3.7, P138).
-    pub(crate) fn cases_buffer(&self) -> &ProtocolObject<dyn MTLBuffer> {
-        &self.buffer.0
-    }
-
-    /// The buffer posed at the binding of the samplers until the table of the samplers exists
-    /// (`docs/design/gpu.md` amendment 62 line 3 (c)): the neutral buffer, of zeros.
-    pub(crate) fn samplers_stand_in(&self) -> &ProtocolObject<dyn MTLBuffer> {
-        &self.neutral_buffer_object.0
+    /// What a pass of render or of compute binds at its start (§3.7, P138), the buffer and its
+    /// address: at the binding of the resources, the buffer of the cases; at the binding of the
+    /// samplers until the table of the samplers exists (`docs/design/gpu.md` amendment 62 line 3
+    /// (c)), and at the binding of the push data until a block is bound, the neutral buffer, of
+    /// zeros.
+    pub(crate) fn pass_bindings(
+        &self,
+    ) -> [(Binding, &ProtocolObject<dyn MTLBuffer>, u64); PASS_BINDINGS] {
+        let neutral = (&*self.neutral_buffer_object.0, self.neutral_buffer);
+        [
+            (Binding::Resources, &*self.buffer.0, self.cases_address),
+            (Binding::Samplers, neutral.0, neutral.1),
+            (Binding::Push, neutral.0, neutral.1),
+        ]
     }
 
     /// Takes the case `case` for a view (P15): refused past the table or if a view holds it.
@@ -1310,7 +1326,7 @@ pub(crate) fn new_view(
             let case = table.take(desc.case)?;
             (
                 case,
-                buffer.native.0.gpuAddress(),
+                buffer.gpu_address,
                 NativeObject::BufferView { case: desc.case },
             )
         }

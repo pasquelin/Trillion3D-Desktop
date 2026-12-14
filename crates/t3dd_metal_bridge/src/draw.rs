@@ -19,10 +19,10 @@
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTL4CommandBuffer, MTL4RenderCommandEncoder, MTL4RenderEncoderOptions, MTLBuffer,
-    MTLClearColor, MTLCommandBuffer, MTLCullMode, MTLLoadAction, MTLPrimitiveType,
-    MTLRenderCommandEncoder, MTLRenderPassColorAttachmentDescriptor,
-    MTLRenderPassColorAttachmentDescriptorArray, MTLRenderPassDepthAttachmentDescriptor,
-    MTLRenderStages, MTLScissorRect, MTLSize, MTLStoreAction, MTLTexture, MTLViewport, MTLWinding,
+    MTLCommandBuffer, MTLCullMode, MTLLoadAction, MTLPrimitiveType, MTLRenderCommandEncoder,
+    MTLRenderPassColorAttachmentDescriptor, MTLRenderPassColorAttachmentDescriptorArray,
+    MTLRenderPassDepthAttachmentDescriptor, MTLRenderStages, MTLScissorRect, MTLSize,
+    MTLStoreAction, MTLTexture, MTLViewport, MTLWinding,
 };
 
 use crate::BridgeError;
@@ -31,7 +31,7 @@ use crate::cut::PassStages;
 use crate::device::BridgeDevice;
 use crate::encode::{
     APPLE_COLOR_TARGETS_PER_PASS, BatchNative, ClearColor, NativeBatch, Parts, RenderEncoder,
-    as_buffer, as_texture,
+    as_buffer, as_texture, native_clear, range_inside, to_native,
 };
 use crate::memory::{BufferUsage, NativeObject, TextureFormat, TextureUsage};
 use crate::queue::ApiPath;
@@ -255,6 +255,20 @@ pub(crate) enum OpenWork {
     Compute(ComputeWork),
 }
 
+/// Runs `$body` with `$bound` the encoder of either path that `$encoder` holds (an
+/// `Option<RenderEncoder>` or an `Option<ComputeEncoder>`, named by `$kind`), for the messages
+/// both paths take alike; `gpu.invalid_description` without an encoder.
+macro_rules! on_either_encoder {
+    ($encoder:expr, $kind:ident, $bound:ident => $body:block) => {
+        match $encoder {
+            Some($kind::Metal4($bound)) => $body,
+            Some($kind::Metal3($bound)) => $body,
+            None => return Err(BridgeError::InvalidDescription),
+        }
+    };
+}
+pub(crate) use on_either_encoder;
+
 /// Whether the block bound fits the block of the pipeline (P45): refused past it.
 pub(crate) fn push_fits(bound: u32, block: u32) -> Result<(), BridgeError> {
     if bound <= block {
@@ -281,13 +295,12 @@ pub(crate) fn indirect_arguments<R>(
     if !buffer.usage.contains(BufferUsage::INDIRECT) {
         return Err(BridgeError::UsageMismatch);
     }
-    let end = offset.checked_add(bytes).ok_or(BridgeError::OutOfBounds)?;
-    if !offset.is_multiple_of(INDIRECT_ARGUMENTS_ALIGNMENT) || end > buffer.bytes {
+    range_inside(offset, bytes, buffer.bytes)?;
+    if !offset.is_multiple_of(INDIRECT_ARGUMENTS_ALIGNMENT) {
         return Err(BridgeError::OutOfBounds);
     }
-    let native: &ProtocolObject<dyn MTLBuffer> = &buffer.native.0;
-    let at = usize::try_from(offset).map_err(|_| BridgeError::OutOfBounds)?;
-    Ok(act(native, native.gpuAddress() + offset, at))
+    let at = to_native(offset)?;
+    Ok(act(&buffer.native.0, buffer.gpu_address + offset, at))
 }
 
 /// The color attachments and the depth attachment of the pass descriptor of `parts`.
@@ -318,14 +331,22 @@ fn color_attachment(
 /// Puts the pass descriptor of `parts` back as its clearing pass wants it, once `used` color
 /// attachments and the depth one were set for a pass of drawing: no texture held, the first
 /// attachment cleared and stored.
-fn reset_descriptor(parts: &Parts, used: usize) {
-    let (colors, depth) = descriptors(parts);
+fn reset_descriptor(
+    parts: &Parts,
+    colors: &MTLRenderPassColorAttachmentDescriptorArray,
+    depth: Option<&MTLRenderPassDepthAttachmentDescriptor>,
+    used: usize,
+) {
     for index in 0..used {
-        color_attachment(&colors, index).setTexture(None);
+        color_attachment(colors, index).setTexture(None);
     }
-    depth.setTexture(None);
+    if let Some(depth) = depth {
+        depth.setTexture(None);
+    }
     if used > 0 {
-        drop(crate::encode::clearing(color_attachment(&colors, 0)));
+        let first = parts.clearing_attachment();
+        first.setLoadAction(MTLLoadAction::Clear);
+        first.setStoreAction(MTLStoreAction::Store);
     }
 }
 
@@ -348,14 +369,8 @@ impl BatchNative {
         device: &BridgeDevice,
         options: MTL4RenderEncoderOptions,
     ) -> Result<(), BridgeError> {
-        let refused = self.refusal_injected();
-        let cut = self.take_cut(PassStages::RENDER);
-        let bind = device.bind_table();
-        let resources = bind.cases_buffer();
-        let samplers = bind.samplers_stand_in();
-        // Given to be released later: a pool where a command makes an encoder (P181).
-        let made = crate::autorelease::per_call(|| match &self.parts {
-            _ if refused => None,
+        let bindings = device.bind_table().pass_bindings();
+        let made = self.open_encoder(PassStages::RENDER, |parts, cut| match parts {
             Parts::Metal4 {
                 buffer,
                 pass,
@@ -367,11 +382,10 @@ impl BatchNative {
                     let written = cut.map_or(0, |cut| {
                         crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
                     });
-                    let table = &tables.render;
-                    pose(table, Binding::Resources, resources.gpuAddress());
-                    pose(table, Binding::Samplers, samplers.gpuAddress());
-                    pose(table, Binding::Push, samplers.gpuAddress());
-                    encoder.setArgumentTable_atStages(table, DRAWING_STAGES);
+                    for (binding, _, address) in bindings {
+                        pose(&tables.render, binding, address);
+                    }
+                    encoder.setArgumentTable_atStages(&tables.render, DRAWING_STAGES);
                     (RenderEncoder::Metal4(encoder), written)
                 }),
             Parts::Metal3 {
@@ -384,24 +398,14 @@ impl BatchNative {
                 .map(|encoder| {
                     let written =
                         cut.map_or(0, |_| crate::cut::metal3_render_consumes(&encoder, fence));
-                    for (binding, bound) in [
-                        (Binding::Resources, resources),
-                        (Binding::Samplers, samplers),
-                        (Binding::Push, samplers),
-                    ] {
+                    for (binding, bound, _) in bindings {
                         metal3_bind_render(&encoder, binding, bound, 0);
                     }
                     (RenderEncoder::Metal3(encoder), written)
                 }),
             // Never: a command is encoded only in an open batch.
             Parts::Metal3 { buffer: None, .. } => None,
-        });
-        let Some((made, written)) = made else {
-            self.put_back_cut(cut);
-            return Err(BridgeError::NativeRefused);
-        };
-        self.count_cut_messages(written);
-        self.pass_opened(cut.is_some());
+        })?;
         self.render = Some(made);
         Ok(())
     }
@@ -483,13 +487,7 @@ impl NativeBatch {
                 attachment.setTexture(Some(target));
                 attachment.setLoadAction(color.load.native());
                 attachment.setStoreAction(color.store.native());
-                let [red, green, blue, alpha] = color.clear;
-                attachment.setClearColor(MTLClearColor {
-                    red,
-                    green,
-                    blue,
-                    alpha,
-                });
+                attachment.setClearColor(native_clear(color.clear));
                 work.colors[index] = Some(texture.format);
             }
             if let Some(target) = &targets.depth {
@@ -511,7 +509,12 @@ impl NativeBatch {
             Ok(())
         };
         let made = set().and_then(|()| native.open_render(device, options));
-        reset_descriptor(&native.parts, used);
+        reset_descriptor(
+            &native.parts,
+            &colors,
+            targets.depth.is_some().then_some(&*depth),
+            used,
+        );
         made?;
         (work.width, work.height) = size.unwrap_or_default();
         native.work = OpenWork::Render(work);
@@ -555,17 +558,10 @@ impl NativeBatch {
             Some(_) => return Err(BridgeError::UsageMismatch),
             None => None,
         };
-        match &self.parts.native.render {
-            Some(RenderEncoder::Metal4(encoder)) => {
-                encoder.setRenderPipelineState(&posed.native);
-                encoder.setDepthStencilState(state);
-            }
-            Some(RenderEncoder::Metal3(encoder)) => {
-                encoder.setRenderPipelineState(&posed.native);
-                encoder.setDepthStencilState(state);
-            }
-            None => return Err(BridgeError::InvalidDescription),
-        }
+        on_either_encoder!(&self.parts.native.render, RenderEncoder, encoder => {
+            encoder.setRenderPipelineState(&posed.native);
+            encoder.setDepthStencilState(state);
+        });
         work.pipeline = Some(PosedRender {
             primitive: posed.primitive.native(),
             push_bytes: posed.push_bytes,
@@ -623,23 +619,13 @@ impl NativeBatch {
             FrontWinding::CounterClockwise => MTLWinding::CounterClockwise,
         };
         let [bias, slope, clamp] = raster.depth_bias;
-        match &self.parts.native.render {
-            Some(RenderEncoder::Metal4(encoder)) => {
-                encoder.setCullMode(cull);
-                encoder.setFrontFacingWinding(winding);
-                encoder.setViewport(viewport);
-                encoder.setScissorRect(scissor);
-                encoder.setDepthBias_slopeScale_clamp(bias, slope, clamp);
-            }
-            Some(RenderEncoder::Metal3(encoder)) => {
-                encoder.setCullMode(cull);
-                encoder.setFrontFacingWinding(winding);
-                encoder.setViewport(viewport);
-                encoder.setScissorRect(scissor);
-                encoder.setDepthBias_slopeScale_clamp(bias, slope, clamp);
-            }
-            None => return Err(BridgeError::InvalidDescription),
-        }
+        on_either_encoder!(&self.parts.native.render, RenderEncoder, encoder => {
+            encoder.setCullMode(cull);
+            encoder.setFrontFacingWinding(winding);
+            encoder.setViewport(viewport);
+            encoder.setScissorRect(scissor);
+            encoder.setDepthBias_slopeScale_clamp(bias, slope, clamp);
+        });
         Ok(())
     }
 
@@ -667,45 +653,47 @@ impl NativeBatch {
         if !buffer.usage.contains(BufferUsage::SHADER_READ) {
             return Err(BridgeError::UsageMismatch);
         }
-        let end = push
-            .offset
-            .checked_add(u64::from(push.bytes))
-            .ok_or(BridgeError::OutOfBounds)?;
+        range_inside(push.offset, u64::from(push.bytes), buffer.bytes)?;
         if push.bytes == 0
             || !push
                 .offset
                 .is_multiple_of(u64::from(upload_slice_alignment()))
-            || end > buffer.bytes
         {
             return Err(BridgeError::OutOfBounds);
         }
+        let offset = to_native(push.offset)?;
+        let address = buffer.gpu_address + push.offset;
         let native: &ProtocolObject<dyn MTLBuffer> = &buffer.native.0;
-        let offset = usize::try_from(push.offset).map_err(|_| BridgeError::OutOfBounds)?;
-        let address = native.gpuAddress() + push.offset;
         let batch = &mut self.parts.native;
-        match (&mut batch.work, &batch.parts) {
-            (OpenWork::Render(work), Parts::Metal4 { tables, .. }) => {
-                pose(&tables.render, Binding::Push, address);
-                work.push = push.bytes;
-            }
-            (OpenWork::Compute(work), Parts::Metal4 { tables, .. }) => {
-                pose(&tables.compute, Binding::Push, address);
-                work.push = push.bytes;
-            }
-            (OpenWork::Render(work), Parts::Metal3 { .. }) => {
-                if let Some(RenderEncoder::Metal3(encoder)) = &batch.render {
-                    metal3_bind_render(encoder, Binding::Push, native, offset);
+        let bound = match &mut batch.work {
+            OpenWork::Render(work) => {
+                match (&batch.parts, &batch.render) {
+                    (Parts::Metal4 { tables, .. }, _) => {
+                        pose(&tables.render, Binding::Push, address);
+                    }
+                    (_, Some(RenderEncoder::Metal3(encoder))) => {
+                        metal3_bind_render(encoder, Binding::Push, native, offset);
+                    }
+                    _ => {}
                 }
-                work.push = push.bytes;
+                &mut work.push
             }
-            (OpenWork::Compute(work), Parts::Metal3 { .. }) => {
-                if let Some(crate::compute::ComputeEncoder::Metal3(encoder)) = &batch.compute {
-                    crate::compute::metal3_bind(encoder, Binding::Push, native, offset);
+            OpenWork::Compute(work) => {
+                match (&batch.parts, &batch.compute) {
+                    (Parts::Metal4 { tables, .. }, _) => {
+                        pose(&tables.compute, Binding::Push, address);
+                    }
+                    (_, Some(crate::compute::ComputeEncoder::Metal3(encoder))) => {
+                        crate::compute::metal3_bind(encoder, Binding::Push, native, offset);
+                    }
+                    _ => {}
                 }
-                work.push = push.bytes;
+                &mut work.push
             }
-            (OpenWork::None, _) => return Err(BridgeError::InvalidDescription),
-        }
+            // Checked before the read above.
+            OpenWork::None => return Err(BridgeError::InvalidDescription),
+        };
+        *bound = push.bytes;
         Ok(())
     }
 
@@ -744,39 +732,24 @@ impl NativeBatch {
         }
         let (first, count) = (draw.first_vertex as usize, draw.vertex_count as usize);
         let (instances, base) = (draw.instance_count as usize, draw.first_instance as usize);
-        match &self.parts.native.render {
-            Some(RenderEncoder::Metal4(encoder)) => {
-                // SAFETY: P46 — no buffer of vertices nor of indices is bound: the shader reads its
-                // vertices from the tables (P47 is the caller's charge, what the card does); the
-                // counts and the first vertex and instance fit 32 bits (checked); P44 — a pipeline
-                // of this device, compatible with the pass, is posed; P45 — the block of push data
-                // bound is within the block of the pipeline (checked); P138 — the table of the
-                // pass is set; P68 — what the draw names was read live in the open guard.
-                unsafe {
-                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
-                        posed.primitive,
-                        first,
-                        count,
-                        instances,
-                        base,
-                    );
-                }
+        on_either_encoder!(&self.parts.native.render, RenderEncoder, encoder => {
+            // SAFETY: P46 — no buffer of vertices nor of indices is bound: the shader reads its
+            // vertices from the tables (P47 is the caller's charge, what the card does); the counts
+            // and the first vertex and instance fit 32 bits (checked); P44 — a pipeline of this
+            // device, compatible with the pass, is posed; P45 — the block of push data bound is
+            // within the block of the pipeline (checked); P138 — the table of the pass is set under
+            // Metal 4, the three buffers bound on the encoder under Metal 3; P68 — what the draw
+            // names was read live in the open guard.
+            unsafe {
+                encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                    posed.primitive,
+                    first,
+                    count,
+                    instances,
+                    base,
+                );
             }
-            Some(RenderEncoder::Metal3(encoder)) => {
-                // SAFETY: P46, P44, P45, P138, P68 — held as for the draw of Metal 4 just above, by
-                // the same checks, the three buffers bound on the encoder of Metal 3.
-                unsafe {
-                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
-                        posed.primitive,
-                        first,
-                        count,
-                        instances,
-                        base,
-                    );
-                }
-            }
-            None => return Err(BridgeError::InvalidDescription),
-        }
+        });
         Ok(())
     }
 
