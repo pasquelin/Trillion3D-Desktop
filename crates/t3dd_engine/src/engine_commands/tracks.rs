@@ -97,7 +97,7 @@ mod set {
     use super::codes::{TRACK_ASKS_FULL, TRACK_NAME_TAKEN, TRACK_RATE_OUT_OF_BOUNDS};
     use t3dd_base::{NameKey, Rate, TrackId};
     use t3dd_command::{
-        CommandError, ControlCtx, EventWords, ObserveCtx, Plan, codes as command_codes, published,
+        CommandError, ControlCtx, ObserveCtx, Plan, codes as command_codes, published,
     };
 
     /// The asks of the births a host with a conductor publishes, or the refusal that says the
@@ -271,12 +271,12 @@ mod set {
     /// The number of the birth `world.track.open` answered; the track born, or `u64::MAX` when
     /// it was refused; the head of the hash of the code of the refusal, 0 when born; then 0.
     #[event_topic(name = "world.track.opened")]
-    pub type Opened = EventWords;
+    pub type Opened;
 
     /// A removal asked by `world.track.close` ended.
     ///
     /// The track; 1 when it is removed, 0 when the removal was refused; the head of the hash of
     /// the code of the refusal, 0 when removed; then 0.
     #[event_topic(name = "world.track.closed")]
-    pub type Closed = EventWords;
+    pub type Closed;
 }

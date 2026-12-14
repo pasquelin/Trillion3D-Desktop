@@ -5,8 +5,7 @@
 //! its key in the registry, a file as the first bytes of the hash of its content; the client
 //! reads the rest by a command (`setting.get`, `setting.file.list`, `setting.fact.list`).
 
-use t3dd_command::{EVENT_PAYLOAD_WORDS, EventWords, TopicDecl};
-use t3dd_reflect::Reflected;
+use t3dd_command::{EventPayload, TopicDecl};
 
 use t3dd_base::TrackId;
 use t3dd_collections::ContentHash;
@@ -19,39 +18,31 @@ use crate::registry::types::{Cause, SettingChanged};
 use crate::source::FileLayer;
 use crate::value::SettingValue;
 
-/// The payload of every topic of the domain: its words, as the reader of events gives them;
-/// each topic says what they mean (`SettingChangedEvent::from_words` for `setting.changed`).
-const PAYLOAD: &t3dd_reflect::TypeDesc = <EventWords as Reflected>::TYPE_DESC;
-
 /// A setting changed its effective value: `{name, target?, source, cause, version,
 /// invocation, old?, new?}`, the former and the new value only for a scalar.
-pub static SETTING_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.changed",
-    summary: "A setting changed its effective value: its key, source, cause and version.",
-    payload: PAYLOAD,
-};
+pub static SETTING_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.changed",
+    "A setting changed its effective value: its key, source, cause and version.",
+);
 
 /// A value began or ended to wait for the reload of its target: `{name, target, state}`, the
 /// target being the context that waits, and the moment it waits for.
-pub static PENDING_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.pending.changed",
-    summary: "A value began or ended to wait for its target to reload.",
-    payload: PAYLOAD,
-};
+pub static PENDING_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.pending.changed",
+    "A value began or ended to wait for its target to reload.",
+);
 
 /// A file of settings was read again and swapped in: `{path, source, changed_count}`.
-pub static FILE_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.file.changed",
-    summary: "A file of settings was read again: its layer, its content and the settings changed.",
-    payload: PAYLOAD,
-};
+pub static FILE_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.file.changed",
+    "A file of settings was read again: its layer, its content and the settings changed.",
+);
 
 /// Facts of the machine changed: `{names}`, as the counts applied and waiting.
-pub static FACT_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.fact.changed",
-    summary: "Facts of the machine changed: how many applied, how many wait to settle.",
-    payload: PAYLOAD,
-};
+pub static FACT_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.fact.changed",
+    "Facts of the machine changed: how many applied, how many wait to settle.",
+);
 
 /// The topics of the domain, in the order the set of commands lists them.
 pub static TOPICS: &[&TopicDecl] = &[
@@ -60,9 +51,6 @@ pub static TOPICS: &[&TopicDecl] = &[
     &FILE_CHANGED,
     &FACT_CHANGED,
 ];
-
-/// The words of one event.
-pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];
 
 /// Fixed (format): where, in the first word of `setting.changed`, the cause lies, above the
 /// key of the setting (32 bits): a layout of the words, not a choice.
@@ -218,7 +206,7 @@ impl SettingChangedEvent {
 
 /// The words of `event`, with the word of its target (`EventTarget::word`), made once per
 /// target by the caller.
-pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Words {
+pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> EventPayload {
     let (old_tag, old) = scalar_word(event.old.as_ref());
     let (new_tag, new) = scalar_word(event.new.as_ref());
     let head = u64::from(event.key.0)
@@ -308,7 +296,7 @@ pub(crate) fn pending_words(
     (key, place): (SettingKey, u64),
     state: PendingState,
     target: ReloadTarget,
-) -> Words {
+) -> EventPayload {
     [
         u64::from(key.0),
         state.rank() as u64,
@@ -390,7 +378,7 @@ pub(crate) fn file_words(
     layer: FileLayer,
     content: Option<[u8; CONTENT_HEAD_BYTES]>,
     changed: u32,
-) -> Words {
+) -> EventPayload {
     [
         source_of(layer).rank() as u64,
         content.map_or(0, u64::from_le_bytes),
@@ -402,7 +390,7 @@ pub(crate) fn file_words(
 }
 
 /// The words of `setting.fact.changed`: the facts applied and those that wait to settle.
-pub(crate) fn fact_words(applied: u32, waiting: u32) -> Words {
+pub(crate) fn fact_words(applied: u32, waiting: u32) -> EventPayload {
     [u64::from(applied), u64::from(waiting), 0, 0, 0, 0]
 }
 

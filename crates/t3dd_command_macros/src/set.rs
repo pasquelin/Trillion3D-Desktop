@@ -2,7 +2,8 @@
 //! static declaration (`CommandDecl`), the erased entry and plan that call the typed
 //! functions, and a type that names the command (`TypedCommand`, its `CommandRef`, and
 //! `SystemSendable` or `PlayInput` when the declaration admits them); for each type alias
-//! marked `#[event_topic(…)]`, the static declaration of the topic; and the static list of
+//! marked `#[event_topic(…)]`, the static declaration of the topic, its payload
+//! `t3dd_command::EventWords` when the alias names no type; and the static list of
 //! the module, `SET`. Nothing is built at run time, nothing is looked up by name.
 //!
 //! What the tokens tell, the expansion checks at once, each refusal naming the command and
@@ -105,6 +106,45 @@ impl Mark {
     fn name(self) -> &'static str {
         word_of(Self::NAMES, self)
     }
+}
+
+/// A type alias written without its type, `type JobProgress;`: a topic whose payload is the
+/// words of an event, `t3dd_command::EventWords`, the payload of every topic but a few.
+struct WordsAlias {
+    attrs: Vec<Attribute>,
+    vis: syn::Visibility,
+    ident: Ident,
+}
+
+impl syn::parse::Parse for WordsAlias {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        let attrs = input.call(Attribute::parse_outer)?;
+        let vis = input.parse()?;
+        input.parse::<Token![type]>()?;
+        let ident = input.parse()?;
+        input.parse::<Token![;]>()?;
+        Ok(Self { attrs, vis, ident })
+    }
+}
+
+/// `item`, or, for a topic whose alias is written without its type (`type JobProgress;`,
+/// which the parser keeps as tokens), the same alias whose type is `t3dd_command::EventWords`.
+/// Any other item without a body, a topic or not, stays as it is, refused by the compiler.
+fn with_payload(item: Item) -> Item {
+    let Item::Verbatim(tokens) = &item else {
+        return item;
+    };
+    let Ok(WordsAlias { attrs, vis, ident }) = syn::parse2::<WordsAlias>(tokens.clone()) else {
+        return item;
+    };
+    if !attrs.iter().any(|attr| Mark::of(attr) == Some(Mark::Topic)) {
+        return item;
+    }
+    let c = command_crate();
+    Item::Type(syn::parse_quote_spanned! {ident.span()=>
+        #(#attrs)*
+        #vis type #ident = #c::EventWords;
+    })
 }
 
 /// The attributes of `item`, for the sorts of items a set reads the marks of.
@@ -442,7 +482,8 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
     let mut commands: Vec<(usize, Attribute)> = Vec::new();
     let mut plans: Vec<(String, usize)> = Vec::new();
     let mut topics: Vec<(usize, Attribute)> = Vec::new();
-    for mut item in items {
+    for item in items {
+        let mut item = with_payload(item);
         let rank = kept.len();
         let marks = match attrs_of(&mut item) {
             Some(attrs) => {
@@ -470,7 +511,8 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
                         format!("`#[{}]` marks a function of the set", mark.name())
                     }
                     Mark::Topic => "`#[event_topic]` marks a type alias of the payload of the \
-                                    topic: `pub type JobProgress = ProgressPayload;`"
+                                    topic: `pub type JobProgress;` for the words of an event, \
+                                    `pub type JobProgress = ProgressPayload;` for another type"
                         .to_owned(),
                 },
             ),

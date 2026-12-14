@@ -130,8 +130,12 @@
 //! ```text
 //! /// A job moved forward: its ratio and its stage.
 //! #[event_topic(name = "job.progress")]
-//! pub type JobProgress = ProgressPayload;
+//! pub type JobProgress;
 //! ```
+//!
+//! An alias written without its type carries the words of an event,
+//! `t3dd_command::EventWords`; an alias may name another type of payload,
+//! `pub type JobProgress = ProgressPayload;`.
 //!
 //! # `#[command_args]` and `#[command_result]`
 //!

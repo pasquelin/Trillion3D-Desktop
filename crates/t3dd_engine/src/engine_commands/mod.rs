@@ -307,8 +307,7 @@ mod set {
     use t3dd_alloc::FactOrigin;
     use t3dd_base::{RawHandle, TickIndex};
     use t3dd_command::{
-        CommandError, ControlCtx, EventWords, NoArgs, ObserveCtx, Plan, codes as command_codes,
-        published,
+        CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, codes as command_codes, published,
     };
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
@@ -869,7 +868,7 @@ mod set {
     /// 1 service), its place, the origin of the panic and the head of the hash of its message;
     /// then 0. The journal says it in clear, at the level `error`.
     #[event_topic(name = "engine.stopped_on_panic")]
-    pub type StoppedOnPanic = EventWords;
+    pub type StoppedOnPanic;
 }
 
 #[cfg(test)]

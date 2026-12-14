@@ -545,15 +545,16 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
     }
 }
 
+/// The commands and topics of the domain `module`.
+///
+/// The words of its events: the place of the module, its subject, then the words of the topic.
 #[t3dd_command::command_set]
 mod set {
     use core::fmt::Write as _;
 
     use t3dd_base::{HEX_DIGITS_PER_BYTE, ModuleName};
     use t3dd_command::codes::PERMISSION_DENIED;
-    use t3dd_command::{
-        CommandError, ControlCtx, EventWords, HandlerResult, NoArgs, ObserveCtx, Plan,
-    };
+    use t3dd_command::{CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan};
 
     use super::{SWITCH_ANSWER, board_of, invocation_of};
     use crate::codes::BLOCKED as MODULE_BLOCKED;
@@ -1302,9 +1303,6 @@ mod set {
         Ok(super::status_of(board_of(registry)?, registry))
     }
 
-    // The words of the events of the domain, payload `EventWords`: the place of the module, its
-    // subject, then the words of the topic.
-
     /// A module was installed and runs, or a switch-on of a module running ended.
     ///
     /// Its place, the head of the hash of its name, the number of the command that asked it
@@ -1313,7 +1311,7 @@ mod set {
     /// state did not change (a switch-on with nothing to do, a switch-off undone: it was
     /// running); then 0.
     #[event_topic(name = "module.started")]
-    pub type Started = EventWords;
+    pub type Started;
 
     /// A module stopped, or a switch-off of a module off ended.
     ///
@@ -1325,14 +1323,14 @@ mod set {
     /// `module.requirement_failed`, `module.start_cancelled`, the code of a failed switch-on),
     /// 0 for none.
     #[event_topic(name = "module.stopped")]
-    pub type Stopped = EventWords;
+    pub type Stopped;
 
     /// A module left something after its stop, which the host removed itself.
     ///
     /// Its place, the head of the hash of its name, the head of the hash of the kind
     /// (`resources`, `timer`, `thread_outlived_stop`) and the count.
     #[event_topic(name = "module.stop_left_over")]
-    pub type StopLeftOver = EventWords;
+    pub type StopLeftOver;
 
     /// A module waits, blocked: what it needs to run is missing; the journal says why.
     ///
@@ -1340,13 +1338,13 @@ mod set {
     /// journal names the module, the capability and the reason in clear, with the command
     /// that asked the module on.
     #[event_topic(name = "module.blocked")]
-    pub type Blocked = EventWords;
+    pub type Blocked;
 
     /// A module that waited blocked was prepared again: it is installed as any switch-on.
     ///
     /// Its place alone.
     #[event_topic(name = "module.unblocked")]
-    pub type Unblocked = EventWords;
+    pub type Unblocked;
 
     /// A switch-on of a module failed or was cancelled.
     ///
@@ -1356,7 +1354,7 @@ mod set {
     /// the hash of the code of the failure, and, for `module.blocked`, the head of the hash of
     /// the capability the module misses (0 otherwise); the reason is in the answer.
     #[event_topic(name = "module.start_failed")]
-    pub type StartFailed = EventWords;
+    pub type StartFailed;
 
     /// A switch-off of a module was undone by a switch-on, or refused by the host.
     ///
@@ -1366,5 +1364,5 @@ mod set {
     /// the head of the hash of its name, the number of the command that asked the switch-off and
     /// the head of the hash of its code.
     #[event_topic(name = "module.stop_cancelled")]
-    pub type StopCancelled = EventWords;
+    pub type StopCancelled;
 }

@@ -297,6 +297,34 @@ fn foundation_set_has_no_module() -> Result<(), String> {
 }
 
 #[test]
+fn a_topic_without_a_type_carries_the_words_of_an_event() -> Result<(), String> {
+    let code = written(
+        TokenStream::new(),
+        quote! {
+            mod commands {
+                /// A job moved forward.
+                #[event_topic(name = "job.progress")]
+                pub(crate) type JobProgress;
+
+                /// Not a topic: left to the compiler, which refuses it.
+                type Plain;
+            }
+        },
+    )?;
+    holds(&code, "type Plain ;")?;
+    lacks(&code, "type Plain =")?;
+    holds(
+        &code,
+        "# [doc = r\" A job moved forward.\"] pub (crate) type JobProgress = :: t3dd_command :: EventWords ;",
+    )?;
+    holds(
+        &code,
+        "pub (crate) static JOB_PROGRESS : :: t3dd_command :: TopicDecl = :: t3dd_command :: TopicDecl { name : \"job.progress\" , summary : \"A job moved forward.\" , payload : < JobProgress as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , }",
+    )?;
+    Ok(())
+}
+
+#[test]
 fn a_family_of_codes_is_written_as_its_path() -> Result<(), String> {
     let code = written(
         module(),

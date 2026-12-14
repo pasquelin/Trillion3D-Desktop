@@ -145,10 +145,10 @@ pub use context::{
 pub use decl::{
     Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
     ControlFn, Deprecation, DestroyFn, EditFn, Effect, Ending, EndingAnswer, EndingDecl, Entry,
-    EventWords, Example, ExternalFn, GateCheckFn, HandlerResult, JobFn, JobPriority, JobStep,
-    ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs, PlayFn, PlayInput,
-    PlayKind, PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand,
-    UndoKind, WhenModuleOff,
+    EventPayload, EventWords, Example, ExternalFn, GateCheckFn, HandlerResult, JobFn, JobPriority,
+    JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs, PlayFn,
+    PlayInput, PlayKind, PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl,
+    TypedCommand, UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants, KeyTaking, LocalSource, ReserveCounts};
 pub use envelope::{

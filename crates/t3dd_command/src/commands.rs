@@ -74,7 +74,7 @@ mod declared {
 
     use crate::codes;
     use crate::context::{ControlCtx, EditCtx, JobCtx, ObserveCtx, PersistCtx};
-    use crate::decl::{Applied, CommandDecl, EventWords, HandlerResult, JobStep, Plan};
+    use crate::decl::{Applied, CommandDecl, HandlerResult, JobStep, Plan};
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
     use crate::history::{OpenDocuments, UndoRequest, selective_blocked, unknown_document};
@@ -2754,65 +2754,65 @@ mod declared {
 
     /// A job moved forward: its ratio and its stage.
     #[event_topic(name = "job.progress")]
-    type JobProgress = EventWords;
+    type JobProgress;
 
     /// A job ended.
     #[event_topic(name = "job.finished")]
-    type JobFinished = EventWords;
+    type JobFinished;
 
     /// A job paused: it keeps its progress, and runs again at `job.resume`.
     #[event_topic(name = "job.paused")]
-    type JobPaused = EventWords;
+    type JobPaused;
 
     /// A paused job runs again, from the progress it kept.
     #[event_topic(name = "job.resumed")]
-    type JobResumed = EventWords;
+    type JobResumed;
 
     /// The history of a document changed.
     #[event_topic(name = "history.changed")]
-    type HistoryChanged = EventWords;
+    type HistoryChanged;
 
     /// Old steps left under the bound.
     #[event_topic(name = "history.trimmed")]
-    type HistoryTrimmed = EventWords;
+    type HistoryTrimmed;
 
     /// The catalogue changed: a reload.
     #[event_topic(name = "command.catalog_changed")]
-    type CatalogChanged = EventWords;
+    type CatalogChanged;
 
     /// A command was applied.
     #[event_topic(name = "command.applied")]
-    type CommandApplied = EventWords;
+    type CommandApplied;
 
     /// A command waits for a person.
     #[event_topic(name = "confirmation.requested")]
-    type ConfirmationRequested = EventWords;
+    type ConfirmationRequested;
 
     /// A confirmation was resolved, `{token, outcome}`: only 1 approves; 0 refused, 2 expired.
     ///
     /// Outcome 3: withdrawn by the end or the stop of the replay that made the request.
     #[event_topic(name = "confirmation.resolved")]
-    type ConfirmationResolved = EventWords;
+    type ConfirmationResolved;
 
     /// A gesture closed, and why.
     #[event_topic(name = "gesture.closed")]
-    type GestureClosed = EventWords;
+    type GestureClosed;
 
     /// An interrupted write was completed or rolled back.
     #[event_topic(name = "persist.write_resumed")]
-    type WriteResumed = EventWords;
+    type WriteResumed;
 
     /// A player entered a world.
     #[event_topic(name = "play.player.added")]
-    type PlayerAdded = EventWords;
+    type PlayerAdded;
 
     /// A player left a world.
     #[event_topic(name = "play.player.removed")]
-    type PlayerRemoved = EventWords;
+    type PlayerRemoved;
 
     /// Events were lost before they could be read.
     #[event_topic(name = "event.gap")]
-    type EventGap = EventWords;
+    type EventGap;
 
     /// Export the calls of this source as a script that replays them, or write it to a path.
     #[command(

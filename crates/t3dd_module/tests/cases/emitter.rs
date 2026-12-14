@@ -13,20 +13,16 @@ use super::common::{
 };
 use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_command::{
-    CommandSet, EVENT_PAYLOAD_WORDS, EventWords, InvocationId, Registry, RegistryBuilder, TopicDecl,
+    CommandSet, EVENT_PAYLOAD_WORDS, InvocationId, Registry, RegistryBuilder, TopicDecl,
 };
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
     ServiceContext, TopicEmitter, codes,
 };
-use t3dd_reflect::Reflected;
 
 /// The topic the emitting modules of the tests declare and emit.
-static PLUGGED: TopicDecl = TopicDecl {
-    name: "emits.plugged",
-    summary: "A device of the tests was plugged in.",
-    payload: <EventWords as Reflected>::TYPE_DESC,
-};
+static PLUGGED: TopicDecl =
+    TopicDecl::of_words("emits.plugged", "A device of the tests was plugged in.");
 
 /// The sets of commands of the emitting modules: one topic, no command.
 static EMITS_SET: CommandSet = CommandSet {
@@ -36,11 +32,10 @@ static EMITS_SET: CommandSet = CommandSet {
 };
 
 /// The topic of another module.
-static ELSEWHERE_PLUGGED: TopicDecl = TopicDecl {
-    name: "elsewhere.plugged",
-    summary: "A device of the tests was plugged in elsewhere.",
-    payload: <EventWords as Reflected>::TYPE_DESC,
-};
+static ELSEWHERE_PLUGGED: TopicDecl = TopicDecl::of_words(
+    "elsewhere.plugged",
+    "A device of the tests was plugged in elsewhere.",
+);
 
 /// The set of commands of the other module.
 static ELSEWHERE_SET: CommandSet = CommandSet {
