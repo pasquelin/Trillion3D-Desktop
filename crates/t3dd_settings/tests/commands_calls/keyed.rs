@@ -87,7 +87,7 @@ fn launch_lanes(
         project.platform_order = Some(vec![device]);
         let mut platform = ParsedSettingsFile::new(file_origin(
             FileLayer::Platform(device),
-            "settings/platforms/device.toml",
+            crate::host::settings_file!(platform "device"),
         ));
         for (name, max) in launch.device_max {
             let Lookup::Found { key, .. } = builder.decl_index().lookup(name) else {

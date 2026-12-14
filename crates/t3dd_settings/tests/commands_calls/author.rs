@@ -30,8 +30,8 @@ const ENGINE: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.ultr
 
 /// The files of the project besides its own.
 const FILES: &[(&str, &str)] = &[
-    ("settings/platforms/small.toml", SMALL),
-    ("settings/profiles/tier.toml", PROFILES),
+    (crate::host::settings_file!(platform "small"), SMALL),
+    (crate::host::settings_file!(profiles "tier"), PROFILES),
 ];
 
 /// A host with every kind of file the project ships.
@@ -268,8 +268,8 @@ fn each_file_is_checked_and_compared_as_its_source() -> Outcome {
     let mut host = shaped();
     for path in [
         crate::host::project_file_text(),
-        crate::host::platform_file_text("small"),
-        crate::host::profiles_file_text("tier"),
+        crate::host::file_text(crate::host::settings_file!(platform "small")),
+        crate::host::file_text(crate::host::settings_file!(profiles "tier")),
     ] {
         // Read as the source it feeds: its sections are those of its kind, its values those
         // its source admits.
@@ -348,7 +348,7 @@ fn a_profile_of_the_engine_is_replaced_whole() -> Outcome {
         r#"{"selector":"calls.tier","profile":"ultra","values":[{"name":"calls.quality","value":"7"}]}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let path = project_path("settings/profiles/calls.tier.toml");
+    let path = project_path(crate::host::settings_file!(profiles "calls.tier"));
     let text = host.file(&path).ok_or("the profile of the project")?;
     // Every value of the engine's profile, then the call's.
     assert!(text.contains("\"calls.detail\" = 5"), "{text}");
@@ -404,7 +404,7 @@ fn platforms_and_conditions_are_checked_before_writing() -> Outcome {
         &serde_json::json!({
             "selector": "calls.tier",
             "profile": "top",
-            "file": crate::host::platform_file_text("small"),
+            "file": crate::host::file_text(crate::host::settings_file!(platform "small")),
         })
         .to_string(),
     );
@@ -427,7 +427,7 @@ fn a_condition_reads_its_value_as_the_command_line() -> Outcome {
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
     let text = host
-        .file(&project_path("settings/platforms/small.toml"))
+        .file(&project_path(crate::host::settings_file!(platform "small")))
         .ok_or("the platform file")?;
     assert!(text.contains("os = \"14\""), "{text}");
     Ok(())
@@ -459,9 +459,9 @@ fn profiles_are_named_and_traced_to_their_file() -> Outcome {
         .find(|value| value.name == "calls.quality")
         .ok_or("the value inherited")?;
     assert!(
-        inherited
-            .origin
-            .starts_with(&crate::host::profiles_file_text("tier")),
+        inherited.origin.starts_with(&crate::host::file_text(
+            crate::host::settings_file!(profiles "tier")
+        )),
         "{inherited:?}"
     );
     Ok(())
@@ -569,7 +569,7 @@ fn a_refusal_of_a_freeze_names_its_own_file() -> Outcome {
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.title\" = \"ours\"\n\n[platforms]\norder = [\"small\"]\n",
         ),
         files: &[(
-            "settings/platforms/small.toml",
+            crate::host::settings_file!(platform "small"),
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.title\" = \"theirs\"\n",
         )],
         ..Start::default()
@@ -590,7 +590,8 @@ fn a_refusal_of_a_freeze_names_its_own_file() -> Outcome {
     assert!(
         refused
             .iter()
-            .all(|file| *file == crate::host::platform_file_text("small")),
+            .all(|file| *file
+                == crate::host::file_text(crate::host::settings_file!(platform "small"))),
         "{refused:?}"
     );
     Ok(())
@@ -602,7 +603,7 @@ fn a_fault_of_the_reading_is_no_refusal_of_a_value_written() -> Outcome {
     let mut host = Host::new(Start {
         project: Some("format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"small\"]\n"),
         files: &[(
-            "settings/platforms/small.toml",
+            crate::host::settings_file!(platform "small"),
             "format = \"t3dd.settings.v1\"\n\n[limits]\n\"calls.quality\" = { max = \"x\" }\n",
         )],
         ..Start::default()
@@ -630,7 +631,7 @@ fn a_write_of_the_same_text_says_the_faults_of_the_file() -> Outcome {
     let mut host = Host::new(Start {
         project: Some("format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"small\"]\n"),
         files: &[(
-            "settings/platforms/small.toml",
+            crate::host::settings_file!(platform "small"),
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 3\n\n[limits]\n\"calls.quality\" = { max = \"x\" }\n",
         )],
         ..Start::default()
@@ -667,7 +668,7 @@ fn each_fault_of_a_limit_names_its_setting() -> Outcome {
     let mut host = Host::new(Start {
         project: Some("format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"small\"]\n"),
         files: &[(
-            "settings/platforms/small.toml",
+            crate::host::settings_file!(platform "small"),
             "format = \"t3dd.settings.v1\"\n\n[limits]\n\"calls.quality\" = 5\n\"calls.detail\" = { max = \"auto\" }\n\"calls.count\" = { least = 1 }\n",
         )],
         ..Start::default()
@@ -906,7 +907,7 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
     );
     assert_eq!(create.status, Status::Done, "{create:?}");
     let text = host
-        .file(&project_path("settings/platforms/x.toml"))
+        .file(&project_path(crate::host::settings_file!(platform "x")))
         .ok_or("the file of the platform")?;
     assert!(
         text.starts_with(&format!("#:schema ../../{default}\n")),
@@ -1027,10 +1028,10 @@ const HERE: &str = "format = \"t3dd.settings.v1\"\n";
 const THERE: &str = "format = \"t3dd.settings.v1\"\n\n[match]\nos = \"nowhere\"\n";
 
 /// The file of the platform `here`.
-const HERE_FILE: &str = "settings/platforms/here.toml";
+const HERE_FILE: &str = crate::host::settings_file!(platform "here");
 
 /// The file of the platform `there`.
-const THERE_FILE: &str = "settings/platforms/there.toml";
+const THERE_FILE: &str = crate::host::settings_file!(platform "there");
 
 /// A host whose project orders the two platforms.
 fn two_platforms() -> Host {
@@ -1264,8 +1265,10 @@ fn a_text_that_cannot_be_read_is_found_at_its_place_its_message_alone() -> Outco
     if let Err(error) = host.storage.write(&project_path(PROJECT_FILE), &bytes) {
         return Err(format!("the file written: {error:?}").into());
     }
-    let file = format!("project:{PROJECT_FILE}");
-    let check = host.run("setting.file.check", &format!(r#"{{"path":"{file}"}}"#));
+    let check = host.run(
+        "setting.file.check",
+        &crate::host::path_args(&crate::host::project_file_text()),
+    );
     let findings = &check
         .result_as::<CheckResult>()
         .ok_or(format!("the findings: {check:?}"))?

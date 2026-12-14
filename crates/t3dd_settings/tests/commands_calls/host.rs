@@ -462,29 +462,36 @@ pub struct PickSettings {
 #[cfg(feature = "author-files")]
 pub use t3dd_settings::test_support::project_path;
 
-/// The file of the project, as `root:path`: how the commands name it.
+/// The relative path, in the project, of the platform file or the file of profiles `name`:
+/// `settings/platforms/<name>.toml` or `settings/profiles/<name>.toml`, joined at compile time.
+macro_rules! settings_file {
+    (platform $name:literal) => {
+        t3dd_base::joined_text!(
+            t3dd_settings::PLATFORMS_FOLDER,
+            "/",
+            $name,
+            t3dd_settings::AUTHOR_EXTENSION
+        )
+    };
+    (profiles $name:literal) => {
+        t3dd_base::joined_text!(
+            t3dd_settings::PROFILES_FOLDER,
+            "/",
+            $name,
+            t3dd_settings::AUTHOR_EXTENSION
+        )
+    };
+}
+pub(crate) use settings_file;
+
+/// The file `relative` of the project, as `root:path`: how the commands name it.
+pub fn file_text(relative: &str) -> String {
+    project_path(relative).to_text()
+}
+
+/// The file of the project, as `root:path`.
 pub fn project_file_text() -> String {
-    project_path(t3dd_settings::PROJECT_FILE).to_text()
-}
-
-/// The platform file `name` of the project, as `root:path`.
-pub fn platform_file_text(name: &str) -> String {
-    let relative = format!(
-        "{}/{name}{}",
-        t3dd_settings::PLATFORMS_FOLDER,
-        t3dd_settings::AUTHOR_EXTENSION
-    );
-    project_path(&relative).to_text()
-}
-
-/// The file of profiles `name` of the project, as `root:path`.
-pub fn profiles_file_text(name: &str) -> String {
-    let relative = format!(
-        "{}/{name}{}",
-        t3dd_settings::PROFILES_FOLDER,
-        t3dd_settings::AUTHOR_EXTENSION
-    );
-    project_path(&relative).to_text()
+    file_text(t3dd_settings::PROJECT_FILE)
 }
 
 /// The arguments of a command that names one file: `{"path": path}`.

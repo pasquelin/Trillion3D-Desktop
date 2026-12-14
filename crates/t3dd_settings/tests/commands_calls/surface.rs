@@ -481,15 +481,15 @@ fn a_path_too_long_is_refused_as_an_argument() {
     let relative = 4096 - "project:".len() - extension.len();
     let full = format!("project:{}{extension}", "a".repeat(relative));
     assert_eq!(full.len(), 4096);
-    let export = host.run("setting.export", &format!(r#"{{"path":"{full}"}}"#));
+    let export = host.run("setting.export", &crate::host::path_args(&full));
     assert_eq!(export.status, Status::Done, "{export:?}");
     let long = format!("project:{}{extension}", "a".repeat(relative + 1));
-    let export = host.run("setting.export", &format!(r#"{{"path":"{long}"}}"#));
+    let export = host.run("setting.export", &crate::host::path_args(&long));
     assert!(refused(&export), "{export:?}");
     // Within the bound in characters, beyond it in bytes: four bytes a character.
     let wide = format!("project:{}{extension}", "\u{1F600}".repeat(1100));
     assert!(wide.chars().count() < 4096 && wide.len() > 4096);
-    let export = host.run("setting.export", &format!(r#"{{"path":"{wide}"}}"#));
+    let export = host.run("setting.export", &crate::host::path_args(&wide));
     assert!(refused(&export), "{export:?}");
 }
 
@@ -509,7 +509,7 @@ fn a_schema_path_too_long_is_refused() {
     // Prepared at node S2, where the path is chosen: refused there, before any job starts.
     let generate = host.run(
         "setting.schema.generate",
-        &format!(r#"{{"path":"{relative}"}}"#),
+        &crate::host::path_args(&relative),
     );
     assert_eq!(generate.status, Status::Failed, "{generate:?}");
     assert_eq!(

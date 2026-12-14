@@ -7,7 +7,7 @@
 use t3dd_base::test_support::Outcome;
 use t3dd_command::Status;
 
-use crate::host::{Host, Start, profiles_file_text, project_file_text, project_path, value};
+use crate::host::{Host, Start, project_file_text, project_path, value};
 use crate::surface::plan_changes;
 use t3dd_settings::PROJECT_FILE;
 
@@ -200,7 +200,7 @@ fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
         plan.iter().any(|line| line
             == &format!(
                 "{}: a new table [profiles.calls_tier.top]",
-                profiles_file_text("calls.tier")
+                crate::host::file_text(crate::host::settings_file!(profiles "calls.tier"))
             )),
         "{plan:?}"
     );
@@ -216,9 +216,9 @@ const PROFILES_EARLY: &str =
 
 /// Two files of profiles that write `high`: `b` early (line 3), `a` late (line 6).
 const BY_NAME: &[(&str, &str)] = &[
-    ("settings/profiles/b.toml", PROFILES_EARLY),
+    (crate::host::settings_file!(profiles "b"), PROFILES_EARLY),
     (
-        "settings/profiles/a.toml",
+        crate::host::settings_file!(profiles "a"),
         "format = \"t3dd.settings.v1\"\n\n\n\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 4\n",
     ),
 ];
@@ -247,7 +247,7 @@ fn exists_findings(host: &mut Host) -> Result<Vec<String>, &'static str> {
 fn a_profile_written_in_two_files_is_kept_where_the_edit_writes() -> Outcome {
     let mut host = Host::new(Start {
         project: Some(PROJECT_LATE),
-        files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
+        files: &[(crate::host::settings_file!(profiles "tier"), PROFILES_EARLY)],
         ..Start::default()
     });
     let chosen = host.run("setting.set", r#"{"name":"calls.tier","value":"high"}"#);
@@ -260,14 +260,16 @@ fn a_profile_written_in_two_files_is_kept_where_the_edit_writes() -> Outcome {
     let said = exists_findings(&mut host)?;
     assert!(
         said.iter()
-            .any(|message| message.contains(&profiles_file_text("tier"))),
+            .any(|message| message.contains(&crate::host::file_text(
+                crate::host::settings_file!(profiles "tier")
+            ))),
         "{said:?}"
     );
     let set = host.run("setting.profile.set", SET_HIGH);
     assert_eq!(set.status, Status::Done, "{set:?}");
     assert_eq!(value(&mut host, "calls.quality")?, "7");
     let tier = host
-        .file(&project_path("settings/profiles/tier.toml"))
+        .file(&project_path(crate::host::settings_file!(profiles "tier")))
         .ok_or("the file of profiles")?;
     assert_eq!(tier, PROFILES_EARLY, "the other file untouched");
     // Two files of profiles: by name, whatever their lines.
@@ -287,7 +289,7 @@ fn a_profile_written_in_two_files_is_kept_where_the_edit_writes() -> Outcome {
     assert_eq!(set.status, Status::Done, "{set:?}");
     assert_eq!(value(&mut host, "calls.quality")?, "7");
     let a = host
-        .file(&project_path("settings/profiles/a.toml"))
+        .file(&project_path(crate::host::settings_file!(profiles "a")))
         .ok_or("a.toml")?;
     assert!(a.contains("\"calls.quality\" = 7"), "{a}");
     Ok(())
@@ -321,7 +323,7 @@ fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
     );
     let mut host = Host::new(Start {
         project: Some(PROJECT_LATE),
-        files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
+        files: &[(crate::host::settings_file!(profiles "tier"), PROFILES_EARLY)],
         ..Start::default()
     });
     let plan = plan_changes(&host.run_dry("setting.profile.remove", remove));
@@ -335,7 +337,7 @@ fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
             ),
             &format!(
                 "{}, line 3: the table of the profile high",
-                profiles_file_text("tier")
+                crate::host::file_text(crate::host::settings_file!(profiles "tier"))
             ),
         ],
         "{plan:?}"
@@ -402,7 +404,7 @@ fn a_profile_is_described_as_the_reader_keeps_it() -> Outcome {
     );
     let mut host = Host::new(Start {
         project: Some(PROJECT_LATE),
-        files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
+        files: &[(crate::host::settings_file!(profiles "tier"), PROFILES_EARLY)],
         ..Start::default()
     });
     let row = described(&mut host)?;
@@ -419,7 +421,10 @@ fn a_profile_is_described_as_the_reader_keeps_it() -> Outcome {
     let row = described(&mut host)?;
     assert_eq!(
         (row.file.as_str(), row.line),
-        (profiles_file_text("a").as_str(), 6),
+        (
+            crate::host::file_text(crate::host::settings_file!(profiles "a")).as_str(),
+            6
+        ),
         "{row:?}"
     );
     Ok(())
@@ -432,7 +437,7 @@ fn a_profile_is_described_as_the_reader_keeps_it() -> Outcome {
 fn a_profile_removed_leaves_no_writing_in_another_file() -> Outcome {
     let mut host = Host::new(Start {
         project: Some(PROJECT_LATE),
-        files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
+        files: &[(crate::host::settings_file!(profiles "tier"), PROFILES_EARLY)],
         ..Start::default()
     });
     let removed = host.run(
@@ -442,7 +447,7 @@ fn a_profile_removed_leaves_no_writing_in_another_file() -> Outcome {
     assert_eq!(removed.status, Status::Done, "{removed:?}");
     assert!(!project_text(&host)?.contains(".high]"));
     let tier = host
-        .file(&project_path("settings/profiles/tier.toml"))
+        .file(&project_path(crate::host::settings_file!(profiles "tier")))
         .ok_or("the file of profiles")?;
     assert!(!tier.contains(".high]"), "{tier}");
     let described = host.run(
@@ -607,7 +612,7 @@ const CHILD_IN_PROFILES: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.call
 fn each_value_of_a_profile_names_its_own_file() -> Outcome {
     let mut host = Host::new(Start {
         project: Some(PARENT_IN_PROJECT),
-        files: &[("settings/profiles/x.toml", CHILD_IN_PROFILES)],
+        files: &[(crate::host::settings_file!(profiles "x"), CHILD_IN_PROFILES)],
         ..Start::default()
     });
     let row = host
@@ -631,7 +636,13 @@ fn each_value_of_a_profile_names_its_own_file() -> Outcome {
     );
     assert_eq!(
         origin("calls.detail").as_deref(),
-        Some(format!("{}, line 5, column 1", profiles_file_text("x")).as_str()),
+        Some(
+            format!(
+                "{}, line 5, column 1",
+                crate::host::file_text(crate::host::settings_file!(profiles "x"))
+            )
+            .as_str()
+        ),
         "{row:?}"
     );
     Ok(())
