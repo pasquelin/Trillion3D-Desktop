@@ -580,8 +580,8 @@ pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
 
 /// The step of the rows of the copies of texels of `stage`, for rows of `row` bytes of texels of
 /// `texel` bytes: the least multiple of the texel and of the step of the rows of the device that
-/// holds a row.
-fn texel_rows_step(stage: &Stage<'_>, row: u64, texel: u64) -> u64 {
+/// holds a row; a step past 64 bits fails the case.
+fn texel_rows_step(stage: &Stage<'_>, row: u64, texel: u64) -> Result<u64, CaseFailure> {
     let rows = widen_limit(
         stage
             .device
@@ -590,8 +590,13 @@ fn texel_rows_step(stage: &Stage<'_>, row: u64, texel: u64) -> u64 {
             .limits
             .copy_row_pitch_align_bytes,
     );
-    row.next_multiple_of(least_common_multiple(texel, rows))
+    least_common_multiple(texel, rows)
+        .map(|step| row.next_multiple_of(step))
+        .ok_or(CaseFailure::because(STEP_PAST_64_BITS))
 }
+
+/// What fails a case whose step of rows or of offsets passes 64 bits.
+const STEP_PAST_64_BITS: &str = "a step of the copies fits 64 bits";
 
 /// The step of rows of `row` bytes on the step of the rows of a reading of `stage`
 /// (`GpuDevice::read_row_step`): the step of the slices of its upload ring and that of the rows
@@ -636,10 +641,12 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     let texel = COPIED_FORMAT.texel_bytes();
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * texel;
-    let pitch = texel_rows_step(stage, row, texel);
+    let pitch = texel_rows_step(stage, row, texel)?;
     let row_bytes = t3dd_base::noise::saturated_u32_of(pitch);
-    let from_step = least_common_multiple(widen_limit(limits.texture_to_buffer_align_bytes), texel);
-    let to_step = least_common_multiple(widen_limit(limits.buffer_to_texture_align_bytes), texel);
+    let from_step = least_common_multiple(widen_limit(limits.texture_to_buffer_align_bytes), texel)
+        .ok_or(CaseFailure::because(STEP_PAST_64_BITS))?;
+    let to_step = least_common_multiple(widen_limit(limits.buffer_to_texture_align_bytes), texel)
+        .ok_or(CaseFailure::because(STEP_PAST_64_BITS))?;
     let rows_bytes = u64::from(height) * pitch;
     // Where the copies from the texture write in the buffer read whole: at one texel, then two
     // places on the step, apart.

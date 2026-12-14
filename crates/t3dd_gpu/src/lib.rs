@@ -172,7 +172,7 @@ pub use settings::tape::{
 pub use settings::timing::GpuTimingSettings;
 pub use settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
-    GpuWatchSettings, MetalWatchMode, WatchOptions,
+    GpuWatchSettings, METAL_CLOSE_STEP_US_DEFAULT, MetalWatchMode, WatchOptions,
 };
 pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use surface::{DisplayLinkControl, GpuSurface, MainThreadToken, PresentTicket, SurfaceImage};

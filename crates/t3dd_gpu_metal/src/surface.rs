@@ -37,7 +37,7 @@ use t3dd_gpu::{
 use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, SurfaceShared, refusal};
-use crate::encode_base::pass_stages;
+use crate::encode_base::encoded_pass_kinds;
 use crate::table::{Found, Native, widen};
 
 /// Fixed (standard): the formats and colour spaces a layer of Metal is announced with: 8-bit BGRA
@@ -109,24 +109,19 @@ impl ClockGap {
         let layer = bridge::media_time();
         let engine = clock.now();
         Self {
-            origin: layer - seconds_of(engine),
+            origin: layer - t3dd_base::seconds_from_nanoseconds(engine.0),
         }
     }
 
     /// An instant of Core Animation on the clock of the engine; none before its origin.
     fn engine(self, seconds: f64) -> Nanos {
-        Nanos(bridge::nanoseconds(seconds - self.origin))
+        Nanos(t3dd_base::nanoseconds_from_seconds(seconds - self.origin))
     }
 
     /// An instant of the engine on the clock of Core Animation.
     fn layer(self, at: Nanos) -> f64 {
-        seconds_of(at) + self.origin
+        t3dd_base::seconds_from_nanoseconds(at.0) + self.origin
     }
-}
-
-/// An instant of the engine, in seconds.
-fn seconds_of(at: Nanos) -> f64 {
-    at.0 as f64 / t3dd_base::NS_PER_SECOND as f64
 }
 
 /// The cut a presentation on `copy` puts before its copy (`docs/design/gpu.md` amendment 17 line
@@ -136,8 +131,8 @@ fn seconds_of(at: Nanos) -> f64 {
 /// boundary covers.
 fn entry_cut(last_write: OutputLastWrite) -> Option<bridge::Cut> {
     let cut = bridge::Cut {
-        before: pass_stages(last_write.stages),
-        after: pass_stages(StageMask::COPY),
+        before: encoded_pass_kinds(last_write.stages),
+        after: encoded_pass_kinds(StageMask::COPY),
     };
     (!cut.before.is_empty()).then_some(cut)
 }

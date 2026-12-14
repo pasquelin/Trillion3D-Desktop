@@ -75,7 +75,7 @@
 //! # Whole numbers
 //!
 //! [`integer`] holds the arithmetic of whole numbers the crates share: the least common multiple
-//! of two sizes, on which an alignment that suits both is built.
+//! of two sizes, on which an alignment that suits both is built, checked or of two 32-bit steps.
 //!
 //! # Directions, triangles and double precision
 //!

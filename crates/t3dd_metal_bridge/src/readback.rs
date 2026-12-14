@@ -106,11 +106,7 @@ t3dd_base::define_choice_table!(pub(crate) ReadState {
     Borrowed,
     WritingDropped,
     Dropped
-} read);
-
-// Its word in a slot and the state a word holds (`None` for a word no state has): the one writing
-// of the passage between a closed choice and its word.
-t3dd_gpu_words::tape_word!(ReadState, read);
+} read word);
 
 /// One readback slot.
 #[derive(Debug)]
@@ -759,7 +755,7 @@ impl ReadbackSlots {
     ) -> Result<ReadOutcome<'_>, BridgeError> {
         let read = self.read(slot)?;
         let target = read.ring()?.0.slot(slot.index)?;
-        match ReadState::of_word(target.state.load(Ordering::Acquire)) {
+        match ReadState::from_word(target.state.load(Ordering::Acquire)) {
             Some(ReadState::Written) => {
                 if !target.writer_done(values) {
                     return Ok(ReadOutcome::NotYet);
@@ -796,7 +792,7 @@ impl ReadbackSlots {
         let target = ring.slot(slot.index)?;
         loop {
             let state = target.state.load(Ordering::Relaxed);
-            let to = match ReadState::of_word(state) {
+            let to = match ReadState::from_word(state) {
                 Some(ReadState::Writing) => ReadState::WritingDropped,
                 Some(ReadState::Written) => ReadState::Dropped,
                 Some(ReadState::Borrowed) => return Err(BridgeError::ReadbackInUse),

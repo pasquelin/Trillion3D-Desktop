@@ -181,3 +181,65 @@ t3dd_base::error_codes! {
     /// module, ask again once `module_device` gives another device.
     pub DEVICE_UNWATCHED = "gpu.device_unwatched";
 }
+
+// The codes a boundary gives that the layer does not declare (yet): each written once, here, and
+// outside `ALL` and `LIST`, so that the registry of the codes of the layer stays the one its
+// design declares (`docs/design/gpu.md` amendment 68 line 4). The realization turns each into a
+// refusal of the layer; `gpu-L5` and `metal-dessin` move theirs into the list above when they
+// declare them.
+
+t3dd_base::error_code!(
+    /// The process opened as many devices as a device tag of a boundary can tell apart.
+    pub DEVICE_OPENS_EXHAUSTED = "gpu.device_opens_exhausted"
+);
+t3dd_base::error_code!(
+    /// The readback slots of a boundary have no memory: of another device, or given back.
+    pub READBACK_UNAVAILABLE = "gpu.readback_unavailable"
+);
+t3dd_base::error_code!(
+    /// A view a shader writes, on memory the processor sees.
+    pub VIEW_NOT_ALLOWED = "gpu.view_not_allowed"
+);
+t3dd_base::error_code!(
+    /// A batch of a command pool is out, or its last one is not done on the GPU: a worker takes a
+    /// spare pool, without waiting.
+    pub POOL_BUSY = "gpu.pool_busy"
+);
+t3dd_base::error_code!(
+    /// The watcher of a boundary called from another thread than the one bound to it.
+    pub NOT_WATCH_THREAD = "gpu.not_watch_thread"
+);
+t3dd_base::error_code!(
+    /// A batch given back to another command pool than its own.
+    pub POOL_MISMATCH = "gpu.pool_mismatch"
+);
+t3dd_base::error_code!(
+    /// The row of the buttons of the system refused by the plan of the caller, a value to write
+    /// that is not finite, or a plan that keeps the buttons a call just made.
+    pub SURFACE_BUTTON_ROW_INVALID = "gpu.surface.button_row_invalid"
+);
+t3dd_base::error_code!(
+    /// An access declared to a submission not ordered after the last one of its resource.
+    pub CUT_MISSING = "gpu.cut_missing"
+);
+t3dd_base::error_code!(
+    /// A resource named by a command of a pass whose declaration does not hold it with a
+    /// compatible access.
+    pub ACCESS_UNDECLARED = "gpu.access_undeclared"
+);
+t3dd_base::error_code!(
+    /// The table of the records of the check of the declared accesses is full.
+    pub ACCESS_RECORDS_FULL = "gpu.access_records_full"
+);
+t3dd_base::error_code!(
+    /// Bytes or a table of shaders outside their seal.
+    pub ARTIFACT_UNSEALED = "gpu.artifact_unsealed"
+);
+t3dd_base::error_code!(
+    /// An artifact of shaders needs what the device does not carry.
+    pub ARTIFACT_NEEDS_UNSUPPORTED = "gpu.artifact_needs_unsupported"
+);
+t3dd_base::error_code!(
+    /// A stencil, or more than one sample per pixel, asked of a boundary that makes neither yet.
+    pub STENCIL_OR_SAMPLES_UNSUPPORTED = "gpu.stencil_or_samples_unsupported"
+);

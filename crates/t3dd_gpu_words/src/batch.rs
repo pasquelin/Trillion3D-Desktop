@@ -1,4 +1,5 @@
-//! What a native batch is for, said alike by the layer and by its boundaries.
+//! What a native batch is for, and the axes of a count of groups it dispatches, said alike by the
+//! layer and by its boundaries.
 
 /// What a native batch is for: an image, or a submission outside an image. The layer sets it
 /// before it encodes; a background batch opens in a background pool, and a boundary reports a
@@ -13,3 +14,7 @@ pub enum BatchKind {
     /// encoded off the image.
     Background,
 }
+
+/// The axes of a group of threads and of a count of groups: the three axes of space, the
+/// foundation's (`t3dd_math::AXES`).
+pub const GROUP_AXES: usize = t3dd_math::AXES;

@@ -10,7 +10,7 @@ use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration, Nanos, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
-use t3dd_math::integer::least_common_multiple;
+use t3dd_math::integer::steps_multiple;
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeTableReading,
@@ -42,7 +42,7 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::{CapabilityProfile, GpuCapabilities, widen_limit};
+use crate::model::capability::{CapabilityProfile, GpuCapabilities};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
@@ -121,9 +121,9 @@ pub(crate) fn device_with_uploads_on_texel_steps(
     options: &DeviceOptions,
 ) -> GpuDevice {
     let mut profile = texel_steps_profile(steps);
-    let upload = least_common_multiple(
-        widen_limit(profile.limits.upload_align_bytes),
-        widen_limit(profile.limits.buffer_to_texture_align_bytes),
+    let upload = steps_multiple(
+        profile.limits.upload_align_bytes.max(1),
+        profile.limits.buffer_to_texture_align_bytes.max(1),
     );
     profile.limits.upload_align_bytes = t3dd_base::noise::saturated_u32_of(upload);
     device_on(Box::new(reference_backend_on(profile)), options)

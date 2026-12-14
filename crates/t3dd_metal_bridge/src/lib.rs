@@ -141,7 +141,7 @@ pub use surface::{
     APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
     FinalCopy, FrameRateRange, HdrMetadata, LayerDesc, LayerExtent, LinkUpdate, MainThreadMarker,
     SurfaceColorSpace, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
-    media_time, nanoseconds,
+    media_time,
 };
 #[cfg(feature = "table-measure")]
 pub use table::take_table_time;
@@ -304,7 +304,7 @@ pub enum BridgeError {
     ArtifactNeedsUnsupported {
         /// The index of the artifact in its package.
         artifact: u32,
-        /// The capabilities missing, by their names ([`NeedSet::names`]).
+        /// The capabilities missing, by their paths ([`NeedSet::paths`]).
         missing: NeedSet,
     },
     /// A stencil, or more than one sample per pixel, asked while the boundary makes no format of
@@ -323,9 +323,9 @@ const BRIDGE_ERROR_MOST_BYTES: usize = 40;
 const _: () = assert!(size_of::<BridgeError>() <= BRIDGE_ERROR_MOST_BYTES);
 
 impl BridgeError {
-    /// The stable code of the refusal; constant. A code the layer declares is its declaration
-    /// itself (`t3dd_gpu_words::codes`), never a second text; the codes of the boundary alone are
-    /// written here, once, and turned into a refusal of the layer by the realization.
+    /// The stable code of the refusal; constant: each is a constant of `t3dd_gpu_words::codes`,
+    /// never a second text, those the layer declares and those of the boundary alone, which the
+    /// realization turns into a refusal of the layer.
     pub const fn code(self) -> &'static str {
         match self {
             Self::WrongDevice => codes::WRONG_DEVICE.as_str(),
@@ -334,11 +334,11 @@ impl BridgeError {
             Self::NotLive => codes::USE_AFTER_DESTROY.as_str(),
             Self::TableFull => codes::TABLE_FULL.as_str(),
             Self::ProcessorMemoryRefused { .. } => codes::PROCESSOR_MEMORY_REFUSED.as_str(),
-            Self::DeviceOpensExhausted => "gpu.device_opens_exhausted",
+            Self::DeviceOpensExhausted => codes::DEVICE_OPENS_EXHAUSTED.as_str(),
             Self::InvalidDescription => codes::INVALID_DESCRIPTION.as_str(),
             Self::ReadbackInUse => codes::READBACK_IN_USE.as_str(),
             Self::ReadbackNotRequested => codes::READBACK_NOT_REQUESTED.as_str(),
-            Self::ReadbackUnavailable => "gpu.readback_unavailable",
+            Self::ReadbackUnavailable => codes::READBACK_UNAVAILABLE.as_str(),
             Self::ReadbackAbandoned => codes::READBACK_ABANDONED.as_str(),
             Self::QueueBusy => codes::QUEUE_BUSY.as_str(),
             Self::UnknownQueue => codes::UNKNOWN_QUEUE.as_str(),
@@ -349,12 +349,12 @@ impl BridgeError {
             Self::NativeRefused => codes::NATIVE_REFUSED.as_str(),
             Self::OutOfBounds => codes::OUT_OF_BOUNDS.as_str(),
             Self::UsageMismatch => codes::USAGE_MISMATCH.as_str(),
-            Self::ViewNotAllowed => "gpu.view_not_allowed",
+            Self::ViewNotAllowed => codes::VIEW_NOT_ALLOWED.as_str(),
             Self::CaseTaken => codes::CASE_TAKEN.as_str(),
-            Self::PoolBusy => "gpu.pool_busy",
-            Self::NotWatchThread => "gpu.not_watch_thread",
+            Self::PoolBusy => codes::POOL_BUSY.as_str(),
+            Self::NotWatchThread => codes::NOT_WATCH_THREAD.as_str(),
             Self::NotResidentYet => codes::NOT_RESIDENT_YET.as_str(),
-            Self::PoolMismatch => "gpu.pool_mismatch",
+            Self::PoolMismatch => codes::POOL_MISMATCH.as_str(),
             Self::PoolExhausted => codes::POOL_EXHAUSTED.as_str(),
             Self::NotMainThread => codes::NOT_MAIN_THREAD.as_str(),
             Self::WindowKindUnsupported => codes::SURFACE_WINDOW_KIND_UNSUPPORTED.as_str(),
@@ -363,13 +363,13 @@ impl BridgeError {
             Self::LinkOutOfBounds => codes::SURFACE_LINK_OUT_OF_BOUNDS.as_str(),
             Self::SurfaceImageStale => codes::SURFACE_IMAGE_STALE.as_str(),
             Self::TargetTimeWithLink => codes::SURFACE_TARGET_TIME_WITH_LINK.as_str(),
-            Self::ButtonRowInvalid => "gpu.surface.button_row_invalid",
-            Self::CutMissing { .. } => "gpu.cut_missing",
-            Self::AccessUndeclared { .. } => "gpu.access_undeclared",
-            Self::AccessRecordsFull { .. } => "gpu.access_records_full",
-            Self::ArtifactUnsealed => "gpu.artifact_unsealed",
-            Self::ArtifactNeedsUnsupported { .. } => "gpu.artifact_needs_unsupported",
-            Self::StencilOrSamplesUnsupported => "gpu.stencil_or_samples_unsupported",
+            Self::ButtonRowInvalid => codes::SURFACE_BUTTON_ROW_INVALID.as_str(),
+            Self::CutMissing { .. } => codes::CUT_MISSING.as_str(),
+            Self::AccessUndeclared { .. } => codes::ACCESS_UNDECLARED.as_str(),
+            Self::AccessRecordsFull { .. } => codes::ACCESS_RECORDS_FULL.as_str(),
+            Self::ArtifactUnsealed => codes::ARTIFACT_UNSEALED.as_str(),
+            Self::ArtifactNeedsUnsupported { .. } => codes::ARTIFACT_NEEDS_UNSUPPORTED.as_str(),
+            Self::StencilOrSamplesUnsupported => codes::STENCIL_OR_SAMPLES_UNSUPPORTED.as_str(),
         }
     }
 }

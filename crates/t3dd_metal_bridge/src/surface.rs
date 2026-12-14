@@ -1311,7 +1311,7 @@ struct AcquireCounts {
 impl AcquireCounts {
     /// An acquisition that gave an image or not, after a wait of `waited` seconds.
     fn note(&mut self, given: bool, waited: f64) {
-        self.last_wait_ns = nanoseconds(waited);
+        self.last_wait_ns = t3dd_base::nanoseconds_from_seconds(waited);
         if !given {
             self.expired += 1;
         }
@@ -1337,19 +1337,6 @@ impl TurnReads {
     /// Whether `acquire` reads: only if no `link_update` read in its turn, which it ends.
     fn acquire_reads(&mut self) -> bool {
         !core::mem::replace(&mut self.read, false)
-    }
-}
-
-/// A time of the clock of Core Animation, in seconds, as whole nanoseconds: none if negative or not
-/// a number, the largest count past it (a conversion that saturates, named).
-pub fn nanoseconds(seconds: f64) -> u64 {
-    let counted = (seconds * t3dd_base::NS_PER_SECOND as f64).round();
-    if counted.is_nan() || counted <= 0.0 {
-        0
-    } else if counted >= u64::MAX as f64 {
-        u64::MAX
-    } else {
-        counted as u64
     }
 }
 

@@ -146,13 +146,14 @@ impl NeedSet {
         self.0 == 0
     }
 
-    /// The names of the capabilities of the set, in the order of the list.
-    pub fn names(self) -> impl Iterator<Item = &'static str> {
+    /// The paths of the capabilities of the set, in the order of the list: their names are the
+    /// paths' own (`PathId::name`).
+    pub fn paths(self) -> impl Iterator<Item = PathId> {
         KNOWN_NEEDS
             .iter()
             .enumerate()
             .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
-            .map(|(_, need)| need.path.name())
+            .map(|(_, need)| need.path)
     }
 
     /// The capabilities of this set that `carried` does not hold.
@@ -423,8 +424,8 @@ mod tests {
         let known = table_of(&[([1; HASH_BYTES], &["mesh_shader", "dxr"]), ([2; 32], &[])]);
         let read = read_table(&known).ok().unwrap_or_default();
         assert_eq!(read.len(), 2);
-        let names: Vec<_> = read[0].needs.names().collect();
-        assert_eq!(names, ["mesh_shader", "dxr"]);
+        let paths: Vec<_> = read[0].needs.paths().collect();
+        assert_eq!(paths, [PathId::MESH_SHADER, PathId::DXR]);
         assert!(read[1].needs.is_empty());
         let unknown = table_of(&[([1; HASH_BYTES], &["a_name_nobody_wrote"])]);
         assert_eq!(

@@ -25,13 +25,11 @@ use crate::draw::{
 use crate::encode::{NativeBatch, Parts, as_buffer};
 use crate::memory::NativeObject;
 use crate::table::NativeSlot;
+pub use t3dd_gpu_words::GROUP_AXES;
 
-/// Fixed (format): the bytes of the arguments of one indirect dispatch, three words of 32 bits (the
-/// groups along each axis; `MTLDispatchThreadgroupsIndirectArguments`).
-pub const DISPATCH_ARGUMENTS_BYTES: u64 = 3 * 4;
-
-/// Fixed (structure): the axes of a group of threads and of a grid of groups.
-pub const GROUP_AXES: usize = 3;
+/// The bytes of the arguments of one indirect dispatch: a word of 32 bits for the groups along
+/// each axis (`MTLDispatchThreadgroupsIndirectArguments`).
+pub const DISPATCH_ARGUMENTS_BYTES: u64 = (GROUP_AXES * size_of::<u32>()) as u64;
 
 /// The pass of compute open in a batch.
 #[derive(Debug)]
@@ -147,7 +145,7 @@ impl NativeBatch {
         native.declared.pass_opened();
         native.work = OpenWork::Compute(ComputeWork {
             pipeline: None,
-            push: crate::pipeline::PUSH_DATA_MOST_BYTES,
+            push: t3dd_gpu_words::PUSH_DATA_HIGHEST as u32,
         });
         Ok(())
     }

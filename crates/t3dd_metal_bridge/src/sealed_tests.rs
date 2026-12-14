@@ -632,8 +632,8 @@ fn artifact_needing_what_the_device_lacks_is_refused() {
         };
         assert_eq!(artifact, 0);
         assert_eq!(
-            missing.names().collect::<Vec<_>>(),
-            ["dxr"],
+            missing.paths().collect::<Vec<_>>(),
+            [t3dd_gpu_words::PathId::DXR],
             "{:?}",
             stage.api
         );
@@ -1025,7 +1025,7 @@ fn compute_cut_orders_every_pass_before_it() {
 }
 
 /// `push_data_past_its_block_is_refused` (P19, P45; A1 and B2 of the review, 4 and 17 of the second
-/// round): a pipeline whose block of push data passes `PUSH_DATA_MOST_BYTES` is refused at its
+/// round): a pipeline whose block of push data passes `PUSH_DATA_HIGHEST` is refused at its
 /// making (`gpu.invalid_description`); one whose block passes the neutral buffer of the device, of
 /// 64 bytes here, is made, and drawn without a block bound, the pass binding its own block of zeros
 /// (fault seen failing: the neutral buffer bound in its place, the pipeline refused); a block bound
@@ -1039,7 +1039,7 @@ fn compute_cut_orders_every_pass_before_it() {
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn push_data_past_its_block_is_refused() {
     for mut stage in stages() {
-        let past = crate::pipeline::PUSH_DATA_MOST_BYTES + 4;
+        let past = t3dd_gpu_words::PUSH_DATA_HIGHEST as u32 + 4;
         let made = stage.try_render_pipeline(&stage.shaders.triangle, "triangle", None, past);
         assert_eq!(
             made.err(),

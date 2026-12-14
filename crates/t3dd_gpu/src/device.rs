@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use t3dd_base::{DisplayKey, MonotonicClock};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
-use t3dd_math::integer::least_common_multiple;
+use t3dd_math::integer::{least_common_multiple, steps_multiple};
 
 use crate::backend::objects::NativeTableReading;
 use crate::backend::submit::ReadRingId;
@@ -256,9 +256,9 @@ impl GpuDevice {
     /// (`GpuLimits::copy_row_pitch_align_bytes`), each one at least.
     pub(crate) fn read_row_step(&self) -> u64 {
         let limits = &self.capabilities.profile().limits;
-        least_common_multiple(
-            widen_limit(limits.upload_align_bytes),
-            widen_limit(limits.copy_row_pitch_align_bytes),
+        steps_multiple(
+            limits.upload_align_bytes.max(1),
+            limits.copy_row_pitch_align_bytes.max(1),
         )
     }
 
@@ -300,7 +300,7 @@ impl GpuDevice {
                     .copy_row_pitch_align_bytes,
             ),
             texel,
-        );
+        )?;
         let packed = u64::from(width).checked_mul(texel)?;
         let pitch = packed.checked_next_multiple_of(step)?;
         let row_bytes = u32::try_from(pitch).ok()?;

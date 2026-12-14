@@ -129,7 +129,9 @@ const BUFFER_COPY_ALIGNMENT: u64 = 4;
 /// multiple of a copy between buffers and of the texels of every format of the model,
 /// computed, never written.
 const SIMULATED_UPLOAD_ALIGN: u32 = {
-    let align = TextureFormat::texel_multiple(BUFFER_COPY_ALIGNMENT);
+    let Some(align) = TextureFormat::texel_multiple(BUFFER_COPY_ALIGNMENT) else {
+        panic!("the alignment of a simulated slice fits 64 bits");
+    };
     assert!(align <= u32::MAX as u64);
     align as u32
 };

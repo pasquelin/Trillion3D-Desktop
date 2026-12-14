@@ -804,7 +804,7 @@ impl BridgeDevice {
     /// Judges `declared` (§3.9), before any native call of the submission made on the native queue
     /// `native` with the native waits `native_waits`: nothing for an entry that declares nothing,
     /// or without a table reserved. Refused, every record put back (`gpu.invalid_description`): a
-    /// queue past the four; a pass of a logical queue served by another native queue than the
+    /// pass of a logical queue served by another native queue than the
     /// batches'; an access of no stage or no access; a cut of no stage on a side; a wait declared
     /// without a native wait of the submission at that value or later, on the native queue of its
     /// logical queue. A resource of another device (`gpu.wrong_device`), a slot not of the live
@@ -1182,7 +1182,7 @@ mod tests {
     /// One pass of the logical queue `queue` declaring `accesses`, with `cuts` at its border.
     fn pass<'a>(queue: u8, accesses: &'a [AccessEntry], cuts: &'a [CutEntry]) -> PassEntry<'a> {
         PassEntry {
-            queue: queue_of(queue),
+            queue: QueueRole::from_rank(usize::from(queue)).must(),
             accesses,
             cuts,
         }
@@ -1218,7 +1218,7 @@ mod tests {
     /// The last access a write of `queue` at `value` is.
     fn writer(queue: u8, value: u64) -> LastAccess {
         LastAccess {
-            queue: queue_of(queue),
+            queue: QueueRole::from_rank(usize::from(queue)).must(),
             value,
             stages: WRITES,
             access: WRITTEN,
@@ -1229,7 +1229,7 @@ mod tests {
     /// The last access the reads of `queue` at `value` are.
     fn reader(queue: u8, value: u64) -> LastAccess {
         LastAccess {
-            queue: queue_of(queue),
+            queue: QueueRole::from_rank(usize::from(queue)).must(),
             value,
             stages: READS,
             access: AccessMask(0),

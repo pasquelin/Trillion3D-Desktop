@@ -427,7 +427,7 @@ const fn encoded_kinds(kinds: PassKinds) -> PassKinds {
 
 /// The sorts of the passes a mask of the layer names, through the sorts of passes that run them
 /// (`PassKinds::of_stages`, the table of the layer), those this realization encodes.
-pub(crate) const fn pass_stages(mask: StageMask) -> PassKinds {
+pub(crate) const fn encoded_pass_kinds(mask: StageMask) -> PassKinds {
     encoded_kinds(PassKinds::of_stages(mask))
 }
 
@@ -588,7 +588,7 @@ impl MetalDevice {
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
     ) -> Result<(), SkippedCommand> {
-        let from = match ReadKind::of_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)? {
+        let from = match ReadKind::from_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)? {
             ReadKind::Buffer => {
                 let (buffer, offset, bytes) = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let (buffer, shape) = self.buffer(handles, buffer)?;
@@ -605,7 +605,7 @@ impl MetalDevice {
             ReadKind::Texture => {
                 let (texture, place) = words.region().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let extent = [words.word(), words.word()];
-                let declared = TextureFormat::of_word(words.word());
+                let declared = TextureFormat::from_word(words.word());
                 let row_bytes = words.wide();
                 let named = self.texture(handles, texture)?;
                 // Every fault before a path blocked, in the order of the reference: the region
@@ -852,8 +852,8 @@ impl MetalDevice {
                 for cut in read_cuts(words) {
                     if let SyncCut::Stages { before, after, .. } = cut {
                         let cut = bridge::Cut {
-                            before: pass_stages(before),
-                            after: pass_stages(after),
+                            before: encoded_pass_kinds(before),
+                            after: encoded_pass_kinds(after),
                         };
                         // A side of compute or of builds alone orders nothing this lot encodes.
                         if cut.before.is_empty() || cut.after.is_empty() {
@@ -887,7 +887,7 @@ impl MetalDevice {
                 batch.copy_buffer(self.bridge(), &copy).map_err(skip)
             }
             Opcode::CopyTexture => {
-                match CopyKind::of_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)? {
+                match CopyKind::from_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)? {
                     CopyKind::BufferToTexture => self.copy_rows_in(handles, words, batch),
                     CopyKind::TextureToBuffer => self.copy_rows_out(handles, words, batch),
                     CopyKind::TextureToTexture => self.copy_between_textures(handles, words, batch),

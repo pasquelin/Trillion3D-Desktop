@@ -810,7 +810,7 @@ impl NativeBatch {
             width: 0,
             height: 0,
             pipeline: None,
-            push: crate::pipeline::PUSH_DATA_MOST_BYTES,
+            push: t3dd_gpu_words::PUSH_DATA_HIGHEST as u32,
             depth_read_only,
         };
         let mut used = 0;

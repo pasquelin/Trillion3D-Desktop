@@ -132,9 +132,7 @@ t3dd_base::define_choice_table!(TextureFormat {
     Rgba32Float,
     R32Float,
     Depth32Float
-} read byte);
-
-crate::tape_word!(pub TextureFormat, read pub);
+} read byte word);
 
 impl TextureFormat {
     /// The bytes of the largest texel of the formats.
@@ -154,15 +152,19 @@ impl TextureFormat {
     /// The least common multiple of `bytes` and of the bytes of a texel of every format: an
     /// offset that is a multiple of it suits a copy of `bytes`' alignment and a copy from a
     /// buffer to a texture of any format. No power of two is assumed; `bytes` is not zero. It is
-    /// `bytes` itself when the texel of every format divides `bytes`.
-    pub const fn texel_multiple(bytes: u64) -> u64 {
+    /// `bytes` itself when the texel of every format divides `bytes`. `None` when it passes 64
+    /// bits.
+    pub const fn texel_multiple(bytes: u64) -> Option<u64> {
         let mut multiple = bytes;
         let mut index = 0;
         while index < Self::ALL.len() {
-            multiple = least_common_multiple(multiple, Self::ALL[index].texel_bytes());
+            multiple = match least_common_multiple(multiple, Self::ALL[index].texel_bytes()) {
+                Some(next) => next,
+                None => return None,
+            };
             index += 1;
         }
-        multiple
+        Some(multiple)
     }
 
     /// The bytes of one texel.
@@ -215,9 +217,10 @@ mod tests {
 
     #[test]
     fn the_texel_multiple_suits_every_format() {
-        assert_eq!(TextureFormat::texel_multiple(12), 48);
-        assert_eq!(TextureFormat::texel_multiple(3), 48);
-        assert_eq!(TextureFormat::texel_multiple(16), 16);
+        assert_eq!(TextureFormat::texel_multiple(12), Some(48));
+        assert_eq!(TextureFormat::texel_multiple(3), Some(48));
+        assert_eq!(TextureFormat::texel_multiple(16), Some(16));
+        assert_eq!(TextureFormat::texel_multiple(u64::MAX), None);
         assert_eq!(TextureFormat::LARGEST_TEXEL, 16);
     }
 

@@ -6,7 +6,6 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::RawHandle;
-use t3dd_gpu_words::tape_word;
 pub use t3dd_gpu_words::{AccessMask, PassKinds, StageMask};
 
 use crate::binding::{SamplerId, ViewId};
@@ -70,7 +69,7 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             touches(PassKinds::COPY, bytes != 0)
         }
         Opcode::CopyTexture => {
-            let read = match CopyKind::of_word(words.word()) {
+            let read = match CopyKind::from_word(words.word()) {
                 Some(CopyKind::BufferToTexture) => {
                     words.texels().is_some() && words.region().is_some()
                 }
@@ -92,7 +91,7 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             for _ in 0..READ_BACK_CASE_WORDS {
                 words.word();
             }
-            let reads = match ReadKind::of_word(words.word()) {
+            let reads = match ReadKind::from_word(words.word()) {
                 Some(ReadKind::Buffer) => words.range().is_some_and(|(_, _, bytes)| bytes != 0),
                 Some(ReadKind::Texture) => {
                     words.region().is_some() && every_word_set(&mut words, EXTENT_AXES)
@@ -145,9 +144,7 @@ t3dd_base::define_choice_table!(pub(crate) Layout {
     CopySource,
     CopyDestination,
     Present
-} read);
-
-tape_word!(Layout, read);
+} read word);
 
 /// Levels and layers of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -237,9 +234,7 @@ t3dd_base::define_choice_table!(pub(crate) CutKind {
     Alias,
     Handoff,
     Discard
-} read);
-
-tape_word!(CutKind, read);
+} read word);
 
 /// Fixed (format): where the second field of a packed word of a cut starts.
 const SECOND_SHIFT: u32 = 8;
@@ -287,9 +282,7 @@ t3dd_base::define_choice_table!(pub(crate) ObjectKind {
     Heap,
     View,
     Sampler
-} read);
-
-tape_word!(ObjectKind, read);
+} read word);
 
 /// The kind of `object` as a word, and its handle.
 pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
@@ -305,7 +298,7 @@ pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
 
 /// The object of kind `kind` and handle `raw`.
 pub(crate) fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
-    let kind = ObjectKind::of_word(kind)?;
+    let kind = ObjectKind::from_word(kind)?;
     Some(match kind {
         ObjectKind::Buffer => DeviceObject::Buffer(BufferId::from_raw(raw)),
         ObjectKind::Texture => DeviceObject::Texture(TextureId::from_raw(raw)),
@@ -397,7 +390,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
 
 /// The next cut of `words`; `None` for words no cut was written as.
 fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
-    match CutKind::of_word(words.word())? {
+    match CutKind::from_word(words.word())? {
         CutKind::Stages => Some(SyncCut::Stages {
             before: StageMask(words.word()),
             after: StageMask(words.word()),
@@ -413,7 +406,7 @@ fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
                 layers: words.word(),
             };
             let layouts = words.word();
-            let layout = |shift: u32| Layout::of_word(layouts >> shift & FIELD_MASK);
+            let layout = |shift: u32| Layout::from_word(layouts >> shift & FIELD_MASK);
             Some(SyncCut::Layout {
                 texture: TextureId::from_raw(raw?),
                 range,
@@ -440,8 +433,8 @@ fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
             let raw = raw_of(words.word(), words.word());
             Some(SyncCut::Handoff {
                 object: object_of(packed & FIELD_MASK, raw?)?,
-                from: QueueRole::of_word(packed >> SECOND_SHIFT & FIELD_MASK)?,
-                to: QueueRole::of_word(packed >> THIRD_SHIFT & FIELD_MASK)?,
+                from: QueueRole::from_word(packed >> SECOND_SHIFT & FIELD_MASK)?,
+                to: QueueRole::from_word(packed >> THIRD_SHIFT & FIELD_MASK)?,
             })
         }
         CutKind::Discard => Some(SyncCut::Discard {

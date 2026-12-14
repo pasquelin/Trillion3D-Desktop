@@ -163,13 +163,18 @@ pub(crate) const METAL_CLOSE_STEP_US_LOWEST: u32 = 50;
 /// highest slice of the watcher.
 pub(crate) const METAL_CLOSE_STEP_US_HIGHEST: u32 = 100_000;
 
-/// `gpu.device.metal_close_step_us`: the value of `gpu.watch.metal_slice_us`, its default while
-/// the view does not read it.
+/// The default of `gpu.device.metal_close_step_us` where no value of `gpu.watch.metal_slice_us`
+/// is read: the default of the slice. Public: a device opened without the settings (the editor's
+/// own) takes it.
+pub const METAL_CLOSE_STEP_US_DEFAULT: u32 = GpuWatchSettings::METAL_SLICE_US_DEFAULT;
+
+/// `gpu.device.metal_close_step_us`: the value of `gpu.watch.metal_slice_us`, its default
+/// ([`METAL_CLOSE_STEP_US_DEFAULT`]) while the view does not read it.
 fn metal_close_step_rule(view: &FactView<'_>) -> SettingValue {
     let slice_us = setting_or(
         view,
         GpuWatchSettings::METAL_SLICE_US_NAME,
-        GpuWatchSettings::METAL_SLICE_US_DEFAULT,
+        METAL_CLOSE_STEP_US_DEFAULT,
     );
     SettingValue::Unsigned(u64::from(slice_us))
 }

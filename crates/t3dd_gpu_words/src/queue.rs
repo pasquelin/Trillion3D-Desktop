@@ -19,9 +19,7 @@ t3dd_base::define_choice_table!(QueueRole {
     Compute,
     Copy,
     Background
-} read byte);
-
-crate::tape_word!(pub QueueRole, read pub);
+} read byte word);
 
 impl QueueRole {
     /// Fixed (structure): the logical queues of the model.
