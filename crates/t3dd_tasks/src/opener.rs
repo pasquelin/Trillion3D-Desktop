@@ -80,18 +80,6 @@ impl TaskOpener {
         self.shared.upgrade().ok_or(TaskError::Stopping)
     }
 
-    /// The shared state, while the scheduler lives and its stop is not written: what
-    /// `retime_timer` asks. The stop never waits for the threads of its workers to end, which
-    /// still hold the shared state an instant after it returns, nor for a handle of a lane or of
-    /// a thread: the count of the state alone says nothing of the stop. A call that races the
-    /// write of the stop may still see the scheduler running. One atomic load more than the
-    /// upgrade, off the frame.
-    fn running(&self) -> Option<Arc<Shared>> {
-        self.shared
-            .upgrade()
-            .filter(|shared| !shared.stopping.load(Ordering::Acquire))
-    }
-
     /// Starts `job`, a job in steps of the engine, as `JobSpawner::spawn_job` — the same
     /// function: the same errors, the same sense (`ordonnanceur.md` amendment 70 point 2). The
     /// way `ModuleOpener` posts a work of the background in the name of a module.
@@ -207,7 +195,7 @@ impl TaskOpener {
     /// frame: one walk of the list of the threads, under its lock; 0 once the shared state is
     /// gone.
     pub fn threads_alive(&self, module: ModuleName, before_instance: u32) -> u32 {
-        // The upgrade alone, not `running`: the stop of the scheduler neither asks nor waits for
+        // The upgrade alone, not the stop: the stop of the scheduler neither asks nor waits for
         // a dedicated thread, which runs on after it; a 0 read while one still runs would be
         // false.
         self.shared.upgrade().map_or(0, |shared| {
@@ -242,7 +230,7 @@ impl TaskOpener {
     /// Disarms a timer, as `Scheduler::disarm_timer`: after the return no departure begins; one
     /// that runs ends. Whether it was armed; false once the scheduler is gone.
     pub fn disarm_timer(&self, timer: TimerHandle) -> bool {
-        // The upgrade alone, not `running`: a round of the timers begun before the stop is not
+        // The upgrade alone, not the stop: a round of the timers begun before the stop is not
         // cut by it, so a timer left armed could still depart after a disarm that refused; the
         // table outlives the stop, and a disarm there is safe.
         self.shared
@@ -252,9 +240,14 @@ impl TaskOpener {
 
     /// Changes the period of a timer, from its next due on, as `Scheduler::retime_timer`.
     /// Whether it is armed; a period of zero is refused; false once the scheduler is gone — its
-    /// stop written.
+    /// stop written. The stop never waits for the threads of its workers to end, which still
+    /// hold the shared state an instant after it returns: the count of the state alone says
+    /// nothing of the stop, so the stop is read too — one atomic load, off the frame. A call that
+    /// races the write of the stop may still see the scheduler running.
     pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
-        self.running()
+        self.shared
+            .upgrade()
+            .filter(|shared| !shared.stopping.load(Ordering::Acquire))
             .is_some_and(|shared| crate::timer::retime_timer(&shared, timer, period, None))
     }
 
@@ -278,7 +271,7 @@ impl TaskOpener {
     /// the threads, under the lock of their list; no allocation while `report.still_running`
     /// has room.
     pub fn close_owned(&self, owner: TaskOwner, report: &mut OwnedReport) {
-        // The upgrade alone, not `running`: a life may end after the stop of the scheduler —
+        // The upgrade alone, not the stop: a life may end after the stop of the scheduler —
         // a host stopped after the scheduler —, and its threads, which the stop neither asks
         // nor waits for, are asked and watched as before it; nothing else ends them.
         let Some(shared) = self.shared.upgrade() else {
