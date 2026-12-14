@@ -209,7 +209,7 @@ pub(crate) fn consumer_list(board: &OutputBoard, output: Option<OutputId>) -> Co
         consumer_panics: desk.panics(),
         waiting: desk
             .waiting_leases()
-            .into_iter()
+            .filter(|lease| output.is_none_or(|output| output.to_raw() == lease.output))
             .map(|lease| {
                 let (state, consumer, code) = match lease.state {
                     CaseView::Waiting => ("waiting", None, None),

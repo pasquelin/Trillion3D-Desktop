@@ -1356,3 +1356,48 @@ fn the_list_says_each_lease_that_waits() {
         );
     });
 }
+
+/// A reserve made for more slots an image takes than there may be tracks
+/// (`frame.tracks.limit`) is refused at the inscription: an image takes one slot of each track
+/// at most.
+#[test]
+fn a_reserve_past_the_tracks_limit_is_refused() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let limit = u32::try_from(FrameSettings::default().tracks_limit).unwrap_or(u32::MAX);
+        let mut past = deposit(
+            &rig,
+            output,
+            generation,
+            Shape {
+                slots: limit.saturating_add(1),
+                images: 1,
+                ..Shape::of("scene")
+            },
+        );
+        rig.settle(start);
+        assert_eq!(
+            past.lease.state(),
+            ConsumerState::Refused(t3dd_frame::publish::codes::CONSUMERS_FULL)
+        );
+        let _within = inscribe(
+            &mut rig,
+            output,
+            generation,
+            Shape {
+                slots: limit,
+                images: 1,
+                ..Shape::of("scene")
+            },
+            start,
+        );
+    });
+}

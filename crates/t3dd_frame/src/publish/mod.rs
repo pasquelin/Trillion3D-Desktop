@@ -29,8 +29,8 @@ mod settings_copy;
 
 pub use channel::{ChannelRank, PublishChannel, SlotChannels};
 pub use consumer::{
-    CONSUMER_RESERVE_PACKAGES_MOST, ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks,
-    ConsumerWants, FeedReport, SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
+    ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
+    SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
 pub(crate) use consumer::{FeedEntry, Package, Taking};
 pub(crate) use lanes::TrimShare;

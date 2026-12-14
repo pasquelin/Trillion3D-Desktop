@@ -236,9 +236,7 @@ thread of the loop: the `Drop` of a stage must wait for nothing.
   in flight: deposited, and whose answer the module has not read yet. It never bounds the stages
   alive: a lease read gives its place back at once, so a module that keeps a thousand windows
   holds none. Past the bound, `add_stage` gives the request back whole, counted; the module asks
-  again at its next point of service. It is read when the loop is made. **Not in effect yet**:
-  the host makes the board with its declared value until the lot `hote-tableau-sorties` gives
-  it this setting.
+  again at its next point of service. Not in effect yet: the board keeps the declared value.
 - **Places and generations.** A stage takes a place among 65 536. A place left by a stage removed
   is taken again by the next stage added (whose bound of activity is the same), its generation one
   higher: an old lease, or an activity taken on the stage before, never touches the stage that
@@ -341,8 +339,8 @@ allocating, and without copying a single record.
   during an image; the lease it gets back (`ConsumerLease`) says `Added`, or `Refused` with a
   code. When the queue of requests is full (`frame.consumers.requests_max`, 16 by default), or
   the loop closed, the consumer comes back whole: ask again at the next point of service.
-  **Not in effect yet**: `frame.consumers.requests_max` and `frame.channels.max` keep their
-  declared values until the lot `hote-tableau-sorties` gives them to the board.
+  Not in effect yet for `frame.consumers.requests_max` and `frame.channels.max`: the board keeps
+  the declared value.
 - **What it receives.** Once per image of its stage, even when the image takes no slot (the
   instant shown and the channel presented late change at each image): the number of the image,
   the instant shown, the channel presented late, and the slots taken — for each, its track and
@@ -386,7 +384,8 @@ allocating, and without copying a single record.
   changes, so that a consumer skips rewriting it otherwise. The stage fills it through a bounded
   filler: a record past its reserve is refused, lost for this image and counted; the count is
   said when the image is home (`frame.late_overflow`), and the reserve grows before the next
-  image. Nothing grows in the image.
+  image, never past 65 536 records, the highest value of `frame.consumers.late_reserve`: there,
+  what overflows stays refused and counted. Nothing grows in the image.
 - **Leaving.** Dropping the lease takes the consumer out between two cycles, once the image of
   its stage is home; the consumer falls on the loop's thread, waiting for nothing. The stop of a
   module, its panic and a host dropped without a stop all drop the lease. A stage removed takes
@@ -403,7 +402,7 @@ type of its values give a rank. The same name and type give the same rank again,
 starts again finds its channels; the same name with another type is refused
 (`frame.channel_type_mismatch`); past `frame.channels.max` ranks (64 by default), a channel is
 refused (`frame.channels_full`). A system of a module that writes a channel at each step, and
-the values of the last step in `frame.channel.list`, come with the lot `frame-canaux-modules`.
+the values of the last step in `frame.channel.list`, are not written yet.
 
 | Command | What it tells |
 |---------|---------------|
@@ -620,6 +619,6 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.board_of_another_wait` | the board of the outputs given to the loop was made with the wake of another wait: its requests would never wake the loop |
 | `frame.board_served` | the board of the outputs given to the loop was served by another loop already: a board serves one loop, its requests closed with it; make one board per loop |
 | `frame.consumer_conflict` | a consumer of another key already takes the same lanes on a track the consumer follows, or the same channel; or a consumer of its own key takes other lanes or other channels (a key takes the same on every stage): the inscription is refused, and the journal names the key. A consumer whose lease dropped holds nothing any more |
-| `frame.consumers_full` | the stage holds `frame.consumers.max_per_stage` consumers already, or every place of a consumer is held: the inscription is refused |
+| `frame.consumers_full` | the stage holds `frame.consumers.max_per_stage` consumers already, every place of a consumer is held, or the reserve is made for more slots an image takes than `frame.tracks.limit` or more images in flight than a reserve holds (64): the inscription is refused |
 | `frame.channels_full` | every rank of the registry of the channels is taken (`frame.channels.max`), or a consumer wants more channels than `frame.consumers.max_channels`, or a channel its reserve was not made for |
 | `frame.channel_type_mismatch` | a channel declared again under its name with another type, or the lanes a consumer gives for a channel not of the type it is declared with, or a reserve made for other channels than the consumer wants (the order does not count) |

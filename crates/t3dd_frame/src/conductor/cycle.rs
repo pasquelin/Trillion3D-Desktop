@@ -2847,6 +2847,7 @@ impl FrameConductor {
         let stage_of = StageOfRequest {
             input,
             registry: board.channels(),
+            tracks_limit: self.settings.tracks_limit,
             steps,
             settings,
         };
@@ -5166,7 +5167,9 @@ impl FrameConductor {
                     crate::commands::LATE_OVERFLOW.name,
                     [place, input.image.0, u64::from(over), 0, 0, 0],
                 );
-                self.consumer_news = true;
+                // Grown between two cycles, below the highest bound of the reserve only: at it,
+                // the records refused are counted and said, and nothing more is asked.
+                self.consumer_news |= input.late.can_grow();
             }
         }
         // Requests of consumers, or leases dropped, waited for this image.

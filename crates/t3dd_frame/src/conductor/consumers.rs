@@ -153,17 +153,18 @@ impl ConsumerDesk {
     /// The consumers of a board whose requests are `requests`, under `settings`, its queue
     /// reserved now for `frame.consumers.requests_max` requests. Off the frame.
     pub(crate) fn new(requests: Arc<ImageRequests>, settings: FrameConsumerSettings) -> Self {
+        let desk = RequestDesk::new(settings.requests_max);
+        // One word per case of the desk, as many as it holds.
+        let named = (0..desk.case_count()).map(|_| AtomicU64::new(0)).collect();
         Self {
-            desk: RequestDesk::new(settings.requests_max),
+            desk,
             requests,
             places: core::array::from_fn(|_| OnceLock::new()),
             made: AtomicUsize::new(0),
             leaving: AtomicBool::new(false),
             thrown: AtomicU64::new(0),
             panics: AtomicU64::new(0),
-            named: (0..room(settings.requests_max).max(1))
-                .map(|_| AtomicU64::new(0))
-                .collect(),
+            named,
             settings,
         }
     }
@@ -181,22 +182,19 @@ impl ConsumerDesk {
 
     /// Each request of inscription whose answer is not read yet, in the order of the cases: its
     /// case, the stage it names and what its case holds. Off the image.
-    pub(crate) fn waiting_leases(&self) -> Vec<WaitingLease> {
-        self.desk
-            .taken_cases()
-            .map(|(case, state)| {
-                let named = self
-                    .named
-                    .get(usize::from(case))
-                    .map_or(0, |word| word.load(Ordering::Relaxed));
-                WaitingLease {
-                    case,
-                    output: u16::try_from(named >> u32::BITS).unwrap_or(u16::MAX),
-                    generation: u32::try_from(named & u64::from(u32::MAX)).unwrap_or(u32::MAX),
-                    state,
-                }
-            })
-            .collect()
+    pub(crate) fn waiting_leases(&self) -> impl Iterator<Item = WaitingLease> + '_ {
+        self.desk.taken_cases().map(|(case, state)| {
+            let named = self
+                .named
+                .get(usize::from(case))
+                .map_or(0, |word| word.load(Ordering::Relaxed));
+            WaitingLease {
+                case,
+                output: u16::try_from(named >> u32::BITS).unwrap_or(u16::MAX),
+                generation: u32::try_from(named & u64::from(u32::MAX)).unwrap_or(u32::MAX),
+                state,
+            }
+        })
     }
 
     /// The place `place`, when it is made.
@@ -734,12 +732,24 @@ impl LateChannel {
         self.over
     }
 
-    /// Grows the reserve by `more` records, both buffers made again at it, empty: at the point of
+    /// Whether its reserve may still grow: below the highest bound of
+    /// `frame.consumers.late_reserve`. At it, the records past the reserve are refused and
+    /// counted, image after image, and nothing grows.
+    #[inline]
+    pub(crate) fn can_grow(&self) -> bool {
+        self.reserved < LATE_RESERVE_MOST
+    }
+
+    /// Grows the reserve by `more` records, never past the highest bound of
+    /// `frame.consumers.late_reserve`, both buffers made again at it, empty: at the point of
     /// service of its stage after it overflowed, off the image. The version moves, the records of
     /// the image before being gone from the comparison: one rewrite more of what the consumers
-    /// keep of it, once.
+    /// keep of it, once. At that bound, nothing is made again.
     pub(crate) fn grow(&mut self, more: usize) {
-        self.reserved = self.reserved.saturating_add(more);
+        if !self.can_grow() {
+            return;
+        }
+        self.reserved = self.reserved.saturating_add(more).min(LATE_RESERVE_MOST);
         let account = self.records.account();
         self.records = FrameBuffer::new(account, self.reserved);
         self.shown = FrameBuffer::new(account, self.reserved);
@@ -778,6 +788,8 @@ pub(crate) struct StageOfRequest<'a> {
     pub(crate) input: &'a mut super::lot::ImageInput,
     /// The registry of the channels.
     pub(crate) registry: &'a ChannelRegistry,
+    /// The most tracks (`frame.tracks.limit`): the most slots an image takes.
+    pub(crate) tracks_limit: usize,
     /// The index of the steps a package holds.
     pub(crate) steps: usize,
     /// The settings of the consumers of the stage.
@@ -802,6 +814,7 @@ impl ConsumerHall {
         let StageOfRequest {
             input,
             registry,
+            tracks_limit,
             steps,
             settings,
         } = stage;
@@ -813,6 +826,16 @@ impl ConsumerHall {
         let most = room(settings.max_channels);
         if wants.channels.as_slice().len() > most {
             return Err(Box::new(too_many_channels(most)));
+        }
+        // What its reserve was made for, judged against what exists: never more slots an image
+        // takes than tracks (`frame.tracks.limit`, one slot of each track an image), never more
+        // images in flight than a reserve may hold.
+        let (images, slots) = request.consumer.reserve().said();
+        if slots > tracks_limit || images > IMAGES_HELD_MOST {
+            return Err(Box::new(reserve_past_what_exists(
+                (images, slots),
+                tracks_limit,
+            )));
         }
         // Its reserve was made for these channels, in any order: the consumer takes them in the
         // order of its reserve, the place of a channel in its packages.
@@ -1005,6 +1028,27 @@ fn too_many_channels(most: usize) -> FrameError {
         crate::publish::codes::CHANNELS_FULL,
         message!("the consumer wants more than the {most} channels a consumer takes: it is refused", most = most;
                  hint = "raise frame.consumers.max_channels"; hint_command = "frame.channel.list"),
+    )
+}
+
+/// The most images in flight a reserve is made for: the highest bound of
+/// `frame.consumers.reserve_growth_max_images`, the images a reserve may grow by past what its
+/// consumer said. The capacity of the images in flight of a device (`gpu.images_in_flight_capacity`)
+/// is not readable here (`t3dd_gpu` depends on this crate): this bound stands for it.
+const IMAGES_HELD_MOST: usize =
+    *FrameConsumerSettings::RESERVE_GROWTH_MAX_IMAGES_RANGE.end() as usize;
+
+/// The most records the channel presented late of an image holds: the highest bound of
+/// `frame.consumers.late_reserve`, past which its reserve never grows.
+const LATE_RESERVE_MOST: usize = *FrameConsumerSettings::LATE_RESERVE_RANGE.end() as usize;
+
+/// A reserve made for more slots an image takes than tracks, or more images in flight than a
+/// reserve may hold.
+fn reserve_past_what_exists((images, slots): (usize, usize), tracks: usize) -> FrameError {
+    EngineError::new(
+        crate::publish::codes::CONSUMERS_FULL,
+        message!("the reserve of the consumer is made for {images} images of {slots} slots: an image takes at most {tracks} slots (frame.tracks.limit), and a reserve holds at most {most} images in flight", images = images, slots = slots, tracks = tracks, most = IMAGES_HELD_MOST;
+                 hint = "make the reserve for the images the graphics card holds in flight and one slot per track"),
     )
 }
 
@@ -1205,6 +1249,25 @@ mod tests {
         late.restart();
         late.follow();
         assert_eq!(late.over(), 0, "counted again at each image");
+    }
+
+    /// The channel presented late grows no further than the highest bound of
+    /// `frame.consumers.late_reserve`: past it, what overflows is refused and counted.
+    #[test]
+    fn the_late_channel_grows_no_further_than_its_bound() {
+        let mut late = LateChannel::new((account(), LATE_RESERVE_MOST - 1));
+        late.grow(10);
+        assert!(!late.can_grow(), "at the bound");
+        let version = late.version;
+        late.grow(10);
+        assert_eq!(late.version, version, "nothing made again past the bound");
+        late.restart();
+        let mut filler = late.filler();
+        for _ in 0..=LATE_RESERVE_MOST {
+            let _ = filler.push(TransformRecord::default());
+        }
+        late.follow();
+        assert_eq!(late.over(), 1, "what overflows the bound is counted");
     }
 
     /// The version of the channel presented late follows the bits of its records: a `NaN` again

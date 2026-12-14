@@ -30,8 +30,8 @@ mod reserve;
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::{FrameIndex, ModuleName, NameKey, TrackId};
 
+pub use reserve::ConsumerReserve;
 pub(crate) use reserve::Package;
-pub use reserve::{CONSUMER_RESERVE_PACKAGES_MOST, ConsumerReserve};
 
 use super::channel::{ChannelRank, PublishChannel};
 use super::record::TransformRecord;

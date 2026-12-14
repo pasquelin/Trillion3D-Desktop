@@ -1586,13 +1586,19 @@ impl<R> RequestDesk<R> {
                 CASE_WAITING => CaseView::Waiting,
                 CASE_CANCELLED => CaseView::Cancelled,
                 _ => match final_of(word)? {
-                    LeaseHold::Added { place, generation } => CaseView::Added { place, generation },
+                    LeaseHold::Added { place, .. } => CaseView::Added { place },
                     LeaseHold::Refused(code) => CaseView::Refused(code),
                     LeaseHold::Case(_) => return None,
                 },
             };
             Some((u16::try_from(rank).ok()?, view))
         })
+    }
+
+    /// The cases of answer the desk holds.
+    #[inline]
+    pub(crate) fn case_count(&self) -> usize {
+        self.cases.len()
     }
 
     /// What `frame.status` and `frame.consumer.list` say of the requests of the desk.
@@ -1786,8 +1792,8 @@ pub enum StageState {
 pub(crate) enum CaseView {
     /// Its request waits for the conductor.
     Waiting,
-    /// Added at `place` of `generation`, its answer not read yet.
-    Added { place: u16, generation: u32 },
+    /// Added at the place `place`, its answer not read yet.
+    Added { place: u16 },
     /// Refused by this code, its answer not read yet.
     Refused(ErrorCode),
     /// Its lease dropped while it waited; the conductor gives the case back.

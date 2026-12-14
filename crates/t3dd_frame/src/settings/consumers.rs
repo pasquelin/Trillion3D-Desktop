@@ -36,14 +36,13 @@ pub struct FrameConsumerSettings {
 
     /// The requests of inscription of a consumer in flight on the board: deposited and whose
     /// answer the module has not read yet. Past it, the consumer comes back whole to its module,
-    /// which asks again at its next point of service. **Not in effect yet**: the host makes the
-    /// board with the declared value until the lot `hote-tableau-sorties` gives it this setting
-    /// (`frame.md` amendment 56).
+    /// which asks again at its next point of service. Not in effect yet: the board keeps the
+    /// declared value.
     #[reflect(range(1..=256), unit = "count(requests)")]
     #[setting(default = 16, machine = none,
               origin = "reasoning: the same rule as frame.output.stage_requests_max: a module that starts inscribes a consumer per stage it serves, a handful at once, doubled for the margin; a request past the bound comes back, never lost (frame.md amendment 55 point 9)",
               sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the queue of the board is reserved with the board, before the conductor runs"))]
+              takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its queue reserved when it is made"))]
     pub requests_max: u32,
 
     /// The images of packages a reserve holds past the images in flight its consumer says, and the
@@ -53,21 +52,24 @@ pub struct FrameConsumerSettings {
     #[setting(default = 1, machine = none,
               origin = "reasoning: one image more than the images the graphics card holds in flight; eight more would mean a card so far behind that the latency says it first (frame.md amendment 55 point 9)",
               scope = output, sources = "project", writer = author,
-              takes_effect = reload(resource("output_consumers"), reason = "a short reserve grows at the next point of service of its stage, off the image"))]
+              takes_effect = reload(resource("output_consumers"), reason = "read when a consumer is inscribed, and when a short reserve grows at the next point of service of its stage, off the image"))]
     pub reserve_margin_images: u32,
 
     /// The images a reserve grows by at most past the images in flight its consumer said, the
     /// margin included: the margin of its inscription is cut by it too. Past them, a slot is lent
     /// and only counted, said once, and the reserve grows no more, so that the vectors a consumer
-    /// holds stay bounded (`frame.md` amendment 55 point 14 (b)).
+    /// holds stay bounded (`frame.md` amendment 55 point 14 (b)). Its highest value, 64, is also the
+    /// most images in flight a consumer may make its reserve for: past it, the inscription is
+    /// refused (`frame.consumers_full`).
     #[reflect(range(1..=64), unit = "count(images)")]
     #[setting(default = 4, machine = none,
               origin = "reasoning: a card four images behind what its consumer said is late enough that the latency says it first (C-7); a reserve that grew more would hold vectors without bound for a consumer that never gives them back (frame.md amendment 56)",
               scope = output, sources = "project", writer = author,
-              takes_effect = reload(resource("output_consumers"), reason = "read when a short reserve grows, at the next point of service of its stage"))]
+              takes_effect = reload(resource("output_consumers"), reason = "read when a short reserve grows, at the next point of service of its stage, and when a consumer is inscribed"))]
     pub reserve_growth_max_images: u32,
 
-    /// The records reserved for the channel an output stage presents late, per image: the player,
+    /// its weapon, the camera, and a margin. Overflowed, it grows before the next image, never past
+    /// its highest value: there, what overflows is refused and counted.
     /// its weapon, the camera, and a margin.
     #[reflect(range(0..=65536), unit = "count(records)")]
     #[setting(default = 16, machine = none,
@@ -85,12 +87,11 @@ pub struct FrameConsumerSettings {
 pub struct FrameChannelSettings {
     /// The ranks of the registry of the channels: its table is reserved with the board of the
     /// outputs, read without a lock. Past it, a declaration is refused (`frame.channels_full`).
-    /// **Not in effect yet**: the host makes the board with the declared value until the lot
-    /// `hote-tableau-sorties` gives it this setting (`frame.md` amendment 56).
+    /// Not in effect yet: the board keeps the declared value.
     #[reflect(range(1..=1024), unit = "count(channels)")]
     #[setting(default = 64, machine = none,
               origin = "reasoning: each module of render, lights, animation, sound or interface declares a few channels, two for the render; 64 leave more than ten modules of four channels and a margin; the bound holds in the rank of a channel and bounds its table, a few tens of bytes per rank (frame.md amendment 55 point 9)",
               sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the registry of the channels is reserved with the board of the outputs, before the conductor runs"))]
+              takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its registry reserved when it is made"))]
     pub max: u32,
 }

@@ -188,12 +188,6 @@ fn bit(place: usize) -> u64 {
         .unwrap_or(0)
 }
 
-/// Fixed (structure): the most packages a reserve is made with, its images in flight times the
-/// slots an image takes: 64 images (a card so far behind that the latency says it first, C-7)
-/// of 64 slots (one per track, a world of many tracks). Past it, `ConsumerReserve::new` refuses
-/// (`frame.consumers_full`): a consumer that asks more names a wrong count, never a need.
-pub const CONSUMER_RESERVE_PACKAGES_MOST: u32 = 4096;
-
 /// The reserve of a consumer: the empty packages it exchanges against the slots, and the
 /// packages it holds, in the order of their images. Made by its module, off the image; grown by
 /// the conductor, off the image.
@@ -238,8 +232,9 @@ impl ConsumerReserve {
     ///
     /// # Errors
     ///
-    /// `frame.consumers_full` when the packages asked, images times slots, pass
-    /// `CONSUMER_RESERVE_PACKAGES_MOST`.
+    /// `frame.consumers_full` when the packages asked, images times slots, overflow the count of
+    /// a list: the guard of the building. What the counts may be is judged at the inscription,
+    /// against `frame.tracks.limit` and the images a reserve may hold.
     pub fn new(
         wants: &ConsumerWants,
         images: NonZeroU32,
@@ -247,7 +242,6 @@ impl ConsumerReserve {
     ) -> Result<Self, FrameError> {
         let packages = images
             .checked_mul(slots_per_image)
-            .filter(|packages| packages.get() <= CONSUMER_RESERVE_PACKAGES_MOST)
             .and_then(|packages| usize::try_from(packages.get()).ok())
             .ok_or_else(|| reserve_too_large(images, slots_per_image))?;
         let makers = vec![None; wants.channels.as_slice().len()];
@@ -449,6 +443,14 @@ impl ConsumerReserve {
             .unwrap_or_default()
     }
 
+    /// The images in flight its consumer said, and the slots an image takes: what its
+    /// inscription judges.
+    #[inline]
+    pub(crate) fn said(&self) -> (usize, usize) {
+        let slots = self.slots_per_image.max(1);
+        (self.said / slots, self.slots_per_image)
+    }
+
     /// The channels the consumer it was made for wants, in their order: what its inscription
     /// compares with what the consumer says it wants.
     #[inline]
@@ -483,7 +485,7 @@ impl ConsumerReserve {
 fn reserve_too_large(images: NonZeroU32, slots: NonZeroU32) -> FrameError {
     EngineError::new(
         crate::publish::codes::CONSUMERS_FULL,
-        message!("a reserve of {images} images of {slots} slots passes the {most} packages a reserve holds at most", images = images.get(), slots = slots.get(), most = CONSUMER_RESERVE_PACKAGES_MOST;
+        message!("a reserve of {images} images of {slots} slots overflows the count of a list", images = images.get(), slots = slots.get();
                  hint = "say the images the graphics card holds in flight, and the slots an image takes"),
     )
 }
@@ -505,10 +507,11 @@ mod tests {
     use super::*;
     use crate::publish::{ConsumerKey, ConsumerTracks};
 
-    /// A reserve below its bound asks to grow at each image found short; at its bound, a slot
-    /// lent is only counted: it says it once as it reaches the bound, and asks nothing more.
+    /// A reserve whose count of packages, images times slots, overflows the count of a list is
+    /// refused at its making, nothing made: the one guard of the building. What the counts may be
+    /// is judged at the inscription (`frame.tracks.limit`, the images a reserve may hold).
     #[test]
-    fn a_reserve_past_its_declared_bound_is_refused() {
+    fn a_reserve_whose_count_overflows_is_refused() {
         let wants = ConsumerWants {
             key: ConsumerKey(name_key("scene")),
             module: ModuleName("reserve_unit"),
@@ -516,24 +519,18 @@ mod tests {
             placements: true,
             channels: ChannelRanks::new(),
         };
-        let (Some(images), Some(slots), Some(more)) = (
-            NonZeroU32::new(64),
-            NonZeroU32::new(64),
-            NonZeroU32::new(65),
-        ) else {
+        let (Some(images), Some(slots)) = (NonZeroU32::new(u32::MAX), NonZeroU32::new(2)) else {
             panic!("counts");
         };
-        assert!(
-            ConsumerReserve::new(&wants, images, slots).is_ok(),
-            "the bound itself"
-        );
-        let refused = ConsumerReserve::new(&wants, images, more);
+        let refused = ConsumerReserve::new(&wants, images, slots);
         assert!(
             refused.is_err_and(|error| error.code == crate::publish::codes::CONSUMERS_FULL),
-            "past CONSUMER_RESERVE_PACKAGES_MOST"
+            "a count past a u32"
         );
     }
 
+    /// A reserve below its bound asks to grow at each image found short; at its bound, a slot
+    /// lent is only counted: it says it once as it reaches the bound, and asks nothing more.
     #[test]
     fn at_its_bound_a_reserve_is_only_counted() {
         let wants = ConsumerWants {
