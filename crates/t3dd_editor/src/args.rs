@@ -164,8 +164,8 @@ Options:
 /// The help of the self-test, in a build of the self-test alone (the feature `self-test`): the
 /// editor shipped neither knows nor names it.
 #[cfg(feature = "self-test")]
-const USAGE_SELF_TEST: &str = "\
-  --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
+const USAGE_SELF_TEST: &str =
+    "  --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile; a measured run, it is held to --least-presented and
@@ -818,11 +818,17 @@ mod tests {
 
     #[test]
     fn the_help_joined_from_the_declarations_is_the_help_written_before() {
-        // The bytes of the help when it was one written text, before it took its names and its
-        // defaults from their declarations: its length and their hash, so that the text is not
-        // written twice. A default changed changes the help, and this test with it.
-        const LEN_BEFORE: usize = 10_245;
-        const HASH_BEFORE: u64 = 0x01fc_f72b_e9cf_3048;
+        // The bytes of the help as written, the build of the self-test naming it, the editor
+        // shipped not (docs/design/editeur.md, amendment 21): its length and their hash, so that
+        // the text is not written twice. A default changed changes the help, and this test with it.
+        #[cfg(not(feature = "self-test"))]
+        const LEN_BEFORE: usize = 9_944;
+        #[cfg(not(feature = "self-test"))]
+        const HASH_BEFORE: u64 = 11_732_445_023_804_694_689;
+        #[cfg(feature = "self-test")]
+        const LEN_BEFORE: usize = 10_354;
+        #[cfg(feature = "self-test")]
+        const HASH_BEFORE: u64 = 16_005_694_510_421_413_879;
         let hash = usage().bytes().fold(FNV_OFFSET, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
         });
