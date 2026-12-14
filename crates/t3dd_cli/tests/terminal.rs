@@ -185,7 +185,7 @@ fn a_surface_cannot_reach_a_command_it_is_not_granted_by_name() -> Outcome {
             "POST /v1/commands/command.call HTTP/1.1\r\nAuthorization: Bearer {}",
             server.token
         ),
-        r#"{"name":"host.launch","args":{"program":"/bin/sh","args":[]}}"#,
+        r#"{"name":"host.launch","args":{"program":"/bin/sh","host_args":[]}}"#,
     )?;
     assert!(status.contains("200"), "{status}");
     let envelope: Value = serde_json::from_str(&body)?;
@@ -464,6 +464,61 @@ impl Drop for StoppedAtTheEnd {
                 .status();
         }
     }
+}
+
+/// Ctrl-C while `--launch` waits for the host to announce itself: the launch is given up, the
+/// program launched stopped, and the tool ends at once, long before its wait would end.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_gives_up_a_launch_and_stops_its_host() -> Outcome {
+    let folder = TestFolder::new("cli-term-launch-stop");
+    let pid_file = folder.path().join("host.pid");
+    let script = r#"echo $$ > "$0"; exec sleep 600"#;
+    let pid_path = pid_file.display().to_string();
+    // A wait for the announcement far past the wait of the test.
+    let mut tool = launched(
+        folder.path(),
+        &[
+            "--set",
+            "cli.call_timeout_ms=3600000",
+            "--launch",
+            "/bin/sh",
+            "hosts",
+            "--",
+            "-c",
+            script,
+            &pid_path,
+        ],
+    )?;
+    let mut host = String::new();
+    let started = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        host = std::fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        !host.is_empty()
+    });
+    assert!(started, "the program launched never started");
+    let host = StoppedAtTheEnd(host);
+    let interrupted = Command::new("kill")
+        .args([ctrl_c_signal()?, &tool.id().to_string()])
+        .status()?;
+    assert!(interrupted.success());
+    let mut ended = None;
+    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        ended = tool.try_wait().ok().flatten();
+        ended.is_some()
+    });
+    if ended.is_none() {
+        let _killed = tool.kill();
+        let _reaped = tool.wait();
+        return Err("the tool did not end after Ctrl-C".into());
+    }
+    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        !alive(&host.0)
+    });
+    assert!(gone, "the program launched outlives the tool");
+    Ok(())
 }
 
 /// Ctrl-C while a federated call runs: the tool closes the transport of its provider, waits for
@@ -750,43 +805,50 @@ fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
         folder.path().join("run").display()
     );
     let project = folder.path().join("project").display().to_string();
-    let config = format!(
+    let config_fact = format!(
         "--fact=os.user_config_dir={}",
         folder.path().join("config").display()
     );
     assert_eq!(
         envelope["result"]["args"],
-        serde_json::json!(["mcp", "--project", project, config, runtime]),
+        serde_json::json!(["mcp", "--project", project, config_fact, runtime]),
         "{envelope}"
     );
     let config: Value =
         serde_json::from_str(envelope["result"]["config"].as_str().unwrap_or("{}"))?;
     assert_eq!(config["mcpServers"]["t3dd"]["type"], "stdio", "{config}");
-    // The form that launches a host for the client.
+    // The form that launches a host for the client: the program made absolute against the
+    // folder of the tool, and the host given the words of the same private folder after `--`.
     let output = t3dd(
         folder.path(),
         &[
             "call",
             "mcp.get_client_config",
             "--args",
-            r#"{"launch": "/hosts/p1-simulation"}"#,
+            r#"{"launch_program": "hosts/p1-simulation"}"#,
             "--json",
         ],
         b"",
     )?;
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
-    let args = envelope["result"]["args"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let here = std::env::current_dir()?;
+    let program = here.join("hosts/p1-simulation").display().to_string();
     assert_eq!(
-        args.get(args.len().saturating_sub(2)..),
-        Some(
-            &[
-                serde_json::json!("--launch"),
-                serde_json::json!("/hosts/p1-simulation")
-            ][..]
-        ),
+        envelope["result"]["args"],
+        serde_json::json!([
+            "mcp",
+            "--project",
+            project,
+            config_fact,
+            runtime,
+            "--launch",
+            program,
+            "--",
+            "--project",
+            project,
+            config_fact,
+            runtime
+        ]),
         "{envelope}"
     );
     Ok(())

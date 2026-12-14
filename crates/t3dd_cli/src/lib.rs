@@ -29,6 +29,7 @@ mod local_gate;
 mod relay;
 mod remote;
 mod settings;
+mod step_waker;
 mod stop;
 mod terminal;
 

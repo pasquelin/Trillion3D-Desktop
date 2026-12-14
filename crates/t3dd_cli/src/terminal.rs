@@ -1049,4 +1049,48 @@ mod tests {
         }
         Ok(())
     }
+
+    /// No field of a command, of the tool, of the foundation or of any module, is named like an
+    /// option of the tool (`--args`, `--json`, `--attach`, `--launch`, the flags of the facade):
+    /// such a field would be read from the tool's option, or given by `--args` alone. The guard of
+    /// the names, on the whole catalogue the tests know, with nothing checked while the tool runs.
+    #[test]
+    fn no_field_is_named_like_an_option_of_the_tool() -> t3dd_base::test_support::Outcome {
+        use t3dd_command::test_support::surface_modules::{every, registry};
+        let modules = registry(every(), None)?;
+        // The commands of the tool, in a registry of a host of the kind `tool`, as the tool's.
+        let mut builder = t3dd_command::test_support::test_registry_builder(
+            &[],
+            t3dd_command::HostFacts {
+                kind: t3dd_base::HostKind::Tool,
+                ..t3dd_command::HostFacts::for_tests()
+            },
+        );
+        for set in [
+            &t3dd_command::CORE_SET,
+            &crate::commands::tool_commands::SET,
+        ] {
+            builder.add_set(set).map_err(|error| error.to_string())?;
+        }
+        let tool = builder.freeze().map_err(|error| error.to_string())?;
+        let mut clashes = Vec::new();
+        for catalog in [&modules.catalog().full, &tool.catalog().full] {
+            let catalog = leak_catalog(catalog);
+            for command in commands(catalog) {
+                for field in fields_of(command).into_iter().flat_map(Map::keys) {
+                    // `command.call` is what `t3dd call <name> --args …` calls: its field `args`
+                    // is that option, by design.
+                    let by_design = name_of(command) == CALL_BY_NAME && field == ARGS;
+                    if (field == ARGS || global_word(field)) && !by_design {
+                        clashes.push(format!("{} ({field})", name_of(command)));
+                    }
+                }
+            }
+        }
+        assert!(
+            clashes.is_empty(),
+            "fields named like an option: {clashes:?}"
+        );
+        Ok(())
+    }
 }

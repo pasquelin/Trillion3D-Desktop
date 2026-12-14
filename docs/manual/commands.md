@@ -42,7 +42,7 @@ t3dd --launch path/to/p1-simulation script run batch.t3s -- --project path/to/pr
 ``` The
 host outlives the tool; while the tool runs, it waits for the end of each host it launched, so
 that none stays behind as a process of the tool's. The program may be a launcher that starts the
-host in turn (`t3dd launch cargo --args '{"args": ["run", "-p", "p1-simulation"]}'`): on Linux and macOS
+host in turn (`t3dd launch cargo --args '{"host_args": ["run", "-p", "p1-simulation"]}'`): on Linux and macOS
 the launched program leads a group of its own, the host is recognised by that group, and a host
 that does not announce itself in time is stopped with the whole group. Under Windows, launch the
 program of the host itself.
@@ -79,7 +79,7 @@ A few words are shortcuts to commands of the catalogue:
 | Terminal | Command |
 |----------|---------|
 | `t3dd hosts` | `host.list` |
-| `t3dd launch <program> [--args …]` | `host.launch`; its field `grant` (`--args '{"grant": "control"}'`) launches the host with `--grant`, never with a scope you do not hold yourself |
+| `t3dd launch <program> [--host_args …] [--host_grant …]` | `host.launch`; `host_grant` (`--host_grant control`) launches the host with `--grant`, never with a scope you do not hold yourself; `host_args` gives it no scope (`--grant`, `--set` of a setting of scopes and `--settings-file` are refused there) |
 | `t3dd confirm <token>` | `confirmation.approve`, for the token of a host (`--attach`): the token of a call of the tool itself is answered where it is asked |
 | `t3dd http on`, `t3dd http off` | `http.enable`, `http.disable` |
 | `t3dd script run <file>` | `script.run`, the text of the file as its script |
@@ -149,7 +149,9 @@ t3dd mcp --launch path/to/host -- --set …  # launch a host for the agent, stop
 
 makes the standard input and output of the tool a channel of MCP. Configure your agent to run
 it as a local server: `t3dd call mcp.get_client_config` gives the entry of its configuration
-(`mcpServers`, a server of the type `stdio`), with `--attach <pid>` when a host answers. The agent sees the catalogue merged: the commands of the host and those of
+(`mcpServers`, a server of the type `stdio`), with the words of your private folder, and
+`--attach <pid>` when a host answers; `--args '{"launch_program": "path/to/host"}'` gives the
+entry that launches that host for the agent instead, and stops it when the agent leaves. The agent sees the catalogue merged: the commands of the host and those of
 the tool.
 
 A stop signal (Ctrl-C, or `SIGTERM`) closes the tool's gate, cuts the calls it relays, and ends

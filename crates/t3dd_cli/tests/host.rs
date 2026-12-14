@@ -276,13 +276,19 @@ fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
     let folder = TestFolder::new("cli-host-term");
     let program = host_program()?.display().to_string();
     let host_words = arguments(folder.path(), &[])?;
+    // The host started by a shell that writes its number, then becomes the host (`exec`).
+    let pid_file = folder.path().join("host.pid").display().to_string();
     let mut words = vec![
         "--launch",
-        program.as_str(),
+        "/bin/sh",
         "session",
         "info",
         "--json",
         "--",
+        "-c",
+        r#"echo $$ > "$0"; exec "$@""#,
+        pid_file.as_str(),
+        program.as_str(),
     ];
     words.extend(host_words.iter().map(String::as_str));
     let output = Command::new(PROGRAM)
@@ -296,6 +302,19 @@ fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
     let dir = folder.path().join("run").join("t3dd");
     let answering = answering_hosts(&dir)?.len();
     assert_eq!(answering, 0, "the host launched outlives the tool");
+    // Its process is gone, not only its announcement.
+    let pid = std::fs::read_to_string(&pid_file)?.trim().to_owned();
+    let dead = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        !Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    if !dead {
+        let _stopped = Command::new("kill").args(["-KILL", &pid]).status();
+    }
+    assert!(dead, "the process of the host launched outlives the tool");
     Ok(())
 }
 
@@ -305,7 +324,7 @@ fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
 fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
     let folder = TestFolder::new("cli-host-launch-job");
     let program = host_program()?.display().to_string();
-    let host_args = serde_json::json!({ "args": arguments(folder.path(), &[])? }).to_string();
+    let host_args = serde_json::json!({ "host_args": arguments(folder.path(), &[])? }).to_string();
     let output = Command::new(PROGRAM)
         .args(arguments(
             folder.path(),

@@ -273,6 +273,11 @@ fn read_mode(arguments: &[OsString]) -> Result<Mode, u8> {
                     let _shown = error.print();
                     Err(STATUS_DONE)
                 }
+                // `--attach` with `--launch`: said here, before anything is launched.
+                ErrorKind::ArgumentConflict => {
+                    let _shown = error.print();
+                    Err(STATUS_USAGE)
+                }
                 // A line of `mcp` or of `serve` misspelt is said here, with the status of a command
                 // line not understood; any other, by the tree of the terminal, with every command.
                 _ if names_an_entry_point(&tree, arguments) => {
@@ -297,6 +302,13 @@ fn read_mode(arguments: &[OsString]) -> Result<Mode, u8> {
                 (program.clone(), arguments)
             }),
         },
+        // The server serves the hosts it finds; it launches none.
+        Some((SERVE, sub)) if sub.get_one::<String>(LAUNCH_ID).is_some() => {
+            eprintln!(
+                "error: {SERVE} launches no host: launch it apart, then attach with --{ATTACH}"
+            );
+            return Err(STATUS_USAGE);
+        }
         Some((SERVE, sub)) => Mode::Serve {
             attach: attach_of(sub),
             http: sub.get_flag(HTTP_ID),
@@ -398,6 +410,9 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
                 // The registry let go before the status is told: the last hold of it closes the
                 // transports of the providers and waits for the end of the tree of each call
                 // (`Federation`, `ChildTransport`), before the process may end.
+                // The thread that takes jobs again stopped and joined first: the last hold of the
+                // registry is never on it.
+                crate::step_waker::process_wakers().stop_and_join();
                 drop(served);
                 *locked(&telling.0) = Some(outcome);
                 telling.1.notify_all();
@@ -809,7 +824,7 @@ fn launch_asked(words: &[OsString]) -> Option<(String, Vec<OsString>, Vec<OsStri
 }
 
 /// Fixed (standard): the word after which the arguments of the host launched come.
-const ARGUMENTS_END: &str = "--";
+pub(crate) const ARGUMENTS_END: &str = "--";
 
 /// The value of the option `name` in `words`, inline (`--name=value`) or not: `--attach` and
 /// `--launch` read before the tree of the terminal, which the catalogue of the host they name
@@ -817,6 +832,12 @@ const ARGUMENTS_END: &str = "--";
 fn option_asked(words: &[OsString], name: &str) -> Option<String> {
     let flag = format!("--{name}");
     let inline = format!("--{name}=");
+    // The words after `--` are the host's: never read as the tool's.
+    let end = words
+        .iter()
+        .position(|word| word == ARGUMENTS_END)
+        .unwrap_or(words.len());
+    let words = &words[..end];
     words.iter().enumerate().find_map(|(at, word)| {
         let word = word.to_str()?;
         if word == flag {
@@ -864,9 +885,26 @@ fn attach_announced(
         .map_err(|error| crate::hosts::not_reached(&format!("{shown} ({error})")))
 }
 
+/// A host the tool launched (`--launch`), stopped with its group when it is no longer held
+/// (`stop_launched`), whatever the way out: the end of the call, a refusal, a stop signal, a
+/// panic. No host launched by `--launch` outlives the tool.
+struct HeldHost {
+    host: Option<LaunchedHost>,
+    cli: CliSettings,
+}
+
+impl Drop for HeldHost {
+    fn drop(&mut self) {
+        if let Some(host) = self.host.take() {
+            stop_launched(host, &self.cli);
+        }
+    }
+}
+
 /// Launches `program` with `arguments` as a child of the tool (`--launch`), waits for its
-/// announcement in the private folder, and attaches to it as `identity`: the host launched, which
-/// the caller stops at its end (`stop_launched`), and the attachment, or its refusal.
+/// announcement in the private folder, and attaches to it as `identity`: the host launched, held
+/// until its stop ([`HeldHost`]), and the attachment, or its refusal. A stop of the tool while it
+/// waits gives the launch up, the program stopped.
 ///
 /// # Errors
 ///
@@ -877,7 +915,7 @@ fn launch_attached(
     arguments: &[OsString],
     identity: ClientIdentity,
     cli: &CliSettings,
-) -> Result<(LaunchedHost, Result<RemoteHost, CommandError>), CommandError> {
+) -> Result<(HeldHost, Result<RemoteHost, CommandError>), CommandError> {
     let dir = context
         .private_dir
         .as_deref()
@@ -886,11 +924,15 @@ fn launch_attached(
         std::path::Path::new(program),
         arguments,
         dir,
-        cli.call_timeout(),
-        cli.launch_look(),
+        (cli.call_timeout(), cli.launch_look()),
+        &|| context.stopped(),
     )?;
     let remote = attach_announced(host.announcement.clone(), identity, cli);
-    Ok((host, remote))
+    let held = HeldHost {
+        host: Some(host),
+        cli: cli.clone(),
+    };
+    Ok((held, remote))
 }
 
 /// How the terminal writes an answer: as JSON, or for a person, in colour or not.
@@ -1074,9 +1116,8 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
     let words: &[OsString] = launch.as_ref().map_or(words, |(_, _, terminal)| terminal);
     let status = served_terminal(served, words, context, &gate, &cli, attached, named);
     gate.close();
-    if let Some(host) = launched {
-        stop_launched(host, &cli);
-    }
+    // The host launched stopped, after the gate is closed.
+    drop(launched);
     status
 }
 
@@ -1370,7 +1411,8 @@ fn write_line(out: &mut dyn Write, envelope: &[u8]) {
         .and_then(|()| out.flush());
 }
 
-/// Stops `host`, which `t3dd mcp --launch` launched for its client, within what `run` waits for
+/// Stops `host`, which `--launch` launched (for one call of the terminal, or for the client of
+/// `t3dd mcp`), within what `run` waits for
 /// the status of the server (`cli.call_timeout_ms` less `cli.timeout_margin_ms`): asked by
 /// `engine.stop` on a connection of its own (the tool's were cut), its end awaited, looking every
 /// `cli.launch_look_ms`; stopped with its group past the deadline, so that no host outlives the
@@ -1432,7 +1474,7 @@ fn serve_mcp(
     let cli = locked(&context.cli).clone();
     let settings = locked(&context.mcp).clone();
     let identity = identity_of(&cli, false);
-    let mut launched: Option<LaunchedHost> = None;
+    let mut launched: Option<HeldHost> = None;
     let (remote, no_host) = match launch {
         Some((program, arguments)) => {
             match launch_attached(context, &program, &arguments, identity, &cli) {
@@ -1532,9 +1574,8 @@ fn serve_mcp(
     };
     gate.close();
     host.close();
-    if let Some(host) = launched {
-        stop_launched(host, &cli);
-    }
+    // The host launched for the client stopped, after the gates are closed.
+    drop(launched);
     match outcome {
         Ok(()) => STATUS_DONE,
         Err(error) => {
@@ -1618,6 +1659,19 @@ mod tests {
     /// it does not know.
     #[test]
     fn the_mode_is_the_subcommand_read() {
+        // `serve` launches nothing; `--attach` with `--launch` is refused before any launch.
+        assert_eq!(
+            read_mode(&words(&["serve", "--launch", "./host"])),
+            Err(STATUS_USAGE)
+        );
+        assert_eq!(
+            read_mode(&words(&["--attach", "12", "--launch", "./host", "hosts"])),
+            Err(STATUS_USAGE)
+        );
+        assert_eq!(
+            read_mode(&words(&["mcp", "--attach", "12", "--launch", "./host"])),
+            Err(STATUS_USAGE)
+        );
         assert_eq!(
             read_mode(&words(&["frame", "step", "--label", "mcp"])),
             Ok(Mode::Terminal)
@@ -1809,6 +1863,18 @@ mod tests {
             Some(("./host".to_owned(), 0))
         );
         assert_eq!(launch_asked(&words(&["hosts", "--", "x"])), None);
+        // The words of the host, after `--`, are never read as the tool's.
+        assert_eq!(
+            launch_asked(&words(&["hosts", "--", "--launch", "./other"])),
+            None
+        );
+        assert_eq!(
+            option_asked(
+                &words(&["--launch", "./host", "hosts", "--", "--attach", "9"]),
+                ATTACH
+            ),
+            None
+        );
     }
 
     /// The names of the flags of the facade are those it reads.

@@ -1,15 +1,15 @@
 //! The commands the tool serves itself (docs/design/commandes.md §9.1): `host.list`,
-//! `host.launch`, `utcp.get_manual`. They read what the tool knows of its process — the private
+//! `host.launch`, `utcp.get_manual` and `utcp.export_manual`, `mcp.get_client_config`,
+//! `http.enable`, `http.disable` and `http.status`. They read what the tool knows of its process — the private
 //! folder where the hosts announce themselves, the gate it serves — through [`ToolContext`], set
 //! once when the tool starts serving: the facade gives a program no state to publish with its
 //! registry.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use t3dd_command::{CommandError, JobId, Registry, command_args, command_result};
+use t3dd_command::{CommandError, Registry, command_args, command_result};
 use t3dd_mcp::{McpSettings, SettingsInbox};
 use t3dd_utcp::{TEMPLATES_MOST, UtcpSettings};
 
@@ -29,9 +29,11 @@ pub(crate) struct ToolContext {
     /// the system gives none.
     pub(crate) private_dir: Option<PathBuf>,
     /// The words of the command line of the tool that chose that folder (`--project`, `--fact
-    /// os.user_runtime_dir=…`): given again to a client of MCP (`mcp.get_client_config`).
+    /// os.user_runtime_dir=…`, `--fact os.user_config_dir=…`), made absolute: given again to a
+    /// client of MCP, and to the host it launches (`mcp.get_client_config`).
     pub(crate) private_folder_words: Vec<String>,
-    /// The tool's registry, held weakly: what takes a job of the tool again ([`StepWaker`]).
+    /// The tool's registry, held weakly: what takes a job of the tool again
+    /// (`crate::step_waker`).
     pub(crate) registry: Weak<Registry>,
     /// `cli.*`, as the registry published it last.
     pub(crate) cli: Mutex<CliSettings>,
@@ -178,18 +180,58 @@ pub(crate) struct LaunchArgs {
     /// The program of the host: a path, or a name found on the search path.
     #[reflect(length(1..=PATH_BYTES_MOST))]
     pub program: String,
-    /// Its arguments.
+    /// Its arguments, which give it no scope: those pass by `host_grant` alone.
     #[reflect(length(0..=HOST_ARGS_MOST))]
-    pub args: Vec<String>,
+    pub host_args: Vec<String>,
     /// The scopes the host grants to a connection of an agent (`--grant` of its launch): classes
-    /// of effect and `admin`, separated by commas, each one the caller holds; empty: none.
+    /// of effect and `admin`, separated by commas, each one the caller holds; empty: none. The
+    /// one way to give the host scopes: `args` passes none.
     #[reflect(length(0..=GRANT_BYTES_MOST))]
-    pub grant: String,
+    pub host_grant: String,
 }
 
 /// Fixed (structure): the longest list of scopes `host.launch` passes: every class of effect and
 /// `admin`, named once each, with room.
 const GRANT_BYTES_MOST: u32 = 256;
+
+/// Fixed (format): the last segment of the name of every setting that gives a connection its
+/// scopes (`mcp.grants`, `http.grants`, `link.grants`, `link.terminal_grants`) or takes classes
+/// out of confirmation (`*.confirm_classes`).
+const SCOPE_SETTINGS: [&str; 3] = ["grants", "terminal_grants", "confirm_classes"];
+
+/// The first word of `args`, the arguments a launch gives a host, that would give it scopes past
+/// `host_grant`: `--grant` (inline or not), `--set` of a setting of scopes (inline or not), or
+/// `--settings-file`, whose file the tool does not read and may hold such settings. Every word is
+/// read, past `--` too: the program decides what it gives the facade, and the facade reads its
+/// flags wherever they are.
+fn scope_word(args: &[String]) -> Option<&str> {
+    use crate::entry::GRANT;
+    fn flag<'w>(word: &'w str, name: &str) -> Option<Option<&'w str>> {
+        let long = word.strip_prefix("--")?;
+        if long == name {
+            Some(None)
+        } else {
+            long.strip_prefix(name)?.strip_prefix('=').map(Some)
+        }
+    }
+    let set = t3dd_settings::file::SET_FLAG.trim_start_matches('-');
+    let file = t3dd_settings::file::FILE_FLAG.trim_start_matches('-');
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        if flag(word, GRANT).is_some() || flag(word, file).is_some() {
+            return Some(word);
+        }
+        if let Some(inline) = flag(word, set) {
+            let value = inline.or_else(|| words.next()).unwrap_or_default();
+            let name = value.split_once('=').map_or(value, |(name, _)| name);
+            let last = name.rsplit('.').next().unwrap_or_default();
+            if SCOPE_SETTINGS.contains(&last) {
+                return Some(word);
+            }
+        }
+    }
+    None
+}
 
 /// Fixed (format): the scope `admin` by its name, as the facade reads `--grant`.
 const ADMIN_SCOPE: &str = "admin";
@@ -209,7 +251,8 @@ static GRANT_REFUSED: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::c
 /// # Errors
 ///
 /// `command.invalid_arguments` for a word that is no scope; `command.permission_denied` for a
-/// scope the caller does not hold outright.
+/// scope the caller does not hold outright, or for arguments that would give the host scopes
+/// themselves ([`scope_word`]).
 pub(crate) fn launch_words(
     args: &[String],
     grant: &str,
@@ -248,75 +291,19 @@ pub(crate) fn launch_words(
             ));
         }
     }
+    if let Some(word) = scope_word(args) {
+        return Err(refused(
+            codes::PERMISSION_DENIED,
+            word,
+            "scopes pass to the host by host_grant only, never by its arguments",
+        ));
+    }
     let mut words: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
     if !scopes.is_empty() {
         words.push(format!("--{}", crate::entry::GRANT).into());
         words.push(scopes.join(",").into());
     }
     Ok(words)
-}
-
-/// Fixed (format): the name of the thread that takes a job of the tool again.
-const STEP_WAKER_THREAD: &str = "t3dd-cli-step-waker";
-
-/// What takes a job of the tool again every `every`, through its registry: a step that looks for
-/// something outside the engine (the announcement of a host) sleeps between two looks
-/// (`JobCtx::sleep`) instead of holding a thread of the scheduler. Each wake is
-/// `Registry::resume_job`, which takes again a job kept aside, asleep or paused, and leaves alone
-/// one that runs: a wake that comes while the step runs changes nothing, and the next comes
-/// `every` later; none is lost for longer. Its own thread waits between two wakes, and ends with
-/// the job, with the registry, or once this is dropped.
-pub(crate) struct StepWaker {
-    stop: Arc<AtomicBool>,
-    thread: std::thread::Thread,
-}
-
-impl StepWaker {
-    /// Wakes the job `job` of `registry` every `every`.
-    ///
-    /// # Errors
-    ///
-    /// The thread could not be started.
-    pub(crate) fn start(
-        registry: Weak<Registry>,
-        job: JobId,
-        every: Duration,
-    ) -> std::io::Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let told = Arc::clone(&stop);
-        let handle = std::thread::Builder::new()
-            .name(STEP_WAKER_THREAD.to_owned())
-            .spawn(move || {
-                loop {
-                    std::thread::park_timeout(every);
-                    if told.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let Some(registry) = registry.upgrade() else {
-                        return;
-                    };
-                    if registry
-                        .job_info(job)
-                        .is_none_or(|info| info.state.is_over())
-                    {
-                        return;
-                    }
-                    // A job that runs is left alone: this wake changes nothing for it.
-                    let _taken = registry.resume_job(job);
-                }
-            })?;
-        Ok(Self {
-            stop,
-            thread: handle.thread().clone(),
-        })
-    }
-}
-
-impl Drop for StepWaker {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        self.thread.unpark();
-    }
 }
 
 /// The host launched.
@@ -370,7 +357,7 @@ pub(crate) struct ClientConfigArgs {
     /// stops when it leaves; empty: the client reaches the host the tool serves, or the one that
     /// answers.
     #[reflect(length(0..=PATH_BYTES_MOST))]
-    pub(crate) launch: String,
+    pub(crate) launch_program: String,
 }
 
 /// What a client of MCP is configured with to reach the engine through the tool.
@@ -476,7 +463,7 @@ pub(crate) mod tool_commands {
     /// looks; both go with the job.
     struct LaunchJob {
         launching: Launching,
-        _waker: super::StepWaker,
+        _waker: crate::step_waker::StepWaker,
     }
 
     /// The refusal of a command of the tool called before the tool serves.
@@ -561,17 +548,18 @@ pub(crate) mod tool_commands {
     /// A job: the program runs with its standard input closed; it outlives the tool, which waits
     /// for its end on a thread of its own while it runs. Each step looks once for the announcement
     /// of the host in the private folder, then the job sleeps, taken again every
-    /// `cli.launch_look_ms`, within `cli.call_timeout_ms`; no thread of the scheduler waits
-    /// meanwhile. A host that does not announce itself in time is stopped, with its group under
-    /// Unix, and so is one whose job is cancelled. `grant` gives the host `--grant`, never more
-    /// than the caller holds. Reserved to `admin`: it chooses a program the tool runs.
+    /// `cli.launch_look_ms` by the one thread of the tool that takes jobs again, within
+    /// `cli.call_timeout_ms`; no thread of the scheduler waits meanwhile. A host that does not
+    /// announce itself in time is stopped, with its group under Unix, and so is one whose job is
+    /// cancelled. `host_grant` gives the host `--grant`, never more than the caller holds;
+    /// `host_args` gives it no scope. Reserved to `admin`: it chooses a program the tool runs.
     #[command(
         name = "host.launch",
         effect = control,
         phase = background,
         scope = global,
         admin,
-        example(args = r#"{"program": "p1-simulation", "args": [], "grant": "control"}"#),
+        example(args = r#"{"program": "p1-simulation", "host_args": [], "host_grant": "control"}"#),
     )]
     fn host_launch(
         args: &LaunchArgs,
@@ -589,10 +577,12 @@ pub(crate) mod tool_commands {
         let launch = ctx.state(|_| {
             let (wait, look) = context.launch_wait_and_look();
             let dir = private_dir(context)?;
-            let arguments: Vec<OsString> = super::launch_words(&args.args, &args.grant, caller)?;
+            let arguments: Vec<OsString> =
+                super::launch_words(&args.host_args, &args.host_grant, caller)?;
             let launching = Launching::start(Path::new(&args.program), &arguments, dir, wait)?;
-            let waker =
-                super::StepWaker::start(context.registry.clone(), job, look).map_err(|error| {
+            let waker = crate::step_waker::process_wakers()
+                .wake(context.registry.clone(), job, look)
+                .map_err(|error| {
                     refusal_of(
                         codes::UNAVAILABLE,
                         &NO_WAKER,
@@ -621,10 +611,13 @@ pub(crate) mod tool_commands {
     fn host_launch_plan(args: &LaunchArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan {
             summary: {
-                let granting = if args.grant.is_empty() {
+                let granting = if args.host_grant.is_empty() {
                     String::new()
                 } else {
-                    format!(", granting {} to a connection of an agent,", args.grant)
+                    format!(
+                        ", granting {} to a connection of an agent,",
+                        args.host_grant
+                    )
                 };
                 format!(
                     "launch the host {}{granting} and wait for its announcement",
@@ -858,9 +851,11 @@ pub(crate) mod tool_commands {
     /// Give the configuration a client of MCP takes to reach the engine through the tool.
     ///
     /// The program is `utcp.cli.program`; its arguments `mcp` and the words that chose the private
-    /// folder of this tool, then `--launch <program>` when `launch` names a host for the client to
-    /// launch, else `--attach <pid>` when the tool serves a host now, so that the client reaches
-    /// the same host. `client` names the server in the configuration of the client.
+    /// folder of this tool, then `--launch <program> -- <those words>` when `launch_program` names a
+    /// host for the client to launch (the program made absolute when it is a path, the host
+    /// announcing itself in the same folder), else `--attach <pid>` when the tool serves a host
+    /// now, so that the client reaches the same host. `client` names the server in the
+    /// configuration of the client.
     #[command(
         name = "mcp.get_client_config",
         effect = observe,
@@ -880,9 +875,24 @@ pub(crate) mod tool_commands {
         words.extend(context.private_folder_words.iter().cloned());
         // The gate upgraded, then let go, once the lock is given back.
         let host = locked(&context.host).upgrade();
-        if !args.launch.is_empty() {
+        if !args.launch_program.is_empty() {
+            // A path made absolute against the folder of this tool: the client launches the tool
+            // from another folder. A bare name stays, found on the search path.
+            let given = Path::new(&args.launch_program);
+            let program = if given.components().count() > 1 {
+                std::env::current_dir()
+                    .map(|here| here.join(given))
+                    .unwrap_or_else(|_| given.to_path_buf())
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                args.launch_program.clone()
+            };
             words.push(format!("--{}", crate::entry::LAUNCH));
-            words.push(args.launch.clone());
+            words.push(program);
+            // The host announces itself in the same private folder, which the tool reads.
+            words.push(crate::entry::ARGUMENTS_END.to_owned());
+            words.extend(context.private_folder_words.iter().cloned());
         } else if let Some(pid) =
             host.and_then(|host| host.remote().map(|remote| remote.announcement().pid))
         {
@@ -975,77 +985,9 @@ pub(crate) mod tool_commands {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicU32;
-
-    use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
-    use t3dd_command::test_support::{HeldJobs, call_now, local_person, test_registry};
-    use t3dd_command::{CallRequest, Effect, Grants, JobState, codes};
+    use t3dd_command::{Effect, Grants, codes};
 
     use super::*;
-
-    /// How many steps the job of the tests made.
-    static NAPS: AtomicU32 = AtomicU32::new(0);
-
-    /// A job of the tests that sleeps after its first step, and ends at its second.
-    #[t3dd_command::command_set]
-    mod nap_commands {
-        use t3dd_command::{CommandError, JobCtx, JobStep, NoArgs, NoResult};
-
-        /// Sleep once, then end.
-        #[command(name = "session.nap.run", effect = control, phase = background,
-                  scope = global, example(args = "{}"))]
-        fn nap_run(
-            _args: &NoArgs,
-            _out: &mut NoResult,
-            ctx: &mut JobCtx<'_>,
-        ) -> Result<JobStep, CommandError> {
-            if super::NAPS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
-                ctx.sleep();
-                return Ok(JobStep::Continue);
-            }
-            Ok(JobStep::Done)
-        }
-
-        /// What `session.nap.run` would do: nothing.
-        #[plan]
-        fn nap_run_plan(
-            _args: &NoArgs,
-            _ctx: &t3dd_command::ObserveCtx<'_>,
-        ) -> Result<t3dd_command::Plan, CommandError> {
-            Ok(t3dd_command::Plan::default())
-        }
-    }
-
-    /// A job that sleeps between two looks is taken again by its waker, and ends: no thread of
-    /// the scheduler waits meanwhile, and no wake is lost.
-    #[test]
-    fn a_sleeping_job_is_taken_again_by_its_waker() -> Outcome {
-        let registry = Arc::new(test_registry(
-            &[&t3dd_command::CORE_SET, &nap_commands::SET],
-            Vec::new(),
-        )?);
-        let jobs = Arc::new(HeldJobs::default());
-        registry.set_runner(Box::new(Arc::clone(&jobs)));
-        let envelope = call_now(
-            &registry,
-            &mut local_person(false),
-            CallRequest::json("session.nap.run", "{}"),
-        );
-        let job = envelope.job.ok_or("no job")?;
-        assert_eq!(jobs.run_once(&registry), 1);
-        assert_eq!(jobs.held(), 0, "the job does not sleep");
-        let _waker = StepWaker::start(Arc::downgrade(&registry), job, Duration::from_millis(1))?;
-        let taken = until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
-            jobs.held() > 0
-        });
-        assert!(taken, "the sleeping job is never taken again");
-        while jobs.run_once(&registry) > 0 {}
-        assert_eq!(
-            registry.job_info(job).map(|info| info.state),
-            Some(JobState::Finished)
-        );
-        Ok(())
-    }
 
     /// A launch grants the host no more than its caller holds: the scopes passed as `--grant`
     /// after its arguments; a scope the caller lacks refused, and a word that is no scope.
@@ -1077,5 +1019,29 @@ mod tests {
         assert!(unknown.is_err_and(|error| error.code() == codes::INVALID_ARGUMENTS));
         let no_admin = launch_words(&args, "admin", Grants::NONE.grant(Effect::Control));
         assert!(no_admin.is_err_and(|error| error.code() == codes::PERMISSION_DENIED));
+        // Scopes never pass by the arguments of the host, whatever their form.
+        for given in [
+            vec!["--grant", "destroy"],
+            vec!["--grant=destroy"],
+            vec!["--set", "mcp.grants=[\"destroy\"]"],
+            vec!["--set=http.grants=[\"destroy\"]"],
+            vec!["--set", "mcp.confirm_classes=[]"],
+            vec!["--set", "link.terminal_grants=[]"],
+            vec!["--settings-file", "/tmp/scopes.toml"],
+            vec!["--settings-file=/tmp/scopes.toml"],
+        ] {
+            let given: Vec<String> = given.into_iter().map(str::to_owned).collect();
+            let refused = launch_words(&given, "", caller);
+            assert!(
+                refused.is_err_and(|error| error.code() == codes::PERMISSION_DENIED),
+                "{given:?}"
+            );
+        }
+        // Past `--` too: the facade reads its flags wherever they are.
+        let past: Vec<String> = ["--", "--grant", "x"].map(str::to_owned).to_vec();
+        assert!(launch_words(&past, "", caller).is_err());
+        // Another setting passes.
+        let passed: Vec<String> = ["--set", "frame.rate=60"].map(str::to_owned).to_vec();
+        assert!(launch_words(&passed, "", caller).is_ok());
     }
 }

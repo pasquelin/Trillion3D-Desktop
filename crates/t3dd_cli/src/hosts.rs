@@ -282,13 +282,18 @@ pub(crate) fn launch_host(
     program: &Path,
     arguments: &[OsString],
     dir: &Path,
-    wait: Duration,
-    look: Duration,
+    (wait, look): (Duration, Duration),
+    stopped: &dyn Fn() -> bool,
 ) -> Result<LaunchedHost, CommandError> {
     let mut launching = Launching::start(program, arguments, dir, wait)?;
     loop {
         if let Some(launched) = launching.look()? {
             return Ok(launched);
+        }
+        // The tool stops (Ctrl-C): the launch given up stops the program, with its group, as the
+        // drop of `launching` does.
+        if stopped() {
+            return Err(crate::commands::stopping());
         }
         std::thread::sleep(look);
     }
@@ -544,8 +549,8 @@ mod tests {
             Path::new("/nowhere/no-such-host"),
             &[],
             folder.path(),
-            Duration::from_secs(1),
-            Duration::from_millis(5),
+            (Duration::from_secs(1), Duration::from_millis(5)),
+            &|| false,
         );
         assert_eq!(missing.err().map(|e| e.code()), Some(HOST_UNREACHABLE));
         // The test binary itself, asked to list nothing: it ends at once, never announced.
@@ -558,8 +563,8 @@ mod tests {
                 OsString::from("nothing"),
             ],
             folder.path(),
-            Duration::from_secs(30),
-            Duration::from_millis(5),
+            (Duration::from_secs(30), Duration::from_millis(5)),
+            &|| false,
         );
         assert_eq!(ended.err().map(|e| e.code()), Some(HOST_UNREACHABLE));
         Ok(())
@@ -621,8 +626,8 @@ mod tests {
             Path::new("/bin/sh"),
             &words,
             &runtime.join("t3dd"),
-            TEST_WAIT_LIMIT,
-            Duration::from_millis(10),
+            (TEST_WAIT_LIMIT, Duration::from_millis(10)),
+            &|| false,
         )?;
         assert_ne!(
             launched.announcement.pid,
@@ -660,8 +665,8 @@ mod tests {
             Path::new("/bin/sh"),
             &words,
             folder.path(),
-            TEST_WAIT_LIMIT,
-            Duration::from_millis(1),
+            (TEST_WAIT_LIMIT, Duration::from_millis(1)),
+            &|| false,
         );
         assert!(
             refused
