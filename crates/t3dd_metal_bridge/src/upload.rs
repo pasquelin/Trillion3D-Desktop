@@ -37,14 +37,8 @@ use crate::table::NativeSlot;
 /// `APPLE_BUFFER_COPY_ALIGNMENT`, a copy from a buffer to a texture at a multiple of the bytes of
 /// its pixel; the least common multiple of the first and of the pixel of every format admitted,
 /// which a format added raises by itself. A slice is padded by less than this alignment.
-const UPLOAD_SLICE_ALIGNMENT: usize = {
-    let Some(alignment) = TextureFormat::texel_multiple(APPLE_BUFFER_COPY_ALIGNMENT) else {
-        panic!("the alignment of a slice fits 64 bits");
-    };
-    // The alignment is told as a 32-bit count.
-    assert!(alignment <= u32::MAX as u64);
-    alignment as usize
-};
+const UPLOAD_SLICE_ALIGNMENT: usize =
+    TextureFormat::texel_alignment(APPLE_BUFFER_COPY_ALIGNMENT) as usize;
 
 /// The multiple of bytes every slice of an upload ring starts at (§3.8, F12): the least common
 /// multiple of the alignment of a copy between buffers and of the pixel of every format the
@@ -1096,7 +1090,7 @@ mod tests {
             assert_eq!(closed, Some(SliceRefused::NotOpen), "{api:?}");
             assert_eq!(
                 closed.map(|refused| refused.code()),
-                Some("gpu.usage_mismatch")
+                Some(t3dd_gpu_words::codes::USAGE_MISMATCH.as_str())
             );
             assert_eq!(
                 ring.begin_region(device, 0, None),
@@ -1112,7 +1106,10 @@ mod tests {
                 })),
                 "{api:?}"
             );
-            assert_eq!(full.map(|refused| refused.code()), Some("gpu.upload_full"));
+            assert_eq!(
+                full.map(|refused| refused.code()),
+                Some(t3dd_gpu_words::codes::UPLOAD_FULL.as_str())
+            );
             drop(whole);
             assert_eq!(
                 ring.upload_slice(REGIONS.get(), SLICE).err(),

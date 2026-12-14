@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use objc2_quartz_core::CACurrentMediaTime;
 use raw_window_handle::HasWindowHandle;
-use t3dd_gpu::{GpuBindSettings, METAL_CLOSE_STEP_US_DEFAULT};
+use t3dd_gpu::{GpuBindSettings, GpuWatchSettings};
 use t3dd_metal_bridge::{
     AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, BufferDesc,
     BufferToTexture, BufferUsage, CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc,
@@ -203,8 +203,9 @@ const READBACK_SLOT_BYTES: u64 = 256;
 const READBACK_RINGS: usize = 1;
 
 /// The sleep of the end of the device between two looks at the GPU: the default of
-/// `gpu.device.metal_close_step_us`, which the engine gives a device opened without its settings.
-const CLOSE_STEP: Duration = Duration::from_micros(METAL_CLOSE_STEP_US_DEFAULT as u64);
+/// `gpu.device.metal_close_step_us`, whose rule gives it the value of the slice of the watcher,
+/// so that its default is that of the slice (`gpu.watch.metal_slice_us`).
+const CLOSE_STEP: Duration = Duration::from_micros(GpuWatchSettings::METAL_SLICE_US_DEFAULT as u64);
 
 /// Fixed (count): the reserves of presentation each surface brings to the background reservoir
 /// of its queue, the fewest the bridge takes: the editor presents from its own pools.

@@ -139,15 +139,18 @@ pub fn child_opening() -> bool {
 
 /// The times of each of `series`, each opening in a fresh process: the binary of this test
 /// relaunched on the test `test`, [`OPENINGS`] times per series. The series take their turns one
-/// opening at a time, so that a load of the machine that comes and goes weighs on each alike and
-/// the medians compared stay comparable. `None` on a machine without an adapter at the floor.
+/// opening at a time, the first of a turn moving by one each turn, so that a load of the machine
+/// that comes and goes weighs on each alike and the medians compared stay comparable. `None` on a machine without an adapter at the floor.
 pub fn fresh_series<const N: usize>(test: &str, series: [Series; N]) -> Option<[Vec<Opening>; N]> {
     let binary =
         std::env::current_exe().unwrap_or_else(|error| panic!("the binary of the test: {error}"));
     let mut openings: [Vec<Opening>; N] = core::array::from_fn(|_| Vec::with_capacity(OPENINGS));
-    for _ in 0..OPENINGS {
-        for (series, openings) in series.iter().zip(openings.iter_mut()) {
-            openings.push(fresh_opening(&binary, test, *series)?);
+    for turn in 0..OPENINGS {
+        // The series that opens the turn moves by one each turn, so that no place in the turn
+        // (the first after a pause, the last of a burst) favours the same series every time.
+        for step in 0..N {
+            let place = (turn + step) % N;
+            openings[place].push(fresh_opening(&binary, test, series[place])?);
         }
     }
     Some(openings)

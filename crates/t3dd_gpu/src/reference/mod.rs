@@ -128,13 +128,7 @@ const BUFFER_COPY_ALIGNMENT: u64 = 4;
 /// The alignment of a slice of the upload ring of a simulated adapter: the least common
 /// multiple of a copy between buffers and of the texels of every format of the model,
 /// computed, never written.
-const SIMULATED_UPLOAD_ALIGN: u32 = {
-    let Some(align) = TextureFormat::texel_multiple(BUFFER_COPY_ALIGNMENT) else {
-        panic!("the alignment of a simulated slice fits 64 bits");
-    };
-    assert!(align <= u32::MAX as u64);
-    align as u32
-};
+const SIMULATED_UPLOAD_ALIGN: u32 = TextureFormat::texel_alignment(BUFFER_COPY_ALIGNMENT);
 
 /// Fixed (structure): the steps of the copies between a buffer and a texture of a simulated
 /// adapter, the offsets both ways and the rows, the widest of every API (`docs/design/gpu.md`

@@ -1182,7 +1182,7 @@ mod tests {
     /// One pass of the logical queue `queue` declaring `accesses`, with `cuts` at its border.
     fn pass<'a>(queue: u8, accesses: &'a [AccessEntry], cuts: &'a [CutEntry]) -> PassEntry<'a> {
         PassEntry {
-            queue: QueueRole::from_rank(usize::from(queue)).must(),
+            queue: QueueRole::from_byte(queue).must(),
             accesses,
             cuts,
         }
@@ -1218,7 +1218,7 @@ mod tests {
     /// The last access a write of `queue` at `value` is.
     fn writer(queue: u8, value: u64) -> LastAccess {
         LastAccess {
-            queue: QueueRole::from_rank(usize::from(queue)).must(),
+            queue: QueueRole::from_byte(queue).must(),
             value,
             stages: WRITES,
             access: WRITTEN,
@@ -1229,7 +1229,7 @@ mod tests {
     /// The last access the reads of `queue` at `value` are.
     fn reader(queue: u8, value: u64) -> LastAccess {
         LastAccess {
-            queue: QueueRole::from_rank(usize::from(queue)).must(),
+            queue: QueueRole::from_byte(queue).must(),
             value,
             stages: READS,
             access: AccessMask(0),
@@ -1281,7 +1281,7 @@ mod tests {
             };
             checked.submit(0, &declared, &[]).must();
             let refusal = missing(1, writer(0, PENDING)).err().must();
-            assert_eq!(refusal.code(), "gpu.cut_missing");
+            assert_eq!(refusal.code(), t3dd_gpu_words::codes::CUT_MISSING.as_str());
         }
     }
 
@@ -1455,7 +1455,7 @@ mod tests {
             );
             assert_eq!(
                 BridgeError::AccessRecordsFull { capacity: 1 }.code(),
-                "gpu.access_records_full"
+                t3dd_gpu_words::codes::ACCESS_RECORDS_FULL.as_str()
             );
             opened.device.retire(first).must();
             for _ in 0..SETTLING_SERVICE_POINTS {

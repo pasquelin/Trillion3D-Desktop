@@ -182,64 +182,70 @@ t3dd_base::error_codes! {
     pub DEVICE_UNWATCHED = "gpu.device_unwatched";
 }
 
-// The codes a boundary gives that the layer does not declare (yet): each written once, here, and
-// outside `ALL` and `LIST`, so that the registry of the codes of the layer stays the one its
-// design declares (`docs/design/gpu.md` amendment 68 line 4). The realization turns each into a
-// refusal of the layer; `gpu-L5` and `metal-dessin` move theirs into the list above when they
-// declare them.
-
-t3dd_base::error_code!(
-    /// The process opened as many devices as a device tag of a boundary can tell apart.
-    pub DEVICE_OPENS_EXHAUSTED = "gpu.device_opens_exhausted"
-);
-t3dd_base::error_code!(
-    /// The readback slots of a boundary have no memory: of another device, or given back.
-    pub READBACK_UNAVAILABLE = "gpu.readback_unavailable"
-);
-t3dd_base::error_code!(
-    /// A view a shader writes, on memory the processor sees.
-    pub VIEW_NOT_ALLOWED = "gpu.view_not_allowed"
-);
-t3dd_base::error_code!(
-    /// A batch of a command pool is out, or its last one is not done on the GPU: a worker takes a
-    /// spare pool, without waiting.
-    pub POOL_BUSY = "gpu.pool_busy"
-);
-t3dd_base::error_code!(
-    /// The watcher of a boundary called from another thread than the one bound to it.
-    pub NOT_WATCH_THREAD = "gpu.not_watch_thread"
-);
-t3dd_base::error_code!(
-    /// A batch given back to another command pool than its own.
-    pub POOL_MISMATCH = "gpu.pool_mismatch"
-);
-t3dd_base::error_code!(
+// The codes a boundary gives that the layer does not declare (yet): each written once, here, in
+// their own list `BRIDGE_CODES`, outside `ALL` and `LIST`, so that the registry of the codes of
+// the layer stays the one its design declares (`docs/design/gpu.md` amendment 68 line 4). The
+// realization turns each into a refusal of the layer; `gpu-L5` and `metal-dessin` move theirs into
+// the list above, with what to do, when they declare them.
+t3dd_base::error_codes! {
+    list BRIDGE_CODES;
+    /// The process opened as many devices as a device tag of a boundary can tell apart. What to
+    /// do: keep a device open rather than open and close it again; a new process counts anew.
+    pub DEVICE_OPENS_EXHAUSTED = "gpu.device_opens_exhausted";
+    /// The readback slots of a boundary have no memory: of another device, or given back. What to
+    /// do: read back through the device that made the slots, while it is open.
+    pub READBACK_UNAVAILABLE = "gpu.readback_unavailable";
+    /// A view a shader writes, on memory the processor sees. What to do: write through a view of
+    /// a resource of the device's own memory.
+    pub VIEW_NOT_ALLOWED = "gpu.view_not_allowed";
+    /// A batch of a command pool is out, or its last one is not done on the GPU. What to do: take
+    /// a spare pool, without waiting.
+    pub POOL_BUSY = "gpu.pool_busy";
+    /// The watcher of a boundary called from another thread than the one bound to it. What to do:
+    /// call it from its own thread.
+    pub NOT_WATCH_THREAD = "gpu.not_watch_thread";
+    /// A batch given back to another command pool than its own. What to do: give it back to the
+    /// pool that gave it.
+    pub POOL_MISMATCH = "gpu.pool_mismatch";
     /// The row of the buttons of the system refused by the plan of the caller, a value to write
-    /// that is not finite, or a plan that keeps the buttons a call just made.
-    pub SURFACE_BUTTON_ROW_INVALID = "gpu.surface.button_row_invalid"
-);
-t3dd_base::error_code!(
-    /// An access declared to a submission not ordered after the last one of its resource.
-    pub CUT_MISSING = "gpu.cut_missing"
-);
-t3dd_base::error_code!(
+    /// that is not finite, or a plan that keeps the buttons a call just made. What to do: give a
+    /// plan of finite values that the row can hold.
+    pub SURFACE_BUTTON_ROW_INVALID = "gpu.surface.button_row_invalid";
+    /// An access declared to a submission not ordered after the last one of its resource. What to
+    /// do: declare the cut that orders it.
+    pub CUT_MISSING = "gpu.cut_missing";
     /// A resource named by a command of a pass whose declaration does not hold it with a
-    /// compatible access.
-    pub ACCESS_UNDECLARED = "gpu.access_undeclared"
-);
-t3dd_base::error_code!(
-    /// The table of the records of the check of the declared accesses is full.
-    pub ACCESS_RECORDS_FULL = "gpu.access_records_full"
-);
-t3dd_base::error_code!(
-    /// Bytes or a table of shaders outside their seal.
-    pub ARTIFACT_UNSEALED = "gpu.artifact_unsealed"
-);
-t3dd_base::error_code!(
-    /// An artifact of shaders needs what the device does not carry.
-    pub ARTIFACT_NEEDS_UNSUPPORTED = "gpu.artifact_needs_unsupported"
-);
-t3dd_base::error_code!(
+    /// compatible access. What to do: declare the access of the resource in its pass.
+    pub ACCESS_UNDECLARED = "gpu.access_undeclared";
+    /// The table of the records of the check of the declared accesses is full. What to do: raise
+    /// `gpu.validate.access_memory_permille`, the share of the memory budget given to the records.
+    pub ACCESS_RECORDS_FULL = "gpu.access_records_full";
+    /// Bytes or a table of shaders outside their seal. What to do: seal the shaders again with
+    /// the key of the build.
+    pub ARTIFACT_UNSEALED = "gpu.artifact_unsealed";
+    /// An artifact of shaders needs what the device does not carry. What to do: build the
+    /// artifact without the capability named, or run on a device that carries it.
+    pub ARTIFACT_NEEDS_UNSUPPORTED = "gpu.artifact_needs_unsupported";
     /// A stencil, or more than one sample per pixel, asked of a boundary that makes neither yet.
-    pub STENCIL_OR_SAMPLES_UNSUPPORTED = "gpu.stencil_or_samples_unsupported"
-);
+    /// What to do: draw without a stencil and with one sample per pixel.
+    pub STENCIL_OR_SAMPLES_UNSUPPORTED = "gpu.stencil_or_samples_unsupported";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ALL, BRIDGE_CODES};
+
+    /// The codes of the boundary alone stay out of the registry of the layer, and none is written
+    /// twice.
+    #[test]
+    fn the_bridge_codes_stay_outside_the_registry() {
+        for code in BRIDGE_CODES.codes {
+            assert!(
+                ALL.iter()
+                    .all(|declared| declared.as_str() != code.as_str()),
+                "{code:?}"
+            );
+        }
+        assert_eq!(BRIDGE_CODES.codes.len(), BRIDGE_CODES.about.len());
+    }
+}

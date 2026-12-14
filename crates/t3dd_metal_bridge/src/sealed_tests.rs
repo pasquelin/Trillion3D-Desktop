@@ -639,7 +639,7 @@ fn artifact_needing_what_the_device_lacks_is_refused() {
         );
         assert_eq!(
             BridgeError::ArtifactNeedsUnsupported { artifact, missing }.code(),
-            "gpu.artifact_needs_unsupported"
+            t3dd_gpu_words::codes::ARTIFACT_NEEDS_UNSUPPORTED.as_str()
         );
     }
 }
@@ -1039,7 +1039,7 @@ fn compute_cut_orders_every_pass_before_it() {
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn push_data_past_its_block_is_refused() {
     for mut stage in stages() {
-        let past = t3dd_gpu_words::PUSH_DATA_HIGHEST as u32 + 4;
+        let past = t3dd_gpu_words::PUSH_DATA_HIGHEST_U32 + 4;
         let made = stage.try_render_pipeline(&stage.shaders.triangle, "triangle", None, past);
         assert_eq!(
             made.err(),

@@ -30,7 +30,7 @@ use objc2_metal::{
     MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState,
 };
-use t3dd_gpu_words::PUSH_DATA_HIGHEST;
+use t3dd_gpu_words::PUSH_DATA_HIGHEST_U32;
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -218,7 +218,7 @@ pub struct ComputePipelineDesc<'a> {
     pub kernel: ShaderEntry<'a>,
     /// The threads of one group of its dispatches, each side at least one, their product within
     /// what the device and the pipeline take.
-    pub group_size: [u32; crate::compute::GROUP_AXES],
+    pub group_size: [u32; t3dd_gpu_words::GROUP_AXES],
     /// The bytes of the block of push data its kernel reads (`gpu.push_data_bytes`).
     pub push_bytes: u32,
     /// Its name, for the tools of the system.
@@ -240,7 +240,7 @@ pub(crate) struct RenderPipelineObject {
 #[derive(Debug)]
 pub(crate) struct ComputePipelineObject {
     pub(crate) native: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
-    pub(crate) group_size: [u32; crate::compute::GROUP_AXES],
+    pub(crate) group_size: [u32; t3dd_gpu_words::GROUP_AXES],
     pub(crate) push_bytes: u32,
 }
 
@@ -283,20 +283,15 @@ fn write_mask(mask: u8) -> MTLColorWriteMask {
     })
 }
 
-// The most bytes of a block of push data, the upper bound of `gpu.push_data_bytes` itself
-// (`t3dd_gpu_words::PUSH_DATA_HIGHEST`, amendment 68), fits the counts of 32 bits of the boundary:
-// the passes start their bound block at it, as a `u32`.
-const _: () = assert!(PUSH_DATA_HIGHEST <= u32::MAX as u64);
-
 /// Fixed (format): the bits of `ColorTargetState::write_mask` that name a channel.
 const WRITE_ALL: u8 = WRITE_RED | WRITE_GREEN | WRITE_BLUE | WRITE_ALPHA;
 
 /// Checks the block of push data of a pipeline before any native call (P19, P45): at most
-/// [`PUSH_DATA_HIGHEST`], the bytes of the block of zeros a pass binds in its place until a
+/// [`PUSH_DATA_HIGHEST_U32`], the bytes of the block of zeros a pass binds in its place until a
 /// block is bound, so that a shader never reads past the buffer bound.
 /// `gpu.invalid_description` otherwise.
 fn check_push(push_bytes: u32) -> Result<(), BridgeError> {
-    if u64::from(push_bytes) > PUSH_DATA_HIGHEST {
+    if push_bytes > PUSH_DATA_HIGHEST_U32 {
         return Err(BridgeError::InvalidDescription);
     }
     Ok(())
@@ -591,7 +586,7 @@ mod tests {
     const UNSEALED: [u8; 4] = [0; 4];
 
     /// `descriptions_out_of_bounds_are_refused_before_compiling` (A1, A3, A4, A6 of the review; G1
-    /// of the conformity): a block of push data past `PUSH_DATA_HIGHEST`, a mask of writing with
+    /// of the conformity): a block of push data past `PUSH_DATA_HIGHEST_U32`, a mask of writing with
     /// a bit past the four channels, no sample, and a group of threads with a side past what the
     /// device reads for that side (the total of a pipeline is compared once it is made), are
     /// refused by `gpu.invalid_description`; a target of stencil, several samples, and a state of
@@ -636,7 +631,7 @@ mod tests {
             /// Samples per pixel the boundary does not make yet.
             const SEVERAL_SAMPLES: u8 = 4;
             for made in [
-                described(PUSH_DATA_HIGHEST as u32 + 4),
+                described(PUSH_DATA_HIGHEST_U32 + 4),
                 RenderPipelineDesc {
                     colors: &wide,
                     ..described(0)

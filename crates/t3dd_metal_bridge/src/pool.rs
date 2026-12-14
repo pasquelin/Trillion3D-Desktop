@@ -1343,7 +1343,7 @@ mod tests {
         );
         assert_eq!(
             exhausted.map(|refused| refused.code()),
-            Some("gpu.pool_exhausted")
+            Some(t3dd_gpu_words::codes::POOL_EXHAUSTED.as_str())
         );
         assert_eq!(device.pool_counts().background_refused, 1);
         drop(background);
@@ -1778,7 +1778,7 @@ mod tests {
             );
             assert_eq!(
                 refused.map(|refused| refused.code()),
-                Some("gpu.unknown_queue"),
+                Some(t3dd_gpu_words::codes::UNKNOWN_QUEUE.as_str()),
                 "{api:?}"
             );
             assert_eq!(device.pool_counts(), counts, "{api:?}: nothing counted");

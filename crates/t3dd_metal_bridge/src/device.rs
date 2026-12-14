@@ -1633,7 +1633,10 @@ pub(crate) mod tests {
         );
         assert!(system_meets_floor());
         assert_eq!(this_system().floor, FloorVerdict::Meets);
-        assert_eq!(BridgeError::BelowFloor.code(), "gpu.adapter_below_floor");
+        assert_eq!(
+            BridgeError::BelowFloor.code(),
+            t3dd_gpu_words::codes::ADAPTER_BELOW_FLOOR.as_str()
+        );
     }
 
     /// `metal4_is_taken_only_on_a_system_that_has_it` (§10, the rule of the native messages): the

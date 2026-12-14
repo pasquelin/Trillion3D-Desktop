@@ -25,7 +25,7 @@ use crate::draw::{
 use crate::encode::{NativeBatch, Parts, as_buffer};
 use crate::memory::NativeObject;
 use crate::table::NativeSlot;
-pub use t3dd_gpu_words::GROUP_AXES;
+use t3dd_gpu_words::GROUP_AXES;
 
 /// The bytes of the arguments of one indirect dispatch: a word of 32 bits for the groups along
 /// each axis (`MTLDispatchThreadgroupsIndirectArguments`).
@@ -145,7 +145,7 @@ impl NativeBatch {
         native.declared.pass_opened();
         native.work = OpenWork::Compute(ComputeWork {
             pipeline: None,
-            push: t3dd_gpu_words::PUSH_DATA_HIGHEST as u32,
+            push: t3dd_gpu_words::PUSH_DATA_HIGHEST_U32,
         });
         Ok(())
     }

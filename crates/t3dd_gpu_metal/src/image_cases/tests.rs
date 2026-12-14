@@ -395,7 +395,7 @@ fn a_refused_growth_is_said_and_not_retried() {
     let refused = metal.service().growth_refused;
     assert_eq!(
         refused.map(|refused| (refused.wanted, refused.error.code().as_str())),
-        Some((GROWN_PARTS, "gpu.table_full")),
+        Some((GROWN_PARTS, t3dd_gpu::codes::TABLE_FULL.as_str())),
     );
     // The capacity said is the value of the setting it names.
     assert!(

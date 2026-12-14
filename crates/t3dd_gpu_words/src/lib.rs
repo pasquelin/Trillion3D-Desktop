@@ -23,7 +23,7 @@ mod surface;
 mod sync;
 
 pub use batch::{BatchKind, GROUP_AXES};
-pub use bounds::{PUSH_DATA_HIGHEST, SAMPLER_SLOTS_LOWEST};
+pub use bounds::{PUSH_DATA_HIGHEST, PUSH_DATA_HIGHEST_U32, SAMPLER_SLOTS_LOWEST};
 pub use memory::{BufferUsage, Footprint, MemoryKind, RegionOutcome, TextureFormat, TextureUsage};
 pub use path::PathId;
 pub use queue::QueueRole;

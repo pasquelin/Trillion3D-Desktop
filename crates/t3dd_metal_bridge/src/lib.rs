@@ -92,7 +92,7 @@ pub use access::{
     LastAccess, PassEntry, QueueRole, StageMask, SubmitEntry, WaitEntry,
 };
 pub use budget::MemoryBudget;
-pub use compute::{DISPATCH_ARGUMENTS_BYTES, GROUP_AXES};
+pub use compute::DISPATCH_ARGUMENTS_BYTES;
 pub use cut::{Cut, PassKinds};
 pub use depth_stencil::{CompareOp, DepthStencilDesc, FACES, StencilFace, StencilOp};
 pub use device::{

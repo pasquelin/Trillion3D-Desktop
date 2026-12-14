@@ -419,11 +419,11 @@ pub enum CopyKind {
     TextureToTexture,
 }
 
-t3dd_base::define_choice_table!(CopyKind {
+t3dd_base::define_choice_table!(pub(crate) CopyKind {
     BufferToTexture,
     TextureToBuffer,
     TextureToTexture
-} read word);
+} read word pub);
 
 /// The kinds of the source of a read back, as their word, their rank, says them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -434,7 +434,7 @@ pub enum ReadKind {
     Texture,
 }
 
-t3dd_base::define_choice_table!(ReadKind { Buffer, Texture } read word);
+t3dd_base::define_choice_table!(pub(crate) ReadKind { Buffer, Texture } read word pub);
 
 /// What a render pass does with an attachment at its start.
 #[derive(Clone, Copy, PartialEq, Debug)]
