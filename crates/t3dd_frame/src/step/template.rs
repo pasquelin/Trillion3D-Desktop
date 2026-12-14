@@ -370,7 +370,7 @@ impl StepTemplate {
             .map_err(|error| errors::of_code(error.code(), "the publication"))?;
         // Lent to the building of each system: the writers of the channels join the feed of the
         // publication, sealed into it after the last system.
-        let host = ChannelHost::new(id, publication.as_ref().map(Publication::feed), channels);
+        let host = ChannelHost::new(publication.as_ref().map(Publication::feed), channels);
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
         let mut awake = AwakeSystems::default();

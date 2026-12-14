@@ -84,7 +84,9 @@ pub mod codes {
         /// A system writes a channel (`ChannelOut`, `PublishSince`) in a graph without the
         /// publication of its world or without the board of the outputs
         /// (`StepTemplate::with_channels`): it rests, and never runs. Information, said once per
-        /// graph in the journal.
+        /// graph in the journal; built without any host (outside the template of a step), once per
+        /// building of a system, a repeat after a second building of the same system noted and
+        /// not treated (`frame.md` amendment 58 point 24 (c)).
         pub CHANNEL_OUT_IDLE = "frame.channel_out_idle";
     }
 }

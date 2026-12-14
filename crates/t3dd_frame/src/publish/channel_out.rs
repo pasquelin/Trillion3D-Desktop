@@ -30,10 +30,8 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, FrameBuffer, MemoryAccount};
 use t3dd_base::{HasErrorCode, ModuleName, NameKey};
 use t3dd_ecs::change::{RemovalsAfter, VersionRange, WorldVersion};
-use t3dd_ecs::{
-    EcsError, NeedBuild, NeedPlan, RunCtx, StorageShare, StructureRecord, SystemNeed, WorldId,
-};
-use t3dd_reflect::shape::Fnv;
+use t3dd_ecs::{EcsError, NeedBuild, NeedPlan, RunCtx, StorageShare, StructureRecord, SystemNeed};
+
 use t3dd_tasks::{BlockOutput, OutputError};
 
 use super::channel::{PublishChannel, SlotChannels};
@@ -341,16 +339,6 @@ struct Sealed {
     first_rank: u32,
     /// The board whose registry counts what the writers did.
     board: OutputBoard,
-    /// The signature of its writers, and the cell of those that run in its world.
-    set: WriterSet,
-}
-
-/// The writers of a graph as a set: their signature (`signature_of`), and the cell of the
-/// registry where the signature of the writers that last handed a round over in the world is
-/// noted, by the first node 10 of each graph.
-pub(crate) struct WriterSet {
-    signature: u64,
-    running: Arc<AtomicU64>,
 }
 
 /// The cursor of the channels and its rounds (`frame.md` amendment 57 point 6): a field of the
@@ -449,21 +437,16 @@ impl ChannelRounds {
 
     /// Node 1, at the first step of a lot that carries a resume (`PublishFeed::resume`). A feed
     /// that took none (`fresh`) and never handed a round over — a graph that takes the place of
-    /// another — takes it as it is when its writers are those that ran in the world before (the
-    /// same channels written by the same systems), and opens its channels complete (« never »)
-    /// otherwise, so that a writer added receives every row (`frame.md` amendment 58 point 13
-    /// (c)). Any other feed takes the older of the resume and its cursor; a cursor that goes back
-    /// owes a round, so that each writer reads again from it even when nothing it watches moved.
+    /// another — keeps its cursor « never »: a new feed always opens its channels complete,
+    /// whatever the graph before, so that no system of a channel added, nor any change made while
+    /// another graph ran, is ever missed (`frame.md` amendment 58 point 13 (c)). Any other feed
+    /// takes the older of the resume and its cursor; a cursor that goes back owes a round, so
+    /// that each writer reads again from it even when nothing it watches moved.
     #[cold]
     #[inline(never)]
     pub(crate) fn resume(&self, resume: PublishCursor, fresh: bool) {
         let held = self.cursor();
         if fresh && !self.handed_once.load(Ordering::Relaxed) {
-            let same = self.sealed.get().is_some_and(|sealed| {
-                sealed.set.running.load(Ordering::Acquire) == sealed.set.signature
-            });
-            let cursor = if same { resume } else { PublishCursor::NEVER };
-            self.cursor.store(cursor.raw(), Ordering::Relaxed);
             return;
         }
         let cursor = PublishCursor::older(held, resume);
@@ -500,7 +483,7 @@ impl ChannelRounds {
 
     /// Seals the writers of the graph, `first_rank` the smallest rank of a writer or of a
     /// `PublishSince`, their counts written in the registry of `board`. Once, after the assembly.
-    fn seal(&self, writers: Vec<Writer>, first_rank: u32, board: OutputBoard, set: WriterSet) {
+    fn seal(&self, writers: Vec<Writer>, first_rank: u32, board: OutputBoard) {
         let ranks: Box<[u16]> = writers.iter().map(|writer| writer.rank()).collect();
         let leads: Box<[usize]> = ranks
             .iter()
@@ -516,7 +499,6 @@ impl ChannelRounds {
             said: (0..count).map(|_| AtomicU64::new(u64::MAX)).collect(),
             first_rank,
             board,
-            set,
         });
     }
 
@@ -583,13 +565,6 @@ impl ChannelRounds {
         // Node 10 is exclusive: a read, and a write the first time only.
         if !self.handed_once.load(Ordering::Relaxed) {
             self.handed_once.store(true, Ordering::Relaxed);
-            // The first round this graph hands over: its parameters are now those that run.
-            // `Release`, read in `Acquire` by node 1 of the graph that takes its place: no edge of
-            // a graph orders two graphs, the cell does.
-            sealed
-                .set
-                .running
-                .store(sealed.set.signature, Ordering::Release);
         }
         Some((before, cursor))
     }
@@ -614,76 +589,39 @@ fn say_values(sealed: &Sealed, registry: &ChannelRegistry) {
 }
 
 /// What the template lends the building of each system of a graph (`frame.md` amendment 57
-/// point 3, `SystemSetup::with_host`): the world, the feed of its publication, the board of the
+/// point 3, `SystemSetup::with_host`): the feed of the publication of the world, the board of the
 /// outputs, and the parameters of the channels made so far, sealed into the feed after the last
 /// system.
 pub(crate) struct ChannelHost {
-    world: WorldId,
     feed: Option<Arc<PublishFeed>>,
     board: Option<OutputBoard>,
     /// The writers made, in the order of their making: the ranks of their nodes, then the places
     /// of their parameters. Borrowed by each building, the assembly being on one thread.
     writers: AtomicRefCell<Vec<Writer>>,
-    /// Every `ChannelOut` and `PublishSince` built, in the order of their making: the rank of its
-    /// node (what `first_rank` is drawn from), and what the signature of the graph reads of it
-    /// (`Member`).
-    members: AtomicRefCell<Vec<(u32, Member)>>,
+    /// The ranks of the nodes of every `ChannelOut` and `PublishSince` built.
+    ranks: AtomicRefCell<Vec<u32>>,
     /// Whether the graph said a parameter of a channel rests.
     idle_said: AtomicBool,
 }
-
-/// What the signature of a graph reads of a parameter of a channel: the rank of the channel a
-/// `ChannelOut` writes (none for a `PublishSince`), and the stable name of its system.
-#[derive(Clone, Copy, Debug)]
-struct Member {
-    channel: Option<u16>,
-    system: &'static str,
-}
-
-/// Fixed (format): what the signature of a graph reads for a `PublishSince`, which writes no
-/// channel: past every rank of a channel.
-const SINCE_IN_SIGNATURE: u64 = u64::MAX;
 
 /// Where the lists of a host stood before a system was built: what a system the graph leaves
 /// out takes back.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HostMark {
     writers: usize,
-    members: usize,
-}
-
-/// The signature of the parameters of the channels of a graph, each by the channel it writes
-/// (or none, a `PublishSince`) and the stable name of its system, in their order, through the
-/// one FNV-1a of the engine (`Fnv`): what a graph that takes the place of another compares with
-/// the one before (`frame.md` amendment 58 points 13 (c) and 25). Never 0, the value of « none
-/// yet ». Off the frame.
-fn signature_of(members: &[(u32, Member)]) -> u64 {
-    members
-        .iter()
-        .fold(Fnv::start(), |hash, (_, member)| {
-            let channel = member.channel.map_or(SINCE_IN_SIGNATURE, u64::from);
-            // A separator after each name, so that two lists never hash as one.
-            hash.whole(channel).bytes(member.system.as_bytes()).byte(0)
-        })
-        .value()
-        .max(1)
+    ranks: usize,
 }
 
 impl ChannelHost {
-    /// The host of a graph of `world` whose publication goes through `feed` (none for a world
-    /// that publishes nothing), its channels declared in the registry of `board` (none without
+    /// The host of a graph whose world publishes through `feed` (none for a world that publishes
+    /// nothing), its channels declared in the registry of `board` (none without
     /// `StepTemplate::with_channels`).
-    pub(crate) fn new(
-        world: WorldId,
-        feed: Option<Arc<PublishFeed>>,
-        board: Option<OutputBoard>,
-    ) -> Self {
+    pub(crate) fn new(feed: Option<Arc<PublishFeed>>, board: Option<OutputBoard>) -> Self {
         Self {
-            world,
             feed,
             board,
             writers: AtomicRefCell::new(Vec::new()),
-            members: AtomicRefCell::new(Vec::new()),
+            ranks: AtomicRefCell::new(Vec::new()),
             idle_said: AtomicBool::new(false),
         }
     }
@@ -692,7 +630,7 @@ impl ChannelHost {
     pub(crate) fn mark(&self) -> HostMark {
         HostMark {
             writers: self.writers.try_borrow().map_or(0, |writers| writers.len()),
-            members: self.members.try_borrow().map_or(0, |members| members.len()),
+            ranks: self.ranks.try_borrow().map_or(0, |ranks| ranks.len()),
         }
     }
 
@@ -702,41 +640,28 @@ impl ChannelHost {
         if let Ok(mut writers) = self.writers.try_borrow_mut() {
             writers.truncate(mark.writers);
         }
-        if let Ok(mut members) = self.members.try_borrow_mut() {
-            members.truncate(mark.members);
+        if let Ok(mut ranks) = self.ranks.try_borrow_mut() {
+            ranks.truncate(mark.ranks);
         }
     }
 
-    /// Seals the writers into the feed, after the last system: their list, the smallest rank of a
-    /// parameter of a channel, and the signature of those parameters with the cell where those
-    /// that run in the world are noted. A graph of a world that publishes, with the board, but
-    /// without a parameter of a channel empties that cell: a graph after it, whatever its
-    /// parameters, opens its channels complete, never from a resume older than what it lost while
-    /// this one ran (`frame.md` amendment 58 point 26).
+    /// Seals the writers into the feed, after the last system: their list, and the smallest rank
+    /// of a writer or of a `PublishSince`. Nothing for a graph where none was made.
     pub(crate) fn seal(self) {
         let (Some(feed), Some(board)) = (self.feed, self.board) else {
             return;
         };
-        let running = board.channels().running_writers(self.world);
-        let members = self.members.into_inner();
-        let Some(first_rank) = members.iter().map(|&(rank, _)| rank).min() else {
-            running.store(0, Ordering::Release);
+        let Some(first_rank) = self.ranks.into_inner().into_iter().min() else {
             return;
         };
-        let signature = signature_of(&members);
-        feed.rounds().seal(
-            self.writers.into_inner(),
-            first_rank,
-            board,
-            WriterSet { signature, running },
-        );
+        feed.rounds()
+            .seal(self.writers.into_inner(), first_rank, board);
     }
 
-    /// Notes a parameter of a channel of the node of rank `rank`, of the system `system`, writing
-    /// the channel `channel` (none for a `PublishSince`).
-    fn note_member(&self, rank: u32, channel: Option<u16>, system: &'static str) {
-        if let Ok(mut members) = self.members.try_borrow_mut() {
-            members.push((rank, Member { channel, system }));
+    /// Notes the rank of a node of a parameter of a channel.
+    fn note_rank(&self, rank: u32) {
+        if let Ok(mut ranks) = self.ranks.try_borrow_mut() {
+            ranks.push(rank);
         }
     }
 
@@ -928,7 +853,7 @@ pub(crate) fn since_watch(need: &NeedBuild<'_>, host: Option<&ChannelHost>) -> R
     let Some((host, feed, _)) = lend(host, (need.system(), need.rank().0)) else {
         return RoundWatch::resting();
     };
-    host.note_member(need.rank().0, None, need.system());
+    host.note_rank(need.rank().0);
     RoundWatch::of(feed)
 }
 
@@ -1094,7 +1019,7 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
             .map_err(|refused| channel_refused(&refused))?;
         let cases = Arc::new(WriterCases::new(channel));
         host.keep(Arc::clone(&cases) as Writer);
-        host.note_member(need.rank().0, Some(channel.rank().raw()), need.system());
+        host.note_rank(need.rank().0);
         Ok(ChannelOutState {
             watch: RoundWatch::of(feed),
             link: Some(WriterLink {
@@ -1169,6 +1094,10 @@ impl<C: ChannelValue> SystemNeed for ChannelOut<'_, C> {
 /// Fixed (format): why the plan of a writer fails when its cases could not grow.
 const OUTPUT_NEEDS_GROWTH_REASON: &str = "the cases of a writer of a channel could not grow to the blocks of its query: the memory was refused; the plan runs again at the next step";
 
+/// Fixed (format): why the plan of a writer fails when a case past the round is asked of its
+/// output, a fault of construction.
+const CASE_OUT_OF_RANGE_REASON: &str = "a case past the blocks of the round is asked of the output of a writer of a channel, a fault of construction: the plan runs again at the next step";
+
 /// Fixed (format): why the plan of a writer fails when one of its cases is still borrowed.
 const CASE_BORROWED_REASON: &str = "a case of a writer of a channel is still borrowed at its plan, a fault of construction: nothing waits; the plan runs again at the next step";
 
@@ -1180,14 +1109,18 @@ const CHANNEL_REFUSED_REASON: &str =
 /// The error of the plan for a round that passes the capacity of the output of the cases, its
 /// growth refused (what `BlockOutput::begin_exclusive` gives): the code of `t3dd_tasks`
 /// (`task.output_needs_growth`), carried through the world (`EcsError::Refused`, `ecs.md`
-/// amendment 71), with why; any other refusal of the output, a case borrowed (`case_borrowed`).
+/// amendment 71), with why; a case past the round its own code; a case borrowed `case_borrowed`.
 fn output_refused(error: OutputError) -> EcsError {
     match error {
         OutputError::NeedsGrowth { .. } => EcsError::Refused {
             code: error.code(),
             reason: OUTPUT_NEEDS_GROWTH_REASON,
         },
-        OutputError::Busy | OutputError::OutOfRange { .. } => case_borrowed(),
+        OutputError::OutOfRange { .. } => EcsError::Refused {
+            code: error.code(),
+            reason: CASE_OUT_OF_RANGE_REASON,
+        },
+        OutputError::Busy => case_borrowed(),
     }
 }
 
@@ -2548,90 +2481,6 @@ mod tests {
         );
     }
 
-    /// Moves the entity of index 0 at each step: the placements publish at every step.
-    #[system(module = "channel_test", always)]
-    fn nudge(mut rows: Query<'_, &mut Placement>) -> Result<(), EcsError> {
-        rows.for_each_chunk(|view| {
-            let entities = view.entities();
-            let mut placements = view.split();
-            for (at, entity) in entities.iter().enumerate() {
-                if entity.raw().index() == 0
-                    && let Some(mut row) = placements.row_mut(at)
-                {
-                    let mut moved = *row;
-                    let [x, y, z] = moved.position.to_array();
-                    moved.position = t3dd_math::WorldPosition::from_array([x + 1.0, y, z]);
-                    row.set_if_changed(moved);
-                }
-            }
-        })
-    }
-
-    /// The step at which `glow_between` changes a glow between the writer and node 9.
-    const BETWEEN_TICK: u64 = 3;
-
-    /// Changes the glow of the entity of index 2 at `BETWEEN_TICK`, in the phase `publish` after
-    /// the writer of the glows: between the first writer and node 9.
-    #[system(
-        module = "channel_test",
-        phase = "publish",
-        after = "channel_test.write_glows"
-    )]
-    fn glow_between(
-        clock: t3dd_ecs::ResourceRead<'_, crate::clock::SimClock>,
-        mut rows: Query<'_, &mut Glow>,
-    ) -> Result<(), EcsError> {
-        if clock.tick.0 != BETWEEN_TICK {
-            return Ok(());
-        }
-        rows.for_each_chunk(|view| {
-            let entities = view.entities();
-            let mut glows = view.split();
-            for (at, entity) in entities.iter().enumerate() {
-                if entity.raw().index() == 2
-                    && let Some(mut row) = glows.row_mut(at)
-                {
-                    let mut glow = *row;
-                    glow.level += 1;
-                    row.set_if_changed(glow);
-                }
-            }
-        })
-    }
-
-    /// A graph that takes the place of another goes on from where the slots of the one before say
-    /// they published (`entry.through`), which is never later than the cursor of its channels: a
-    /// glow changed between the first writer and node 9 at the last step of the graph before is
-    /// published by the new one (`frame.md` amendment 58 point 13 (b)).
-    #[test]
-    fn a_graph_that_takes_the_place_of_another_publishes_what_it_lost() -> Outcome {
-        let (world, _) = scene(40, 0)?;
-        let systems = [core(&NUDGE), core(&WRITE_GLOWS), core(&GLOW_BETWEEN)];
-        let mut bench = Bench::of(world, &systems)?;
-        let ticks = u32::try_from(BETWEEN_TICK + 1).unwrap_or(u32::MAX);
-        let _ = bench.play::<Glows>(ticks, nothing)?;
-        // Where the graph after goes on publishing from: what the slot of the last lot says.
-        let through = bench
-            .lot()?
-            .slot
-            .as_ref()
-            .and_then(|slot| slot.publication().through())
-            .ok_or("the slot published")?;
-        bench.replace(&systems)?;
-        let (seen, _) = bench.play::<Glows>(1, |lot| {
-            lot.resume = Some(through);
-            Ok(())
-        })?;
-        let step = seen.first().ok_or("a step")?;
-        assert!(
-            step.rows().contains(&2),
-            "the glow changed after the writer, before node 9: {seen:?}"
-        );
-        // The same writers as the graph before: it goes on from the resume, not complete.
-        assert!(!step.complete(), "{seen:?}");
-        Ok(())
-    }
-
     /// A loss of a channel never makes a slot say a complete publication: the repair of the
     /// channel alone leaves the `after` of the placements, so that a view that waits for its
     /// complete publication never opens on that slot (`frame.md` amendment 58 point 13 (d)).
@@ -2675,31 +2524,6 @@ mod tests {
         Ok(())
     }
 
-    /// A graph that takes the place of another with a writer more opens its channels complete:
-    /// the channel added receives every row, though nothing moved (`frame.md` amendment 58 point
-    /// 13 (c)).
-    #[test]
-    fn a_graph_that_adds_a_writer_opens_its_channels_complete() -> Outcome {
-        let (world, entities) = scene(40, 0)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
-        let _ = bench.play::<Glows>(4, nothing)?;
-        let through = bench
-            .lot()?
-            .slot
-            .as_ref()
-            .and_then(|slot| slot.publication().through())
-            .ok_or("the slot published")?;
-        bench.replace(&[core(&WRITE_GLOWS), core(&WRITE_BURSTS)])?;
-        let (seen, _) = bench.play::<Bursts>(1, |lot| {
-            lot.resume = Some(through);
-            Ok(())
-        })?;
-        let step = seen.first().ok_or("a step")?;
-        assert!(step.complete(), "{seen:?}");
-        assert_eq!(step.rows().len(), entities.len(), "every row");
-        Ok(())
-    }
-
     /// A system that changes the structure, in the phase `publish`.
     #[system(module = "channel_test", phase = "publish")]
     fn destroys_in_publish(rows: Query<'_, &Glow>, _deferred: &mut DeferredWriter<'_>) {
@@ -2738,8 +2562,8 @@ mod tests {
     }
 
     /// A graph that takes the place of another with a system more that has a `PublishSince`
-    /// alone is not « the same writers »: that system is told a complete publication (`frame.md`
-    /// amendment 58 point 25).
+    /// alone, given the resume of the graph before: that system is told a complete publication, as
+    /// every new feed opens its channels complete (`frame.md` amendment 58 point 13 (c)).
     #[test]
     fn a_graph_that_adds_a_system_of_publish_since_alone_publishes_complete() -> Outcome {
         let (world, _) = scene(40, 0)?;
@@ -2760,9 +2584,9 @@ mod tests {
         Ok(())
     }
 
-    /// A graph without a parameter of a channel between two graphs with the same writers: the
+    /// A graph without a parameter of a channel between two graphs of the same writers: the
     /// third opens its channels complete, and its consumer receives what changed while the second
-    /// ran (`frame.md` amendment 58 point 26).
+    /// ran (`frame.md` amendment 58 point 13 (c)).
     #[test]
     fn a_graph_after_a_graph_without_writers_publishes_what_changed_meanwhile() -> Outcome {
         let (world, entities) = scene(40, 0)?;
@@ -2783,31 +2607,6 @@ mod tests {
         let index = entities.get(6).ok_or("an entity")?.raw().index();
         assert!(step.complete(), "{seen:?}");
         assert!(step.rows().contains(&index), "{seen:?}");
-        Ok(())
-    }
-
-    /// The table of the writers that run keeps no world whose graphs are gone: graphs of many
-    /// worlds made then dropped leave it bounded.
-    #[test]
-    fn the_running_writers_forget_the_worlds_gone() -> Outcome {
-        let board = OutputBoard::new(
-            WakeHandle::of_current_thread(),
-            t3dd_base::MonotonicClock::start(),
-            0,
-            &OutputBoardSettings::default(),
-        );
-        for _ in 0..16 {
-            let (world, _) = scene(4, 0)?;
-            let graph = StepTemplate::ordinary()
-                .with_channels(board.clone())
-                .assemble(&StepTarget::of(&world), &[core(&WRITE_GLOWS)])?;
-            drop(graph);
-        }
-        assert!(
-            board.channels().running_worlds() <= 1,
-            "{} worlds held",
-            board.channels().running_worlds()
-        );
         Ok(())
     }
 }
