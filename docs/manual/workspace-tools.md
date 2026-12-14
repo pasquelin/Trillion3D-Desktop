@@ -22,6 +22,7 @@ of the workspace in one go.
 | `dev.build_settings.check` | run the tests of each crate that reads a numeric build setting with its build settings at their least value, then at their most |
 | `dev.bare_graph.check` | check that a package built without its default features links none of the packages refused |
 | `dev.shipped_build.check` | check that no shipped program holds a test or an aid of the tests, the test pattern excepted |
+| `dev.test_shaders.generate` | seal the test shaders: compile them with `slangc`, sign their table with the key of development of the machine, write their package |
 | `dev.check.run` | run steps of `tools/check.sh` and answer one entry per step |
 | `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
 | `dev.crate_skeleton.create` | make the crates of `tools/crates.tsv` that do not exist yet, empty |
@@ -91,6 +92,7 @@ each, `<topic> <field>=<value>…`:
 | `dev.bench.started` | `trial` (1 a trial, 0 a measure) | a bench run saw the machine free: the bench is built and runs |
 | `dev.bench.ended` | `status` (the exit status of the bench, read unsigned on 32 bits: a negative status of Windows, such as an exception, is its unsigned value; 18446744073709551615 when a signal stopped it; 18446744073709551614 when its end is not known: Cargo did not start, its output could not be read or passed on, or it could not be waited for) | the run of a bench ended, however it ended: every `dev.bench.started` has its `dev.bench.ended` |
 | `dev.check.step_done` | `step`, `steps` (the steps of the run, the default ones counted when none is named), `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
+| `dev.test_shaders.sealed` | `artifacts` (the artifacts of the package), `resealed` (1 made again, 0 kept as it was or nothing compiled), `slangc_year`, `slangc_release`, `slangc_patch` (the first three numbers of the version of `slangc`, 0 when it did not run or has none), `skipped` (0 the package is made, 1 the system has no Metal, 2 `slangc` was not found) | `dev.test_shaders.generate` sealed the test shaders, or said why it compiled nothing |
 | `dev.settings_coverage.step_done` | `point` (1 the test, 2 the games, 3 the constants of settings, 4 the report), `points` (the number of the points, 4), `passed` (1 passed, 0 failed, 2 not run: the point of the games, until a game is read; the point of the report, when the call writes none) | a point of the coverage of the settings ended |
 
 ## The settings of the tooling
@@ -130,6 +132,9 @@ format = "t3dd.settings.v1"
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
 | `dev.shipped_build.target_dir` | the build directory of the analysis of `dev.shipped_build.check`, relative to the target directory of the workspace and under it: folder names only, never `..` nor an absolute path; apart from the build of the step `release` | `shipped-check` | `1` to `4096` characters | project |
+| `dev.test_shaders.sources` | the sources of the test shaders `dev.test_shaders.generate` seals, relative to the root of the repository: each a folder, whose `.slang` files are read, or one `.slang` file; a path where nothing lies gives no source | `["crates/t3dd_metal_bridge/tests/shaders"]` | `1` to `16` items | project, session |
+| `dev.test_shaders.target_dir` | the folder of the sealed package, relative to the target directory Cargo gives and under it (`CARGO_TARGET_DIR`, `--target-dir` and `build.target-dir` followed): folder names only, never `..` nor an absolute path; `cargo clean` removes it | `t3dd-test-shaders` | `1` to `4096` characters | project, session |
+| `dev.test_shaders.slangc` | the path of `slangc`; empty: the variable `T3DD_SLANGC`; either read from the root of the repository when it is relative; neither: the first `slangc` of the `PATH`; a path named that is not a file fails the command | `""` | `0` to `4096` characters | project, session |
 | `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
 | `dev.build_time.cargo_color` | the color of the timed builds | `never` | — | project, session |
 | `dev.build_time.results_dir` | the folder of the files of a series | `bench/resultats/brut/temps-de-build/<date>/` | `1` to `4096` characters | project, session |
@@ -1682,6 +1687,111 @@ calls it: a shipped game links neither `toml_edit` nor `toml_parser`, and the st
 in silence if one of them stopped being optional. The package and the packages refused are the
 step's to name: the command holds none.
 
+## Seal the test shaders: `dev.test_shaders.generate`
+
+```
+cargo xtask call dev.test_shaders.generate
+```
+
+The graphics boundary of the engine creates a pipeline only from a sealed artifact: a package
+whose table of the BLAKE3 hashes of its artifacts is signed with Ed25519, under the public key
+the engine was built with (the build setting `gpu.shader.trust_key`, read at compile time from
+the variable `T3DD_GPU_SHADER_TRUST_KEY`). The tests that draw read such a package; this command
+makes it, before they are built.
+
+- **The key of development of the machine.** At its first call, the command draws a key and
+  keeps its seed in the folder of data of the person: `t3dd/dev-shader-key/seed` under
+  `~/Library/Application Support` on macOS, never in the repository nor under `target/`. It
+  cannot be made again: losing it changes the build key, which rebuilds the boundary and refuses
+  every package made before. On the systems of the Unix family the folder is made `0700` and the
+  file `0600`; a folder or a file whose rights let the group or the others in is refused
+  (`dev.test_shaders.key_unreadable`), with the `chmod` that narrows them; the command never
+  replaces nor removes it. On Windows, the folder of data is the person's alone by default. Two
+  calls at once (two runs of the checks, two working trees) keep one seed: it is written whole
+  to a file of its own, then linked in its place, which never replaces a seed there; such a file
+  left by a call that was stopped is removed by the next call. The key is drawn even when nothing
+  is compiled, so that the builds stay the same from one day to the next. On a system without
+  Metal, where nothing is signed, a key that cannot be drawn does not fail the command: it says
+  why on its error stream, and its `trust_key` is empty.
+- **The package.** On a system with Metal, the command compiles each source of
+  `dev.test_shaders.sources` with `slangc -target metallib` into one `metallib`, writes the table
+  of their hashes, its signature, and a record of what made it: the hash of each source, the
+  version of `slangc` (`slangc -v`) and the public key. Its folder is
+  `dev.test_shaders.target_dir` under the target directory Cargo gives (`target/t3dd-test-shaders`
+  by default). It is made again when a source, the version of `slangc` or the key changes, or
+  with `force`; otherwise nothing is run. It is made in a folder beside it, then put in its place
+  whole: the old one set aside, the new one renamed, the old one removed. A seal holds the lock
+  of a file beside the package (`<package>.lock`) while it reads, makes and puts the package in
+  place: a second seal waits, then finds it made; under that lock, the folders a stopped seal
+  left beside the package (`.new-*`, `.old-*`) are removed. With no source yet, the
+  package holds none, and the command says so on its error stream. Two sources whose names differ
+  only by their case are refused: they would make one artifact on a system that ignores case.
+- **What a shader needs.** The table names, for each artifact, the capabilities of the device it
+  needs: the first lines of comment of its source (a mark of the order of the bytes and the empty
+  lines skipped) may hold `// t3dd-needs: <name>, <name>` (a lowercase letter, then lowercase
+  letters, digits and `_`). A line that holds `t3dd-needs` and cannot be read so, or that lies
+  past the head of the source, is refused (`dev.test_shaders.sources_invalid`): a need never goes
+  unseen. Whether the engine knows a name is checked by the boundary when it reads the package,
+  which refuses an artifact whose device lacks one.
+- **`slangc`** is the path of `dev.test_shaders.slangc`; when it is empty, the one the variable
+  `T3DD_SLANGC` names, either read from the root of the repository when it is relative; when
+  neither names one, the first `slangc` of the `PATH`. A path named, by the setting or the variable, that
+  is not a file fails the command (`dev.test_shaders.slangc_missing`).
+- **Without Metal, or without `slangc` named nor found** (Linux, Windows, a Mac without the
+  tool), it compiles nothing, passes, and says why in `skipped`: `not_apple` or `no_slangc`.
+
+Its arguments: `force` (`false` by default), and `sources`, `target_dir` and `slangc` for a trial
+by hand, which take the place of the settings of the same names. Its result:
+
+```json
+{
+  "skipped": null,
+  "package_dir": "<target>/t3dd-test-shaders",
+  "trust_key": "<64 hexadecimal digits>",
+  "slangc": "<path> <version>",
+  "resealed": false,
+  "artifacts": [{"source": "<path>", "bytes": "<count>", "hash": "<64 hexadecimal digits>"}],
+  "shell_exports": "export T3DD_GPU_SHADER_TRUST_KEY=<key>\nexport T3DD_TEST_SHADERS=<package_dir>"
+}
+```
+
+This is the shape only; the values are placeholders. When nothing was compiled, `shell_exports`
+ends with a third line, a comment a shell passes over: `# skipped: <reason>`. `trust_key` is
+empty only on a system without Metal where the key could not be drawn. Its event, `dev.test_shaders.sealed`, says
+the count of the artifacts, whether the package was made again, the numbers of the version of
+`slangc`, and why nothing was compiled (`skipped`: 0 the package is made, 1 no Metal, 2 no
+`slangc`). It fails with `dev.test_shaders.compile_failed` when `slangc` refuses a source (its
+message, the source), `dev.test_shaders.key_unreadable` when the folder or the file of the key is
+unreadable, damaged or open to others, `dev.test_shaders.write_failed` when the package cannot be
+written or its lock taken, `dev.test_shaders.target_dir_refused` when `dev.test_shaders.target_dir`
+names no folder under the target directory, `dev.test_shaders.sources_invalid` when a source cannot be read, two make one artifact,
+or a line `// t3dd-needs:` is refused, `dev.test_shaders.slangc_missing` when the `slangc` named
+is not a file, `dev.test_shaders.workspace_unreadable` when Cargo does not give the workspace,
+and `dev.settings.project_file_invalid` when the project file does not read. Its dry run says
+the sources it would compile, the folder of the package, and whether the key exists, and writes
+nothing.
+
+**The two variables.** `tools/check.sh` runs the command once, before the first step it runs
+that takes the seal, evaluates the text of its field `shell_exports` (`--result-text`), reads
+from it why nothing was compiled, and so exports for those steps `T3DD_GPU_SHADER_TRUST_KEY` (the public key) and `T3DD_TEST_SHADERS`
+(the folder of the package). Every step takes it, named or by default, but those that build
+nothing (`fmt`, `conformity`, `deny`, `advisories`), which never run it, and `release` and
+`shipped-build`, which run without the two variables. What the seal says is shown as it comes.
+When the seal fails, the steps that need it fail, each saying
+`seal of the test shaders failed: <code>`, without being run; the others run. A variable read at
+compile time that changes rebuilds the crates that read it: the steps all build under the same
+key, so that none rebuilds them in turn.
+
+**A `cargo test` by hand.** What follows arrives with the lot `metal-pont-dessin`, which makes
+the boundary read the key and writes the first sealed tests: without the two variables, the
+boundary is built once under an empty key and accepts no artifact; the sealed tests, ignored by
+default, do not run, and run by their name with `--ignored` they say `skipped: no sealed test
+shaders (run cargo xtask call dev.test_shaders.generate and export what it says)`. To run them,
+take again the two lines of `shell_exports`.
+
+**The editor and the examples** run by hand (`cargo run`) read the key from their shell: neither
+this command nor `tools/check.sh` sets it for them.
+
 ## Check the shipped build: `dev.shipped_build.check`
 
 ```
@@ -1689,9 +1799,18 @@ cargo xtask call dev.shipped_build.check
 ```
 
 It proves that no shipped program holds a test or an aid of the tests, the test pattern
-excepted. The shipped programs are the programs of the workspace (the editor, the examples) but
-those `tools/hors-livre.tsv` names as tooling. Each is read alone, as it is shipped, by two
-proofs:
+excepted, and that none would trust the key of development of this machine. The shipped programs
+are the programs of the workspace (the editor, the examples) but those `tools/hors-livre.tsv`
+names as tooling. Before anything is built:
+
+- the variable `T3DD_GPU_SHADER_TRUST_KEY` of its environment, which its builds inherit, must not
+  hold the public key of development of this machine, read from its seed (see
+  [Seal the test shaders](#seal-the-test-shaders-devtest_shadersgenerate)), never drawn: a shipped
+  program built with it would trust every package this machine signs. The command fails with
+  `dev.shipped_build.development_key` (status `1`); unset the variable, or set it to the key of
+  the project. Another key, no variable or no seed passes.
+
+Then each program is read alone, as it is shipped, by two proofs:
 
 - the graph Cargo resolves for its build, `cargo tree --locked --package <program> --edges
   normal,build --target all`, holds no option of the tests the list names, but for an exception
@@ -2052,11 +2171,19 @@ Without an argument, the script runs these steps in this order:
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
-| `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
+| `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
+| `sealed-draw` | the sealed tests of drawing of the boundary of Metal and of its realization, each in a module `sealed_tests`, which read the package of the test shaders: for each crate, their count N, listed, then their run one at a time, under the profile `test`, which must say "N passed" and no line `skipped:`; N is never written in the script, so a lot that adds a sealed test does not touch it. Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple where the seal found no `slangc`, nothing runs: the step says "sealed-draw: not run, slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)" and passes; it never claims the tests ran. A crate the script lists in `sealed_required_crates` must have sealed tests: on a host of Apple where the seal compiled, one with none fails the step. The list is empty until the first sealed tests are written (`metal-pont-dessin` adds `t3dd_metal_bridge`, `metal-dessin` adds `t3dd_gpu_metal`); until then, N = 0 passes on such a host too | for `t3dd_metal_bridge` and `t3dd_gpu_metal`: `cargo test -p <crate> --lib -- --ignored --list sealed_tests::`, then `cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::` |
 | `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling, of the examples and of the benches but the sixteen preparatory ones, blocking | `cargo xtask call dev.hardcoded.check` |
-| `release` | the release profile compiles | `cargo build --workspace --release` |
-| `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted: the graph Cargo resolves for each, then the files its own analysis in the release profile read | `cargo xtask call dev.shipped_build.check` |
+| `release` | the release profile compiles, without the key of development of the test shaders | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo build --workspace --release` |
+| `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted, nor trusts the key of development of the machine: the graph Cargo resolves for each, then the files its own analysis in the release profile read | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo xtask call dev.shipped_build.check` |
 | `test-optimized` | the tests of the workspace compile in the optimised profile that keeps the debug assertions, behind which the test aids sit (`cargo test --profile test-optimized` runs them) | `cargo check --workspace --tests --profile test-optimized` |
+
+Every step, named or by default, but `fmt`, `conformity`, `deny`, `advisories`, `release` and
+`shipped-build`, takes the seal of the test shaders: the script runs
+`cargo xtask call dev.test_shaders.generate` once, just before the first of them, and exports
+`T3DD_GPU_SHADER_TRUST_KEY` and `T3DD_TEST_SHADERS` for them (see
+[Seal the test shaders](#seal-the-test-shaders-devtest_shadersgenerate)). When the seal fails,
+each of them fails, saying `seal of the test shaders failed: <code>`, without being run.
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that
 installs the pinned version. To print that command:
@@ -2110,11 +2237,13 @@ runs on a push to `main` and on a pull request.
 | Steps | Where |
 |-------|-------|
 | `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `bridge-alloc`, `profiling-full`, `release`, `shipped-build`, `test-optimized`, `build-time-tool` | macOS, Linux and Windows |
+| `sealed-draw` | macOS |
 | `fmt`, `conformity`, `deny`, `crate-graph`, `math-api`, `hardcoded`, `advisories`, `web-target` | Linux |
 | `mobile-targets` | macOS |
 | `build-settings` | macOS, Linux and Windows, in a job of its own |
 
 `bridge-alloc` says "skipped" and passes on the machines of the CI, which have no graphics card; the proof is held by the full check before a merge, on a machine that has one. On Linux and Windows its second command runs no test and must say "0 passed".
+`sealed-draw` runs on macOS only: the machines of the CI have neither `slangc` nor a graphics card, so the step says why and passes; the proof is held by the full check on the machine of measure, where `slangc` is installed.
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
 `bench` does not run in the CI: it needs the machine of the maintainer. `profiler-capture` does
 not run in the CI either: it needs the capture tools of Tracy. Nor does `frame-realtime`: the
