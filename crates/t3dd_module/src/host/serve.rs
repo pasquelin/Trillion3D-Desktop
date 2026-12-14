@@ -830,7 +830,7 @@ impl ModuleHost {
             self.board.wake();
         }
         // The window of loading, once the starts and the services of the pass are done: the
-        // first window opened once every module of the start is installed, then the holds read
+        // first window opened once every module asked on runs or failed, then the holds read
         // when something moved — a `done` said at a service of this pass included —, and the
         // window closed when they all said it done.
         self.serve_loading(registry, now);

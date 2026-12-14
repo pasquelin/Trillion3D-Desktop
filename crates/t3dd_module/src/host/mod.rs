@@ -1146,12 +1146,14 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Refuses depots of loading that close a loop (`module.loading_depot_cycle`): a module that
+/// Refuses depots of loading that close a loop (`module.loading_depot_loop`): a module that
 /// posts in a depot it takes from, or modules each posting in a depot the next one takes from,
 /// back to the first. A taker says the window done after each of its posters
 /// (`docs/design/core.md` amendment 90 point 2 (c)): in a loop, each would wait for the other, and
-/// the window would never close. A walk in depth of the modules, at the launch only; nothing walked
-/// when no module posts in a depot.
+/// the window would never close. The one order of a graph of the engine
+/// (`t3dd_collections::stable_order`) finds a module of the loop, the shortest way back to it
+/// names the others; at the launch only, after `check_names` (one taker per depot); nothing
+/// built when no module posts in a depot.
 fn check_depot_loops(modules: &[Hosted]) -> Result<(), EngineError> {
     if modules
         .iter()
@@ -1159,66 +1161,51 @@ fn check_depot_loops(modules: &[Hosted]) -> Result<(), EngineError> {
     {
         return Ok(());
     }
-    // Whether the module at `from` posts in a depot the module at `to` takes from.
-    let feeds = |from: usize, to: usize| {
-        let taken = modules[to].declarations.depots_taken();
-        modules[from]
-            .declarations
-            .depots_posted()
-            .iter()
-            .any(|name| taken.contains(name))
-    };
-    let count = modules.len();
-    let mut state = vec![Walk::NotReached; count];
-    // The path walked: each module, and the next module it is looked at against.
-    let mut path: Vec<(usize, usize)> = Vec::with_capacity(count);
-    for start in 0..count {
-        if state[start] != Walk::NotReached {
-            continue;
+    let mut taker_of: FastMap<&str, usize> = FastMap::default();
+    for (place, module) in modules.iter().enumerate() {
+        for &name in module.declarations.depots_taken() {
+            taker_of.insert(name, place);
         }
-        state[start] = Walk::OnPath;
-        path.push((start, 0));
-        while let Some(&(at, next)) = path.last() {
-            if next == count {
-                state[at] = Walk::Walked;
-                path.pop();
-                continue;
-            }
-            if let Some(last) = path.last_mut() {
-                last.1 = next + 1;
-            }
-            if !feeds(at, next) {
-                continue;
-            }
-            match state[next] {
-                Walk::NotReached => {
-                    state[next] = Walk::OnPath;
-                    path.push((next, 0));
+    }
+    // The modules each module feeds: the takers of the depots it posts in.
+    let feeds: Vec<Vec<usize>> = modules
+        .iter()
+        .map(|module| {
+            module
+                .declarations
+                .depots_posted()
+                .iter()
+                .filter_map(|name| taker_of.get(name).copied())
+                .collect()
+        })
+        .collect();
+    let Err(t3dd_collections::OnCycle { node }) = t3dd_collections::stable_order(&feeds) else {
+        return Ok(());
+    };
+    // The shortest way from `node` back to itself, breadth first: each module reached keeps the
+    // module it was reached from.
+    let mut reached_from: Vec<Option<usize>> = vec![None; modules.len()];
+    let mut file = std::collections::VecDeque::from([node]);
+    'walk: while let Some(at) = file.pop_front() {
+        for &next in &feeds[at] {
+            if reached_from[next].is_none() {
+                reached_from[next] = Some(at);
+                if next == node {
+                    break 'walk;
                 }
-                Walk::OnPath => {
-                    let from = path.iter().position(|&(on, _)| on == next).unwrap_or(0);
-                    let names: Vec<&str> = path[from..]
-                        .iter()
-                        .map(|&(on, _)| modules[on].present.name.0)
-                        .collect();
-                    return Err(depot_loop(&names.join(", ")));
-                }
-                Walk::Walked => {}
+                file.push_back(next);
             }
         }
     }
-    Ok(())
-}
-
-/// Where the walk of `check_depot_loops` is with a module.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Walk {
-    /// Not reached yet.
-    NotReached,
-    /// On the path walked.
-    OnPath,
-    /// Every way from it walked: no loop through it.
-    Walked,
+    let mut back = Vec::new();
+    let mut at = reached_from[node];
+    while let Some(place) = at.filter(|&place| place != node) {
+        back.push(modules[place].present.name.0);
+        at = reached_from[place];
+    }
+    back.push(modules[node].present.name.0);
+    back.reverse();
+    Err(depot_loop(&back.join(", ")))
 }
 
 /// The refusal of depots of loading that close a loop between `modules`.

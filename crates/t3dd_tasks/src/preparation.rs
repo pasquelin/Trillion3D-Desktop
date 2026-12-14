@@ -27,12 +27,8 @@ impl WindowKind {
 
     /// Its name, as the arguments of the commands write it: the name its reflection gives,
     /// read of the one description of the type.
-    pub fn name(self) -> &'static str {
-        use t3dd_reflect::Reflect as _;
-        self.type_desc()
-            .variants
-            .get(self.rank())
-            .map_or("", |variant| variant.name)
+    pub const fn name(self) -> &'static str {
+        <Self as t3dd_reflect::Reflected>::TYPE_DESC.variants[self.rank()].name
     }
 }
 

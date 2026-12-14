@@ -104,8 +104,8 @@ impl Depot {
         self.queues.get(current.checked_sub(1)?)
     }
 
-    /// The life `instance` of its taker starts, with `slots` places: the queue in use is kept when
-    /// it holds as many, another made otherwise; every value of an earlier life left is dropped
+    /// The life `instance` of its taker starts, with `slots` places: a queue made for as many
+    /// places, at an earlier start, is taken again, another made otherwise; every value of an earlier life left is dropped
     /// through `drop_left`; then the life is published, from which the posters post for it. At the
     /// start of its taker, by the host: off every image.
     pub(crate) fn start_taker(

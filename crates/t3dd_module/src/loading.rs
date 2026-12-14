@@ -275,17 +275,19 @@ impl HoldWords {
     }
 
     /// Notes a `done` of rank `rank` for the window `epoch`: the ranks and the windows only grow.
-    /// A rank under the base of the hold belongs to an earlier hold: its window is not noted
-    /// either, so that the commands never say done a hold that is not.
     fn note_done(&self, rank: u64, epoch: u64) {
         self.rank.fetch_max(rank, Ordering::SeqCst);
-        if rank > self.base.load(Ordering::SeqCst) {
-            self.done_epoch.fetch_max(epoch, Ordering::SeqCst);
-        }
+        self.done_epoch.fetch_max(epoch, Ordering::SeqCst);
     }
 
-    /// The last window the hold said done, `None` for none.
+    /// The last window the hold said done, `None` for none: as `done_rank`, a rank not above the
+    /// base of the hold belongs to an earlier hold, and says none, so that the commands never
+    /// say done a hold that is not.
     pub(crate) fn done_epoch(&self) -> Option<u64> {
+        let base = self.base.load(Ordering::SeqCst);
+        if self.rank.load(Ordering::SeqCst) <= base {
+            return None;
+        }
         Some(self.done_epoch.load(Ordering::SeqCst)).filter(|&epoch| epoch != 0)
     }
 
@@ -567,10 +569,10 @@ mod tests {
     use super::HoldWords;
 
     /// A `done` whose rank lies under the base of the hold — a `done` of an earlier hold that
-    /// crossed the taking of this one — notes no window: the commands never say done a hold that
-    /// is not (fault planted: the window noted whatever the rank).
+    /// crossed the taking of this one — says no window: the commands never say done a hold that
+    /// is not (fault planted: the window said whatever the rank).
     #[test]
-    fn a_done_under_the_base_notes_no_window() {
+    fn a_done_under_the_base_says_no_window() {
         let words = HoldWords::default();
         assert!(words.take(2, 10));
         words.note_done(5, 3);
