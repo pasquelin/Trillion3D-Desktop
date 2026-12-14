@@ -297,16 +297,18 @@ pub(crate) fn place(
     });
     let mut placed: Vec<([u32; BOUNDS], Placed)> = Vec::with_capacity(items.len());
     let mut busy: Vec<Placed> = Vec::with_capacity(items.len());
-    // Without aliasing, each transient above the highest of its class: that top kept as it
-    // rises, never read again from every transient placed (one pass, not one per transient).
-    let mut tops = [0_u64; CLASSES];
     for &(rank, life, footprint, class) in &items {
         placement.sum = placement.sum.saturating_add(footprint.bytes);
         let offset = if input.alias {
             smallest_hole(&placed, life, footprint, class, &mut busy)
         } else {
+            // Without aliasing, above the top of its class so far: the arena of the class.
             align_up(
-                tops.get(usize::from(class)).copied().unwrap_or(0),
+                placement
+                    .arena
+                    .get(usize::from(class))
+                    .copied()
+                    .unwrap_or(0),
                 footprint.align,
             )
         };
@@ -315,9 +317,6 @@ pub(crate) fn place(
             offset,
             bytes: footprint.bytes,
         };
-        if let Some(top) = tops.get_mut(usize::from(class)) {
-            *top = (*top).max(at.end());
-        }
         placed.push((life, at));
         if let Some(slot) = placement.slots.get_mut(to_index(rank)) {
             *slot = Some(at);

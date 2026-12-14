@@ -232,21 +232,27 @@ impl CompiledRenderGraph {
 
     /// The form, the code of each of its passes taken from the contributions `sets`, whose
     /// declarations are its own: each pass finds its code by its contribution, its rank in it and
-    /// its name. Off the image, at the point of service; nothing compiled.
-    pub(crate) fn with_records(&self, sets: &[crate::declare::PassSet]) -> Self {
-        let mut form = self.clone();
-        for pass in &mut form.passes {
-            let record = sets
-                .iter()
+    /// its name; `None` when every pass already holds the code it would take. Off the image, at
+    /// the point of service; nothing compiled.
+    pub(crate) fn with_records(&self, sets: &[crate::declare::PassSet]) -> Option<Self> {
+        let record_of = |pass: &FormPass| {
+            sets.iter()
                 .find(|set| set.contribution == pass.contribution)
                 .and_then(|set| set.passes.get(usize::from(pass.local)))
                 .filter(|declared| declared.name == pass.name)
-                .and_then(|declared| declared.record.clone());
-            if let Some(record) = record {
+                .and_then(|declared| declared.record.as_ref())
+                .filter(|record| !Arc::ptr_eq(record, &pass.record))
+        };
+        if !self.passes.iter().any(|pass| record_of(pass).is_some()) {
+            return None;
+        }
+        let mut form = self.clone();
+        for pass in &mut form.passes {
+            if let Some(record) = record_of(pass).map(Arc::clone) {
                 pass.record = record;
             }
         }
-        form
+        Some(form)
     }
 
     /// Assembles the form from the results of the steps.

@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey};
-use t3dd_collections::BoundedQueue;
+use t3dd_collections::{BoundedQueue, FixedRecord, RingRead, RingReader, SequencedRing};
 use t3dd_gpu::{
     CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapesSlot, KeptTape, LendTapesTask,
     NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole, RenderPassDesc, SubmitTask,
@@ -48,10 +48,6 @@ const NODE_NAMES: [&str; 7] = [
     "render_graph.take_back",
 ];
 
-/// Fixed (structure): the words of the times of one image: its number, its instant, the times of
-/// the processor of its three nodes.
-const TIMING_WORDS: usize = 5;
-
 /// The times of the processor of the three nodes of one image (§3.15), read by
 /// `render_graph.timing.read`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -67,6 +63,34 @@ pub struct ImageTiming {
     pub record_ns: u64,
     /// The node of the gathering, in nanoseconds.
     pub gather_ns: u64,
+}
+
+impl FixedRecord for ImageTiming {
+    /// Fixed (structure): its number, its instant, the times of its three nodes.
+    const WORDS: usize = 5;
+    type Words = [u64; 5];
+    const EMPTY_WORDS: Self::Words = [0; 5];
+
+    fn to_words(&self, out: &mut [u64]) {
+        out.copy_from_slice(&[
+            self.image,
+            self.at_ns,
+            self.plan_ns,
+            self.record_ns,
+            self.gather_ns,
+        ]);
+    }
+
+    fn from_words(words: &[u64]) -> Self {
+        let word = |at: usize| words.get(at).copied().unwrap_or(0);
+        Self {
+            image: word(0),
+            at_ns: word(1),
+            plan_ns: word(2),
+            record_ns: word(3),
+            gather_ns: word(4),
+        }
+    }
 }
 
 /// The counts of the images of an output, read by `render_graph.stats.read` (§3.15).
@@ -117,6 +141,9 @@ struct ImageState {
     images: u64,
     /// The tape of the head of the image: the slice of the image blocks, submitted first.
     head: Option<CommandTape>,
+    /// The times of the last images, a ring of `render_graph.stats.history_images` places,
+    /// written by the gathering alone.
+    timings: SequencedRing<ImageTiming>,
 }
 
 /// An image block of an output, resolved once off the image by its name: what the lock of its
@@ -179,13 +206,13 @@ pub struct OutputImage {
     takes_over: AtomicU32,
     /// The stamp each pass gave at the last image planned, by position: read by the commands.
     stamps: Box<[AtomicU64]>,
-    /// The times of the last images, a ring of `render_graph.stats.history_images` places, each
-    /// `TIMING_WORDS` words; `timings_written` the images written into it.
-    timings: Box<[[AtomicU64; TIMING_WORDS]]>,
-    timings_written: AtomicU64,
-    /// The time of the plan of this image, and of its recording, every unit together.
+    /// The reading end of the ring of the times of the last images.
+    timings: RingReader<ImageTiming>,
+    /// The time of the plan of this image.
     plan_ns: AtomicU64,
-    record_ns: AtomicU64,
+    /// The time of the recording of each unit of this image, by block: each unit writes its own,
+    /// the gathering sums them.
+    unit_ns: Box<[AtomicU64]>,
     /// The clock of the instants of its times.
     clock: t3dd_base::MonotonicClock,
     /// The label of the range of time of the card of each pass, by position: none when
@@ -257,6 +284,13 @@ impl OutputImage {
         let plan = ImagePlan::new(&parts.form);
         let places = usize::try_from(parts.form.kept_places()).unwrap_or(0);
         let state = BoundedQueue::new(NonZeroUsize::MIN);
+        let ring = SequencedRing::new(
+            usize::try_from(parts.timing_images)
+                .ok()
+                .and_then(NonZeroUsize::new)
+                .unwrap_or(NonZeroUsize::MIN),
+        );
+        let timings = ring.reader();
         let _ = state.push(Box::new(ImageState {
             plan,
             reused: (0..places).map(|_| None).collect(),
@@ -264,6 +298,7 @@ impl OutputImage {
             unit_counts: vec![1; passes],
             images: 0,
             head: None,
+            timings: ring,
         }));
         let units = parts
             .form
@@ -349,12 +384,9 @@ impl OutputImage {
             taking_over,
             taking_first: taking_first.into_boxed_slice(),
             stamps: (0..passes).map(|_| AtomicU64::new(0)).collect(),
-            timings: (0..parts.timing_images.max(1))
-                .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
-                .collect(),
-            timings_written: AtomicU64::new(0),
+            timings,
             plan_ns: AtomicU64::new(0),
-            record_ns: AtomicU64::new(0),
+            unit_ns: (0..units).map(|_| AtomicU64::new(0)).collect(),
             clock: t3dd_base::MonotonicClock::start(),
             labels: parts
                 .form
@@ -540,7 +572,6 @@ impl OutputImage {
             .with_state(|state| self.plan_with(state, image))
             .unwrap_or_else(|| self.lose());
         self.plan_ns.store(watch.elapsed().0, Ordering::Relaxed);
-        self.record_ns.store(0, Ordering::Relaxed);
         outcome
     }
 
@@ -742,8 +773,12 @@ impl OutputImage {
     pub(crate) fn record(&self, block: u32, device: Option<&GpuDevice>, facts: ImageFacts) {
         let watch = t3dd_base::ThreadStopwatch::start();
         self.record_unit(block, device, facts);
-        self.record_ns
-            .fetch_add(watch.elapsed().0, Ordering::Relaxed);
+        if let Some(slot) = self
+            .unit_ns
+            .get(usize::try_from(block).unwrap_or(usize::MAX))
+        {
+            slot.store(watch.elapsed().0, Ordering::Relaxed);
+        }
     }
 
     /// `record`, untimed.
@@ -874,69 +909,50 @@ impl OutputImage {
     /// the graph.
     pub(crate) fn gather(&self) -> ExclusiveOutcome {
         let watch = t3dd_base::ThreadStopwatch::start();
-        let outcome = self
-            .with_state(|state| self.gather_with(state))
-            .unwrap_or_else(|| self.lose());
-        if outcome == ExclusiveOutcome::Continue {
-            self.note_times(watch.elapsed().0);
-        }
-        outcome
+        self.with_state(|state| {
+            let outcome = self.gather_with(state);
+            if outcome == ExclusiveOutcome::Continue {
+                self.note_times(state, watch.elapsed().0);
+            }
+            outcome
+        })
+        .unwrap_or_else(|| self.lose())
     }
 
-    /// Writes the times of this image into the ring of the times, the oldest replaced: one
-    /// image at a time, by the node of the gathering; read by the commands at any time, each
-    /// word on its own.
-    fn note_times(&self, gather_ns: u64) {
-        let written = self.timings_written.load(Ordering::Relaxed);
-        let places = u64::try_from(self.timings.len()).unwrap_or(1).max(1);
-        if let Some(place) = self
-            .timings
-            .get(usize::try_from(written % places).unwrap_or(0))
-        {
-            let words = [
-                self.image.load(Ordering::Relaxed),
-                self.clock.now().0,
-                self.plan_ns.load(Ordering::Relaxed),
-                self.record_ns.load(Ordering::Relaxed),
-                gather_ns,
-            ];
-            for (word, value) in place.iter().zip(words) {
-                word.store(value, Ordering::Relaxed);
-            }
-        }
-        self.timings_written
-            .store(written.wrapping_add(1), Ordering::Release);
+    /// Writes the times of this image into the ring of the times, the oldest replaced, by the
+    /// node of the gathering: the times of its units summed, each slot emptied for the next
+    /// image.
+    fn note_times(&self, state: &mut ImageState, gather_ns: u64) {
+        let units = usize::try_from(self.unit_count.load(Ordering::Acquire)).unwrap_or(0);
+        let record_ns = self
+            .unit_ns
+            .iter()
+            .take(units)
+            .map(|slot| slot.swap(0, Ordering::Relaxed))
+            .fold(0u64, u64::saturating_add);
+        state.timings.push(ImageTiming {
+            image: self.image.load(Ordering::Relaxed),
+            at_ns: self.clock.now().0,
+            plan_ns: self.plan_ns.load(Ordering::Relaxed),
+            record_ns,
+            gather_ns,
+        });
     }
 
-    /// The times of the last images kept, the newest first, into `out`, emptied first: at most
-    /// `images`, none older than `window_ns` behind the newest. Off the image.
-    pub fn timings(&self, images: usize, window_ns: u64, out: &mut Vec<ImageTiming>) {
-        out.clear();
-        let written = self.timings_written.load(Ordering::Acquire);
-        let places = u64::try_from(self.timings.len()).unwrap_or(1).max(1);
-        let kept = written.min(places);
-        let mut newest = None;
-        for back in 1..=kept {
-            if out.len() >= images {
-                break;
-            }
-            let at = written.wrapping_sub(back) % places;
-            let Some(place) = self.timings.get(usize::try_from(at).unwrap_or(0)) else {
+    /// Visits the times of the last images kept, the newest first: at most `images`, none older
+    /// than `window_ns` behind the newest, none overwritten while read. Off the image.
+    pub fn timings(&self, images: usize, window_ns: u64, mut visit: impl FnMut(ImageTiming)) {
+        let newest = self.timings.newest();
+        let mut first = None;
+        for sequence in (1..=newest).rev().take(images.min(self.timings.capacity())) {
+            let RingRead::Record(timing) = self.timings.get(sequence) else {
                 break;
             };
-            let [image, at_ns, plan_ns, record_ns, gather_ns] =
-                place.each_ref().map(|word| word.load(Ordering::Relaxed));
-            let newest = *newest.get_or_insert(at_ns);
-            if newest.saturating_sub(at_ns) > window_ns {
+            let first = *first.get_or_insert(timing.at_ns);
+            if first.saturating_sub(timing.at_ns) > window_ns {
                 break;
             }
-            out.push(ImageTiming {
-                image,
-                at_ns,
-                plan_ns,
-                record_ns,
-                gather_ns,
-            });
+            visit(timing);
         }
     }
 

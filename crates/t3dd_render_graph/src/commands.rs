@@ -285,16 +285,14 @@ mod set {
         pub refused: u64,
     }
 
-    /// The counts of the output `id` of `state`, its image `image`.
+    /// The counts of an output, its facts `facts` and its image `image`.
     fn counts_of(
-        state: &RenderGraphState,
-        id: crate::graphs::RenderOutputId,
+        facts: Option<crate::graphs::OutputFacts>,
         image: Option<&crate::nodes::OutputImage>,
     ) -> ImageCountsEntry {
         let read = |counter: &core::sync::atomic::AtomicU64| {
             counter.load(core::sync::atomic::Ordering::Relaxed)
         };
-        let facts = state.graphs.output_facts(id);
         let mut entry = ImageCountsEntry {
             compiled: facts.map_or(0, |facts| facts.compiled),
             refused: facts.map_or(0, |facts| facts.refused),
@@ -406,7 +404,7 @@ mod set {
                 let image = state.graphs.image(id);
                 let facts = state.graphs.output_facts(id);
                 let failure = state.graphs.failure(id);
-                let counts = counts_of(state, id, image.as_deref());
+                let counts = counts_of(facts, image.as_deref());
                 result.passes_without_stamp += counts.passes_without_stamp;
                 result.outputs.push(OutputStatus {
                     id: id.to_text(),
@@ -583,28 +581,16 @@ mod set {
                         .map(|member| member.name.as_str().to_owned())
                 })
                 .collect();
-            entry.stamp = image
-                .last_stamp(position)
-                .map_or_else(String::new, |stamp| format!("{stamp:016x}"));
+            entry.stamp = key_text(image.last_stamp(position));
         }
         Some(entry)
     }
 
-    /// The passes of the output `output` of `state`, each with its details when `detailed`.
-    fn passes(
-        state: &RenderGraphState,
-        output: &str,
-        detailed: bool,
-    ) -> Result<PassList, CommandError> {
-        let id = output_of(state, output)?;
-        let Some(image) = state.graphs.image(id) else {
-            return Ok(PassList::default());
-        };
-        Ok(PassList {
-            passes: (0..image.form().passes.len())
-                .filter_map(|position| pass_entry(&image, position, detailed))
-                .collect(),
-        })
+    /// The passes of `image` in order, each with its details when `detailed`.
+    fn pass_entries(image: &crate::nodes::OutputImage, detailed: bool) -> Vec<PassEntry> {
+        (0..image.form().passes.len())
+            .filter_map(|position| pass_entry(image, position, detailed))
+            .collect()
     }
 
     /// The passes of an output and what the last image did with each.
@@ -615,7 +601,15 @@ mod set {
         args: &OutputArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PassList, CommandError> {
-        ctx.with_module_state::<RenderGraphState, _>(|state| passes(state, &args.output, false))?
+        ctx.with_module_state::<RenderGraphState, _>(|state| {
+            let id = output_of(state, &args.output)?;
+            Ok(PassList {
+                passes: state
+                    .graphs
+                    .image(id)
+                    .map_or_else(Vec::new, |image| pass_entries(&image, false)),
+            })
+        })?
     }
 
     /// One pass of an output: its uses, its cuts, its group of skip, its stamp.
@@ -681,15 +675,10 @@ mod set {
                 ..GraphResult::default()
             };
             if detail != GraphDetail::Summary {
-                let full = detail == GraphDetail::Full;
-                result.passes = (0..form.passes.len())
-                    .filter_map(|position| pass_entry(&image, position, full))
-                    .collect();
+                result.passes = pass_entries(&image, detail == GraphDetail::Full);
             }
             if detail == GraphDetail::Full {
-                result.resources = (0..form.resources.len())
-                    .filter_map(|rank| resource_entry(form, rank, false))
-                    .collect();
+                result.resources = resource_entries(form);
             }
             Ok(result)
         })?
@@ -735,6 +724,16 @@ mod set {
         pub offset: u64,
         /// The bytes.
         pub bytes: u64,
+    }
+
+    impl From<crate::compile::memory::Placed> for Place {
+        fn from(placed: crate::compile::memory::Placed) -> Self {
+            Self {
+                class: u32::from(placed.class),
+                offset: placed.offset,
+                bytes: placed.bytes,
+            }
+        }
     }
 
     /// A resource of a form.
@@ -826,11 +825,7 @@ mod set {
             kind: resource_kind(resource).to_owned(),
             description: describe(&resource.origin),
             life: resource.life.map_or_else(Vec::new, |life| life.to_vec()),
-            place: resource.placed.map(|placed| Place {
-                class: u32::from(placed.class),
-                offset: placed.offset,
-                bytes: placed.bytes,
-            }),
+            place: resource.placed.map(Place::from),
             aliases: resource.placed.map_or_else(Vec::new, |mine| {
                 form.resources
                     .iter()
@@ -859,6 +854,13 @@ mod set {
         Some(entry)
     }
 
+    /// The resources of `form` in order, without their uses.
+    fn resource_entries(form: &crate::compile::CompiledRenderGraph) -> Vec<ResourceEntry> {
+        (0..form.resources.len())
+            .filter_map(|rank| resource_entry(form, rank, false))
+            .collect()
+    }
+
     /// The resources of an output: name, kind, description, life, place, aliases.
     #[command(name = "render_graph.resource.list", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"))]
     fn render_graph_resource_list(
@@ -868,12 +870,10 @@ mod set {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
             let id = output_of(state, &args.output)?;
             Ok(ResourceList {
-                resources: state.graphs.image(id).map_or_else(Vec::new, |image| {
-                    let form = image.form();
-                    (0..form.resources.len())
-                        .filter_map(|rank| resource_entry(form, rank, false))
-                        .collect()
-                }),
+                resources: state
+                    .graphs
+                    .image(id)
+                    .map_or_else(Vec::new, |image| resource_entries(image.form())),
             })
         })?
     }
@@ -986,11 +986,7 @@ mod set {
                     let placed = resource.placed?;
                     Some(ArenaRange {
                         resource: resource.name.as_str().to_owned(),
-                        place: Place {
-                            class: u32::from(placed.class),
-                            offset: placed.offset,
-                            bytes: placed.bytes,
-                        },
+                        place: Place::from(placed),
                         life: resource.life.map_or_else(Vec::new, |life| life.to_vec()),
                     })
                 })
@@ -1083,7 +1079,7 @@ mod set {
             let id = output_of(state, &args.output)?;
             let image = state.graphs.image(id);
             Ok(StatsResult {
-                counts: counts_of(state, id, image.as_deref()),
+                counts: counts_of(state.graphs.output_facts(id), image.as_deref()),
                 culled: image.map_or_else(Vec::new, |image| culled_of(image.form())),
             })
         })?
@@ -1136,18 +1132,17 @@ mod set {
             });
             let mut read = Vec::new();
             if let Some(image) = state.graphs.image(id) {
-                image.timings(images, window, &mut read);
-            }
-            Ok(TimingResult {
-                images: read
-                    .iter()
-                    .map(|timing| ImageTimingEntry {
+                image.timings(images, window, |timing| {
+                    read.push(ImageTimingEntry {
                         image: timing.image,
                         plan_ns: timing.plan_ns,
                         record_ns: timing.record_ns,
                         gather_ns: timing.gather_ns,
-                    })
-                    .collect(),
+                    });
+                });
+            }
+            Ok(TimingResult {
+                images: read,
                 card_ns: Vec::new(),
                 card_why: "the ranges of time of the card are posed, read back with the lot gpu-L7"
                     .to_owned(),
@@ -1314,6 +1309,14 @@ mod set {
         }
     }
 
+    /// The two lines of the table of policy `policy` of the device `device`: its cuts, its arena.
+    fn policy_entries(device: u32, policy: &crate::policy::MeasuredPolicy) -> [PolicyEntry; 2] {
+        [
+            policy_entry(device, "cuts", cuts_text(policy.cuts.0), policy.cuts.1),
+            policy_entry(device, "arena", scope_text(policy.arena.0), policy.arena.1),
+        ]
+    }
+
     /// The table of policy of each device, or of the one `device` names.
     ///
     /// Each line its kind, its choice in the words `render_graph.policy.set` reads, how it was
@@ -1329,13 +1332,7 @@ mod set {
                 .devices()
                 .into_iter()
                 .filter(|group| args.device.is_none_or(|device| device == *group))
-                .flat_map(|group| {
-                    let policy = state.graphs.policy(group);
-                    [
-                        policy_entry(group, "cuts", cuts_text(policy.cuts.0), policy.cuts.1),
-                        policy_entry(group, "arena", scope_text(policy.arena.0), policy.arena.1),
-                    ]
-                })
+                .flat_map(|group| policy_entries(group, &state.graphs.policy(group)))
                 .collect(),
         })
     }
@@ -1403,18 +1400,11 @@ mod set {
                 .graphs
                 .force_policy(args.device, line)
                 .map_err(refusal)?;
-            let policy = state.graphs.policy(args.device);
+            let [cuts, arena] = policy_entries(args.device, &state.graphs.policy(args.device));
             Ok::<_, CommandError>(PolicyList {
                 lines: vec![match line {
-                    PolicyLine::Cuts(_) => {
-                        policy_entry(args.device, "cuts", cuts_text(policy.cuts.0), policy.cuts.1)
-                    }
-                    PolicyLine::Arena(_) => policy_entry(
-                        args.device,
-                        "arena",
-                        scope_text(policy.arena.0),
-                        policy.arena.1,
-                    ),
+                    PolicyLine::Cuts(_) => cuts,
+                    PolicyLine::Arena(_) => arena,
                 }],
             })
         })??;

@@ -279,15 +279,23 @@ enum UnusedWatch {
     Said,
 }
 
+/// What an image of an output is made of besides its output and the settings of the module.
+struct FormParts {
+    form: CompiledRenderGraph,
+    bound: crate::bind::BoundForm,
+    slot: t3dd_gpu::ImageTapesSlot,
+    claims: Arc<core::sync::atomic::AtomicU64>,
+    neutral: NeutralObjects,
+    /// Whether a case still takes the heaps of the form before over.
+    takes_over: bool,
+}
+
 /// The heaps of an arena, one per class of heap: each its heap and its bytes.
 type Heaps = [Option<(HeapId, u64)>; CLASSES];
 
 /// Fixed (structure): the words of a shape key: the content of the sets, the capacity, the images
 /// in flight, the order, the alias, the cuts, the scope, the warning, the two limits, the timing.
 const SHAPE_WORDS: usize = 11;
-/// Fixed (structure): the counts of the compilations of an output: forms made, compilations
-/// refused.
-const COMPILE_COUNTS: usize = 2;
 /// Fixed (structure): the bytes of one word of a shape key.
 const WORD_BYTES: usize = core::mem::size_of::<u64>();
 
@@ -445,8 +453,10 @@ struct Output {
     oversized_since: Option<u64>,
     /// The passes skipped already said, by the image in place.
     skipped_said: u64,
-    /// The forms made and the compilations refused since it opened.
-    compiles: [u64; COMPILE_COUNTS],
+    /// The forms made since it opened.
+    compiled: u64,
+    /// The compilations refused since it opened.
+    refused: u64,
     /// Whether a contribution was deposited since the last point of service: its code is taken
     /// even when its declarations are those of the form in place.
     code_deposited: bool,
@@ -593,36 +603,35 @@ impl RenderGraphs {
             contributions: t3dd_base::noise::saturated_u32(output.sets.len()),
             extent: output.extent.read(),
             capacity: output.capacity,
-            compiled: output.compiles[0],
-            refused: output.compiles[1],
+            compiled: output.compiled,
+            refused: output.refused,
         })
     }
 
     /// What the commands read of the arena of each device, in the order the devices were met.
     pub fn device_memory(&self) -> impl Iterator<Item = DeviceMemory> + '_ {
         self.arenas.iter().map(|arena| {
-            let on_device = || {
-                self.outputs
-                    .iter()
-                    .flatten()
-                    .filter(move |output| output.desc.access.group() == arena.group)
-            };
-            let mut heap_bytes = [0u64; CLASSES];
-            for (bytes, heap) in heap_bytes.iter_mut().zip(arena.heaps.iter()) {
-                *bytes = heap.map_or(0, |(_, held)| held);
-            }
+            // Its outputs and the largest arena of a form in place on it, in one pass.
+            let (outputs, forms_bytes) = self
+                .outputs
+                .iter()
+                .flatten()
+                .filter(|output| output.desc.access.group() == arena.group)
+                .fold((0usize, 0u64), |(count, most), output| {
+                    let bytes = output
+                        .image
+                        .as_ref()
+                        .filter(|_| output.holds_device_arena())
+                        .map_or(0, |image| image.form().region_arena_bytes());
+                    (count + 1, most.max(bytes))
+                });
             DeviceMemory {
                 device: arena.group,
-                heap_bytes,
+                heap_bytes: arena.heaps.map(|heap| heap.map_or(0, |(_, held)| held)),
                 generation: arena.generation,
                 stale_heaps: t3dd_base::noise::saturated_u32(arena.stale.len()),
-                outputs: t3dd_base::noise::saturated_u32(on_device().count()),
-                forms_bytes: on_device()
-                    .filter(|output| output.holds_device_arena())
-                    .filter_map(|output| output.image.as_ref())
-                    .map(|image| image.form().region_arena_bytes())
-                    .max()
-                    .unwrap_or(0),
+                outputs: t3dd_base::noise::saturated_u32(outputs),
+                forms_bytes,
             }
         })
     }
@@ -775,7 +784,8 @@ impl RenderGraphs {
             arena_generation: 0,
             oversized_since: None,
             skipped_said: 0,
-            compiles: [0; COMPILE_COUNTS],
+            compiled: 0,
+            refused: 0,
             code_deposited: false,
             lost_said: false,
             unused: Vec::new(),
@@ -894,24 +904,26 @@ impl RenderGraphs {
             if let Ok(output) = self.output_mut(id) {
                 // In place of the one before of its contribution, in its place: the order of the
                 // contributions, and so their content, does not change with a deposit again.
-                let at = output
+                if set.is_empty() {
+                    output
+                        .sets
+                        .retain(|other| other.contribution != set.contribution);
+                } else if let Some(place) = output
                     .sets
-                    .iter()
-                    .position(|other| other.contribution == set.contribution);
-                match (at, set.is_empty()) {
-                    (Some(at), false) => {
-                        if let Some(place) = output.sets.get_mut(at) {
-                            *place = set;
-                        }
-                    }
-                    (Some(at), true) => {
-                        output.sets.remove(at);
-                    }
-                    (None, false) => output.sets.push(set),
-                    (None, true) => {}
+                    .iter_mut()
+                    .find(|other| other.contribution == set.contribution)
+                {
+                    *place = set;
+                } else {
+                    output.sets.push(set);
                 }
-                output.content = crate::content::content_word(&output.sets);
                 output.code_deposited = true;
+            }
+        }
+        // The content of each output deposited into, once for all its deposits of this point.
+        for output in self.outputs.iter_mut().flatten() {
+            if output.code_deposited {
+                output.content = crate::content::content_word(&output.sets);
             }
         }
         for slot in 0..self.outputs.len() {
@@ -1201,8 +1213,11 @@ impl RenderGraphs {
         } else {
             output.arena_generation
         };
+        // Whether a contribution was deposited since the last point of service, taken now.
+        let mut deposited = false;
         if let Some(entry) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
             entry.oversized_since = if shrink { None } else { since };
+            deposited = core::mem::take(&mut entry.code_deposited);
         }
         let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
             return;
@@ -1210,18 +1225,15 @@ impl RenderGraphs {
         // What was tried already: nothing to compile; a contribution deposited again with the
         // same declarations gives its code to the form in place all the same.
         if output.tried == Some((words, generation)) {
-            if output.code_deposited && output.image.is_some() {
+            if deposited && output.image.is_some() {
                 let id = id_at(&self.generations, slot);
                 match self.take_code(slot, compiler) {
-                    Ok(()) => report.codes_taken += 1,
+                    Ok(taken) => report.codes_taken += u32::from(taken),
                     Err(error) => {
                         report.failed += 1;
                         self.said.push(Said::Refused { output: id, error });
                     }
                 }
-            }
-            if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
-                output.code_deposited = false;
             }
             return;
         }
@@ -1230,15 +1242,12 @@ impl RenderGraphs {
         }
         let id = id_at(&self.generations, slot);
         let made = self.make(slot, capacity, (cuts, scope), compiler);
-        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
-            output.code_deposited = false;
-        }
         let made_generation = self.generation(group);
         match made {
             Ok(arena_made) => {
                 report.compiled += 1;
                 if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
-                    output.compiles[0] += 1;
+                    output.compiled += 1;
                 }
                 report.arenas += u32::from(arena_made);
                 let passes = self
@@ -1256,7 +1265,7 @@ impl RenderGraphs {
                 report.failed += 1;
                 if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
                     output.failed = Some(error);
-                    output.compiles[1] += 1;
+                    output.refused += 1;
                 }
                 self.said.push(Said::Refused { output: id, error });
             }
@@ -1285,10 +1294,16 @@ impl RenderGraphs {
     /// graph its owner takes as any other. Its kept tapes start empty: a tape the old code
     /// recorded is never taken back by the new one; each pass records once.
     ///
+    /// `false`, nothing made, when every pass already holds the code deposited.
+    ///
     /// # Errors
     ///
     /// What the card or the scheduler refused, by its code: the image in place stays.
-    fn take_code(&mut self, slot: usize, compiler: &GraphCompiler) -> Result<(), RenderGraphError> {
+    fn take_code(
+        &mut self,
+        slot: usize,
+        compiler: &GraphCompiler,
+    ) -> Result<bool, RenderGraphError> {
         let output = self
             .outputs
             .get(slot)
@@ -1298,7 +1313,9 @@ impl RenderGraphs {
             .image
             .as_ref()
             .ok_or(RenderGraphError::UnknownOutput)?;
-        let form = old.form().with_records(&output.sets);
+        let Some(form) = old.form().with_records(&output.sets) else {
+            return Ok(false);
+        };
         let access = output.desc.access.clone();
         let tapes = t3dd_gpu::ImageTapesSlot::new(&access, form.kept_places()).map_err(refused)?;
         let claims = self
@@ -1307,22 +1324,17 @@ impl RenderGraphs {
             .find(|arena| arena.group == access.group())
             .map(|arena| Arc::clone(&arena.claims))
             .ok_or(RenderGraphError::UnknownOutput)?;
-        let image = OutputImage::new(OutputImageParts {
-            form,
-            bound: old.bound().clone(),
-            access,
-            slot: tapes,
-            claims,
-            extent: output.extent.clone(),
-            images_in_flight: output.desc.images_in_flight,
-            neutral: old.neutral(),
-            switches: self.settings.switches,
-            service: Arc::clone(&self.service),
-            switched_off: &output.switched_off,
-            timing: self.settings.timing,
-            timing_images: self.settings.timing_images,
-            takes_over: old.still_taking_over(),
-        });
+        let image = self.image_of(
+            output,
+            FormParts {
+                form,
+                bound: old.bound().clone(),
+                slot: tapes,
+                claims,
+                neutral: old.neutral(),
+                takes_over: old.still_taking_over(),
+            },
+        );
         let graph = image_graph(compiler, &image, output.hooks.as_ref(), self.module)
             .map_err(|code| RenderGraphError::Refused { code })?;
         let output = self
@@ -1332,7 +1344,27 @@ impl RenderGraphs {
             .ok_or(RenderGraphError::UnknownOutput)?;
         output.image = Some(image);
         output.ready = Some(graph);
-        Ok(())
+        Ok(true)
+    }
+
+    /// The image of `output` of the form and objects `parts`, with the settings of the module.
+    fn image_of(&self, output: &Output, parts: FormParts) -> Arc<OutputImage> {
+        OutputImage::new(OutputImageParts {
+            form: parts.form,
+            bound: parts.bound,
+            access: output.desc.access.clone(),
+            slot: parts.slot,
+            claims: parts.claims,
+            extent: output.extent.clone(),
+            images_in_flight: output.desc.images_in_flight,
+            neutral: parts.neutral,
+            switches: self.settings.switches,
+            service: Arc::clone(&self.service),
+            switched_off: &output.switched_off,
+            timing: self.settings.timing,
+            timing_images: self.settings.timing_images,
+            takes_over: parts.takes_over,
+        })
     }
 
     /// The arena of the device of `access`, made the first time.
@@ -1439,23 +1471,18 @@ impl RenderGraphs {
         let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
             return Err(RenderGraphError::UnknownOutput);
         };
-        let image = OutputImage::new(OutputImageParts {
-            form,
-            bound,
-            access: access.clone(),
-            slot: tapes,
-            claims,
-            extent: output.extent.clone(),
-            images_in_flight: output.desc.images_in_flight,
-            neutral,
-            switches: self.settings.switches,
-            service: Arc::clone(&self.service),
-            switched_off: &output.switched_off,
-            timing: self.settings.timing,
-            timing_images: self.settings.timing_images,
-            // Its own heaps kept from the form before: each transient takes their bytes over.
-            takes_over: scope == ArenaScope::Image && !fresh_own && !heaps.is_empty(),
-        });
+        let image = self.image_of(
+            output,
+            FormParts {
+                form,
+                bound,
+                slot: tapes,
+                claims,
+                neutral,
+                // Its own heaps kept from the form before: each transient takes their bytes over.
+                takes_over: scope == ArenaScope::Image && !fresh_own && !heaps.is_empty(),
+            },
+        );
         let graph = match image_graph(compiler, &image, output.hooks.as_ref(), self.module) {
             Ok(graph) => graph,
             Err(code) => {

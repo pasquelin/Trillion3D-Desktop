@@ -57,7 +57,7 @@ impl FootprintSource for Generous {
 }
 
 /// The settings of the tests.
-pub(crate) fn settings() -> GraphSettings {
+fn settings() -> GraphSettings {
     GraphSettings {
         order: OrderMode::Memory,
         alias: true,
