@@ -112,9 +112,10 @@ pub(crate) struct Builder<'a> {
     normals: Vec<Vec3>,
     /// The nearest triangle not taken yet.
     proximity: Proximity,
-    /// The distance that weighs as much as the whole spread of a normal: the radius a full
-    /// meshlet of the part's mean triangle would have.
-    reach: f32,
+    /// The weight of a distance in the cost of a candidate, `(1 − cone_weight) / reach`: the
+    /// reach, the distance that weighs as much as the whole spread of a normal, is the radius a
+    /// full meshlet of the part's mean triangle would have.
+    distance_scale: f32,
     /// Whether each triangle of the part is in a meshlet already.
     taken: Vec<bool>,
     /// The triangles that touch the meshlet being grown, by the count of the vertices they would
@@ -147,7 +148,7 @@ impl<'a> Builder<'a> {
             centres: Vec::new(),
             normals: Vec::new(),
             proximity: Proximity::default(),
-            reach: 1.0,
+            distance_scale: 0.0,
             taken: Vec::new(),
             lists: Default::default(),
             added: Vec::new(),
@@ -293,9 +294,9 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The centre and the unit normal of each triangle of the part, and the reach that weighs a
-    /// distance against a spread: the radius of a disc of `max_triangles` triangles of the mean
-    /// area of the part.
+    /// The centre and the unit normal of each triangle of the part, and the weight of a distance
+    /// against a spread, through the reach: the radius of a disc of `max_triangles` triangles of
+    /// the mean area of the part.
     fn shape_part(&mut self, triangles: &[[u32; TRIANGLE_CORNERS]]) {
         self.centres.clear();
         self.normals.clear();
@@ -307,13 +308,21 @@ impl<'a> Builder<'a> {
             self.centres
                 .push((sum / TRIANGLE_CORNERS as f32).to_array());
             let normal = (b - a).cross(c - a);
-            area += f64::from(normal.length()) * t3dd_math::HALF_WIDE;
-            self.normals
-                .push(normal.try_normalize().unwrap_or_default());
+            let length = normal.length();
+            area += f64::from(length) * t3dd_math::HALF_WIDE;
+            // As a normalisation that refuses a length of zero or past the floats, its root once.
+            let inverse = length.recip();
+            let unit = if inverse.is_finite() && inverse > 0.0 {
+                normal * inverse
+            } else {
+                Vec3::default()
+            };
+            self.normals.push(unit);
         }
         let mean = area / triangles.len().max(1) as f64;
         let disc = mean * f64::from(self.params.limits.max_triangles) / f64::from(PI);
-        self.reach = (disc.sqrt() as f32).max(f32::MIN_POSITIVE);
+        let reach = (disc.sqrt() as f32).max(f32::MIN_POSITIVE);
+        self.distance_scale = (1.0 - self.params.cone_weight) / reach;
     }
 
     /// The count of the corners of `triangle` outside the meshlet.
@@ -354,16 +363,18 @@ impl<'a> Builder<'a> {
     /// distance over the reach, against the spread of its normal, the chord `|n − axis|` between
     /// the two unit directions (from 0 to 2, about the angle between them while it is small, so
     /// that both terms grow alike across a curved surface), weighed by the cone weight. At a
-    /// weight of zero, the distance alone orders them.
-    fn cost(&self, triangle: u32, centre: Point, axis: Vec3) -> f32 {
-        let weight = self.params.cone_weight;
-        let distance = squared_distance(self.centres[triangle as usize], centre).sqrt();
+    /// weight of zero, the distance alone orders them. Also gives the squared distance, which
+    /// breaks the ties of the cost: two distances that round to the same cost still come in their
+    /// order, so that a weight of zero orders exactly as the distance does.
+    fn cost(&self, triangle: u32, centre: Point, axis: Vec3) -> (f32, f32) {
+        let squared = squared_distance(self.centres[triangle as usize], centre);
         let spread = (self.normals[triangle as usize] - axis).length();
-        (1.0 - weight) * distance / self.reach + weight * spread
+        let cost = self.distance_scale * squared.sqrt() + self.params.cone_weight * spread;
+        (cost, squared)
     }
 
-    /// The candidate that adds the fewest vertices, then of the least cost, then of the lowest
-    /// rank; one refused for the span leaves its list.
+    /// The candidate that adds the fewest vertices, then of the least cost, then the nearest, then
+    /// of the lowest rank; one refused for the span leaves its list.
     fn best_candidate(
         &mut self,
         triangles: &[[u32; TRIANGLE_CORNERS]],
@@ -377,7 +388,13 @@ impl<'a> Builder<'a> {
                 let best = self.lists[added]
                     .iter()
                     .map(|&triangle| (self.cost(triangle, centre, axis), triangle))
-                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                    .min_by(|a, b| {
+                        let ((cost_a, near_a), (cost_b, near_b)) = (a.0, b.0);
+                        cost_a
+                            .total_cmp(&cost_b)
+                            .then(near_a.total_cmp(&near_b))
+                            .then(a.1.cmp(&b.1))
+                    });
                 let Some((_, triangle)) = best else {
                     break;
                 };
