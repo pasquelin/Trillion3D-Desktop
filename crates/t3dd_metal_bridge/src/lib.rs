@@ -99,10 +99,9 @@ pub use device::{
 };
 pub use display::drives_display;
 pub use draw::{
-    BindAddresses, ColorAttachmentDesc, CullFaces, DECLARED_ACCESSES_MOST, DEPTH_BIAS_VALUES,
-    DRAW_ARGUMENTS_BYTES, DepthAttachmentDesc, DrawCall, FrontWinding,
-    INDIRECT_ARGUMENTS_ALIGNMENT, LoadOp, PushData, RasterState, RenderTargets, SCISSOR_VALUES,
-    StoreOp, VIEWPORT_VALUES,
+    BindAddresses, ColorAttachmentDesc, CullFaces, DEPTH_BIAS_VALUES, DRAW_ARGUMENTS_BYTES,
+    DepthAttachmentDesc, DrawCall, FrontWinding, INDIRECT_ARGUMENTS_ALIGNMENT, LoadOp, PushData,
+    RasterState, RenderTargets, SCISSOR_VALUES, StoreOp, VIEWPORT_VALUES,
 };
 #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
 pub use encode::GpuHold;
@@ -303,6 +302,11 @@ pub enum BridgeError {
         /// The capabilities missing, by their names ([`NeedSet::names`]).
         missing: NeedSet,
     },
+    /// A stencil, or more than one sample per pixel, asked while the boundary makes no format of
+    /// depth and stencil and no texture of several samples
+    /// (`gpu.stencil_or_samples_unsupported`, amendment 65 line 7): the lot
+    /// `metal-gabarit-echantillons` makes them.
+    StencilOrSamplesUnsupported,
 }
 
 /// Fixed (structure): the most bytes a refusal of the boundary takes. Every result of the boundary
@@ -359,6 +363,7 @@ impl BridgeError {
             Self::AccessRecordsFull { .. } => "gpu.access_records_full",
             Self::ArtifactUnsealed => "gpu.artifact_unsealed",
             Self::ArtifactNeedsUnsupported { .. } => "gpu.artifact_needs_unsupported",
+            Self::StencilOrSamplesUnsupported => "gpu.stencil_or_samples_unsupported",
         }
     }
 }

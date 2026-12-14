@@ -189,7 +189,7 @@ pub use tape::format::{
 };
 pub use tape::kept::KeptTape;
 pub use tape::recorder::{
-    CommandTape, DECLARED_ACCESSES_MOST, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind,
-    PassRecorder, PassRegion, TapeChunks, TapeReader,
+    CommandTape, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind, PassRecorder, PassRegion,
+    TapeChunks, TapeReader,
 };
 pub use watch::ReserveCount;

@@ -103,7 +103,14 @@ pub struct DepthAttachmentDesc {
     pub store: StoreOp,
     /// Its value of clearing of the depth.
     pub clear_depth: f32,
+    /// Its value of clearing of the stencil: zero while no format the boundary takes has stencil,
+    /// any other refused (`gpu.stencil_or_samples_unsupported`, amendment 65 line 7).
+    pub clear_stencil: u32,
 }
+
+/// Fixed (structure): the value of clearing of the stencil a pass takes while no format of depth
+/// and stencil exists: zero, the value Metal clears to by default.
+const NO_STENCIL_CLEAR: u32 = 0;
 
 /// The targets of a pass of drawing.
 #[derive(Debug, Clone, Copy)]
@@ -272,52 +279,115 @@ macro_rules! on_either_encoder {
 }
 pub(crate) use on_either_encoder;
 
-/// Fixed (format): the accesses one declaration of a pass carries at most: the most the tape of a
-/// pass holds (`t3dd_gpu::DECLARED_ACCESSES_MOST`, the words of a command over the words of an
-/// access), held equal to it by an assertion at compilation in `t3dd_gpu_metal`. The two lists of
-/// the parts of each batch are reserved at this size at their making (amendment 65 line 18).
-pub const DECLARED_ACCESSES_MOST: usize = 10_922;
+/// Fixed (structure): the bits of a rank in a set of declared resources: read, then written.
+const BITS_PER_RANK: usize = 2;
 
-/// What a declaration holds of one resource the encoding tests: a target (any texture that is a
-/// render target) or a buffer of indirect arguments, written or read as declared.
-#[derive(Debug, Clone, Copy)]
-struct Tested {
-    resource: NativeSlot,
-    write: bool,
-}
+/// Fixed (structure): the ranks one word of a set of declared resources holds.
+pub(crate) const RANKS_PER_WORD: usize = u64::BITS as usize / BITS_PER_RANK;
 
 /// The access a pass may make of a target or of a buffer of indirect arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wanted {
     /// Written: a target of color, a target of depth cleared or written.
     Write,
-    /// Read: the arguments of an indirect draw or dispatch.
+    /// Read: the arguments of an indirect draw or dispatch, a target of depth read alone.
     Read,
 }
 
-/// The resources a pass declares (§3.9, "Ce que l'encodage vérifie en plus"; amendment 65 lines
-/// 13 (e), 17 (c) and 18): of a declaration, only what the encoding tests is kept, the targets and
-/// the buffers of indirect arguments. Two lists, each of room for [`DECLARED_ACCESSES_MOST`]
-/// resources, reserved with the parts of a batch, off the image, never grown: the declaration
+impl Wanted {
+    /// Its bit among the two of a rank.
+    fn bit(self) -> usize {
+        match self {
+            Self::Read => 0,
+            Self::Write => 1,
+        }
+    }
+}
+
+/// One declaration kept for the test of a bit (§3.9, "Ce que l'encodage vérifie en plus"): two
+/// bits per rank of the table of the native objects, read and written, in words of
+/// [`RANKS_PER_WORD`] ranks; and the words it set, in the order set, so that it is cleared by
+/// what it set, never at the size of the table.
+#[derive(Debug, Default)]
+struct DeclaredSet {
+    words: Box<[u64]>,
+    /// The index of each word not zero, each once; never past the words.
+    posed: Vec<u32>,
+}
+
+impl DeclaredSet {
+    /// A set for a table of `ranks` ranks, empty (`gpu.processor_memory_refused` when the
+    /// allocator refuses): `⌈ranks / RANKS_PER_WORD⌉` words of 8 bytes and as many indexes of 4.
+    fn reserved(ranks: usize) -> Result<Self, BridgeError> {
+        let count = ranks.div_ceil(RANKS_PER_WORD);
+        let refused = || BridgeError::ProcessorMemoryRefused {
+            bytes: (count * (size_of::<u64>() + size_of::<u32>())) as u64,
+        };
+        let mut words = Vec::new();
+        words.try_reserve_exact(count).map_err(|_| refused())?;
+        words.resize(count, 0);
+        let mut posed = Vec::new();
+        posed.try_reserve_exact(count).map_err(|_| refused())?;
+        Ok(Self {
+            words: words.into_boxed_slice(),
+            posed,
+        })
+    }
+
+    /// The word of `rank` and the bit of `wanted` in it; none past the table.
+    fn place(&self, rank: usize, wanted: Wanted) -> Option<(usize, u64)> {
+        let word = rank / RANKS_PER_WORD;
+        let shift = (rank % RANKS_PER_WORD) * BITS_PER_RANK + wanted.bit();
+        (word < self.words.len()).then_some((word, 1 << shift))
+    }
+
+    /// Sets the bit of `wanted` of `rank`; a word set first is noted, within the room reserved.
+    fn pose(&mut self, rank: usize, wanted: Wanted) {
+        if let Some((word, bit)) = self.place(rank, wanted) {
+            if self.words[word] == 0 {
+                // Each word once, and there are `words.len()` of them: never grows.
+                self.posed.push(word as u32);
+            }
+            self.words[word] |= bit;
+        }
+    }
+
+    /// Whether the bit of `wanted` of `rank` is set.
+    fn holds(&self, rank: usize, wanted: Wanted) -> bool {
+        self.place(rank, wanted)
+            .is_some_and(|(word, bit)| self.words[word] & bit != 0)
+    }
+
+    /// Clears what was set, word by word as noted.
+    fn clear(&mut self) {
+        for word in self.posed.drain(..) {
+            self.words[word as usize] = 0;
+        }
+    }
+}
+
+/// The resources a pass declares (§3.9, "Ce que l'encodage vérifie en plus"; amendment 65 line
+/// 13): of a declaration, only what the encoding tests is kept, the targets and the buffers of
+/// indirect arguments, as bits of their ranks. Two sets, each made with the parts of a batch, off
+/// the image, at the size of the table of the native objects, never grown: the declaration
 /// **armed** for the next pass of drawing or of compute, and the one **held** by the open pass;
 /// they are exchanged at each opening, the pass of compute that goes on included. A declaration
 /// made during a pass arms the next one alone. A pass opened without a declaration armed is not
-/// tested, as a submission that declares nothing is not judged.
+/// tested, as a submission that declares nothing is not judged. A bit says a rank, not its
+/// generation: a command reads what it names in the guard of the batch first (`gpu.stale_handle`
+/// for an older slot), and a rank declared in the batch is never given again while the guard of
+/// the batch is open.
 #[derive(Debug, Default)]
 pub(crate) struct Declared {
-    armed: Vec<Tested>,
+    armed: DeclaredSet,
     is_armed: bool,
-    held: Vec<Tested>,
+    held: DeclaredSet,
     holds: bool,
 }
 
-/// Whether `list` holds `resource` for `wanted`: `gpu.access_undeclared` otherwise.
-fn grants(list: &[Tested], resource: NativeSlot, wanted: Wanted) -> Result<(), BridgeError> {
-    let write = wanted == Wanted::Write;
-    if list
-        .iter()
-        .any(|tested| tested.resource == resource && tested.write == write)
-    {
+/// Whether `set` holds `resource` for `wanted`: `gpu.access_undeclared` otherwise.
+fn grants(set: &DeclaredSet, resource: NativeSlot, wanted: Wanted) -> Result<(), BridgeError> {
+    if set.holds(resource.rank(), wanted) {
         Ok(())
     } else {
         Err(BridgeError::AccessUndeclared { resource })
@@ -325,18 +395,16 @@ fn grants(list: &[Tested], resource: NativeSlot, wanted: Wanted) -> Result<(), B
 }
 
 impl Declared {
-    /// The two lists, each of room for [`DECLARED_ACCESSES_MOST`] resources, nothing armed nor
-    /// held: made with the parts of a batch, off the image (`gpu.processor_memory_refused` when
-    /// the allocator refuses).
-    pub(crate) fn reserved() -> Result<Self, BridgeError> {
-        let mut declared = Self::default();
-        for list in [&mut declared.armed, &mut declared.held] {
-            list.try_reserve_exact(DECLARED_ACCESSES_MOST)
-                .map_err(|_| BridgeError::ProcessorMemoryRefused {
-                    bytes: (DECLARED_ACCESSES_MOST * size_of::<Tested>()) as u64,
-                })?;
-        }
-        Ok(declared)
+    /// The two sets for a table of `ranks` ranks, nothing armed nor held: made with the parts of a
+    /// batch, off the image (`gpu.processor_memory_refused` when the allocator refuses). Their
+    /// memory: `2 × ⌈ranks / 32⌉ × 12` bytes.
+    pub(crate) fn reserved(ranks: usize) -> Result<Self, BridgeError> {
+        Ok(Self {
+            armed: DeclaredSet::reserved(ranks)?,
+            is_armed: false,
+            held: DeclaredSet::reserved(ranks)?,
+            holds: false,
+        })
     }
 
     /// Whether the open pass may make `wanted` of `resource`: always for a pass that declared
@@ -361,24 +429,11 @@ impl Declared {
 
     /// Whether the pass about to open may write the target of depth `resource`, loaded and
     /// stored: `true` with no declaration armed or one that holds it written, `false` for one that
-    /// holds it read alone; `gpu.access_undeclared` for one that holds it neither way. One walk of
-    /// the list.
+    /// holds it read alone; `gpu.access_undeclared` for one that holds it neither way. Two bits.
     fn armed_depth_writable(&self, resource: NativeSlot) -> Result<bool, BridgeError> {
-        if !self.is_armed {
-            return Ok(true);
-        }
-        let mut read = false;
-        for tested in self
-            .armed
-            .iter()
-            .filter(|tested| tested.resource == resource)
-        {
-            if tested.write {
-                return Ok(true);
-            }
-            read = true;
-        }
-        if read {
+        if !self.is_armed || self.armed.holds(resource.rank(), Wanted::Write) {
+            Ok(true)
+        } else if self.armed.holds(resource.rank(), Wanted::Read) {
             Ok(false)
         } else {
             Err(BridgeError::AccessUndeclared { resource })
@@ -394,9 +449,8 @@ impl Declared {
 
     /// Arms `accesses` for the next pass of drawing or of compute opened: each resource read in the
     /// open guard `guard` (`gpu.wrong_device`, `gpu.stale_handle`, `gpu.not_resident_yet`), and
-    /// only the targets and the buffers of indirect arguments kept, in the room reserved. Refused,
-    /// nothing is armed: those reads, or more than [`DECLARED_ACCESSES_MOST`] accesses
-    /// (`gpu.invalid_description`).
+    /// only the targets and the buffers of indirect arguments kept, as the bits of their ranks.
+    /// Refused, nothing is armed.
     fn declare(
         &mut self,
         device: &BridgeDevice,
@@ -404,9 +458,6 @@ impl Declared {
         accesses: &[AccessEntry],
     ) -> Result<(), BridgeError> {
         self.disarm();
-        if accesses.len() > DECLARED_ACCESSES_MOST {
-            return Err(BridgeError::InvalidDescription);
-        }
         for access in accesses {
             let read = match device.table().read(guard, access.resource) {
                 Ok(read) => read,
@@ -423,11 +474,12 @@ impl Declared {
                 _ => false,
             };
             if tested {
-                // Within the room reserved: never grows.
-                self.armed.push(Tested {
-                    resource: access.resource,
-                    write: access.write,
-                });
+                let wanted = if access.write {
+                    Wanted::Write
+                } else {
+                    Wanted::Read
+                };
+                self.armed.pose(access.resource.rank(), wanted);
             }
         }
         self.is_armed = true;
@@ -440,20 +492,23 @@ impl Declared {
     }
 
     /// A pass is opened, or the open pass of compute goes on as a new one: the declaration armed,
-    /// if any, becomes the one held, the lists exchanged; without one, the pass is not tested.
+    /// if any, becomes the one held, the sets exchanged; without one, the pass is not tested.
     pub(crate) fn pass_opened(&mut self) {
         core::mem::swap(&mut self.armed, &mut self.held);
         self.holds = core::mem::take(&mut self.is_armed);
         self.armed.clear();
     }
 
-    /// The resources the armed declaration keeps, and the room of each list, for the tests.
+    /// The bits the armed declaration sets, and the words of each set, for the tests.
     #[cfg(test)]
-    pub(crate) fn kept(&self) -> (usize, [usize; 2]) {
-        (
-            self.armed.len(),
-            [self.armed.capacity(), self.held.capacity()],
-        )
+    pub(crate) fn kept(&self) -> (u32, [usize; 2]) {
+        let bits = self
+            .armed
+            .posed
+            .iter()
+            .map(|word| self.armed.words[*word as usize].count_ones())
+            .sum();
+        (bits, [self.armed.words.len(), self.held.words.len()])
     }
 }
 
@@ -611,11 +666,14 @@ fn metal3_bind_render(
     offset: usize,
 ) {
     // SAFETY: P138, P19 — the binding is one of the three of the form, below the 31 buffers of an
-    // encoder; the buffer is the table of resources, the neutral buffer or the block of zeros of
-    // the device, resident from the opening and alive with it, or, for a block of push data, any
-    // live buffer of the device with the use of a shader read, ready (so resident, P180), read in
-    // the guard of the batch, the offset and the block inside it (checked by `bind`); P68 — alive
-    // until the GPU is done (invariant 1); the shader reads it as the form says, its contents the caller's (P47).
+    // encoder; the buffer is the table of resources or one of the two blocks of zeros of the
+    // device, resident from the opening and alive with it, or, for a block of push data, any live
+    // buffer of the device with the use of a shader read, ready (so resident, P180), read in the
+    // guard of the batch, the offset and the block inside it (checked by `bind`); the offset a
+    // multiple of `upload_slice_alignment` (16 bytes), which every device of the floor meets:
+    // Apple7 (DEC-241, question 4) asks 4, and leaves out the family Mac2, which asks 32 of a
+    // constant buffer (P19); P68 — alive until the GPU is done (invariant 1); the shader reads
+    // it as the form says, its contents the caller's (P47).
     unsafe { encoder.setVertexBuffer_offset_atIndex(Some(buffer), offset, binding.index()) };
     // SAFETY: P138, P19, P68 — the same buffer, binding and offset, for the stage of fragments.
     unsafe { encoder.setFragmentBuffer_offset_atIndex(Some(buffer), offset, binding.index()) };
@@ -623,17 +681,17 @@ fn metal3_bind_render(
 
 impl NativeBatch {
     /// Declares the resources of the next pass of drawing or of compute this batch opens (§3.9, "Ce
-    /// que l'encodage vérifie en plus"; amendment 65 lines 13 (e), 17 (c) and 18): that pass then
-    /// refuses a target not declared written, and a buffer of indirect arguments not declared read
+    /// que l'encodage vérifie en plus"; amendment 65 line 13): that pass then refuses a target not
+    /// declared written, and a buffer of indirect arguments not declared read
     /// (`gpu.access_undeclared`), before any native call, once the use of what it names is
     /// checked. The same list as the submission declares for that pass. Called during a pass, it
     /// arms the next one alone. A pass opened without a declaration is not tested. A target of
     /// depth loaded and stored may be declared read alone: a state of depth that writes is then
     /// refused in the pass. Refused, nothing is armed: a resource of another device
     /// (`gpu.wrong_device`), not of the live generation of its rank (`gpu.stale_handle`), not
-    /// resident yet (`gpu.not_resident_yet`), or more than [`DECLARED_ACCESSES_MOST`] accesses
-    /// (`gpu.invalid_description`). Cost: per access, one read of the table in the open guard;
-    /// nothing allocated, the lists reserved with the parts of the batch.
+    /// resident yet (`gpu.not_resident_yet`). Cost: per access, one read of the table in the open
+    /// guard and one bit set; the clearing of the declaration before it, one word per word it set.
+    /// Nothing allocated: the two sets of bits are made with the parts of the batch.
     pub fn declare_pass(
         &mut self,
         device: &BridgeDevice,
@@ -648,9 +706,9 @@ impl NativeBatch {
         declared.declare(device, guard, accesses)
     }
 
-    /// The resources the declaration armed keeps, and the room of its two lists, for the tests.
+    /// The bits the declaration armed sets, and the words of its two sets, for the tests.
     #[cfg(test)]
-    pub(crate) fn declared_kept(&self) -> (usize, [usize; 2]) {
+    pub(crate) fn declared_kept(&self) -> (u32, [usize; 2]) {
         self.parts.native.declared.kept()
     }
 
@@ -697,6 +755,13 @@ impl NativeBatch {
         }
         if options != MTL4RenderEncoderOptions::None && device.api() == ApiPath::Metal3 {
             return Err(BridgeError::PathBlocked);
+        }
+        // No format the boundary takes has stencil: a value of clearing of it has no target.
+        if targets
+            .depth
+            .is_some_and(|depth| depth.clear_stencil != NO_STENCIL_CLEAR)
+        {
+            return Err(BridgeError::StencilOrSamplesUnsupported);
         }
         let NativeBatch { parts, guard } = self;
         let native = &mut parts.native;
@@ -1134,6 +1199,7 @@ mod tests {
                 load: LoadOp::Clear,
                 store: StoreOp::DontCare,
                 clear_depth: 1.0,
+                clear_stencil: 0,
             }),
             resumes: false,
             suspends: false,

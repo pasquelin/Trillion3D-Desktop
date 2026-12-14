@@ -2668,7 +2668,10 @@ impl BridgeDevice {
         pool.shared.sets_made.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(BatchParts {
             queue: pool.queue,
-            native: BatchNative::new(parts, crate::draw::Declared::reserved()?),
+            native: BatchNative::new(
+                parts,
+                crate::draw::Declared::reserved(self.table().capacity())?,
+            ),
             readbacks: ReadChain::new(Arc::clone(self.readback_slots())),
             lease: Arc::downgrade(&pool.shared),
             event,
@@ -3214,7 +3217,7 @@ pub(crate) mod tests {
         }
 
         /// The bytes of `slot`, written by a batch the GPU is done with; the slot is free again.
-        fn read(&self, slot: ReadSlot) -> Vec<u8> {
+        pub(crate) fn read(&self, slot: ReadSlot) -> Vec<u8> {
             let ReadOutcome::Ready(borrow) = self.device().try_take(slot).must() else {
                 panic!("the slot is written and its writer done");
             };

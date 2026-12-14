@@ -312,9 +312,10 @@ pub(crate) fn metal3_render_opens(
 
 #[cfg(test)]
 mod tests {
+    use super::{Cut, PassStages};
     use crate::common::paths;
-    use crate::encode::BufferFill;
     use crate::encode::tests::Stage;
+    use crate::encode::{BufferFill, ReadSource};
     use crate::memory::{MemoryKind, TextureDesc, TextureFormat, TextureUsage};
     use crate::queue::ApiPath;
     use crate::test_support::Must;
@@ -358,6 +359,82 @@ mod tests {
             };
             assert_eq!(u64::from(batch.chain_waits()), expected, "{api:?}");
             stage.run(batch);
+        }
+    }
+
+    /// `a_cut_after_a_short_pass_waits_for_the_long_one_before` (§3.9; amendment 65 line 14, M1
+    /// of the conformity), on the card, under Metal 3: a long render pass A clears a large target, a
+    /// short pass of copy B fills a small buffer without a cut, then a cut from the render passes
+    /// to the copies, then a pass of copy C reads the last texel A cleared: C reads it cleared,
+    /// every time. The risk it watches: the chain removed (a pass waits for the fence only at a
+    /// cut), B updates the fence without waiting for A, and C, waiting for B's update alone, could
+    /// read the texel before A cleared it. Not seen failing on the machine of measure (M2 Max,
+    /// Metal 3 path): without the chain, 64 runs, and a long pass of copy before a short render
+    /// pass, read what A wrote too, the driver holding the order; the test stays, the order being
+    /// the one the check approves on every Metal 3 device (amendment 65 line 14).
+    #[test]
+    fn a_cut_after_a_short_pass_waits_for_the_long_one_before() {
+        /// The side of the target A clears, in texels: enough for the clearing to last well past
+        /// the short pass.
+        const LONG_SIDE: u32 = 8192;
+        /// The bytes B fills.
+        const SHORT_BYTES: u64 = 64;
+        /// The bytes of one texel of the target.
+        const TEXEL_BYTES: u64 = 16;
+        /// The batches run: one late C is enough to fail.
+        const RUNS: u16 = 8;
+        /// A cut from the render passes to the copies.
+        const RENDER_TO_COPY: Cut = Cut {
+            before: PassStages::RENDER,
+            after: PassStages::COPY,
+        };
+        for (_, api) in paths() {
+            if api != ApiPath::Metal3 {
+                continue;
+            }
+            let mut stage = Stage::new(api);
+            let short = stage.buffer(SHORT_BYTES);
+            let target = stage
+                .device()
+                .create_texture(&TextureDesc {
+                    width: LONG_SIDE,
+                    height: LONG_SIDE,
+                    format: TextureFormat::Rgba32Float,
+                    usage: TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+                    kind: MemoryKind::Device,
+                })
+                .must();
+            stage.ready();
+            let slot = stage.device().readback_slot(0).must();
+            for run in 1..=RUNS {
+                let value = f32::from(run);
+                let mut batch = stage.batch();
+                batch
+                    .clear(stage.device(), target, [f64::from(value); 4])
+                    .must();
+                let fill = BufferFill {
+                    buffer: short,
+                    offset: 0,
+                    bytes: SHORT_BYTES,
+                    byte: 0,
+                };
+                batch.fill_buffer(stage.device(), &fill).must();
+                batch.cut(stage.device(), &RENDER_TO_COPY).must();
+                let last = ReadSource::Texture {
+                    texture: target,
+                    origin: [LONG_SIDE - 1, LONG_SIDE - 1],
+                    extent: [1, 1],
+                    bytes_per_row: TEXEL_BYTES,
+                };
+                batch.read_back(stage.device(), last, slot).must();
+                stage.run(batch);
+                let expected: Vec<u8> = [value; 4].iter().flat_map(|v| v.to_le_bytes()).collect();
+                assert_eq!(
+                    stage.read(slot),
+                    expected,
+                    "run {run}: C read before A was done"
+                );
+            }
         }
     }
 }

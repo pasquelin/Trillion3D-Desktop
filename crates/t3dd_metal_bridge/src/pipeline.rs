@@ -195,9 +195,11 @@ pub struct RenderPipelineDesc<'a> {
     pub colors: &'a [ColorTargetState],
     /// The format of its target of depth, if any.
     pub depth: Option<TextureFormat>,
-    /// The format of its target of stencil, if any: no format the boundary takes has one.
+    /// The format of its target of stencil, if any: refused while no format the boundary takes
+    /// has stencil (`gpu.stencil_or_samples_unsupported`).
     pub stencil: Option<TextureFormat>,
-    /// Its samples per pixel: one, the only count of the textures the boundary makes.
+    /// Its samples per pixel, at least one: more refused while the boundary makes no texture of
+    /// several samples (`gpu.stencil_or_samples_unsupported`).
     pub samples: u8,
     /// How its vertices are put together.
     pub primitive: PrimitiveKind,
@@ -302,8 +304,10 @@ fn check_push(push_bytes: u32) -> Result<(), BridgeError> {
 
 /// Checks a description of a render pipeline before any native call: its targets of color within
 /// a pass, none a format of depth, their masks naming channels alone; its depth a format of depth;
-/// no stencil (no format the boundary takes has one); one sample; its block of push data
-/// ([`check_push`]). `gpu.invalid_description` otherwise.
+/// at least one sample; its block of push data ([`check_push`]): `gpu.invalid_description`
+/// otherwise. A target of stencil, or more than one sample, is refused by its own code
+/// (`gpu.stencil_or_samples_unsupported`) while no format of depth and stencil and no texture of
+/// several samples exists.
 fn check_render(desc: &RenderPipelineDesc<'_>) -> Result<(), BridgeError> {
     let colors_fit = desc.colors.len() <= APPLE_COLOR_TARGETS_PER_PASS
         && desc
@@ -311,8 +315,11 @@ fn check_render(desc: &RenderPipelineDesc<'_>) -> Result<(), BridgeError> {
             .iter()
             .all(|color| !color.format.is_depth() && color.write_mask & !WRITE_ALL == 0);
     let depth_fits = desc.depth.is_none_or(TextureFormat::is_depth);
-    if !colors_fit || !depth_fits || desc.stencil.is_some() || desc.samples != 1 {
+    if !colors_fit || !depth_fits || desc.samples == 0 {
         return Err(BridgeError::InvalidDescription);
+    }
+    if desc.stencil.is_some() || desc.samples > 1 {
+        return Err(BridgeError::StencilOrSamplesUnsupported);
     }
     check_push(desc.push_bytes)
 }
@@ -584,12 +591,14 @@ mod tests {
     /// Bytes no seal holds: a description refused before the seal is compared never reaches them.
     const UNSEALED: [u8; 4] = [0; 4];
 
-    /// `descriptions_out_of_bounds_are_refused_before_compiling` (A1, A3, A4, A6 of the review): a
-    /// block of push data past `PUSH_DATA_MOST_BYTES`, a mask of writing with a bit past the four
-    /// channels, a group of threads with a side past what the device reads for that side (the
-    /// total of a pipeline is compared once it is made, round 2, 15), and a state
-    /// of depth with a test of stencil, are refused by `gpu.invalid_description` before the seal
-    /// is even compared (bytes no seal holds would give `gpu.artifact_unsealed`). On each path.
+    /// `descriptions_out_of_bounds_are_refused_before_compiling` (A1, A3, A4, A6 of the review; G1
+    /// of the conformity): a block of push data past `PUSH_DATA_MOST_BYTES`, a mask of writing with
+    /// a bit past the four channels, no sample, and a group of threads with a side past what the
+    /// device reads for that side (the total of a pipeline is compared once it is made), are
+    /// refused by `gpu.invalid_description`; a target of stencil, several samples, and a state of
+    /// depth with a test of stencil, by `gpu.stencil_or_samples_unsupported`; all before the seal
+    /// is even compared (bytes no seal holds would give `gpu.artifact_unsealed`). Fault seen
+    /// failing: the stencil and the samples refused by `gpu.invalid_description`. On each path.
     #[test]
     fn descriptions_out_of_bounds_are_refused_before_compiling() {
         for (adapter, api) in paths() {
@@ -609,31 +618,59 @@ mod tests {
                 blend: None,
                 write_mask: WRITE_RED,
             };
-            let render = |colors: &[ColorTargetState], push_bytes| {
-                device.create_render_pipeline(&RenderPipelineDesc {
-                    vertex: entry,
-                    fragment: None,
-                    colors,
-                    depth: None,
-                    stencil: None,
-                    samples: 1,
-                    primitive: PrimitiveKind::Triangles,
-                    push_bytes,
-                    label: "refused",
-                })
+            let colors = [color];
+            let described = |push_bytes| RenderPipelineDesc {
+                vertex: entry,
+                fragment: None,
+                colors: &colors,
+                depth: None,
+                stencil: None,
+                samples: 1,
+                primitive: PrimitiveKind::Triangles,
+                push_bytes,
+                label: "refused",
             };
-            let wide_mask = ColorTargetState {
+            let wide = [ColorTargetState {
                 write_mask: WRITE_RED | (WRITE_ALPHA << 1),
                 ..color
-            };
+            }];
+            /// Samples per pixel the boundary does not make yet.
+            const SEVERAL_SAMPLES: u8 = 4;
             for made in [
-                render(&[color], PUSH_DATA_MOST_BYTES + 4),
-                render(&[wide_mask], 0),
+                described(PUSH_DATA_MOST_BYTES + 4),
+                RenderPipelineDesc {
+                    colors: &wide,
+                    ..described(0)
+                },
+                RenderPipelineDesc {
+                    samples: 0,
+                    ..described(0)
+                },
             ] {
-                assert_eq!(made.err(), Some(BridgeError::InvalidDescription), "{api:?}");
+                assert_eq!(
+                    device.create_render_pipeline(&made).err(),
+                    Some(BridgeError::InvalidDescription),
+                    "{api:?}: {made:?}"
+                );
+            }
+            for unmade in [
+                RenderPipelineDesc {
+                    stencil: Some(TextureFormat::Depth32Float),
+                    ..described(0)
+                },
+                RenderPipelineDesc {
+                    samples: SEVERAL_SAMPLES,
+                    ..described(0)
+                },
+            ] {
+                assert_eq!(
+                    device.create_render_pipeline(&unmade).err(),
+                    Some(BridgeError::StencilOrSamplesUnsupported),
+                    "{api:?}: {unmade:?}"
+                );
             }
             assert_eq!(
-                render(&[color], 0).err(),
+                device.create_render_pipeline(&described(0)).err(),
                 Some(BridgeError::ArtifactUnsealed),
                 "{api:?}: a description in bounds reaches the seal"
             );
@@ -664,7 +701,7 @@ mod tests {
             });
             assert_eq!(
                 state.err(),
-                Some(BridgeError::InvalidDescription),
+                Some(BridgeError::StencilOrSamplesUnsupported),
                 "{api:?}: a test of stencil"
             );
         }

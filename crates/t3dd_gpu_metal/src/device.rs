@@ -388,9 +388,10 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::ButtonRowInvalid => GpuError::InvalidDescription {
             reason: "the row of the buttons of the system",
         },
-        // The check of the declared accesses and the seal of the artifacts of the boundary
-        // (`docs/design/gpu.md` amendment 62): no call of this realization meets them before
-        // `gpu-L5` and `metal-dessin`, which give them their own forms (amendment 65 line 2).
+        // The check of the declared accesses, the seal of the artifacts and the stencil and the
+        // samples not made yet, of the boundary (`docs/design/gpu.md` amendment 62): no call of
+        // this realization meets them before `gpu-L5` and `metal-dessin`, which declare their
+        // codes and give them their own forms (amendment 65 line 18).
         B::AccessUndeclared { .. } => GpuError::InvalidDescription {
             reason: "a resource a command names, which its pass did not declare",
         },
@@ -403,9 +404,20 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::ArtifactUnsealed => GpuError::InvalidDescription {
             reason: "bytes of a shader outside their seal",
         },
-        B::ArtifactNeedsUnsupported { .. } => GpuError::PathBlocked {
-            capability: "shader",
-            reason: "an artifact needs what the device does not carry",
+        // The capability named is the first the device lacks, by its name in the table of the
+        // paths (the boundary's names are held equal to it, `bridge_codes.rs`); the set is never
+        // empty when the boundary refuses.
+        B::ArtifactNeedsUnsupported { missing, .. } => match missing.names().next() {
+            Some(capability) => GpuError::PathBlocked {
+                capability,
+                reason: "an artifact needs what the device does not carry",
+            },
+            None => GpuError::InvalidDescription {
+                reason: "an artifact refused for needs it does not name",
+            },
+        },
+        B::StencilOrSamplesUnsupported => GpuError::InvalidDescription {
+            reason: "a stencil, or several samples, before the boundary makes them",
         },
     }
 }

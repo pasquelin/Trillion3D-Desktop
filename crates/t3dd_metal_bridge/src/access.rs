@@ -1,6 +1,6 @@
 //! The check of the declared accesses, kept in the shipped game (`docs/design/gpu.md` §3.9,
-//! DEC-241, question 8 (b); amendment 62 lines 3 (f), 4 and 5 (d); amendment 65 lines 5, 17 and
-//! 18).
+//! DEC-241, question 8 (b); amendment 62 lines 3 (f), 4 and 5 (d); amendment 65 lines 3, 5 and
+//! 13).
 //!
 //! A forgotten or wrong cut between two **declared** accesses of the same resource is refused at
 //! the submission, before any native call (`gpu.cut_missing`). The check deduces no barrier and
@@ -214,11 +214,23 @@ const FLAGS: usize = 2;
 const OWNER: usize = 3;
 /// Fixed (format): the first word of the readers: per queue, the value of its last read, then its
 /// stages read (low half) and, on the line of the queue of the writer, the stages the writer's own
-/// pass read (high half, from bit [`WRITER_READS_SHIFT`]).
+/// pass read (high half).
 const READERS: usize = 4;
-/// Fixed (format): where the stages the writer's own pass read start in the second word of the
-/// line of its queue.
-const WRITER_READS_SHIFT: u32 = u32::BITS;
+
+/// The low half of `word`.
+const fn low_half(word: u64) -> u32 {
+    word as u32
+}
+
+/// The high half of `word`.
+const fn high_half(word: u64) -> u32 {
+    (word >> u32::BITS) as u32
+}
+
+/// The word whose low half is `low` and high half `high`.
+const fn halves(low: u32, high: u32) -> u64 {
+    (high as u64) << u32::BITS | low as u64
+}
 
 /// Fixed (format): a writer is known.
 const HAS_WRITER: u64 = 1;
@@ -455,15 +467,15 @@ impl AccessTable {
             self.pass_word(record, PASS_OWNER)
                 .store(owner, Ordering::Relaxed);
             writes.store(0, Ordering::Relaxed);
-            reads.store(u64::from(touched) << u32::BITS, Ordering::Relaxed);
+            reads.store(halves(0, touched), Ordering::Relaxed);
             record
         };
-        let (stages, accesses) = (u64::from(access.stages.0), u64::from(access.access.0));
+        let (stages, accesses) = (access.stages.0, access.access.0);
         // The holder of the token alone writes them: a read and a write, no exchange.
         let (word, added) = if access.write {
-            (writes, stages | (accesses << u32::BITS))
+            (writes, halves(stages, accesses))
         } else {
-            (reads, stages)
+            (reads, halves(stages, 0))
         };
         word.store(word.load(Ordering::Relaxed) | added, Ordering::Relaxed);
         head
@@ -474,12 +486,12 @@ impl AccessTable {
         let writes = self.pass_word(record, PASS_WRITES).load(Ordering::Relaxed);
         let reads = self.pass_word(record, PASS_READS).load(Ordering::Relaxed);
         let used = PassUse {
-            write_stages: writes as u32,
-            write_access: (writes >> u32::BITS) as u32,
-            read_stages: reads as u32,
+            write_stages: low_half(writes),
+            write_access: high_half(writes),
+            read_stages: low_half(reads),
         };
         let owner = self.pass_word(record, PASS_OWNER).load(Ordering::Relaxed);
-        (owner, used, (reads >> u32::BITS) as u32)
+        (owner, used, high_half(reads))
     }
 
     /// The state of `record` for the resource `owner`, and the serial of the submission that last
@@ -500,9 +512,9 @@ impl AccessTable {
             Writer {
                 queue,
                 value: self.word(record, WRITER_VALUE).load(Ordering::Relaxed),
-                stages: bits as u32,
-                access: (bits >> u32::BITS) as u32,
-                reads: (line >> WRITER_READS_SHIFT) as u32,
+                stages: low_half(bits),
+                access: high_half(bits),
+                reads: high_half(line),
             }
         });
         let mut reads = [(0, 0); LOGICAL_QUEUES];
@@ -510,8 +522,10 @@ impl AccessTable {
             *read = (
                 self.word(record, reader_word(queue))
                     .load(Ordering::Relaxed),
-                self.word(record, reader_word(queue) + 1)
-                    .load(Ordering::Relaxed) as u32,
+                low_half(
+                    self.word(record, reader_word(queue) + 1)
+                        .load(Ordering::Relaxed),
+                ),
             );
         }
         let state = Record {
@@ -542,11 +556,11 @@ impl AccessTable {
             let writer_reads = state
                 .writer
                 .filter(|writer| usize::from(writer.queue) == queue)
-                .map_or(0, |writer| u64::from(writer.reads) << WRITER_READS_SHIFT);
+                .map_or(0, |writer| writer.reads);
             self.word(record, reader_word(queue))
                 .store(value, Ordering::Relaxed);
             self.word(record, reader_word(queue) + 1)
-                .store(u64::from(stages) | writer_reads, Ordering::Relaxed);
+                .store(halves(stages, writer_reads), Ordering::Relaxed);
         };
         match only_reader {
             Some(queue) => write_reader(queue),
@@ -554,10 +568,8 @@ impl AccessTable {
                 if let Some(writer) = state.writer {
                     self.word(record, WRITER_VALUE)
                         .store(writer.value, Ordering::Relaxed);
-                    self.word(record, WRITER_BITS).store(
-                        u64::from(writer.stages) | (u64::from(writer.access) << u32::BITS),
-                        Ordering::Relaxed,
-                    );
+                    self.word(record, WRITER_BITS)
+                        .store(halves(writer.stages, writer.access), Ordering::Relaxed);
                 }
                 (0..LOGICAL_QUEUES).for_each(&mut write_reader);
                 self.word(record, OWNER).store(owner, Ordering::Relaxed);
@@ -743,7 +755,7 @@ impl Drop for Judged<'_> {
 
 impl BridgeDevice {
     /// Reserves the table of the check of the declared accesses (`reserve_access_check`; §3.9,
-    /// F2; amendment 62 line 5 (d), amendment 65 line 17 (a)), once, after the opening and before
+    /// F2; amendment 62 line 5 (d), amendment 65 line 13 (a)), once, after the opening and before
     /// the first buffer or texture made. [`AccessCheck::On`] gives the thousandths of the budget of
     /// the memory of the device the table takes, and the native queue that serves each logical
     /// queue (`QueueMap`, §3.9), each a queue of this device (`gpu.unknown_queue`). Refused by

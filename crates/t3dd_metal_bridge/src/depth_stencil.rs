@@ -97,7 +97,7 @@ pub struct DepthStencilDesc {
     /// Whether the depth that passes is written.
     pub write: bool,
     /// The tests of stencil of the front and back faces, if any: refused at the making
-    /// (`gpu.invalid_description`) while no format the boundary takes has stencil.
+    /// (`gpu.stencil_or_samples_unsupported`) while no format the boundary takes has stencil.
     pub stencil: Option<[StencilFace; FACES]>,
 }
 
@@ -133,11 +133,12 @@ impl BridgeDevice {
     /// Makes a state of depth and stencil (amendment 62 line 3 (b)): an object of the table,
     /// counted with the pipelines (`gpu.table_full` past `gpu.objects.max_pipelines`), given back
     /// in one step once retired. Off the image, on a worker of service; what Metal gives to be
-    /// released later goes in the pool of the call (P181).
+    /// released later goes in the pool of the call (P181). A test of stencil is refused
+    /// (`gpu.stencil_or_samples_unsupported`) while no format the boundary takes has stencil: it
+    /// could never be posed.
     pub fn create_depth_stencil(&self, desc: &DepthStencilDesc) -> Result<NativeSlot, BridgeError> {
-        // No format the boundary takes has stencil: a test of stencil could never be posed.
         if desc.stencil.is_some() {
-            return Err(BridgeError::InvalidDescription);
+            return Err(BridgeError::StencilOrSamplesUnsupported);
         }
         self.publish_pipeline(|| {
             Ok(NativeObject::DepthStencil(DepthStencilObject {

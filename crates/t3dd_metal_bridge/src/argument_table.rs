@@ -100,9 +100,10 @@ impl ArgumentTables {
 pub(crate) fn pose(table: &ProtocolObject<dyn MTL4ArgumentTable>, binding: Binding, address: u64) {
     // SAFETY: P138 — the binding is one of the three of the form, below the `maxBufferBindCount`
     // the table was made with (`BINDINGS`, checked when the crate compiles); the address is the
-    // address on the GPU of a buffer resident on this device: the table of resources or the neutral
-    // buffer, in the residency set of the device from its opening, or a range of an upload ring
-    // read in the open guard of the batch, ready, so resident (P180), inside its buffer (P19,
+    // address on the GPU of a buffer resident on this device: the table of resources or one of the
+    // two blocks of zeros, in the residency set of the device from its opening, or a range of a
+    // buffer of the device with the use of a shader read, read in the open guard of the batch,
+    // ready, so resident (P180), inside its buffer (P19,
     // checked by the caller); P179 — the table is used by the one thread that holds its parts
     // (mark P173).
     unsafe { table.setAddress_atIndex(address, binding.index()) };

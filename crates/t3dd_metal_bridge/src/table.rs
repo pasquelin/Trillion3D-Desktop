@@ -595,7 +595,7 @@ impl<T> NativeTable<T> {
     /// Whether `slot` is of this device and of the generation of its rank now, whatever the status
     /// of its object (live, retiring, being released): `gpu.wrong_device`, `gpu.stale_handle`
     /// otherwise. What the check of the declared accesses asks of a resource a submission names,
-    /// which may be retired after its batch named it (`docs/design/gpu.md` amendment 65). One
+    /// which may be retired after its batch named it (`docs/design/gpu.md` amendment 65 line 13 (d)). One
     /// atomic read.
     pub(crate) fn same_generation(&self, slot: NativeSlot) -> Result<(), BridgeError> {
         let word = self.places[self.slot_of(slot)?]

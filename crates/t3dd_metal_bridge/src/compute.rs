@@ -57,11 +57,14 @@ pub(crate) fn metal3_bind(
     offset: usize,
 ) {
     // SAFETY: P138, P19 — the binding is one of the three of the form, below the 31 buffers of an
-    // encoder; the buffer is the table of resources, the neutral buffer or the block of zeros of
-    // the device, resident from the opening and alive with it, or, for a block of push data, any
-    // live buffer of the device with the use of a shader read, ready (so resident, P180), read in
-    // the guard of the batch, the offset and the block inside it (checked by `bind`); P68 — alive
-    // until the GPU is done (invariant 1); the shader reads it as the form says, its contents the caller's.
+    // encoder; the buffer is the table of resources or one of the two blocks of zeros of the
+    // device, resident from the opening and alive with it, or, for a block of push data, any live
+    // buffer of the device with the use of a shader read, ready (so resident, P180), read in the
+    // guard of the batch, the offset and the block inside it (checked by `bind`); the offset a
+    // multiple of `upload_slice_alignment` (16 bytes), which every device of the floor meets:
+    // Apple7 (DEC-241, question 4) asks 4, and leaves out the family Mac2, which asks 32 of a
+    // constant buffer (P19); P68 — alive until the GPU is done (invariant 1); the shader reads
+    // it as the form says, its contents the caller's.
     unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), offset, binding.index()) };
 }
 

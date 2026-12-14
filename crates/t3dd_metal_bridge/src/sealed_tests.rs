@@ -4,9 +4,11 @@
 //! by `slangc` into `metallib`, their table signed by the key of development of the machine, and
 //! verified here for real, under the key of the build. Each is ignored by default and run by the
 //! step `sealed-draw` of `tools/check.sh`, which exports the folder of the package
-//! (`T3DD_TEST_SHADERS`) and the key of the build (`T3DD_GPU_SHADER_TRUST_KEY`); without them, or
-//! under a key of the build that is not the package's, each says it is skipped, never fails. Each
-//! runs on every path of the machine, Metal 4 and Metal 3, on the card.
+//! (`T3DD_TEST_SHADERS`) and the key of the build (`T3DD_GPU_SHADER_TRUST_KEY`); without the
+//! folder, or under a key of the build that is not the package's, each says it is skipped, never
+//! fails; a folder named whose files cannot be read fails it, so that no test of the package passes
+//! without having run (the test of allocation, which no step of guard counts, included). Each runs
+//! on every path of the machine, Metal 4 and Metal 3, on the card.
 //!
 //! The helpers of the module ([`DrawStage`], [`Shaders`]) serve the test of allocation of the
 //! drawing too, which lives outside it (`crate::draw`), run by the step `bridge-alloc`.
@@ -24,8 +26,8 @@ use crate::cut::{Cut, PassStages};
 use crate::depth_stencil::{CompareOp, DepthStencilDesc};
 use crate::device::{BridgeDevice, OpenOptions, open};
 use crate::draw::{
-    BindAddresses, ColorAttachmentDesc, DECLARED_ACCESSES_MOST, DRAW_ARGUMENTS_BYTES,
-    DepthAttachmentDesc, DrawCall, LoadOp, PushData, RenderTargets, StoreOp,
+    BindAddresses, ColorAttachmentDesc, DRAW_ARGUMENTS_BYTES, DepthAttachmentDesc, DrawCall,
+    LoadOp, PushData, RenderTargets, StoreOp,
 };
 use crate::encode::tests::{RING_BYTES, Stage};
 use crate::encode::{BufferFill, NativeBatch};
@@ -99,26 +101,35 @@ pub(crate) struct Shaders {
 }
 
 impl Shaders {
-    /// The package the tooling sealed, verified by `device` under the key of the build: none, said,
-    /// without the variable, without the files, or under another key.
+    /// The package the tooling sealed in the folder [`PACKAGE_VARIABLE`] names, verified by
+    /// `device` under the key of the build: none, said, without the variable, or under another key.
     pub(crate) fn read(device: &BridgeDevice) -> Option<Self> {
-        let found = Self::read_files(device);
+        let found = std::env::var_os(PACKAGE_VARIABLE)
+            .and_then(|folder| Self::read_in(device, &PathBuf::from(folder)));
         if found.is_none() {
             eprintln!("{NO_PACKAGE}");
         }
         found
     }
 
-    fn read_files(device: &BridgeDevice) -> Option<Self> {
-        let folder = PathBuf::from(std::env::var_os(PACKAGE_VARIABLE)?);
-        let read = |name: &str| std::fs::read(folder.join(name)).ok();
-        let table = read("table")?;
-        let signature: [u8; SIGNATURE_BYTES] = read("signature")?.try_into().ok()?;
+    /// The package of `folder`, verified by `device`; none under another key. A folder named
+    /// whose files cannot be read, or whose signature has not its length, fails the test: the
+    /// package was asked for and is not there.
+    fn read_in(device: &BridgeDevice, folder: &std::path::Path) -> Option<Self> {
+        let read = |name: &str| {
+            std::fs::read(folder.join(name)).unwrap_or_else(|error| {
+                panic!("{PACKAGE_VARIABLE} names {folder:?}, whose {name} is unreadable: {error}")
+            })
+        };
+        let table = read("table");
+        let signature: [u8; SIGNATURE_BYTES] = read("signature")
+            .try_into()
+            .unwrap_or_else(|_| panic!("the signature of {folder:?} has not its length"));
         let package = device.verify_package(&table, &signature).ok()?;
         Some(Self {
-            triangle: read("triangle.metallib")?,
-            depth_pair: read("depth_pair.metallib")?,
-            write_args: read("write_args.metallib")?,
+            triangle: read("triangle.metallib"),
+            depth_pair: read("depth_pair.metallib"),
+            write_args: read("write_args.metallib"),
             table,
             signature,
             package,
@@ -397,6 +408,7 @@ impl DrawStage {
             load: LoadOp::Clear,
             store: StoreOp::DontCare,
             clear_depth: 1.0,
+            clear_stencil: 0,
         });
         batch
             .begin_render(
@@ -437,6 +449,21 @@ fn stages() -> Vec<DrawStage> {
         .into_iter()
         .filter_map(|(adapter, api)| DrawStage::new(adapter, api))
         .collect()
+}
+
+/// `unreadable_package_fails_its_test` (M6 of the conformity): a folder of the package named but
+/// unreadable fails the test that reads it, never skips it, so that the test of allocation of the
+/// drawing, which no step of guard counts, cannot pass without running. Fault seen failing: the
+/// files read as absent, the test said skipped and passed. On the first path.
+#[test]
+#[should_panic(expected = "is unreadable")]
+fn unreadable_package_fails_its_test() {
+    let Some((adapter, api)) = paths().into_iter().next() else {
+        panic!("no adapter: the package is unreadable all the same");
+    };
+    let opened = open(adapter, &drawing_options(api)).must();
+    let nowhere = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("no-sealed-package-here");
+    let _ = Shaders::read_in(&opened.device, &nowhere);
 }
 
 /// Whether every texel is `expected`, within one step of rounding.
@@ -1195,10 +1222,12 @@ fn declared(resource: NativeSlot, write: bool) -> AccessEntry {
 /// compute that goes on as a new one takes the declaration armed for it, and without one is not
 /// tested (4 of the third round); a pass of drawing refused for its declaration leaves nothing
 /// armed. Only the targets and the buffers of indirect arguments are kept of a declaration (8 of
-/// the second round), in two lists whose room is reserved with the parts of the batch, never grown
-/// (7 of the third round). Faults seen failing: the pass of compute that goes on keeping the
-/// declaration before it; the declaration left armed after a refused pass; the pass that goes on
-/// without a declaration held to the one before it; the lists without room until a declaration.
+/// the second round), as two bits of their ranks, in two sets made with the parts of the batch at
+/// the size of the table, never grown, each cleared by the words it set (M7 of the conformity).
+/// Faults seen failing: the pass of compute that goes on keeping the declaration before it; the
+/// declaration left armed after a refused pass; the pass that goes on without a declaration held to
+/// the one before it; the sets without their words until a declaration; a declaration not cleared,
+/// its bits added to the next.
 /// The first round's one set of bits for the armed and the open pass cleared the open pass's
 /// arguments at the declaration made during it, which the first step reads. On each path.
 #[test]
@@ -1215,8 +1244,13 @@ fn declaration_is_armed_for_the_next_pass_alone() {
         stage.ready();
         let mut batch = stage.batch();
         let device = stage.device();
-        // Both lists have their room from the making of the parts: no declaration grows them.
-        let room = [DECLARED_ACCESSES_MOST; 2];
+        // Both sets of bits have their words from the making of the parts, two bits per rank of
+        // the table: no declaration grows them.
+        let words = device
+            .table()
+            .capacity()
+            .div_ceil(crate::draw::RANKS_PER_WORD);
+        let room = [words; 2];
         assert_eq!(batch.declared_kept(), (0, room), "{:?}", stage.api);
         // The open pass keeps its own declaration while the next one is armed.
         batch
@@ -1231,6 +1265,11 @@ fn declaration_is_armed_for_the_next_pass_alone() {
         let many = [declared(plain, false); 40];
         batch.declare_pass(device, &many).must();
         assert_eq!(batch.declared_kept(), (0, room), "{:?}", stage.api);
+        // A declaration is cleared by the bits it set: two kept, then the next one alone.
+        batch
+            .declare_pass(device, &[declared(target, true), declared(args, false)])
+            .must();
+        assert_eq!(batch.declared_kept(), (2, room), "{:?}", stage.api);
         // A pass of compute that goes on takes the declaration armed for it.
         batch.declare_pass(device, &[declared(args, false)]).must();
         batch.begin_compute(device).must();
@@ -1274,9 +1313,10 @@ fn declaration_is_armed_for_the_next_pass_alone() {
     }
 }
 
-/// `refused_declarations_and_passes_leave_nothing_armed` (§3.9; 5, 6 and 9 of the third round): a
-/// declaration refused, a pass of drawing refused for the use of a target, a pass of compute whose
-/// encoder is refused, each leaves nothing armed, so that the next pass is not tested; the use of
+/// `refused_declarations_and_passes_leave_nothing_armed` (§3.9; 5, 6, 8 and 9 of the third round):
+/// a declaration refused (a resource not resident yet, read in the guard of the batch, after a
+/// target it set already), a pass of drawing refused for the use of a target, a pass of compute
+/// whose encoder is refused, each leaves nothing armed, so that the next pass is not tested; the use of
 /// what a command names is checked before its declaration, a target without the use of a render
 /// target and arguments without the use `INDIRECT` refused by `gpu.usage_mismatch` though
 /// undeclared. Faults seen failing: each refusal keeping the declaration armed, the next pass
@@ -1309,20 +1349,11 @@ fn refused_declarations_and_passes_leave_nothing_armed() {
             batch.end_compute();
         };
         let target_alone = [declared(target, true)];
-        // A declaration refused, more accesses than a declaration carries.
-        batch.declare_pass(device, &target_alone).must();
-        let too_many = vec![declared(plain, false); DECLARED_ACCESSES_MOST + 1];
-        assert_eq!(
-            batch.declare_pass(device, &too_many),
-            Err(BridgeError::InvalidDescription),
-            "{api:?}"
-        );
-        untested(&mut batch, "a declaration refused");
         // A declaration refused for what it reads in the guard of the batch, as every command does:
-        // a resource not resident yet.
+        // a resource not resident yet, after a target it set already.
         batch.declare_pass(device, &target_alone).must();
         assert_eq!(
-            batch.declare_pass(device, &[declared(late, false)]),
+            batch.declare_pass(device, &[declared(target, true), declared(late, false)]),
             Err(BridgeError::NotResidentYet),
             "{api:?}"
         );
@@ -1406,6 +1437,7 @@ fn depth_declared_read_is_never_written() {
                 load,
                 store,
                 clear_depth: 1.0,
+                clear_stencil: 0,
             }),
             resumes: false,
             suspends: false,
@@ -1432,6 +1464,18 @@ fn depth_declared_read_is_never_written() {
                 stage.api
             );
         }
+        // A value of clearing of the stencil, while no format of the boundary has stencil.
+        let mut stencil_cleared = with_depth(LoadOp::Load, StoreOp::Store);
+        if let Some(depth) = stencil_cleared.depth.as_mut() {
+            depth.clear_stencil = 1;
+        }
+        batch.declare_pass(device, &read_only).must();
+        assert_eq!(
+            batch.begin_render(device, &stencil_cleared),
+            Err(BridgeError::StencilOrSamplesUnsupported),
+            "{:?}: a stencil cleared",
+            stage.api
+        );
         batch.declare_pass(device, &read_only).must();
         batch
             .begin_render(device, &with_depth(LoadOp::Load, StoreOp::Store))
