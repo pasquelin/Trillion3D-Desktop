@@ -516,6 +516,59 @@ fn the_details_describe_the_test_scene_chosen() {
     );
 }
 
+/// The fault: a layout that cannot hold the views in panes played by a press on its segment, or
+/// the layout shown played again; a pane whose head is drawn by hand, its buttons not noted. With
+/// two views side by side, « one » is greyed and plays nothing, the layout shown plays nothing,
+/// the three others play; each pane notes its settings and its close in its head, and a test
+/// scene, which runs no program, no button that launches one again.
+#[test]
+fn a_greyed_layout_plays_nothing_and_each_pane_notes_the_buttons_of_its_head() {
+    let (mut host, mut session) = opened();
+    let first = open((&mut host, &mut session), "idle-core", None);
+    let second = open((&mut host, &mut session), "scale-core", None);
+    let (mut inputs, mut ui) = (Inputs::new(), Ui::new());
+    painted(&mut inputs, &mut ui, &session);
+    let noted = |layout| ui.rect_of(Hit::Act(Action::CalibratorLayout(layout)));
+    assert_eq!(noted(PaneLayout::Single), None, "greyed: too few panes");
+    assert_eq!(
+        noted(PaneLayout::SideBySide),
+        None,
+        "shown: nothing to play"
+    );
+    let playing: Vec<Rect> = PaneLayout::ALL[2..]
+        .iter()
+        .filter_map(|layout| noted(*layout))
+        .collect();
+    assert_eq!(playing.len(), PaneLayout::ALL.len() - 2, "the others play");
+    assert!(
+        playing.windows(2).all(|pair| pair[0].right() <= pair[1].x),
+        "in a row: {playing:?}"
+    );
+    let look = crate::test_kit::look(1.0);
+    for view in [first, second] {
+        let room = inputs.calibrator.laid_at(view);
+        let head_bottom = room.y;
+        for hit in [
+            Action::CalibratorSettings(view),
+            Action::CalibratorClose(view),
+        ] {
+            let Some(place) = ui.rect_of(Hit::Act(hit)) else {
+                panic!("{hit:?} noted in the head of its pane");
+            };
+            assert_eq!(
+                place.bottom() + (look.panel_head - place.h) / 2,
+                head_bottom,
+                "{hit:?}"
+            );
+        }
+        assert_eq!(
+            ui.rect_of(Hit::Act(Action::CalibratorRestart(view))),
+            None,
+            "a test scene launches nothing again"
+        );
+    }
+}
+
 /// The fault: a layout that drops a view in a pane; a boundary not kept. A layout of fewer panes
 /// than the views in panes is refused by its name; a boundary set is kept and shown.
 #[test]

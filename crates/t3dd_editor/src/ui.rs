@@ -917,7 +917,29 @@ impl Paint<'_> {
         let look = self.inputs.look;
         // Under its buttons, noted before them: a right click there opens the menu of the panel.
         self.note(head, Hit::Head(panel));
-        let (places, close) = widgets::PanelHead::buttons(&look, head, tools.len());
+        let (lit, tools_x) =
+            self.head_buttons(head, (tools, hits), Hit::Act(Action::Panel(panel, false)));
+        let words = self.word(title);
+        let title = widgets::PanelTitle::plain(words);
+        widgets::PanelHead::draw(self.canvas, (self.text, &look), head, (title, tools), lit);
+        let start = head.x + look.panel_head_inset.0;
+        let title_end = (start + self.width(Style::Title, words)).min(tools_x);
+        (title_end, tools_x)
+    }
+
+    /// Notes the buttons of the head at `head` of a panel or a pane: its tools, each playing the
+    /// piece of the same place in their hits (noted as waiting for the engine when it cannot be
+    /// played, unless its hit says why it is refused), and the button that closes, playing
+    /// `close`. The button under the pointer, as [`widgets::PanelHead::draw`] takes it, and where
+    /// its tools start; the caller draws the head.
+    pub(crate) fn head_buttons(
+        &mut self,
+        head: Rect,
+        (tools, hits): (&[widgets::Tool<'_>], &[Hit]),
+        close: Hit,
+    ) -> (Option<usize>, i64) {
+        let look = self.inputs.look;
+        let (places, shut) = widgets::PanelHead::buttons(&look, head, tools.len());
         let mut lit = None;
         let mut first = None;
         for (index, (place, (tool, hit))) in places.zip(tools.iter().zip(hits)).enumerate() {
@@ -933,15 +955,9 @@ impl Paint<'_> {
                 lit = lit.or((self.ui.hovered == Some(*hit)).then_some(index));
             }
         }
-        let shut = Hit::Act(Action::Panel(panel, false));
-        self.note(close, shut);
-        lit = lit.or((self.ui.hovered == Some(shut)).then_some(tools.len()));
-        let words = self.word(title);
-        widgets::PanelHead::draw(self.canvas, (self.text, &look), head, (words, tools), lit);
-        let start = head.x + look.panel_head_inset.0;
-        let tools_x = first.unwrap_or(close.x);
-        let title_end = (start + self.width(Style::Title, words)).min(tools_x);
-        (title_end, tools_x)
+        self.note(shut, close);
+        lit = lit.or((self.ui.hovered == Some(close)).then_some(tools.len()));
+        (lit, first.unwrap_or(shut.x))
     }
 
     /// The search of the panel of place `index` at `rect` (§4.2, a field that takes the keys):

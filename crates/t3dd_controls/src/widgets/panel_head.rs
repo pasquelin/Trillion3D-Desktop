@@ -1,17 +1,45 @@
-//! The head of a panel: its title at its start (13 points, semibold), the buttons of its tools
-//! pushed to its end with a little space between them, then a short rule and the button that
-//! closes the panel, always last. Its ground is the panel's; no rule under it. A button is clear
-//! and muted at rest, raised in the color of text under the pointer. Its host notes each button
-//! as the piece it plays ([`PanelHead::buttons`]) and says which one the pointer is over.
+//! The head of a panel: its title at its start (13 points, semibold), in the accent when the
+//! panel is the one chosen among its kind (a view of several side by side), and after it, muted,
+//! a note on what it shows if it has one (in a narrow head, the title keeps at least half the room
+//! and both are cut); the buttons of its tools pushed to its end with a little
+//! space between them, then a short rule and the button that closes the panel, always last. Its
+//! ground is the panel's; no rule under it. A button is clear and muted at rest, raised in the
+//! color of text under the pointer. Its host notes each button as the piece it plays
+//! ([`PanelHead::buttons`]) and says which one the pointer is over.
 
+use super::marks::Words;
 use super::toolbar::Tool;
 use super::{ButtonState, Event, Look, Mods, Rect, ToolButton, ToolHost};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::numbers::HALVES;
 use crate::text::{Cut, Style, Text};
 
 /// The head of a panel.
 pub struct PanelHead;
+
+/// The title of the head of a panel: its words, whether the panel is the one chosen among its
+/// kind (its words then in the accent), and a note after them (empty for none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelTitle<'a> {
+    /// Its words.
+    pub words: &'a str,
+    /// Whether the panel is the one chosen among its kind.
+    pub chosen: bool,
+    /// The note after its words, muted; empty for none.
+    pub note: &'a str,
+}
+
+impl<'a> PanelTitle<'a> {
+    /// A title of `words` alone, not chosen, with no note.
+    pub const fn plain(words: &'a str) -> Self {
+        Self {
+            words,
+            chosen: false,
+            note: "",
+        }
+    }
+}
 
 /// Where the buttons of the tools of a head lie, read one by one from the first: squares of one
 /// side, a step apart, on one row.
@@ -116,12 +144,13 @@ impl PanelHead {
     }
 
     /// Draws the head at `rect` titled `title`, with `tools`: `lit` the button under the pointer,
-    /// a tool by its index or, past them, the button that closes.
+    /// a tool by its index or, past them, the button that closes. The title is cut at the room of
+    /// its tools; its note takes what its words leave.
     pub fn draw(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (title, tools): (&str, &[Tool<'_>]),
+        (title, tools): (PanelTitle<'_>, &[Tool<'_>]),
         lit: Option<usize>,
     ) {
         // A button lit, as its own state reads a pointer over its middle.
@@ -133,16 +162,34 @@ impl PanelHead {
             state
         };
         let room = Self::title_room(look, rect, tools.len());
-        let top = text.centred(Style::Title, room.y, room.h);
-        text.draw_within(
+        let ink = if title.chosen { look.accent } else { look.text };
+        // With a note, the title leaves it what the note needs, never less than half the room:
+        // in a narrow head both are cut, neither is lost.
+        let title_room = if title.note.is_empty() {
+            room.w
+        } else {
+            let note = look.gap + text.width(Style::Row, title.note);
+            (room.w - note).max(room.w / HALVES)
+        };
+        let end = Words::write(
             canvas,
-            (room.x, top),
-            Style::Title,
-            look.text,
-            title,
-            room.w,
-            Cut::End,
+            text,
+            (room.x, room.y, room.h),
+            (Style::Title, ink),
+            title.words,
+            title_room,
         );
+        if !title.note.is_empty() {
+            let from = end + look.gap;
+            Words::write(
+                canvas,
+                text,
+                (from, room.y, room.h),
+                (Style::Row, look.muted),
+                title.note,
+                (room.right() - from).max(0),
+            );
+        }
         let (places, rule, close) = Self::places(look, rect, tools.len());
         for (index, (place, tool)) in places.zip(tools).enumerate() {
             let mut state = state(index, place);

@@ -117,7 +117,10 @@ Options:
                      colour opened: when the properties show it whole); welcome (the tab of the
                      scene closed), welcome.recent (the same, its recent documents in front)
                      or document.<place> (that recent document opened from the welcome: 1 a
-                     material, 2 a script…)
+                     material, 2 a script…); calibrator.<views> (the calibrator of the test
+                     scenes, each view opened as its row of Tools › Debug does, apart by
+                     commas: a test scene by its name, a test image by test-image@<backend>,
+                     as calibrator.test-image@reference,test-image@metal)
   --window <name>    open a window of the editor at the opening: modules, new_document or
                      licences
   --panel <name>     open a panel at the opening (again for another): palette, scene_tree,

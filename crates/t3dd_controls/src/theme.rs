@@ -700,6 +700,10 @@ pub const MODIFIED_MARK: f64 = 6.0;
 /// Setting default (controls.look.chip_padding): the space at each end of a chip.
 pub const CHIP_PADDING: f64 = 8.0;
 
+/// Setting default (controls.look.segment_inset): the space inside the trough of a run of
+/// segments, around them and between two (`p-0.5 gap-0.5` of the web editor's switch of views).
+pub const SEGMENT_INSET: f64 = 2.0;
+
 /// Setting default (controls.look.legend_width): the widest the legend of a page runs before it
 /// wraps.
 pub const LEGEND_WIDTH: f64 = 512.0;

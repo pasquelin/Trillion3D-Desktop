@@ -126,6 +126,12 @@ const COUNT_DIGITS: usize = 20;
 /// Fixed (math): the base of the decimal digits.
 const DECIMAL_BASE: u64 = 10;
 
+/// Fixed (format): the start of the value of `--open` that opens views in the calibrator, the
+/// sign between two views, and the sign before the backend of a test image.
+const CALIBRATOR_OPEN: &str = "calibrator.";
+const CALIBRATOR_VIEWS_APART: char = ',';
+const CALIBRATOR_BACKEND_MARK: char = '@';
+
 /// Fixed (structure): the clicks of a double click.
 const DOUBLE_CLICK: usize = 2;
 
@@ -10344,6 +10350,13 @@ impl App {
             self.options.open = Some("swatch".to_owned());
             return;
         }
+        // The calibrator, its views opened by the command each row of Tools › Debug plays.
+        if let Some(views) = name.strip_prefix(CALIBRATOR_OPEN) {
+            if let Err(message) = self.open_calibrator(views) {
+                eprintln!("t3dd-editor: {message}");
+            }
+            return;
+        }
         // The welcome with its recent documents in front, or one of them opened from it: the tab
         // of the scene closed first, the rest once an image drew the welcome.
         let then = match name.split_once('.') {
@@ -10397,6 +10410,22 @@ impl App {
         if let Err(message) = played {
             eprintln!("t3dd-editor: {message}");
         }
+    }
+
+    /// `--open calibrator.<views>`: opens each of `views` (apart by commas, each the name of a
+    /// test scene, `@` and a backend after it for a test image) in the calibrator, by the command
+    /// its row of Tools › Debug plays, as a person would.
+    fn open_calibrator(&mut self, views: &str) -> Result<(), String> {
+        let running = self.running.as_mut().ok_or("no window")?;
+        for view in views.split(CALIBRATOR_VIEWS_APART) {
+            let (scene, backend) = view
+                .split_once(CALIBRATOR_BACKEND_MARK)
+                .map_or((view, None), |(scene, backend)| (scene, Some(backend)));
+            let subject = crate::calibrator::Subject::named(scene, backend)
+                .ok_or_else(|| format!("--open: no test scene {view} in the calibrator"))?;
+            running.call(Action::CalibratorOpen(subject), Source::Menu);
+        }
+        Ok(())
     }
 
     /// Plays `gesture` of `--open` through the very functions the events of the mouse call, with

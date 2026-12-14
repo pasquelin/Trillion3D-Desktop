@@ -25,8 +25,8 @@ use crate::ui::{Hit, Paint, Rect};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Style;
 use t3dd_controls::widgets::{
-    Button, ButtonKind, ButtonState, Cells, Column, ImagePane, MOST_PANES, PaneLayout, PaneSplit,
-    SplitEdge, Table, ToolHost,
+    Cells, Column, ImagePane, MOST_PANES, PaneLayout, PaneSplit, PanelHead, PanelTitle, Segment,
+    Segmented, SplitEdge, Table, Tool,
 };
 use t3dd_gpu::BackendChoice;
 
@@ -281,10 +281,11 @@ pub(crate) const EDGE_NAMES: [(SplitEdge, &str); 2] =
 /// Fixed (structure): the room for the views made once: four panes and as many windows.
 const VIEWS_ROOM: usize = MOST_PANES * crate::numbers::TWICE_USIZE;
 
-/// Fixed (structure): the buttons of the head of a pane: close, the settings it judges, launch
-/// again. The button that puts a view in a window of its own comes with that window (its command,
-/// `editor.calibrator.view.move`, is there already: docs/design/editeur.md, amendment 23).
-const PANE_TOOLS: usize = 3;
+/// Fixed (structure): the tools of the head of a pane, before the button that closes it: launch
+/// again (a test image only), the settings it judges. The button that puts a view in a window of its own comes with
+/// that window (its command, `editor.calibrator.view.move`, is there already:
+/// docs/design/editeur.md, amendment 23).
+const PANE_TOOLS: usize = 2;
 
 /// Fixed (structure): the order the columns of the list of the test scenes are let go in when it
 /// is narrow: what it waits for first, then its family; its name never.
@@ -901,7 +902,7 @@ fn column_width(rect: Rect) -> i64 {
 /// written when it changes ([`CalibratorShown::follow`]).
 pub(crate) fn paint(paint: &mut Paint<'_>, rect: Rect, kept: &CalibratorKept) {
     let look = paint.inputs.look;
-    let bar_height = look.control + look.gap * crate::numbers::TWICE;
+    let bar_height = Segmented::height(&look) + look.gap * crate::numbers::TWICE;
     let (bar, body) = rect.split_top(bar_height);
     layout_bar(paint, bar, kept);
     let laid = paint.inputs.calibrator.split.lay(&look, body);
@@ -912,7 +913,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, rect: Rect, kept: &CalibratorKept) {
     for (place, pane) in laid.panes().iter().enumerate() {
         match paned.next() {
             Some(view) => {
-                let room = pane.split_top(look.control).1;
+                let room = pane.split_top(PanelHead::height(&look)).1;
                 if let Some(laid) = paint.inputs.calibrator.laid.get_mut(place) {
                     *laid = Some((view.id, room));
                 }
@@ -945,41 +946,42 @@ pub(crate) fn paint(paint: &mut Paint<'_>, rect: Rect, kept: &CalibratorKept) {
     }
 }
 
-/// The bar of the layouts at `bar`: a button each, the one shown in the accent, one that holds
-/// fewer panes than the views in panes greyed.
+/// The bar of the layouts at `bar`: a run of segments, the layout shown chosen, one that holds
+/// fewer panes than the views in panes greyed; each segment that plays noted as its layout.
 fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
     let look = paint.inputs.look;
     paint.ground(bar);
-    let mut x = bar.x + look.gap;
     let paned = kept.paned_count();
-    for layout in PaneLayout::ALL {
-        let words = paint.word(layout_label(layout));
-        let width = Button::width(paint.text, &look, words);
-        let button = Rect::new(x, bar.y + look.gap, width, look.control);
-        x += width + look.gap;
-        let disabled = layout.panes() < paned;
-        let hit = Hit::Act(Action::CalibratorLayout(layout));
-        let mut state = ButtonState::default();
-        if disabled {
-            state.set_disabled(true);
-        } else {
-            paint.note(button, hit);
-            state = ButtonState::hovering(paint.ui.look(hit) != crate::ui::Look::Resting);
+    let segments = PaneLayout::ALL.map(|layout| Segment {
+        words: paint.word(layout_label(layout)),
+        disabled: layout.panes() < paned,
+    });
+    let chosen = PaneLayout::ALL
+        .iter()
+        .position(|layout| *layout == kept.layout())
+        .unwrap_or(0);
+    let run = Rect::new(
+        bar.x + look.gap,
+        bar.y + look.gap,
+        Segmented::width(paint.text, &look, &segments),
+        Segmented::height(&look),
+    );
+    let mut lit = None;
+    let places = Segmented::places(paint.text, &look, run, &segments);
+    for (index, (place, layout)) in places.zip(PaneLayout::ALL).enumerate() {
+        if Segmented::plays(&segments, chosen, index) {
+            let hit = Hit::Act(Action::CalibratorLayout(layout));
+            paint.note(place, hit);
+            lit = lit.or((paint.ui.look(hit) != crate::ui::Look::Resting).then_some(index));
         }
-        let kind = if layout == kept.layout() {
-            ButtonKind::Primary
-        } else {
-            ButtonKind::Neutral
-        };
-        Button::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            button,
-            (words, kind),
-            &state,
-        );
     }
+    Segmented::draw(
+        paint.canvas,
+        (paint.text, &look),
+        run,
+        (&segments, chosen),
+        lit,
+    );
 }
 
 /// Paints the list of the test scenes in the free pane at `pane`: the sentence that says what to
@@ -1010,71 +1012,37 @@ fn paint_list(paint: &mut Paint<'_>, pane: Rect) {
     );
 }
 
-/// Paints the view numbered `id` in the pane at `pane`, `chosen` or not: its head (its title, and
-/// at its end the buttons that close it, put it in a window of its own, open the settings it
-/// judges and, for a test image, start its program again), then its image or its empty pane.
+/// Paints the view numbered `id` in the pane at `pane`, `chosen` or not: its head (its title, in
+/// the accent when it is chosen, the note that its image does not follow the settings yet for a
+/// test image; at its end the buttons that open the settings it judges and, for a test image,
+/// start its program again, then the one that closes it), then its image or its empty pane.
 fn paint_view(paint: &mut Paint<'_>, pane: Rect, (id, chosen): (u32, bool)) {
     let look = paint.inputs.look;
-    let (head, area) = pane.split_top(look.control);
+    let (head, area) = pane.split_top(PanelHead::height(&look));
     // Under its buttons: a press on the pane chooses its view, if it is not chosen already.
     if !chosen {
         paint.note(pane, Hit::Act(Action::CalibratorChoose(id)));
     }
-    paint.ground(head);
+    t3dd_controls::widgets::Ground::flat(paint.canvas, head, look.panel);
     let Some(view) = paint.inputs.calibrator.view(id) else {
         return;
     };
-    let restarts = view.subject.plays();
-    let tools: [(Icon, Action, bool); PANE_TOOLS] = [
-        (Icon::Close, Action::CalibratorClose(id), true),
-        (Icon::Settings, Action::CalibratorSettings(id), true),
-        (Icon::Reset, Action::CalibratorRestart(id), restarts),
-    ];
-    let side = look.control;
-    let mut right = head.right();
-    for (icon, action, shown) in tools {
-        if !shown {
-            continue;
-        }
-        right -= side;
-        let place = Rect::new(right, head.y, side, side);
-        paint.tool(
-            place,
-            Hit::Act(action),
-            icon,
-            ToolHost::Header,
-            crate::ui::Tool::default(),
-        );
-    }
-    let ink = if chosen { look.accent } else { look.text };
-    let start = head.x + look.gap;
-    let room = (right - start - look.gap).max(0);
-    // The title and the fact that the image does not follow the settings yet (A1.14).
-    let Some(view) = paint.inputs.calibrator.view(id) else {
-        return;
-    };
-    let title = view.title.as_str();
     let subject = view.subject;
-    let words_end = t3dd_controls::widgets::Words::write(
-        paint.canvas,
-        paint.text,
-        (start, head.y, head.h),
-        (Style::LabelStrong, ink),
-        title,
-        room,
-    );
-    if subject.plays() {
-        let note = Label::TestImageFixed.text(paint.language);
-        let gap = look.gap;
-        t3dd_controls::widgets::Words::write(
-            paint.canvas,
-            paint.text,
-            (words_end + gap, head.y, head.h),
-            (Style::Row, look.muted),
-            note,
-            (start + room - words_end - gap).max(0),
-        );
-    }
+    // In the order of a head: launch again (a test image only), the settings, then the close.
+    let tools: [Tool<'_>; PANE_TOOLS] = [Tool::new(Icon::Reset), Tool::new(Icon::Settings)];
+    let hits = [
+        Hit::Act(Action::CalibratorRestart(id)),
+        Hit::Act(Action::CalibratorSettings(id)),
+    ];
+    let from = if subject.plays() { 0 } else { PANE_TOOLS - 1 };
+    let (tools, hits) = (&tools[from..], &hits[from..]);
+    let (lit, _) = paint.head_buttons(head, (tools, hits), Hit::Act(Action::CalibratorClose(id)));
+    // The fact that the image does not follow the settings yet (A1.14).
+    let note = if subject.plays() {
+        Label::TestImageFixed.text(paint.language)
+    } else {
+        ""
+    };
     let glyph = if subject.timed() {
         Icon::Gauge
     } else {
@@ -1084,6 +1052,12 @@ fn paint_view(paint: &mut Paint<'_>, pane: Rect, (id, chosen): (u32, bool)) {
     let Some(view) = calibrator.views.iter_mut().find(|shown| shown.id == id) else {
         return;
     };
+    let title = PanelTitle {
+        words: view.title.as_str(),
+        chosen,
+        note,
+    };
+    PanelHead::draw(paint.canvas, (paint.text, &look), head, (title, tools), lit);
     view.image.draw(
         paint.canvas,
         (paint.text, &look),

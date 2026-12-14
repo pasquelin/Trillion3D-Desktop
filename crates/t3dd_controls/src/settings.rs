@@ -1185,6 +1185,12 @@ pub struct LookValues {
               scope = user, sources = "user, session", writer = player)]
     pub chip_padding: f64,
 
+    /// The space inside the trough of a run of segments, around them and between two.
+    #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Space inside a run of segments", category = "appearance"))]
+    #[setting(default = theme::SEGMENT_INSET, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+              scope = user, sources = "user, session", writer = player)]
+    pub segment_inset: f64,
+
     /// The widest the legend of a page runs before it wraps.
     #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Legend of a page", category = "appearance"))]
     #[setting(default = theme::LEGEND_WIDTH, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
