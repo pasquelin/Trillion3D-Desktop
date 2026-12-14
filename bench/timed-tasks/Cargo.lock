@@ -683,6 +683,7 @@ dependencies = [
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -753,6 +754,7 @@ dependencies = [
  "t3dd_math",
  "t3dd_reflect",
  "t3dd_settings_macros",
+ "t3dd_user_folders",
  "toml_edit",
  "zmij",
 ]
@@ -796,6 +798,10 @@ dependencies = [
  "t3dd_collections",
  "t3dd_math",
 ]
+
+[[package]]
+name = "t3dd_user_folders"
+version = "0.0.0"
 
 [[package]]
 name = "thiserror"
