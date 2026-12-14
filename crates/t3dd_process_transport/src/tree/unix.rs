@@ -24,14 +24,25 @@ pub(crate) type LeaderEnd = io::Result<()>;
 pub(crate) struct TreeHeld {
     /// The leader; its number is the number of the group.
     leader: Child,
-    /// The status of the leader once reaped: from then on, the group is forgotten.
-    reaped: Option<ExitStatus>,
-    /// The leader was reaped by another (the system, for a launcher that ignores `SIGCHLD`): its
-    /// number may be another's, nothing is sent to it, nothing waits for it.
-    reaped_elsewhere: bool,
+    /// Whether the leader is still this tree's: once reaped, by it or by another, the group is
+    /// forgotten.
+    state: LeaderState,
     /// The steps of the tree, in their order, for the tests of the transport.
     #[cfg(all(test, feature = "provider"))]
     pub(crate) probe: Option<std::sync::Arc<crate::tests::probe::Probe>>,
+}
+
+/// The leader of a tree, held or not.
+#[derive(Clone, Copy, Debug)]
+enum LeaderState {
+    /// Not reaped: its number, and so its group's, is still its own.
+    Held,
+    /// Reaped by the tree, with its status.
+    Reaped(ExitStatus),
+    /// Reaped by another (the system, for a launcher that ignores `SIGCHLD`): its number may be
+    /// another's, nothing is sent to it, nothing waits for it.
+    #[cfg(feature = "runs")]
+    ReapedElsewhere,
 }
 
 impl TreeHeld {
@@ -44,8 +55,7 @@ impl TreeHeld {
         let leader = command.process_group(0).spawn()?;
         Ok(Self {
             leader,
-            reaped: None,
-            reaped_elsewhere: false,
+            state: LeaderState::Held,
             #[cfg(all(test, feature = "provider"))]
             probe: None,
         })
@@ -123,20 +133,22 @@ impl TreeHeld {
     ///
     /// The refusal of the system to wait without reaping (`end`), or to reap.
     pub(crate) fn reap(&mut self, end: LeaderEnd) -> io::Result<ExitStatus> {
-        if self.reaped_elsewhere {
-            return Err(end.err().unwrap_or_else(|| {
-                io::Error::from_raw_os_error(rustix::io::Errno::CHILD.raw_os_error())
-            }));
-        }
-        let status = match self.reaped {
-            Some(status) => status,
-            None => {
+        let status = match self.state {
+            LeaderState::Reaped(status) => status,
+            // Nothing waits for a number that may be another's.
+            #[cfg(feature = "runs")]
+            LeaderState::ReapedElsewhere => {
+                return Err(end.err().unwrap_or_else(|| {
+                    io::Error::from_raw_os_error(rustix::io::Errno::CHILD.raw_os_error())
+                }));
+            }
+            LeaderState::Held => {
                 let status = self.leader.wait()?;
                 #[cfg(all(test, feature = "provider"))]
                 if let Some(probe) = &self.probe {
                     probe.step(crate::tests::probe::TreeStep::Reaped);
                 }
-                self.reaped = Some(status);
+                self.state = LeaderState::Reaped(status);
                 status
             }
         };
@@ -166,14 +178,25 @@ impl TreeHeld {
 
     /// Whether the leader is still this tree's: not reaped, by it or by another.
     fn held(&self) -> bool {
-        self.reaped.is_none() && !self.reaped_elsewhere
+        matches!(self.state, LeaderState::Held)
     }
 
-    /// Says the leader was reaped by another (`ECHILD`): from then on, nothing is sent to its
-    /// number, which may be another's, and nothing waits for it.
+    /// Ends the tree whose leader's end could not be read (`error`): a leader no longer a child
+    /// (`ECHILD`, reaped by another) is forgotten, its number may be another's; any other leader
+    /// is stopped by force, its group and its number, so that the reaping does not wait for it,
+    /// then reaped.
+    ///
+    /// # Errors
+    ///
+    /// `error`, or the refusal of the system to reap.
     #[cfg(feature = "runs")]
-    pub(crate) fn forget_reaped_elsewhere(&mut self) {
-        self.reaped_elsewhere = true;
+    pub(crate) fn reap_unread(&mut self, error: io::Error) -> io::Result<ExitStatus> {
+        if error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error()) {
+            self.state = LeaderState::ReapedElsewhere;
+            return Err(error);
+        }
+        self.stop_whole();
+        self.reap(Err(error))
     }
 }
 

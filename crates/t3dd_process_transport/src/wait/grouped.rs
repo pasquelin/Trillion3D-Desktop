@@ -327,12 +327,6 @@ impl Drop for EndListener {
     }
 }
 
-/// Whether `error` says the leader is no longer a child to wait for (`ECHILD`): reaped by the
-/// system, the launcher ignoring `SIGCHLD`, or by another.
-pub(crate) fn reaped_elsewhere(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())
-}
-
 /// Whether the leader `pid` ended, asked without reaping and without blocking: a leader frozen by
 /// a signal is not ended.
 ///

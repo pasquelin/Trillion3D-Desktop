@@ -76,8 +76,8 @@ const LAUNCHES_NO_PROGRAM: bool = cfg!(any(
 /// Where the standard streams of a launch go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunOutputs {
-    /// Two files made new (`File::create_new`), at two different paths (the same path twice is
-    /// refused): no pipe, which no one would read, and which a holder outside the tree would keep
+    /// Two files made new (`File::create_new`), two different files (the same one twice, by
+    /// any path, is refused): no pipe, which no one would read, and which a holder outside the tree would keep
     /// open; the input closed. The form of the compilers. A launch refused after they were made
     /// removes them.
     Files {
@@ -491,12 +491,8 @@ fn command_of(launch: ToolLaunch) -> Result<(Command, OutputFiles), String> {
         .envs(launch.env);
     let outputs = match launch.outputs {
         RunOutputs::Files { stdout, stderr } => {
-            if stdout == stderr {
-                return Err(format!(
-                    "the two output files are one path, {}: each stream needs its own",
-                    stdout.display()
-                ));
-            }
+            // The same file twice, by any path, is refused by the second making: the first
+            // removed.
             let made = |path: &PathBuf| {
                 File::create_new(path).map_err(|error| {
                     format!("the output file {} was not made: {error}", path.display())

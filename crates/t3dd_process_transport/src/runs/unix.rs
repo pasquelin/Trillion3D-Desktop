@@ -162,10 +162,12 @@ impl Backend {
             EndWay::ThreadPerRun => true,
         };
         if alone_wait {
+            // Its own thread nudges once its end is said.
             hand_alone(shared, &alone, &signals, run, leader);
+        } else {
+            // Written after the launch is named: an end that came before is looked at.
+            signals.nudge();
         }
-        // Written after the launch is in the table: an end that came before is looked at.
-        signals.nudge();
     }
 
     /// Sends `ask` to the whole group of `run`, while its leader is not reaped.
@@ -362,6 +364,8 @@ struct Rounds {
     events: grouped::EventBuffer,
     /// The places whose leader is ready (Linux).
     ready: Vec<u32>,
+    /// The table's list of launches to look at, swapped out of it for one round.
+    listed: Vec<ToolRunId>,
     /// The leaders to ask, without the lock of the table.
     asked: Vec<(ToolRunId, Pid)>,
     /// The leaders ended, with what is known of their end.
@@ -381,6 +385,7 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
     let mut rounds = Rounds {
         events: grouped::event_buffer(),
         ready: Vec::new(),
+        listed: Vec::new(),
         asked: Vec::new(),
         ended: Vec::new(),
         finished: Vec::new(),
@@ -412,17 +417,19 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
             stop_past_deadline(&mut table, now);
         }
         name_the_asked(&mut table, woken, &mut rounds);
-        drop(table);
-        // The waits without reaping, outside the lock: only this thread reaps, so each number
-        // stays its leader's.
-        for &(run, leader) in &rounds.asked {
-            match grouped::leader_ended(leader) {
-                Ok(false) => {}
-                Ok(true) => rounds.ended.push((run, Ok(()))),
-                Err(error) => rounds.ended.push((run, Err(error))),
+        if !rounds.asked.is_empty() {
+            drop(table);
+            // The waits without reaping, outside the lock: only this thread reaps, so each number
+            // stays its leader's.
+            for &(run, leader) in &rounds.asked {
+                match grouped::leader_ended(leader) {
+                    Ok(false) => {}
+                    Ok(true) => rounds.ended.push((run, Ok(()))),
+                    Err(error) => rounds.ended.push((run, Err(error))),
+                }
             }
+            table = locked(&shared.table);
         }
-        let mut table = locked(&shared.table);
         for (run, end) in rounds.ended.drain(..) {
             // Taken out, its place stays reserved until its end is kept.
             if let Some(live) = table.take_run(run) {
@@ -456,6 +463,7 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
 fn name_the_asked(table: &mut Table, woken: grouped::Woken, rounds: &mut Rounds) {
     let Rounds {
         ready,
+        listed,
         asked,
         ended,
         ..
@@ -468,19 +476,20 @@ fn name_the_asked(table: &mut Table, woken: grouped::Woken, rounds: &mut Rounds)
             asked.push((run, live.tree.leader()));
         }
     };
-    let listed = core::mem::take(&mut table.to_check);
-    for &run in &listed {
-        if let Some(live) = table.run_mut(run) {
-            name(run, live);
-        }
-    }
-    // The list given back empty, its room kept.
-    table.to_check = listed;
-    table.to_check.clear();
     if woken.every {
+        // Every launch named: the list is in it already.
+        table.to_check.clear();
         for (run, live) in table.runs_mut() {
             name(run, live);
         }
+    } else {
+        core::mem::swap(&mut table.to_check, listed);
+        for &run in listed.iter() {
+            if let Some(live) = table.run_mut(run) {
+                name(run, live);
+            }
+        }
+        listed.clear();
     }
     for &index in ready.iter() {
         if let Some((run, live)) = table.run_at(index) {
@@ -531,18 +540,18 @@ fn nearest_deadline(table: &mut Table) -> Option<Instant> {
 
 /// Ends the launch `live` whose leader ended (`end`, or why its end could not be read): the last
 /// signal to its group, even after a normal end, then its reaping; its end. A leader whose end
-/// could not be read is killed first, by its group and its number, so that the reaping does not
-/// wait for it; one reaped by another (`ECHILD`) is forgotten: its number may be another's.
+/// could not be read is ended by `TreeHeld::reap_unread`.
 fn finish(signals: &EndSignals, mut live: Run, end: io::Result<()>) -> ToolRunEnd {
     if let Some(watch) = live.watch.take() {
         signals.unwatch(watch);
     }
-    match &end {
-        Ok(()) => live.tree.last_signal(),
-        Err(error) if grouped::reaped_elsewhere(error) => live.tree.forget_reaped_elsewhere(),
-        Err(_) => live.tree.stop_whole(),
-    }
-    let reaped = live.tree.reap(end);
+    let reaped = match end {
+        Ok(()) => {
+            live.tree.last_signal();
+            live.tree.reap(Ok(()))
+        }
+        Err(error) => live.tree.reap_unread(error),
+    };
     match (live.stopped.take(), reaped) {
         (Some(stopped), _) => stopped,
         (None, Ok(status)) => ToolRunEnd::Exited { status },
