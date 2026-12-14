@@ -367,16 +367,20 @@ impl LoadingHold {
     }
 
     /// Says how many things this module still waits for, for the commands (the bar of the
-    /// loading): one store, then the service point of the host asked; nothing once the life
-    /// ended.
+    /// loading): one exchange, then the service point of the host asked when the count changed —
+    /// a module that says the same count at each of its services asks nothing, and never keeps
+    /// the host at work; nothing once the life ended.
     pub fn set_pending(&self, pending: u32) {
         if !self.lives() {
             return;
         }
-        if let Some(entry) = self.board.entries.get(self.place) {
-            entry.loading.pending.store(pending, Ordering::Relaxed);
+        let changed =
+            self.board.entries.get(self.place).is_some_and(|entry| {
+                entry.loading.pending.swap(pending, Ordering::Relaxed) != pending
+            });
+        if changed {
+            self.board.loading_moved();
         }
-        self.board.loading_moved();
     }
 }
 

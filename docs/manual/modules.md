@@ -237,7 +237,7 @@ interrupted, dropped, and the ends handed one service point later because their 
 ## Holding the window of loading
 
 A loading ends only when everything it must prepare is ready. The engine keeps a **window of
-loading** for that: the first one opens once every module of the start is installed; a later one
+loading** for that: the first one opens once every module switched on runs or failed; a later one
 opens with `opener.open_loading(reason, kind)` (the loading of a level) or the command
 `engine.loading.open`. `kind` is `WindowKind::LoadingScreen` (no track plays) or
 `WindowKind::InPlay` (a progressive loading while the game plays). One window at a time: a second
@@ -262,7 +262,9 @@ if let LoadingPhase::Open { epoch } = watch.phase() {
 - **When it closes.** The window closes at a service point of the engine once every module that
   holds it said it done. It never closes on a timer: past `engine.loading.warn_after_ms` (30 s
   by default), the journal says it once, naming who holds it and what each waits for, and
-  `engine.loading_opened` is told again with its second word at 1.
+  `engine.loading_opened` is told again with its second word at 1. That setting is read when a
+  window opens: a window keeps the delay it opened with, and a new value counts from the next
+  window.
 - **Who is woken.** At each opening and each closing, every module that holds the window or took
   a `loading_watch` is asked for its service: a module that waits for nothing else still sees
   the window move.

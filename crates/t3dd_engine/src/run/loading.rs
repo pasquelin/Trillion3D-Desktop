@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use t3dd_base::{NS_PER_MS, NanoDuration};
+use t3dd_base::{ModuleName, NS_PER_MS, NanoDuration};
 use t3dd_command::Registry;
 use t3dd_module::{LoadingHeld, LoadingRelay};
 use t3dd_settings::SettingsRegistry;
@@ -25,22 +25,36 @@ const OPENS: u64 = 0;
 /// Fixed (format): the second word of `engine.loading_opened` for a window said late.
 const LATE: u64 = 1;
 
+/// Fixed (format): the bytes the line of a late window gives each module beyond its name: the
+/// separator, the words around its count, and the longest count.
+const HELD_ENTRY_BYTES: usize = ", ".len() + " (waits for )".len() + "4294967295".len();
+
 /// The relay of the window of loading of a host with a conductor: the registry its topics are
-/// emitted in, the delay past which a window is said late, as last read, and the kind of the
-/// window open.
+/// emitted in, the delay past which a window is said late, as last read, the kind of the window
+/// open, and the text of the line of a late window, reserved once.
 pub(super) struct LoadingTopics {
     commands: Arc<Registry>,
     warn_after: NanoDuration,
     kind: WindowKind,
+    holders: String,
 }
 
 impl LoadingTopics {
-    /// The relay of `commands`, the delay read in `registry`.
-    pub(super) fn new(commands: Arc<Registry>, registry: &SettingsRegistry) -> Self {
+    /// The relay of `commands`, the delay read in `registry`, the text of a late window reserved
+    /// for every module of `modules` named in it: what it writes there never grows it.
+    pub(super) fn new(
+        commands: Arc<Registry>,
+        registry: &SettingsRegistry,
+        modules: impl Iterator<Item = ModuleName>,
+    ) -> Self {
+        let bytes = modules
+            .map(|module| module.0.len() + HELD_ENTRY_BYTES)
+            .sum();
         Self {
             commands,
             warn_after: warn_after(registry),
             kind: WindowKind::LoadingScreen,
+            holders: String::with_capacity(bytes),
         }
     }
 }
@@ -72,10 +86,11 @@ impl LoadingRelay for LoadingTopics {
 
     /// Says the window late in one line of the journal naming every module that holds it: a
     /// record of the journal takes a fixed number of arguments, so the names are written into one
-    /// text first — the one allocation of the window said late, once per window, out of the lists
-    /// of the host, which allocate nothing.
+    /// text first, the text reserved at the start for every module present, emptied and written
+    /// again: nothing allocated at the service point that says it.
     fn late(&mut self, epoch: u64, held: &[LoadingHeld]) {
-        let mut holders = String::new();
+        let holders = &mut self.holders;
+        holders.clear();
         for (at, hold) in held.iter().enumerate() {
             let separator = if at == 0 { "" } else { ", " };
             let _written = write!(
@@ -90,7 +105,7 @@ impl LoadingRelay for LoadingTopics {
             "the window of loading {} is open past {} ms, held by: {}",
             epoch,
             self.warn_after.0 / NS_PER_MS,
-            holders
+            self.holders.as_str()
         );
         tell(
             &self.commands,

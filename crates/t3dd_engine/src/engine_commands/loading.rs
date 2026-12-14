@@ -7,8 +7,10 @@ use t3dd_base::NS_PER_MS;
 use t3dd_module::{LoadingPhase, LoadingReport};
 use t3dd_tasks::WindowKind;
 
-/// Fixed (format): the longest reason an opening carries, a sentence of the journal.
-const REASON_MAX_BYTES: u32 = 256;
+/// Fixed (bound): the longest reason an opening carries: a short text the journal says, bounded
+/// as every free text an argument of the commands of the foundation carries
+/// (`DOMAIN_TEXT_MAX_BYTES`), one bound for all of them rather than a number of its own.
+const REASON_MAX_BYTES: u32 = super::forms::DOMAIN_TEXT_MAX_BYTES;
 
 /// The arguments of `engine.loading.open`.
 #[t3dd_command::command_args]

@@ -39,6 +39,8 @@ struct Seen {
     to_post: Mutex<Vec<u64>>,
     live: Mutex<Vec<u64>>,
     posted: AtomicU32,
+    /// The count its hold says it waits for, at each of its services.
+    pending: AtomicU32,
     /// Whether its service leaves the values of its depot where they are.
     takes_nothing: AtomicBool,
 }
@@ -54,6 +56,7 @@ impl Seen {
             to_post: Mutex::new(Vec::new()),
             live: Mutex::new(Vec::new()),
             posted: AtomicU32::new(0),
+            pending: AtomicU32::new(0),
             takes_nothing: AtomicBool::new(false),
         }
     }
@@ -254,6 +257,9 @@ impl RunningModule for LoaderRunning {
                 }
             }
         }
+        if let Some(hold) = &self.hold {
+            hold.set_pending(self.seen.pending.load(Ordering::Acquire));
+        }
         if let (Some(hold), Some(watch)) = (&self.hold, &self.watch)
             && let LoadingPhase::Open { epoch } = watch.phase()
             && self.seen.ready.load(Ordering::Acquire)
@@ -439,11 +445,14 @@ static P_TIMER: PresentModule = present("load_timer", &[], &TIMER);
 /// Fixed (structure): the delay past which the window of the test is said late.
 const LATE_AFTER: Duration = Duration::from_millis(5);
 
-/// A window open past its delay is said late once, naming who holds it, and stays open until
-/// its hold says it done (fault planted: a close at `engine.loading.warn_after_ms`).
+/// A window open past its delay is said late once, naming who holds it with the count it says it
+/// waits for, and stays open until its hold says it done (faults planted: a close at
+/// `engine.loading.warn_after_ms`; the count of `set_pending` not stored).
 #[test]
 fn window_never_closes_on_a_timer() -> Outcome {
     let mut bench = Bench::of(&[&P_TIMER])?;
+    // What the module says it waits for, at its service: the late window names it with it.
+    TIMER_SEEN.pending.store(2, Ordering::Release);
     let heard = Arc::new(Heard::default());
     bench.host.open_first_loading(Box::new(Relay {
         heard: Arc::clone(&heard),
@@ -476,7 +485,7 @@ fn window_never_closes_on_a_timer() -> Outcome {
             .unwrap_or_else(PoisonError::into_inner),
         vec![LoadingHeld {
             module: ModuleName("load_timer"),
-            pending: 0
+            pending: 2
         }]
     );
     assert_eq!(
@@ -1040,7 +1049,8 @@ static STATUS: Loader = Loader {
 static P_STATUS: PresentModule = present("load_status", &[], &STATUS);
 
 /// What the status of the window says: the window, each module that holds it with the count it
-/// waits for, and each depot with its poster and its missing taker.
+/// waits for (`set_pending`), and each depot with its poster and its missing taker (fault
+/// planted: the count of `set_pending` not stored).
 #[test]
 fn loading_status_names_who_holds() -> Outcome {
     let mut bench = Bench::of(&[&P_STATUS])?;
@@ -1052,6 +1062,8 @@ fn loading_status_names_who_holds() -> Outcome {
     };
     assert!(rest(&mut bench.host, &mut ctx));
     let opener = STATUS_SEEN.opener.take()?;
+    // The count its hold says it waits for, at its service: the bar of the loading.
+    STATUS_SEEN.pending.store(3, Ordering::Release);
     let epoch = opener.open_loading("the test", WindowKind::InPlay)?;
     assert!(rest(&mut bench.host, &mut ctx));
     let report = bench.host.board().loading_report();
@@ -1060,6 +1072,7 @@ fn loading_status_names_who_holds() -> Outcome {
     assert_eq!(report.holds.len(), 1);
     assert_eq!(report.holds[0].module, ModuleName("load_status"));
     assert_eq!(report.holds[0].done, None);
+    assert_eq!(report.holds[0].pending, 3, "the count set_pending said");
     assert_eq!(report.depots[0].posters, vec![ModuleName("load_status")]);
     assert_eq!(report.depots[0].taker, None);
     assert!(!report.depots[0].taken);

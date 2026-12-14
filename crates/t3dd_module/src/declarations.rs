@@ -339,12 +339,12 @@ impl ModuleDeclarations {
     }
 
     /// The depots of loading it posts in, in the order declared.
-    pub fn depots_posted(&self) -> &[&'static str] {
+    pub(crate) fn depots_posted(&self) -> &[&'static str] {
         &self.depots_posted
     }
 
     /// The depots of loading it takes from, in the order declared.
-    pub fn depots_taken(&self) -> &[&'static str] {
+    pub(crate) fn depots_taken(&self) -> &[&'static str] {
         &self.depots_taken
     }
 
