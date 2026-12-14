@@ -37,7 +37,7 @@ use crate::encode::{
 use crate::epoch::EpochGuard;
 use crate::memory::{BufferUsage, NativeObject, TextureFormat, TextureUsage};
 use crate::queue::ApiPath;
-use crate::table::NativeSlot;
+use crate::table::{NativeRead, NativeSlot};
 use crate::upload::upload_slice_alignment;
 
 /// What a pass does with a target at its start.
@@ -272,6 +272,12 @@ macro_rules! on_either_encoder {
 }
 pub(crate) use on_either_encoder;
 
+/// Fixed (format): the accesses one declaration of a pass carries at most: the most the tape of a
+/// pass holds (`t3dd_gpu::DECLARED_ACCESSES_MOST`, the words of a command over the words of an
+/// access), held equal to it by an assertion at compilation in `t3dd_gpu_metal`. The two lists of
+/// the parts of each batch are reserved at this size at their making (amendment 65 line 18).
+pub const DECLARED_ACCESSES_MOST: usize = 10_922;
+
 /// What a declaration holds of one resource the encoding tests: a target (any texture that is a
 /// render target) or a buffer of indirect arguments, written or read as declared.
 #[derive(Debug, Clone, Copy)]
@@ -289,15 +295,14 @@ pub(crate) enum Wanted {
     Read,
 }
 
-/// The resources a pass declares (§3.9, "Ce que l'encodage vérifie en plus"; amendment 65 line 13
-/// (e)): of a declaration, only what the encoding tests is kept, the targets and the buffers of
-/// indirect arguments, in a list as long as the largest declaration made (its room taken at the
-/// first declaration that size, then kept from batch to batch: nothing is cleared at the size of
-/// the table). Two lists: the declaration **armed** for the next pass of drawing or of compute,
-/// and the one **held** by the open pass; they are exchanged at each opening, the pass of compute
-/// that goes on included. A declaration made during a pass arms the next one alone. A pass opened
-/// without a declaration armed is not tested, as a submission that declares nothing is not
-/// judged.
+/// The resources a pass declares (§3.9, "Ce que l'encodage vérifie en plus"; amendment 65 lines
+/// 13 (e), 17 (c) and 18): of a declaration, only what the encoding tests is kept, the targets and
+/// the buffers of indirect arguments. Two lists, each of room for [`DECLARED_ACCESSES_MOST`]
+/// resources, reserved with the parts of a batch, off the image, never grown: the declaration
+/// **armed** for the next pass of drawing or of compute, and the one **held** by the open pass;
+/// they are exchanged at each opening, the pass of compute that goes on included. A declaration
+/// made during a pass arms the next one alone. A pass opened without a declaration armed is not
+/// tested, as a submission that declares nothing is not judged.
 #[derive(Debug, Default)]
 pub(crate) struct Declared {
     armed: Vec<Tested>,
@@ -320,6 +325,20 @@ fn grants(list: &[Tested], resource: NativeSlot, wanted: Wanted) -> Result<(), B
 }
 
 impl Declared {
+    /// The two lists, each of room for [`DECLARED_ACCESSES_MOST`] resources, nothing armed nor
+    /// held: made with the parts of a batch, off the image (`gpu.processor_memory_refused` when
+    /// the allocator refuses).
+    pub(crate) fn reserved() -> Result<Self, BridgeError> {
+        let mut declared = Self::default();
+        for list in [&mut declared.armed, &mut declared.held] {
+            list.try_reserve_exact(DECLARED_ACCESSES_MOST)
+                .map_err(|_| BridgeError::ProcessorMemoryRefused {
+                    bytes: (DECLARED_ACCESSES_MOST * size_of::<Tested>()) as u64,
+                })?;
+        }
+        Ok(declared)
+    }
+
     /// Whether the open pass may make `wanted` of `resource`: always for a pass that declared
     /// nothing.
     pub(crate) fn allows(&self, resource: NativeSlot, wanted: Wanted) -> Result<(), BridgeError> {
@@ -340,9 +359,10 @@ impl Declared {
         }
     }
 
-    /// Whether the pass about to open may write the target of depth `resource`, loaded: `true`
-    /// with no declaration armed or one that holds it written, `false` for one that holds it read
-    /// alone; `gpu.access_undeclared` for one that holds it neither way. One walk of the list.
+    /// Whether the pass about to open may write the target of depth `resource`, loaded and
+    /// stored: `true` with no declaration armed or one that holds it written, `false` for one that
+    /// holds it read alone; `gpu.access_undeclared` for one that holds it neither way. One walk of
+    /// the list.
     fn armed_depth_writable(&self, resource: NativeSlot) -> Result<bool, BridgeError> {
         if !self.is_armed {
             return Ok(true);
@@ -365,43 +385,45 @@ impl Declared {
         }
     }
 
-    /// Nothing armed nor held: a batch begins, or the pass a declaration was armed for was
-    /// refused.
+    /// Nothing armed: a batch begins, a declaration is refused, or the pass a declaration was armed
+    /// for is refused. The declaration the open pass holds, if any, stays.
     pub(crate) fn disarm(&mut self) {
         self.is_armed = false;
-        self.holds = false;
         self.armed.clear();
     }
 
-    /// Arms `accesses` for the next pass of drawing or of compute opened: refused for a resource
-    /// of another device (`gpu.wrong_device`) or not of the live generation of its rank
-    /// (`gpu.stale_handle`), nothing armed. Only the targets and the buffers of indirect arguments
-    /// are kept, each read once on the table.
+    /// Arms `accesses` for the next pass of drawing or of compute opened: each resource read in the
+    /// open guard `guard` (`gpu.wrong_device`, `gpu.stale_handle`, `gpu.not_resident_yet`), and
+    /// only the targets and the buffers of indirect arguments kept, in the room reserved. Refused,
+    /// nothing is armed: those reads, or more than [`DECLARED_ACCESSES_MOST`] accesses
+    /// (`gpu.invalid_description`).
     fn declare(
         &mut self,
         device: &BridgeDevice,
+        guard: &EpochGuard,
         accesses: &[AccessEntry],
     ) -> Result<(), BridgeError> {
-        for access in accesses {
-            device.table().same_generation(access.resource)?;
+        self.disarm();
+        if accesses.len() > DECLARED_ACCESSES_MOST {
+            return Err(BridgeError::InvalidDescription);
         }
-        self.armed.clear();
-        // Room for the whole declaration at once: the list grows once, to the largest made.
-        self.armed.reserve(accesses.len());
         for access in accesses {
-            let tested =
-                device
-                    .table()
-                    .with_object(access.resource.rank(), |object| match object {
-                        Some(
-                            NativeObject::Texture(texture) | NativeObject::LayerTexture(texture),
-                        ) => texture.usage.contains(TextureUsage::RENDER_TARGET),
-                        Some(NativeObject::Buffer(buffer)) => {
-                            buffer.usage.contains(BufferUsage::INDIRECT)
-                        }
-                        _ => false,
-                    });
+            let read = match device.table().read(guard, access.resource) {
+                Ok(read) => read,
+                Err(refused) => {
+                    self.disarm();
+                    return Err(refused);
+                }
+            };
+            let tested = match &*read {
+                NativeObject::Texture(texture) | NativeObject::LayerTexture(texture) => {
+                    texture.usage.contains(TextureUsage::RENDER_TARGET)
+                }
+                NativeObject::Buffer(buffer) => buffer.usage.contains(BufferUsage::INDIRECT),
+                _ => false,
+            };
             if tested {
+                // Within the room reserved: never grows.
                 self.armed.push(Tested {
                     resource: access.resource,
                     write: access.write,
@@ -418,22 +440,20 @@ impl Declared {
     }
 
     /// A pass is opened, or the open pass of compute goes on as a new one: the declaration armed,
-    /// if any, becomes the one held, the lists exchanged.
+    /// if any, becomes the one held, the lists exchanged; without one, the pass is not tested.
     pub(crate) fn pass_opened(&mut self) {
         core::mem::swap(&mut self.armed, &mut self.held);
         self.holds = core::mem::take(&mut self.is_armed);
         self.armed.clear();
     }
 
-    /// Whether a declaration is armed.
-    pub(crate) fn is_armed(&self) -> bool {
-        self.is_armed
-    }
-
-    /// The resources the armed declaration keeps, for the tests.
+    /// The resources the armed declaration keeps, and the room of each list, for the tests.
     #[cfg(test)]
-    pub(crate) fn kept(&self) -> usize {
-        self.armed.len()
+    pub(crate) fn kept(&self) -> (usize, [usize; 2]) {
+        (
+            self.armed.len(),
+            [self.armed.capacity(), self.held.capacity()],
+        )
     }
 }
 
@@ -448,19 +468,20 @@ pub(crate) fn push_fits(bound: u32, block: u32) -> Result<(), BridgeError> {
     }
 }
 
-/// The address on the GPU of the indirect arguments of `bytes` bytes at `offset` of the buffer of
-/// `slot` (P214): a live buffer of this device read in the open guard `guard`, ready, with the use
-/// `INDIRECT`; the offset a multiple of [`INDIRECT_ARGUMENTS_ALIGNMENT`]; the arguments inside the
-/// buffer. Gives the buffer's address plus the offset, with the buffer for Metal 3. The caller
-/// tests the declaration of its pass first (`Declared::allows`).
-pub(crate) fn indirect_arguments<R>(
-    guard: &EpochGuard,
+/// The indirect arguments of `bytes` bytes at `offset` of the buffer of `slot` (P214): a live
+/// buffer of this device read in the open guard `guard`, ready, with the use `INDIRECT`
+/// (`gpu.usage_mismatch`); the offset a multiple of [`INDIRECT_ARGUMENTS_ALIGNMENT`] and the
+/// arguments inside the buffer (`gpu.out_of_bounds`); then, its use known, declared read by the
+/// pass `declared` holds (`gpu.access_undeclared`). Gives the read of the buffer, held for the
+/// native call, the address of the arguments on the GPU, and their offset for Metal 3.
+pub(crate) fn indirect_arguments<'g>(
+    guard: &'g EpochGuard,
     device: &BridgeDevice,
+    declared: &Declared,
     slot: NativeSlot,
     offset: u64,
     bytes: u64,
-    act: impl FnOnce(&ProtocolObject<dyn MTLBuffer>, u64, usize) -> R,
-) -> Result<R, BridgeError> {
+) -> Result<(NativeRead<'g, NativeObject>, u64, usize), BridgeError> {
     let read = device.table().read(guard, slot)?;
     let buffer = as_buffer(&read)?;
     if !buffer.usage.contains(BufferUsage::INDIRECT) {
@@ -470,8 +491,10 @@ pub(crate) fn indirect_arguments<R>(
     if !offset.is_multiple_of(INDIRECT_ARGUMENTS_ALIGNMENT) {
         return Err(BridgeError::OutOfBounds);
     }
+    declared.allows(slot, Wanted::Read)?;
     let at = to_native(offset)?;
-    Ok(act(&buffer.native.0, buffer.gpu_address + offset, at))
+    let address = buffer.gpu_address + offset;
+    Ok((read, address, at))
 }
 
 /// The color attachments and the depth attachment of the pass descriptor of `parts`.
@@ -600,27 +623,34 @@ fn metal3_bind_render(
 
 impl NativeBatch {
     /// Declares the resources of the next pass of drawing or of compute this batch opens (§3.9, "Ce
-    /// que l'encodage vérifie en plus"; amendment 65 line 13): that pass then refuses a target not
-    /// declared written, and a buffer of indirect arguments not declared read
-    /// (`gpu.access_undeclared`), before any native call. The same list as the submission declares
-    /// for that pass. Called during a pass, it arms the next one alone. A pass opened without a
-    /// declaration is not tested. A target of depth loaded may be declared read alone: a state of
-    /// depth that writes is then refused in the pass. Refused for a resource of another device
-    /// (`gpu.wrong_device`) or not of the live generation of its rank (`gpu.stale_handle`).
-    /// Cost: per access, one atomic read and one read of the table; the list kept, the size of the
-    /// largest declaration, allocated once at that size.
+    /// que l'encodage vérifie en plus"; amendment 65 lines 13 (e), 17 (c) and 18): that pass then
+    /// refuses a target not declared written, and a buffer of indirect arguments not declared read
+    /// (`gpu.access_undeclared`), before any native call, once the use of what it names is
+    /// checked. The same list as the submission declares for that pass. Called during a pass, it
+    /// arms the next one alone. A pass opened without a declaration is not tested. A target of
+    /// depth loaded and stored may be declared read alone: a state of depth that writes is then
+    /// refused in the pass. Refused, nothing is armed: a resource of another device
+    /// (`gpu.wrong_device`), not of the live generation of its rank (`gpu.stale_handle`), not
+    /// resident yet (`gpu.not_resident_yet`), or more than [`DECLARED_ACCESSES_MOST`] accesses
+    /// (`gpu.invalid_description`). Cost: per access, one read of the table in the open guard;
+    /// nothing allocated, the lists reserved with the parts of the batch.
     pub fn declare_pass(
         &mut self,
         device: &BridgeDevice,
         accesses: &[AccessEntry],
     ) -> Result<(), BridgeError> {
-        self.check(device)?;
-        self.parts.native.declared.declare(device, accesses)
+        let NativeBatch { parts, guard } = self;
+        let declared = &mut parts.native.declared;
+        if device.id() != guard.device() {
+            declared.disarm();
+            return Err(BridgeError::WrongDevice);
+        }
+        declared.declare(device, guard, accesses)
     }
 
-    /// The resources the declaration armed keeps, for the tests.
+    /// The resources the declaration armed keeps, and the room of its two lists, for the tests.
     #[cfg(test)]
-    pub(crate) fn declared_kept(&self) -> usize {
+    pub(crate) fn declared_kept(&self) -> (usize, [usize; 2]) {
         self.parts.native.declared.kept()
     }
 
@@ -629,10 +659,25 @@ impl NativeBatch {
     /// format of color, the depth of a format of depth, all of one size, at most
     /// [`APPLE_COLOR_TARGETS_PER_PASS`] colors and one target at least (`gpu.usage_mismatch`,
     /// `gpu.invalid_description`); a pass suspended or resumed refused under Metal 3
-    /// (`gpu.path_blocked`). The open pass ends first; the cut that holds back the render passes is
-    /// written at its start (P139); the boundary poses its addresses (P138). One read of the table
-    /// per target, held for the setting of its attachment.
+    /// (`gpu.path_blocked`). Each target's use is checked before its declaration, and every target
+    /// before any attachment is set. Refused, the declaration armed for it is let go with it. The
+    /// open pass ends first; the cut that holds back the render passes is written at its start
+    /// (P139); the boundary poses its addresses (P138). One read of the table per target, held
+    /// until its attachment is set.
     pub fn begin_render(
+        &mut self,
+        device: &BridgeDevice,
+        targets: &RenderTargets<'_>,
+    ) -> Result<(), BridgeError> {
+        let opened = self.open_render_pass(device, targets);
+        if opened.is_err() {
+            self.parts.native.declared.disarm();
+        }
+        opened
+    }
+
+    /// [`Self::begin_render`], the declaration armed left to its caller on a refusal.
+    fn open_render_pass(
         &mut self,
         device: &BridgeDevice,
         targets: &RenderTargets<'_>,
@@ -656,28 +701,42 @@ impl NativeBatch {
         let NativeBatch { parts, guard } = self;
         let native = &mut parts.native;
         native.end_pass();
-        // The declaration the pass takes, tested first: nothing is set for a pass refused, and the
-        // declaration armed for it is let go with it.
+        // Every target read once and checked, its use then its declaration: nothing is set for a
+        // pass refused.
+        let mut size = None;
+        let mut color_reads: [Option<NativeRead<'_, NativeObject>>; APPLE_COLOR_TARGETS_PER_PASS] =
+            core::array::from_fn(|_| None);
+        for (color, held) in targets.colors.iter().zip(&mut color_reads) {
+            let read = device.table().read(guard, color.texture)?;
+            let texture = as_texture(&read)?;
+            if !texture.usage.contains(TextureUsage::RENDER_TARGET) || texture.format.is_depth() {
+                return Err(BridgeError::UsageMismatch);
+            }
+            same_size(&mut size, texture.width, texture.height)?;
+            native.declared.armed_allows(color.texture, Wanted::Write)?;
+            *held = Some(read);
+        }
+        let mut depth_read = None;
         let mut depth_read_only = None;
-        let tested = targets
-            .colors
-            .iter()
-            .try_for_each(|color| native.declared.armed_allows(color.texture, Wanted::Write))
-            .and_then(|()| match &targets.depth {
-                // Loaded, the depth may be declared read alone, if no state posed writes it.
-                Some(target) if target.load == LoadOp::Load => {
-                    let writable = native.declared.armed_depth_writable(target.texture)?;
-                    if !writable {
-                        depth_read_only = Some(target.texture);
-                    }
-                    Ok(())
+        if let Some(target) = &targets.depth {
+            let read = device.table().read(guard, target.texture)?;
+            let texture = as_texture(&read)?;
+            if !texture.usage.contains(TextureUsage::RENDER_TARGET) || !texture.format.is_depth() {
+                return Err(BridgeError::UsageMismatch);
+            }
+            same_size(&mut size, texture.width, texture.height)?;
+            // Loaded and stored, the depth may be declared read alone, if no state posed writes
+            // it; cleared, left undefined, or not stored, the pass writes it.
+            if target.load == LoadOp::Load && target.store == StoreOp::Store {
+                if !native.declared.armed_depth_writable(target.texture)? {
+                    depth_read_only = Some(target.texture);
                 }
-                Some(target) => native.declared.armed_allows(target.texture, Wanted::Write),
-                None => Ok(()),
-            });
-        if let Err(refused) = tested {
-            native.declared.disarm();
-            return Err(refused);
+            } else {
+                native
+                    .declared
+                    .armed_allows(target.texture, Wanted::Write)?;
+            }
+            depth_read = Some(read);
         }
         let (colors, depth) = descriptors(&native.parts);
         let mut work = RenderWork {
@@ -689,45 +748,29 @@ impl NativeBatch {
             push: crate::pipeline::PUSH_DATA_MOST_BYTES,
             depth_read_only,
         };
-        let mut size = None;
         let mut used = 0;
-        let mut set = || -> Result<(), BridgeError> {
-            for (index, color) in targets.colors.iter().enumerate() {
-                let read = device.table().read(guard, color.texture)?;
-                let texture = as_texture(&read)?;
-                if !texture.usage.contains(TextureUsage::RENDER_TARGET) || texture.format.is_depth()
-                {
-                    return Err(BridgeError::UsageMismatch);
-                }
-                same_size(&mut size, texture.width, texture.height)?;
-                let attachment = color_attachment(&colors, index);
-                used = index + 1;
-                let target: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
-                attachment.setTexture(Some(target));
-                attachment.setLoadAction(color.load.native());
-                attachment.setStoreAction(color.store.native());
-                attachment.setClearColor(native_clear(color.clear));
-                work.colors[index] = Some(texture.format);
-            }
-            if let Some(target) = &targets.depth {
-                let read = device.table().read(guard, target.texture)?;
-                let texture = as_texture(&read)?;
-                if !texture.usage.contains(TextureUsage::RENDER_TARGET)
-                    || !texture.format.is_depth()
-                {
-                    return Err(BridgeError::UsageMismatch);
-                }
-                same_size(&mut size, texture.width, texture.height)?;
-                let native: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
-                depth.setTexture(Some(native));
-                depth.setLoadAction(target.load.native());
-                depth.setStoreAction(target.store.native());
-                depth.setClearDepth(f64::from(target.clear_depth));
-                work.depth = Some(texture.format);
-            }
-            Ok(())
-        };
-        let made = set().and_then(|()| native.open_render(device, options));
+        for (index, (color, read)) in targets.colors.iter().zip(&color_reads).enumerate() {
+            let Some(read) = read else { continue };
+            let texture = as_texture(read)?;
+            let attachment = color_attachment(&colors, index);
+            used = index + 1;
+            let target: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
+            attachment.setTexture(Some(target));
+            attachment.setLoadAction(color.load.native());
+            attachment.setStoreAction(color.store.native());
+            attachment.setClearColor(native_clear(color.clear));
+            work.colors[index] = Some(texture.format);
+        }
+        if let (Some(target), Some(read)) = (&targets.depth, &depth_read) {
+            let texture = as_texture(read)?;
+            let native: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
+            depth.setTexture(Some(native));
+            depth.setLoadAction(target.load.native());
+            depth.setStoreAction(target.store.native());
+            depth.setClearDepth(f64::from(target.clear_depth));
+            work.depth = Some(texture.format);
+        }
+        let made = native.open_render(device, options);
         reset_descriptor(
             &native.parts,
             &colors,
@@ -992,39 +1035,40 @@ impl NativeBatch {
     ) -> Result<(), BridgeError> {
         self.check(device)?;
         let posed = self.posed_render()?;
-        self.parts.native.declared.allows(args, Wanted::Read)?;
-        let render = self.parts.native.render.as_ref();
-        indirect_arguments(
+        let native = &self.parts.native;
+        let (read, address, at) = indirect_arguments(
             &self.guard,
             device,
+            &native.declared,
             args,
             offset,
             DRAW_ARGUMENTS_BYTES,
-            |buffer, address, at| match render {
-                // A safe message of the binding: its address checked aligned and inside a resident
-                // buffer of this device (P214).
-                Some(RenderEncoder::Metal4(encoder)) => {
-                    encoder.drawPrimitives_indirectBuffer(posed.primitive, address);
-                    Ok(())
+        )?;
+        let buffer: &ProtocolObject<dyn MTLBuffer> = &as_buffer(&read)?.native.0;
+        match native.render.as_ref() {
+            // A safe message of the binding: its address checked aligned and inside a resident
+            // buffer of this device (P214).
+            Some(RenderEncoder::Metal4(encoder)) => {
+                encoder.drawPrimitives_indirectBuffer(posed.primitive, address);
+                Ok(())
+            }
+            Some(RenderEncoder::Metal3(encoder)) => {
+                // SAFETY: P214 — the buffer is live, of this device, ready (resident), with the
+                // use `INDIRECT`, the offset aligned on 4 and the sixteen bytes inside it
+                // (checked by `indirect_arguments`); P215 — what the GPU wrote in it is the
+                // card's, without a buffer of indices no index is read out of bounds; P44,
+                // P45, P138 — as for `draw`; P68 — read live in the open guard.
+                unsafe {
+                    encoder.drawPrimitives_indirectBuffer_indirectBufferOffset(
+                        posed.primitive,
+                        buffer,
+                        at,
+                    );
                 }
-                Some(RenderEncoder::Metal3(encoder)) => {
-                    // SAFETY: P214 — the buffer is live, of this device, ready (resident), with the
-                    // use `INDIRECT`, the offset aligned on 4 and the sixteen bytes inside it
-                    // (checked by `indirect_arguments`); P215 — what the GPU wrote in it is the
-                    // card's, without a buffer of indices no index is read out of bounds; P44,
-                    // P45, P138 — as for `draw`; P68 — read live in the open guard.
-                    unsafe {
-                        encoder.drawPrimitives_indirectBuffer_indirectBufferOffset(
-                            posed.primitive,
-                            buffer,
-                            at,
-                        );
-                    }
-                    Ok(())
-                }
-                None => Err(BridgeError::InvalidDescription),
-            },
-        )?
+                Ok(())
+            }
+            None => Err(BridgeError::InvalidDescription),
+        }
     }
 
     /// Ends the open pass of drawing: its encoder ended (under Metal 3, updating the fence of the

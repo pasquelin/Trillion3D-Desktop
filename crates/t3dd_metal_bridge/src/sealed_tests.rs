@@ -24,8 +24,8 @@ use crate::cut::{Cut, PassStages};
 use crate::depth_stencil::{CompareOp, DepthStencilDesc};
 use crate::device::{BridgeDevice, OpenOptions, open};
 use crate::draw::{
-    BindAddresses, ColorAttachmentDesc, DRAW_ARGUMENTS_BYTES, DepthAttachmentDesc, DrawCall,
-    LoadOp, PushData, RenderTargets, StoreOp,
+    BindAddresses, ColorAttachmentDesc, DECLARED_ACCESSES_MOST, DRAW_ARGUMENTS_BYTES,
+    DepthAttachmentDesc, DrawCall, LoadOp, PushData, RenderTargets, StoreOp,
 };
 use crate::encode::tests::{RING_BYTES, Stage};
 use crate::encode::{BufferFill, NativeBatch};
@@ -1192,13 +1192,15 @@ fn declared(resource: NativeSlot, write: bool) -> AccessEntry {
 
 /// `declaration_is_armed_for_the_next_pass_alone` (§3.9; 2 and 3 of the second round): a
 /// declaration made during a pass arms the next one and leaves the open pass to its own; a pass of
-/// compute that goes on as a new one takes the declaration armed for it; a pass of drawing refused
-/// for its declaration leaves nothing armed. Only the targets and the buffers of indirect
-/// arguments are kept of a declaration (8 of the second round). Faults seen failing: the pass of
-/// compute that goes on keeping the declaration before it, the declaration left armed after a
-/// refused pass. The first round's one set of bits for the armed and the open pass cleared the
-/// open pass's arguments at the declaration made during it, which the first step reads. On each
-/// path.
+/// compute that goes on as a new one takes the declaration armed for it, and without one is not
+/// tested (4 of the third round); a pass of drawing refused for its declaration leaves nothing
+/// armed. Only the targets and the buffers of indirect arguments are kept of a declaration (8 of
+/// the second round), in two lists whose room is reserved with the parts of the batch, never grown
+/// (7 of the third round). Faults seen failing: the pass of compute that goes on keeping the
+/// declaration before it; the declaration left armed after a refused pass; the pass that goes on
+/// without a declaration held to the one before it; the lists without room until a declaration.
+/// The first round's one set of bits for the armed and the open pass cleared the open pass's
+/// arguments at the declaration made during it, which the first step reads. On each path.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn declaration_is_armed_for_the_next_pass_alone() {
@@ -1213,6 +1215,9 @@ fn declaration_is_armed_for_the_next_pass_alone() {
         stage.ready();
         let mut batch = stage.batch();
         let device = stage.device();
+        // Both lists have their room from the making of the parts: no declaration grows them.
+        let room = [DECLARED_ACCESSES_MOST; 2];
+        assert_eq!(batch.declared_kept(), (0, room), "{:?}", stage.api);
         // The open pass keeps its own declaration while the next one is armed.
         batch
             .declare_pass(device, &[declared(target, true), declared(args, false)])
@@ -1225,7 +1230,7 @@ fn declaration_is_armed_for_the_next_pass_alone() {
         // Only what is tested is kept: a buffer no indirect command reads is left out.
         let many = [declared(plain, false); 40];
         batch.declare_pass(device, &many).must();
-        assert_eq!(batch.declared_kept(), 0, "{:?}", stage.api);
+        assert_eq!(batch.declared_kept(), (0, room), "{:?}", stage.api);
         // A pass of compute that goes on takes the declaration armed for it.
         batch.declare_pass(device, &[declared(args, false)]).must();
         batch.begin_compute(device).must();
@@ -1239,6 +1244,9 @@ fn declaration_is_armed_for_the_next_pass_alone() {
             "{:?}: the pass that goes on",
             stage.api
         );
+        // A pass of compute that goes on without a declaration armed is not tested.
+        batch.begin_compute(device).must();
+        batch.dispatch_indirect(device, args, 0).must();
         batch.end_compute();
         // A pass refused for its declaration leaves nothing armed: the next one is not tested.
         batch.declare_pass(device, &[]).must();
@@ -1266,11 +1274,105 @@ fn declaration_is_armed_for_the_next_pass_alone() {
     }
 }
 
-/// `depth_declared_read_is_never_written` (§3.9, "accès compatible"; 7 of the second round): a
-/// target of depth loaded and declared read alone opens its pass, and a state of depth that only
-/// tests is posed; a state that writes the depth is refused by `gpu.access_undeclared`; a target of
-/// depth cleared, so written, and declared read alone, is refused at the opening. Fault seen
-/// failing: the target of depth always asked written, the pass refused. On each path.
+/// `refused_declarations_and_passes_leave_nothing_armed` (§3.9; 5, 6 and 9 of the third round): a
+/// declaration refused, a pass of drawing refused for the use of a target, a pass of compute whose
+/// encoder is refused, each leaves nothing armed, so that the next pass is not tested; the use of
+/// what a command names is checked before its declaration, a target without the use of a render
+/// target and arguments without the use `INDIRECT` refused by `gpu.usage_mismatch` though
+/// undeclared. Faults seen failing: each refusal keeping the declaration armed, the next pass
+/// refused by `gpu.access_undeclared`; the declaration tested first, `gpu.access_undeclared`
+/// returned for a resource of the wrong use. On each path.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn refused_declarations_and_passes_leave_nothing_armed() {
+    for mut stage in stages() {
+        let target = stage.target();
+        let args = stage.buffer(DRAW_ARGUMENTS_BYTES, BufferUsage::INDIRECT);
+        let plain = stage.buffer(DRAW_ARGUMENTS_BYTES, BufferUsage::SHADER_READ);
+        let kernel = stage.kernel("write_args");
+        stage.ready();
+        // Made after the service point: not resident yet.
+        let late = stage.buffer(DRAW_ARGUMENTS_BYTES, BufferUsage::INDIRECT);
+        let mut batch = stage.batch();
+        let device = stage.device();
+        let api = stage.api;
+        // What the next pass of compute does once a refusal let go of a declaration of the target
+        // alone: the arguments read, untested.
+        let untested = |batch: &mut NativeBatch, what: &str| {
+            batch.begin_compute(device).must();
+            batch.set_compute_pipeline(device, kernel).must();
+            assert_eq!(
+                batch.dispatch_indirect(device, args, 0),
+                Ok(()),
+                "{api:?}: after {what}"
+            );
+            batch.end_compute();
+        };
+        let target_alone = [declared(target, true)];
+        // A declaration refused, more accesses than a declaration carries.
+        batch.declare_pass(device, &target_alone).must();
+        let too_many = vec![declared(plain, false); DECLARED_ACCESSES_MOST + 1];
+        assert_eq!(
+            batch.declare_pass(device, &too_many),
+            Err(BridgeError::InvalidDescription),
+            "{api:?}"
+        );
+        untested(&mut batch, "a declaration refused");
+        // A declaration refused for what it reads in the guard of the batch, as every command does:
+        // a resource not resident yet.
+        batch.declare_pass(device, &target_alone).must();
+        assert_eq!(
+            batch.declare_pass(device, &[declared(late, false)]),
+            Err(BridgeError::NotResidentYet),
+            "{api:?}"
+        );
+        untested(&mut batch, "a declaration of what is not resident");
+        // A pass of drawing refused for the use of its target, checked before its declaration.
+        batch.declare_pass(device, &target_alone).must();
+        let colors = [ColorAttachmentDesc {
+            texture: plain,
+            load: LoadOp::Clear,
+            store: StoreOp::Store,
+            clear: [0.0; 4],
+        }];
+        let targets = RenderTargets {
+            colors: &colors,
+            depth: None,
+            resumes: false,
+            suspends: false,
+        };
+        assert_eq!(
+            batch.begin_render(device, &targets),
+            Err(BridgeError::UsageMismatch),
+            "{api:?}: a buffer as a target"
+        );
+        untested(&mut batch, "a pass of drawing refused");
+        // A pass of compute whose encoder is refused.
+        batch.declare_pass(device, &target_alone).must();
+        batch.refuse_next_encoder();
+        assert!(batch.begin_compute(device).is_err(), "{api:?}");
+        untested(&mut batch, "a pass of compute refused");
+        // Arguments of the wrong use, undeclared: their use is named.
+        batch.declare_pass(device, &target_alone).must();
+        batch.begin_compute(device).must();
+        batch.set_compute_pipeline(device, kernel).must();
+        assert_eq!(
+            batch.dispatch_indirect(device, plain, 0),
+            Err(BridgeError::UsageMismatch),
+            "{api:?}: arguments without the use"
+        );
+        batch.end_compute();
+        stage.pool.discard(batch).must();
+    }
+}
+
+/// `depth_declared_read_is_never_written` (§3.9, "accès compatible"; 7 of the second round, 3 of
+/// the third): a target of depth loaded, stored and declared read alone opens its pass, and a
+/// state of depth that only tests is posed; a state that writes the depth is refused by
+/// `gpu.access_undeclared`; a target of depth cleared, left undefined or not stored, so written,
+/// and declared read alone, is refused at the opening. Faults seen failing: the target of depth
+/// always asked written, the pass refused; the store not looked at, the depth loaded and not
+/// stored accepted read alone. On each path.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn depth_declared_read_is_never_written() {
@@ -1297,27 +1399,43 @@ fn depth_declared_read_is_never_written() {
             store: StoreOp::Store,
             clear: [0.0; 4],
         }];
-        let with_depth = |load| RenderTargets {
+        let with_depth = |load, store| RenderTargets {
             colors: &colors,
             depth: Some(DepthAttachmentDesc {
                 texture: depth,
                 load,
-                store: StoreOp::Store,
+                store,
                 clear_depth: 1.0,
             }),
             resumes: false,
             suspends: false,
         };
         let read_only = [declared(target, true), declared(depth, false)];
+        for (load, store, what) in [
+            (LoadOp::Clear, StoreOp::Store, "a depth cleared is written"),
+            (
+                LoadOp::DontCare,
+                StoreOp::Store,
+                "a depth left undefined is written",
+            ),
+            (
+                LoadOp::Load,
+                StoreOp::DontCare,
+                "a depth not stored is written",
+            ),
+        ] {
+            batch.declare_pass(device, &read_only).must();
+            assert_eq!(
+                batch.begin_render(device, &with_depth(load, store)),
+                Err(BridgeError::AccessUndeclared { resource: depth }),
+                "{:?}: {what}",
+                stage.api
+            );
+        }
         batch.declare_pass(device, &read_only).must();
-        assert_eq!(
-            batch.begin_render(device, &with_depth(LoadOp::Clear)),
-            Err(BridgeError::AccessUndeclared { resource: depth }),
-            "{:?}: a depth cleared is written",
-            stage.api
-        );
-        batch.declare_pass(device, &read_only).must();
-        batch.begin_render(device, &with_depth(LoadOp::Load)).must();
+        batch
+            .begin_render(device, &with_depth(LoadOp::Load, StoreOp::Store))
+            .must();
         batch
             .set_render_pipeline(device, pipeline, Some(tests))
             .must();

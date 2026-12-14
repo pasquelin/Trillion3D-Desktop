@@ -161,6 +161,7 @@ pub use settings::memory::{
     BLOCKS_PER_BUDGET_DEFAULT, CardLimited, DEDICATED_PERMILLE_DEFAULT, GpuBindSettings,
     GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings, GpuRetireSettings,
     GpuTableSettings, GpuUploadSettings, OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes,
+    SAMPLER_SLOTS_LOWEST,
 };
 pub use settings::metal::{GpuMetalTimesSettings, PresentedTimes};
 pub use settings::surface::{FinalCopyChoice, GpuSurfaceSettings, SurfaceOptions, WINDOW_MAX};
@@ -188,7 +189,7 @@ pub use tape::format::{
 };
 pub use tape::kept::KeptTape;
 pub use tape::recorder::{
-    CommandTape, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind, PassRecorder, PassRegion,
-    TapeChunks, TapeReader,
+    CommandTape, DECLARED_ACCESSES_MOST, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind,
+    PassRecorder, PassRegion, TapeChunks, TapeReader,
 };
 pub use watch::ReserveCount;

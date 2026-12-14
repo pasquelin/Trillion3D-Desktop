@@ -1342,15 +1342,16 @@ const BYTES_PER_IMAGE_2D: usize = 0;
 /// cut the caller gives between them, which the boundary writes (P139); without one, two such
 /// commands may overlap, a wrong image, never an access outside the ranges of the copy.
 impl BatchNative {
-    /// The native parts `parts`, with no pass open and no cut waiting.
-    fn new(parts: Parts) -> Self {
+    /// The native parts `parts`, with no pass open and no cut waiting, and the lists of the
+    /// declarations `declared`.
+    fn new(parts: Parts, declared: crate::draw::Declared) -> Self {
         Self {
             parts,
             copy: None,
             render: None,
             compute: None,
             work: crate::draw::OpenWork::None,
-            declared: crate::draw::Declared::default(),
+            declared,
             cut: None,
             opened_a_pass: false,
             began_with_cut: false,
@@ -1365,9 +1366,12 @@ impl BatchNative {
 
     /// The same native parts, held a second time (one count more of each object, no message, no
     /// allocation), with no pass open and no cut waiting: for the guard of the parts awaiting
-    /// their return, which only lets them go.
+    /// their return, which only lets them go: no list of declarations, nothing is declared in it.
     fn retained_again(&self) -> Self {
-        Self::new(self.parts.retained_again())
+        Self::new(
+            self.parts.retained_again(),
+            crate::draw::Declared::default(),
+        )
     }
 
     /// Ends the open pass, if any: under Metal 3, the pass updates the fence of the queue as it
@@ -2664,7 +2668,7 @@ impl BridgeDevice {
         pool.shared.sets_made.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(BatchParts {
             queue: pool.queue,
-            native: BatchNative::new(parts),
+            native: BatchNative::new(parts, crate::draw::Declared::reserved()?),
             readbacks: ReadChain::new(Arc::clone(self.readback_slots())),
             lease: Arc::downgrade(&pool.shared),
             event,

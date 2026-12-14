@@ -247,6 +247,9 @@ const COPY_BUFFER_WORDS: u32 = RANGE_WORDS + HandleWord::WORDS + WIDE_WORDS;
 /// Fixed (format): the words of a declared access: the kind of its resource, its handle, its
 /// stages, its accesses and whether it writes.
 const ACCESS_WORDS: u32 = 6;
+/// The accesses one declaration of a pass carries at most: the words of a command over the words
+/// of an access. Public for the realizations that reserve room for a declaration once.
+pub const DECLARED_ACCESSES_MOST: u32 = MAX_COMMAND_WORDS / ACCESS_WORDS;
 
 /// Hands `word` the words of `bytes` pushed to the shaders, each read little-endian: the full
 /// words as they are, then a last word short of bytes, if any, filled with zeros.

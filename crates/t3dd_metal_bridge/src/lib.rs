@@ -99,9 +99,10 @@ pub use device::{
 };
 pub use display::drives_display;
 pub use draw::{
-    BindAddresses, ColorAttachmentDesc, CullFaces, DEPTH_BIAS_VALUES, DRAW_ARGUMENTS_BYTES,
-    DepthAttachmentDesc, DrawCall, FrontWinding, INDIRECT_ARGUMENTS_ALIGNMENT, LoadOp, PushData,
-    RasterState, RenderTargets, SCISSOR_VALUES, StoreOp, VIEWPORT_VALUES,
+    BindAddresses, ColorAttachmentDesc, CullFaces, DECLARED_ACCESSES_MOST, DEPTH_BIAS_VALUES,
+    DRAW_ARGUMENTS_BYTES, DepthAttachmentDesc, DrawCall, FrontWinding,
+    INDIRECT_ARGUMENTS_ALIGNMENT, LoadOp, PushData, RasterState, RenderTargets, SCISSOR_VALUES,
+    StoreOp, VIEWPORT_VALUES,
 };
 #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
 pub use encode::GpuHold;
@@ -119,7 +120,7 @@ pub use full_screen_head::{
 };
 pub use memory::{
     BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
-    TextureDesc, TextureFormat, TextureUsage, ViewDesc,
+    SAMPLER_CASES_LEAST, TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
 pub use pipeline::{
     BlendFactor, BlendOp, BlendState, BlendTerm, ColorTargetState, ComputePipelineDesc,

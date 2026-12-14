@@ -1,5 +1,6 @@
 //! The check of the declared accesses, kept in the shipped game (`docs/design/gpu.md` §3.9,
-//! DEC-241, question 8 (b); amendment 62 lines 3 (f), 4 and 5 (d)).
+//! DEC-241, question 8 (b); amendment 62 lines 3 (f), 4 and 5 (d); amendment 65 lines 5, 17 and
+//! 18).
 //!
 //! A forgotten or wrong cut between two **declared** accesses of the same resource is refused at
 //! the submission, before any native call (`gpu.cut_missing`). The check deduces no barrier and
@@ -8,39 +9,50 @@
 //! says.
 //!
 //! - **What it is given**: [`crate::BridgeDevice::submit_declared`] takes, for each pass of each
-//!   batch, its queue, its declared accesses and the cuts at its border, and the waits of the
-//!   submission ([`SubmitEntry`]). [`SubmitEntry::NONE`] declares nothing and costs the read of a
-//!   length: the form `submit` takes.
+//!   batch, its logical queue, its declared accesses and the cuts at its border, and the waits of
+//!   the submission ([`SubmitEntry`]); the native queue that serves each logical queue is given
+//!   once, at the reservation ([`AccessCheck::On`]). [`SubmitEntry::NONE`] declares nothing and
+//!   costs the read of a length: the form `submit` takes.
 //! - **What it keeps, per resource: one record of access**, of 96 bytes (twelve words): the last
-//!   writer (its logical queue, the value its submission signals, its stages and its accesses),
-//!   the readers since it, queue by queue (the stages read and the value of the last read), the
-//!   mask of the queues that read, and the resource it belongs to. Only the buffers and the
-//!   textures the caller makes have one, taken at their making ([`AccessHome::lease`]) and given
-//!   back with the resource, once the GPU is done with it (§3.12): the lease dies with the object.
+//!   writer (its logical queue, the value its submission signals, the stages and the accesses of
+//!   its writes, and the stages its own pass read the resource by), the readers since it, queue by
+//!   queue (the stages read and the value of the last read), the mask of the queues that read, and
+//!   the resource it belongs to. Only the buffers and the textures the caller makes have one,
+//!   taken at their making ([`AccessHome::lease`]) and given back with the resource, once the GPU
+//!   is done with it (§3.12): the lease dies with the object.
 //! - **Where it lives**: in a table reserved once ([`crate::BridgeDevice::reserve_access_check`]),
 //!   after the opening and before the first creation of a buffer or a texture, never grown: its
 //!   capacity is the budget of the memory of the device times `gpu.validate.access_memory_permille`
-//!   over the size of a record, at most the buffers and the textures the device may hold
-//!   (`gpu.objects.*`). A table full refuses the creation by its name (`gpu.access_records_full`).
+//!   over the bytes a record holds in all (itself, its saved copy, the words of the use a pass
+//!   makes of it, the index of its copy and its link in the stock), at most the buffers and the
+//!   textures the device may hold (`gpu.objects.*`). A table full refuses the creation by its name
+//!   (`gpu.access_records_full`).
 //! - **One writer at a time**: the token of the table, taken by one atomic exchange for the time of
 //!   the judgment and of the writing; a second submitter meanwhile is refused (`gpu.queue_busy`),
 //!   nothing touched (under the engine, the task of the submission is the one submitter of an image,
 //!   §3.11: that refusal does not come). The records are written by that holder alone: a record
 //!   says which resource it belongs to, and a record whose owner is not the resource named is read
 //!   as "no access yet" (a resource just made), so that its making never writes it.
-//! - **The judgment, before any native call**: the passes are judged in their order, each access
-//!   against its record, each record written as soon as it is judged, with the value of the
-//!   submission not yet known: a later pass of the same submission is judged against it. A record
-//!   is saved once per submission before its first write; a refusal, or a failure of the
-//!   submission before its commit, puts back every record saved. Once the submission is
-//!   committed, the value it signals takes the place of the one not yet known.
+//! - **The judgment, before any native call**: the passes are judged in their order. In a pass,
+//!   each access once, in its order, against its record as it stands before the pass, the first
+//!   refused naming its index; its use of the record gathered beside the record, the record put at
+//!   the head of the records the pass touched at its first access in it. Then each record the pass
+//!   touched is written once, with the value of the submission not yet known: a later pass of the
+//!   same submission is judged against it. A read is ordered after the writer alone; a write after
+//!   the reads of the writer's own pass and after each reading queue since, or after the writer
+//!   when no read came since. A record is saved once per submission before its first write; a
+//!   refusal, or a failure of the submission before its commit, puts back every record saved.
+//!   Once the submission is committed, the value it signals takes the place of the one not yet
+//!   known.
 //! - **The resources that share one memory (aliases) are not held**: each has its record (P168),
 //!   the search of the resources of one range being `metal-pont-L2`'s (DEC-253).
 //!
 //! **Cost per image**: per declared access, one read of its object (by its rank, without touching
 //! the shared count), the read of its record (one line of memory or two), at most four comparisons
-//! of masks, at most one comparison of value per reading queue against the waits, and its write;
-//! per record touched first in the submission, twelve words saved. No allocation, no lock.
+//! of masks, at most one comparison of value per reading queue against the waits, and three or
+//! four words of its use written; per record a pass touches, its record written once; per record
+//! touched first in the submission, twelve words saved. Linear in the accesses, never in their
+//! square. No allocation, no lock.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -201,8 +213,12 @@ const FLAGS: usize = 2;
 /// Fixed (format): the word of the resource the record belongs to, its slot packed; zero for none.
 const OWNER: usize = 3;
 /// Fixed (format): the first word of the readers: per queue, the value of its last read, then its
-/// stages read.
+/// stages read (low half) and, on the line of the queue of the writer, the stages the writer's own
+/// pass read (high half, from bit [`WRITER_READS_SHIFT`]).
 const READERS: usize = 4;
+/// Fixed (format): where the stages the writer's own pass read start in the second word of the
+/// line of its queue.
+const WRITER_READS_SHIFT: u32 = u32::BITS;
 
 /// Fixed (format): a writer is known.
 const HAS_WRITER: u64 = 1;
@@ -224,10 +240,28 @@ pub(crate) const PENDING: u64 = u64::MAX;
 const PERMILLE: u64 = 1000;
 
 /// Fixed (structure): the bytes one record holds in all: itself, its saved copy, the index of that
-/// copy (the copies of a submission being judged, `AccessTable::save`) and its link in the stock
-/// of the free records (`RankStock`, one word of 32 bits a rank).
-const BYTES_PER_RECORD: u64 =
-    2 * ACCESS_RECORD_BYTES + (SMALL_WORDS_PER_RECORD * size_of::<u32>()) as u64;
+/// copy (the copies of a submission being judged, `AccessTable::save`), its link in the stock of
+/// the free records (`RankStock`, one word of 32 bits a rank), and the words of the use the pass
+/// being judged makes of it (`AccessTable::gather`).
+const BYTES_PER_RECORD: u64 = 2 * ACCESS_RECORD_BYTES
+    + (PASS_WORDS * size_of::<u64>()) as u64
+    + (SMALL_WORDS_PER_RECORD * size_of::<u32>()) as u64;
+
+/// Fixed (structure): the words of the use the pass being judged makes of a record, gathered access
+/// by access while the records stand as before the pass: the stamp of that pass, the resource, the
+/// stages and accesses written, the stages read and the next record the pass touched.
+const PASS_WORDS: usize = 4;
+/// Fixed (format): the word of the stamp of the pass whose use the words hold.
+const PASS_STAMP: usize = 0;
+/// Fixed (format): the word of the resource, its slot packed.
+const PASS_OWNER: usize = 1;
+/// Fixed (format): the word of the stages written (low half) and the accesses written (high half).
+const PASS_WRITES: usize = 2;
+/// Fixed (format): the word of the stages read (low half) and the next record the pass touched
+/// (high half, [`NO_RECORD`] for none).
+const PASS_READS: usize = 3;
+/// Fixed (format): no record: the end of the records a pass touched.
+const NO_RECORD: u32 = u32::MAX;
 
 /// Fixed (structure): the words of 32 bits a record holds beside its twelve: the index of its
 /// saved copy, and its link in the stock of the free records.
@@ -255,8 +289,12 @@ struct Record {
 struct Writer {
     queue: u8,
     value: u64,
+    /// The stages of its writes.
     stages: u32,
     access: u32,
+    /// The stages its own pass read the resource by: nothing orders them before its writes, so a
+    /// later write is ordered after them too; a later read is not.
+    reads: u32,
 }
 
 /// The cut at the border of a pass, its cuts joined.
@@ -321,6 +359,11 @@ pub(crate) struct AccessTable {
     saved_records: Box<[AtomicU32]>,
     /// How many are saved.
     saved: AtomicU32,
+    /// The use the pass being judged makes of each record, [`PASS_WORDS`] words a record, asked of
+    /// the allocator at zero (a stamp of zero is no pass).
+    pass_words: Box<[AtomicU64]>,
+    /// The stamp of the last pass judged: words of another stamp are of an earlier pass.
+    stamp: AtomicU64,
     /// The index of the native queue that serves each logical queue (`QueueMap`, §3.9), given at
     /// the reservation.
     queues: [usize; LOGICAL_QUEUES],
@@ -343,6 +386,13 @@ impl AccessTable {
             saved_words: zeroed_atomics_u64(words_count).map_err(refused)?,
             saved_records: zeroed_atomics_u32(capacity as usize).map_err(refused)?,
             saved: AtomicU32::new(0),
+            pass_words: zeroed_atomics_u64(
+                (capacity as usize)
+                    .checked_mul(PASS_WORDS)
+                    .ok_or(BridgeError::InvalidDescription)?,
+            )
+            .map_err(refused)?,
+            stamp: AtomicU64::new(0),
             queues,
         })
     }
@@ -358,7 +408,8 @@ impl AccessTable {
 
     /// The bytes the table holds at most.
     fn bytes(&self) -> u64 {
-        let words = (self.words.len() + self.saved_words.len()) * size_of::<AtomicU64>();
+        let words = (self.words.len() + self.saved_words.len() + self.pass_words.len())
+            * size_of::<AtomicU64>();
         // The indexes of the saved copies, and the links of the stock, a word of 32 bits a record.
         let indexes = SMALL_WORDS_PER_RECORD * self.saved_records.len() * size_of::<AtomicU32>();
         let bytes = words + indexes;
@@ -367,6 +418,68 @@ impl AccessTable {
 
     fn word(&self, record: u32, word: usize) -> &AtomicU64 {
         &self.words[record as usize * RECORD_WORDS + word]
+    }
+
+    fn pass_word(&self, record: u32, word: usize) -> &AtomicU64 {
+        &self.pass_words[record as usize * PASS_WORDS + word]
+    }
+
+    /// The stamp of a pass about to be judged, never given before.
+    fn next_stamp(&self) -> u64 {
+        // Held by the holder of the token alone: `Relaxed`.
+        let stamp = self.stamp.load(Ordering::Relaxed).wrapping_add(1);
+        self.stamp.store(stamp, Ordering::Relaxed);
+        stamp
+    }
+
+    /// Adds `access` of the resource `owner` to the use the pass `stamp` makes of `record`; at its
+    /// first access in the pass, the record is put at the head of the records the pass touched,
+    /// whose head was `touched`. The new head.
+    fn gather(
+        &self,
+        record: u32,
+        owner: u64,
+        stamp: u64,
+        access: &AccessEntry,
+        touched: u32,
+    ) -> u32 {
+        let (stamp_word, writes, reads) = (
+            self.pass_word(record, PASS_STAMP),
+            self.pass_word(record, PASS_WRITES),
+            self.pass_word(record, PASS_READS),
+        );
+        let head = if stamp_word.load(Ordering::Relaxed) == stamp {
+            touched
+        } else {
+            stamp_word.store(stamp, Ordering::Relaxed);
+            self.pass_word(record, PASS_OWNER)
+                .store(owner, Ordering::Relaxed);
+            writes.store(0, Ordering::Relaxed);
+            reads.store(u64::from(touched) << u32::BITS, Ordering::Relaxed);
+            record
+        };
+        let (stages, accesses) = (u64::from(access.stages.0), u64::from(access.access.0));
+        // The holder of the token alone writes them: a read and a write, no exchange.
+        let (word, added) = if access.write {
+            (writes, stages | (accesses << u32::BITS))
+        } else {
+            (reads, stages)
+        };
+        word.store(word.load(Ordering::Relaxed) | added, Ordering::Relaxed);
+        head
+    }
+
+    /// The resource of `record`, the use the pass gathered of it, and the next record it touched.
+    fn gathered(&self, record: u32) -> (u64, PassUse, u32) {
+        let writes = self.pass_word(record, PASS_WRITES).load(Ordering::Relaxed);
+        let reads = self.pass_word(record, PASS_READS).load(Ordering::Relaxed);
+        let used = PassUse {
+            write_stages: writes as u32,
+            write_access: (writes >> u32::BITS) as u32,
+            read_stages: reads as u32,
+        };
+        let owner = self.pass_word(record, PASS_OWNER).load(Ordering::Relaxed);
+        (owner, used, (reads >> u32::BITS) as u32)
     }
 
     /// The state of `record` for the resource `owner`, and the serial of the submission that last
@@ -380,11 +493,16 @@ impl AccessTable {
         let flags = self.word(record, FLAGS).load(Ordering::Relaxed);
         let writer = (flags & HAS_WRITER != 0).then(|| {
             let bits = self.word(record, WRITER_BITS).load(Ordering::Relaxed);
+            let queue = ((flags >> WRITER_QUEUE_SHIFT) & QUEUE_MASK) as u8;
+            let line = self
+                .word(record, reader_word(usize::from(queue)) + 1)
+                .load(Ordering::Relaxed);
             Writer {
-                queue: ((flags >> WRITER_QUEUE_SHIFT) & QUEUE_MASK) as u8,
+                queue,
                 value: self.word(record, WRITER_VALUE).load(Ordering::Relaxed),
                 stages: bits as u32,
                 access: (bits >> u32::BITS) as u32,
+                reads: (line >> WRITER_READS_SHIFT) as u32,
             }
         });
         let mut reads = [(0, 0); LOGICAL_QUEUES];
@@ -421,10 +539,14 @@ impl AccessTable {
         }
         let mut write_reader = |queue: usize| {
             let (value, stages) = state.reads[queue];
+            let writer_reads = state
+                .writer
+                .filter(|writer| usize::from(writer.queue) == queue)
+                .map_or(0, |writer| u64::from(writer.reads) << WRITER_READS_SHIFT);
             self.word(record, reader_word(queue))
                 .store(value, Ordering::Relaxed);
             self.word(record, reader_word(queue) + 1)
-                .store(u64::from(stages), Ordering::Relaxed);
+                .store(u64::from(stages) | writer_reads, Ordering::Relaxed);
         };
         match only_reader {
             Some(queue) => write_reader(queue),
@@ -621,15 +743,20 @@ impl Drop for Judged<'_> {
 
 impl BridgeDevice {
     /// Reserves the table of the check of the declared accesses (`reserve_access_check`; §3.9,
-    /// F2; amendment 62 line 5 (d)), once, after the opening and before the first buffer or texture
-    /// made (`gpu.invalid_description` after, or for a second reservation, for a thousandth
-    /// outside 1 to 1000, or for a share that holds no record): its capacity is the budget of the
-    /// memory of the device times the thousandths over the bytes a record holds in all (itself,
-    /// its saved copy and its index, `record_capacity`), at most the buffers and the textures the
-    /// device holds (`gpu.objects.*`). [`AccessCheck::Off`] reserves nothing, and nothing is
-    /// judged; it is accepted once the reservation is closed, refused once a table is reserved.
-    /// Without a reservation nothing is judged either, as with the check turned off. Off the image:
-    /// it allocates the table, whose pages are given once touched.
+    /// F2; amendment 62 line 5 (d), amendment 65 line 17 (a)), once, after the opening and before
+    /// the first buffer or texture made. [`AccessCheck::On`] gives the thousandths of the budget of
+    /// the memory of the device the table takes, and the native queue that serves each logical
+    /// queue (`QueueMap`, §3.9), each a queue of this device (`gpu.unknown_queue`). Refused by
+    /// `gpu.invalid_description`: after a buffer or a texture was made, for a second reservation,
+    /// for a thousandth outside 1 to 1000, or for a share that holds no record. Its capacity is
+    /// the budget times the thousandths over the bytes a record holds in all (`record_capacity`:
+    /// itself, its saved copy, the words of the use a pass makes of it, the index of its copy and
+    /// its link in the stock), at most the buffers and the textures the device holds
+    /// (`gpu.objects.*`): the setting is the true ceiling of the memory, which the report says.
+    /// [`AccessCheck::Off`] reserves nothing, and nothing is judged; it is accepted once the
+    /// reservation is closed, refused once a table is reserved. Without a reservation nothing is
+    /// judged either, as with the check turned off. Off the image: it allocates the table, whose
+    /// pages are given once touched.
     pub fn reserve_access_check(
         &self,
         check: AccessCheck,
@@ -679,15 +806,15 @@ impl BridgeDevice {
     /// without a native wait of the submission at that value or later, on the native queue of its
     /// logical queue. A resource of another device (`gpu.wrong_device`), a slot not of the live
     /// generation of its rank (`gpu.stale_handle`), what is neither a buffer nor a texture
-    /// (`gpu.usage_mismatch`). Each pass in its order, resource by resource at its first access in
-    /// the pass: every access of it judged against its state before the pass, then the pass's use
-    /// of it written once, so that two accesses of one resource in one pass are both judged
-    /// against what came before it; an access not
-    /// ordered after the last one by the cut at the border of its pass or by a wait of the
-    /// submission is refused (`gpu.cut_missing`: the pass, the index of the access declared, and
-    /// the last access). A buffer or a texture without a record (made by the boundary, the image
-    /// of a layer) is not judged. The token of the table is held from here to the commit of the
-    /// submission, or its failure (`gpu.queue_busy` while another holds it, nothing touched).
+    /// (`gpu.usage_mismatch`). Each pass in its order; in a pass, each access once, in its order,
+    /// against its record as it stands before the pass, so that two accesses of one resource in
+    /// one pass are both judged against what came before it; then each record the pass touched
+    /// written once. An access not ordered after the last one by the cut at the border of its pass
+    /// or by a wait of the submission is refused (`gpu.cut_missing`: the pass, the index of the
+    /// first such access in the pass, and the last access). A buffer or a texture without a record
+    /// (made by the boundary, the image of a layer) is not judged. Linear in the accesses. The
+    /// token of the table is held from here to the commit of the submission, or its failure
+    /// (`gpu.queue_busy` while another holds it, nothing touched).
     pub(crate) fn judge<'d>(
         &'d self,
         declared: &SubmitEntry<'_>,
@@ -739,45 +866,42 @@ impl BridgeDevice {
         for (index, pass) in declared.passes.iter().enumerate() {
             let queue = pass.queue.0;
             let cut = JoinedCut::of(pass.cuts);
-            // Resource by resource, at its first access in the pass: its record found once, every
-            // access of it in the pass judged against its state before the pass, then the pass's
-            // use of it written whole. Two resources never share a record, so the order of the
-            // resources changes nothing.
-            for (at, access) in pass.accesses.iter().enumerate() {
-                let resource = access.resource;
-                if pass.accesses[..at]
-                    .iter()
-                    .any(|earlier| earlier.resource == resource)
-                {
-                    continue;
-                }
-                let Some(record) = self.record_of(resource)? else {
+            let stamp = table.next_stamp();
+            // Each access once, in its order, judged against its record as it stands before the
+            // pass (nothing is written until the pass is judged whole), its use gathered beside
+            // the record: the first refused is the first in the pass.
+            let mut touched = NO_RECORD;
+            for (place, access) in pass.accesses.iter().enumerate() {
+                #[cfg(test)]
+                tests::count_access_read();
+                let Some(record) = self.record_of(access.resource)? else {
                     continue;
                 };
-                let owner = resource.packed();
+                let owner = access.resource.packed();
+                let state = table
+                    .read(record, owner)
+                    .map(|(state, _)| state)
+                    .unwrap_or_default();
+                if let Err(last) = ordered(&state, access, queue, cut, declared.waits) {
+                    return Err(BridgeError::CutMissing {
+                        pass: u32::try_from(index).unwrap_or(u32::MAX),
+                        access: u32::try_from(place).unwrap_or(u32::MAX),
+                        last,
+                    });
+                }
+                touched = table.gather(record, owner, stamp, access, touched);
+            }
+            // Then each record the pass touched, once: the use of the pass noted, written whole.
+            while touched != NO_RECORD {
+                let record = touched;
+                let (owner, used, next) = table.gathered(record);
                 let held = table.read(record, owner);
                 let mut state = held.map(|(state, _)| state).unwrap_or_default();
-                let mut used = PassUse::default();
-                for (place, same) in pass
-                    .accesses
-                    .iter()
-                    .enumerate()
-                    .skip(at)
-                    .filter(|(_, same)| same.resource == resource)
-                {
-                    if let Err(last) = ordered(&state, same, queue, cut, declared.waits) {
-                        return Err(BridgeError::CutMissing {
-                            pass: u32::try_from(index).unwrap_or(u32::MAX),
-                            access: u32::try_from(place).unwrap_or(u32::MAX),
-                            last,
-                        });
-                    }
-                    used.add(same);
-                }
                 note(&mut state, used, queue);
                 table.save(record, held.map(|(_, saved_by)| saved_by), serial);
-                let only_reader = (held.is_some() && !used.writes).then_some(usize::from(queue));
+                let only_reader = (held.is_some() && !used.writes()).then_some(usize::from(queue));
                 table.write(record, owner, &state, serial, only_reader);
+                touched = next;
             }
         }
         Ok(Some(judged))
@@ -812,7 +936,10 @@ impl BridgeDevice {
 
 /// Whether `access` of a pass of `queue` is ordered after what `state` holds, by the cut at the
 /// border of its pass or by the waits of the submission (§3.9, "La règle exacte"): the last access
-/// it is not ordered after, if any.
+/// it is not ordered after, if any. A read is ordered after the writer alone (two reads ask
+/// nothing). A write is ordered after the reads of the writer's own pass, which nothing orders
+/// before its writes, and after each reading queue since; with no read since, after the writer
+/// itself (a read since was ordered after the writer, so the write is too).
 fn ordered(
     state: &Record,
     access: &AccessEntry,
@@ -831,20 +958,29 @@ fn ordered(
         };
         if held { Ok(()) } else { Err(last) }
     };
-    if !access.write || state.readers == 0 {
-        // A read is ordered after the last writer alone (two reads ask nothing), and so is a
-        // write that no read followed.
-        return state.writer.map_or(Ok(()), |writer| {
+    if let Some(writer) = state.writer {
+        if !access.write || state.readers == 0 {
             after(LastAccess {
                 queue: LogicalQueue(writer.queue),
                 value: writer.value,
                 stages: StageBits(writer.stages),
                 access: AccessBits(writer.access),
                 write: true,
-            })
-        });
+            })?;
+        }
+        if access.write && writer.reads != 0 {
+            after(LastAccess {
+                queue: LogicalQueue(writer.queue),
+                value: writer.value,
+                stages: StageBits(writer.reads),
+                access: AccessBits(0),
+                write: false,
+            })?;
+        }
     }
-    // A write after reads: ordered after each reading queue.
+    if !access.write {
+        return Ok(());
+    }
     (0..LOGICAL_QUEUES as u8)
         .filter(|reader| state.readers & (1 << reader) != 0)
         .try_for_each(|reader| {
@@ -859,40 +995,35 @@ fn ordered(
         })
 }
 
-/// What a pass does with one resource, its accesses put together: what it writes, what it reads.
+/// What a pass does with one resource, its accesses put together: the stages and the accesses it
+/// writes by, the stages it reads by.
 #[derive(Debug, Clone, Copy, Default)]
 struct PassUse {
-    writes: bool,
     write_stages: u32,
     write_access: u32,
     read_stages: u32,
 }
 
 impl PassUse {
-    /// Adds `access` to the use.
-    fn add(&mut self, access: &AccessEntry) {
-        if access.write {
-            self.writes = true;
-            self.write_stages |= access.stages.0;
-            self.write_access |= access.access.0;
-        } else {
-            self.read_stages |= access.stages.0;
-        }
+    /// Whether the pass writes the resource: every declared access has a stage.
+    fn writes(self) -> bool {
+        self.write_stages != 0
     }
 }
 
 /// Notes the use `used` a pass of `queue` makes of a resource in `state`, with the value not yet
-/// known: a pass that writes becomes the writer, its stages those of all its accesses of the
-/// resource (its writes, and its reads, which a later access must be ordered after too), its
-/// accesses those of its writes, the reads before it cleared; a pass that only reads adds its
-/// stages to the line of its queue.
+/// known: a pass that writes becomes the writer, its stages and accesses those of its writes, the
+/// stages of its own reads of the resource kept beside them (a later write is ordered after them
+/// too, a later read not), the reads before it cleared; a pass that only reads adds its stages to
+/// the line of its queue.
 fn note(state: &mut Record, used: PassUse, queue: u8) {
-    if used.writes {
+    if used.writes() {
         state.writer = Some(Writer {
             queue,
             value: PENDING,
-            stages: used.write_stages | used.read_stages,
+            stages: used.write_stages,
             access: used.write_access,
+            reads: used.read_stages,
         });
         state.readers = 0;
         state.reads = [(0, 0); LOGICAL_QUEUES];
@@ -917,6 +1048,16 @@ mod tests {
 
     /// The thousandths of the budget the check of these tests reserves.
     const TEST_PERMILLE: u16 = 10;
+
+    thread_local! {
+        /// The declared accesses the judgments of this thread read, one by one.
+        static ACCESSES_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// One declared access read by a judgment of this thread.
+    pub(super) fn count_access_read() {
+        ACCESSES_READ.with(|read| read.set(read.get() + 1));
+    }
 
     /// The service points after which an object retired outside any batch can be given back: its
     /// epoch closed, then reached.
@@ -1331,10 +1472,9 @@ mod tests {
     fn access_check_reserved_late_is_refused() {
         for (adapter, api) in paths() {
             let late = open(adapter, &options(api)).must();
-            let on = on(&late.device);
             late.device.create_buffer(&BUFFER).must();
             assert_eq!(
-                late.device.reserve_access_check(on),
+                late.device.reserve_access_check(on(&late.device)),
                 Err(BridgeError::InvalidDescription),
                 "{api:?}: after a buffer"
             );
@@ -1356,6 +1496,8 @@ mod tests {
                     "{api:?}: {memory_permille} thousandths"
                 );
             }
+            // The map of this device's own queues, never the other's.
+            let on = on(&twice.device);
             let report = twice.device.reserve_access_check(on).must();
             assert!(
                 report.records > 0
@@ -1611,7 +1753,7 @@ mod tests {
     /// `one_pass_keeps_all_its_stages_of_a_resource` (§3.9; 1 of the second round): a pass that
     /// writes a resource by two accesses of two stages leaves a writer of both, so a later read
     /// whose cut waits for one of them alone is refused; a pass that reads and writes a resource
-    /// leaves its reads in the writer's stages, so a later write must be ordered after them too.
+    /// leaves its reads beside the writer, so a later write must be ordered after them too.
     /// Fault seen failing: the writer of the second access replacing the first, the read after
     /// the one stage accepted. On each path.
     #[test]
@@ -1704,6 +1846,155 @@ mod tests {
             };
             let native = [checked.wait(1, 0)];
             checked.submit(0, &declared, &native).must();
+        }
+    }
+
+    /// `judging_a_pass_reads_each_access_once` (§3.9; 1 of the third round): the judgment of a pass
+    /// of a thousand accesses of a thousand resources, then of a pass of a thousand accesses of one
+    /// resource, reads each declared access once: its cost grows with the accesses, never with
+    /// their square. Fault seen failing: the judgment by resource of the second round, which looked
+    /// for an earlier access of the same resource in the pass and then for its later ones, read
+    /// a million accesses for the first pass.
+    #[test]
+    fn judging_a_pass_reads_each_access_once() {
+        /// The accesses of the pass judged.
+        const ACCESSES: usize = 1000;
+        for (adapter, api) in paths() {
+            let opened = open(
+                adapter,
+                &crate::device::OpenOptions {
+                    max_buffers: ACCESSES,
+                    ..options(api)
+                },
+            )
+            .must();
+            let device = &opened.device;
+            device.reserve_access_check(on(device)).must();
+            let buffers: Vec<NativeSlot> = (0..ACCESSES)
+                .map(|_| device.create_buffer(&BUFFER).must())
+                .collect();
+            let distinct: Vec<AccessEntry> = buffers.iter().map(|buffer| read(*buffer)).collect();
+            let same = vec![read(buffers[0]); ACCESSES];
+            for accesses in [&distinct, &same] {
+                let passes = [pass(0, accesses, &[])];
+                let declared = SubmitEntry {
+                    passes: &passes,
+                    waits: &[],
+                };
+                ACCESSES_READ.with(|read| read.set(0));
+                device.judge(&declared, 0, &[]).must().must().commit(1);
+                assert_eq!(
+                    ACCESSES_READ.with(core::cell::Cell::get),
+                    ACCESSES,
+                    "{api:?}"
+                );
+            }
+        }
+    }
+
+    /// `a_read_after_a_pass_that_read_and_wrote_waits_for_its_write_alone` (§3.9; 2 of the third
+    /// round): after a pass that reads a resource by one stage and writes it by another, a read
+    /// whose cut orders the write alone before it is accepted (two reads ask nothing), and a write
+    /// whose cut orders the write alone is refused, naming the reads of that pass. Fault seen
+    /// failing: the reads of the writer's pass kept in its stages, the read was refused.
+    #[test]
+    fn a_read_after_a_pass_that_read_and_wrote_waits_for_its_write_alone() {
+        /// The stage the second pass reads by.
+        const LATER: StageBits = StageBits(1 << 4);
+        for (adapter, api) in paths() {
+            let mut checked = Checked::new(adapter, api);
+            let buffer = checked.buffer();
+            checked
+                .opened
+                .service
+                .service(&checked.opened.device)
+                .must();
+            let read_write = [read(buffer), write(buffer)];
+            let later_read = [AccessEntry {
+                stages: LATER,
+                ..read(buffer)
+            }];
+            let write_to_later = CutEntry {
+                before: WRITES,
+                after: LATER,
+                before_access: WRITTEN,
+                after_access: READ,
+            };
+            let cuts = [write_to_later];
+            let passes = [pass(0, &read_write, &[]), pass(0, &later_read, &cuts)];
+            let declared = SubmitEntry {
+                passes: &passes,
+                waits: &[],
+            };
+            checked.submit(0, &declared, &[]).must();
+            let writes = [write(buffer)];
+            let write_to_write = [CutEntry {
+                before: WRITES,
+                after: WRITES,
+                before_access: WRITTEN,
+                after_access: WRITTEN,
+            }];
+            // The first pass after the reads and the write of the submission before: a cut that
+            // orders them.
+            let first = [CutEntry {
+                before: StageBits(WRITES.0 | READS.0 | LATER.0),
+                after: StageBits(WRITES.0 | READS.0),
+                before_access: WRITTEN,
+                after_access: AccessBits(WRITTEN.0 | READ.0),
+            }];
+            let passes = [
+                pass(0, &read_write, &first),
+                pass(0, &writes, &write_to_write),
+            ];
+            let declared = SubmitEntry {
+                passes: &passes,
+                waits: &[],
+            };
+            assert_eq!(
+                checked.submit(0, &declared, &[]),
+                missing(1, reader(0, PENDING)),
+                "{api:?}"
+            );
+        }
+    }
+
+    /// `first_refused_access_of_a_pass_is_named` (§3.9; 10 of the third round): in a pass whose
+    /// accesses 1 and 2 are both refused, the access of the first resource at 0 being accepted and
+    /// its access at 2 refused, `gpu.cut_missing` names the access 1, the first refused in the
+    /// pass. Fault seen failing: the judgment by resource of the second round named the access 2.
+    #[test]
+    fn first_refused_access_of_a_pass_is_named() {
+        /// A stage the cut does not order.
+        const UNORDERED: StageBits = StageBits(1 << 5);
+        for (adapter, api) in paths() {
+            let mut checked = Checked::new(adapter, api);
+            let (first, second) = (checked.buffer(), checked.buffer());
+            checked
+                .opened
+                .service
+                .service(&checked.opened.device)
+                .must();
+            let writes = [write(first), write(second)];
+            let unordered = |resource| AccessEntry {
+                stages: UNORDERED,
+                ..read(resource)
+            };
+            let reads = [read(first), unordered(second), unordered(first)];
+            let cuts = [WRITE_TO_READ];
+            let passes = [pass(0, &writes, &[]), pass(0, &reads, &cuts)];
+            let declared = SubmitEntry {
+                passes: &passes,
+                waits: &[],
+            };
+            assert_eq!(
+                checked.submit(0, &declared, &[]),
+                Err(BridgeError::CutMissing {
+                    pass: 1,
+                    access: 1,
+                    last: writer(0, PENDING),
+                }),
+                "{api:?}"
+            );
         }
     }
 }

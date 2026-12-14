@@ -45,8 +45,15 @@ pub(crate) const CASE_BYTES: usize = size_of::<u64>();
 const NEUTRAL_TEXTURE_SIDE: u32 = 1;
 
 /// Fixed (structure): the native objects a table of resources keeps: its buffer, its neutral
-/// texture, its neutral buffer, its block of push data of zeros.
-const KEPT_BY_A_BIND_TABLE: usize = 4;
+/// texture, its neutral buffer, its block of push data of zeros, its block of samplers of zeros.
+const KEPT_BY_A_BIND_TABLE: usize = 5;
+
+/// Fixed (structure): the cases of samplers a pass binds as zeros until the table of the samplers
+/// exists (amendment 65 line 4 (e)): the fewest cases of that table, the lower bound of
+/// `gpu.table.sampler_slots` (`t3dd_gpu::SAMPLER_SLOTS_LOWEST`, held equal to it by an assertion
+/// at compilation in `t3dd_gpu_metal`), so that a shader that reads within the smallest table
+/// reads within this block.
+pub const SAMPLER_CASES_LEAST: u32 = 16;
 
 /// Fixed (format): the case that says "none": the end of the stack of the cases waiting for
 /// residency. The cases of a table stay below it.
@@ -1050,6 +1057,12 @@ pub(crate) struct BindTable {
     push_zero: SharedBuffer,
     /// Its address on the GPU.
     push_zero_address: u64,
+    /// The block of samplers a pass binds until the table of the samplers exists:
+    /// [`SAMPLER_CASES_LEAST`] cases of zeros, made at the opening, which no case names and
+    /// nothing writes, whatever the size of the neutral buffer (amendment 65 line 4 (e)).
+    sampler_zero: SharedBuffer,
+    /// Its address on the GPU.
+    sampler_zero_address: u64,
 }
 
 impl BindTable {
@@ -1082,6 +1095,8 @@ impl BindTable {
         let neutral_texture = neutral.native.0.gpuResourceID().to_raw();
         let neutral_buffer = new_neutral_buffer(device, neutral_buffer_bytes, limits)?;
         let push_zero = new_neutral_buffer(device, u64::from(PUSH_DATA_MOST_BYTES), limits)?;
+        let sampler_bytes = u64::from(SAMPLER_CASES_LEAST) * CASE_BYTES as u64;
+        let sampler_zero = new_neutral_buffer(device, sampler_bytes, limits)?;
         let table = Self {
             buffer: buffer.native,
             cases_address: buffer.gpu_address,
@@ -1096,6 +1111,8 @@ impl BindTable {
             neutral_buffer_object: neutral_buffer.native,
             push_zero_address: push_zero.gpu_address,
             push_zero: push_zero.native,
+            sampler_zero_address: sampler_zero.gpu_address,
+            sampler_zero: sampler_zero.native,
         };
         table.write_each((0..cases).map(|case| (case, neutral_texture)))?;
         Ok(table)
@@ -1107,6 +1124,7 @@ impl BindTable {
         keep_forever(&self.neutral_texture_object.0);
         keep_forever(&self.neutral_buffer_object.0);
         keep_forever(&self.push_zero.0);
+        keep_forever(&self.sampler_zero.0);
         KEPT_BY_A_BIND_TABLE
     }
 
@@ -1118,21 +1136,25 @@ impl BindTable {
             ProtocolObject::from_ref(&*self.neutral_texture_object.0),
             ProtocolObject::from_ref(&*self.neutral_buffer_object.0),
             ProtocolObject::from_ref(&*self.push_zero.0),
+            ProtocolObject::from_ref(&*self.sampler_zero.0),
         ]
     }
 
     /// What a pass of render or of compute binds at its start (§3.7, P138), the buffer and its
     /// address: at the binding of the resources, the buffer of the cases; at the binding of the
     /// samplers until the table of the samplers exists (`docs/design/gpu.md` amendment 62 line 3
-    /// (c)), the neutral buffer, of zeros; at the binding of the push data until a block is bound,
-    /// the block of zeros of [`PUSH_DATA_MOST_BYTES`] bytes.
+    /// (c)), the block of zeros of [`SAMPLER_CASES_LEAST`] cases; at the binding of the push data
+    /// until a block is bound, the block of zeros of [`PUSH_DATA_MOST_BYTES`] bytes.
     pub(crate) fn pass_bindings(
         &self,
     ) -> [(Binding, &ProtocolObject<dyn MTLBuffer>, u64); PASS_BINDINGS] {
-        let neutral = (&*self.neutral_buffer_object.0, self.neutral_buffer);
         [
             (Binding::Resources, &*self.buffer.0, self.cases_address),
-            (Binding::Samplers, neutral.0, neutral.1),
+            (
+                Binding::Samplers,
+                &*self.sampler_zero.0,
+                self.sampler_zero_address,
+            ),
             (Binding::Push, &*self.push_zero.0, self.push_zero_address),
         ]
     }
@@ -1499,6 +1521,35 @@ mod tests {
                     Some(BridgeError::InvalidDescription),
                     "{api:?}: {desc:?}, its placement"
                 );
+            }
+        }
+    }
+
+    /// `pass_binds_blocks_of_zeros_of_their_own` (amendment 65 line 4 (d) and (e); 15 of the third
+    /// round): with a neutral buffer smaller than both, a pass binds at the samplers a block of
+    /// zeros of [`SAMPLER_CASES_LEAST`] cases, and at the push data one of
+    /// [`PUSH_DATA_MOST_BYTES`] bytes, neither the neutral buffer. Fault seen failing: the neutral
+    /// buffer bound at the samplers, eight bytes long. On each path.
+    #[test]
+    fn pass_binds_blocks_of_zeros_of_their_own() {
+        /// A neutral buffer smaller than both blocks.
+        const SMALL_NEUTRAL: u64 = 8;
+        for (adapter, api) in paths() {
+            let opened = open(
+                adapter,
+                &crate::device::OpenOptions {
+                    neutral_buffer_bytes: SMALL_NEUTRAL,
+                    ..options(api)
+                },
+            )
+            .must();
+            let [_, samplers, push] = opened.device.bind_table().pass_bindings();
+            for ((binding, buffer, address), bytes) in [
+                (samplers, u64::from(SAMPLER_CASES_LEAST) * CASE_BYTES as u64),
+                (push, u64::from(PUSH_DATA_MOST_BYTES)),
+            ] {
+                assert_eq!(buffer.length() as u64, bytes, "{api:?}: {binding:?}");
+                assert_eq!(buffer.gpuAddress(), address, "{api:?}: {binding:?}");
             }
         }
     }

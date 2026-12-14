@@ -22,7 +22,7 @@ use crate::device::BridgeDevice;
 use crate::draw::{
     ComputeWork, OpenWork, PosedCompute, indirect_arguments, on_either_encoder, push_fits,
 };
-use crate::encode::{NativeBatch, Parts};
+use crate::encode::{NativeBatch, Parts, as_buffer};
 use crate::memory::NativeObject;
 use crate::table::NativeSlot;
 
@@ -97,14 +97,22 @@ impl NativeBatch {
     /// Opens a pass of compute (F16g): the open pass of compute, if any, goes on as a new pass,
     /// taking the declaration armed for it, if any; any other pass ends first. The cut that holds
     /// back the dispatches is written at its start (P139); the boundary poses its addresses (P138).
-    /// One encoder, a few messages.
+    /// A pass without a declaration armed is not tested, the pass that goes on included. Refused,
+    /// the declaration armed for it is let go with it. One encoder, a few messages.
     pub fn begin_compute(&mut self, device: &BridgeDevice) -> Result<(), BridgeError> {
+        let opened = self.open_compute(device);
+        if opened.is_err() {
+            self.parts.native.declared.disarm();
+        }
+        opened
+    }
+
+    /// [`Self::begin_compute`], the declaration armed left to its caller on a refusal.
+    fn open_compute(&mut self, device: &BridgeDevice) -> Result<(), BridgeError> {
         self.check(device)?;
         let native = &mut self.parts.native;
         if native.compute.is_some() {
-            if native.declared.is_armed() {
-                native.declared.pass_opened();
-            }
+            native.declared.pass_opened();
             return Ok(());
         }
         native.end_pass();
@@ -222,49 +230,47 @@ impl NativeBatch {
         let posed = self.posed_compute()?;
         let NativeBatch { parts, guard } = self;
         let native = &mut parts.native;
-        native.declared.allows(args, crate::draw::Wanted::Read)?;
-        indirect_arguments(
+        let (read, address, at) = indirect_arguments(
             guard,
             device,
+            &native.declared,
             args,
             offset,
             DISPATCH_ARGUMENTS_BYTES,
-            |buffer, address, at| {
-                // The arguments checked, the cut waiting is written: a refused dispatch writes
-                // nothing.
-                write_dispatch_cut(native);
-                match native.compute.as_ref() {
-                    Some(ComputeEncoder::Metal4(encoder)) => {
-                        // SAFETY: P214 — the address is that of a live buffer of this device, ready
-                        // (resident), with the use `INDIRECT`, aligned on 4, its twelve bytes inside the
-                        // buffer (checked by `indirect_arguments`); P52 — the size of a group is the
-                        // pipeline's, checked against the device and the pipeline at its making; the
-                        // counts the GPU wrote are the card's (P215); P68 — read live in the open guard.
-                        unsafe {
-                            encoder.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(
-                                address,
-                                posed.group,
-                            );
-                        }
-                        Ok(())
-                    }
-                    Some(ComputeEncoder::Metal3(encoder)) => {
-                        // SAFETY: P214, P52, P215, P68 — held as for the dispatch of Metal 4 just
-                        // above, by the same checks, the buffer and the offset given to Metal 3.
-                        unsafe {
-                            encoder
-                            .dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
-                                buffer,
-                                at,
-                                posed.group,
-                            );
-                        }
-                        Ok(())
-                    }
-                    None => Err(BridgeError::InvalidDescription),
+        )?;
+        let buffer: &ProtocolObject<dyn MTLBuffer> = &as_buffer(&read)?.native.0;
+        // The arguments checked, the cut waiting is written: a refused dispatch writes nothing.
+        write_dispatch_cut(native);
+        match native.compute.as_ref() {
+            Some(ComputeEncoder::Metal4(encoder)) => {
+                // SAFETY: P214 — the address is that of a live buffer of this device, ready
+                // (resident), with the use `INDIRECT`, aligned on 4, its twelve bytes inside the
+                // buffer (checked by `indirect_arguments`); P52 — the size of a group is the
+                // pipeline's, checked against the device and the pipeline at its making; the
+                // counts the GPU wrote are the card's (P215); P68 — read live in the open guard.
+                unsafe {
+                    encoder.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(
+                        address,
+                        posed.group,
+                    );
                 }
-            },
-        )?
+                Ok(())
+            }
+            Some(ComputeEncoder::Metal3(encoder)) => {
+                // SAFETY: P214, P52, P215, P68 — held as for the dispatch of Metal 4 just above,
+                // by the same checks, the buffer and the offset given to Metal 3.
+                unsafe {
+                    encoder
+                        .dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
+                            buffer,
+                            at,
+                            posed.group,
+                        );
+                }
+                Ok(())
+            }
+            None => Err(BridgeError::InvalidDescription),
+        }
     }
 
     /// Ends the open pass of compute: its encoder ended (under Metal 3, updating the fence of the

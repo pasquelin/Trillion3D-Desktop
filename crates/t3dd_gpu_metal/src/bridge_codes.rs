@@ -19,7 +19,8 @@
 
 use t3dd_gpu::{PathId, codes};
 use t3dd_metal_bridge::{
-    BridgeError, KNOWN_NEED_NAMES, PUSH_DATA_MOST_BYTES, PoolExhausted, Reservoir, UploadFull,
+    BridgeError, DECLARED_ACCESSES_MOST, KNOWN_NEED_NAMES, PUSH_DATA_MOST_BYTES, PoolExhausted,
+    Reservoir, SAMPLER_CASES_LEAST, UploadFull,
 };
 
 t3dd_base::named_below! {
@@ -89,3 +90,11 @@ const _: () = {
 // The most bytes of a block of push data the boundary takes is the upper bound of the setting
 // `gpu.push_data_bytes`, never a second value (amendment 65 line 4 (d)).
 const _: () = assert!(PUSH_DATA_MOST_BYTES as u64 == t3dd_gpu::PUSH_DATA_HIGHEST);
+
+// The accesses one declaration of a pass carries at most, for which the boundary reserves its
+// lists once, are the most the tape of a pass holds (amendment 65 line 18).
+const _: () = assert!(DECLARED_ACCESSES_MOST as u64 == t3dd_gpu::DECLARED_ACCESSES_MOST as u64);
+
+// The cases of samplers the boundary binds as zeros are the fewest the table of the samplers holds,
+// the lower bound of `gpu.table.sampler_slots` (amendment 65 line 4 (e)).
+const _: () = assert!(SAMPLER_CASES_LEAST == t3dd_gpu::SAMPLER_SLOTS_LOWEST);
