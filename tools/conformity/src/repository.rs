@@ -35,7 +35,7 @@ impl File {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
 
-    /// The extension of its name ([`crate::layout::extension_of`]).
+    /// The extension of its name (`crate::layout::extension_of`).
     pub fn extension(&self) -> Option<&str> {
         crate::layout::extension_of(self.name())
     }

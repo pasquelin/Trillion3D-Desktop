@@ -24,7 +24,7 @@ pub(crate) fn extension_of(name: &str) -> Option<&str> {
     last.rfind('.').and_then(|at| last.get(at + 1..))
 }
 
-/// Whether the name or the path `name` ends with the extension `extension` ([`extension_of`]).
+/// Whether the name or the path `name` ends with the extension `extension` (`extension_of`).
 pub fn has_extension(name: &str, extension: &str) -> bool {
     extension_of(name) == Some(extension)
 }
