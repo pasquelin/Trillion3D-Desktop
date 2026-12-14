@@ -293,6 +293,39 @@ fn check_render(desc: &RenderPipelineDesc<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// A sealed library of Metal.
+type Library = Retained<ProtocolObject<dyn MTLLibrary>>;
+
+/// The libraries of a render pipeline: of its vertices, and of its fragments if any.
+type RenderLibraries = (Library, Option<Library>);
+
+/// Whether `a` and `b` are the same artifact: the same bytes, of the same package, at the same
+/// index.
+fn same_artifact(a: &SealedArtifact<'_>, b: &SealedArtifact<'_>) -> bool {
+    core::ptr::eq(a.package, b.package) && a.index == b.index && core::ptr::eq(a.bytes, b.bytes)
+}
+
+/// The function `name` of `library`, under Metal 3.
+fn metal3_function(
+    library: &ProtocolObject<dyn MTLLibrary>,
+    name: &str,
+) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, BridgeError> {
+    library
+        .newFunctionWithName(&NSString::from_str(name))
+        .ok_or(BridgeError::NativeRefused)
+}
+
+/// The descriptor of the function `name` of `library`, under Metal 4.
+fn metal4_function(
+    library: &ProtocolObject<dyn MTLLibrary>,
+    name: &str,
+) -> Retained<MTL4LibraryFunctionDescriptor> {
+    let function = MTL4LibraryFunctionDescriptor::new();
+    function.setName(Some(&NSString::from_str(name)));
+    function.setLibrary(Some(library));
+    function
+}
+
 impl BridgeDevice {
     /// The compiler of Metal 4 of this device, made at the first call (`gpu.native_refused` when
     /// Metal makes none). Two calls at once may each make one: the first kept wins.
@@ -308,28 +341,22 @@ impl BridgeDevice {
         Ok(home.compiler.get_or_init(|| made))
     }
 
-    /// The function of `entry`, under Metal 3, from its sealed library.
-    fn metal3_function(
+    /// The sealed libraries of the functions of `desc`: that of its vertices, and that of its
+    /// fragments, made once when both name the same artifact (the same bytes of the same package
+    /// at the same index), the usual case: one copy, one hash, one library.
+    fn render_libraries(
         &self,
-        entry: &ShaderEntry<'_>,
-    ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, BridgeError> {
-        let library = self.sealed_library(&entry.artifact)?;
-        library
-            .newFunctionWithName(&NSString::from_str(entry.function))
-            .ok_or(BridgeError::NativeRefused)
-    }
-
-    /// The descriptor of the function of `entry`, under Metal 4: its sealed library and its name.
-    fn metal4_function(
-        &self,
-        entry: &ShaderEntry<'_>,
-    ) -> Result<Retained<MTL4LibraryFunctionDescriptor>, BridgeError> {
-        let library = self.sealed_library(&entry.artifact)?;
-        let function = MTL4LibraryFunctionDescriptor::new();
-        function.setName(Some(&NSString::from_str(entry.function)));
-        let library: &ProtocolObject<dyn MTLLibrary> = &library;
-        function.setLibrary(Some(library));
-        Ok(function)
+        desc: &RenderPipelineDesc<'_>,
+    ) -> Result<RenderLibraries, BridgeError> {
+        let vertex = self.sealed_library(&desc.vertex.artifact)?;
+        let fragment = match &desc.fragment {
+            Some(entry) if same_artifact(&entry.artifact, &desc.vertex.artifact) => {
+                Some(Retained::clone(&vertex))
+            }
+            Some(entry) => Some(self.sealed_library(&entry.artifact)?),
+            None => None,
+        };
+        Ok((vertex, fragment))
     }
 
     /// Makes a render pipeline (F8, its part "render"; §3.14; P18, P20, P21, P119): its
@@ -370,12 +397,13 @@ impl BridgeDevice {
         &self,
         desc: &RenderPipelineDesc<'_>,
     ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, BridgeError> {
+        let (vertex, fragment) = self.render_libraries(desc)?;
         let pipeline = MTL4RenderPipelineDescriptor::new();
         pipeline.setLabel(Some(&NSString::from_str(desc.label)));
-        let vertex = self.metal4_function(&desc.vertex)?;
+        let vertex = metal4_function(&vertex, desc.vertex.function);
         pipeline.setVertexFunctionDescriptor(Some(&**vertex));
-        if let Some(fragment) = &desc.fragment {
-            let fragment = self.metal4_function(fragment)?;
+        if let (Some(library), Some(entry)) = (&fragment, &desc.fragment) {
+            let fragment = metal4_function(library, entry.function);
             pipeline.setFragmentFunctionDescriptor(Some(&**fragment));
         }
         let attachments = pipeline.colorAttachments();
@@ -410,12 +438,13 @@ impl BridgeDevice {
         &self,
         desc: &RenderPipelineDesc<'_>,
     ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, BridgeError> {
+        let (vertex, fragment) = self.render_libraries(desc)?;
         let pipeline = MTLRenderPipelineDescriptor::new();
         pipeline.setLabel(Some(&NSString::from_str(desc.label)));
-        let vertex = self.metal3_function(&desc.vertex)?;
+        let vertex = metal3_function(&vertex, desc.vertex.function)?;
         pipeline.setVertexFunction(Some(&*vertex));
-        if let Some(fragment) = &desc.fragment {
-            let fragment = self.metal3_function(fragment)?;
+        if let (Some(library), Some(entry)) = (&fragment, &desc.fragment) {
+            let fragment = metal3_function(library, entry.function)?;
             pipeline.setFragmentFunction(Some(&*fragment));
         }
         let attachments = pipeline.colorAttachments();
@@ -454,21 +483,17 @@ impl BridgeDevice {
         &self,
         desc: &ComputePipelineDesc<'_>,
     ) -> Result<NativeSlot, BridgeError> {
-        let threads = desc
-            .group_size
-            .iter()
-            .try_fold(1u64, |all, side| {
-                (*side != 0).then(|| all.saturating_mul(u64::from(*side)))
-            })
-            .ok_or(BridgeError::InvalidDescription)?;
         let widest = self.native().maxThreadsPerThreadgroup();
-        let sides_fit = desc
+        let mut threads = 1u64;
+        for (side, most) in desc
             .group_size
             .iter()
             .zip([widest.width, widest.height, widest.depth])
-            .all(|(side, most)| *side as usize <= most);
-        if !sides_fit {
-            return Err(BridgeError::InvalidDescription);
+        {
+            if *side == 0 || *side as usize > most {
+                return Err(BridgeError::InvalidDescription);
+            }
+            threads = threads.saturating_mul(u64::from(*side));
         }
         crate::autorelease::per_call(|| {
             self.publish_pipeline(|| {
@@ -492,9 +517,10 @@ impl BridgeDevice {
         &self,
         desc: &ComputePipelineDesc<'_>,
     ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, BridgeError> {
+        let library = self.sealed_library(&desc.kernel.artifact)?;
         let pipeline = MTL4ComputePipelineDescriptor::new();
         pipeline.setLabel(Some(&NSString::from_str(desc.label)));
-        let kernel = self.metal4_function(&desc.kernel)?;
+        let kernel = metal4_function(&library, desc.kernel.function);
         pipeline.setComputeFunctionDescriptor(Some(&**kernel));
         // P21: the permission of the indirect command buffers, always.
         pipeline.setSupportIndirectCommandBuffers(MTL4IndirectCommandBufferSupportState::Enabled);
@@ -507,9 +533,10 @@ impl BridgeDevice {
         &self,
         desc: &ComputePipelineDesc<'_>,
     ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, BridgeError> {
+        let library = self.sealed_library(&desc.kernel.artifact)?;
         let pipeline = MTLComputePipelineDescriptor::new();
         pipeline.setLabel(Some(&NSString::from_str(desc.label)));
-        let kernel = self.metal3_function(&desc.kernel)?;
+        let kernel = metal3_function(&library, desc.kernel.function)?;
         pipeline.setComputeFunction(Some(&*kernel));
         // P21: the permission of the indirect command buffers, always.
         pipeline.setSupportIndirectCommandBuffers(true);

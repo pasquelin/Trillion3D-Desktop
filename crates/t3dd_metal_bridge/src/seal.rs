@@ -28,6 +28,7 @@
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLDevice, MTLGPUFamily, MTLLibrary};
+use t3dd_base::{HEX_DIGITS_PER_BYTE, hex_digit_value};
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -39,23 +40,17 @@ pub const SIGNATURE_BYTES: usize = 64;
 const TABLE_VERSION: u32 = 1;
 
 /// Fixed (format): the bytes of a BLAKE3 hash.
-const HASH_BYTES: usize = 32;
+const HASH_BYTES: usize = t3dd_collections::CONTENT_HASH_BYTES;
 
 /// Fixed (format): the bytes of a count or of a length of the signed table: a word of 32 bits.
 const WORD_BYTES: usize = size_of::<u32>();
 
-/// Fixed (format): the bytes of an Ed25519 public key, written in hexadecimal in the build setting
-/// `gpu.shader.trust_key`: two digits a byte.
-const KEY_BYTES: usize = 32;
+/// Fixed (format): the bytes of an Ed25519 public key, written in lowercase hexadecimal in the
+/// build setting `gpu.shader.trust_key`: two digits a byte.
+const KEY_BYTES: usize = ed25519_compact::PublicKey::BYTES;
 
-/// Fixed (format): the radix of the digits of the key.
-const HEX_RADIX: u32 = 16;
-
-/// Fixed (format): the bits of one digit of the key.
+/// Fixed (format): the bits of one hexadecimal digit.
 const NIBBLE_BITS: u32 = 4;
-
-/// Fixed (format): the digits of one byte of the key.
-const DIGITS_PER_BYTE: usize = 2;
 
 /// The public key every package is verified under (`gpu.shader.trust_key`, a setting of build,
 /// P94): read from the variable when the crate is built, never at run time; absent or empty, no
@@ -157,7 +152,7 @@ impl NeedSet {
     }
 
     /// The bit of the capability named `name`: refused if the boundary does not know it.
-    fn of_name(name: &[u8]) -> Result<Self, BridgeError> {
+    pub(crate) fn of_name(name: &[u8]) -> Result<Self, BridgeError> {
         KNOWN_NEEDS
             .iter()
             .position(|need| need.name.as_bytes() == name)
@@ -213,11 +208,6 @@ impl VerifiedPackage {
         self.table_hash
     }
 
-    /// The capabilities the artifact of index `index` needs, if the package has it.
-    pub fn needs(&self, index: u32) -> Option<NeedSet> {
-        self.seal(index).map(|seal| seal.needs)
-    }
-
     fn seal(&self, index: u32) -> Option<&ArtifactSeal> {
         self.artifacts.get(usize::try_from(index).ok()?)
     }
@@ -243,15 +233,6 @@ impl VerifiedPackage {
                 .collect(),
         }
     }
-}
-
-/// The set of the capabilities named `names`, for the tests: refused for a name the boundary
-/// does not know.
-#[cfg(test)]
-pub(crate) fn needs_named(names: &[&str]) -> Result<NeedSet, BridgeError> {
-    names.iter().try_fold(NeedSet::default(), |set, name| {
-        NeedSet::of_name(name.as_bytes()).map(|bit| NeedSet(set.0 | bit.0))
-    })
 }
 
 /// An artifact of a verified package: its bytes, given from anywhere (a file, a download), the
@@ -281,13 +262,19 @@ impl<'t> TableReader<'t> {
         Ok(taken)
     }
 
+    /// The next `N` bytes, as an array: refused past the end of the table.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], BridgeError> {
+        let (taken, rest) = self
+            .0
+            .split_first_chunk::<N>()
+            .ok_or(BridgeError::ArtifactUnsealed)?;
+        self.0 = rest;
+        Ok(*taken)
+    }
+
     /// The next word of 32 bits, little-endian.
     fn word(&mut self) -> Result<u32, BridgeError> {
-        let bytes: [u8; WORD_BYTES] = self
-            .take(WORD_BYTES)?
-            .try_into()
-            .map_err(|_| BridgeError::ArtifactUnsealed)?;
-        Ok(u32::from_le_bytes(bytes))
+        self.array::<WORD_BYTES>().map(u32::from_le_bytes)
     }
 }
 
@@ -301,12 +288,12 @@ fn read_table(table: &[u8]) -> Result<Box<[ArtifactSeal]>, BridgeError> {
         return Err(BridgeError::ArtifactUnsealed);
     }
     let count = reader.word()?;
-    let mut artifacts = Vec::new();
+    // The count comes from the table: the room asked is capped by the artifacts its bytes can hold.
+    let fits = reader.0.len() / (HASH_BYTES + WORD_BYTES);
+    let mut artifacts =
+        Vec::with_capacity(usize::try_from(count).map_or(fits, |count| count.min(fits)));
     for _ in 0..count {
-        let hash: [u8; HASH_BYTES] = reader
-            .take(HASH_BYTES)?
-            .try_into()
-            .map_err(|_| BridgeError::ArtifactUnsealed)?;
+        let hash = reader.array::<HASH_BYTES>()?;
         let mut needs = NeedSet::default();
         for _ in 0..reader.word()? {
             let length =
@@ -321,20 +308,18 @@ fn read_table(table: &[u8]) -> Result<Box<[ArtifactSeal]>, BridgeError> {
     Ok(artifacts.into_boxed_slice())
 }
 
-/// The public key of the build (`gpu.shader.trust_key`), its 64 hexadecimal digits read; none when
-/// the variable was absent, empty or not a key, so that every package is refused.
+/// The public key of the build (`gpu.shader.trust_key`), its 64 lowercase hexadecimal digits read
+/// (the one text of the writer, `t3dd_base::write_hex`); none when the variable was absent, empty
+/// or not a key, so that every package is refused.
 fn trust_key() -> Option<ed25519_compact::PublicKey> {
     let text = TRUST_KEY?.as_bytes();
-    if text.len() != KEY_BYTES * DIGITS_PER_BYTE {
+    if text.len() != KEY_BYTES * HEX_DIGITS_PER_BYTE {
         return None;
     }
-    let digit = |byte: u8| char::from(byte).to_digit(HEX_RADIX);
     let mut key = [0; KEY_BYTES];
-    let (pairs, _) = text.as_chunks::<DIGITS_PER_BYTE>();
-    for (byte, [high, low]) in key.iter_mut().zip(pairs) {
-        let high = u8::try_from(digit(*high)?).ok()?;
-        let low = u8::try_from(digit(*low)?).ok()?;
-        *byte = (high << NIBBLE_BITS) | low;
+    let (pairs, _) = text.as_chunks::<HEX_DIGITS_PER_BYTE>();
+    for (byte, &[high, low]) in key.iter_mut().zip(pairs) {
+        *byte = (hex_digit_value(high)? << NIBBLE_BITS) | hex_digit_value(low)?;
     }
     Some(ed25519_compact::PublicKey::new(key))
 }

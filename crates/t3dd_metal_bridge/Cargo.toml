@@ -63,6 +63,9 @@ arc-swap = { workspace = true }
 # The table of the native objects, flat (docs/design/gpu.md amendment 26 line 4 (e)): its words
 # made at zero by the allocator, and its free ranks without a lock.
 t3dd_alloc = { path = "../t3dd_alloc" }
+# The lowercase hexadecimal digits of the key of the build (`gpu.shader.trust_key`), read as every
+# hexadecimal text of the engine is (docs/design/gpu.md §3.14).
+t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 # The rectangle of the plane of the frames of a window the buttons read and write (`Rect`),
 # written once for every crate (amendment 53).

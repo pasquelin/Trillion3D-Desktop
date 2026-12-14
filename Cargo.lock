@@ -3608,6 +3608,7 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "raw-window-handle",
  "t3dd_alloc",
+ "t3dd_base",
  "t3dd_collections",
  "t3dd_math",
  "t3dd_platform",

@@ -262,9 +262,9 @@ impl DrawStage {
         for (to, from) in slice
             .bytes()
             .iter_mut()
-            .zip(bytes.iter().chain([0; 64].iter()))
+            .zip(bytes.iter().copied().chain(core::iter::repeat(0)))
         {
-            to.write(*from);
+            to.write(from);
         }
         PushData {
             ring: self.ring.slot(),
@@ -334,6 +334,27 @@ impl DrawStage {
                 label: name,
             })
             .must()
+    }
+
+    /// A render pipeline of the function of vertices `entry` alone, writing red to a target of
+    /// [`COLOR`]: what the refusals of the seal are tried on.
+    fn vertex_only(&self, entry: ShaderEntry<'_>, label: &str) -> Result<NativeSlot, BridgeError> {
+        let colors = [ColorTargetState {
+            format: COLOR,
+            blend: None,
+            write_mask: WRITE_RED,
+        }];
+        self.device().create_render_pipeline(&RenderPipelineDesc {
+            vertex: entry,
+            fragment: None,
+            colors: &colors,
+            depth: None,
+            stencil: None,
+            samples: 1,
+            primitive: PrimitiveKind::Triangles,
+            push_bytes: TRIANGLE_PUSH,
+            label,
+        })
     }
 
     /// The compute pipeline of the kernel `function` of `write_args.slang`, one thread a group.
@@ -535,11 +556,6 @@ fn bytes_outside_their_seal_are_refused() {
         let middle = changed.len() / 2;
         changed[middle] ^= 1;
         let index = shaders.package.index_of(&shaders.triangle).must();
-        let colors = [ColorTargetState {
-            format: COLOR,
-            blend: None,
-            write_mask: WRITE_RED,
-        }];
         let with = |bytes: &[u8], index: u32| {
             let entry = ShaderEntry {
                 artifact: SealedArtifact {
@@ -549,17 +565,7 @@ fn bytes_outside_their_seal_are_refused() {
                 },
                 function: "triangle_vertex",
             };
-            stage.device().create_render_pipeline(&RenderPipelineDesc {
-                vertex: entry,
-                fragment: None,
-                colors: &colors,
-                depth: None,
-                stencil: None,
-                samples: 1,
-                primitive: PrimitiveKind::Triangles,
-                push_bytes: TRIANGLE_PUSH,
-                label: "changed",
-            })
+            stage.vertex_only(entry, "changed")
         };
         assert_eq!(
             with(&changed, index).err(),
@@ -624,32 +630,18 @@ fn forged_table_is_refused() {
 fn artifact_needing_what_the_device_lacks_is_refused() {
     for stage in stages() {
         let bytes = &stage.shaders.triangle;
-        let needs = crate::seal::needs_named(&["dxr"]).must();
+        let needs = crate::seal::NeedSet::of_name(b"dxr").must();
         let hash = *blake3::hash(bytes).as_bytes();
         let package = VerifiedPackage::for_tests(&[(hash, needs)]);
-        let colors = [ColorTargetState {
-            format: COLOR,
-            blend: None,
-            write_mask: WRITE_RED,
-        }];
-        let made = stage.device().create_render_pipeline(&RenderPipelineDesc {
-            vertex: ShaderEntry {
-                artifact: SealedArtifact {
-                    bytes,
-                    package: &package,
-                    index: 0,
-                },
-                function: "triangle_vertex",
+        let entry = ShaderEntry {
+            artifact: SealedArtifact {
+                bytes,
+                package: &package,
+                index: 0,
             },
-            fragment: None,
-            colors: &colors,
-            depth: None,
-            stencil: None,
-            samples: 1,
-            primitive: PrimitiveKind::Triangles,
-            push_bytes: TRIANGLE_PUSH,
-            label: "needs",
-        });
+            function: "triangle_vertex",
+        };
+        let made = stage.vertex_only(entry, "needs");
         let Err(BridgeError::ArtifactNeedsUnsupported { artifact, missing }) = made else {
             panic!("{:?}: {made:?}", stage.api);
         };
