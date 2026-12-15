@@ -6,31 +6,30 @@
 pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 
 /// Declares the table of a closed choice, an enumeration of variants without fields whose first
-/// variant is numbered 0: `ALL`, every variant in the order it is written, and `rank`, the place
-/// of a variant in `ALL`, which is also its number. With the word `read` after the variants, it
-/// also writes `from_rank`, the variant of a rank, for a type whose rank is read back (from a
-/// setting, a reflected value or a word). With the word `byte` after them (`read byte`, or
-/// `byte` alone for a type whose byte is never read back), it writes `byte`, the rank as a byte,
-/// and with `read` `from_byte`, the variant of a byte: the one conversion of a rank to the byte
-/// an atomic or a packed word holds, and back. With the word `word` (`read word`, `read byte
-/// word`, or `word` alone), it writes `word`, the rank as a number of 32 bits, and with `read`
-/// `from_word`, the variant of such a number: the same passage for a choice held in a word of 32
-/// bits (an atomic, a word of a tape of commands). With the word `wide`, it writes `wide_word`,
-/// the rank as a number of 64 bits, and with `read` `from_wide_word`, the variant of such a
-/// number: the same passage for a choice held in a word of 64 bits (a record of a ring, the
-/// words of an event, a board). The widths come after `read`, in any order (`read byte word
-/// wide`). What is stored of a choice is its rank,
-/// written by `rank` (or `byte`, `word`, `wide_word`) and read back by `from_rank` (or
-/// `from_byte`, `from_word`, `from_wide_word`): one numbering, never the number of a variant on
-/// one side and its place in a table on the other. `pub(crate)` before the type keeps the table inside its crate, for a type
-/// nothing outside it reads by its rank; with `read word pub` after its variants, all but
-/// `from_word`, public, for a choice another crate reads from a word without ever naming it by
-/// its rank. `#[derive(SettingChoice)]` gives a choice of
-/// a crate that sees the settings the same table when it is asked for it, by
-/// `#[setting_choice(table)]` or `#[setting_choice(table, read)]`, with its byte by the word
-/// `byte` and its word of 64 bits by the word `wide` (`wide_word`, and `from_wide_word` with
-/// `read`), kept inside its crate by the word `crate` (`#[setting_choice(table, read, byte, wide,
-/// crate)]`): the derivation has this macro write the table.
+/// variant is numbered 0: `ALL`, every variant in the order it is written, and `rank`, the place of
+/// a variant in `ALL`, which is also its number. With the word `read` after the variants, it also
+/// writes `from_rank`, the variant of a rank, for a type whose rank is read back (from a setting, a
+/// reflected value or a word). With the word `byte` after them (`read byte`, or `byte` alone for a
+/// type whose byte is never read back), it writes `byte`, the rank as a byte, and with `read`
+/// `from_byte`, the variant of a byte: the one conversion of a rank to the byte an atomic or a
+/// packed word holds, and back. With the word `word` (`read word`, `read byte word`, or `word`
+/// alone), it writes `word`, the rank as a number of 32 bits, and with `read` `from_word`, the
+/// variant of such a number: the same passage for a choice held in a word of 32 bits (an atomic, a
+/// word of a tape of commands). With the word `wide`, it writes `wide_word`, the rank as a number
+/// of 64 bits, and with `read` `from_wide_word`, the variant of such a number: the same passage for
+/// a choice held in a word of 64 bits (a record of a ring, the words of an event, a board). The
+/// widths come after `read`, in any order (`read byte word wide`). What is stored of a choice is
+/// its rank, written by `rank` (or `byte`, `word`, `wide_word`) and read back by `from_rank` (or
+/// `from_byte`, `from_word`, `from_wide_word`): one numbering, never the number of a variant on one
+/// side and its place in a table on the other. `pub(crate)` before the type keeps the table inside
+/// its crate, for a type nothing outside it reads by its rank; with `read word pub` after its
+/// variants, all but `from_word`, public, for a choice another crate reads from a word without ever
+/// naming it by its rank. `#[derive(SettingChoice)]` gives a choice of a crate that sees the
+/// settings the same table when it is asked for it, by `#[setting_choice(table)]` or
+/// `#[setting_choice(table, read)]`, with its byte by the word `byte` and its word of 64 bits by
+/// the word `wide` (`wide_word`, and `from_wide_word` with `read`), kept inside its crate by the
+/// word `crate` (`#[setting_choice(table, read, byte, wide, crate)]`): the derivation has this
+/// macro write the table.
 ///
 /// For a choice whose texts another crate gives (the reflection of a choice of a crate that does
 /// not see it), the enumeration itself is written inside the macro, followed by `read docs` (or

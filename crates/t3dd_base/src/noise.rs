@@ -10,6 +10,12 @@
 //! the rule compares are read here too, by the interpolation of the benches. It holds as well
 //! the one conversion of a whole number to a real of the engine (`real`).
 
+// The saturated narrowings live with the exact ones, in `crate::integer`, and are reached as
+// `t3dd_base::saturated_u32`. This former path stays only for the files another session holds
+// (`t3dd_command/src/{boundary,commands}.rs`, `t3dd_editor/src/{app,command}.rs`): it goes when
+// they take the path of the foundation. A path, not a second writing; `real` reads it too.
+pub use crate::integer::{saturated_u32, saturated_u32_of};
+
 /// Setting default (task.noise.iqrs): a gap is read only past this many times the larger
 /// interquartile range of the two (DEC-103).
 pub const NOISE_IQRS: f64 = 2.0;
@@ -88,47 +94,6 @@ fn gap_by(rule: &NoiseRule, first: (f64, f64), second: (f64, f64), clock_gap: Op
         Gap::SecondLower
     }
 }
-
-/// Writes the saturated narrowing of a whole number to a `u32` for one source width: the one
-/// writing of "compared in the wider width, then converted", `u32::MAX` past what a `u32` holds,
-/// never a conversion that truncates in silence. A constant function, which `TryFrom` is not yet
-/// (its constant form is unstable in the standard library), so that a constant takes it too.
-/// `$from` is at least as wide as `u32` on every target: the bound is compared in it.
-macro_rules! saturated_narrowing {
-    ($(#[$doc:meta])* $name:ident, $from:ty) => {
-        $(#[$doc])*
-        #[must_use]
-        #[inline]
-        pub const fn $name(value: $from) -> u32 {
-            // Widening cast: exact; compared in the wider width first.
-            if value > u32::MAX as $from {
-                u32::MAX
-            } else {
-                // Checked above: the cast is exact.
-                value as u32
-            }
-        }
-    };
-}
-
-saturated_narrowing!(
-    /// A count (a length, a rank) as a `u32`, `u32::MAX` past what a `u32` holds.
-    saturated_u32,
-    usize
-);
-saturated_narrowing!(
-    /// A wide value as a `u32`, `u32::MAX` past what a `u32` holds: the same rule as
-    /// [`saturated_u32`], for a value held on 64 bits.
-    saturated_u32_of,
-    u64
-);
-saturated_narrowing!(
-    /// A very wide value (a count of milliseconds or of microseconds of a duration) as a `u32`,
-    /// `u32::MAX` past what a `u32` holds: the same rule as [`saturated_u32`], for a value held
-    /// on 128 bits.
-    saturated_u32_of_u128,
-    u128
-);
 
 /// A whole count as a real: exact up to 2⁵³, rounded to the nearest real beyond (a real
 /// holds 53 bits of a number); no conversion that truncates in silence.
@@ -217,19 +182,6 @@ pub fn median_and_range(sorted: &[u64]) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A count is kept up to what a `u32` holds and saturates past it, in each source width, in a
-    /// constant too.
-    #[test]
-    fn a_count_saturates_at_the_most_a_u32_holds() {
-        const IN_A_CONSTANT: u32 = saturated_u32_of(u64::MAX);
-        assert_eq!(IN_A_CONSTANT, u32::MAX);
-        assert_eq!(saturated_u32(7), 7);
-        assert_eq!(saturated_u32_of(u64::from(u32::MAX)), u32::MAX);
-        assert_eq!(saturated_u32_of(u64::from(u32::MAX) + 1), u32::MAX);
-        assert_eq!(saturated_u32_of_u128(9), 9);
-        assert_eq!(saturated_u32_of_u128(u128::from(u32::MAX) + 1), u32::MAX);
-    }
 
     /// Rounded up after the tolerance of the rounding down: a product a hair above a whole
     /// number gives that number; a part of a nanosecond or more above gives the next one.

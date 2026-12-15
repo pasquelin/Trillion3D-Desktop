@@ -330,7 +330,7 @@ impl<'a> ArgWriter<'a> {
             KindsWord::Log(word) => **word &= kept,
             // The kinds of a message and its dropped bit are its low
             // `MESSAGE_ARGS_SLOTS * KIND_BITS + 1` bits, within 32 (checked at compile time).
-            KindsWord::Message(word) => **word &= crate::noise::saturated_u32_of(kept),
+            KindsWord::Message(word) => **word &= crate::integer::saturated_u32_of(kept),
         }
         self.slots[first_slot * SLOT_BYTES..].fill(0);
         self.next = first_slot;

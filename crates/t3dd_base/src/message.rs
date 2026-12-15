@@ -24,11 +24,11 @@ pub const CODE_SEPARATOR: &str = ": ";
 ///
 /// # Errors
 ///
-/// What the formatter refuses.
+/// What the writer refuses.
 #[inline]
-pub fn write_code_head(f: &mut fmt::Formatter<'_>, code: ErrorCode) -> fmt::Result {
-    f.write_str(code.as_str())?;
-    f.write_str(CODE_SEPARATOR)
+pub fn write_code_head(out: &mut dyn fmt::Write, code: ErrorCode) -> fmt::Result {
+    out.write_str(code.as_str())?;
+    out.write_str(CODE_SEPARATOR)
 }
 
 /// The template of a message: a `static`, made by `message!`. Its text names each value by
