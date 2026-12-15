@@ -78,18 +78,15 @@ impl DisplayInfo {
         let nominal = self
             .nominal
             .map(|rate| f64::from(rate.num()) / f64::from(rate.den()));
-        let top = self
-            .variable_range
-            .and_then(|(least, _)| (least.0 > 0).then(|| NS_PER_SECOND / least.0 as f64));
+        let top = self.variable_range.and_then(|(least, _)| {
+            (least.0 > 0).then(|| t3dd_base::NS_PER_SECOND as f64 / least.0 as f64)
+        });
         match (nominal, top) {
             (Some(nominal), Some(top)) => Some(nominal.max(top)),
             (one, other) => one.or(other),
         }
     }
 }
-
-/// Fixed (math): the nanoseconds of a second, as a real number.
-const NS_PER_SECOND: f64 = 1e9;
 
 /// What a realisation writes the displays into: reserved when the module starts, at
 /// `window.display.max` displays; a display past them is counted, not written.
@@ -204,13 +201,12 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
             Some(_) => {}
         }
     }
-    out.removed = u32::try_from(
+    out.removed = t3dd_base::saturated_u32(
         before
             .iter()
             .filter(|kept| !after.iter().any(|display| display.key == kept.key))
             .count(),
-    )
-    .unwrap_or(u32::MAX);
+    );
     out.tells_lines = out.tells_lines || out.added > 0 || out.removed > 0;
     out
 }
@@ -412,10 +408,8 @@ impl DisplayBoard {
             cell.peak_nits
                 .store(bits_of(display.hdr.peak_nits), Ordering::Relaxed);
         }
-        copy.count.store(
-            u32::try_from(written).unwrap_or(u32::MAX),
-            Ordering::Relaxed,
-        );
+        copy.count
+            .store(t3dd_base::saturated_u32(written), Ordering::Relaxed);
         copy.seq
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
         // The cast is exact: `next` is 0 or 1.

@@ -3,9 +3,10 @@
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use t3dd_base::TrackId;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_tasks::DedicatedSpec;
 
 use super::ServedBy;
@@ -101,10 +102,7 @@ impl RunningHost {
             }),
         );
         match started {
-            Ok(thread) => threads
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(thread),
+            Ok(thread) => threads.locked().push(thread),
             Err(refused) => end.end(Err(std::io::Error::other(refused.to_string()))),
         }
         service_loop.run_until(&|_| end.outcome.get().is_some());

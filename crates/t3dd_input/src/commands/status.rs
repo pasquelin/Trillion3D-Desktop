@@ -15,6 +15,7 @@ use crate::inject::InjectionPort;
 use crate::producer::ProducerKind;
 use crate::record::InputKind;
 use crate::ring::InputShared;
+use crate::settings::OsTimestamp;
 
 /// The name of the state of the module, as its installation registers it: its stable name.
 pub(crate) const STATE_RESOURCE: &str = <InputState as Resource>::DECL.desc.stable_name;
@@ -45,7 +46,7 @@ pub(crate) struct InputState {
 
 /// The resources of the module `input`, for the registry of the types of its world: its state.
 pub(crate) static INPUT_RESOURCES: ResourceSet = ResourceSet {
-    module: "input",
+    module: crate::MODULE_NAME.0,
     resources: &[InputState::DECL],
     events: &[],
 };
@@ -190,16 +191,31 @@ pub(crate) struct StateList {
 /// the acceptance of the call, or the `at_ns` it gives.
 const COMMAND_TIME: &str = "command";
 
-/// Fixed (format): the name of each producer, as the commands write it: `platform-<n>` for
-/// the producer `n` of the kit of a console.
+/// Fixed (format): the name of the producer of the handlers of GameController, and of the path
+/// it reads by, as `input.status` writes them: one name for the two.
+const GAME_CONTROLLER: &str = "game_controller";
+/// Fixed (format): the name of the producer of the gamepads.
+const PADS: &str = "pads";
+/// Fixed (format): the name of the producer of the raw input.
+const RAW: &str = "raw";
+/// Fixed (format): the name of the injection by command, its producer and its path: one name for
+/// the two.
+pub(crate) const INJECTION: &str = "injection";
+/// Fixed (format): the start of the name of the producer `n` of the kit of a console,
+/// `platform-<n>`.
+pub(crate) const PLATFORM_PREFIX: &str = "platform-";
+
+/// The name of each producer, as the commands write it: the window producer is named after the
+/// module of the windows that lends its ring; `platform-<n>` for the producer `n` of the kit of a
+/// console.
 fn producer_name(kind: ProducerKind) -> String {
     match kind {
-        ProducerKind::Window => "window".to_owned(),
-        ProducerKind::GameController => "game_controller".to_owned(),
-        ProducerKind::Pads => "pads".to_owned(),
-        ProducerKind::Raw => "raw".to_owned(),
-        ProducerKind::Injection => "injection".to_owned(),
-        ProducerKind::Platform(n) => format!("platform-{n}"),
+        ProducerKind::Window => t3dd_module::MAIN_THREAD_MODULE.0.to_owned(),
+        ProducerKind::GameController => GAME_CONTROLLER.to_owned(),
+        ProducerKind::Pads => PADS.to_owned(),
+        ProducerKind::Raw => RAW.to_owned(),
+        ProducerKind::Injection => INJECTION.to_owned(),
+        ProducerKind::Platform(n) => format!("{PLATFORM_PREFIX}{n}"),
     }
 }
 
@@ -223,8 +239,8 @@ fn path_name(path: InputPath) -> Option<&'static str> {
         InputPath::Gilrs => Some("gilrs"),
         InputPath::XInput => Some("xinput"),
         InputPath::GameInput => Some("game_input"),
-        InputPath::GameController => Some("game_controller"),
-        InputPath::Injection => Some("injection"),
+        InputPath::GameController => Some(GAME_CONTROLLER),
+        InputPath::Injection => Some(INJECTION),
         InputPath::Platform => None,
     }
 }
@@ -254,6 +270,12 @@ pub(crate) fn kind_name(kind: InputKind) -> &'static str {
     }
 }
 
+/// The word of the source of the time of the records, as `input.os_timestamp` takes it: the name
+/// the reflection publishes for the choice.
+pub(crate) const fn time_source_word(choice: OsTimestamp) -> &'static str {
+    <OsTimestamp as t3dd_reflect::Reflected>::TYPE_DESC.variants[choice.rank()].name
+}
+
 /// The identifier of `id`, as the commands write it.
 pub(crate) fn id_text(id: AttachedDevice) -> String {
     id.raw().to_string()
@@ -263,11 +285,11 @@ impl InputState {
     /// What `input.status` answers.
     pub(crate) fn status(&self) -> InputStatus {
         // `input.os_timestamp`, read where the producers read it.
-        let time_source = if self.shared.stamps.uses_system() {
-            "auto"
+        let time_source = time_source_word(if self.shared.stamps.uses_system() {
+            OsTimestamp::Auto
         } else {
-            "reception"
-        };
+            OsTimestamp::Reception
+        });
         // At most one producer per number of a byte: the counts are kept for no more.
         let producers = (0..=u8::MAX)
             .take(self.shared.producer_count())
@@ -370,8 +392,26 @@ impl InputState {
 
 #[cfg(test)]
 mod tests {
-    use super::path_name;
+    use super::{OsTimestamp, ProducerKind, path_name, producer_name, time_source_word};
     use crate::devices::InputPath;
+
+    #[test]
+    fn every_producer_has_its_visible_name() {
+        // The names `input.status` shows, pinned here: a change of one is a change of the answer.
+        let named = [
+            (ProducerKind::Window, "window"),
+            (ProducerKind::GameController, "game_controller"),
+            (ProducerKind::Pads, "pads"),
+            (ProducerKind::Raw, "raw"),
+            (ProducerKind::Injection, "injection"),
+            (ProducerKind::Platform(3), "platform-3"),
+        ];
+        for (kind, name) in named {
+            assert_eq!(producer_name(kind), name);
+        }
+        assert_eq!(time_source_word(OsTimestamp::Auto), "auto");
+        assert_eq!(time_source_word(OsTimestamp::Reception), "reception");
+    }
 
     #[test]
     fn every_path_of_the_engine_has_its_name() {

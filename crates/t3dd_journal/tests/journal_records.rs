@@ -6,9 +6,10 @@
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 use t3dd_base::{ArgValue, HasErrorCode, ModuleName, RawHandle, TickIndex};
 use t3dd_journal::test_support::settle;
@@ -117,6 +118,64 @@ fn records_are_read_back_in_order_with_their_values() {
     assert!(seen.records.iter().all(|seen| seen.thread != 0));
     assert_eq!(seen.records[3].level, JournalLevel::Error);
     assert_eq!(seen.records[0].channel, Some("test.records.order"));
+}
+
+t3dd_base::error_code!(
+    /// The code the test of the form with a code writes under.
+    CAME_LATE = "test.came_late"
+);
+
+#[test]
+fn a_record_under_a_code_reads_as_its_text_written_whole() {
+    journal!(
+        warn,
+        "test.records.coded",
+        code = CAME_LATE,
+        "{} files late",
+        2_u32
+    );
+    journal!(
+        warn,
+        "test.records.coded",
+        "test.came_late: {} files late",
+        2_u32
+    );
+    settle();
+    let seen = read_channel("test.records.coded");
+    let messages: Vec<&str> = seen
+        .records
+        .iter()
+        .map(|seen| seen.message.as_str())
+        .collect();
+    assert_eq!(messages, ["test.came_late: 2 files late"; 2]);
+}
+
+/// The name the test of the form with a line name writes its line under: no declared code.
+const LINE_NAME: &str = "test.came_early";
+
+#[test]
+fn a_record_under_a_line_name_reads_as_its_text_written_whole() {
+    journal!(
+        warn,
+        "test.records.lined",
+        line = LINE_NAME,
+        "{} files early",
+        3_u32
+    );
+    journal!(
+        warn,
+        "test.records.lined",
+        "test.came_early: {} files early",
+        3_u32
+    );
+    settle();
+    let seen = read_channel("test.records.lined");
+    let messages: Vec<&str> = seen
+        .records
+        .iter()
+        .map(|seen| seen.message.as_str())
+        .collect();
+    assert_eq!(messages, ["test.came_early: 3 files early"; 2]);
 }
 
 #[test]
@@ -426,7 +485,7 @@ static FILE_TURN: Mutex<()> = Mutex::new(());
 /// moved it had the file open. Nothing waits for a guessed delay.
 #[test]
 fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
-    let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = FILE_TURN.locked();
     let folder = t3dd_base::test_support::TestFolder::new("t3dd-journal-test");
     let path = folder.path().join("journal.log");
     set_journal_file(Some(&path));
@@ -461,7 +520,7 @@ fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
 /// asked for in the browser, which has no file system, is refused too.
 #[test]
 fn a_file_that_cannot_be_opened_is_said_in_the_journal() {
-    let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = FILE_TURN.locked();
     let folder = t3dd_base::test_support::TestFolder::new("t3dd-journal-test-missing");
     let missing = folder.path().join("missing");
     let path = missing.join("journal.log");

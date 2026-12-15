@@ -355,8 +355,8 @@ impl UploadRing {
     /// The native slot of `word`, on the device of the ring.
     fn slot_of(&self, word: u64) -> NativeSlot {
         NativeSlot::new(
-            t3dd_base::noise::saturated_u32_of(word >> GENERATION_BITS),
-            t3dd_base::noise::saturated_u32_of(word & GENERATION_MASK),
+            t3dd_base::saturated_u32_of(word >> GENERATION_BITS),
+            t3dd_base::saturated_u32_of(word & GENERATION_MASK),
             self.device,
         )
     }
@@ -458,7 +458,7 @@ impl UploadRing {
 
     /// Its background regions, after those of the images (`gpu.upload.background_regions`).
     pub fn background_regions(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.regions.len()).saturating_sub(self.images)
+        t3dd_base::saturated_u32(self.regions.len()).saturating_sub(self.images)
     }
 
     /// The bytes of a region of the current buffer.
@@ -540,7 +540,7 @@ impl UploadRing {
     /// The background regions ready to be leased now: `upload.background_ready` of
     /// `gpu.memory.status`.
     pub fn background_ready(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.ready.len())
+        t3dd_base::saturated_u32(self.ready.len())
     }
 
     /// The leases refused since the opening because no background region was ready
@@ -844,7 +844,11 @@ impl GpuDevice {
                     journal!(
                         warn,
                         GPU_CHANNEL,
-                        "the upload ring did not grow to regions of {} bytes: under the critical threshold of the budget ({} bytes), regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (gpu.upload_full)",
+                        t3dd_base::joined_text!(
+                            "the upload ring did not grow to regions of {} bytes: under the critical threshold of the budget ({} bytes), regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (",
+                            crate::model::error::codes::UPLOAD_FULL.as_str(),
+                            ")"
+                        ),
                         wanted,
                         self.memory_status().budget_bytes,
                         permitted,
@@ -1231,7 +1235,10 @@ impl GpuDevice {
         if regions == 0 {
             return Err(GpuError::PathBlocked {
                 capability: "background_upload",
-                reason: "gpu.upload.background_regions is 0",
+                reason: t3dd_base::joined_text!(
+                    crate::GpuUploadSettings::BACKGROUND_REGIONS_NAME,
+                    " is 0"
+                ),
             });
         }
         let Some(region) = ring.ready.pop() else {

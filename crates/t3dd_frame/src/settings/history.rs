@@ -11,12 +11,12 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingSetDecl, Settings, SettingsBuilder, SettingsError};
 
 use super::{
-    FrameCadenceSettings, FrameClockSourceSettings, FrameFamilyBudgets, FrameFamilySettings,
-    FrameIdleSettings, FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings,
-    FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings,
-    FramePublishSettings, FrameReloadSettings, FrameServiceSettings, FrameSimSettings,
-    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
-    OutputBoardSettings,
+    FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings, FrameConsumerSettings,
+    FrameFamilyBudgets, FrameFamilySettings, FrameIdleSettings, FrameInterpolationSettings,
+    FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings, FramePacingSettings,
+    FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings, FrameReloadSettings,
+    FrameServiceSettings, FrameSimSettings, FrameTimeSettings, FrameTracksSettings,
+    FrameVariableStepSettings, FrameWaitSettings, OutputBoardSettings,
 };
 use crate::step::FRAME_MODULE;
 
@@ -52,6 +52,8 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameInterpolationBlendSettings::DECL,
     FrameCadenceSettings::DECL,
     FrameWaitHelperSettings::DECL,
+    FrameConsumerSettings::DECL,
+    FrameChannelSettings::DECL,
 ];
 
 /// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing
@@ -82,7 +84,7 @@ fn steps_for_span(span_ms: u32, rate: Rate, bounds: core::ops::RangeInclusive<u3
     // One more when the remainder is half the divisor or more: the nearest, a half up.
     let rest = product % per;
     let steps = product / per + u64::from(rest >= per - rest);
-    t3dd_base::noise::saturated_u32_of(steps).clamp(*bounds.start(), *bounds.end())
+    t3dd_base::saturated_u32_of(steps).clamp(*bounds.start(), *bounds.end())
 }
 
 /// The settings `frame.interpolation.blend_*`: the blend of the instants an output stage

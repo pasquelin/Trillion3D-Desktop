@@ -15,6 +15,8 @@
 //! - `dev.math_api.check` and `dev.math_usage.measure` read the maths crate and its users.
 //! - `dev.shipped_build.check` proves that no shipped program holds a test or an aid of the
 //!   tests, the test pattern excepted.
+//! - `dev.test_shaders.generate` compiles the test shaders and signs their table with the key of
+//!   development of the machine, for the tests of drawing.
 //! - `dev.check.run` runs the steps of `tools/check.sh`; `dev.ignored_test.run` runs one
 //!   ignored test alone; `dev.crate_skeleton.create` makes the crates of the table not made
 //!   yet.
@@ -45,6 +47,7 @@ mod rust_text;
 mod settings;
 mod settings_coverage;
 mod shipped_build;
+mod test_shaders;
 #[cfg(test)]
 mod test_support;
 mod workspace;
@@ -53,7 +56,7 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use crate::error::EXIT_USAGE;
+use t3dd_base::exit_status;
 
 fn main() -> ExitCode {
     let mut arguments = Vec::new();
@@ -68,7 +71,7 @@ fn main() -> ExitCode {
                     argument.display()
                 )
                 .is_ok();
-                return ExitCode::from(EXIT_USAGE);
+                return ExitCode::from(exit_status::USAGE);
             }
         }
     }

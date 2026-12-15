@@ -3,13 +3,13 @@
 //! read twice, a key out of its place and a value of the wrong form are refused here, at the
 //! attribute.
 
-use proc_macro2::{Span, TokenTree};
+use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, Ident, Lit, LitInt, LitStr, Path, Token, token};
+use syn::{Attribute, Ident, LitInt, LitStr, Path, Token};
 
-/// A word of an attribute, and the value it names.
-pub(crate) type Words<T> = &'static [(&'static str, T)];
+pub(crate) use t3dd_macro_support::{Words, word_named, word_of};
+use t3dd_macro_support::{doc_line, flag_at, pass_over, set_once, word_value};
 
 /// The class of effect of a command (`docs/design/commandes.md` §3.4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -148,17 +148,66 @@ pub(crate) struct At<T> {
     pub(crate) span: Span,
 }
 
+impl<T> From<(T, Span)> for At<T> {
+    /// A word read by `word_value`, with where it is written.
+    fn from((value, span): (T, Span)) -> Self {
+        Self { value, span }
+    }
+}
+
 /// An example call: its arguments in JSON, and its result when it is deterministic.
 pub(crate) struct ExampleAttr {
     pub(crate) args: LitStr,
     pub(crate) result: Option<LitStr>,
 }
 
+/// How a set names its module, or a topic its name: the name written, or the path of the
+/// constant that declares it (`module = crate::MODULE_NAME`, a `ModuleName`; `name =
+/// crate::TOPIC`, a `&str`), so that the name is written once.
+pub(crate) enum NameAttr {
+    Text(LitStr),
+    Declared(Path),
+}
+
+impl NameAttr {
+    /// Where the name is written, for a refusal.
+    pub(crate) fn span(&self) -> Span {
+        match self {
+            Self::Text(text) => text.span(),
+            Self::Declared(path) => path.span(),
+        }
+    }
+}
+
+/// Reads `= "<name>"` or `= <path>`; any other value is refused by `form`.
+fn name_value(meta: &ParseNestedMeta, form: &str) -> syn::Result<NameAttr> {
+    let value = meta.value()?;
+    if value.peek(LitStr) {
+        Ok(NameAttr::Text(value.parse()?))
+    } else if let Ok(path) = value.parse::<Path>() {
+        Ok(NameAttr::Declared(path))
+    } else {
+        Err(meta.error(form))
+    }
+}
+
+/// The refusal of a value of `module` that is neither a text nor a path.
+const MODULE_FORM: &str = "`module` takes the name of the module or the path of its constant: \
+                           write `module = \"<name>\"` or `module = <path of its ModuleName>`";
+
+/// The refusal of a key a topic does not take, or of a name neither a text nor a path.
+const TOPIC_FORM: &str = "a topic takes `name = \"<domain>.<event>\"` or `name = <path of the \
+                          constant of its name>`";
+
+/// The refusal of a key a set does not take.
+const SET_FORM: &str = "a set takes `module = \"<name>\"` or `module = <path of its ModuleName>`, \
+                        or nothing for the foundation and the tool";
+
 /// What the attributes of a set say.
 #[derive(Default)]
 pub(crate) struct SetAttrs {
     /// The module whose commands these are; none for the foundation and the tool.
-    pub(crate) module: Option<LitStr>,
+    pub(crate) module: Option<NameAttr>,
 }
 
 /// What the attribute of a command says.
@@ -244,55 +293,7 @@ fn ending_value(meta: &ParseNestedMeta) -> syn::Result<EndingAttr> {
 /// What the attribute of a topic says.
 #[derive(Default)]
 pub(crate) struct TopicAttrs {
-    pub(crate) name: Option<LitStr>,
-}
-
-/// The word of `value` among `words`.
-pub(crate) fn word_of<T: Copy + PartialEq>(words: Words<T>, value: T) -> &'static str {
-    words
-        .iter()
-        .find(|(_, known)| *known == value)
-        .map_or("", |(word, _)| word)
-}
-
-/// The value the word `text` names among `words`.
-pub(crate) fn word_named<T: Copy>(words: Words<T>, text: &str) -> Option<T> {
-    words
-        .iter()
-        .find(|(word, _)| *word == text)
-        .map(|(_, value)| *value)
-}
-
-/// Sets `slot` once; a second time is refused.
-fn set_once<T>(slot: &mut Option<T>, value: T, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if slot.is_some() {
-        return Err(meta.error("this key is given twice"));
-    }
-    *slot = Some(value);
-    Ok(())
-}
-
-/// Sets a flag once, where it is written; a second time is refused.
-fn set_flag(slot: &mut Option<Span>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if !meta.input.is_empty() && !meta.input.peek(Token![,]) {
-        return Err(meta.error("this key is a flag: written alone, without a value"));
-    }
-    set_once(slot, meta.path.span(), meta)
-}
-
-/// Reads `= <word>` among `words`; refused with the list `expected` otherwise.
-fn word_value<T: Copy>(
-    meta: &ParseNestedMeta,
-    words: Words<T>,
-    expected: &str,
-) -> syn::Result<At<T>> {
-    let ident: Ident = meta.value()?.parse()?;
-    word_named(words, &ident.to_string())
-        .map(|value| At {
-            value,
-            span: ident.span(),
-        })
-        .ok_or_else(|| syn::Error::new(ident.span(), format!("this is {expected}")))
+    pub(crate) name: Option<NameAttr>,
 }
 
 /// Reads `= "…"`.
@@ -432,11 +433,10 @@ impl SetAttrs {
         let mut read = Self::default();
         let parser = syn::meta::parser(|meta| {
             if meta.path.is_ident("module") {
-                set_once(&mut read.module, text_value(&meta)?, &meta)
+                let module = name_value(&meta, MODULE_FORM)?;
+                set_once(&mut read.module, module, &meta)
             } else {
-                Err(meta.error(
-                    "a set takes `module = \"<name>\"`, or nothing for the foundation and the tool",
-                ))
+                Err(meta.error(SET_FORM))
             }
         });
         syn::parse::Parser::parse2(parser, arguments)?;
@@ -463,33 +463,20 @@ impl CommandAttrs {
         } else if path.is_ident("title") {
             set_once(&mut self.title, text_value(meta)?, meta)
         } else if path.is_ident("effect") {
-            let effect = word_value(
-                meta,
-                EffectWord::WORDS,
-                "a class of effect: `observe`, `control`, `edit`, `persist`, `destroy` or \
-                 `external`",
-            )?;
-            set_once(&mut self.effect, effect, meta)
+            let effect = word_value(meta, EffectWord::WORDS, "a class of effect")?;
+            set_once(&mut self.effect, effect.into(), meta)
         } else if path.is_ident("phase") {
-            let phase = word_value(
-                meta,
-                PhaseWord::WORDS,
-                "a phase: `immediate`, `frame_boundary` or `background`",
-            )?;
-            set_once(&mut self.phase, phase, meta)
+            let phase = word_value(meta, PhaseWord::WORDS, "a phase")?;
+            set_once(&mut self.phase, phase.into(), meta)
         } else if path.is_ident("scope") {
-            let scope = word_value(meta, ScopeWord::WORDS, "a scope: `track` or `global`")?;
-            set_once(&mut self.scope, scope, meta)
+            let scope = word_value(meta, ScopeWord::WORDS, "a scope")?;
+            set_once(&mut self.scope, scope.into(), meta)
         } else if path.is_ident("undo") {
-            let undo = word_value(
-                meta,
-                UndoWord::WORDS,
-                "a way of undoing: `none`, `step` or `recoverable`",
-            )?;
-            set_once(&mut self.undo, undo, meta)
+            let undo = word_value(meta, UndoWord::WORDS, "a way of undoing")?;
+            set_once(&mut self.undo, undo.into(), meta)
         } else if path.is_ident("play") {
-            let play = word_value(meta, PlayWord::WORDS, "`none` or `input`")?;
-            set_once(&mut self.play, play, meta)
+            let play = word_value(meta, PlayWord::WORDS, "")?;
+            set_once(&mut self.play, play.into(), meta)
         } else if path.is_ident("rate") {
             set_once(&mut self.rate, rate_value(meta)?, meta)
         } else if path.is_ident("errors") {
@@ -514,38 +501,26 @@ impl CommandAttrs {
         } else if path.is_ident("requires") {
             set_once(&mut self.requires, words_list(meta)?, meta)
         } else if path.is_ident("when_module_off") {
-            let rule = word_value(
-                meta,
-                ModuleOffWord::WORDS,
-                "`refuse`, `allow` or `answers_blocked`",
-            )?;
-            set_once(&mut self.when_module_off, rule.value, meta)
+            let rule = word_value(meta, ModuleOffWord::WORDS, "")?;
+            set_once(&mut self.when_module_off, rule.0, meta)
         } else if path.is_ident("admin") {
-            set_flag(&mut self.admin, meta)
+            flag_at(&mut self.admin, meta)
         } else if path.is_ident("destructive") {
-            set_flag(&mut self.destructive, meta)
+            flag_at(&mut self.destructive, meta)
         } else if path.is_ident("connection_state") {
-            set_flag(&mut self.connection_state, meta)
+            flag_at(&mut self.connection_state, meta)
         } else if path.is_ident("idempotent") {
-            set_flag(&mut self.idempotent, meta)
+            flag_at(&mut self.idempotent, meta)
         } else if path.is_ident("alloc_free") {
-            set_flag(&mut self.alloc_free, meta)
+            flag_at(&mut self.alloc_free, meta)
         } else if path.is_ident("gesture") {
             set_once(&mut self.gesture, text_value(meta)?, meta)
         } else if path.is_ident("priority") {
-            let priority = word_value(
-                meta,
-                PriorityWord::WORDS,
-                "a rank: `interactive`, `normal` or `background`",
-            )?;
-            set_once(&mut self.priority, priority, meta)
+            let priority = word_value(meta, PriorityWord::WORDS, "a rank")?;
+            set_once(&mut self.priority, priority.into(), meta)
         } else if path.is_ident("resumable") {
-            let resumable = word_value(
-                meta,
-                ResumableWord::WORDS,
-                "`none`, `in_process` or `checkpoint`",
-            )?;
-            set_once(&mut self.resumable, resumable, meta)
+            let resumable = word_value(meta, ResumableWord::WORDS, "")?;
+            set_once(&mut self.resumable, resumable.into(), meta)
         } else if path.is_ident("since") {
             let since = number_value(meta, 1, "a level of API, one at least")?;
             set_once(&mut self.since, since.value, meta)
@@ -586,9 +561,10 @@ impl TopicAttrs {
         }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
-                set_once(&mut read.name, text_value(&meta)?, &meta)
+                let name = name_value(&meta, TOPIC_FORM)?;
+                set_once(&mut read.name, name, &meta)
             } else {
-                Err(meta.error("a topic takes `name = \"<domain>.<event>\"`"))
+                Err(meta.error(TOPIC_FORM))
             }
         })?;
         Ok(read)
@@ -657,23 +633,6 @@ impl Description {
     }
 }
 
-/// The text of a `#[doc = "…"]` attribute.
-fn doc_line(attr: &Attribute) -> Option<String> {
-    if !attr.path().is_ident("doc") {
-        return None;
-    }
-    match &attr.meta {
-        syn::Meta::NameValue(pair) => match &pair.value {
-            Expr::Lit(syn::ExprLit {
-                lit: Lit::Str(text),
-                ..
-            }) => Some(text.value()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// Fixed (format): the key of the reflection that leaves a field out of the walk: never on a
 /// field of the arguments or of the result of a command, whose box is kept from one call to
 /// the next and written by a copy that walks the fields (docs/design/commandes.md, amendment 85).
@@ -699,14 +658,4 @@ pub(crate) fn reflect_keys(attrs: &[Attribute], keys: &[&str]) -> syn::Result<Ve
         })?;
     }
     Ok(found)
-}
-
-/// Passes over the value of a key of the reflection: `= expression`, or `(…)`.
-fn pass_over(meta: &ParseNestedMeta) -> syn::Result<()> {
-    if meta.input.peek(Token![=]) {
-        meta.value()?.parse::<Expr>()?;
-    } else if meta.input.peek(token::Paren) {
-        meta.input.parse::<TokenTree>()?;
-    }
-    Ok(())
 }

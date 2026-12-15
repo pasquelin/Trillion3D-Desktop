@@ -18,6 +18,26 @@ use crate::{Stop, collect, collect_with_errors, command_in, start};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+/// Fixed (format): the CPU level the demands of the preparatory benches of P1 name for their
+/// builds, the level of the measuring machine they were written for (an M2 Max): a name the
+/// compiler checks against the machine that runs them ([`CpuLevel::named`]), never a trait of a
+/// machine assumed (DEC-148).
+pub const PREPARATORY_CPU_LEVEL: &str = crate::preparatory_cpu_level!();
+
+/// [`PREPARATORY_CPU_LEVEL`] as a text written in the source, the one writing of it: for a name
+/// built from it in a constant (`concat!`), as the variants of a bench named after their level.
+#[macro_export]
+macro_rules! preparatory_cpu_level {
+    () => {
+        "apple-m2"
+    };
+}
+
+/// The field of a written level that says how its name was read.
+const LEVEL_READ_WITH_FIELD: &str = "level_read_with";
+/// The field that says how the features a build is checked against were read.
+const NATIVE_FEATURES_READ_WITH_FIELD: &str = "native_features_read_with";
+
 /// How each part of a [`CpuLevel`] is read, written in a result with it.
 const HOST_READ_WITH: &str = "rustc -vV (the line host:)";
 const LEVEL_READ_WITH: &str = "rustc --print target-cpus (what native stands for)";
@@ -454,6 +474,21 @@ impl CpuLevel {
         differing
     }
 
+    /// [`CpuLevel::written`] for a level a bench was given rather than read on the machine: how
+    /// its name (`level_read_with`) and the features a build is checked against
+    /// (`features_read_with`) were read, in place of how the machine's are.
+    pub fn written_given(
+        &self,
+        read_in: &str,
+        level_read_with: &str,
+        features_read_with: &str,
+    ) -> Value {
+        let mut written = self.written(read_in);
+        written[LEVEL_READ_WITH_FIELD] = json!(level_read_with);
+        written[NATIVE_FEATURES_READ_WITH_FIELD] = json!(features_read_with);
+        written
+    }
+
     /// What a result writes of the level: its parts, how each was read, and where (`read_in`,
     /// the folder given to [`machine_cpu`], as the bench names it).
     pub fn written(&self, read_in: &str) -> Value {
@@ -466,8 +501,8 @@ impl CpuLevel {
             "feature_gap": self.feature_gap(),
             "default_target_features": self.default_features,
             "host_read_with": HOST_READ_WITH,
-            "level_read_with": LEVEL_READ_WITH,
-            "native_features_read_with": NATIVE_FEATURES_READ_WITH,
+            LEVEL_READ_WITH_FIELD: LEVEL_READ_WITH,
+            NATIVE_FEATURES_READ_WITH_FIELD: NATIVE_FEATURES_READ_WITH,
             "level_features_read_with": LEVEL_FEATURES_READ_WITH,
             "default_features_read_with": DEFAULT_FEATURES_READ_WITH,
             "read_in": read_in,

@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, TrackId};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{CodeSwap, ServiceContext, ServiceHook, ServiceTemplate, SwapReport};
@@ -16,7 +17,7 @@ use t3dd_settings::SettingValue;
 
 use super::commands::test_commands;
 use super::trial::{SECOND, TestSettings, add_served_track, core, ran, service_graph};
-use crate::l2_common::{Rig, STEP_120, locked, wait_for, within, within_alone};
+use crate::l2_common::{Rig, STEP_120, wait_for, within, within_alone};
 use t3dd_base::test_support::Lift;
 
 /// A double of the reloader. Its look says `pending`, after it waits while `hold` is set: the
@@ -63,7 +64,7 @@ impl CodeSwap for Reloader {
     }
 
     fn swap(&mut self, ctx: &mut ServiceContext<'_>) -> Result<Option<SwapReport>, FrameError> {
-        locked(&self.calls).push((
+        self.calls.locked().push((
             ctx.world.step().is_none(),
             ctx.world
                 .resource::<t3dd_frame::clock::SimClock>()
@@ -124,14 +125,14 @@ fn code_swap_hook_runs_between_steps() {
         rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         // Called once, between two steps: the world out of a step, after its second step and
         // before its third; within its caps.
-        assert_eq!(locked(&calls).clone(), vec![(true, 2)]);
+        assert_eq!(calls.locked().clone(), vec![(true, 2)]);
         assert_eq!(swaps(&mut rig), (1, 0));
         assert_eq!(ran(world, "trial.second"), vec![0, 1, 2]);
         // Removed: called no more.
         rig.conductor.set_service_hook(None);
         rig.ask_service(main);
         rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
-        assert_eq!(locked(&calls).len(), 1);
+        assert_eq!(calls.locked().len(), 1);
     });
 }
 
@@ -148,7 +149,7 @@ fn reload_caps_read_at_each_swap() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(10_000),
         );
         let start = rig.conductor.time();
@@ -161,7 +162,7 @@ fn reload_caps_read_at_each_swap() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(1),
         );
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
@@ -190,7 +191,7 @@ fn snapshot_over_its_cap_is_told() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.snapshot_max_permille",
+            FrameReloadSettings::SNAPSHOT_MAX_PERMILLE_NAME,
             SettingValue::Unsigned(100),
         );
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
@@ -231,8 +232,8 @@ fn service_hook_placed_while_out_waits_for_the_return() {
         // Placed at the return: the next lot of service calls the second hook, not the first.
         rig.ask_service(main);
         rig.settle(start);
-        assert_eq!(locked(&first).len(), 1);
-        assert_eq!(locked(&second).len(), 1);
+        assert_eq!(first.locked().len(), 1);
+        assert_eq!(second.locked().len(), 1);
     });
 }
 
@@ -253,14 +254,14 @@ fn swap_counted_only_when_code_swapped() {
         // Nothing waits: the swap is not called, nothing counted.
         rig.ask_service(main);
         rig.settle(start);
-        assert!(locked(&calls).is_empty());
+        assert!(calls.locked().is_empty());
         assert_eq!(counts(&mut rig), (0, 0, 0));
         // Called, what waited went away: nothing counted.
         pending.store(true, Ordering::Release);
         idle.store(true, Ordering::Release);
         rig.ask_service(main);
         rig.settle(start);
-        assert_eq!(locked(&calls).len(), 1);
+        assert_eq!(calls.locked().len(), 1);
         assert_eq!(counts(&mut rig), (0, 0, 0));
         // A swap that fails: counted as failed, not as a swap.
         idle.store(false, Ordering::Release);
@@ -272,7 +273,7 @@ fn swap_counted_only_when_code_swapped() {
         fail.store(false, Ordering::Release);
         rig.ask_service(main);
         rig.settle(start);
-        assert_eq!(locked(&calls).len(), 3);
+        assert_eq!(calls.locked().len(), 3);
         assert_eq!(counts(&mut rig), (1, 1, 0));
     });
 }
@@ -302,7 +303,7 @@ fn failed_swap_compared_with_its_caps() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(1),
         );
         let start = rig.conductor.time();
@@ -334,7 +335,7 @@ fn swap_pause_leaves_out_the_work_of_the_lot_before_it() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(HELD_STEPS),
         );
         let start = rig.conductor.time();
@@ -356,7 +357,7 @@ fn swap_pause_leaves_out_the_work_of_the_lot_before_it() {
         drop(lift);
         rig.settle(start);
         // A swap made, short: under its cap, nothing said overran.
-        assert_eq!(locked(&calls).len(), 1);
+        assert_eq!(calls.locked().len(), 1);
         assert_eq!(counts(&mut rig), (1, 0, 0));
     });
 }

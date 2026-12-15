@@ -179,7 +179,7 @@ fn stack_word(tag: u32, rank: u32) -> u64 {
 
 /// The tag and the rank of a word of the free stack.
 fn stack_halves(word: u64) -> (u32, u32) {
-    let tag = t3dd_base::noise::saturated_u32_of(word >> u32::BITS);
+    let tag = t3dd_base::saturated_u32_of(word >> u32::BITS);
     let rank = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(NO_RANK);
     (tag, rank)
 }
@@ -597,7 +597,7 @@ mod tests {
     /// refused. Fault seen failing: every chunk made at the opening.
     #[test]
     fn the_table_makes_its_chunks_on_demand() {
-        let cells = t3dd_base::noise::saturated_u32(CHUNK.get());
+        let cells = t3dd_base::saturated_u32(CHUNK.get());
         let table = ObjectTable::new(1, 4 * cells, CHUNK);
         assert_eq!(chunks_made(&table), 1, "at the opening");
         let mut ranks: Vec<u32> = (0..=cells).filter_map(|_| table.reserve()).collect();
@@ -637,9 +637,9 @@ mod tests {
     /// stack filled again and chunks are left; a chunk made whose ranks are never chained.
     #[test]
     fn a_table_refuses_no_creation_while_a_chunk_is_left() {
-        let cells = t3dd_base::noise::saturated_u32(SMALL_CHUNK.get());
+        let cells = t3dd_base::saturated_u32(SMALL_CHUNK.get());
         let capacity = RACED_CHUNKS * cells;
-        let most_left = t3dd_base::noise::saturated_u32(CREATORS - 1) * cells;
+        let most_left = t3dd_base::saturated_u32(CREATORS - 1) * cells;
         for _ in 0..RACES {
             let table = ObjectTable::new(1, capacity, SMALL_CHUNK);
             let refusals = AtomicU32::new(0);
@@ -664,7 +664,7 @@ mod tests {
                     .flat_map(|creator| creator.join().unwrap_or_default())
                     .collect()
             });
-            let taken = t3dd_base::noise::saturated_u32(ranks.len());
+            let taken = t3dd_base::saturated_u32(ranks.len());
             assert!(
                 capacity - taken <= most_left,
                 "{} cells left at the refusals",
@@ -684,7 +684,7 @@ mod tests {
     /// takes the cell chained. Fault seen failing: the free stack not read again.
     #[test]
     fn a_creation_takes_a_chunk_chained_while_it_found_none_left() {
-        let cells = t3dd_base::noise::saturated_u32(SMALL_CHUNK.get());
+        let cells = t3dd_base::saturated_u32(SMALL_CHUNK.get());
         let table = ObjectTable::new(1, 2 * cells, SMALL_CHUNK);
         let first: Vec<u32> = (0..cells).filter_map(|_| table.reserve()).collect();
         assert_eq!(first, [0, 1]);

@@ -627,7 +627,7 @@ impl StructureLog {
         let Some(last) = self.segments.back_mut() else {
             return given > 0;
         };
-        let node = t3dd_base::noise::saturated_u32_of(version.saturating_sub(last.base));
+        let node = t3dd_base::saturated_u32_of(version.saturating_sub(last.base));
         // One walk writes both rings: each record in the first, a removal in the second too.
         self.records.reserve(records.len());
         let mut written = 0_usize;
@@ -932,12 +932,7 @@ impl StructureLog {
             });
         }
         let records = self.ring(ring);
-        // A segment whose next starts at or before the version wanted holds nothing new: the
-        // first segment read is the last one that starts at or before it, or the first.
-        let start = self
-            .segments
-            .partition_point(|segment| segment.base <= first_wanted)
-            .saturating_sub(1);
+        let start = self.first_segment(first_wanted);
         // The records of the segments read are the last ones of the ring.
         let after: usize = self
             .segments
@@ -982,6 +977,31 @@ impl StructureLog {
             first = end;
         }
         read
+    }
+
+    /// At most how many removals the log holds after `since`, and whether it keeps every
+    /// version after it: the removals of the segments that may hold a version after `since`,
+    /// summed from their counts (the segment that holds `since + 1`, or the last one that starts
+    /// before it, counts whole: a bound from above), and whether `since + 1` is at or past the
+    /// versions lost. No record is read: the cost is the segments after `since`.
+    pub(crate) fn removals_after(&self, since: WorldVersion) -> (usize, bool) {
+        let first_wanted = since.next().0;
+        let count = self
+            .segments
+            .range(self.first_segment(first_wanted)..)
+            .fold(0_usize, |count, segment| {
+                count.saturating_add(segment.len_in(Ring::Removals))
+            });
+        (count, first_wanted >= self.lost_until)
+    }
+
+    /// The first segment that may hold a record at or after the version `first_wanted`: a
+    /// segment whose next starts at or before it holds nothing new, so the last one that starts
+    /// at or before it, or the first.
+    fn first_segment(&self, first_wanted: u64) -> usize {
+        self.segments
+            .partition_point(|segment| segment.base <= first_wanted)
+            .saturating_sub(1)
     }
 
     /// Writes every record kept again at the new key of its type (`World::rekey`), in place:
@@ -1107,6 +1127,41 @@ mod tests {
         Ok(())
     }
 
+    /// The removals after a version are counted from the segments, never from a record read:
+    /// the segment that holds the version counts whole, a bound from above; a version the log
+    /// lost says so, as a read of the log would.
+    #[test]
+    fn the_log_counts_its_removals_and_says_its_gap() -> Outcome {
+        let mut log = log("test.ecs.log.removals_after")?;
+        let removal = StructureRecord::new(EntityHandle::DANGLING, None, StructureKind::Destroy, 0);
+        // Two removals in the step from 10, three and a creation in the step from 20.
+        log.open_step(10, 2, u64::MAX);
+        log.append(12, &[removal; 2], None);
+        log.open_step(20, 2, u64::MAX);
+        log.append(24, &[removal, record(), removal, removal], None);
+        taken_reads(&log);
+        assert_eq!(log.removals_after(WorldVersion(9)), (5, true));
+        assert_eq!(log.removals_after(WorldVersion(19)), (3, true));
+        // Inside the step from 20: counted whole.
+        assert_eq!(log.removals_after(WorldVersion(22)), (3, true));
+        assert_eq!(log.removals_after(WorldVersion(24)), (3, true));
+        assert_eq!(taken_reads(&log), 0, "no record read");
+        // A window of two steps: the step from 10 goes, its versions lost.
+        log.open_step(30, 2, u64::MAX);
+        log.open_step(40, 2, u64::MAX);
+        for (since, kept) in [(9, false), (18, false), (19, true), (25, true)] {
+            assert_eq!(
+                log.removals_after(WorldVersion(since)).1,
+                kept,
+                "after {since}"
+            );
+            let read = log.read_since(Ring::Removals, WorldVersion(since), &mut |_, _| {});
+            assert_eq!(read.gap.is_none(), kept, "the gap of a read after {since}");
+        }
+        assert_eq!(log.removals_after(WorldVersion(9)).0, 3);
+        Ok(())
+    }
+
     #[test]
     fn out_of_a_step_the_bound_holds_record_by_record() -> Outcome {
         let mut log = log("test.ecs.log.bound")?;
@@ -1211,7 +1266,7 @@ mod tests {
     fn numbered(count: usize, from: usize) -> Vec<StructureRecord> {
         (from..from + count)
             .map(|position| {
-                let index = t3dd_base::noise::saturated_u32(position);
+                let index = t3dd_base::saturated_u32(position);
                 record_of(EntityHandle::first_of(index))
             })
             .collect()
@@ -1358,7 +1413,7 @@ mod tests {
         assert_eq!(
             log.require_window(reader, past, FEWEST_STEPS, u64::MAX),
             Err(EcsError::WindowOutOfRange {
-                setting: "ecs.log.retained_ticks",
+                setting: EcsLogSettings::RETAINED_TICKS_NAME,
                 value: BoundValue(f64::from(past)),
                 // The range admitted: 0 withdraws a request, 1 is taken.
                 min: BoundValue(f64::from(u32::MIN)),
@@ -1417,7 +1472,7 @@ mod tests {
     fn mixed(count: usize, from: usize, every: usize) -> Vec<StructureRecord> {
         (from..from + count)
             .map(|position| {
-                let entity = EntityHandle::first_of(t3dd_base::noise::saturated_u32(position));
+                let entity = EntityHandle::first_of(t3dd_base::saturated_u32(position));
                 let kind = if position % every == 0 {
                     StructureKind::Destroy
                 } else {

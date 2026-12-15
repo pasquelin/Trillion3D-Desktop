@@ -5,7 +5,7 @@
 //! lifetimes of the task, each field made from its parameter at those lifetimes. A grouping
 //! has no lifetime, one (the task's), or two: the task's first, the world's second, as
 //! `&'w mut DeferredWriter<'x>` and `EventOutbox<'w, 'x, E>` need. Its gate is open when the
-//! gate of each field is.
+//! gate of each field is, and it asks its node to run when a field does.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -88,6 +88,11 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn gate(state: &Self::State, plan: &#support::NeedPlan<'_>) -> bool {
                 let _ = (state, plan);
                 true #(&& <#types as #need>::gate(&state.#ranks, plan))*
+            }
+
+            fn asks_run(state: &Self::State, plan: &#support::NeedPlan<'_>) -> bool {
+                let _ = (state, plan);
+                false #(|| <#types as #need>::asks_run(&state.#ranks, plan))*
             }
 
             fn fetch<'a, 'c: 'a, 'b: 'c>(

@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::WorkerArena;
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{ReadBack, ThreadClass, current_thread_class};
 
@@ -23,7 +24,7 @@ use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
 use super::take::{Found, Seeker, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found};
-use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell};
+use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, put_cell};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::fixed::{TaskOutcome, WaitFor};
@@ -207,10 +208,16 @@ impl PlacesAsked {
     /// The places a refusal names.
     fn named(self) -> &'static str {
         match self {
-            Self::Attached => "the attached threads (`task.attached_participants_max`)",
-            Self::PlayerFirst => {
-                "the place of the conductor's player and the attached threads (`task.attached_participants_max`)"
-            }
+            Self::Attached => t3dd_base::joined_text!(
+                "the attached threads (`",
+                crate::TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
+                "`)"
+            ),
+            Self::PlayerFirst => t3dd_base::joined_text!(
+                "the place of the conductor's player and the attached threads (`",
+                crate::TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
+                "`)"
+            ),
             Self::Timekeeper => "the place of the timekeeper",
         }
     }
@@ -370,7 +377,7 @@ fn attach_enlisted(
     };
     shared.graphs.place_taken(place);
     let slot = &shared.slots[place];
-    let inbox_slots = usize::try_from(lock(&shared.creation).inbox_slots)
+    let inbox_slots = usize::try_from(shared.creation.locked().inbox_slots)
         .ok()
         .and_then(NonZeroUsize::new)
         .unwrap_or(NonZeroUsize::MIN);
@@ -631,7 +638,9 @@ impl AttachedThread {
     /// service too, whether workers of service exist or not: what a thread does while it waits
     /// on work of the service it posted (`core.md` §3.7, the start that waits cooperatively for
     /// its preparations), so that its wait never hangs on a worker of the
-    /// service the system keeps off the cores for its class. Off every image.
+    /// service the system keeps off the cores for its class. Off every image. The shelf of the
+    /// indivisible steps is one of those bands, taken only while no run of a frame band is open
+    /// (`ordonnanceur.md` amendment 71, `core.md` amendment 88 point 1).
     ///
     /// # Errors
     ///

@@ -17,7 +17,7 @@ use crate::settings::FrameLockstepSettings;
     Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.clock_mode_choice")]
-#[setting_choice(table, read, crate)]
+#[setting_choice(table, read, wide, crate)]
 pub enum ClockMode {
     /// Each step is due at the start of its interval in real time, at the track's speed.
     Realtime,
@@ -37,7 +37,7 @@ pub enum ClockMode {
     Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.step_mode_choice")]
-#[setting_choice(table, read, crate)]
+#[setting_choice(table, read, wide, crate)]
 pub enum StepMode {
     /// Every step lasts the nominal step of the rate; a replay records only commands and
     /// inputs.
@@ -432,7 +432,7 @@ impl TrackClock {
             plan.dropped = Some(self.drop_lag(backlog, room, now, reached));
             backlog = 1;
         }
-        plan.ticks = t3dd_base::noise::saturated_u32_of(backlog).min(most);
+        plan.ticks = t3dd_base::saturated_u32_of(backlog).min(most);
         plan
     }
 
@@ -617,8 +617,7 @@ pub fn lockstep_substeps(project: Rate, output: Rate) -> u32 {
     let bounds = FrameLockstepSettings::SUBSTEPS_RANGE;
     let above = u128::from(project.num()) * u128::from(output.den());
     let below = u128::from(project.den()) * u128::from(output.num());
-    u32::try_from(nearest_quotient(above, below))
-        .unwrap_or(u32::MAX)
+    t3dd_base::saturated_u32_of_u128(nearest_quotient(above, below))
         .clamp(*bounds.start(), *bounds.end())
 }
 
@@ -631,13 +630,9 @@ pub fn lockstep_rate(output: Rate, substeps: NonZeroU32) -> Option<Rate> {
     let mut den = output.den();
     // Reduced first, so that a fraction whose product passes 32 bits but whose result
     // does not is kept.
-    let mut a = factor;
-    let mut b = den;
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    factor /= a;
-    den /= a;
+    let divisor = t3dd_base::greatest_common_divisor_u32(factor, den);
+    factor /= divisor;
+    den /= divisor;
     let num = u32::try_from(u64::from(output.num()) * u64::from(factor)).ok()?;
     Rate::new(num, den).ok()
 }

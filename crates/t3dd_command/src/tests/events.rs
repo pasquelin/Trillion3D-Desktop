@@ -9,6 +9,7 @@ use crate::envelope::Status;
 use crate::events::{SubscriptionId, TopicId};
 use crate::gate::CallRequest;
 use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId};
+use crate::settings::names;
 use t3dd_base::test_support::Outcome;
 
 fn topic(registry: &Registry, name: &str) -> Outcome<TopicId> {
@@ -1078,7 +1079,7 @@ fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
         "{refused:?}"
     );
     let said = details(&registry, &refused)?;
-    assert_eq!(said["setting"], "event.max_subscriptions", "{said}");
+    assert_eq!(said["setting"], names::EVENT_MAX_SUBSCRIPTIONS, "{said}");
     assert_eq!(said["most"], max, "{said}");
     assert_eq!(said["topic"], "job.finished", "{said}");
     let text = refused.error.as_ref().ok_or("an error")?.0.to_string();
@@ -1091,7 +1092,11 @@ fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
     assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
     let refused = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
     let said = details(&registry, &refused)?;
-    assert_eq!(said["setting"], "event.max_source_subscriptions", "{said}");
+    assert_eq!(
+        said["setting"],
+        names::EVENT_MAX_SOURCE_SUBSCRIPTIONS,
+        "{said}"
+    );
     assert_eq!(said["most"], 1, "{said}");
     assert_eq!(said["held"], 1, "{said}");
     Ok(())

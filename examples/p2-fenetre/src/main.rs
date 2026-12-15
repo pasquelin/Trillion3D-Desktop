@@ -34,9 +34,11 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::Thread;
 use std::time::Instant;
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use p2_image_d_essai::{
     Extent, GPU, PatternSubmitted, TestPatternSettings, size_fits_device, submit_test_pattern,
@@ -268,15 +270,10 @@ struct Orders {
 }
 
 impl Orders {
-    /// The pending orders and their generation, locked.
-    fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Orders `wanted`, in place of the drawing of the same output not taken yet.
     fn draw(&self, wanted: Wanted) {
         {
-            let pending = &mut self.lock().pending;
+            let pending = &mut self.queue.locked().pending;
             pending.draws.retain(|older| !older.same_output(&wanted));
             pending.draws.push(wanted);
         }
@@ -287,7 +284,7 @@ impl Orders {
     #[cfg(feature = "module-present")]
     fn forget(&self, shared: Arc<Output>) {
         {
-            let pending = &mut self.lock().pending;
+            let pending = &mut self.queue.locked().pending;
             pending.draws.retain(|older| !older.is_for(&shared));
             pending.forgets.push(shared);
         }
@@ -296,19 +293,14 @@ impl Orders {
 
     /// Wakes the thread of drawing, once one started.
     fn wake(&self) {
-        if let Some(thread) = self
-            .thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
+        if let Some(thread) = self.thread.locked().as_ref() {
             thread.unpark();
         }
     }
 
     /// The orders for the thread of `generation`: none once a later thread took its place.
     fn take(&self, generation: u64) -> Pending {
-        let mut queue = self.lock();
+        let mut queue = self.queue.locked();
         if queue.generation != generation {
             return Pending::default();
         }
@@ -318,7 +310,7 @@ impl Orders {
     /// Raises the generation of the orders: the thread of drawing of the new generation alone
     /// takes them from now on.
     fn next_generation(&self) -> u64 {
-        let mut queue = self.lock();
+        let mut queue = self.queue.locked();
         queue.generation += 1;
         queue.generation
     }
@@ -327,11 +319,10 @@ impl Orders {
     /// the lock of the orders.
     /// Whether it was: a thread of a generation before takes no order and ends at once.
     fn enlist(&self, generation: u64) -> bool {
-        let queue = self.lock();
+        let queue = self.queue.locked();
         let current = queue.generation == generation;
         if current {
-            *self.thread.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(std::thread::current());
+            *self.thread.locked() = Some(std::thread::current());
         }
         current
     }
@@ -544,7 +535,10 @@ impl TestPatternRunning {
                     t3dd_journal::journal!(
                         warn,
                         CHANNEL,
-                        "window.create was refused at its boundary: no window is asked nor open (window.status says why)"
+                        t3dd_journal::joined_text!(
+                            CREATE_COMMAND,
+                            " was refused at its boundary: no window is asked nor open (window.status says why)"
+                        )
                     );
                 }
             }
@@ -575,7 +569,7 @@ impl TestPatternRunning {
                             t3dd_journal::journal!(
                                 warn,
                                 CHANNEL,
-                                "window.create was refused: {}",
+                                t3dd_journal::joined_text!(CREATE_COMMAND, " was refused: {}"),
                                 envelope.to_json(&self.commands)
                             );
                         }
@@ -1252,7 +1246,7 @@ static INPUT: PresentModule = PresentModule::new(
 #[cfg(feature = "module-window")]
 static WINDOW: PresentModule = PresentModule::new(
     t3dd_platform::MODULE_NAME,
-    &["input"],
+    &[t3dd_input::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_platform::MODULE,
 );
@@ -1261,7 +1255,7 @@ static WINDOW: PresentModule = PresentModule::new(
 #[cfg(feature = "module-present")]
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
-    &["gpu"],
+    &[t3dd_gpu::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );
@@ -1285,7 +1279,7 @@ static LINK: PresentModule = PresentModule {
 /// The module of the example, last: it reads the outputs of `present`.
 static TEST_PATTERN_ENTRY: PresentModule = PresentModule::new(
     MODULE_NAME,
-    &["gpu"],
+    &[t3dd_gpu::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game]),
     &TEST_PATTERN,
 );

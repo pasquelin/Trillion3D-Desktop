@@ -46,8 +46,8 @@ mod value;
 
 pub use address::{Address, AddressInvalid, TrackName, UserProfileId};
 pub use commands::SETTING_SETS;
-pub use commands::edit::{AUTHOR_EXTENSION, PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE};
-pub use containers::{KeyedSetting, SettingList};
+pub use commands::edit::{PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE, SETTINGS_FOLDER};
+pub use containers::{KeyedSetting, SettingList, key_template_parts};
 pub use decl::{
     BoundTexts, CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation,
     FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, ReloadTarget, Scope, Selects, SetCheck,
@@ -56,8 +56,9 @@ pub use decl::{
 };
 pub use fact::{
     CpuLevel, DEVICE_CLASSES, FactMembers, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact,
-    Means, PRESSURE_LEVELS, THERMAL_STATES, fact_names, known_fact, name_matches,
+    Means, PRESSURE_LEVELS, THERMAL_STATES, fact_names, fact_providers, known_fact, name_matches,
 };
+pub use file::{AUTHOR_EXTENSION, AUTHOR_EXTENSION_NAME};
 pub use index::{DeclIndex, DeclaredKey, KeyDefault, Lookup, SettingKey, Suggestions};
 pub use own::{ProfileLimitPolicy, RegistrySettings};
 pub use registry::kind::{ScalarKind, SettingKind, Shape};
@@ -81,6 +82,8 @@ pub use source::{
 };
 #[cfg(feature = "author-files")]
 pub use synthetic::{SyntheticMachine, synthetic_machines};
-pub use t3dd_base::{CHOICE_RANKS, TickIndex, TrackId};
+// The table of a closed choice `#[derive(SettingChoice)]` has written when asked for it: the one
+// writing of a table, whichever crate the derivation runs in.
+pub use t3dd_base::{TickIndex, TrackId, define_choice_table};
 pub use t3dd_settings_macros::{SettingChoice, Settings};
 pub use value::{KindMismatch, PackedKey, SettingType, SettingValue, choice_value};

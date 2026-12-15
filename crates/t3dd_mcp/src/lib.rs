@@ -110,6 +110,7 @@ pub use server::{
     SERVER_NAME,
 };
 pub use settings::{
-    ConfirmedClass, Exposure, GrantedScope, McpSettings, OutOfBounds, RefusedName, TextMirror,
+    CONFIRMED_CLASS_CHOICES, ConfirmedClass, Exposure, GRANTED_SCOPE_CHOICES, GrantedScope,
+    McpSettings, OutOfBounds, RefusedName, TextMirror,
 };
 pub use settings_inbox::SettingsInbox;

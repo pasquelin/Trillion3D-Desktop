@@ -13,6 +13,8 @@
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::thread::Thread;
+#[cfg(test)]
+use t3dd_base::sync::MutexThroughPoison;
 
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::GpuSurface;
@@ -335,10 +337,7 @@ impl SurfaceLoan {
     fn end(&self, surface: Option<GpuSurface>) {
         if let Some(surface) = surface {
             #[cfg(test)]
-            self.ended_on
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(std::thread::current().id());
+            self.ended_on.locked().push(std::thread::current().id());
             drop(surface);
         }
     }
@@ -346,10 +345,7 @@ impl SurfaceLoan {
     /// The threads the surfaces of the case ended on, for the tests.
     #[cfg(test)]
     pub(crate) fn ended_on(&self) -> Vec<std::thread::ThreadId> {
-        self.ended_on
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.ended_on.locked().clone()
     }
 
     /// Asks the surface back for good: its thread deposits it at its next turn.

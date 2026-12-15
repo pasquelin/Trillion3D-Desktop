@@ -35,6 +35,11 @@ const PASSES_KEY_INVALID: &str = "the key of a setting is segments `[a-z][a-z0-9
                                   dots, a module and a name at least \
                                   (`ecs.spatial.depth_passes`)";
 
+/// What `ecs.passes_refused` says of a key that breaks the grammar, with its code.
+fn passes_key_refusal() -> String {
+    format!("`passes` names the key of a setting (`ecs.passes_refused`): {PASSES_KEY_INVALID}")
+}
+
 /// What `ecs.family_on_exclusive` says.
 const FAMILY_ON_EXCLUSIVE: &str = "an exclusive node is a barrier, never cut by a quota; take \
                                    it out of the family, or make it a parallel system";
@@ -87,12 +92,49 @@ struct Attrs {
     touches: Option<Vec<Path>>,
     destroys_with: Option<Vec<Path>>,
     /// The key of the setting of the count of passes.
-    passes: Option<LitStr>,
+    passes: Option<PassesKey>,
+}
+
+/// The key of the setting of the count of passes: written, or the path of the constant that
+/// declares it (`passes = EcsSpatialSettings::DEPTH_PASSES_NAME`), so that the name is written
+/// once, by its declaration.
+enum PassesKey {
+    Text(LitStr),
+    Declared(Path),
+}
+
+impl PassesKey {
+    fn span(&self) -> Span {
+        match self {
+            Self::Text(text) => text.span(),
+            Self::Declared(path) => path.span(),
+        }
+    }
+}
+
+/// Reads the key of the passes, a text or a path, refused twice.
+fn passes_key(slot: &mut Option<PassesKey>, meta: &ParseNestedMeta) -> syn::Result<()> {
+    refuse_twice(slot.is_some(), meta)?;
+    if meta.input.peek(Token![=]) {
+        let value = meta.value()?;
+        if value.peek(LitStr) {
+            *slot = Some(PassesKey::Text(value.parse()?));
+            return Ok(());
+        }
+        if let Ok(path) = value.parse::<Path>() {
+            *slot = Some(PassesKey::Declared(path));
+            return Ok(());
+        }
+    }
+    Err(meta.error(
+        "`passes` takes a text or the path of its constant: write `passes = \"…\"` or \
+         `passes = Settings::NAME`",
+    ))
 }
 
 /// Reads `(A, B, …)`, the paths of types, refused twice; `()` is admitted and names no type.
 fn types(slot: &mut Option<Vec<Path>>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    refuse_twice(slot, meta)?;
+    refuse_twice(slot.is_some(), meta)?;
     if !meta.input.peek(syn::token::Paren) {
         let key = meta.path.require_ident()?;
         return Err(meta.error(format!(
@@ -108,7 +150,7 @@ fn types(slot: &mut Option<Vec<Path>>, meta: &ParseNestedMeta) -> syn::Result<()
 
 /// Reads a text, refused twice.
 fn once(slot: &mut Option<LitStr>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    refuse_twice(slot, meta)?;
+    refuse_twice(slot.is_some(), meta)?;
     *slot = Some(text_of(meta)?);
     Ok(())
 }
@@ -147,7 +189,7 @@ impl Attrs {
             } else if meta.path.is_ident("destroys_with") {
                 types(&mut attrs.destroys_with, &meta)
             } else if meta.path.is_ident("passes") {
-                once(&mut attrs.passes, &meta)
+                passes_key(&mut attrs.passes, &meta)
             } else {
                 Err(meta.error(
                     "a system takes `module`, `name`, `phase`, `after`, `before`, `exclusive`, \
@@ -228,14 +270,12 @@ impl Attrs {
             let message = format!("{PASSES_IN_FAMILY} (`ecs.passes_refused`)");
             return Err(both(family.span(), passes.span(), &message));
         }
-        if !t3dd_base::is_dotted_name(&passes.value()) {
-            return Err(syn::Error::new(
-                passes.span(),
-                format!(
-                    "`passes` names the key of a setting (`ecs.passes_refused`): \
-                     {PASSES_KEY_INVALID}"
-                ),
-            ));
+        // A key written is judged here; a key declared elsewhere, by the constant the expansion
+        // writes, with the same words.
+        if let PassesKey::Text(text) = passes
+            && !t3dd_base::is_dotted_name(&text.value())
+        {
+            return Err(syn::Error::new(text.span(), passes_key_refusal()));
         }
         Ok(())
     }
@@ -424,10 +464,18 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     );
     let touches = declared_types(attrs.touches.as_deref());
     let destroys_with = declared_types(attrs.destroys_with.as_deref());
-    let passes = attrs.passes.as_ref().map_or_else(
-        || quote!(::core::option::Option::None),
-        |passes| quote!(::core::option::Option::Some(#passes)),
-    );
+    let passes = match &attrs.passes {
+        None => quote!(::core::option::Option::None),
+        Some(PassesKey::Text(text)) => quote!(::core::option::Option::Some(#text)),
+        Some(PassesKey::Declared(path)) => {
+            checks.extend(engine_check(
+                path.span(),
+                &quote!(#support::is_dotted_name(#path)),
+                &passes_key_refusal(),
+            ));
+            quote!(::core::option::Option::Some(#path))
+        }
+    };
     let decl_doc = format!("The declaration of the system `{name}`.");
     Ok(quote! {
         #function
@@ -552,6 +600,11 @@ fn parallel_parts(
             fn gate(states: &Self::States, plan: &#support::NeedPlan<'_>) -> bool {
                 let _ = (states, plan);
                 true #(&& <#types as #need>::gate(&states.#ranks, plan))*
+            }
+
+            fn asks_run(states: &Self::States, plan: &#support::NeedPlan<'_>) -> bool {
+                let _ = (states, plan);
+                false #(|| <#types as #need>::asks_run(&states.#ranks, plan))*
             }
 
             fn run(

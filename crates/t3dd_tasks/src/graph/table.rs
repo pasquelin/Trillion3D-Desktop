@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::CacheAligned;
 use t3dd_base::ErrorCode;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
 
 use super::body::{GraphBody, arm_past, hold_without_signals};
@@ -23,7 +24,7 @@ use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
 use super::spec::{NodeOrigin, RunInput};
 use crate::atomics::{AtomicWord, Atomics, Hardware};
-use crate::participant::{Occupant, Shared, in_task_zone, lock, put_cell};
+use crate::participant::{Occupant, Shared, in_task_zone, put_cell};
 use crate::queue::{Band, Shelf, TaskRef, Token};
 
 /// Fixed (structure): the segments the table may ever have (§9): 32 segments doubled from
@@ -512,7 +513,7 @@ impl GraphRuntime {
     /// a segment when it must. Off the frame.
     pub(crate) fn reserve(&self) -> Result<GraphSlot, GraphError> {
         let limit = self.tunables.graphs_limit.load(Ordering::Relaxed);
-        let mut book = lock(&self.book);
+        let mut book = self.book.locked();
         if book.living >= limit {
             return Err(GraphError::TooManyGraphs);
         }
@@ -551,7 +552,7 @@ impl GraphRuntime {
     /// generation moves so that old tickets and handles read it gone. Off the frame.
     pub(crate) fn release(&self, shared: &Shared, slot: GraphSlot) -> Result<(), GraphError> {
         self.take_body(shared, slot, true)?;
-        let mut book = lock(&self.book);
+        let mut book = self.book.locked();
         book.living = book.living.saturating_sub(1);
         book.free.push(slot.index);
         Ok(())
@@ -698,7 +699,7 @@ impl GraphRuntime {
     fn keep_stacks(&self, old: &GraphBody) {
         for (node, state) in old.nodes.iter().zip(old.state.iter()) {
             if let Some(stack) = put_cell(&state.stack, None) {
-                lock(&self.kept_stacks).push(KeptStack {
+                self.kept_stacks.locked().push(KeptStack {
                     node: node.name,
                     stack,
                 });
@@ -708,7 +709,7 @@ impl GraphRuntime {
 
     /// The stacks taken out of the bodies replaced or given back, for the pump to write.
     pub(crate) fn take_kept_stacks(&self) -> Vec<KeptStack> {
-        core::mem::take(&mut *lock(&self.kept_stacks))
+        core::mem::take(&mut *self.kept_stacks.locked())
     }
 
     /// Whether a run of a graph is in flight, of any band. Off the frame.
@@ -774,7 +775,7 @@ impl GraphRuntime {
     /// Reserves a place in the list of the retired bodies: whether one was free — never more
     /// than its size, `task.graphs.limit` at start, taken at once.
     fn reserve_retirement(&self) -> bool {
-        let places = t3dd_base::noise::saturated_u32(self.retired.capacity());
+        let places = t3dd_base::saturated_u32(self.retired.capacity());
         self.retired_taken
             .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
                 (taken < places).then_some(taken + 1)
@@ -1139,7 +1140,7 @@ impl GraphRuntime {
 
     /// Every slot handed out, for a reading off the frame.
     pub(crate) fn each_slot(&self, mut visit: impl FnMut(u32, &SlotState)) {
-        let made = lock(&self.book).made;
+        let made = self.book.locked().made;
         for index in 0..made {
             if let Some(state) = self.slot(index) {
                 visit(index, state);

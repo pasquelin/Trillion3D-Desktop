@@ -41,9 +41,10 @@ pub mod codes {
 
 /// The errors of tracks, built off the frame.
 mod errors {
-    use t3dd_base::{EngineError, TrackId, message};
+    use t3dd_base::{EngineError, TrackId, joined_text, message};
 
     use super::{FrameError, codes};
+    use crate::settings::FrameTracksSettings;
 
     /// No track `track`.
     pub(super) fn unknown_track(track: TrackId) -> FrameError {
@@ -59,7 +60,8 @@ mod errors {
         EngineError::new(
             codes::TRACK_LIMIT,
             message!("the table of tracks holds its limit of {limit} tracks", limit = limit;
-                     hint = "raise frame.tracks.limit"; hint_command = "setting.set"),
+                     hint = joined_text!("raise ", FrameTracksSettings::LIMIT_NAME);
+                     hint_command = "setting.set"),
         )
     }
 

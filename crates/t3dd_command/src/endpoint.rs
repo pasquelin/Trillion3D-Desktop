@@ -18,6 +18,7 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{Author, AuthorId, AuthorKind, CallOrigin, InvocationId, SourceId};
 use crate::play::PlayBindings;
 use crate::registry::Registry;
+use crate::settings::names;
 
 /// The bit of the scope `admin`: the commands that touch the piloting itself.
 const ADMIN_BIT: u16 = 1 << 8;
@@ -222,7 +223,7 @@ impl ArgsLog {
 
     /// The reference of `len` bytes written at `at`, the end moved past them.
     fn written(&mut self, at: u64, len: usize) -> ArgsRef {
-        let len = t3dd_base::noise::saturated_u32(len);
+        let len = t3dd_base::saturated_u32(len);
         self.end = at + u64::from(len);
         ArgsRef { at, len }
     }
@@ -583,6 +584,9 @@ pub struct CallSource {
     pub(crate) seen_generation: Option<u64>,
     pub(crate) approved: Vec<&'static str>,
     pub(crate) args_log: ArgsLog,
+    /// The ring of the jobs this source started at the gate, beside the journal of its
+    /// arguments: the third ring of the record (docs/design/commandes.md, amendment 94).
+    pub(crate) starts: crate::record::StartLog,
     /// The keys of request, in the order they were noted: the oldest first.
     pub(crate) request_keys: std::collections::VecDeque<KeyEntry>,
     /// The places of the table, keys in flight and kept together: `command.request_keys_kept`
@@ -645,6 +649,7 @@ impl CallSource {
             seen_generation: None,
             approved: Vec::new(),
             args_log: ArgsLog::default(),
+            starts: crate::record::StartLog::default(),
             request_keys: std::collections::VecDeque::new(),
             request_keys_kept: 0,
             request_keys_bytes: 0,
@@ -761,7 +766,7 @@ impl CallSource {
         let seq = self.invocations.issue();
         InvocationId {
             source: self.id,
-            seq: t3dd_base::noise::saturated_u32_of(seq),
+            seq: t3dd_base::saturated_u32_of(seq),
         }
     }
 
@@ -1129,13 +1134,15 @@ impl CallSource {
         self.args_log.whole = false;
         if self.keeps_envelopes() {
             self.args_log.make_whole_at(registry.args_log_bytes());
+            // Its ring of starts too, whole at its size: its first start allocates nothing.
+            self.starts.follow(registry.starts_capacity());
         }
     }
 
     /// What the reserve of envelopes counted, and the arguments its journal did not keep.
     pub fn reserve_counts(&self) -> ReserveCounts {
         ReserveCounts {
-            kept: t3dd_base::noise::saturated_u32(self.reserve.kept.len()),
+            kept: t3dd_base::saturated_u32(self.reserve.kept.len()),
             hits: self.reserve.hits,
             misses: self.reserve.misses,
             dropped: self.reserve.dropped,
@@ -1187,6 +1194,14 @@ impl crate::Registry {
         self.live
             .session_args_log_bytes
             .load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `session.starts_capacity`: the places of the ring of the starts of each source. One
+    /// atomic read.
+    pub(crate) fn starts_capacity(&self) -> u64 {
+        u64::from(crate::settings::LiveSettings::get(
+            &self.live.session_starts_capacity,
+        ))
     }
 
     /// `command.local.envelope_reserve`: the envelopes a source that gives them back keeps.
@@ -1320,6 +1335,12 @@ impl LocalSource {
     /// The number of this source.
     pub fn id(&self) -> SourceId {
         self.source.id()
+    }
+
+    /// Changes its scopes, as [`CallSource::set_grants`] does (`approve` never given by a
+    /// change): what a surface whose scopes follow its settings sets before a call.
+    pub fn set_grants(&mut self, grants: Grants) {
+        self.source.set_grants(grants);
     }
 
     /// What its reserve of envelopes counted (`CallSource::reserve_counts`).
@@ -1656,7 +1677,7 @@ impl crate::Registry {
             std::thread::yield_now();
         }
         let most = u64::try_from(self.local_places.len()).unwrap_or(u64::MAX);
-        let setting = "command.local.sources_max";
+        let setting = names::COMMAND_LOCAL_SOURCES_MAX;
         Err(crate::error::CommandError::built(
             codes::LIMIT_EXCEEDED,
             &crate::error::BUILT,

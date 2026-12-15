@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use t3dd_base::{HostKind, HostProfile, KnownModule, ModuleName};
+use t3dd_base::{HostKind, HostProfile, KnownModule};
 use t3dd_settings::SettingsBuilder;
 
 use crate::public_surface_tests::sources;
@@ -26,7 +26,7 @@ fn controls_taken_and_unused_cost_nothing() {
     for host in [HostKind::Game, HostKind::Editor] {
         let mut builder = SettingsBuilder::new(DIRECTORY, host, HostProfile::Development);
         for set in SETTING_SETS {
-            if let Err(error) = builder.add_set(ModuleName("controls"), set) {
+            if let Err(error) = builder.add_set(crate::MODULE_NAME, set) {
                 panic!("{error}");
             }
         }

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use t3dd_base::test_support::Outcome;
 
-use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock};
+use t3dd_base::{HostSet, KnownModule, MonotonicClock};
 use t3dd_command::test_support::OneResource;
 use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
 use t3dd_module::{
@@ -45,7 +45,7 @@ static P_LINK: PresentModule = PresentModule {
         shipped: false,
     },
     ..PresentModule::new(
-        ModuleName("link"),
+        crate::MODULE_NAME,
         &[],
         HostSet::of(&[HostKind::Game]),
         &MODULE,
@@ -58,7 +58,7 @@ static P_LINK: PresentModule = PresentModule {
 pub(super) fn world_reading_link(run: &Path) -> Outcome<(World, SettingsService)> {
     let mut world = world()?;
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("link"), LinkSettings::DECL)?;
+    builder.add_set(crate::MODULE_NAME, LinkSettings::DECL)?;
     let run = run.to_str().ok_or("the temporary folder is not text")?;
     builder.add_facts(FactSet::new().with(USER_RUNTIME_DIR, FactValue::Text(run.into())));
     let (registry, _) = builder.freeze()?;
@@ -275,7 +275,7 @@ impl Hosted {
             SwitchSense::Off { cascade: false }
         };
         drop(self.host.board().request(
-            "link",
+            crate::MODULE_NAME.0,
             Switch {
                 sense,
                 admin: true,
@@ -329,7 +329,7 @@ impl Hosted {
 
     /// The state of the module on the board.
     fn state(&self) -> Option<ModuleState> {
-        self.host.board().state_of("link")
+        self.host.board().state_of(crate::MODULE_NAME.0)
     }
 
     /// Stops the host, then the scheduler.
@@ -549,7 +549,10 @@ fn a_hot_link_setting_takes_effect_without_a_restart() -> Outcome {
     open.call(&ClientCall::new("command.status", "{}"))?;
     // One place written by the session while it serves: the next connection is refused at the
     // new bound, the open one is still served.
-    hosted.write("link.max_connections", SettingValue::Unsigned(1))?;
+    hosted.write(
+        LinkSettings::MAX_CONNECTIONS_NAME,
+        SettingValue::Unsigned(1),
+    )?;
     let mut next = raw(&hosted.announcement()?)?;
     assert!(matches!(
         wire::read_to_client(&read_raw(&mut next)?)?,

@@ -92,8 +92,16 @@ fn frame_workers(host: &mut RunningHost) -> u64 {
 fn host_with_written_workers() -> TestHost {
     let mut test = host(&[TWO_LEVELS]);
     let host = &mut test.host;
-    write_whole(host, "task.frame_workers", FRAME_WORKERS);
-    write_whole(host, "task.max_participants", PARTICIPANTS);
+    write_whole(
+        host,
+        t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+        FRAME_WORKERS,
+    );
+    write_whole(
+        host,
+        t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME,
+        PARTICIPANTS,
+    );
     host.service_loop().lot();
     assert_eq!(frame_workers(host), FRAME_WORKERS);
     test
@@ -111,10 +119,14 @@ fn a_refusal_of_the_scheduler_keeps_the_reading_of_the_pressure() {
     // fit.
     let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().upkeep.topology);
     host.service_loop().upkeep.topology = many;
-    write_whole(host, "task.frame_workers", FRAME_WORKERS - 1);
     write_whole(
         host,
-        "memory.pressure.poll_interval_ms",
+        t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+        FRAME_WORKERS - 1,
+    );
+    write_whole(
+        host,
+        crate::settings::memory::MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
         u64::from(t3dd_alloc::settings::DEFAULT_PRESSURE_POLL_INTERVAL_MS),
     );
     let report = host.service_loop().lot();
@@ -141,7 +153,11 @@ fn a_topology_read_again_survives_a_refusal_of_the_scheduler() {
     service_loop.lot();
     assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Refused);
     // Service workers that fit: the next pass gives the topology.
-    write_whole(host, "task.service_workers", SERVICE_WORKERS);
+    write_whole(
+        host,
+        t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME,
+        SERVICE_WORKERS,
+    );
     let service_loop = host.service_loop();
     service_loop.lot();
     assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::None);
@@ -181,7 +197,11 @@ fn a_topology_read_again_refused_is_not_given_again_in_the_same_lot() {
     service_loop.upkeep.topology_waits = TopologyWait::Pass;
     drain_journal();
     let before = t3dd_journal::newest_sequence();
-    write_whole(host, "task.frame_workers", FRAME_WORKERS - 1);
+    write_whole(
+        host,
+        t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+        FRAME_WORKERS - 1,
+    );
     let service_loop = host.service_loop();
     assert!(service_loop.lot().changed);
     assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Refused);
@@ -262,7 +282,11 @@ fn a_topology_read_again_waits_with_the_facts_that_settle() {
         "the facts that settle do not run the loop"
     );
     // A set of the scheduler changed meanwhile: its configuration keeps the topology of before.
-    write_whole(host, "task.frame_workers", FRAME_WORKERS);
+    write_whole(
+        host,
+        t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+        FRAME_WORKERS,
+    );
     let service_loop = host.service_loop();
     assert!(service_loop.lot().changed, "the write changes the set");
     assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Settling);

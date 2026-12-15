@@ -230,12 +230,12 @@ fn description() -> HostDescription {
 
 /// The private folder of the endpoint of a test in `scratch`.
 fn private_dir(scratch: &TestFolder) -> PathBuf {
-    scratch.path().join(crate::ENGINE_SUBDIR)
+    scratch.path().join(t3dd_user_folders::ENGINE_USER_FOLDER)
 }
 
 /// The file of the announcement an endpoint of this process writes in the private folder `dir`.
 fn announcement_file(dir: &std::path::Path) -> PathBuf {
-    dir.join(format!("h{}.json", std::process::id()))
+    dir.join(crate::announcement_file_name(std::process::id()))
 }
 
 /// The announcement an endpoint wrote in the private folder `dir`, read from its file.
@@ -618,7 +618,9 @@ fn welcomed(stream: &mut impl std::io::Read) -> Outcome<(u32, bool)> {
 fn answer_of(message: &[u8]) -> Outcome<(Option<u64>, String)> {
     match wire::read_to_client(message)? {
         ToClient::Answer { id, envelope } => Ok((Some(id), text(envelope)?.to_owned())),
-        ToClient::Refused { id, code, message } => Ok((id, format!("{code}: {message}"))),
+        ToClient::Refused { id, code, message } => {
+            Ok((id, format!("{code}{}{message}", t3dd_base::CODE_SEPARATOR)))
+        }
         other => Err(format!("{other:?}").into()),
     }
 }
@@ -1306,13 +1308,16 @@ fn link_settings_are_declared_whole() -> Outcome {
         socket_buffer_bytes: 1,
         ..LinkSettings::default()
     };
-    assert!(check(&hole).is_err_and(|refused| refused.settings == ["link.socket_buffer_bytes"]));
+    assert!(
+        check(&hole)
+            .is_err_and(|refused| refused.settings == [LinkSettings::SOCKET_BUFFER_BYTES_NAME])
+    );
     assert!(check(&LinkSettings::default()).is_ok());
     // Three settings wait for the module to start again; the others take effect while it serves.
     let reloads = [
-        "link.socket_dir",
-        "link.local_transport",
-        "link.max_message_bytes",
+        LinkSettings::SOCKET_DIR_NAME,
+        LinkSettings::LOCAL_TRANSPORT_NAME,
+        LinkSettings::MAX_MESSAGE_BYTES_NAME,
     ];
     for setting in decl.settings {
         let reload = matches!(
@@ -1328,7 +1333,7 @@ fn link_settings_are_declared_whole() -> Outcome {
     let socket_dir = decl
         .settings
         .iter()
-        .find(|setting| setting.name == "link.socket_dir")
+        .find(|setting| setting.name == LinkSettings::SOCKET_DIR_NAME)
         .ok_or("link.socket_dir is declared")?;
     let DefaultRule::Derived { rule, reads } = socket_dir.default else {
         return Err("the default of link.socket_dir is derived".into());
@@ -1345,7 +1350,9 @@ fn link_settings_are_declared_whole() -> Outcome {
     );
     assert_eq!(
         rule(&FactView::of_facts(&facts, reads)),
-        SettingValue::Text(format!("{run}/{}", crate::ENGINE_SUBDIR).into_boxed_str())
+        SettingValue::Text(
+            format!("{run}/{}", t3dd_user_folders::ENGINE_USER_FOLDER).into_boxed_str()
+        )
     );
     Ok(())
 }

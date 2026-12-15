@@ -8,6 +8,10 @@ use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{DeriveInput, GenericArgument, Lifetime, PathArguments, Type, TypeParamBound};
 
+// A key given once and a key without value, read as every crate of macros reads them, with
+// the same message for the same fault (docs/design/workspace.md amendment 33).
+pub(crate) use t3dd_macro_support::{flag, flag_at, refuse_twice};
+
 /// Whether `text` is one segment of a name: `[a-z][a-z0-9_]*`, the engine's own rule
 /// (`t3dd_base::is_name_segment`), read here to place the message at the text that breaks it;
 /// the expansion asserts the same names again in constants (`engine_check`).
@@ -39,48 +43,11 @@ pub(crate) fn check_module(text: &str, span: Span) -> syn::Result<()> {
     }
 }
 
-/// Refuses a key whose value is already read.
-pub(crate) fn refuse_twice<T>(slot: &Option<T>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if slot.is_some() {
-        Err(meta.error("this key is given twice"))
-    } else {
-        Ok(())
-    }
-}
-
-/// Refuses a value after a key that takes none (`predicted = true`, `group_key("yes")`), saying
-/// the key and its form, rather than the bare words of the parser.
-fn refuse_value(meta: &ParseNestedMeta) -> syn::Result<()> {
-    if meta.input.peek(syn::Token![=]) || meta.input.peek(syn::token::Paren) {
-        let key = meta.path.require_ident()?;
-        return Err(meta.error(format!("`{key}` takes no value: write `{key}` alone")));
-    }
-    Ok(())
-}
-
 /// One refusal that holds to two keys, underlined at both, with one message.
 pub(crate) fn both(first: Span, second: Span, message: &str) -> syn::Error {
     let mut refused = syn::Error::new(first, message);
     refused.combine(syn::Error::new(second, message));
     refused
-}
-
-/// Reads a key without value, refused twice or with a value.
-pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
-    refuse_value(meta)?;
-    if *slot {
-        return Err(meta.error("this key is given twice"));
-    }
-    *slot = true;
-    Ok(())
-}
-
-/// Reads a key without value, refused twice or with a value, keeping where it is written.
-pub(crate) fn flag_at(slot: &mut Option<Span>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    refuse_value(meta)?;
-    refuse_twice(slot, meta)?;
-    *slot = Some(meta.path.require_ident()?.span());
-    Ok(())
 }
 
 /// Reads `= "…"` after the key, saying the key and its form when another follows it.

@@ -138,10 +138,10 @@ impl HasErrorCode for DocumentNotFound {
 
 impl fmt::Display for DocumentNotFound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        t3dd_base::write_code_head(f, self.code())?;
         write!(
             f,
-            "{}: no scene file of the project carries the identity {}",
-            self.code(),
+            "no scene file of the project carries the identity {}",
             self.0.0
         )
     }
@@ -225,10 +225,10 @@ impl DocumentIndex {
 
     /// Records that the file `path` carries the identity `key`.
     pub fn add(&mut self, path: &str, key: DocumentKey) {
-        let start = t3dd_base::noise::saturated_u32(self.paths.len());
+        let start = t3dd_base::saturated_u32(self.paths.len());
         self.paths.push_str(path);
-        let end = t3dd_base::noise::saturated_u32(self.paths.len());
-        let at = t3dd_base::noise::saturated_u32(self.entries.len());
+        let end = t3dd_base::saturated_u32(self.paths.len());
+        let at = t3dd_base::saturated_u32(self.entries.len());
         self.entries.push((key, (start, end)));
         match self.by_key.get(&key.0).copied() {
             Some(first) => self.duplicates.push((first, at)),
@@ -346,7 +346,7 @@ mod tests {
         assert!(is_document_path("scenes/level.scene.toml"));
         assert!(is_document_path("scenes/city.scene/scene.toml"));
         assert!(!is_document_path("scenes/city.scene/objects/0a.toml"));
-        assert!(!is_document_path("settings/project.toml"));
+        assert!(!is_document_path(t3dd_settings::PROJECT_FILE));
         assert!(!is_document_path("scene.toml"));
     }
 

@@ -7,7 +7,7 @@ use t3dd_base::{HostProfile, KIB, MIB, NS_PER_US, NameKey, SessionSeed, US_PER_S
 use t3dd_collections::rules::{INTERN_SHARDS_MAX, INTERN_SHARDS_MIN, intern_shards_rule};
 use t3dd_collections::settings::{NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST};
 use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
-use t3dd_frame::settings::SIM_RATE_SETTING;
+use t3dd_frame::settings::FrameSimSettings;
 use t3dd_journal::rules::{
     DEFAULT_RINGS_DERIVED_CAP_BYTES, DEFAULT_RINGS_DERIVED_FLOOR_BYTES,
     DEFAULT_RINGS_MEMORY_FRACTION, RINGS_MEMORY_FRACTION_HIGHEST, RINGS_MEMORY_FRACTION_LOWEST,
@@ -15,8 +15,11 @@ use t3dd_journal::rules::{
 };
 use t3dd_journal::settings as journal;
 use t3dd_journal::{JournalLevel, JournalSettingsValues};
+use t3dd_module::depot::{
+    DEFAULT_LOADING_DEPOT_SLOTS, LOADING_DEPOT_SLOTS_LEAST, LOADING_DEPOT_SLOTS_MOST,
+};
 use t3dd_reflect::Reflect;
-use t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL;
+use t3dd_settings::fact_names::{CPU_AVAILABLE_TOTAL, MEMORY_ALLOWED_BYTES};
 use t3dd_settings::{
     CombinationError, DeclaredKey, FactView, KeyDefault, KeyedSetting, SettingChoice,
     SettingSetDecl, SettingSetValue, SettingType, SettingValue, Settings,
@@ -46,6 +49,23 @@ pub const DEFAULT_MODULE_HISTORY_RECORDS: u32 = 1024;
 pub const MODULE_HISTORY_LOWEST: u32 = 64;
 /// Setting bound (module.history_records): 2²⁰ records.
 pub const MODULE_HISTORY_HIGHEST: u32 = 1 << 20;
+/// Setting default (module.background_per_module): a module holds few works at once — one
+/// compilation of a shape per output, one building per batch of meshes, one preparation per group
+/// of pipelines —; 16 cover four screens with four works each.
+pub const DEFAULT_BACKGROUND_PER_MODULE: u32 = 16;
+/// Setting bound (module.background_per_module): one work at a time.
+pub const BACKGROUND_PER_MODULE_LOWEST: u32 = 1;
+/// Setting bound (module.background_per_module): past it, a module gathers its pieces in one work
+/// in steps; the common reserve `task.job_slots` bounds the whole.
+pub const BACKGROUND_PER_MODULE_HIGHEST: u32 = 1024;
+/// Setting default (engine.loading.warn_after_ms): a window of loading is said late past half a
+/// minute; a starting point, measured by `bench/pipelines-chargement`, which publishes the time of
+/// the gate when cold.
+pub const DEFAULT_LOADING_WARN_AFTER_MS: u32 = 30_000;
+/// Setting bound (engine.loading.warn_after_ms): a tenth of a second.
+pub const LOADING_WARN_AFTER_MS_LOWEST: u32 = 100;
+/// Setting bound (engine.loading.warn_after_ms): an hour.
+pub const LOADING_WARN_AFTER_MS_HIGHEST: u32 = 3_600_000;
 /// Setting default (engine.module_prepare_warn_ms): a wait longer than what a person takes as
 /// at once deserves to be explained; a threshold of warning, not a budget.
 pub const DEFAULT_PREPARE_WARN_MS: u32 = 100;
@@ -108,9 +128,6 @@ pub const STOP_LAST_DRAIN_MS_LOWEST: u32 = 0;
 /// Setting bound (engine.stop.last_drain_ms): ten seconds, past what a forced exit may wait.
 pub const STOP_LAST_DRAIN_MS_HIGHEST: u32 = 10_000;
 
-/// The setting of the budget of a lot, which the delay of a drain tried again follows.
-const LOT_BUDGET_SETTING: &str = "engine.service_only.lot_budget_us";
-
 // ----- the closed choices -----------------------------------------------------------------
 
 /// The role a program of the engine plays (`engine.role`, DEC-136): read when the tracks are
@@ -137,12 +154,12 @@ pub enum RoleChoice {
 
 /// `journal.rings_max_bytes`: its share of the allowed memory, between its floor and its cap.
 fn rings_max_bytes(view: &FactView<'_>) -> SettingValue {
-    let fraction =
-        real(view, "journal.rings_memory_fraction").unwrap_or(DEFAULT_RINGS_MEMORY_FRACTION);
-    let floor = whole(view, "journal.rings_derived_floor_bytes")
+    let fraction = real(view, JournalSettings::RINGS_MEMORY_FRACTION_NAME)
+        .unwrap_or(DEFAULT_RINGS_MEMORY_FRACTION);
+    let floor = whole(view, JournalSettings::RINGS_DERIVED_FLOOR_BYTES_NAME)
         .unwrap_or(DEFAULT_RINGS_DERIVED_FLOOR_BYTES);
-    let cap =
-        whole(view, "journal.rings_derived_cap_bytes").unwrap_or(DEFAULT_RINGS_DERIVED_CAP_BYTES);
+    let cap = whole(view, JournalSettings::RINGS_DERIVED_CAP_BYTES_NAME)
+        .unwrap_or(DEFAULT_RINGS_DERIVED_CAP_BYTES);
     SettingValue::Unsigned(journal_budget_rule(allowed_of(view), fraction, floor, cap))
 }
 
@@ -158,7 +175,7 @@ fn intern_shards(view: &FactView<'_>) -> SettingValue {
 /// `engine.service_only.lot_budget_us`: the period of one step of `frame.sim.rate_hz`, in
 /// microseconds, rounded down; the step of a new game while no set declares the rate.
 fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
-    let budget = match view.setting(SIM_RATE_SETTING) {
+    let budget = match view.setting(FrameSimSettings::RATE_HZ_NAME) {
         Some(SettingValue::Rate(rate)) => u64::try_from(rate.instant_ns(1) / u128::from(NS_PER_US))
             .unwrap_or(LOT_BUDGET_US_HIGHEST),
         _ => LOT_BUDGET_US_UNTIL_RATE,
@@ -169,7 +186,10 @@ fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
 /// `engine.post_retry_us`: the budget of a lot, the time the workers take to empty a full shelf
 /// of the service or a full reserve, never under its lowest bound.
 fn post_retry_us(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(post_retry_of(whole(view, LOT_BUDGET_SETTING)))
+    SettingValue::Unsigned(post_retry_of(whole(
+        view,
+        ServiceOnlySettings::LOT_BUDGET_US_NAME,
+    )))
 }
 
 /// The rule of `engine.post_retry_us` on the budget of a lot read, the step of a new game while
@@ -228,9 +248,9 @@ pub struct JournalSettings {
     #[reflect(range(journal::RINGS_MAX_BYTES_LOWEST..=journal::RINGS_MAX_BYTES_HIGHEST),
               unit = "bytes")]
     #[setting(default = derived(rings_max_bytes,
-                                reads = ["memory.allowed_bytes", "journal.rings_memory_fraction",
-                                         "journal.rings_derived_floor_bytes",
-                                         "journal.rings_derived_cap_bytes"]),
+                                reads = [MEMORY_ALLOWED_BYTES, JournalSettings::RINGS_MEMORY_FRACTION_NAME,
+                                         JournalSettings::RINGS_DERIVED_FLOOR_BYTES_NAME,
+                                         JournalSettings::RINGS_DERIVED_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes: the journal never weighs on the memory of the game",
               sources = "project, session", writer = author)]
     pub rings_max_bytes: u64,
@@ -294,8 +314,8 @@ fn journal_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         ),
         CombinationError {
             settings: &[
-                "journal.rings_derived_cap_bytes",
-                "journal.rings_derived_floor_bytes",
+                JournalSettings::RINGS_DERIVED_CAP_BYTES_NAME,
+                JournalSettings::RINGS_DERIVED_FLOOR_BYTES_NAME,
             ],
             reason: "the cap of the budget of the rings is at least its floor",
         },
@@ -307,7 +327,10 @@ fn journal_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             JournalSettings::THREAD_RING_RECORDS.field,
         ),
         CombinationError {
-            settings: &["journal.min_ring_records", "journal.thread_ring_records"],
+            settings: &[
+                JournalSettings::MIN_RING_RECORDS_NAME,
+                JournalSettings::THREAD_RING_RECORDS_NAME,
+            ],
             reason: "the least ring is at most the ring of a worker",
         },
     )
@@ -341,7 +364,7 @@ pub struct NameSettings {
 
     /// The shards of the interning table.
     #[reflect(range(INTERN_SHARDS_MIN..=INTERN_SHARDS_MAX), unit = "count(shards)")]
-    #[setting(default = derived(intern_shards, reads = ["cpu.available_total"]),
+    #[setting(default = derived(intern_shards, reads = [CPU_AVAILABLE_TOTAL]),
               origin = "fact: cpu.available_total: a shard per worker makes the loaders meet rarely",
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the table takes its shards at the first name"))]
@@ -391,6 +414,27 @@ pub struct ModuleSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the history of the modules is made when the host starts"))]
     pub history_records: u32,
+
+    /// The works of the background a module holds at once, posted and not taken back yet: past
+    /// it, a post is refused `module.background_busy`.
+    #[reflect(range(BACKGROUND_PER_MODULE_LOWEST..=BACKGROUND_PER_MODULE_HIGHEST),
+              unit = "count(works)")]
+    #[setting(default = DEFAULT_BACKGROUND_PER_MODULE, machine = none,
+              origin = "reasoning: a module holds few works at once, one compilation of a shape per output, one building per batch of meshes, one preparation per group of pipelines; 16 cover four screens with four works each, and a module gathers more pieces in one work in steps",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the shelves of the works of the background are made with the host"))]
+    pub background_per_module: u32,
+
+    /// The places of a depot of loading (`docs/design/core.md` amendment 90 point 3): the values
+    /// posted its taker has not taken yet; past it, a post is given back to its poster, which
+    /// posts it again. The registry takes a new value at once, but a depot reads it only at the
+    /// installation of its taker: a depot keeps its places until its taker is switched on, or
+    /// started, again; a host that is not lent the registry then gives the default.
+    #[reflect(range(LOADING_DEPOT_SLOTS_LEAST..=LOADING_DEPOT_SLOTS_MOST), unit = "count(values)")]
+    #[setting(default = DEFAULT_LOADING_DEPOT_SLOTS, machine = none,
+              origin = "reasoning: one shape compiled per output and per variant kept, a few tens per loading, with a margin of ten",
+              sources = "project, session", writer = author)]
+    pub loading_depot_slots: u32,
 }
 
 /// The settings `engine.*`: the project, the role, the warning of a slow preparation, the delay
@@ -426,7 +470,7 @@ pub struct EngineSettings {
     /// host with a conductor, a compilation of the graphs of the modules or an application of
     /// `task.*`. In force at the next refusal, in both hosts.
     #[reflect(range(POST_RETRY_US_LOWEST..=POST_RETRY_US_HIGHEST), unit = "us")]
-    #[setting(default = derived(post_retry_us, reads = ["engine.service_only.lot_budget_us"]),
+    #[setting(default = derived(post_retry_us, reads = [ServiceOnlySettings::LOT_BUDGET_US_NAME]),
               machine = none,
               origin = "reasoning: a refusal comes from a full shelf of the service or a full reserve, which the workers empty in the period of a lot; shorter, the host wakes for another refusal",
               sources = "project, session", writer = author,
@@ -444,6 +488,23 @@ pub struct EngineSettings {
     pub conductor_stack_bytes: u64,
 }
 
+/// The settings `engine.loading.*`: the window of loading (`docs/design/core.md` amendment 90).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "engine.loading_settings", version = 1, default)]
+#[settings(domain = "engine.loading", group = none)]
+pub struct LoadingSettings {
+    /// The time past which a window of loading still open is said late, once, in the journal and
+    /// by `engine.loading_opened`, naming the modules that hold it. The window never closes for
+    /// it. The registry takes a new value at once, but the facade reads it only when a window
+    /// opens, at a lot that lends it the registry: a window open keeps the delay it opened with,
+    /// and a window opened at a lot without the registry keeps the last delay read.
+    #[reflect(range(LOADING_WARN_AFTER_MS_LOWEST..=LOADING_WARN_AFTER_MS_HIGHEST), unit = "ms")]
+    #[setting(default = DEFAULT_LOADING_WARN_AFTER_MS, machine = none,
+              origin = "to_measure: bench/pipelines-chargement",
+              sources = "project, session", writer = author)]
+    pub warn_after_ms: u32,
+}
+
 /// The settings `engine.service_only.*`: the loop of a host without a track.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "engine.service_only_settings", version = 1, default)]
@@ -451,7 +512,7 @@ pub struct EngineSettings {
 pub struct ServiceOnlySettings {
     /// The budget of one lot of a host without a track, and the step its commands read.
     #[reflect(range(LOT_BUDGET_US_LOWEST..=LOT_BUDGET_US_HIGHEST), unit = "us")]
-    #[setting(default = derived(lot_budget_us, reads = ["frame.sim.rate_hz"]),
+    #[setting(default = derived(lot_budget_us, reads = [FrameSimSettings::RATE_HZ_NAME]),
               origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",
               sources = "project, session", writer = author)]
     pub lot_budget_us: u64,
@@ -511,6 +572,7 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
     IdSettings::DECL,
     ModuleSettings::DECL,
     EngineSettings::DECL,
+    LoadingSettings::DECL,
     ServiceOnlySettings::DECL,
     StopSettings::DECL,
 ];
@@ -519,11 +581,11 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
 /// owns it: the facade, the frame, the scheduler, the ECS, the settings, the commands, the host
 /// of the modules, and the journal itself.
 pub const FOUNDATION_CHANNELS: [(&str, &str); 8] = [
-    ("engine", "engine"),
-    ("frame", "frame"),
-    ("task", "task"),
-    ("ecs", "ecs"),
-    ("setting", "setting"),
+    ("engine", super::FACADE_MODULE.0),
+    ("frame", t3dd_frame::step::FRAME_MODULE.0),
+    ("task", t3dd_tasks::TASK_MODULE.0),
+    (t3dd_ecs::CHANNEL, t3dd_ecs::MODULE_NAME.0),
+    ("setting", t3dd_settings::commands::SETTING_MODULE.0),
     ("command", "command"),
     ("module", "module"),
     (t3dd_journal::JOURNAL_CHANNEL, "journal"),
@@ -618,9 +680,30 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
     }
 }
 
+// The names `t3dd_collections` and `t3dd_journal` give the settings declared here that they
+// name (their refusals, their records), each beside the name of its declaration.
+t3dd_base::named_below! {
+    NameSettings::MAX_BYTES_NAME => t3dd_collections::settings::names::NAME_MAX_BYTES,
+    JournalSettings::RINGS_MAX_BYTES_NAME => journal::names::JOURNAL_RINGS_MAX_BYTES,
+    ModuleSettings::BACKGROUND_PER_MODULE_NAME => t3dd_module::background::names::BACKGROUND_PER_MODULE,
+    ModuleSettings::LOADING_DEPOT_SLOTS_NAME => t3dd_module::loading::names::LOADING_DEPOT_SLOTS,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hosts of the tests of the modules hold as many works of the background per module as
+    /// the facade declares by default (`module.background_per_module`): their copy of the default
+    /// never drifts from it.
+    #[test]
+    fn the_hosts_of_the_tests_hold_the_declared_background_per_module() {
+        let tests = t3dd_module::test_support::host_values(1).background_per_module;
+        assert_eq!(
+            u32::try_from(tests.get()).ok(),
+            Some(DEFAULT_BACKGROUND_PER_MODULE)
+        );
+    }
 
     /// The level of `journal.level.<name>` in a registry of a host of `profile` whose channels
     /// are those of the foundation and `modules`.
@@ -633,7 +716,7 @@ mod tests {
         let keys = journal_level_keys(profile, &journal_channels(profile, modules));
         let mut builder = SettingsBuilder::new(&[], t3dd_base::HostKind::Game, profile);
         builder.declare_keys(JOURNAL_CHANNELS, &keys);
-        let added = builder.add_set(t3dd_base::ModuleName("engine"), JournalSettings::DECL);
+        let added = builder.add_set(crate::settings::FACADE_MODULE, JournalSettings::DECL);
         assert!(added.is_ok(), "{added:?}");
         let (registry, _) = match builder.freeze() {
             Ok(frozen) => frozen,

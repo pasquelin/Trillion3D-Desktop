@@ -18,7 +18,7 @@ use core::sync::atomic::Ordering;
 use std::backtrace::Backtrace;
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
-use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicDecl, TopicId};
+use t3dd_command::{EVENT_PAYLOAD_WORDS, EventPayload, InvocationId, Registry, TopicDecl, TopicId};
 
 use super::declared::{
     BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, PRIMING_FAILED, PRIMING_PLAYED,
@@ -32,24 +32,8 @@ use crate::graph::SuspendedSystem;
 use crate::participant::{Scheduler, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
 
-/// The words of an event of the domain, as the reader of events gives them: for
-/// `task.system_resumed`, `{slot, generation, node, name, module}`, the name and the module by
-/// the first eight bytes of the hash of their text; for `task.throttled` and
-/// `task.unthrottled`, `{ratio, age_ns, factor, level_ratio, main_thread}`, each real by its
-/// bits, 0 when absent, `main_thread` 0 unknown, 1 says no, 2 says yes.
-#[t3dd_command::command_result]
-#[reflect(name = "task.event_words", default)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct TaskEventWords {
-    /// The words.
-    pub words: Vec<u64>,
-}
-
-/// The words of one event.
-type Words = [u64; EVENT_PAYLOAD_WORDS];
-
 /// The words of `task.system_resumed` for `system`.
-pub(crate) fn system_words(system: &SuspendedSystem) -> Words {
+pub(crate) fn system_words(system: &SuspendedSystem) -> EventPayload {
     [
         u64::from(system.slot.index),
         system.slot.generation,
@@ -93,7 +77,7 @@ const MAIN_THREAD_SAYS_YES: u64 = 2;
 const NODE_WORDS: usize = 4;
 
 /// The words of `task.throttled` and `task.unthrottled` for `reading`.
-pub(crate) fn throttle_words(reading: &ThrottleReading) -> Words {
+pub(crate) fn throttle_words(reading: &ThrottleReading) -> EventPayload {
     [
         real_word(reading.last_ratio),
         reading.age.map_or(0, |age| age.0),
@@ -301,7 +285,7 @@ fn priming_words(
     played: Option<TopicId>,
     failed: Option<TopicId>,
     end: &PrimingEnd,
-) -> (Option<TopicId>, Words) {
+) -> (Option<TopicId>, EventPayload) {
     match *end {
         PrimingEnd::Played {
             module,
@@ -449,7 +433,7 @@ impl Scheduler {
     /// later one of its place, never older; a panic of another place, or a second of the same
     /// place, that crosses it never lends its message nor its origin. A few atomic reads, read
     /// again only once per panic raised meanwhile; never waiting for a writer.
-    pub fn stopping_worker_panic_since(&self, seen: &mut u64) -> Option<Words> {
+    pub fn stopping_worker_panic_since(&self, seen: &mut u64) -> Option<EventPayload> {
         let signals = &self.shared.signals;
         if signals.stopping_panics() == *seen {
             return None;
@@ -490,7 +474,7 @@ fn worker_panic_place(word: u64) -> usize {
 
 /// The words of `task.worker_panicked` for a panic whose word is `word`, the head of whose
 /// message is `head`, after `count` panics.
-fn worker_panic_words(word: u64, count: u64, head: u64) -> Words {
+fn worker_panic_words(word: u64, count: u64, head: u64) -> EventPayload {
     let (place, kind) = word_pair(word);
     let (family, origin) = panic_kind_parts(kind);
     let mut words = [0; EVENT_PAYLOAD_WORDS];
@@ -503,7 +487,7 @@ fn worker_panic_words(word: u64, count: u64, head: u64) -> Words {
 }
 
 /// The words of `topic`, at its generation `count`, its last change `word`.
-fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) -> Words {
+fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) -> EventPayload {
     match topic {
         StateTopic::Signal(Signal::SystemSuspended | Signal::BatchOverran | Signal::RunFailed) => {
             // `{slot, generation, node, name, module, step or longest batch}`; all but the slot
@@ -551,7 +535,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             let version = scheduler
                 .shared
                 .graphs
-                .slot(t3dd_base::noise::saturated_u32_of(word))
+                .slot(t3dd_base::saturated_u32_of(word))
                 .map_or((0, 0), |state| {
                     (
                         state.reservation.load(Ordering::Acquire),
@@ -586,6 +570,8 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
 mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
+
+    use t3dd_base::sync::MutexThroughPoison;
 
     use super::{
         StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
@@ -783,19 +769,11 @@ mod tests {
                 if let Some(scheduler) = weak.upgrade() {
                     seen_at_wake.store(scheduler.stopping_worker_panic_count(), Ordering::SeqCst);
                 }
-                woken
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(why);
+                woken.locked().push(why);
             }));
             assert!(taken, "the waker of the host is taken");
         }
-        let wakes = || {
-            woken
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        };
+        let wakes = || woken.locked().clone();
         let signals = &scheduler.shared.signals;
         let mut seen = scheduler.stopping_worker_panic_count();
         assert_eq!(
@@ -848,9 +826,7 @@ mod tests {
         );
         assert_eq!(
             words[WORKER_PANIC_ORIGIN],
-            u64::from(t3dd_base::noise::saturated_u32(
-                PanicSource::Application.rank()
-            )),
+            u64::from(t3dd_base::saturated_u32(PanicSource::Application.rank())),
             "the origin of the panic that stops the engine"
         );
         assert_eq!(

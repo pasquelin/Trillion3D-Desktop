@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use t3dd_base::{DisplayKey, MonotonicClock};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
+use t3dd_math::integer::steps_multiple;
 
 use crate::backend::objects::NativeTableReading;
 use crate::backend::submit::ReadRingId;
@@ -16,10 +17,11 @@ use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
 use crate::image_gate::ImageGate;
 use crate::memory::kinds::TextureFormat;
-use crate::model::capability::{GpuCapabilities, least_common_multiple, widen_limit};
+use crate::model::capability::{GpuCapabilities, step_of_limit, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{DriverIdentity, GpuAdapterInfo};
+use crate::pipeline::Pipelines;
 use crate::retire::{DeviceObjects, widen};
 use crate::submit::BackgroundWork;
 use crate::surface::table::SurfaceTable;
@@ -90,6 +92,9 @@ pub struct GpuDevice {
     /// The handle that asks the conductor for an image, taken by the module from the board of
     /// the outputs once per device: a service point that made a resource ready asks one.
     image_requests: OnceLock<ImageRequestHandle>,
+    /// Its pipelines: closed first of all by the end of the device (`impl Drop for GpuDevice`),
+    /// before any of its parts drops, the creation running ended and the cache written.
+    pub(crate) pipelines: Pipelines,
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.
     pub(crate) backend: Arc<dyn DeviceBackend>,
@@ -114,7 +119,15 @@ impl GpuDevice {
         backend: Box<dyn DeviceBackend>,
         clock: MonotonicClock,
     ) -> Result<Self, GpuError> {
+        let backend: Arc<dyn DeviceBackend> = Arc::from(backend);
         let objects = DeviceObjects::new(&capabilities, options, backend.as_ref())?;
+        let pipelines = Pipelines::new(
+            objects.sizes.max_pipelines,
+            &options.pipelines,
+            identity,
+            clock,
+            &backend,
+        )?;
         let natives = objects.queues.native_count();
         let in_flight = options.objects.flight.images_in_flight_capacity;
         let background = BackgroundWork::new(
@@ -154,8 +167,9 @@ impl GpuDevice {
             surfaces: Arc::new(SurfaceTable::new(&options.surfaces, in_flight)?),
             gate: Arc::new(ImageGate::new(options)?),
             image_requests: OnceLock::new(),
+            pipelines,
             capabilities,
-            backend: Arc::from(backend),
+            backend,
             system: BoundedQueue::new(NonZeroUsize::MIN),
         })
     }
@@ -255,9 +269,9 @@ impl GpuDevice {
     /// (`GpuLimits::copy_row_pitch_align_bytes`), each one at least.
     pub(crate) fn read_row_step(&self) -> u64 {
         let limits = &self.capabilities.profile().limits;
-        least_common_multiple(
-            widen_limit(limits.upload_align_bytes),
-            widen_limit(limits.copy_row_pitch_align_bytes),
+        steps_multiple(
+            step_of_limit(limits.upload_align_bytes),
+            step_of_limit(limits.copy_row_pitch_align_bytes),
         )
     }
 
@@ -291,14 +305,15 @@ impl GpuDevice {
             return None;
         }
         let texel = format.texel_bytes().max(1);
-        let step = least_common_multiple(
-            widen_limit(
+        // Two steps of 32 bits, whose multiple always fits 64 bits: no check left to a recording.
+        let step = steps_multiple(
+            step_of_limit(
                 self.capabilities
                     .profile()
                     .limits
                     .copy_row_pitch_align_bytes,
             ),
-            texel,
+            format.texel_step(),
         );
         let packed = u64::from(width).checked_mul(texel)?;
         let pitch = packed.checked_next_multiple_of(step)?;
@@ -334,6 +349,17 @@ impl GpuDevice {
     /// names its type, so only it can find it again by `downcast_ref`.
     pub fn realization(&self) -> &dyn Any {
         self.backend.as_any()
+    }
+}
+
+impl Drop for GpuDevice {
+    /// Closes its pipelines before any of its parts drops (constat 2 of the second round of the
+    /// review of `gpu-L6`): the creation running ends while the objects, the tapes, the image, the
+    /// background work and the watcher are all there, and no creation runs after.
+    fn drop(&mut self) {
+        self.pipelines.close();
+        #[cfg(test)]
+        crate::pipeline::at_device_close(self);
     }
 }
 

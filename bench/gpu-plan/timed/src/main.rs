@@ -14,13 +14,14 @@
 //! output. Nothing is
 //! written to a file.
 
+mod fields;
 mod image;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     bench_runner::program_exit(
-        "gpu-plan-timed",
-        bench_runner::printed_launch(&["--params"], &|_, params| image::run(params)),
+        env!("CARGO_PKG_NAME"),
+        bench_runner::printed_launch(&[bench_runner::PARAMS], &|_, params| image::run(params)),
     )
 }

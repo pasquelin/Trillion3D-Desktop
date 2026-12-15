@@ -9,6 +9,7 @@
 //! --scratch <folder> --endpoint-class <class> --poll-interval-us <µs> --max-connections <n>
 //! --output <file>`.
 
+use crate::fields;
 use bench_runner::whole_nanos;
 use prep_commandes_echo::{Client, Config, Endpoint, Form, serve};
 use prep_commandes_probe::{Args, Series, Usage, set_class, thread_count};
@@ -83,17 +84,21 @@ fn still_serving(endpoint: &mut Option<JoinHandle<Result<(), String>>>) -> Resul
 }
 
 pub fn main(args: &Args) -> Result<(), String> {
-    let form = args.text("form")?.to_owned();
-    let connections: usize = args.value("connections")?;
-    let seconds: u64 = args.value("seconds")?;
-    let settle: u64 = args.value("settle-seconds")?;
-    let class = args.text("endpoint-class")?.to_owned();
+    let form = args.text(fields::FORM)?.to_owned();
+    let connections: usize = args.value(fields::CONNECTIONS)?;
+    let seconds: u64 = args.value(fields::SECONDS)?;
+    let settle: u64 = args.value(fields::SETTLE_SECONDS)?;
+    let class = args.text(fields::ENDPOINT_CLASS_OPTION)?.to_owned();
     let _ = CLASS.set(class.clone());
-    let path = format!("{}/i{}.sock", args.text("scratch")?, std::process::id());
+    let path = format!(
+        "{}/i{}.sock",
+        args.text(fields::SCRATCH)?,
+        std::process::id()
+    );
     let mut clients = Vec::new();
     let mut endpoint;
-    if form == "t" {
-        let interval = Duration::from_micros(args.value("poll-interval-us")?);
+    if form == fields::T {
+        let interval = Duration::from_micros(args.value(fields::POLL_INTERVAL_US)?);
         let thread = thread::Builder::new()
             .name("endpoint-t".into())
             .spawn(move || -> Result<(), String> {
@@ -109,7 +114,7 @@ pub fn main(args: &Args) -> Result<(), String> {
         let config = Config {
             form: Form::parse(&form)?,
             endpoint: Endpoint::Unix(path.clone().into()),
-            max_connections: args.value("max-connections")?,
+            max_connections: args.value(fields::MAX_CONNECTIONS)?,
             max_frame_bytes: prep_commandes_echo::DEFAULT_MAX_FRAME_BYTES,
             read_buffer_bytes: prep_commandes_echo::DEFAULT_READ_BUFFER_BYTES,
             on_thread_start: pose_class,
@@ -157,25 +162,25 @@ pub fn main(args: &Args) -> Result<(), String> {
         &mut *POSED.lock().unwrap_or_else(PoisonError::into_inner),
     ));
     let series = Series::new(format!("rest/{form}/{connections}conn"))
-        .info("form", json!(form))
+        .info(fields::FORM, json!(form))
         .info(
-            "connections",
-            json!(if form == "t" { 0 } else { connections }),
+            fields::CONNECTIONS,
+            json!(if form == fields::T { 0 } else { connections }),
         )
-        .info("endpoint_class", json!(class))
+        .info(fields::ENDPOINT_CLASS, json!(class))
         .info("classes_posed", Value::Array(posed))
-        .samples("cpu_ns", &[cpu_ns])
-        .samples("user_ns", &[used.user_ns])
-        .samples("system_ns", &[used.system_ns])
-        .samples("wall_ns", &[wall_ns])
-        .samples("voluntary_switches", &[used.voluntary_switches])
-        .samples("involuntary_switches", &[used.involuntary_switches])
-        .samples("threads_of_process", &[threads]);
+        .samples(fields::CPU_NS, &[cpu_ns])
+        .samples(fields::USER_NS, &[used.user_ns])
+        .samples(fields::SYSTEM_NS, &[used.system_ns])
+        .samples(fields::WALL_NS, &[wall_ns])
+        .samples(fields::VOLUNTARY_SWITCHES, &[used.voluntary_switches])
+        .samples(fields::INVOLUNTARY_SWITCHES, &[used.involuntary_switches])
+        .samples(fields::THREADS_OF_PROCESS, &[threads]);
     bench_runner::write_json(
-        std::path::Path::new(args.text("output")?),
+        std::path::Path::new(args.text(fields::OUTPUT)?),
         &json!({
-            "describe": prep_commandes_probe::describe(),
-            "series": [series.to_json()],
+            fields::DESCRIBE: prep_commandes_probe::describe(),
+            fields::SERIES: [series.to_json()],
         }),
     )
 }

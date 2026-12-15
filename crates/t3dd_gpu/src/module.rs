@@ -21,15 +21,16 @@ use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::codes::PREPARE_INTERRUPTED;
 use t3dd_module::{
-    FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    BackgroundDone, FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener,
+    PrepareContext, PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
-use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
+use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION, USER_CACHE_DIR};
 use t3dd_settings::{DeclaredKey, FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError};
 
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
 use crate::commands;
+use crate::commands::pipeline::PipelineService;
 use crate::commands::status::{GPU_RESOURCES, GpuState, OpenedBy, STATE_RESOURCE};
 use crate::device::GpuDevice;
 use crate::facts;
@@ -48,6 +49,9 @@ use crate::settings::memory::{
     GpuRetireSettings, GpuTableSettings, GpuUploadSettings, ObjectOptions, carry_memory_setting,
 };
 use crate::settings::metal::GpuMetalTimesSettings;
+use crate::settings::pipeline::{
+    GpuPipelineCacheSettings, GpuPipelineSettings, PipelineOptions, carry_pipeline_setting,
+};
 use crate::settings::surface::{GpuSurfaceSettings, SurfaceOptions, carry_surface_setting};
 use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
@@ -63,8 +67,15 @@ use crate::system::{AdapterChoice, GpuSystem};
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
 /// (`[package.metadata.t3dd.module]` of `t3dd_gpu_module`).
 pub const MODULE_NAME: ModuleName = ModuleName("gpu");
-/// Fixed (format): the journal channel of the module.
+/// Fixed (format): the journal channel of the module: another name than `MODULE_NAME`, a channel
+/// of the journal, that happens to be the same word; one may change without the other.
 pub(crate) const GPU_CHANNEL: &str = "gpu";
+
+// The settings, under this module, name it as the provider of its facts without seeing this
+// declaration: the two names held equal (docs/design/reglages.md, amendment 61).
+t3dd_base::named_below! {
+    MODULE_NAME.0 => t3dd_settings::fact_providers::GPU,
+}
 /// Setting default (journal.level.gpu): what the module says of its devices and of its
 /// refusals, read in development; a shipped game keeps its warnings only, the default of the
 /// host being the quieter there (the rule of `journal_level_keys` of the facade).
@@ -108,14 +119,12 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuSurfaceSettings::DECL,
     GpuTimingSettings::DECL,
     GpuMetalTimesSettings::DECL,
+    GpuPipelineSettings::DECL,
+    GpuPipelineCacheSettings::DECL,
 ];
 
 /// Fixed (format): the name of the thread that opens a device (amendment 52).
 const OPEN_THREAD: &str = "t3dd-gpu-open";
-
-/// Fixed (format): the setting that bounds how long the threads of the module take to end after
-/// its stop: the watcher closes the device, waiting once for the work in flight.
-const STOP_WAIT: &str = "gpu.device.close_wait_ms";
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
 /// backend when the build takes it. Its crate of module writes the one value
@@ -186,7 +195,7 @@ impl GpuModule {
         EngineError::built(
             error.code(),
             &REFUSAL,
-            format!("{}; this binary holds: {held}; {advice}", text_of(&error)),
+            format!("{}; this binary holds: {held}; {advice}", error.text()),
             Vec::new(),
         )
     }
@@ -206,8 +215,9 @@ impl GpuModule {
             format!("choose a binary that holds {wanted}")
         } else {
             format!(
-                "choose gpu.backend = {}, or a binary that holds {wanted}",
-                options.join(OPTION_SEPARATOR)
+                "choose {setting} = {}, or a binary that holds {wanted}",
+                options.join(OPTION_SEPARATOR),
+                setting = crate::GpuSettings::BACKEND_NAME
             )
         }
     }
@@ -275,7 +285,10 @@ impl GpuModule {
                         journal!(
                             warn,
                             GPU_CHANNEL,
-                            "gpu.adapter.choice {} names no adapter at the floor ({}): the rule of auto opened {}",
+                            t3dd_base::joined_text!(
+                                crate::GpuAdapterSettings::CHOICE_NAME,
+                                " {} names no adapter at the floor ({}): the rule of auto opened {}"
+                            ),
                             asked,
                             code,
                             adapter.to_string()
@@ -449,7 +462,11 @@ pub fn say_refused_adapter(realization: &str, rank: usize, name: NameId, why: Re
         RefusedWhy::Software => journal!(
             warn,
             GPU_CHANNEL,
-            "the realization {} did not take the adapter rank:{}: it runs on the processor, and gpu.adapter.allow_software refuses it",
+            t3dd_base::joined_text!(
+                "the realization {} did not take the adapter rank:{}: it runs on the processor, and ",
+                crate::GpuAdapterSettings::ALLOW_SOFTWARE_NAME,
+                " refuses it"
+            ),
             realization,
             rank
         ),
@@ -477,23 +494,41 @@ const PLATFORM_REALIZATION: &str = "the realization of its platform";
 /// refusal's.
 static REFUSAL: MessageTemplate = MessageTemplate::checked("{refusal}", &["refusal"], None, None);
 
-/// The text of `error`, without the code its form begins with.
-fn text_of(error: &(impl HasErrorCode + core::fmt::Display)) -> String {
-    let text = error.to_string();
-    let code = error.code();
-    text.strip_prefix(code.as_str())
-        .and_then(|rest| rest.strip_prefix(": "))
-        .map_or_else(|| text.clone(), str::to_owned)
+/// A refusal this module tells as an error of the engine: its code, and its text without the
+/// code, written once by the error itself, never formatted and cut again.
+trait RefusalText: HasErrorCode {
+    /// Its text, without its code.
+    fn text_of(&self) -> String;
 }
 
+impl RefusalText for GpuError {
+    fn text_of(&self) -> String {
+        self.text().to_string()
+    }
+}
+
+/// The refusals of other layers this module tells: their text is their whole `Display`, which
+/// writes no code.
+macro_rules! text_without_code {
+    ($($error:ty),+) => {$(
+        impl RefusalText for $error {
+            fn text_of(&self) -> String {
+                self.to_string()
+            }
+        }
+    )+};
+}
+
+text_without_code!(TaskError, t3dd_base::BaseError, t3dd_ecs::EcsError);
+
 /// `error` as an error of the engine, its code kept.
-fn refusal(error: &(impl HasErrorCode + core::fmt::Display)) -> EngineError {
-    EngineError::built(error.code(), &REFUSAL, text_of(error), Vec::new())
+fn refusal(error: &impl RefusalText) -> EngineError {
+    EngineError::built(error.code(), &REFUSAL, error.text_of(), Vec::new())
 }
 
 /// The message of `error`.
-fn refusal_message(error: &(impl HasErrorCode + core::fmt::Display)) -> ErrorMessage {
-    ErrorMessage::built(&REFUSAL, text_of(error), Vec::new())
+fn refusal_message(error: &impl RefusalText) -> ErrorMessage {
+    ErrorMessage::built(&REFUSAL, error.text_of(), Vec::new())
 }
 
 /// A refusal of the layer that fails the preparation.
@@ -593,6 +628,7 @@ struct Values {
     tapes: TapeOptions,
     watch: WatchOptions,
     surfaces: SurfaceOptions,
+    pipelines: PipelineOptions,
     /// The clock of the engine the preparation gives; none outside a preparation.
     clock: Option<MonotonicClock>,
 }
@@ -640,6 +676,11 @@ impl Values {
                 timing: context.settings_or_default(GpuTimingSettings::DECL),
                 metal: context.settings_or_default(GpuMetalTimesSettings::DECL),
             },
+            pipelines: pipeline_options(
+                context.settings_or_default(GpuPipelineSettings::DECL),
+                context.settings_or_default(GpuPipelineCacheSettings::DECL),
+                context.facts(),
+            ),
             clock: Some(context.clock()),
         }
     }
@@ -678,12 +719,41 @@ impl Values {
             tapes: self.tapes.clone(),
             watch: self.watch.clone(),
             surfaces: self.surfaces.clone(),
+            pipelines: self.pipelines.clone(),
         };
         // The places of the reserves checked before any opening: refused here by the name of
         // the setting to change, as every opening refuses them again.
         options.image_case_bound()?;
         Ok(options)
     }
+}
+
+/// What a device reads of its pipelines: the settings, and the folder of the cache of its driver
+/// under the folder of cache of the person the fact `os.user_cache_dir` gives, for this program.
+fn pipeline_options(
+    pipeline: GpuPipelineSettings,
+    cache: GpuPipelineCacheSettings,
+    facts: &FactSet,
+) -> PipelineOptions {
+    let user_cache = match facts.get(USER_CACHE_DIR) {
+        FactValue::Text(text) if !text.is_empty() => Some(std::path::PathBuf::from(&**text)),
+        _ => None,
+    };
+    let cache_folder = cache.folder_under(user_cache, program_name);
+    PipelineOptions {
+        pipeline,
+        cache,
+        cache_folder,
+    }
+}
+
+/// The name of the program running, its folder of cache under the rule: read only when the rule
+/// needs it; the name of the module when the system does not give it.
+fn program_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| crate::MODULE_NAME.0.to_owned())
 }
 
 /// The version of the system the fact `os.version` gives; said in the journal when absent or
@@ -697,7 +767,11 @@ fn os_version(facts: &FactSet) -> Option<OsVersion> {
         journal!(
             warn,
             GPU_CHANNEL,
-            "the fact os.version is absent or unreadable: the identities of the adapters, the key of the pipeline cache, hold no version of the system"
+            t3dd_base::joined_text!(
+                "the fact ",
+                OS_VERSION,
+                " is absent or unreadable: the identities of the adapters, the key of the pipeline cache, hold no version of the system"
+            )
         );
     }
     read
@@ -718,6 +792,9 @@ impl ModuleDefinition for GpuModule {
             .collect::<Result<Vec<_>, _>>()?;
         declared.setting_keys(PATH_FORCE_KEYS, keys);
         declared.error_codes(&codes::LIST);
+        // The codes of the boundaries alone, which reach a person through a host that calls a
+        // boundary itself (the editor's buttons of the system): in the table of the codes too.
+        declared.error_codes(&codes::BRIDGE_CODES);
         declared.journal_channel(GPU_CHANNEL, t3dd_module::channel_level!(GPU_CHANNEL_LEVEL));
         declared.capability(HOST_CAPABILITY);
         declared.fact(facts::GPU_FACTS);
@@ -725,8 +802,9 @@ impl ModuleDefinition for GpuModule {
         declared.commands(&commands::memory::SET);
         declared.commands(&commands::read::SET);
         declared.commands(&commands::surface::SET);
+        declared.commands(&commands::pipeline::SET);
         declared.resources(&GPU_RESOURCES);
-        declared.stop_wait(STOP_WAIT);
+        declared.stop_wait(GpuDeviceSettings::CLOSE_WAIT_MS_NAME);
         Ok(declared)
     }
 
@@ -763,6 +841,8 @@ impl ModuleDefinition for GpuModule {
                 // What may fail is done on `Opened` whole: dropped, its device goes before its
                 // system.
                 let objects = ObjectService::new(context, &mut opened.device)?;
+                let pipelines = PipelineService::new(context)?;
+                opened.device.arm_pipeline_creation(context.opener());
                 let opener = context.opener();
                 opened
                     .device
@@ -792,6 +872,7 @@ impl ModuleDefinition for GpuModule {
                     allow_software,
                     adapter_count,
                     objects,
+                    pipelines,
                 };
                 Ok(Box::new(Prepared {
                     live: Some(live),
@@ -828,6 +909,8 @@ struct Live {
     adapter_count: u64,
     /// The service of the objects of the device.
     objects: ObjectService,
+    /// The service of its pipelines.
+    pipelines: PipelineService,
 }
 
 impl Drop for Live {
@@ -866,7 +949,11 @@ impl Live {
                 journal!(
                     warn,
                     GPU_CHANNEL,
-                    "the fact gpu.adapter_count was not published: {}",
+                    t3dd_base::joined_text!(
+                        "the fact ",
+                        GPU_ADAPTER_COUNT,
+                        " was not published: {}"
+                    ),
                     error.code
                 );
             }
@@ -929,6 +1016,17 @@ impl RunningModule for Running {
             carry_tape_setting(device, values);
             carry_watch_setting(device, values);
             carry_surface_setting(device, values);
+            carry_pipeline_setting(device, values);
+        }
+    }
+
+    fn background_done(&mut self, done: BackgroundDone, _ctx: &mut ServiceContext<'_>) {
+        // Its works are the creations of pipelines and the writing of their cache: the end of one
+        // may let the creations held by a writing go on. The end is let go first: a work that
+        // creates gives its place back as it drops, before the works are posted again.
+        drop(done);
+        if let Some(device) = self.live.as_ref().and_then(|live| live.device.as_ref()) {
+            device.resume_pipeline_creation();
         }
     }
 
@@ -949,6 +1047,7 @@ impl RunningModule for Running {
         // wait for it: they find the reservoir grown.
         device.serve_tapes();
         live.objects.serve(device, state.as_mut());
+        live.pipelines.serve(device);
         if let Some(state) = &mut state
             && let Some(number) = state.reread_due()
         {

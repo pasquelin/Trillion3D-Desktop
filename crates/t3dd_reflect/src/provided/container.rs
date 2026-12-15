@@ -2,7 +2,7 @@
 //! one field of their descriptor; their starting items come from the item type itself
 //! (`Reflected::starting`), unboxed.
 
-use super::{array_count, resize_fixed};
+use super::resize_fixed;
 use crate::desc::{FieldDesc, TypeDesc, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
@@ -176,7 +176,8 @@ fn array_default<T: Reflected + Default, const N: usize>() -> Box<dyn Reflect> {
 
 impl<T: Reflected + Default, const N: usize> Reflected for [T; N] {
     const VALUE_KIND: ValueKind = ValueKind::List {
-        fixed: Some(array_count(N)),
+        // The count of an array, saturated at `u32::MAX`, a count no array of the engine reaches.
+        fixed: Some(t3dd_base::saturated_u32(N)),
     };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(

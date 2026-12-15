@@ -51,18 +51,15 @@ impl core::fmt::Debug for WindowState {
 
 /// The resources of the module `window`, for the registry of the types of its world: its state.
 pub(crate) static WINDOW_RESOURCES: ResourceSet = ResourceSet {
-    module: "window",
+    module: crate::MODULE_NAME.0,
     resources: &[WindowState::DECL],
     events: &[],
 };
 
 /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window given in an
-/// argument, the text of its handle, `<slot>v<generation>`; the assertion makes the cast exact,
-/// at compile time.
-pub(crate) const ID_ARG_MAX_BYTES: u32 = {
-    assert!(t3dd_base::RAW_HANDLE_TEXT_BYTES <= u32::MAX as usize);
-    t3dd_base::RAW_HANDLE_TEXT_BYTES as u32
-};
+/// argument, the text of its handle, `<slot>v<generation>`; narrowed exactly, at compile time.
+pub(crate) const ID_ARG_MAX_BYTES: u32 =
+    t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
 
 /// Fixed (format): what `window.status` says of a class of the main thread nothing reads back.
 const CLASS_NOT_READABLE: &str = "not_readable";
@@ -459,14 +456,14 @@ impl WindowState {
             .saturating_sub(shared.requests.len());
         let count = |counter: &core::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
         WindowStatus {
-            windows: u32::try_from(windows.len() + skipped).unwrap_or(u32::MAX),
-            slots: u32::try_from(shared.board.len()).unwrap_or(u32::MAX),
-            displays: u32::try_from(displays.len()).unwrap_or(u32::MAX),
+            windows: t3dd_base::saturated_u32(windows.len() + skipped),
+            slots: t3dd_base::saturated_u32(shared.board.len()),
+            displays: t3dd_base::saturated_u32(displays.len()),
             displays_past_capacity: shared.displays.past_capacity(),
             display_watch: if view.notified() { "notice" } else { "events" }.to_owned(),
             display_reads: count(&shared.counts.display_reads),
             display_changes: count(&shared.counts.display_changes_published),
-            free_requests: u32::try_from(free).unwrap_or(u32::MAX),
+            free_requests: t3dd_base::saturated_u32(free),
             busy: count(&shared.counts.busy),
             refused: count(&shared.counts.refused),
             synthetic_keys: count(&shared.counts.synthetic_keys),

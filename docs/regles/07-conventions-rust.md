@@ -5,9 +5,9 @@
 
 ## Langue
 
-- Documentation de développement (`docs/`, hors `docs/manual/`) : français. Elle est
+- Documentation de développement (`docs/`, hors `docs/help/`) : français. Elle est
   provisoire : elle sera supprimée quand le travail sera fait (DEC-059).
-- Documentation d'utilisation (`docs/manual/`) : anglais. Elle sera traduite plus tard,
+- Documentation d'utilisation (`docs/help/`) : anglais. Elle sera traduite plus tard,
   en une session dédiée. Elle ne cite jamais Unreal.
 - Code, identifiants, commentaires, rustdoc, messages de commit : anglais.
 - **Nos noms, partout.** Crates, fichiers, modules, types, fonctions, variables,

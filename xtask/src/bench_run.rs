@@ -32,10 +32,10 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use bench_runner::BENCH_FOLDER;
+use bench_runner::{BENCH_FOLDER, EXIT_FAILED, EXIT_REFUSED, EXIT_USAGE};
 use conformity_check::toml_document::Document;
 
-use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error, Result};
+use crate::error::{Error, Result};
 use crate::process::{self, EndOfReading, Surroundings};
 use crate::workspace::MANIFEST;
 
@@ -630,7 +630,7 @@ fn outcome(bench: &str, status: ExitStatus, said: &Said) -> Result<()> {
         Some(code) if code == i32::from(EXIT_REFUSED) => {
             return Err(Error::Refused { message: own() });
         }
-        Some(code) if code == i32::from(EXIT_FAILURE) => {
+        Some(code) if code == i32::from(EXIT_FAILED) => {
             "failed, or set its result aside".to_owned()
         }
         Some(code) => format!("ended with the status {code}"),
@@ -1052,7 +1052,13 @@ mod shell_tests {
                  target/bench/tiny -- --trial"
             )
         );
-        let variables: Vec<&str> = lines.collect();
+        // The variables of the run alone: the ones the checks export for every test (the key and
+        // the folder of the test shaders) pass through the environment and are not its own.
+        let variables: Vec<&str> = lines
+            .filter(|line| {
+                line.starts_with("T3DD_BENCH_") || line.starts_with("T3DD_GPU_PLAN_HEAD=")
+            })
+            .collect();
         for expected in [
             "T3DD_BENCH_COOLDOWN_SECONDS=7",
             "T3DD_BENCH_CLOCK_STEP_CHANGES=1234",
@@ -1290,7 +1296,7 @@ mod shell_tests {
             (
                 "failed",
                 &["tiny: the run failed"][..],
-                exit(EXIT_FAILURE),
+                exit(EXIT_FAILED),
                 Answer::Failed,
                 &["tiny: the run failed"][..],
                 &["building"][..],

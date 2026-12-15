@@ -1224,6 +1224,10 @@ impl ImposedValues {
     }
 }
 
+/// The module that declares the settings of the registry and of its files: the foundation's
+/// domain `setting`, under which `SettingsBuilder::new` declares the registry's own set.
+pub const SETTING_MODULE: ModuleName = ModuleName("setting");
+
 /// The declaration of the settings of the registry itself: always present.
 pub(crate) fn own_set() -> &'static SettingSetDecl {
     RegistrySettings::DECL

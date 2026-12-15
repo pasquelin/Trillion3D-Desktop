@@ -87,7 +87,7 @@ fn launch_lanes(
         project.platform_order = Some(vec![device]);
         let mut platform = ParsedSettingsFile::new(file_origin(
             FileLayer::Platform(device),
-            "settings/platforms/device.toml",
+            crate::host::settings_file!(platform "device"),
         ));
         for (name, max) in launch.device_max {
             let Lookup::Found { key, .. } = builder.decl_index().lookup(name) else {
@@ -566,7 +566,7 @@ fn machine_check_keeps_keyed_defaults() -> Outcome {
         "setting.get",
         &json!({
             "names": [FAST, SLOW],
-            "facts": [{"name": "cpu.allowed_units", "value": "16"}],
+            "facts": [{"name": t3dd_settings::fact_names::CPU_ALLOWED_UNITS, "value": "16"}],
         })
         .to_string(),
     );

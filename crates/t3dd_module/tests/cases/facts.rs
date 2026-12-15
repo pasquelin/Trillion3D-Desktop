@@ -3,7 +3,8 @@
 //! hands, and taken off the board by the facade; and what the preparation is handed to open
 //! its threads under its name.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
@@ -18,10 +19,10 @@ use t3dd_module::{
 use t3dd_settings::{FactSet, FactValue};
 
 /// The fact the tests give: one whose provider, in the facts the engine knows, is `facade`.
-pub(super) const GIVEN: &str = "os";
+pub(super) const GIVEN: &str = t3dd_settings::fact_names::OS;
 
 /// A fact of the same provider the witness does not declare.
-const NOT_DECLARED: &str = "arch";
+const NOT_DECLARED: &str = t3dd_settings::fact_names::ARCH;
 
 /// The module a preparation was handed the opener of, and what its two publications answered.
 type Seen = (ModuleName, Result<(), EngineError>, Result<(), EngineError>);
@@ -50,11 +51,8 @@ impl ModuleDefinition for Giver {
         let out = context.facts_out();
         let given = out.publish(GIVEN, FactValue::Text(Box::from("test-os")));
         let refused = out.publish(NOT_DECLARED, FactValue::Text(Box::from("test-arch")));
-        SEEN.lock().unwrap_or_else(PoisonError::into_inner).push((
-            context.opener().module(),
-            given,
-            refused,
-        ));
+        SEEN.locked()
+            .push((context.opener().module(), given, refused));
         Ok(Box::new(Inert))
     }
 }
@@ -69,7 +67,7 @@ fn a_fact_not_declared_is_refused() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let host = prepared_host(&[&P_FACADE], true, &scheduler, &commands)?;
-    let seen = core::mem::take(&mut *SEEN.lock().unwrap_or_else(PoisonError::into_inner));
+    let seen = core::mem::take(&mut *SEEN.locked());
     let [(module, given, refused)] = &seen[..] else {
         panic!("one preparation: {}", seen.len());
     };
@@ -106,9 +104,7 @@ impl ModuleDefinition for Publisher {
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let out = context.facts_out();
         out.publish(GIVEN, FactValue::Text(Box::from("test-os")))?;
-        *PUBLISHER_KEPT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(out.clone());
+        *PUBLISHER_KEPT.locked() = Some(out.clone());
         Ok(Box::new(Inert))
     }
 }
@@ -135,8 +131,7 @@ fn a_fact_published_reaches_the_registry() -> Outcome {
     assert!(again.is_empty());
 
     let kept = PUBLISHER_KEPT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .ok_or("the outbox was not kept")?;
     kept.publish(GIVEN, FactValue::Text(Box::from("first")))?;
@@ -281,10 +276,7 @@ impl ModuleDefinition for OutboxKeeper {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        self.kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(context.facts_out().clone());
+        self.kept.locked().push(context.facts_out().clone());
         Ok(Box::new(Inert))
     }
 }
@@ -309,10 +301,7 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
         output: None,
     };
     install_launch(&mut host, &mut ctx)?;
-    let first = KEPT_BY_LIFE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(0);
+    let first = KEPT_BY_LIFE.locked().remove(0);
     first.publish(GIVEN, FactValue::Text(Box::from("before the stop")))?;
     assert!(board.facts_pending());
     switch_and_serve(&mut host, &mut ctx, "facade", false)?;
@@ -331,10 +320,7 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
     );
 
     switch_and_serve(&mut host, &mut ctx, "facade", true)?;
-    let second = KEPT_BY_LIFE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(0);
+    let second = KEPT_BY_LIFE.locked().remove(0);
     assert_eq!(
         first
             .publish(GIVEN, FactValue::Absent)

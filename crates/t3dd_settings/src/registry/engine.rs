@@ -2770,7 +2770,7 @@ impl SettingsRegistry {
 
     /// The entries of `key` in `source`, common and aimed at a context.
     fn entries_everywhere(&self, key: SettingKey, source: Source) -> u32 {
-        t3dd_base::noise::saturated_u32(self.contexts_holding(key, source).count())
+        t3dd_base::saturated_u32(self.contexts_holding(key, source).count())
     }
 
     /// The contexts, the common one first, where `source` holds an entry of `key`.
@@ -2882,7 +2882,7 @@ impl SettingsRegistry {
         // How many lists of a file of the session are still posed once checked: the first ones of
         // `prepared.session_lists`.
         let mut posed_lists = 0;
-        let count = t3dd_base::noise::saturated_u32(prepared.changed.len());
+        let count = t3dd_base::saturated_u32(prepared.changed.len());
         // What depends on the shape of the files is rebuilt only when that shape changed, or
         // when a file of platform or of profiles comes in.
         let mut reshape = shape_changed;
@@ -4133,7 +4133,10 @@ impl SettingsRegistry {
                 t3dd_journal::journal!(
                     info,
                     "setting",
-                    "a version held {} fields for one target, past setting.delta_capacity",
+                    t3dd_base::joined_text!(
+                        "a version held {} fields for one target, past ",
+                        crate::RegistrySettings::DELTA_CAPACITY_NAME
+                    ),
                     delta.len()
                 );
             }
@@ -4869,9 +4872,6 @@ fn give_up_imposed_before(context: &mut Context, leaving: &mut Vec<SettingValue>
 const SHAPE_NOT_COMPILED_MESSAGE: &str =
     "the shape of the file was not compiled by the task that reads the files";
 
-/// The facts of accessibility of the platform, the starting values of a user profile.
-const PLATFORM_FACTS: &str = "platform.a11y.";
-
 /// What a check of a value needs of its setting, read once from what the registry knows.
 struct ValuePlan {
     kind: crate::registry::kind::SettingKind,
@@ -5353,9 +5353,9 @@ fn check_clear_source(source: Source) -> Result<(), Refusal> {
 /// Whether the default of `decl` is a rule on the facts of accessibility of the platform.
 fn reads_platform(decl: &crate::decl::SettingDecl) -> bool {
     match decl.default {
-        DefaultRule::Derived { reads, .. } => {
-            reads.iter().any(|read| read.starts_with(PLATFORM_FACTS))
-        }
+        DefaultRule::Derived { reads, .. } => reads
+            .iter()
+            .any(|read| read.starts_with(crate::fact_names::PLATFORM_A11Y_PREFIX)),
         _ => false,
     }
 }

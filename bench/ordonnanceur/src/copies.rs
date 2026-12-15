@@ -4,36 +4,34 @@
 //! build must be described with, `unwind`; its variables and its words. The copies, the builds,
 //! their check and the launches in turn are the common frame's.
 
-use bench_runner::PINNED_GAME_RELEASE;
 use bench_runner::pair::Frame;
+use bench_runner::{GAME_RELEASE, PINNED_GAME_RELEASE};
 
-use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE};
+use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE, WARMUP_LOTS, WORK};
 
 /// The crate measured, relative to the root of the repository.
 pub const TASKS_CRATE: &str = "crates/t3dd_tasks";
 /// The measured program, relative to the root.
-pub const TIMED: &str = "bench/ordonnanceur/timed";
-/// The profile of a shipped game, which unwinds (DEC-204): the cleanup pads the measure looks at
-/// exist only there.
-pub const PROFILE: &str = "game-release";
+const TIMED: &str = bench_runner::timed_folder!("timed");
 /// The measured program, as `ps` names it.
-pub const TIMED_PROGRAM: &str = "ordonnanceur-timed";
+pub const TIMED_PROGRAM: &str = bench_runner::timed_program_name!("timed");
 
 /// The frame of the two builds of this bench.
 pub static FRAME: Frame = Frame {
-    bench: "ordonnanceur",
+    bench: env!("CARGO_PKG_NAME"),
     crates: &[TASKS_CRATE],
     timed: TIMED,
     program: TIMED_PROGRAM,
-    profile: PROFILE,
+    profile: GAME_RELEASE,
     pinned: &PINNED_GAME_RELEASE,
     panic: Some("unwind"),
-    run_marker: ".ordonnanceur-run",
     head: HEAD,
     reference: REFERENCE,
     mainline: MAINLINE,
     control: CONTROL,
+    work: WORK,
     lots: LOTS,
+    warmup_lots: WARMUP_LOTS,
     executions: EXECUTIONS,
     cite: " (point 30 (e))",
     raise: "N raised",
@@ -64,7 +62,7 @@ mod tests {
     fn the_pinned_profile_is_the_one_of_the_measured_program() {
         let manifest = include_str!("../timed/Cargo.toml");
         assert_eq!(
-            test_support::pinned_profile_mismatch(manifest, PROFILE, &PINNED_GAME_RELEASE),
+            test_support::pinned_profile_mismatch(manifest, GAME_RELEASE, &PINNED_GAME_RELEASE),
             None
         );
     }

@@ -3,11 +3,12 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_PAUSE, TEST_WAIT_LIMIT, held_until, until_within};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
@@ -17,8 +18,7 @@ use t3dd_base::{
 pub use t3dd_command::test_support::result_now as result;
 use t3dd_command::test_support::{CommandGate, ResourceList, answered_now, local_person};
 use t3dd_command::{
-    CallRequest, EVENT_PAYLOAD_WORDS, Envelope, HostFacts, JobPriority, JobStep, Registry,
-    RegistryBuilder,
+    CallRequest, Envelope, EventPayload, HostFacts, JobPriority, JobStep, Registry, RegistryBuilder,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::{system_by_hand, test_world};
@@ -94,7 +94,7 @@ impl Log {
     }
 
     fn events(&self) -> MutexGuard<'_, Vec<(Step, &'static str, ThreadId)>> {
-        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+        self.events.locked()
     }
 
     /// Writes `step` of `name`, on the calling thread.
@@ -306,14 +306,13 @@ impl KeptOpener {
 
     /// Keeps `opener`, in place of any kept before.
     pub fn keep(&self, opener: &ModuleOpener) {
-        *self.opener.lock().unwrap_or_else(PoisonError::into_inner) = Some(opener.clone());
+        *self.opener.locked() = Some(opener.clone());
     }
 
     /// The opener kept, taken: nothing of a life stays held by the test past its use.
     pub fn take(&self) -> Outcome<ModuleOpener> {
         self.opener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .take()
             .ok_or_else(|| "the module kept no opener".into())
     }
@@ -992,7 +991,7 @@ impl Heard {
 
     /// Every event heard so far, in order: the rank of its topic among the names heard, and
     /// its words. More than `EVENTS_READ_AT_MOST` fails the test, never cut in silence.
-    pub fn said(&mut self, commands: &Registry) -> Vec<(usize, [u64; EVENT_PAYLOAD_WORDS])> {
+    pub fn said(&mut self, commands: &Registry) -> Vec<(usize, EventPayload)> {
         self.heard.all(commands, EVENTS_READ_AT_MOST)
     }
 }
@@ -1170,7 +1169,7 @@ pub fn grace_service(
     let mut all = sets.to_vec();
     all.push(("module", ModuleStateSettings::DECL));
     let grace = CommandLineSetting {
-        target: Box::from("module.thread_stop_grace_ms"),
+        target: Box::from(ModuleStateSettings::THREAD_STOP_GRACE_MS_NAME),
         value: EntryValue::Value(SettingValue::Unsigned(grace_ms)),
         argument: 0,
     };
@@ -1381,6 +1380,7 @@ pub fn behind(scheduler: &Scheduler) -> Outcome<bool> {
         JobTraits {
             priority: JobPriority::Normal,
             blocking: true,
+            indivisible: false,
         },
     )?;
     Ok(until(|| ran.load(Ordering::Acquire)))
@@ -1432,6 +1432,7 @@ impl HeldPlaces {
         let traits = JobTraits {
             priority: JobPriority::Normal,
             blocking: true,
+            indivisible: false,
         };
         for _ in 0..places {
             spawner.spawn_job(

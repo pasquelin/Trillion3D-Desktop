@@ -27,7 +27,7 @@ use t3dd_settings::{
 pub struct ShadowSettings {
     /// Edge length of the shadow atlas: a rule on the memory the process may use.
     #[reflect(range(256..=16384), unit = "px")]
-    #[setting(default = derived(atlas_edge_rule, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(atlas_edge_rule, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, platform, user, session",
               writer = player)]
     pub atlas_size: u32,

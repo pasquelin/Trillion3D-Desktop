@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::layout::{MARKDOWN_EXTENSION, has_extension};
 use crate::repository::followed_under;
 use crate::text::numbered_lines;
 
@@ -28,9 +29,9 @@ const TEMPLATE: &str = include_str!("../templates/crate-map.md");
 
 /// The folder of the plan, which holds a brief per work package: `P<number><letters>-….md`.
 const PLAN: &str = "docs/plan";
-/// What starts the name of a brief, before the number of its work package, and what ends it.
+/// What starts the name of a brief, before the number of its work package; a brief is a file of
+/// Markdown.
 const BRIEF_PREFIX: &str = "P";
-const BRIEF_SUFFIX: &str = ".md";
 
 /// Fixed (format): how many fields a row of the table of the crates (`tools/crates.tsv`) has:
 /// name, work package, layer, design, kind, description.
@@ -92,8 +93,9 @@ fn brief_work_package(name: &str) -> Option<(u32, &str)> {
     let count = after.bytes().take_while(u8::is_ascii_digit).count();
     let number = after.get(..count)?.parse().ok()?;
     let letters = after.get(count..)?;
-    (letters.bytes().all(|byte| byte.is_ascii_lowercase()) && rest.ends_with(BRIEF_SUFFIX))
-        .then_some((number, work_package))
+    (letters.bytes().all(|byte| byte.is_ascii_lowercase())
+        && has_extension(rest, MARKDOWN_EXTENSION))
+    .then_some((number, work_package))
 }
 
 /// Why a file cannot be generated.

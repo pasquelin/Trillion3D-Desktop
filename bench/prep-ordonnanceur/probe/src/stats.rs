@@ -1,7 +1,9 @@
 //! Clock, allocation count and statistics, the same for every part.
 
+use crate::fields;
+use crate::percentiles::add_percentiles;
 use bench_runner::quantile;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -33,24 +35,19 @@ pub fn allocations() -> u64 {
 pub fn summary(values: &mut [f64]) -> Value {
     values.sort_by(f64::total_cmp);
     if values.is_empty() {
-        return json!({ "count": 0 });
+        return json!({ fields::COUNT: 0 });
     }
-    let q = |p| quantile(values, p);
     let mean = values.iter().sum::<f64>() / values.len() as f64;
-    json!({
-        "count": values.len(),
-        "mean": mean,
-        "min": values[0],
-        "p10": q(0.10),
-        "q1": q(0.25),
-        "p50": q(0.50),
-        "q3": q(0.75),
-        "p90": q(0.90),
-        "p99": q(0.99),
-        "p999": q(0.999),
-        "max": values[values.len() - 1],
-        "iqr": q(0.75) - q(0.25),
-    })
+    let mut out = Map::new();
+    out.insert(fields::COUNT.into(), json!(values.len()));
+    out.insert(fields::MEAN.into(), json!(mean));
+    out.insert(fields::MIN.into(), json!(values[0]));
+    add_percentiles(
+        &mut out,
+        &|p| quantile(values, p),
+        json!(values[values.len() - 1]),
+    );
+    Value::Object(out)
 }
 
 /// [`summary`] of whole numbers.
@@ -58,6 +55,9 @@ pub fn summary_u64(values: &[u64]) -> Value {
     let mut as_real: Vec<f64> = values.iter().map(|v| *v as f64).collect();
     summary(&mut as_real)
 }
+
+/// The multiply-adds of an element of the load of a task, as the shape of C and D writes them.
+pub(crate) const MULTIPLY_ADDS_PER_ELEMENT: &str = "multiply_adds_per_element";
 
 /// Sub-buckets per power of two in a [`Histogram`]: a value is kept within 1/32 (3 %).
 const SUB_BUCKETS_LOG2: u32 = 5;
@@ -148,23 +148,22 @@ impl Histogram {
 
     pub fn summary(&self) -> Value {
         if self.total == 0 {
-            return json!({ "count": 0 });
+            return json!({ fields::COUNT: 0 });
         }
-        let q = |p| self.quantile(p);
-        json!({
-            "count": self.total,
-            "mean": self.sum as f64 / self.total as f64,
-            "p10": q(0.10),
-            "q1": q(0.25),
-            "p50": q(0.50),
-            "q3": q(0.75),
-            "p90": q(0.90),
-            "p99": q(0.99),
-            "p999": q(0.999),
-            "max": self.max,
-            "iqr": q(0.75) - q(0.25),
-            "resolution": "each value is kept within 1/32 (a bucket's smallest value is given), the max exactly",
-        })
+        let mut out = Map::new();
+        out.insert(fields::COUNT.into(), json!(self.total));
+        out.insert(
+            fields::MEAN.into(),
+            json!(self.sum as f64 / self.total as f64),
+        );
+        add_percentiles(&mut out, &|p| self.quantile(p), json!(self.max));
+        out.insert(
+            "resolution".into(),
+            json!(
+                "each value is kept within 1/32 (a bucket's smallest value is given), the max exactly"
+            ),
+        );
+        Value::Object(out)
     }
 }
 
@@ -199,9 +198,10 @@ pub fn clock_summary(gaps: &mut [f64]) -> Value {
     let mut result = summary(gaps);
     // `summary` sorted the gaps: those kept come first.
     let (kept, left_out) = gaps.split_at(gaps.partition_point(|g| *g <= CLOCK_GAP_CUT_NS));
-    result["kept_mean"] = json!(kept.iter().sum::<f64>() / kept.len() as f64);
+    result[fields::KEPT_MEAN] = json!(kept.iter().sum::<f64>() / kept.len() as f64);
     result["cut_ns"] = json!(CLOCK_GAP_CUT_NS);
-    result["left_out"] = json!({ "count": left_out.len(), "max": left_out.last() });
+    result[fields::LEFT_OUT] =
+        json!({ fields::COUNT: left_out.len(), fields::MAX: left_out.last() });
     result
 }
 
@@ -225,10 +225,10 @@ pub const CLOCK_STEP_CHANGES: u64 = 10_000;
 /// alone is a multiple of it.
 pub fn clock_step() -> Value {
     json!({
-        "step_ns": bench_runner::clock_step_ns(CLOCK_STEP_CHANGES),
+        fields::STEP_NS: bench_runner::clock_step_ns(CLOCK_STEP_CHANGES),
         "changes_seen": CLOCK_STEP_CHANGES,
         "one_step_factor": bench_runner::ONE_STEP_FACTOR,
-        "reading": "the step of Instant as bench_runner::clock_step_ns reads it: the mean of the changes of one step (at most one_step_factor times the smallest change seen) between successive distinct reads on one thread; an operation timed alone reads a multiple of it",
+        fields::READING: "the step of Instant as bench_runner::clock_step_ns reads it: the mean of the changes of one step (at most one_step_factor times the smallest change seen) between successive distinct reads on one thread; an operation timed alone reads a multiple of it",
     })
 }
 

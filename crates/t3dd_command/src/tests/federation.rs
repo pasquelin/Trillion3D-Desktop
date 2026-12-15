@@ -2,7 +2,9 @@
 //! B), on a stand-in of the transport (`Scripted`): it keeps the readings and the calls it is
 //! given, answers them when the test says so, and notes the cancels and the closes; no process.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use serde_json::{Value, json};
@@ -39,13 +41,13 @@ struct ScriptHeld {
 
 /// What the stand-in of the transport holds, shared with the test.
 #[derive(Default)]
-struct Script {
+pub(super) struct Script {
     /// The readings, calls, starts and cancels, under one lock.
     held: Mutex<ScriptHeld>,
     /// The closes heard.
     closes: AtomicUsize,
     /// The calls handed so far.
-    handed: AtomicUsize,
+    pub(super) handed: AtomicUsize,
     /// A cancel is noted but not answered: the test answers the call itself.
     deaf_to_cancels: AtomicBool,
 }
@@ -53,7 +55,7 @@ struct Script {
 impl Script {
     /// What the stand-in keeps, locked.
     fn held(&self) -> MutexGuard<'_, ScriptHeld> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+        self.held.locked()
     }
 
     /// Answers the oldest reading asked with `outcome`: whether one was asked.
@@ -76,7 +78,7 @@ impl Script {
     }
 
     /// Takes the oldest call of `command` and answers it `done`, with an empty result.
-    fn answer_done(&self, command: &str) -> Outcome {
+    pub(super) fn answer_done(&self, command: &str) -> Outcome {
         let (_, reply) = self.take_call(command).ok_or("no call handed")?;
         reply.answer(ProviderOutcome::Written(written_envelope("done")));
         Ok(())
@@ -142,7 +144,7 @@ impl ProviderTransport for Scripted {
 const DEV: &[&str] = &["dev"];
 
 /// The arguments of `command.provider.enable` and `command.provider.disable` for `dev`.
-const DEV_PROVIDER: &str = "{\"provider\":\"dev\"}";
+pub(super) const DEV_PROVIDER: &str = "{\"provider\":\"dev\"}";
 
 /// A registry of the foundation, the module `demo` and the commands of the federation, of
 /// `values`, its jobs held for the test.
@@ -167,7 +169,7 @@ fn declare_dev_waking(registry: &Registry, wake: Box<dyn ServiceWaker>) -> Outco
 }
 
 /// The provider `dev` declared on `registry`: its script and the count of its wakes.
-fn declare_dev(registry: &Registry) -> Outcome<(Arc<Script>, Arc<AtomicUsize>)> {
+pub(super) fn declare_dev(registry: &Registry) -> Outcome<(Arc<Script>, Arc<AtomicUsize>)> {
     let wakes = Arc::new(AtomicUsize::new(0));
     let script = declare_dev_waking(registry, Box::new(CountingWaker(Arc::clone(&wakes))))?;
     Ok((script, wakes))
@@ -218,7 +220,7 @@ fn catalogue(entries: &[Value]) -> Vec<u8> {
 
 /// The catalogue of the tooling of these tests: `dev.check.run` (observe) and `dev.setting.save`
 /// (persist).
-fn tooling() -> Vec<u8> {
+pub(super) fn tooling() -> Vec<u8> {
     catalogue(&[
         entry("dev.check.run", "observe", "how many steps"),
         entry("dev.setting.save", "persist", "how many steps"),
@@ -275,7 +277,11 @@ fn final_answer_among(
 
 /// Calls `name` with `args` as a person at a terminal (every class, `admin`): the envelope given
 /// at once.
-fn call_as_person(registry: &Registry, name: &str, args: &str) -> Outcome<Box<Envelope>> {
+pub(super) fn call_as_person(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Outcome<Box<Envelope>> {
     Ok(answered_now(
         registry,
         &mut local_person(true),
@@ -300,7 +306,7 @@ fn enable_with(
 }
 
 /// Inscribes `catalogue` for `dev`: the final envelope of `command.provider.enable`.
-fn enable(
+pub(super) fn enable(
     registry: &Registry,
     jobs: &HeldJobs,
     script: &Script,
@@ -334,7 +340,7 @@ fn job_of(envelope: &Envelope) -> Outcome<JobId> {
 }
 
 /// Takes the answers of the provider up: the pass of service, then the steps of their jobs.
-fn serve(registry: &Registry, jobs: &HeldJobs) {
+pub(super) fn serve(registry: &Registry, jobs: &HeldJobs) {
     registry.service_providers();
     jobs.run_once(registry);
 }
@@ -1072,12 +1078,6 @@ fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
 }
 
 // --- The approval of a person -----------------------------------------------------------------
-
-/// The token of the confirmation `envelope` waits for.
-fn token_of(registry: &Registry, envelope: &Envelope) -> Outcome<u64> {
-    let token = detail(registry, envelope, "token");
-    Ok(u64::from_str_radix(token.as_str().ok_or("no token")?, 16)?)
-}
 
 /// `source` sees the catalogue as it stands: its first call.
 fn sees_the_catalogue(registry: &Registry, source: &mut CallSource) -> Outcome {
@@ -1967,7 +1967,7 @@ fn a_disable_during_a_hand_over_never_leaves_a_call_after_the_close() -> Outcome
             while !done.load(Ordering::SeqCst) && since.elapsed() < DISABLE_WAIT {
                 std::thread::yield_now();
             }
-            *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+            *kept.locked() = Some(handle);
         }));
     assert!(hooked.is_ok());
     let mut source = local_person(true);
@@ -1977,11 +1977,7 @@ fn a_disable_during_a_hand_over_never_leaves_a_call_after_the_close() -> Outcome
         CallRequest::json("dev.check.run", "{}"),
     )?;
     jobs.run_once(&registry);
-    let handle = thread
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .ok_or("the hook never ran")?;
+    let handle = thread.locked().take().ok_or("the hook never ran")?;
     handle.join().map_err(|_| "the disable panicked")?;
     // The call left before the disable, which cancelled it: nothing is left in the transport.
     assert!(

@@ -26,7 +26,7 @@ use t3dd_reflect::Reflect;
 
 use crate::compose::{CompositionSources, Resolution, ValueScratch};
 use crate::format::EntityIds;
-use crate::project::error::ProjectionError;
+use crate::project::error::{ProjectionError, codes};
 use crate::project::map::ProjectionMap;
 use crate::settings::StableIds;
 
@@ -260,7 +260,8 @@ impl ProjectionPlan {
             t3dd_journal::journal!(
                 warn,
                 "scene",
-                "scene.component_not_projected: {} components left out of the projection: of a type without a starting value, or of a type of link",
+                code = codes::COMPONENT_NOT_PROJECTED,
+                "{} components left out of the projection: of a type without a starting value, or of a type of link",
                 self.excluded
             );
         }
@@ -290,7 +291,7 @@ impl ProjectionPlan {
             // A name the table of names refuses (too long) leaves the entity without one;
             // the document keeps it.
             .and_then(|name| t3dd_collections::intern(name).ok());
-        let start = t3dd_base::noise::saturated_u32(self.keys.len());
+        let start = t3dd_base::saturated_u32(self.keys.len());
         let keys = &mut self.keys;
         let excluded = &mut self.excluded;
         resolution.each_component(index, sources, &mut self.scratch, &mut |key| {
@@ -309,7 +310,7 @@ impl ProjectionPlan {
             }
             keys.push(key);
         })?;
-        let end = t3dd_base::noise::saturated_u32(self.keys.len());
+        let end = t3dd_base::saturated_u32(self.keys.len());
         self.section_keys.clear();
         self.section_keys.extend_from_slice(
             self.keys
@@ -330,7 +331,7 @@ impl ProjectionPlan {
         let section = match self.by_keys.get(self.section_keys.as_slice()) {
             Some(&section) => section,
             None => {
-                let section = t3dd_base::noise::saturated_u32(self.sections.len());
+                let section = t3dd_base::saturated_u32(self.sections.len());
                 let keys: Box<[ComponentKey]> = self.section_keys.as_slice().into();
                 self.by_keys.insert(keys.clone(), section);
                 self.sections.push(keys);
@@ -342,7 +343,7 @@ impl ProjectionPlan {
         if let Some(rows) = self.rows.get_mut(section as usize) {
             *rows += 1;
         }
-        let rank = t3dd_base::noise::saturated_u32(self.objects.len());
+        let rank = t3dd_base::saturated_u32(self.objects.len());
         self.by_id.insert(id, rank);
         self.objects.push(PlannedObject {
             index,

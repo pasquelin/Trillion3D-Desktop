@@ -16,7 +16,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use serde_json::{Value, json};
 use t3dd_command::test_support::surface_modules::{MODULES, compositions, every, registry};
 use t3dd_command::{CORE_MODULE_LABEL, Registry, envelope_schema, nested_schema};
-use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, TemplateSet, UtcpEndpoints, utcp_manual};
+use t3dd_utcp::{
+    ClientSystem, HttpEndpoint, PROGRAM, Template, TemplateSet, UtcpEndpoints, utcp_manual,
+};
 
 use t3dd_base::test_support::Outcome;
 
@@ -178,7 +180,7 @@ fn our_schema_refuses_what_the_reference_client_refuses() -> Outcome {
                 }}},
                 "outputs": {"type": "object"},
                 "tags": [],
-                "tool_call_template": {"call_template_type": "cli", "commands": [{"command": "t3dd"}]}
+                "tool_call_template": {"call_template_type": "cli", "commands": [{"command": PROGRAM}]}
             }]
         })
     };

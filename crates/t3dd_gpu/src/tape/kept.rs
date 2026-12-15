@@ -138,7 +138,7 @@ impl FormState {
 
 /// The most refusals in a row a state holds.
 fn refusals_capped(refusals: u32) -> u32 {
-    refusals.min(t3dd_base::noise::saturated_u32_of(REFUSALS_MASK))
+    refusals.min(t3dd_base::saturated_u32_of(REFUSALS_MASK))
 }
 
 /// A part of the kept table: what a kept tape, the requests of its form and the deposits that
@@ -1200,7 +1200,7 @@ pub(crate) mod tests {
             &GpuError::TableFull {
                 table: "kept forms",
                 capacity: 1,
-                setting: "gpu.kept.max_tapes",
+                setting: crate::GpuKeptSettings::MAX_TAPES_NAME,
             },
         );
         assert_eq!(

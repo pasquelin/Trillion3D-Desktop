@@ -24,7 +24,7 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::history::OpenDocuments;
 use crate::ids::{BatchId, StepGroup, StepScope};
 use crate::registry::Registry;
-use crate::settings::LiveSettings;
+use crate::settings::{LiveSettings, names};
 
 /// The name of the call by name, unwrapped by the gate.
 pub const CALL_BY_NAME: &str = "command.call";
@@ -58,7 +58,7 @@ pub fn call_by_name_wait_ms(name: &str, args: &str) -> u32 {
     serde_json::from_str::<AskedWait>(args)
         .ok()
         .and_then(|asked| asked.0)
-        .map_or(0, t3dd_base::noise::saturated_u32_of)
+        .map_or(0, t3dd_base::saturated_u32_of)
 }
 
 /// The field `wait_ms` of the arguments of `command.call`, read alone: every other field is
@@ -423,7 +423,7 @@ pub(crate) fn check_batch(
     if args.steps.len() > usize::try_from(max).unwrap_or(usize::MAX) {
         return Err(CommandError::new(
             codes::LIMIT_EXCEEDED,
-            t3dd_base::message!("a batch holds at most command.batch_max_steps steps"; hint_command = "setting.get"),
+            t3dd_base::message!("a batch holds at most {setting} steps", setting = names::COMMAND_BATCH_MAX_STEPS; hint_command = "setting.get"),
         ));
     }
     let mut confirm = false;
@@ -529,7 +529,7 @@ pub(crate) fn run_batch(
         ..BatchResult::default()
     };
     for (number, step) in args.steps.iter().enumerate() {
-        let number = t3dd_base::noise::saturated_u32(number);
+        let number = t3dd_base::saturated_u32(number);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
         match run_step(ctx, &scope, step, &results) {
             Ok((applied, value)) => {

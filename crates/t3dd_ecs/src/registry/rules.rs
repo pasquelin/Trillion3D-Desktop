@@ -706,11 +706,7 @@ mod tests {
     use crate::settings::{EcsAuthoritySettings, EcsDeferredSettings};
 
     /// The unit of the foundation in the width of the sizes of a chunk.
-    const KIB: u32 = {
-        let kib = t3dd_base::KIB;
-        assert!(kib <= u32::MAX as u64);
-        kib as u32
-    };
+    use t3dd_base::KIB_U32 as KIB;
 
     /// The rule of the chunks at the declared defaults of its settings.
     fn chunk_rule(fraction: f64, l1d: Option<u32>, page: u32) -> u32 {
@@ -830,7 +826,7 @@ mod tests {
         assert!(matches!(
             rules.check(),
             Err(EcsError::RulesOutOfRange {
-                setting: "ecs.entity.max",
+                setting: EcsEntitySettings::MAX_NAME,
                 ..
             })
         ));
@@ -933,32 +929,47 @@ mod tests {
         let cases: [Case; 18] = [
             (
                 |r| r.chunk_target_bytes = Some(1),
-                ("ecs.chunk.target_bytes", 1.0, page, f64::from(1024 * KIB)),
+                (
+                    EcsChunkSettings::TARGET_BYTES_NAME,
+                    1.0,
+                    page,
+                    f64::from(1024 * KIB),
+                ),
             ),
             (
                 |r| r.entity_max = 3,
-                ("ecs.entity.max", 3.0, 1024.0, 4_294_901_759.0),
+                (EcsEntitySettings::MAX_NAME, 3.0, 1024.0, 4_294_901_759.0),
             ),
             (
                 |r| r.chunk_min_rows = 0,
-                ("ecs.chunk.min_rows", 0.0, 1.0, 65_536.0),
+                (EcsChunkSettings::MIN_ROWS_NAME, 0.0, 1.0, 65_536.0),
             ),
             (
                 |r| r.chunk_l1_fraction = 100.0,
-                ("ecs.chunk.l1_fraction", 100.0, 0.125, 4.0),
+                (EcsChunkSettings::L1_FRACTION_NAME, 100.0, 0.125, 4.0),
             ),
             (
                 |r| r.apply_batch_budget_fraction = f64::NAN,
-                ("ecs.apply.batch_budget_fraction", f64::NAN, 0.01, 1.0),
+                (
+                    EcsApplySettings::BATCH_BUDGET_FRACTION_NAME,
+                    f64::NAN,
+                    0.01,
+                    1.0,
+                ),
             ),
             (
                 |r| r.world_batch_rows_per_step = 0,
-                ("ecs.apply.world_batch_rows_per_step", 0.0, 1.0, 1_048_576.0),
+                (
+                    EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP_NAME,
+                    0.0,
+                    1.0,
+                    1_048_576.0,
+                ),
             ),
             (
                 |r| r.world_batch_bytes_per_step = u64::MAX,
                 (
-                    "ecs.apply.world_batch_bytes_per_step",
+                    EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP_NAME,
                     t3dd_base::noise::real(u64::MAX),
                     4096.0,
                     1_073_741_824.0,
@@ -966,19 +977,29 @@ mod tests {
             ),
             (
                 |r| r.log_max_bytes = 0,
-                ("ecs.log.max_bytes", 0.0, 1_048_576.0, 4_294_967_296.0),
+                (
+                    EcsLogSettings::MAX_BYTES_NAME,
+                    0.0,
+                    1_048_576.0,
+                    4_294_967_296.0,
+                ),
             ),
             (
                 |r| r.log_retained_ticks = Some(1),
-                ("ecs.log.retained_ticks", 1.0, 2.0, 65_536.0),
+                (EcsLogSettings::RETAINED_TICKS_NAME, 1.0, 2.0, 65_536.0),
             ),
             (
                 |r| r.archetype_warn_tail_fraction = 0.0,
-                ("ecs.archetype.warn_tail_fraction", 0.0, 0.05, 1.0),
+                (
+                    EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
+                    0.0,
+                    0.05,
+                    1.0,
+                ),
             ),
             (
                 |r| r.events_retention_steps = 99,
-                ("ecs.events.retention_steps", 99.0, 1.0, 16.0),
+                (EcsEventsSettings::RETENTION_STEPS_NAME, 99.0, 1.0, 16.0),
             ),
             // The fewest rows above the most: refused with the range the most leaves them.
             (
@@ -986,13 +1007,13 @@ mod tests {
                     r.chunk_min_rows = 4096;
                     r.chunk_max_rows = 1024;
                 },
-                ("ecs.chunk.min_rows", 4096.0, 1.0, 1024.0),
+                (EcsChunkSettings::MIN_ROWS_NAME, 4096.0, 1.0, 1024.0),
             ),
             // The six fields left, each past its range: a line taken out of `check` fails here.
             (
                 |r| r.chunk_max_rows = u32::MAX,
                 (
-                    "ecs.chunk.max_rows",
+                    EcsChunkSettings::MAX_ROWS_NAME,
                     f64::from(u32::MAX),
                     f64::from(*EcsChunkSettings::MAX_ROWS_RANGE.start()),
                     f64::from(*EcsChunkSettings::MAX_ROWS_RANGE.end()),
@@ -1001,7 +1022,7 @@ mod tests {
             (
                 |r| r.chunk_spare_per_column = u32::MAX,
                 (
-                    "ecs.chunk.spare_per_column",
+                    EcsChunkSettings::SPARE_PER_COLUMN_NAME,
                     f64::from(u32::MAX),
                     f64::from(*EcsChunkSettings::SPARE_PER_COLUMN_RANGE.start()),
                     f64::from(*EcsChunkSettings::SPARE_PER_COLUMN_RANGE.end()),
@@ -1010,7 +1031,7 @@ mod tests {
             (
                 |r| r.chunk_unread_l1d_bytes = u32::MIN,
                 (
-                    "ecs.chunk.unread_l1d_bytes",
+                    EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
                     f64::from(u32::MIN),
                     f64::from(*EcsChunkSettings::UNREAD_L1D_BYTES_RANGE.start()),
                     f64::from(*EcsChunkSettings::UNREAD_L1D_BYTES_RANGE.end()),
@@ -1019,7 +1040,7 @@ mod tests {
             (
                 |r| r.entity_block_entries = u32::MIN,
                 (
-                    "ecs.entity.block_entries",
+                    EcsEntitySettings::BLOCK_ENTRIES_NAME,
                     f64::from(u32::MIN),
                     f64::from(*EcsEntitySettings::BLOCK_ENTRIES_RANGE.start()),
                     f64::from(*EcsEntitySettings::BLOCK_ENTRIES_RANGE.end()),
@@ -1028,7 +1049,7 @@ mod tests {
             (
                 |r| r.log_retained_backlog_factor = u32::MAX,
                 (
-                    "ecs.log.retained_backlog_factor",
+                    EcsLogSettings::RETAINED_BACKLOG_FACTOR_NAME,
                     f64::from(u32::MAX),
                     f64::from(*EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE.start()),
                     f64::from(*EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE.end()),
@@ -1042,7 +1063,7 @@ mod tests {
                             .saturating_add(1);
                 },
                 (
-                    "ecs.archetype.warn_tail_min_bytes",
+                    EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_NAME,
                     t3dd_base::noise::real(
                         EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE
                             .end()

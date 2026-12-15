@@ -6,7 +6,9 @@ use core::sync::atomic::AtomicU64;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 use core::sync::atomic::Ordering;
 #[cfg(test)]
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+#[cfg(test)]
+use t3dd_base::sync::MutexThroughPoison;
 
 #[cfg(test)]
 use std::time::Instant;
@@ -28,16 +30,22 @@ use crate::backend::objects::ServiceNote;
 #[cfg(test)]
 use crate::backend::objects::{EpochHold, GrowthRefusal};
 
+use crate::backend::objects::NativeSlot;
 use crate::backend::{DeviceBackend, DeviceOptions, RuntimeConstraints};
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
+use crate::model::identity::DriverIdentity;
 use crate::model::identity::GpuAdapterInfo;
+use crate::pipeline::cache::CacheLoad;
+use crate::pipeline::desc::{PipelineDesc, SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 use crate::queue::QueueMap;
 use crate::reference::execute::ReferenceExecution;
 use crate::reference::memory::{ReferenceRing, objects_of};
+use crate::reference::pipeline::ReferencePipelines;
 use crate::reference::readback::ReferenceReadback;
 use crate::reference::retire::ReferenceObjects;
+use crate::settings::pipeline::GpuPipelineCacheSettings;
 use crate::system::find_adapter;
 
 /// A device of the reference backend: the adapter it simulates, the capabilities it was
@@ -45,6 +53,8 @@ use crate::system::find_adapter;
 /// two of them.
 #[derive(Debug)]
 pub struct ReferenceDevice {
+    /// Its pipelines and the cache of its driver.
+    pub(crate) pipelines: ReferencePipelines,
     /// Its native objects, their counters and their cases: given back before its own state.
     pub(super) objects: ReferenceObjects,
     /// Its upload ring.
@@ -152,16 +162,9 @@ impl ReferenceTrial {
     /// What the service point says: the refusal set, once; the hold of the epochs set, its time
     /// held grown since it was set.
     fn service_note(&self) -> ServiceNote {
-        let epochs_held = *self
-            .epochs_held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let epochs_held = *self.epochs_held.locked();
         ServiceNote {
-            growth_refused: self
-                .growth_refused
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            growth_refused: self.growth_refused.locked().take(),
             epochs_held: epochs_held.map(|(hold, set)| EpochHold {
                 held: NanoDuration(
                     hold.held
@@ -222,21 +225,13 @@ impl ReferenceDevice {
     /// time held growing from now; `None`: they advance.
     #[cfg(test)]
     pub(crate) fn hold_epochs(&self, hold: Option<EpochHold>) {
-        *self
-            .trial
-            .epochs_held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = hold.map(|hold| (hold, Instant::now()));
+        *self.trial.epochs_held.locked() = hold.map(|hold| (hold, Instant::now()));
     }
 
     /// For the tests: the next service point returns `refusal`.
     #[cfg(test)]
     pub(crate) fn refuse_growth_once(&self, refusal: GrowthRefusal) {
-        *self
-            .trial
-            .growth_refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(refusal);
+        *self.trial.growth_refused.locked() = Some(refusal);
     }
 }
 
@@ -282,6 +277,48 @@ impl DeviceBackend for ReferenceDevice {
     fn set_watch_slice(&self, _slice_us: u32) {
         // The reference never waits by slices: its waits are woken by the queues they await.
     }
+
+    fn verify_package(
+        &self,
+        table: &[u8],
+        signature: &[u8; SIGNATURE_BYTES],
+    ) -> Result<VerifiedPackage, GpuError> {
+        crate::reference::seal::verify_package(table, signature)
+    }
+
+    fn create_pipeline(&self, desc: &PipelineDesc<'_>) -> Result<NativeSlot, GpuError> {
+        self.pipelines.create(desc, &self.capabilities)
+    }
+
+    fn pipeline_bytes(&self, native: NativeSlot) -> Option<u64> {
+        self.pipelines.bytes_of(native)
+    }
+
+    fn load_sealed_archive(&self, archive: &SealedArtifact<'_>) -> Result<(), GpuError> {
+        self.pipelines.load_archive(archive, &self.capabilities)
+    }
+
+    fn makes_stencil_and_samples(&self) -> bool {
+        // As the realization of each column does today: Metal's makes neither until its lot
+        // (`metal-gabarit-echantillons`, amendment 65 lines 7 and 18).
+        self.capabilities.profile().column != crate::model::identity::ApiFamily::Metal
+    }
+
+    fn load_pipeline_cache(
+        &self,
+        identity: &DriverIdentity,
+        settings: &GpuPipelineCacheSettings,
+    ) -> CacheLoad {
+        self.pipelines.load_cache(identity, settings)
+    }
+
+    fn store_pipeline_cache(
+        &self,
+        identity: &DriverIdentity,
+        settings: &GpuPipelineCacheSettings,
+    ) -> Result<u64, GpuError> {
+        self.pipelines.store_cache(identity, settings)
+    }
 }
 
 /// Opens a device on `adapter`, one of `adapters`, as `capabilities` chose it.
@@ -305,6 +342,10 @@ pub(super) fn open(
         options.tapes.kept_tapes()?,
     )?;
     Ok(Box::new(ReferenceDevice {
+        pipelines: ReferencePipelines::new(
+            objects.device(),
+            options.pipelines.cache_folder.clone(),
+        ),
         objects,
         ring,
         execution,

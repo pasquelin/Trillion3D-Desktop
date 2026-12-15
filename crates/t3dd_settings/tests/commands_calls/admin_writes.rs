@@ -27,7 +27,7 @@ const SCOPES: &str = "gate.scopes";
 /// A setting marked `admin` of the project, its default derived from a fact.
 const FOLDER: &str = "gate.folder";
 /// The fact the default of [`FOLDER`] reads.
-const FOLDER_FACT: &str = "os.user_config_dir";
+const FOLDER_FACT: &str = t3dd_settings::fact_names::USER_CONFIG_DIR;
 /// An ordinary setting.
 const COUNT: &str = "calls.count";
 
@@ -429,7 +429,12 @@ fn dry_runs_say_the_values(host: &mut Host, calls: Vec<DryRun>) -> Outcome {
     let mut caller = agent();
     // Every setting marked `admin` these calls may cover: those of the tests, and those of the
     // settings whose default reads the same fact.
-    let marked = [SCOPES, FOLDER, "setting.dev_user_dir", "setting.user_file"];
+    let marked = [
+        SCOPES,
+        FOLDER,
+        t3dd_settings::commands::FileSettings::DEV_USER_DIR_NAME,
+        t3dd_settings::commands::FileSettings::USER_FILE_NAME,
+    ];
     for (name, args, setting, changes) in calls {
         let plan = planned(host, &mut caller, name, &args)?;
         let before = states(host, &marked)?;
@@ -1001,10 +1006,16 @@ fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
     assert_eq!(approved.error_code(), None, "{approved:?}");
     host.settle();
     let replayed = report(&host.answer(invocation))?;
-    assert_eq!(replayed.status, "done", "{replayed:?}");
-    // The reading answered `pending` with its job; that job refuses the line of the file,
-    // which nobody saw.
-    let reading = line_of(&replayed, "pending")?;
+    // The line of the reading answers with the end of its job (docs/design/commandes.md,
+    // amendment 94 point 8 (a)): that job refuses the line of the file, which nobody saw, and
+    // the replay stops there.
+    assert_eq!(replayed.status, "stopped", "{replayed:?}");
+    assert_eq!(
+        replayed.stopped,
+        codes::PERMISSION_DENIED.as_str(),
+        "{replayed:?}"
+    );
+    let reading = line_of(&replayed, "failed")?;
     let nested = reading["job"].as_str().ok_or("the job of the reading")?;
     let status = on_job(&mut host, "job.status", nested)?;
     assert_eq!(status["result"]["state"], "failed", "{status}");

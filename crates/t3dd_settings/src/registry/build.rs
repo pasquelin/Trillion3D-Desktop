@@ -25,8 +25,8 @@ use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::{Note, Position, Refusal};
 use crate::registry::{
-    Ctx, ModuleState, Resolved, SetState, SettingInfo, SettingsRegistry, own_set, read_at,
-    scope_rank, write_at,
+    Ctx, ModuleState, Resolved, SETTING_MODULE, SetState, SettingInfo, SettingsRegistry, own_set,
+    read_at, scope_rank, write_at,
 };
 use crate::source::{
     EntryValue, FileError, FileLayer, ParsedSettingsFile, SourceEntry, SourceSnapshot, ValueOrigin,
@@ -387,9 +387,6 @@ pub struct SettingsBuilder {
     error: Option<SettingsError>,
 }
 
-/// The module that declares the settings of the registry itself.
-const REGISTRY_MODULE: ModuleName = ModuleName("setting");
-
 impl SettingsBuilder {
     /// A builder for the host `host`, of profile `profile`, with the directory of the known
     /// modules (to say `module_absent` of a domain of a module not taken). The settings of the
@@ -407,7 +404,7 @@ impl SettingsBuilder {
             command_line: Vec::new(),
             error: None,
         };
-        if let Err(error) = builder.add_set(REGISTRY_MODULE, own_set()) {
+        if let Err(error) = builder.add_set(SETTING_MODULE, own_set()) {
             builder.error = Some(error);
         }
         builder

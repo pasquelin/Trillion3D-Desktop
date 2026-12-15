@@ -7,20 +7,19 @@ use core::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_gpu::test_images::TestImages;
 
 use t3dd_base::HasErrorCode;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
     BufferId, BufferRange, BufferRef, BufferUsage, DeviceObject, DeviceOptions, GpuDevice,
-    GpuError, ImageTape, MemoryKind, MetalApi, NativeQueue, ObjectBackend, PassHeader, PassRegion,
-    QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, ResourceState, ServiceNote,
-    SubmitBackend,
+    GpuError, GpuPoolSettings, ImageTape, MemoryKind, MetalApi, NativeQueue, ObjectBackend,
+    PassHeader, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
+    ResourceState, ServiceNote, SubmitBackend,
 };
-
-use crate::table::widen;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_metal_bridge as bridge;
 
+use crate::table::widen;
 use crate::tests::{
     AFTER_COPY, buffer_desc, images, metal, open, reach, read_ticket, served_until,
 };
@@ -67,7 +66,7 @@ fn small_buffer(device: &GpuDevice, usage: BufferUsage) -> BufferId {
 
 /// The regions of image of `device`.
 fn regions(device: &GpuDevice) -> u32 {
-    t3dd_base::noise::saturated_u32(metal(device).image_cases.regions)
+    t3dd_base::saturated_u32(metal(device).image_cases.regions)
 }
 
 /// A device of Metal shared with the nodes of its images, its buffers and its ring of reading
@@ -223,7 +222,7 @@ fn image_pools_are_taken_before_the_recording() {
     // Warmed: each region's reserve has opened a batch once.
     for region in 0..metal(&card.device).image_cases.regions {
         let value = u8::try_from(region + 1).unwrap_or(u8::MAX);
-        let region = t3dd_base::noise::saturated_u32(region);
+        let region = t3dd_base::saturated_u32(region);
         if let Some(ticket) = card.image(region, value, true) {
             assert_eq!(card.read(ticket), word_of(value));
         }
@@ -396,13 +395,13 @@ fn a_refused_growth_is_said_and_not_retried() {
     let refused = metal.service().growth_refused;
     assert_eq!(
         refused.map(|refused| (refused.wanted, refused.error.code().as_str())),
-        Some((GROWN_PARTS, "gpu.table_full")),
+        Some((GROWN_PARTS, t3dd_gpu::codes::TABLE_FULL.as_str())),
     );
     // The capacity said is the value of the setting it names.
     assert!(
         matches!(
             refused.map(|refused| refused.error),
-            Some(GpuError::TableFull { capacity, setting: "gpu.pools.max_per_queue", .. })
+            Some(GpuError::TableFull { capacity, setting: GpuPoolSettings::MAX_PER_QUEUE_NAME, .. })
                 if capacity == metal.pools_per_queue.get()
         ),
         "{refused:?}"
@@ -572,7 +571,7 @@ fn leaked_guard_stalls_and_is_reported() {
         .unwrap_or_else(|error| panic!("a pool: {error:?}"));
     let leaked = realization
         .bridge()
-        .open_batch(&mut pool, bridge::BatchKind::Frame)
+        .open_batch(&mut pool, bridge::BatchKind::Image)
         .unwrap_or_else(|error| panic!("a batch: {error:?}"));
     // The guard is kept out of its batch: never submitted nor let go until the end of the test.
     let first = card.device.completed(QueueRole::Main);

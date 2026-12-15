@@ -210,14 +210,11 @@ impl HasErrorCode for SettingOutOfRange {
 
 impl core::fmt::Display for SettingOutOfRange {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        t3dd_base::write_code_head(f, self.code())?;
         write!(
             f,
-            "{}: {} is {}, out of its range {} to {}; give a value within the range",
-            self.code(),
-            self.setting,
-            self.value,
-            self.least,
-            self.most
+            "{} is {}, out of its range {} to {}; give a value within the range",
+            self.setting, self.value, self.least, self.most
         )
     }
 }
@@ -309,21 +306,27 @@ mod tests {
         let registry = registry(&[])?;
         let defaults = SceneDocumentSettings::default();
         let expected = [
-            ("scene.documents.capacity", defaults.documents.capacity),
-            ("scene.documents.limit", defaults.documents.limit),
             (
-                "scene.documents.compact_dead_factor",
+                SceneDocumentsSettings::CAPACITY_NAME,
+                defaults.documents.capacity,
+            ),
+            (SceneDocumentsSettings::LIMIT_NAME, defaults.documents.limit),
+            (
+                SceneDocumentsSettings::COMPACT_DEAD_FACTOR_NAME,
                 defaults.documents.compact_dead_factor,
             ),
             (
-                "scene.composition.max_depth",
+                SceneCompositionSettings::MAX_DEPTH_NAME,
                 defaults.composition.max_depth,
             ),
             (
-                "scene.composition.decoded_keep_ratio",
+                SceneCompositionSettings::DECODED_KEEP_RATIO_NAME,
                 defaults.composition.decoded_keep_ratio,
             ),
-            ("scene.source_key.max_bytes", defaults.source_key.max_bytes),
+            (
+                SceneSourceKeySettings::MAX_BYTES_NAME,
+                defaults.source_key.max_bytes,
+            ),
         ];
         for (name, default) in expected {
             assert_eq!(
@@ -333,14 +336,14 @@ mod tests {
             );
         }
         assert_eq!(
-            value(&registry, "scene.diff.max_entries"),
+            value(&registry, SceneDiffSettings::MAX_ENTRIES_NAME),
             Some(SettingValue::Unsigned(defaults.diff.max_entries))
         );
         assert_eq!(
-            value(&registry, "scene.query.ancestor_window"),
+            value(&registry, SceneQuerySettings::ANCESTOR_WINDOW_NAME),
             Some(SettingValue::Unsigned(QUERY_ANCESTOR_WINDOW_DEFAULT))
         );
-        assert!(value(&registry, "scene.index.roots").is_some());
+        assert!(value(&registry, SceneIndexSettings::ROOTS_NAME).is_some());
         // The key the build names in its refusal is the name the derivation gives.
         assert_eq!(
             SceneQuerySettings::ANCESTOR_WINDOW
@@ -400,31 +403,31 @@ mod tests {
         };
         refused(
             CatalogLimits::new(15, 65_536).map(|_| ()),
-            "scene.documents.capacity",
+            SceneDocumentsSettings::CAPACITY_NAME,
         );
         refused(
             CatalogLimits::new(1_024, 1_023).map(|_| ()),
-            "scene.documents.limit",
+            SceneDocumentsSettings::LIMIT_NAME,
         );
         refused(
             ResolveLimits::new(0, 1).map(|_| ()),
-            "scene.composition.max_depth",
+            SceneCompositionSettings::MAX_DEPTH_NAME,
         );
         refused(
             ResolveLimits::new(32, 17).map(|_| ()),
-            "scene.composition.decoded_keep_ratio",
+            SceneCompositionSettings::DECODED_KEEP_RATIO_NAME,
         );
         refused(
             DocumentLimits::new(15).map(|_| ()),
-            "scene.source_key.max_bytes",
+            SceneSourceKeySettings::MAX_BYTES_NAME,
         );
         refused(DiffWindow::new(0, 0).map(|_| ()), crate::diff::PAGE_LIMIT);
         let mut catalog = DocumentCatalog::new(CatalogLimits::default())?;
-        refused(catalog.set_limit(1), "scene.documents.limit");
+        refused(catalog.set_limit(1), SceneDocumentsSettings::LIMIT_NAME);
         let mut document = crate::document::Document::new();
         refused(
             document.set_compact_dead_factor(65),
-            "scene.documents.compact_dead_factor",
+            SceneDocumentsSettings::COMPACT_DEAD_FACTOR_NAME,
         );
         let error = ResolveLimits::new(0, 1).err().ok_or("refused")?;
         assert_eq!(error.code(), t3dd_settings::codes::OUT_OF_RANGE);

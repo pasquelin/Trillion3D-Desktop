@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_while};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
@@ -40,7 +41,7 @@ use t3dd_tasks::{
 
 use l2_common::source::lockstep;
 use l2_common::{
-    MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, idle_service, images_made, locked,
+    MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, idle_service, images_made,
     main_service, start_scheduler, step_lots, wait_by, wait_for, wakes, within, within_alone,
 };
 
@@ -70,7 +71,8 @@ impl Shots {
 
     /// The images the stage `id` drew.
     fn of(&self, id: u32) -> usize {
-        locked(&self.seen)
+        self.seen
+            .locked()
             .iter()
             .filter(|&&seen| seen == id)
             .count()
@@ -83,7 +85,7 @@ fn shot_graph(scheduler: &Scheduler, shots: &Arc<Shots>, id: u32) -> BoundGraph 
     graph_of(scheduler, "test.shot", move |_, _| {
         let out = shots.out.fetch_add(1, Ordering::AcqRel) + 1;
         shots.most_out.fetch_max(out, Ordering::AcqRel);
-        locked(&shots.seen).push(id);
+        shots.seen.locked().push(id);
         held_while(&shots.hold);
         shots.out.fetch_sub(1, Ordering::AcqRel);
         shots.done.fetch_add(1, Ordering::AcqRel);
@@ -387,8 +389,8 @@ fn a_stage_asked_through_the_board_is_added_at_the_main_lot_return() {
                 board.clone(),
             );
             graph_of(&rig.scheduler, "test.deposit", move |_, _| {
-                if let Some(request) = locked(&pending).take() {
-                    *locked(&lease) = Some(board.add_stage(request));
+                if let Some(request) = pending.locked().take() {
+                    *lease.locked() = Some(board.add_stage(request));
                 }
                 held_while(&held);
                 Ok(ExclusiveOutcome::Finish)
@@ -405,9 +407,9 @@ fn a_stage_asked_through_the_board_is_added_at_the_main_lot_return() {
         let start = rig.conductor.time();
         rig.ask_service(track);
         rig.cycle(start);
-        wait_for("the request deposited", || locked(&lease).is_some());
+        wait_for("the request deposited", || lease.locked().is_some());
         assert!(
-            locked(&lease).as_ref().is_some_and(Result::is_ok),
+            lease.locked().as_ref().is_some_and(Result::is_ok),
             "the request taken by the board"
         );
         // The lot of service is out: the stage waits for its return, however many cycles.
@@ -421,7 +423,8 @@ fn a_stage_asked_through_the_board_is_added_at_the_main_lot_return() {
         );
         // The state of the lease the board gave.
         let state_of = || {
-            locked(&lease)
+            lease
+                .locked()
                 .as_mut()
                 .and_then(|lease| lease.as_mut().ok())
                 .map(StageLease::state)
@@ -463,7 +466,7 @@ fn a_stage_removed_leaves_once_its_image_is_home() {
         let key = activity
             .register("camera")
             .unwrap_or_else(|error| panic!("{error}"));
-        wait_for("its image out", || locked(&shots.seen).len() == 1);
+        wait_for("its image out", || shots.seen.locked().len() == 1);
         // The lease dropped, its image out: it asks no image any more, and stays until the image
         // is home, its graph with it.
         drop(lease);
@@ -1227,7 +1230,7 @@ fn stage_events_are_emitted() {
         rig.settle(Nanos(start.0 + MS));
         events.sort_events(&mut sorter);
         // The words of each event of the topic of rank `rank` in `topics`.
-        let words_of = |rank: usize| -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+        let words_of = |rank: usize| -> Vec<t3dd_command::EventPayload> {
             events
                 .read_events(topics.get(rank..=rank).unwrap_or_default(), 0, usize::MAX)
                 .events
@@ -1287,7 +1290,7 @@ fn frame_status_says_the_stages() {
         let (plain_at, _) = added(&mut plain);
         // Its lease dropped, its image out: it leaves.
         drop(grouped);
-        wait_for("its image out", || locked(&shots.seen).len() == 1);
+        wait_for("its image out", || shots.seen.locked().len() == 1);
         rig.cycle(Nanos(start.0 + MS));
         let read = status(&registry);
         let entry = |output: OutputId| {
@@ -1453,7 +1456,7 @@ fn a_stage_that_leaves_asks_no_image_while_the_main_lot_is_out() {
         let start = rig.conductor.time().0;
         rig.cycle(Nanos(start));
         let _ = added(&mut lease);
-        wait_for("its image out", || locked(&shots.seen).len() == 1);
+        wait_for("its image out", || shots.seen.locked().len() == 1);
         // Its lease dropped, its image out: marked leaving, kept.
         drop(lease);
         rig.cycle(Nanos(start + MS));
@@ -1737,7 +1740,7 @@ fn a_stage_removed_gives_its_returns_to_the_service() {
         let (output, _) = added(&mut lease);
         // Buffers of settings its image applied, in its list of returns at home.
         let mut version = {
-            let mut settings = locked(&script.settings);
+            let mut settings = script.settings.locked();
             let _ = settings.track_born(track, "main");
             settings.written("trial.track.weight@main", 7)
         };

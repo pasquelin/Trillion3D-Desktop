@@ -13,6 +13,7 @@ use std::backtrace::Backtrace;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use t3dd_alloc::CacheAligned;
+use t3dd_base::sync::MutexThroughPoison;
 
 use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
 use t3dd_collections::name_head;
@@ -30,7 +31,7 @@ use crate::graph::{
 };
 use crate::lane::{LaneActivity, LaneReading};
 use crate::participant::{
-    AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, lock, real_of,
+    AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, real_of,
 };
 use crate::queue::{Band, Within};
 use crate::threads::{
@@ -354,7 +355,7 @@ impl TaskSignals {
     /// allocates. After a panic only.
     pub(crate) fn keep_worker_stack(&self, kept: WorkerStack) {
         {
-            let mut stacks = lock(&self.worker_stacks);
+            let mut stacks = self.worker_stacks.locked();
             match stacks.iter_mut().find(|stack| stack.place == kept.place) {
                 Some(stack) => *stack = kept,
                 None => stacks.push(kept),
@@ -368,14 +369,14 @@ impl TaskSignals {
     /// `give_back_worker_stacks` once written. None while another pump writes the ones it
     /// took: they wait for the next call.
     pub(crate) fn take_worker_stacks(&self) -> Option<Vec<WorkerStack>> {
-        let spare = lock(&self.spare_worker_stacks).take()?;
-        Some(core::mem::replace(&mut *lock(&self.worker_stacks), spare))
+        let spare = self.spare_worker_stacks.locked().take()?;
+        Some(core::mem::replace(&mut *self.worker_stacks.locked(), spare))
     }
 
     /// The list `take_worker_stacks` gave, written: emptied, it is the spare list again.
     pub(crate) fn give_back_worker_stacks(&self, mut written: Vec<WorkerStack>) {
         written.clear();
-        *lock(&self.spare_worker_stacks) = Some(written);
+        *self.spare_worker_stacks.locked() = Some(written);
     }
 
     /// The frontier of the worker of `place`, of `family`, caught a panic from `source` whose
@@ -396,10 +397,7 @@ impl TaskSignals {
             counts[source.rank()].fetch_add(1, Ordering::Relaxed);
         }
         let head = name_head(message);
-        let word = pair_word(
-            t3dd_base::noise::saturated_u32(place),
-            panic_kind(family, source),
-        );
+        let word = pair_word(t3dd_base::saturated_u32(place), panic_kind(family, source));
         // Kept before the raise, which publishes it with the word.
         keep_at(&self.worker_panic_kept, place, word, head);
         self.entries[Signal::WorkerPanicked.rank()].raise_released(word);
@@ -487,8 +485,8 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
 fn panic_kind(family: Family, source: PanicSource) -> u32 {
-    let family = t3dd_base::noise::saturated_u32(family.rank());
-    let origin = t3dd_base::noise::saturated_u32(source.rank());
+    let family = t3dd_base::saturated_u32(family.rank());
+    let origin = t3dd_base::saturated_u32(source.rank());
     (family << u16::BITS) | origin
 }
 
@@ -504,8 +502,8 @@ pub(crate) fn pair_word(high: u32, low: u32) -> u64 {
 
 /// The two numbers of `word`, `(high, low)`.
 pub(crate) fn word_pair(word: u64) -> (u32, u32) {
-    let low = t3dd_base::noise::saturated_u32_of(word & u64::from(u32::MAX));
-    let high = t3dd_base::noise::saturated_u32_of(word >> u32::BITS);
+    let low = t3dd_base::saturated_u32_of(word & u64::from(u32::MAX));
+    let high = t3dd_base::saturated_u32_of(word >> u32::BITS);
     (high, low)
 }
 
@@ -534,9 +532,8 @@ pub(crate) fn node_word(slot: u32, version: u64, node: u32) -> u64 {
 
 /// The slot, the low bits of the version and the node of `word`.
 pub(crate) fn word_node(word: u64) -> (u32, u64, u32) {
-    let slot = t3dd_base::noise::saturated_u32_of(word >> (RANK_BITS + VERSION_BITS));
-    let node =
-        t3dd_base::noise::saturated_u32_of((word >> VERSION_BITS) & ((1_u64 << RANK_BITS) - 1));
+    let slot = t3dd_base::saturated_u32_of(word >> (RANK_BITS + VERSION_BITS));
+    let node = t3dd_base::saturated_u32_of((word >> VERSION_BITS) & ((1_u64 << RANK_BITS) - 1));
     (slot, version_bits(word), node)
 }
 
@@ -1195,7 +1192,7 @@ pub(crate) struct RereadPreview {
 /// `task.topology_invalid` when what the system gives cannot describe a machine.
 pub(crate) fn reread_preview(scheduler: &Scheduler) -> Result<RereadPreview, TopologyError> {
     let shared = &scheduler.shared;
-    let current = lock(&shared.topology).clone();
+    let current = shared.topology.locked().clone();
     let read = read_topology(
         current.line_bytes(),
         current.page_bytes(),
@@ -1470,8 +1467,8 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
     // The topology and its plan of one same call of `apply`: under their two locks, in the
     // order of every reader (the plan, then the topology).
     let (plan, topology) = {
-        let plan = lock(&shared.plan);
-        let topology = lock(&shared.topology);
+        let plan = shared.plan.locked();
+        let topology = shared.topology.locked();
         (plan.clone(), topology.clone())
     };
     let counts = scheduler.worker_counts();
@@ -1977,7 +1974,7 @@ pub(crate) fn graphs_of(scheduler: &Scheduler) -> GraphList {
             slot: slot_text(slot),
             name: body.name.to_owned(),
             version: state.version.load(Ordering::Acquire),
-            nodes: t3dd_base::noise::saturated_u32(body.nodes.len()),
+            nodes: t3dd_base::saturated_u32(body.nodes.len()),
             run_in_flight: state.run.busy.load(Ordering::Acquire),
         });
     });
@@ -2399,7 +2396,7 @@ mod tests {
         assert!(again.is_empty(), "the list was given back full");
         signals.give_back_worker_stacks(again);
         assert_eq!(
-            lock(&signals.worker_stacks).capacity(),
+            signals.worker_stacks.locked().capacity(),
             PLACES,
             "the list that keeps the stacks lost its room"
         );

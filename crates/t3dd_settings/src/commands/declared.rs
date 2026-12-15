@@ -8,7 +8,7 @@
 //! `FileLimits::default()`, which the readers of the files take when no registry is there,
 //! reads the defaults of `setting.file_max_depth` and `setting.file_max_bytes` from here.
 
-use t3dd_base::{HostProfile, ModuleName};
+use t3dd_base::HostProfile;
 use t3dd_command::{StoragePath, StorageRoot};
 use t3dd_reflect::Reflect;
 
@@ -18,23 +18,21 @@ use crate::commands::forms::PATH_CHARS;
 use crate::decl::{CombinationError, SettingDecl, SettingSetDecl, SettingSetValue, Source};
 use crate::fact::FactView;
 use crate::fact_names::USER_CONFIG_DIR;
-use crate::file::{FileLimits, PLAYER_FILE_NAME};
-use crate::registry::{SettingsBuilder, SettingsError};
+use crate::file::{AUTHOR_EXTENSION, FileLimits, PLAYER_FILE_NAME};
+use crate::registry::{SETTING_MODULE, SettingsBuilder, SettingsError};
 use crate::value::SettingValue;
-
-/// The module that declares the settings of the registry and of its files: the foundation's
-/// domain `setting`, as `SettingsBuilder::new` declares the registry's own set.
-pub const SETTING_MODULE: ModuleName = ModuleName("setting");
+use t3dd_user_folders::ENGINE_USER_FOLDER;
 
 /// Fixed (format): the folder, in the storage of the user, that holds one file of settings per
 /// project for a host of development (`setting.dev_user_dir`): the tool's own folder; the files
 /// already written there are found by it.
-pub const DEV_USER_FOLDER: &str = "t3dd/projects";
+pub const DEV_USER_FOLDER: &str = t3dd_base::joined_text!(ENGINE_USER_FOLDER, "/projects");
 
 /// Fixed (format): the file, in the storage of the user, that holds the values of the person for
 /// all the projects on this computer (shown « Global », `setting.all_projects_file`), beside the
 /// folder of the files of the user per project (`docs/design/reglages.md`, amendment 26).
-pub const ALL_PROJECTS_FILE_NAME: &str = "t3dd/all-projects.toml";
+pub const ALL_PROJECTS_FILE_PATH: &str =
+    t3dd_base::joined_text!(ENGINE_USER_FOLDER, "/all-projects", AUTHOR_EXTENSION);
 
 /// Setting default (setting.schema_directive): an author's file the engine makes names its schema
 /// on its first line; read by the declaration and by a tool whose registry does not declare
@@ -87,21 +85,14 @@ pub const SETTING_SETS: &[&SettingSetDecl] = &[FileSettings::DECL, UserSettings:
 /// as their greatest bound.
 pub(crate) const PAGE_SIZE_MAX: u32 = 10_000;
 
-/// A count of bytes of the base (a unit of the bytes of a file, the bytes of a name), in 32
-/// bits: its width checked at compile time, each constant that calls it being evaluated there.
-pub(crate) const fn in_32_bits(unit: u64) -> u32 {
-    assert!(unit <= u32::MAX as u64, "a count of bytes holds in 32 bits");
-    unit as u32
-}
-
 /// A kibibyte, in 32 bits.
-const KIB: u32 = in_32_bits(t3dd_base::KIB);
+const KIB: u32 = t3dd_base::KIB_U32;
 
-/// A mebibyte, likewise.
-const MIB: u32 = in_32_bits(t3dd_base::MIB);
+/// A mebibyte, likewise, narrowed exactly at compile time.
+const MIB: u32 = t3dd_base::exact_u32_of_u64(t3dd_base::MIB);
 
 /// A gibibyte, likewise.
-const GIB: u32 = in_32_bits(t3dd_base::GIB);
+const GIB: u32 = t3dd_base::exact_u32_of_u64(t3dd_base::GIB);
 
 /// Setting bound (setting.file_max_bytes): the smallest file a project may set as the largest,
 /// 64 KiB: a file of the player of some hundreds of settings fits. Visible in the crate only:
@@ -140,7 +131,7 @@ pub struct FileSettings {
     /// The folder, in the user's storage, that holds one user file per project for a
     /// development host, never inside the project. Empty when the system has no configuration
     /// folder.
-    #[setting(default = derived(dev_user_dir_rule, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(dev_user_dir_rule, reads = [USER_CONFIG_DIR]),
               origin = "fact: os.user_config_dir: outside the project, one file per project",
               sources = "session", writer = author, admin,
               takes_effect = reload(resource("settings_files"),
@@ -156,7 +147,7 @@ pub struct FileSettings {
     #[reflect(
         pattern = "^(?:(?:(?:[^./\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}][^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*|\\.[^./\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}][^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*|\\.\\.[^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]+)/)*[^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*\\.toml)?$"
     )]
-    #[setting(default = derived(all_projects_file_rule, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(all_projects_file_rule, reads = [USER_CONFIG_DIR]),
               origin = "fact: os.user_config_dir: outside every project, one file for all the \
                         projects of the person",
               sources = "session", writer = author, admin,
@@ -166,7 +157,7 @@ pub struct FileSettings {
 
     /// The player's file, in JSON, a path in the user's storage. Empty when the system has no
     /// configuration folder: nothing of the player is then written.
-    #[setting(default = derived(user_file_rule, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(user_file_rule, reads = [USER_CONFIG_DIR]),
               origin = "standard: the folder of configuration of the user each system defines \
                         (Application Support on macOS, the known folder APPDATA on Windows, \
                         XDG_CONFIG_HOME of the XDG Base Directory specification on Linux)",
@@ -272,7 +263,7 @@ fn file_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError
     let path = set.read(FileSettings::SCHEMA_PATH.field);
     match path.as_text().and_then(project_path_refusal) {
         Some(reason) => Err(CombinationError {
-            settings: &["setting.schema_path"],
+            settings: &[FileSettings::SCHEMA_PATH_NAME],
             reason,
         }),
         None => Ok(()),
@@ -299,7 +290,7 @@ fn dev_user_dir_rule(view: &FactView<'_>) -> SettingValue {
 fn all_projects_file_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Text(Box::from(
         view.text(USER_CONFIG_DIR)
-            .map_or("", |_| ALL_PROJECTS_FILE_NAME),
+            .map_or("", |_| ALL_PROJECTS_FILE_PATH),
     ))
 }
 

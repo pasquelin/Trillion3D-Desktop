@@ -56,7 +56,7 @@ pub fn commit(directory: &TemporaryDirectory) -> Result<()> {
 
 /// The manual of the tooling, relative to the root of the repository: where a person reads the
 /// commands, the settings and the steps that the tests compare to what they describe.
-pub const TOOLING_MANUAL: &str = "docs/manual/workspace-tools.md";
+pub const TOOLING_MANUAL: &str = "docs/help/en/tools/workspace-tools.md";
 
 /// The cells of each row of the table of the manual of the tooling whose heading line is
 /// `heading`, each cell trimmed; no row when the manual has no such heading.

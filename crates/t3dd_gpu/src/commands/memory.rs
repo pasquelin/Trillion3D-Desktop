@@ -78,7 +78,7 @@ pub enum ResourceSort {
 
 // Every sort, in the order the list walks them, a cursor holding the rank of the one it
 // stopped in.
-t3dd_base::define_choice_table!(pub(crate) ResourceSort { Buffer, Texture, Heap });
+t3dd_base::define_choice_table!(pub(crate) ResourceSort { Buffer, Texture, Heap } wide);
 
 impl ResourceSort {
     /// The text form.
@@ -272,7 +272,7 @@ impl GpuDevice {
             if out.len() == limit
                 && let Some(at) = self.slot_from(walked, index, account)
             {
-                return Some((walked.rank() as u64) << CURSOR_SORT_SHIFT | u64::from(at));
+                return Some(walked.wide_word() << CURSOR_SORT_SHIFT | u64::from(at));
             }
             index = 0;
         }
@@ -527,7 +527,7 @@ impl MemoryGroup {
     /// keys of two groupings are never compared.
     fn key(&self) -> u64 {
         match self {
-            Self::Kind(kind, _) => kind.rank() as u64,
+            Self::Kind(kind, _) => kind.wide_word(),
             Self::Account(account, _) => u64::from(account.raw()),
             Self::Heap(heap, _) => {
                 let raw = heap.raw();
@@ -966,7 +966,7 @@ pub(crate) fn memory_status_of(
         upload: UploadResult {
             regions: ring.regions(),
             region_bytes: ring.region_bytes(),
-            refused: t3dd_base::noise::saturated_u32_of(ring.refused()),
+            refused: t3dd_base::saturated_u32_of(ring.refused()),
             high_bytes: ring.high_bytes(),
             switch_waiting: ring.switch_waiting(),
             switch_refused: ring.switch_refused(),
@@ -975,7 +975,7 @@ pub(crate) fn memory_status_of(
             background_refused: ring.background_refused(),
         },
         readback: ReadbackResult {
-            rings_releasing: t3dd_base::noise::saturated_u32(device.rings_releasing()),
+            rings_releasing: t3dd_base::saturated_u32(device.rings_releasing()),
             refused_full: device.readback_refused_full(),
         },
         awaiting_residency: device.awaiting_residency(),
@@ -1107,7 +1107,7 @@ impl MemoryGroup {
 // is off, and answer the block themselves while it waits blocked (`when_module_off =
 // answers_blocked`): where the verdict of each adapter is read. They need a device
 // (`requires(gpu)`).
-#[t3dd_command::command_set(module = "gpu")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
@@ -1240,30 +1240,18 @@ mod set {
         })
     }
 
-    /// The words of an event of the domain `gpu`, six, those not said 0: for
-    /// `gpu.memory.pressure_changed`, `{pressure, budget_bytes, bytes, used_read, 0, 0}`, the
-    /// pressure 0 normal, 1 warning, 2 critical, `bytes` the memory in use as the system says
-    /// it when `used_read` is 1, else what the engine took itself; for `gpu.memory.trimmed`,
-    /// `{given_back_bytes, refused_blocks, by_command, 0, 0, 0}`, `by_command` 0 for the trim of
-    /// a critical pressure and 1 for the trims of `gpu.memory.trim`; for `gpu.epoch_stalled`,
-    /// `{epoch, open_batches, open_background, held_ms, kind, 0}`, `kind` 0 for a delay of the
-    /// batches of an image and 1 for a delay of background batches.
-    #[t3dd_command::command_result]
-    #[reflect(name = "gpu.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct GpuEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// The pressure of the memory of the device changed.
     ///
     /// Classed at a service point of the module against `gpu.memory.warning_permille` and
     /// `gpu.memory.critical_permille`, once per change: the new pressure, the budget read, and
     /// what classed it — the memory in use as the system says it, or, while it does not, what
     /// the engine took itself; `gpu.memory.status` says the same at any time.
+    ///
+    /// Its words: `{pressure, budget_bytes, bytes, used_read, 0, 0}`, the pressure 0 normal, 1
+    /// warning, 2 critical, `bytes` the memory in use as the system says it when `used_read` is
+    /// 1, else what the engine took itself.
     #[event_topic(name = "gpu.memory.pressure_changed")]
-    pub(crate) type PressureChanged = GpuEventWords;
+    pub(crate) type PressureChanged;
 
     /// Empty blocks of the device's own heaps, or the bytes of its grown upload ring, were given
     /// back.
@@ -1276,8 +1264,11 @@ mod set {
     /// brought back to the size of its setting at this service point; that return sends the
     /// event even when no block was given back, and a return the realization refused counts
     /// nothing.
+    ///
+    /// Its words: `{given_back_bytes, refused_blocks, by_command, 0, 0, 0}`, `by_command` 0 for
+    /// the trim of a critical pressure and 1 for the trims of `gpu.memory.trim`.
     #[event_topic(name = "gpu.memory.trimmed")]
-    pub(crate) type Trimmed = GpuEventWords;
+    pub(crate) type Trimmed;
 
     /// An epoch of the device was held past its delay.
     ///
@@ -1288,8 +1279,11 @@ mod set {
     /// that hold it, how long, and the sort of the delay. A service point follows at most
     /// `gpu.epoch.stall_ms` after another while images pass, with or without a destruction
     /// waiting; `gpu.status` says the same under `epochs`.
+    ///
+    /// Its words: `{epoch, open_batches, open_background, held_ms, kind, 0}`, `kind` 0 for a
+    /// delay of the batches of an image and 1 for a delay of background batches.
     #[event_topic(name = "gpu.epoch_stalled")]
-    pub(crate) type EpochStalled = GpuEventWords;
+    pub(crate) type EpochStalled;
 
     /// Give back now the empty blocks of the device's own heaps; answers what was given back.
     ///

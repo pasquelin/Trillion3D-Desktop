@@ -89,6 +89,11 @@ pub use text::json_string;
 /// The identifier of the format of every file of settings, in its first key `format`.
 pub const FORMAT: &str = "t3dd.settings.v1";
 
+/// Fixed (format): the extension of a file of the author, as a path gives it, without its dot.
+pub const AUTHOR_EXTENSION_NAME: &str = "toml";
+/// Fixed (format): the extension of a file of the author, its dot written: the end of its name.
+pub const AUTHOR_EXTENSION: &str = t3dd_base::joined_text!(".", AUTHOR_EXTENSION_NAME);
+
 /// The section of a file of settings that gives values, the author's and the player's: a word
 /// of the format.
 pub(crate) const VALUES: &str = "values";
@@ -247,11 +252,14 @@ impl SettingsFileError {
 impl fmt::Display for SettingsFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid(error) => write!(
-                f,
-                "{}: line {}, column {}: {}",
-                error.code, error.at.line, error.at.column, error.message
-            ),
+            Self::Invalid(error) => {
+                t3dd_base::write_code_head(f, error.code)?;
+                write!(
+                    f,
+                    "line {}, column {}: {}",
+                    error.at.line, error.at.column, error.message
+                )
+            }
             Self::VersionTooNew => f.write_str(
                 "the file was written by a newer engine: this one neither reads nor writes it",
             ),
@@ -313,8 +321,10 @@ impl FileLimits {
             FileError::at_start(
                 codes::FILE_INVALID,
                 format!(
-                    "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
-                    length, self.max_bytes
+                    "{} bytes: past the size of a file of settings, {} bytes ({setting})",
+                    length,
+                    self.max_bytes,
+                    setting = FileSettings::FILE_MAX_BYTES_NAME,
                 ),
             )
         })
@@ -350,22 +360,21 @@ impl From<Oversize> for SettingsFileError {
     }
 }
 
-/// Fixed (standard): the byte-order mark, in UTF-8 (U+FEFF).
-const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+/// Fixed (standard): the byte-order mark (U+FEFF), as text.
+const BYTE_ORDER_MARK_TEXT: &str = "\u{feff}";
+
+/// The byte-order mark, in UTF-8: the bytes of [`BYTE_ORDER_MARK_TEXT`].
+const BYTE_ORDER_MARK: &[u8] = BYTE_ORDER_MARK_TEXT.as_bytes();
 
 /// The byte the first line of `text` starts at: past a byte-order mark that begins it.
 fn first_line_start(text: &str) -> usize {
-    if text.starts_with('\u{feff}') {
-        BYTE_ORDER_MARK.len()
-    } else {
-        0
-    }
+    text.len() - without_byte_order_mark(text).len()
 }
 
 /// `text` without its byte-order mark: positions count from after it, as an editor shows
 /// them.
 fn without_byte_order_mark(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
+    text.strip_prefix(BYTE_ORDER_MARK_TEXT).unwrap_or(text)
 }
 
 /// Whether `text` says, by the key `format` of its root, that a newer engine wrote it. Read
@@ -557,8 +566,8 @@ impl<'t> LineIndex<'t> {
             None => offset.saturating_sub(start),
         };
         FilePosition {
-            line: t3dd_base::noise::saturated_u32(line + 1),
-            column: t3dd_base::noise::saturated_u32(column + 1),
+            line: t3dd_base::saturated_u32(line + 1),
+            column: t3dd_base::saturated_u32(column + 1),
         }
     }
 

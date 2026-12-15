@@ -5,6 +5,7 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, TickIndex, TrackId};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
 use t3dd_frame::service::codes::MAIN_SERVICE_MISSING;
@@ -22,7 +23,7 @@ use super::trial::{
 };
 use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::settings::{TrialOutput, TrialTrack, world_value};
-use crate::l2_common::{Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within};
+use crate::l2_common::{Rig, STEP_120, graph_of, idle_service, lot, wait_for, within};
 use t3dd_base::test_support::Lift;
 
 /// A settings service of the sets of the tests.
@@ -310,7 +311,7 @@ fn main_track_change_keeps_settings_served() {
 fn global_version_dated_for_each_track() {
     within(|| {
         let (mut rig, main, other) = two_tracks(vec![named_session_write(
-            "frame.reload.max_pause_steps",
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(5),
         )]);
         let start = rig.conductor.time();
@@ -361,7 +362,7 @@ fn giving_graph(rig: &Rig, main: bool) -> ServiceGraph {
     let graph = graph_of(&rig.scheduler, "test.giving_service", |_, input| {
         let lot = lot(input);
         let track = lot.track();
-        let mut held = locked(&NEXT_GRAPHS);
+        let mut held = NEXT_GRAPHS.locked();
         if let Some(at) = held.iter().position(|(of, _)| *of == track) {
             let (_, graph) = held.swap_remove(at);
             lot.service.next_service_graph = Some(graph);
@@ -400,11 +401,11 @@ fn service_graph_installed_at_the_return() {
             main: false,
             trim: None,
         };
-        locked(&NEXT_GRAPHS).push((main, idle));
+        NEXT_GRAPHS.locked().push((main, idle));
         let start = rig.conductor.time();
         rig.ask_service(main);
         rig.settle(start);
-        assert!(locked(&NEXT_GRAPHS).is_empty(), "the lot of service ran");
+        assert!(NEXT_GRAPHS.locked().is_empty(), "the lot of service ran");
         assert_eq!(
             rig.conductor.status().holds.service_graphs_refused,
             refused_before + 1
@@ -416,10 +417,10 @@ fn service_graph_installed_at_the_return() {
             main: true,
             trim: None,
         };
-        locked(&NEXT_GRAPHS).push((other, given));
+        NEXT_GRAPHS.locked().push((other, given));
         rig.ask_service(other);
         rig.settle(start);
-        assert!(locked(&NEXT_GRAPHS).is_empty(), "the lot of service ran");
+        assert!(NEXT_GRAPHS.locked().is_empty(), "the lot of service ran");
         assert_eq!(
             rig.conductor.status().holds.service_graphs_refused,
             refused_before + 1

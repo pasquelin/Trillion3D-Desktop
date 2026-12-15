@@ -44,6 +44,7 @@ mod tally;
 #[path = "l3_cases/trial.rs"]
 mod trial;
 
+use t3dd_base::sync::MutexThroughPoison;
 /// What the commands of the boundary of the tests name of the crate.
 pub(crate) use t3dd_frame::clock::SimStep;
 pub(crate) use t3dd_frame::step::{BoundarySettingsReader, STEP_RESOURCES};
@@ -81,7 +82,7 @@ use crate::commands::{commands_on, test_settings_service};
 use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TrialTrack, as_u32, world_value};
-use crate::l2_common::{Rig, config, locked, wait_for, wakes, within, within_alone, world_of};
+use crate::l2_common::{Rig, config, wait_for, wakes, within, within_alone, world_of};
 use crate::tally::{
     SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_spent,
     tally_registry,
@@ -280,12 +281,12 @@ impl Outside {
             track,
             ..CallRequest::json(name, args)
         };
-        t3dd_command::test_support::queued(self.registry.call(&mut locked(&self.source), request))
+        t3dd_command::test_support::queued(self.registry.call(&mut self.source.locked(), request))
     }
 
     /// The last status given back to `invocation`, if any.
     fn status(&self, invocation: InvocationId) -> Option<Status> {
-        let mut answers = locked(&self.answers);
+        let mut answers = self.answers.locked();
         while let Some(envelope) = self.registry.take_outbound() {
             answers.push((envelope.invocation, envelope.status));
         }
@@ -342,7 +343,7 @@ struct Bench {
 pub struct RipeSettings {
     /// The units the process may use, as the facts say.
     #[reflect(range(0..=4096), unit = "count(units)")]
-    #[setting(default = derived(units_of, reads = ["cpu.available_total"]),
+    #[setting(default = derived(units_of, reads = [t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL]),
               origin = "fact: cpu.available_total", sources = "project, session",
               writer = author)]
     pub units: u32,
@@ -350,7 +351,10 @@ pub struct RipeSettings {
 
 /// The units of `idle.ripe`: the fact, none while it is unknown.
 fn units_of(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(view.unsigned("cpu.available_total").unwrap_or(0))
+    SettingValue::Unsigned(
+        view.unsigned(t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL)
+            .unwrap_or(0),
+    )
 }
 
 /// The sets of the settings of the tests: the boundary of the tally, the files of the settings
@@ -740,7 +744,10 @@ fn paused() -> Bench {
 
 /// An entry that sets the page of the lists of the settings service, `value`.
 fn page_write(value: u64) -> SettingsEntry {
-    named_session_write("setting.list_page_size", SettingValue::Unsigned(value))
+    named_session_write(
+        FileSettings::LIST_PAGE_SIZE_NAME,
+        SettingValue::Unsigned(value),
+    )
 }
 
 /// The clock of the engine, now.
@@ -930,10 +937,12 @@ fn a_paused_track_cut_by_its_budget_gets_its_next_lot() {
                 |outside| {
                     for digit in 1..=PAUSED_CALLS {
                         let args = format!(r#"{{"digit": {digit}}}"#);
-                        locked(&calls).push(outside.call(Some(main), "tally.digit.add", &args));
+                        calls
+                            .locked()
+                            .push(outside.call(Some(main), "tally.digit.add", &args));
                     }
                 },
-                |outside| locked(&calls).iter().all(|&call| outside.done(call)),
+                |outside| calls.locked().iter().all(|&call| outside.done(call)),
             );
         });
         // One call a lot: a lot of no step for each, no call made since.
@@ -968,16 +977,25 @@ fn a_fact_that_matured_is_not_idle() {
     within(|| {
         // The facts that give means back settle a short time, which the test waits for.
         let mut bench = Bench::new(true, TALLY_READER, |service| {
-            let entry = named_session_write("setting.fact_settle_ms", SettingValue::Unsigned(1));
+            let entry = named_session_write(
+                t3dd_settings::RegistrySettings::FACT_SETTLE_MS_NAME,
+                SettingValue::Unsigned(1),
+            );
             assert!(service.push(entry).is_ok());
-            let cores = FactSet::new().with("cpu.available_total", FactValue::Unsigned(4));
+            let cores = FactSet::new().with(
+                t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL,
+                FactValue::Unsigned(4),
+            );
             assert!(service.push(SettingsEntry::Facts(cores)).is_ok());
         });
         let mut lent = Lent::default();
         lot_with_an_entry(&mut bench, &mut lent, 5);
         // A fact that gives cores back: it matures at a later lot, which only its version
         // makes something.
-        let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
+        let more = FactSet::new().with(
+            t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL,
+            FactValue::Unsigned(8),
+        );
         lent.entries.push(SettingsEntry::Facts(more));
         lent.armed.store(true, Ordering::Release);
         let at = now(&bench);

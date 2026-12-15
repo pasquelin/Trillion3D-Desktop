@@ -5,8 +5,7 @@
 //! its key in the registry, a file as the first bytes of the hash of its content; the client
 //! reads the rest by a command (`setting.get`, `setting.file.list`, `setting.fact.list`).
 
-use t3dd_command::{EVENT_PAYLOAD_WORDS, TopicDecl};
-use t3dd_reflect::Reflected;
+use t3dd_command::{EventPayload, TopicDecl};
 
 use t3dd_base::TrackId;
 use t3dd_collections::ContentHash;
@@ -19,48 +18,33 @@ use crate::registry::types::{Cause, SettingChanged};
 use crate::source::FileLayer;
 use crate::value::SettingValue;
 
-/// The words of an event of the domain, as the reader of events gives them; each topic says
-/// what they mean (`SettingChangedEvent::from_words` for `setting.changed`).
-#[t3dd_command::command_result]
-#[reflect(name = "setting.event_words", default)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SettingEventWords {
-    /// The words.
-    pub words: Vec<u64>,
-}
-
-/// The payload of every topic of the domain.
-const PAYLOAD: &t3dd_reflect::TypeDesc = <SettingEventWords as Reflected>::TYPE_DESC;
-
 /// A setting changed its effective value: `{name, target?, source, cause, version,
 /// invocation, old?, new?}`, the former and the new value only for a scalar.
-pub static SETTING_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.changed",
-    summary: "A setting changed its effective value: its key, source, cause and version.",
-    payload: PAYLOAD,
-};
+/// `SettingChangedEvent::from_words` reads its words back.
+pub static SETTING_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.changed",
+    "A setting changed its effective value: its key, source, cause and version.",
+);
 
 /// A value began or ended to wait for the reload of its target: `{name, target, state}`, the
 /// target being the context that waits, and the moment it waits for.
-pub static PENDING_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.pending.changed",
-    summary: "A value began or ended to wait for its target to reload.",
-    payload: PAYLOAD,
-};
+/// `PendingChangedEvent::from_words` reads its words back.
+pub static PENDING_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.pending.changed",
+    "A value began or ended to wait for its target to reload.",
+);
 
 /// A file of settings was read again and swapped in: `{path, source, changed_count}`.
-pub static FILE_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.file.changed",
-    summary: "A file of settings was read again: its layer, its content and the settings changed.",
-    payload: PAYLOAD,
-};
+pub static FILE_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.file.changed",
+    "A file of settings was read again: its layer, its content and the settings changed.",
+);
 
 /// Facts of the machine changed: `{names}`, as the counts applied and waiting.
-pub static FACT_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.fact.changed",
-    summary: "Facts of the machine changed: how many applied, how many wait to settle.",
-    payload: PAYLOAD,
-};
+pub static FACT_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.fact.changed",
+    "Facts of the machine changed: how many applied, how many wait to settle.",
+);
 
 /// The topics of the domain, in the order the set of commands lists them.
 pub static TOPICS: &[&TopicDecl] = &[
@@ -69,9 +53,6 @@ pub static TOPICS: &[&TopicDecl] = &[
     &FILE_CHANGED,
     &FACT_CHANGED,
 ];
-
-/// The words of one event.
-pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];
 
 /// Fixed (format): where, in the first word of `setting.changed`, the cause lies, above the
 /// key of the setting (32 bits): a layout of the words, not a choice.
@@ -117,17 +98,12 @@ t3dd_base::define_choice_table!(pub(crate) TargetKind {
     Track,
     Output,
     User
-} read);
+} read wide);
 
 impl TargetKind {
-    /// The kind whose rank is `rank`, if any.
-    fn of(rank: u64) -> Option<Self> {
-        Self::from_rank(usize::try_from(rank).ok()?)
-    }
-
     /// The kind, above the bits of the target.
     const fn word(self) -> u64 {
-        (self.rank() as u64) << TARGET_SHIFT
+        self.wide_word() << TARGET_SHIFT
     }
 }
 
@@ -172,7 +148,7 @@ impl EventTarget {
     /// The target of `word`.
     fn of_word(word: u64) -> Option<Self> {
         let below = word & TARGET_BITS;
-        match TargetKind::of(word >> TARGET_SHIFT)? {
+        match TargetKind::from_wide_word(word >> TARGET_SHIFT)? {
             TargetKind::Track => u16::try_from(below)
                 .ok()
                 .map(|raw| Self::Track(TrackId::from_raw(raw))),
@@ -227,7 +203,7 @@ impl SettingChangedEvent {
 
 /// The words of `event`, with the word of its target (`EventTarget::word`), made once per
 /// target by the caller.
-pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Words {
+pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> EventPayload {
     let (old_tag, old) = scalar_word(event.old.as_ref());
     let (new_tag, new) = scalar_word(event.new.as_ref());
     let head = u64::from(event.key.0)
@@ -308,7 +284,7 @@ pub(crate) enum PendingState {
     Ended,
 }
 
-t3dd_base::define_choice_table!(pub(crate) PendingState { Waiting, Ended });
+t3dd_base::define_choice_table!(pub(crate) PendingState { Waiting, Ended } read wide);
 
 /// The words of `setting.pending.changed`: the setting, the state, the moment its value waits
 /// for, and the world, output or profile that waits (`EventTarget::word`, 0 for the common
@@ -317,11 +293,11 @@ pub(crate) fn pending_words(
     (key, place): (SettingKey, u64),
     state: PendingState,
     target: ReloadTarget,
-) -> Words {
+) -> EventPayload {
     [
         u64::from(key.0),
-        state.rank() as u64,
-        WaitMoment::of(target).rank() as u64,
+        state.wide_word(),
+        WaitMoment::of(target).wide_word(),
         0,
         place,
         0,
@@ -347,7 +323,7 @@ t3dd_base::define_choice_table!(pub(crate) WaitMoment {
     Scene,
     Module,
     Program
-} read);
+} read wide);
 
 impl WaitMoment {
     /// The moment of `target`.
@@ -382,12 +358,8 @@ impl PendingChangedEvent {
         };
         Some(Self {
             key: SettingKey(u32::try_from(key).ok()?),
-            ended: match state {
-                0 => false,
-                1 => true,
-                _ => return None,
-            },
-            moment: WaitMoment::from_rank(usize::try_from(moment).ok()?)?,
+            ended: PendingState::from_wide_word(state)? == PendingState::Ended,
+            moment: WaitMoment::from_wide_word(moment)?,
             target: EventTarget::of_word(place),
         })
     }
@@ -399,9 +371,9 @@ pub(crate) fn file_words(
     layer: FileLayer,
     content: Option<[u8; CONTENT_HEAD_BYTES]>,
     changed: u32,
-) -> Words {
+) -> EventPayload {
     [
-        source_of(layer).rank() as u64,
+        u64::from(source_of(layer).byte()),
         content.map_or(0, u64::from_le_bytes),
         u64::from(changed),
         0,
@@ -411,7 +383,7 @@ pub(crate) fn file_words(
 }
 
 /// The words of `setting.fact.changed`: the facts applied and those that wait to settle.
-pub(crate) fn fact_words(applied: u32, waiting: u32) -> Words {
+pub(crate) fn fact_words(applied: u32, waiting: u32) -> EventPayload {
     [u64::from(applied), u64::from(waiting), 0, 0, 0, 0]
 }
 
@@ -489,7 +461,7 @@ mod tests {
             FileLayer::Session,
         ] {
             let words = file_words(layer, None, 1);
-            let named = usize::try_from(words[0]).ok().and_then(Source::from_rank);
+            let named = u8::try_from(words[0]).ok().and_then(Source::from_byte);
             assert_eq!(named, Some(source_of(layer)));
         }
     }

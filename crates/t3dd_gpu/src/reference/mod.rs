@@ -9,8 +9,10 @@
 mod execute;
 mod memory;
 mod open;
+mod pipeline;
 mod readback;
 mod retire;
+pub(crate) mod seal;
 mod surface;
 
 #[cfg(test)]
@@ -128,11 +130,7 @@ const BUFFER_COPY_ALIGNMENT: u64 = 4;
 /// The alignment of a slice of the upload ring of a simulated adapter: the least common
 /// multiple of a copy between buffers and of the texels of every format of the model,
 /// computed, never written.
-const SIMULATED_UPLOAD_ALIGN: u32 = {
-    let align = TextureFormat::texel_multiple(BUFFER_COPY_ALIGNMENT);
-    assert!(align <= u32::MAX as u64);
-    align as u32
-};
+const SIMULATED_UPLOAD_ALIGN: u32 = TextureFormat::texel_alignment(BUFFER_COPY_ALIGNMENT);
 
 /// Fixed (structure): the steps of the copies between a buffer and a texture of a simulated
 /// adapter, the offsets both ways and the rows, the widest of every API (`docs/design/gpu.md`
@@ -172,6 +170,10 @@ pub fn simulated_profile(
             texture_to_buffer_align_bytes: SIMULATED_TEXEL_COPY_STEP,
             buffer_to_texture_align_bytes: SIMULATED_TEXEL_COPY_STEP,
             copy_row_pitch_align_bytes: SIMULATED_TEXEL_COPY_STEP,
+            // The most targets a description holds: the reference keeps no target of its own.
+            color_targets: crate::pipeline::desc::TARGET_SHAPE_COLORS_U32,
+            // It encodes no state at a draw: a test that folds gives its own.
+            dynamic_states: crate::pipeline::key::DynamicStates::NONE,
         },
     }
 }
@@ -241,7 +243,12 @@ mod tests {
             assert_eq!(error.code(), crate::codes::NAME_REFUSED);
             // The message says what could not be named and the code of the table.
             let said = error.to_string();
-            assert!(said.starts_with("gpu.name_refused: "), "{said}");
+            let head = format!(
+                "{}{}",
+                crate::codes::NAME_REFUSED.as_str(),
+                t3dd_base::CODE_SEPARATOR
+            );
+            assert!(said.starts_with(&head), "{said}");
             assert!(said.contains(ADAPTER_NAME_OBJECT), "{said}");
             assert!(said.contains(refused.code().as_str()), "{said}");
         }

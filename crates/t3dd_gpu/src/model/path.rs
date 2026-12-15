@@ -5,190 +5,11 @@
 //! frame by one indexed load and compared by one byte, never by a text. The names serve the
 //! commands, the messages and the settings only.
 
-use core::fmt;
-
-use t3dd_base::{is_name_segment, same_text};
+use t3dd_base::same_text;
+pub use t3dd_gpu_words::PathId;
 
 use crate::model::identity::ApiFamily;
-use crate::settings::base::PathForceChoice;
-
-/// A path: the rank of its name in `PATH_NAMES`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct PathId(u8);
-
-/// Writes the one table of path names and one constant of `PathId` per name, in the same
-/// order: a name is written once.
-macro_rules! path_names {
-    ($($constant:ident = $name:literal,)*) => {
-        /// Fixed (format): the names of the paths, by rank; `off` is rank 0.
-        static PATH_NAMES: &[&str] = &[$($name,)*];
-
-        impl PathId {
-            $(
-                #[doc = concat!("The path `", $name, "`.")]
-                pub const $constant: Self = Self::of($name);
-            )*
-        }
-    };
-}
-
-path_names! {
-    OFF = "off",
-    ARGUMENT_TABLE = "argument_table",
-    ARGUMENT_BUFFER = "argument_buffer",
-    DESCRIPTOR_HEAP = "descriptor_heap",
-    DESCRIPTOR_BUFFER = "descriptor_buffer",
-    DESCRIPTOR_INDEXING = "descriptor_indexing",
-    KIT = "kit",
-    BOUNDED = "bounded",
-    SHARED_EVENT = "shared_event",
-    TIMELINE_SEMAPHORE = "timeline_semaphore",
-    FENCE = "fence",
-    FOLDED_QUEUE = "folded_queue",
-    QUEUE_BARRIER = "queue_barrier",
-    FENCE_AND_MEMORY_BARRIER = "fence_and_memory_barrier",
-    SYNCHRONIZATION2 = "synchronization2",
-    ENHANCED_BARRIER = "enhanced_barrier",
-    IMPLICIT = "implicit",
-    SECOND_QUEUE = "second_queue",
-    COMPUTE_FAMILY = "compute_family",
-    COMPUTE_QUEUE = "compute_queue",
-    MAIN_QUEUE = "main_queue",
-    COPY_QUEUE = "copy_queue",
-    TRANSFER_FAMILY = "transfer_family",
-    GLOBAL_PRIORITY = "global_priority",
-    IDLE_PRIORITY = "idle_priority",
-    SLICES = "slices",
-    ICB_RANGE_ADDRESS = "icb_range_address",
-    ICB_RANGE_OFFSET = "icb_range_offset",
-    DRAW_INDIRECT_COUNT = "draw_indirect_count",
-    MULTI_DRAW_ZEROED = "multi_draw_zeroed",
-    EXECUTE_INDIRECT = "execute_indirect",
-    DRAW_INDIRECT = "draw_indirect",
-    INDIRECT_LOOP = "indirect_loop",
-    INDIRECT_PIPELINE_COMMANDS = "indirect_pipeline_commands",
-    GENERATED_COMMANDS = "generated_commands",
-    EXECUTE_INDIRECT_STATE = "execute_indirect_state",
-    SHADER_ENQUEUE = "shader_enqueue",
-    WORK_GRAPHS = "work_graphs",
-    MESH_SHADER = "mesh_shader",
-    COMPUTE_AND_INDIRECT = "compute_and_indirect",
-    MEMORYLESS = "memoryless",
-    LAZILY_ALLOCATED = "lazily_allocated",
-    RENDER_PASS = "render_pass",
-    SEPARATE_PASSES = "separate_passes",
-    PLACEMENT_HEAP = "placement_heap",
-    BOUND_AT_OFFSET = "bound_at_offset",
-    PLACED = "placed",
-    DEDICATED = "dedicated",
-    PLACEMENT_SPARSE = "placement_sparse",
-    SPARSE_TEXTURE = "sparse_texture",
-    SPARSE_BINDING = "sparse_binding",
-    RESERVED = "reserved",
-    SOFTWARE_TABLE = "software_table",
-    SAMPLER_FEEDBACK = "sampler_feedback",
-    SOFTWARE_FEEDBACK = "software_feedback",
-    IO_QUEUE = "io_queue",
-    DIRECT_STORAGE = "direct_storage",
-    ENGINE_READ_AND_UPLOAD = "engine_read_and_upload",
-    INTERSECTOR = "intersector",
-    RAY_QUERY = "ray_query",
-    DXR = "dxr",
-    SOFTWARE_RAYS = "software_rays",
-    TENSOR = "tensor",
-    SIMDGROUP_MATRIX = "simdgroup_matrix",
-    COOPERATIVE_MATRIX = "cooperative_matrix",
-    SHADER_MODEL_MATRIX = "shader_model_matrix",
-    PLAIN_COMPUTE = "plain_compute",
-    RASTERIZATION_RATE_MAP = "rasterization_rate_map",
-    FRAGMENT_SHADING_RATE = "fragment_shading_rate",
-    VARIABLE_RATE_SHADING = "variable_rate_shading",
-    FULL_RATE = "full_rate",
-    COUNTER_HEAP = "counter_heap",
-    STAGE_BOUNDARY_SAMPLES = "stage_boundary_samples",
-    TIMESTAMP_QUERY = "timestamp_query",
-    COMMAND_BUFFER = "command_buffer",
-    MARKERS_AND_ENCODER_STATUS = "markers_and_encoder_status",
-    DEVICE_FAULT = "device_fault",
-    DRED = "dred",
-    DEVICE_LOST_REPORT = "device_lost_report",
-    MARKERS_ONLY = "markers_only",
-    PIPELINE_ARCHIVE = "pipeline_archive",
-    BINARY_ARCHIVE = "binary_archive",
-    PIPELINE_BINARY = "pipeline_binary",
-    PIPELINE_CACHE = "pipeline_cache",
-    PIPELINE_LIBRARY = "pipeline_library",
-    COMPILE_AT_LOAD = "compile_at_load",
-    EXTERNAL_MEMORY = "external_memory",
-    SHARED_HEAP = "shared_heap",
-    SINGLE_GPU = "single_gpu",
-    SHARED_SURFACE = "shared_surface",
-    SHARED_HANDLE = "shared_handle",
-    CPU_COPY = "cpu_copy",
-    VERTEX_AMPLIFICATION = "vertex_amplification",
-    MULTIVIEW = "multiview",
-    VIEW_INSTANCING = "view_instancing",
-    PASS_PER_VIEW = "pass_per_view",
-    ATOMIC64 = "atomic64",
-    SHADER_INT64 = "shader_int64",
-    TWO_WRITES = "two_writes",
-    DEPTH_COPY = "depth_copy",
-    WHOLE_SUBRESOURCE_COPY = "whole_subresource_copy",
-    FORWARD_PROGRESS = "forward_progress",
-    LOCK_FREE = "lock_free",
-    EXTENDED_RANGE = "extended_range",
-    SWAPCHAIN_COLORSPACE = "swapchain_colorspace",
-    DXGI_COLORSPACE = "dxgi_colorspace",
-    BROWSER = "browser",
-    SDR = "sdr",
-    COMPOSITOR_SERVICES = "compositor_services",
-    OPENXR_VULKAN = "openxr_vulkan",
-    OPENXR_D3D12 = "openxr_d3d12",
-}
-
-// Every rank fits the byte of a `PathId`; every name is one segment of a name of the engine,
-// and none is written twice (`PathId::of` takes the first).
-const _: () = {
-    assert!(PATH_NAMES.len() <= 1 << u8::BITS);
-    let mut rank = 0;
-    while rank < PATH_NAMES.len() {
-        assert!(is_name_segment(PATH_NAMES[rank]));
-        let mut other = rank + 1;
-        while other < PATH_NAMES.len() {
-            assert!(!same_text(
-                PATH_NAMES[rank].as_bytes(),
-                PATH_NAMES[other].as_bytes()
-            ));
-            other += 1;
-        }
-        rank += 1;
-    }
-};
-
-impl PathId {
-    /// The path named `name`; a name outside the table fails the build.
-    const fn of(name: &str) -> Self {
-        let mut rank = 0;
-        while rank < PATH_NAMES.len() {
-            if same_text(PATH_NAMES[rank].as_bytes(), name.as_bytes()) {
-                return Self(rank as u8);
-            }
-            rank += 1;
-        }
-        panic!("a path is named in PATH_NAMES")
-    }
-
-    /// Its name: for the commands, the messages and the settings.
-    pub fn name(self) -> &'static str {
-        PATH_NAMES[usize::from(self.0)]
-    }
-}
-
-impl fmt::Display for PathId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
+use crate::settings::base::{GpuPathSettings, PathForceChoice};
 
 /// Why a capability has no path.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -351,13 +172,23 @@ impl PathRow {
     }
 }
 
-/// Fixed (format): the keyed setting that forces the rows without a setting of their own.
-pub(crate) const PATH_FORCE_SETTING: &str = "gpu.path.force";
-/// Fixed (format): the setting that bounds the levels of driving by the GPU.
-const INDIRECT_LEVEL_SETTING: &str = "gpu.indirect.max_level";
-/// Fixed (format): what joins the setting and the capability, its key, in the refusal of a
-/// value of `gpu.path.force` outside its row.
-const REFUSAL_KEY_DOT: &str = ".";
+/// The template of `gpu.path.force.*`, by its declaration, around its key: the name of the
+/// setting of one capability is the first part (its dot last), the capability, then the second.
+const PATH_FORCE_PARTS: (&str, &str) =
+    t3dd_settings::key_template_parts(GpuPathSettings::FORCE_NAME);
+/// The keyed setting that forces the rows without a setting of their own, as the rows and the
+/// cause of a refusal name it: the first part of its template, less the dot that leads to the key.
+pub(crate) const PATH_FORCE_SETTING: &str = {
+    let head = PATH_FORCE_PARTS.0;
+    let (setting, dot) = head.split_at(head.len() - KEY_DOT.len());
+    assert!(
+        same_text(dot.as_bytes(), KEY_DOT.as_bytes()) && PATH_FORCE_PARTS.1.is_empty(),
+        "the key of a setting per key is its last segment"
+    );
+    setting
+};
+/// Fixed (format): the separator of the segments of a name, before the key of a setting per key.
+const KEY_DOT: &str = ".";
 /// Fixed (format): what follows the capability in that refusal.
 const REFUSAL_TAKES: &str = " takes: ";
 /// Fixed (format): what separates two values in that refusal.
@@ -365,8 +196,10 @@ const REFUSAL_SEPARATOR: &str = ", ";
 
 /// The length of the refusal of `capability`, which takes `values`.
 const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
-    let mut len =
-        PATH_FORCE_SETTING.len() + REFUSAL_KEY_DOT.len() + capability.len() + REFUSAL_TAKES.len();
+    let mut len = PATH_FORCE_PARTS.0.len()
+        + capability.len()
+        + PATH_FORCE_PARTS.1.len()
+        + REFUSAL_TAKES.len();
     let mut at = 0;
     while at < values.len() {
         if at > 0 {
@@ -382,9 +215,9 @@ const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
 /// `gpu.path.force.<capability> takes: auto, ...`. Built at compile time.
 const fn refusal_bytes<const N: usize>(capability: &str, values: &[PathForceChoice]) -> [u8; N] {
     let mut out = [0; N];
-    let mut end = t3dd_base::put_text(&mut out, 0, PATH_FORCE_SETTING);
-    end = t3dd_base::put_text(&mut out, end, REFUSAL_KEY_DOT);
+    let mut end = t3dd_base::put_text(&mut out, 0, PATH_FORCE_PARTS.0);
     end = t3dd_base::put_text(&mut out, end, capability);
+    end = t3dd_base::put_text(&mut out, end, PATH_FORCE_PARTS.1);
     end = t3dd_base::put_text(&mut out, end, REFUSAL_TAKES);
     let mut at = 0;
     while at < values.len() {
@@ -555,7 +388,11 @@ const NONE: &[Link] = &[];
 static PATH_TABLE: [PathRow; Technique::COUNT] = [
     PathRow {
         capability: "binding",
-        forced_by: "gpu.vulkan.binding, gpu.metal.api",
+        forced_by: t3dd_base::joined_text!(
+            crate::GpuVulkanSettings::BINDING_NAME,
+            ", ",
+            crate::GpuMetalSettings::API_NAME
+        ),
         cells: [
             &[
                 metal4(PathId::ARGUMENT_TABLE),
@@ -603,7 +440,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     ),
     PathRow {
         capability: "async_compute",
-        forced_by: "gpu.queue.compute",
+        forced_by: crate::GpuQueueSettings::COMPUTE_NAME,
         cells: [
             &[link(PathId::SECOND_QUEUE)],
             &[link(PathId::COMPUTE_FAMILY)],
@@ -619,7 +456,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "copy_queue",
-        forced_by: "gpu.queue.copy",
+        forced_by: crate::GpuQueueSettings::COPY_NAME,
         cells: [
             &[link(PathId::COPY_QUEUE)],
             &[link(PathId::TRANSFER_FAMILY)],
@@ -635,7 +472,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "background_queue",
-        forced_by: "gpu.queue.background",
+        forced_by: crate::GpuQueueSettings::BACKGROUND_NAME,
         cells: [
             NONE,
             &[link(PathId::GLOBAL_PRIORITY)],
@@ -651,7 +488,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "indirect_level1",
-        forced_by: INDIRECT_LEVEL_SETTING,
+        forced_by: crate::GpuIndirectSettings::MAX_LEVEL_NAME,
         cells: [
             &[
                 metal4(PathId::ICB_RANGE_ADDRESS),
@@ -673,7 +510,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "indirect_level2",
-        forced_by: INDIRECT_LEVEL_SETTING,
+        forced_by: crate::GpuIndirectSettings::MAX_LEVEL_NAME,
         cells: [
             &[link(PathId::INDIRECT_PIPELINE_COMMANDS)],
             &[link(PathId::GENERATED_COMMANDS)],
@@ -689,7 +526,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "indirect_level3",
-        forced_by: INDIRECT_LEVEL_SETTING,
+        forced_by: crate::GpuIndirectSettings::MAX_LEVEL_NAME,
         cells: [
             NONE,
             &[link(PathId::SHADER_ENQUEUE)],
@@ -705,7 +542,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "mesh",
-        forced_by: "gpu.mesh.mode",
+        forced_by: crate::GpuMeshSettings::MODE_NAME,
         cells: [
             &[link(PathId::MESH_SHADER)],
             &[link(PathId::MESH_SHADER)],
@@ -721,7 +558,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "tile_memory",
-        forced_by: "gpu.tile.mode",
+        forced_by: crate::GpuTileSettings::MODE_NAME,
         cells: [
             &[link(PathId::MEMORYLESS)],
             &[link(PathId::LAZILY_ALLOCATED)],
@@ -779,7 +616,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     ),
     PathRow {
         capability: "rays",
-        forced_by: "gpu.rays.mode",
+        forced_by: crate::GpuRaysSettings::MODE_NAME,
         cells: [
             &[link(PathId::INTERSECTOR)],
             &[link(PathId::RAY_QUERY)],
@@ -832,6 +669,9 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     ),
     PathRow {
         capability: "fault_diagnosis",
+        // Settings of the design no set declares yet (docs/design/gpu.md, amendment 10, line 20:
+        // the lot that declares them wires this force): written until then, then taken from
+        // their constants as the other rows.
         forced_by: "gpu.diag.markers, gpu.diag.api_fault_trail",
         cells: [
             &[link(PathId::MARKERS_AND_ENCODER_STATUS)],
@@ -972,8 +812,7 @@ const _: () = {
 };
 
 /// Fixed (format): the longest name of a capability in the table, in bytes, read off the table
-/// at compile time: the bound of a name of capability given in an argument. The assertion
-/// makes the cast exact.
+/// at compile time: the bound of a name of capability given in an argument, narrowed exactly.
 pub(crate) const CAPABILITY_NAME_MAX_BYTES: u32 = {
     let mut longest = 0;
     let mut row = 0;
@@ -984,8 +823,7 @@ pub(crate) const CAPABILITY_NAME_MAX_BYTES: u32 = {
         }
         row += 1;
     }
-    assert!(longest <= u32::MAX as usize);
-    longest as u32
+    t3dd_base::exact_u32_of_usize(longest)
 };
 
 /// Fixed (format): the three levels of driving by the GPU, in order.
@@ -1062,7 +900,7 @@ pub(crate) const fn link_rank(technique: Technique, family: ApiFamily, path: Pat
     let cell = PATH_TABLE[technique.rank()].cells[family.rank()];
     let mut rank = 0;
     while rank < cell.len() {
-        if cell[rank].path.0 == path.0 {
+        if cell[rank].path.rank() == path.rank() {
             return rank;
         }
         rank += 1;

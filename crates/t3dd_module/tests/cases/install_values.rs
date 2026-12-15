@@ -4,7 +4,8 @@
 //! that the notice of the pass that installs it never says other values over them.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
@@ -34,10 +35,7 @@ struct HeldWidth {
 impl HeldWidth {
     /// The widths it was told, in order.
     fn told(&self) -> Vec<u64> {
-        self.told
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.told.locked().clone()
     }
 }
 
@@ -72,10 +70,7 @@ impl RunningModule for HeldWidth {
         _ctx: &mut ServiceContext<'_>,
     ) {
         if let Some(width) = values.read(self.width.field).as_unsigned() {
-            self.told
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(width);
+            self.told.locked().push(width);
         }
     }
 

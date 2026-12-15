@@ -4,6 +4,7 @@
 //! released). Every method is one indirect call of the one trait object of the device.
 
 use t3dd_base::NanoDuration;
+pub use t3dd_gpu_words::{Footprint, RegionOutcome};
 
 use crate::binding::{SamplerDesc, ViewDesc};
 use crate::memory::kinds::{BufferDesc, HeapDesc, TextureDesc};
@@ -130,16 +131,6 @@ pub enum ResourceDesc<'a> {
     Heap(&'a HeapDesc),
 }
 
-/// What a resource takes in a heap, as the API gives it; for a heap, what the API makes for it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Footprint {
-    /// Its size, in bytes.
-    pub bytes: u64,
-    /// The alignment of its offset, in bytes: a power of two; for a heap, which has no offset,
-    /// the step its size is rounded to.
-    pub align: u64,
-}
-
 /// What a service point did that the layer says: one refusal, one hold of the epochs and
 /// whether it made a resource ready, returned by value.
 #[must_use]
@@ -222,16 +213,6 @@ pub struct NativeWait {
     pub queue: NativeQueue,
     /// The value.
     pub value: u64,
-}
-
-/// What opening a region of the upload ring gave.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum RegionOutcome {
-    /// Open: its slices may be taken.
-    Opened,
-    /// The GPU has not reached the value its last image was submitted at, or a slice of its
-    /// turn before is alive: nothing changed, nothing waited.
-    NotYet,
 }
 
 /// The objects of a device: made, retired, released after the counters, and read. No method

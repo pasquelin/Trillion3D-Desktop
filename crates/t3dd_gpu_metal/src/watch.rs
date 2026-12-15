@@ -22,8 +22,6 @@ use crate::table::widen;
 
 /// Fixed (structure): no notification armed on a queue.
 const NOTHING_ARMED: u64 = u64::MAX;
-/// Fixed (math): microseconds a millisecond.
-const US_PER_MS: u64 = 1_000;
 
 /// The watcher of a device and the marks of its wait.
 #[derive(Debug)]
@@ -82,7 +80,7 @@ impl Watch {
             woken: AtomicBool::new(false),
             mode,
             slice_us: AtomicU64::new(u64::from(slice_us)),
-            close_wait_us: u64::from(close_wait_ms) * US_PER_MS,
+            close_wait_us: u64::from(close_wait_ms) * t3dd_base::US_PER_MS,
             #[cfg(test)]
             turns: AtomicU64::new(0),
             #[cfg(test)]

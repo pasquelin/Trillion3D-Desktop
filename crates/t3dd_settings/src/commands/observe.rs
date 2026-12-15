@@ -1400,7 +1400,7 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
         path: String::from(&*origin.path),
         format: String::from(format_word(&origin.path, origin.layer)),
         fingerprint: origin.content.to_string(),
-        entries: t3dd_base::noise::saturated_u32(entries),
+        entries: t3dd_base::saturated_u32(entries),
         state: FileState::Read,
         errors: Vec::new(),
     }
@@ -1409,8 +1409,8 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
 /// The word of the format of the file at `path` that feeds `layer`, on its row.
 fn format_word(path: &str, layer: crate::source::FileLayer) -> &'static str {
     match crate::commands::files::file_format(path, layer) {
-        Ok(crate::file::SettingsFileFormat::Json) => "json",
-        _ => "toml",
+        Ok(crate::file::SettingsFileFormat::Json) => t3dd_base::JSON_EXTENSION_NAME,
+        _ => crate::file::AUTHOR_EXTENSION_NAME,
     }
 }
 

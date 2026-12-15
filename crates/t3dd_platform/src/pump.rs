@@ -178,7 +178,11 @@ impl LifeState {
 fn attach_refused() -> t3dd_base::ErrorMessage {
     t3dd_base::message!(
         "the loop of the windows could not attach the main thread to the scheduler; its code says why";
-        hint = "raise task.attached_participants_max, or read the journal"
+        hint = t3dd_base::joined_text!(
+            "raise ",
+            t3dd_tasks::TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
+            ", or read the journal"
+        )
     )
 }
 

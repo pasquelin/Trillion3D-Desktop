@@ -41,7 +41,7 @@ use std::time::Instant;
 use bench_runner::serde_json;
 use bench_runner::{About, MachineSettings, Reason, Session, Stop, Written, refused};
 
-use super::{Options, Progress, ProgressEvent};
+use super::{LOG_EXTENSION, Options, Progress, ProgressEvent};
 use crate::document;
 use crate::error::{Error, Result};
 use crate::process::{self, Surroundings};
@@ -61,14 +61,12 @@ pub const TRIAL_ARGUMENT: &str = "trial";
 
 /// The target directory a replay names when a measure failed before saying its own: the one
 /// of a workspace that sets none.
-const FALLBACK_TARGET: &str = "target";
+const FALLBACK_TARGET: &str = crate::workspace::DEFAULT_BUILD_FOLDER;
 
-/// The extensions of the files of a series: its result, what the measure said, its result set
-/// aside, its result kept when it could not be written.
-const RESULT_EXTENSION: &str = "json";
-const LOG_EXTENSION: &str = "log";
-const FAILED_EXTENSION: &str = "failed.json";
-const UNWRITTEN_EXTENSION: &str = "unwritten.json";
+/// The extensions of the files of a series besides its result and what the measure said: its
+/// result set aside, its result kept when it could not be written.
+const FAILED_EXTENSION: &str = t3dd_base::joined_text!("failed", t3dd_base::JSON_EXTENSION);
+const UNWRITTEN_EXTENSION: &str = t3dd_base::joined_text!("unwritten", t3dd_base::JSON_EXTENSION);
 
 /// What a series is asked to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -159,7 +157,7 @@ impl Files {
     fn in_folder(folder: PathBuf, name: &str) -> Self {
         let file = |extension: &str| folder.join(format!("{name}.{extension}"));
         Self {
-            result: file(RESULT_EXTENSION),
+            result: file(t3dd_base::JSON_EXTENSION_NAME),
             log: file(LOG_EXTENSION),
             failed: file(FAILED_EXTENSION),
             unwritten: file(UNWRITTEN_EXTENSION),
@@ -545,8 +543,8 @@ mod tests {
     use super::*;
     use crate::build_time::Measure;
     use crate::build_time::fixture::{LEAF_SOURCE, fixture, options};
-    use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE};
     use crate::test_support::TemporaryDirectory;
+    use t3dd_base::exit_status;
 
     /// Where the fake Cargo writes the commands it receives, one a line.
     const RECORD: &str = "received.txt";
@@ -643,7 +641,9 @@ mod tests {
     }
 
     fn status(result: &Result<PathBuf>) -> u8 {
-        result.as_ref().map_or_else(Error::exit_status, |_| 0)
+        result
+            .as_ref()
+            .map_or_else(Error::exit_status, |_| exit_status::DONE)
     }
 
     fn refused_for(result: &Result<PathBuf>, why: &str) -> bool {
@@ -660,7 +660,7 @@ mod tests {
 
         // 0: measured, its two files written.
         let written = run_in(&asked, &workspace, &tools, &cargo);
-        assert_eq!(status(&written), 0, "{written:?}");
+        assert_eq!(status(&written), exit_status::DONE, "{written:?}");
         let result = json_of(&results.path().join("moteur-no-change.json"))?;
         // The file written, as the system resolves the folder of the results.
         assert!(
@@ -704,7 +704,7 @@ mod tests {
 
         // 3: the series exists already; nothing is written over it.
         let again = run_in(&asked, &workspace, &tools, &cargo);
-        assert_eq!(status(&again), EXIT_REFUSED);
+        assert_eq!(status(&again), exit_status::REFUSED);
         assert!(refused_for(&again, "result_exists"), "{again:?}");
         Ok(())
     }
@@ -748,7 +748,7 @@ mod tests {
             .machine
             .push(("T3DD_BENCH_POLL_SECONDS", "0".to_owned()));
         let usage = run_in(&wrong, &workspace, &tools, &cargo);
-        assert_eq!(status(&usage), EXIT_USAGE, "{usage:?}");
+        assert_eq!(status(&usage), exit_status::USAGE, "{usage:?}");
 
         // 2: what the measure refuses from its options, refused before the lock, which
         // another run holds here: no wait, and no build directory made.
@@ -756,7 +756,7 @@ mod tests {
         let mut no_crate = series("s", Measure::Incremental, results.path())?;
         no_crate.measure.modified_crate = Some("nope".to_owned());
         let unknown = run_in(&no_crate, &workspace, &tools, &cargo);
-        assert_eq!(status(&unknown), EXIT_USAGE, "{unknown:?}");
+        assert_eq!(status(&unknown), exit_status::USAGE, "{unknown:?}");
         let wrapper_given = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]
             .iter()
             .any(|variable| std::env::var_os(variable).is_some());
@@ -764,10 +764,21 @@ mod tests {
             let mut no_wrapper = series("s", Measure::FreshTree, results.path())?;
             no_wrapper.measure.seed = crate::build_time::Seed::Wrapper;
             let refused = run_in(&no_wrapper, &workspace, &tools, &cargo);
-            assert_eq!(status(&refused), EXIT_USAGE, "{refused:?}");
+            assert_eq!(status(&refused), exit_status::USAGE, "{refused:?}");
         }
         release(held, &lock)?;
-        assert!(!workspace.path().join("target/xtask").exists());
+        assert!(
+            !workspace
+                .path()
+                .join(crate::workspace::DEFAULT_BUILD_FOLDER)
+                .join(
+                    crate::build_time::DEFAULT_BUILD_SUBDIRECTORY
+                        .split('/')
+                        .next()
+                        .unwrap_or_default()
+                )
+                .exists()
+        );
 
         // Nothing of a refused series is left.
         let left: Vec<_> = fs::read_dir(results.path())
@@ -788,7 +799,12 @@ mod tests {
             let mut asked = series(measure.name(), measure, results.path())?;
             asked.trial = true;
             let written = run_in(&asked, &workspace, &tools, &cargo);
-            assert_eq!(status(&written), 0, "{}: {written:?}", measure.name());
+            assert_eq!(
+                status(&written),
+                exit_status::DONE,
+                "{}: {written:?}",
+                measure.name()
+            );
             let result = json_of(&results.path().join(format!("{}.json", measure.name())))?;
             assert_eq!(result["trial"], true, "{}", measure.name());
             assert_eq!(result["result"]["measure"], measure.name());
@@ -814,7 +830,7 @@ mod tests {
         let mut asked = series("broken", Measure::Cold, results.path())?;
         asked.trial = true;
         let failed = run_in(&asked, &workspace, &tools, &cargo);
-        assert_eq!(status(&failed), EXIT_FAILURE, "{failed:?}");
+        assert_eq!(status(&failed), exit_status::FAILED, "{failed:?}");
         let set_aside = json_of(&results.path().join("broken.failed.json"))?;
         assert_eq!(set_aside["trial"], true);
         assert!(

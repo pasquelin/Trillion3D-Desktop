@@ -18,6 +18,10 @@ use serde_json::Value;
 /// fields read are the ones this version defines.
 pub const METADATA_FORMAT_VERSION: &str = "1";
 
+/// Fixed (standard): the folder of builds that Cargo makes by default, beside the manifest of a
+/// workspace, when nothing names another: the one writing of it in the tooling.
+pub const DEFAULT_BUILD_FOLDER: &str = "target";
+
 /// Table of a manifest's `[package.metadata]` where a crate of this project declares its
 /// work package, its layer, its design, and what the crate graph checks.
 pub const PROJECT_METADATA_TABLE: &str = "t3dd";
@@ -93,6 +97,10 @@ pub struct PathDependency {
     /// How the member uses it.
     pub kind: DependencyKind,
 }
+
+/// Kind of Cargo target of a procedural-macro crate: a library too, built for the machine
+/// that builds, never linked into the program that uses its macros.
+pub const PROC_MACRO_KIND: &str = "proc-macro";
 
 /// Something a member builds: a library, a binary, an example.
 #[derive(Debug)]
@@ -675,11 +683,11 @@ mod tests {
                 Vec::new(),
                 vec![
                     (
-                        &["bin".to_owned()][..],
+                        &[BINARY_KIND.to_owned()][..],
                         Path::new("/w/crates/top/src/main.rs")
                     ),
                     (
-                        &["bin".to_owned()][..],
+                        &[BINARY_KIND.to_owned()][..],
                         Path::new("/w/crates/top/src/probe.rs")
                     )
                 ],

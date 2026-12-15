@@ -35,6 +35,7 @@ use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::births::WorldBirths;
 use super::costs::PropagationMeasure;
+use super::loading::LoadingTopics;
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
 use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
@@ -102,10 +103,19 @@ impl ServiceWaker for ConductorWaker {
     }
 }
 
+/// The template of `module.*.initial_state`, by its declaration, around the name of the module.
+const INITIAL_STATE_PARTS: (&str, &str) =
+    t3dd_settings::key_template_parts(t3dd_module::ModuleStateSettings::INITIAL_STATE_NAME);
+
 /// Whether the module `module` starts on: `module.<name>.initial_state`, as the registry resolved
 /// it for the launch.
 pub(super) fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
-    let name = format!("module.{}.initial_state", module.0);
+    let name = format!(
+        "{head}{module}{tail}",
+        head = INITIAL_STATE_PARTS.0,
+        module = module.0,
+        tail = INITIAL_STATE_PARTS.1
+    );
     match registry.decl_index().lookup(&name) {
         Lookup::Found { key, .. } => registry
             .effective(key, Address::Common)
@@ -340,6 +350,15 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         },
         conductor,
     )?;
+    // The first window of loading, of the kind `LoadingScreen`: it opens once every module of the
+    // start is installed, and closes once every module that holds it said it done
+    // (`docs/design/core.md` amendment 90 point 2 (a)).
+    let modules: Vec<ModuleName> = host.declarations().map(|(module, _)| module).collect();
+    host.open_first_loading(Box::new(LoadingTopics::new(
+        Arc::clone(&commands),
+        service.registry(),
+        modules.into_iter(),
+    )));
     // The reading of the pressure: a timer of the scheduler, not the conductor's.
     let mut pressure = PressureTimer::start(
         pressure,
@@ -424,6 +443,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         compiler: scheduler.graph_compiler(),
         commands: Arc::clone(&commands),
         cases,
+        outputs: conductor.output_board(),
     });
     let compiled = recipes.compile(&recipe);
     let generation = recipe.generation();
@@ -537,8 +557,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
 
 #[cfg(test)]
 mod tests {
-    use std::sync::PoisonError;
-
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::TestFolder;
     use t3dd_settings::Lookup;
 
@@ -558,7 +577,7 @@ mod tests {
     /// 46 point 2).
     #[test]
     fn the_counts_of_the_launch_hold_the_passes_of_the_propagation() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let folder = TestFolder::new("t3dd-passes");
         // Written by the project, the one source the setting takes.
         let project = format!(
@@ -575,7 +594,9 @@ mod tests {
         let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let registry = parts.service.registry();
-        let Lookup::Found { key, .. } = registry.decl_index().lookup("ecs.spatial.depth_passes")
+        let Lookup::Found { key, .. } = registry
+            .decl_index()
+            .lookup(t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME)
         else {
             panic!("the host inscribes the settings of the placement");
         };

@@ -25,9 +25,8 @@ publish = false
 t3dd_gpu = { path = "../../../crates/t3dd_gpu", features = ["reference-backend"] }
 # The crates it pulls itself that this program names: the scheduler the graph of an image runs
 # on (`t3dd_tasks`), the topology of the machine it starts from (`t3dd_topology`), the line and
-# the page that topology is read with and the account of the buffer (`t3dd_alloc`), the name of
-# the module of the nodes and a duration (`t3dd_base`), the name of the buffer
-# (`t3dd_collections`).
+# the page that topology is read with and the account of the buffer (`t3dd_alloc`), a duration
+# (`t3dd_base`), the name of the buffer (`t3dd_collections`).
 t3dd_tasks = { path = "../../../crates/t3dd_tasks" }
 t3dd_topology = { path = "../../../crates/t3dd_topology" }
 t3dd_alloc = { path = "../../../crates/t3dd_alloc" }

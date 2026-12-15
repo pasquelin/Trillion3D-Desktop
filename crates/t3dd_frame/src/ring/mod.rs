@@ -116,7 +116,7 @@ impl FrameSlot {
     /// The steps it holds.
     #[inline]
     pub fn ticks(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.steps.len())
+        t3dd_base::saturated_u32(self.steps.len())
     }
 
     /// The steps it holds at most: its segment index, reserved once.
@@ -205,7 +205,7 @@ impl FrameSlot {
     /// so that a lot of the shape before grows none; below, it gives back down to that share of
     /// its room, at 0 everything.
     pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
-        let whole = u32::try_from(t3dd_base::PERMILLE).unwrap_or(u32::MAX);
+        let whole = t3dd_base::PERMILLE_U32;
         let share = match self.trimmed_at {
             None if self.steps.is_empty() && keep_permille >= whole => return 0,
             None if self.steps.is_empty() => TrimShare::OfRoom {
@@ -1417,7 +1417,11 @@ mod tests {
         // A step with neither a record nor a value changes nothing; a value in a channel does.
         let account =
             t3dd_alloc::declare_account("test.frame.ring").unwrap_or_else(|_| panic!("an account"));
-        let Ok(channel) = crate::publish::ChannelDecls::new().declare::<u32>(account) else {
+        let Ok(channel) = crate::publish::ChannelRegistry::new(1).declare::<u32>(
+            t3dd_base::test_support::name_key("test_channel"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ) else {
             panic!("a channel");
         };
         if let Some(lane) = moved.publication_mut().channels_mut().lane_mut(channel) {
@@ -1444,7 +1448,11 @@ mod tests {
         let news_only = [true, false];
         let account = t3dd_alloc::declare_account("test.frame.ring_order")
             .unwrap_or_else(|_| panic!("an account"));
-        let Ok(channel) = crate::publish::ChannelDecls::new().declare::<u32>(account) else {
+        let Ok(channel) = crate::publish::ChannelRegistry::new(1).declare::<u32>(
+            t3dd_base::test_support::name_key("test_channel"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ) else {
             panic!("a channel");
         };
         let Some(mut moved) = ring.take_for_steps(TickIndex(0)) else {
@@ -1487,7 +1495,11 @@ mod tests {
         if moved {
             let account = t3dd_alloc::declare_account("test.frame.ring_out")
                 .unwrap_or_else(|_| panic!("an account"));
-            let Ok(channel) = crate::publish::ChannelDecls::new().declare::<u32>(account) else {
+            let Ok(channel) = crate::publish::ChannelRegistry::new(1).declare::<u32>(
+                t3dd_base::test_support::name_key("test_channel"),
+                t3dd_base::ModuleName("frame_test"),
+                account,
+            ) else {
                 panic!("a channel");
             };
             if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(channel) {

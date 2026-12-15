@@ -315,7 +315,7 @@ fn the_table_answers_each_type_exactly() -> Result<(), EcsError> {
 /// structures of numbers), not of each item.
 #[test]
 fn past_its_bound_a_judged_walk_answers_each_description_once() -> Result<(), EcsError> {
-    let links = u32::try_from(deepest_frames()).unwrap_or(u32::MAX);
+    let links = t3dd_base::saturated_u32(deepest_frames());
     let mut hollow = Hollow::default();
     for _ in 0..links {
         hollow = Hollow {
@@ -356,7 +356,7 @@ fn a_type_whose_reference_no_path_can_name_is_refused_at_the_freeze() {
 #[test]
 fn the_judged_walk_refuses_what_the_table_refuses() -> Result<(), EcsError> {
     let types = table_types()?;
-    let links = u32::try_from(deepest_frames()).unwrap_or(u32::MAX);
+    let links = t3dd_base::saturated_u32(deepest_frames());
     let mut hollow = Hollow::default();
     let mut barbed = Barbed::default();
     for _ in 0..links {
@@ -1049,7 +1049,7 @@ fn a_deep_tree_of_numbers_is_not_walked() -> Result<(), EcsError> {
 /// The longest chain of twigs a walk enters whole: a twig enters three values (itself, its
 /// list, the optional value), the last its empty list: 3 × twigs − 1 values.
 fn twigs_that_fit() -> u32 {
-    u32::try_from((deepest_frames() + 1) / 3).unwrap_or(u32::MAX)
+    t3dd_base::saturated_u32((deepest_frames() + 1) / 3)
 }
 
 /// The stack a walk took to enter `frames` values one inside the other, from `top`, read from

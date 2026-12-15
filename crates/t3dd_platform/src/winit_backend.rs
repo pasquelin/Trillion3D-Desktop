@@ -20,9 +20,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use t3dd_base::Fnv;
 use t3dd_base::Nanos;
 use t3dd_collections::intern;
-use t3dd_reflect::shape::Fnv;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{
@@ -70,7 +70,7 @@ enum NamedButton {
 t3dd_base::define_choice_table!(pub(crate) NamedButton { Left, Right, Middle, Back, Forward } byte);
 
 /// Fixed (format): the count of the buttons winit names; the others are numbered past them.
-const NAMED_BUTTONS: u16 = NamedButton::ALL.len() as u16;
+const NAMED_BUTTONS: u16 = t3dd_base::exact_u16_of_usize(NamedButton::ALL.len());
 
 /// How the system under winit numbers a button winit does not name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

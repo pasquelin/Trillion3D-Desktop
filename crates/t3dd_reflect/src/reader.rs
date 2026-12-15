@@ -81,7 +81,12 @@ const CELL_KEY_FORM: &str = "a cell, `L<level>:<x>,<y>,<z>`";
 const FORMAT_OF_NEIGHBORS: &str =
     "a format in which the time codes of the neighbor fields that depend on it name images";
 /// The form of a name that cannot be interned.
-const NAME_FORM: &str = "a name the table of names holds (`name.max_bytes`)";
+const NAME_FORM: &str = t3dd_base::joined_text!(
+    "a name the table of names holds (`",
+    t3dd_collections::settings::names::NAME_MAX_BYTES,
+    "`)"
+);
+
 /// The form of a name a command gives.
 const KNOWN_NAME_FORM: &str = "a name the engine already knows";
 /// What a rate given as an integer must be.
@@ -206,7 +211,7 @@ impl ReadError {
         root: &'static TypeDesc,
         out: &mut dyn fmt::Write,
     ) -> fmt::Result {
-        write!(out, "{}: ", self.error.code())?;
+        t3dd_base::write_code_head(out, self.error.code())?;
         write_path_names(root, &self.path, out)?;
         write!(out, ": {}", self.error.reason())?;
         write_admitted(self.admitted, out)
@@ -215,13 +220,8 @@ impl ReadError {
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}: {}: {}",
-            self.error.code(),
-            self.path,
-            self.error.reason()
-        )?;
+        t3dd_base::write_code_head(f, self.error.code())?;
+        write!(f, "{}: {}", self.path, self.error.reason())?;
         write_admitted(self.admitted, f)
     }
 }

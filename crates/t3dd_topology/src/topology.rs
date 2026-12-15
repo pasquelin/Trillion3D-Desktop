@@ -313,7 +313,7 @@ impl CpuTopology {
             .iter()
             .map(|level| u32::from(level.cores_max) * u32::from(level.threads_per_core))
             .sum();
-        let listed = t3dd_base::noise::saturated_u32(units.len());
+        let listed = t3dd_base::saturated_u32(units.len());
         let units_max = level_units_max
             .max(listed)
             .max(description.units_max.unwrap_or(0));
@@ -468,7 +468,7 @@ impl CpuTopology {
     /// The count of levels with at least one core the process may use: the levels its
     /// threads can meet (a mask, or the cores allocated elsewhere, may close a level).
     pub fn levels_in_use(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.used_levels().count())
+        t3dd_base::saturated_u32(self.used_levels().count())
     }
 
     /// The levels with at least one core the process may use, from the fastest.

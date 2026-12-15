@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use arc_swap::ArcSwapOption;
 use t3dd_alloc::CacheAligned;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
     HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NS_PER_MS, Nanos, SessionSeed,
     TrackId,
@@ -335,10 +336,10 @@ pub(crate) struct TrackInbound {
     /// Neither the end of the job nor the taking of its place touches it: the arrival is the
     /// place's, and the boundary that takes it reads the state of the place then.
     pub(crate) sleepers_listed: AtomicBitSet,
-    /// The reader of the record of the track, set at each opening; read by the commands
-    /// of the session, never by a frame.
-    pub(crate) record:
-        std::sync::Mutex<Option<t3dd_collections::RingReader<crate::record::CallRecordEntry>>>,
+    /// The reader of the record of the track, published at each opening with the number of
+    /// its ring; read by the gate and the commands of the session by one load, without a
+    /// lock, never by a frame.
+    pub(crate) record: crate::record::PublishedRecord,
     /// The own wake of the track (`Registry::set_track_waker`, amendment 82 point 14): called in
     /// place of the wake of the service by all that goes through the mark of the track. Set once
     /// for the life of the registry; none, the track wakes the service as before.
@@ -862,10 +863,13 @@ pub struct Registry {
     /// (`set_service_waker`): none by default. Shared with the waits of an end, which wake it
     /// when they go without the registry at hand.
     pub(crate) service_waker: std::sync::Arc<OnceLock<Box<dyn ServiceWaker>>>,
-    /// The reader of the record of the global commands, set when its ring is opened
-    /// (`open_global_record`); read by the commands of the session, never by a frame.
-    pub(crate) global_record:
-        std::sync::Mutex<Option<t3dd_collections::RingReader<crate::record::CallRecordEntry>>>,
+    /// The reader of the record of the global commands, published with the number of its ring
+    /// when the ring is opened (`open_global_record`); read by the gate and the commands of the
+    /// session by one load, without a lock, never by a frame.
+    pub(crate) global_record: crate::record::PublishedRecord,
+    /// The numbers of the rings of the record drawn so far, of the tracks and global: one more
+    /// at each ring made, never given back, so that a cut names the ring it was read in.
+    pub(crate) record_epochs: AtomicU32,
     /// The envelopes delivered off the frame while the outbound queue was full: read after
     /// it, never lost.
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
@@ -1499,7 +1503,8 @@ impl RegistryBuilder {
             service_passes: AtomicU64::new(0),
             left_counted: Default::default(),
             service_waker,
-            global_record: std::sync::Mutex::new(None),
+            global_record: crate::record::PublishedRecord::empty(),
+            record_epochs: AtomicU32::new(0),
             poses: BoundedQueue::new(slot_places),
             ends_from_workers: BoundedQueue::new(slot_places),
             track_births: std::sync::Mutex::new(()),
@@ -2496,10 +2501,7 @@ impl Registry {
         // The place published under the lock of the births, then the lock let go, before the
         // track is open: a job that slept until one of its steps before saw no place and left
         // its state for the sweep of `open_track`; one that sleeps after sees the place.
-        let births = self
-            .track_births
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let births = self.track_births.locked();
         let inbound = self
             .tracks
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
@@ -2511,7 +2513,7 @@ impl Registry {
                 players: PublishedPlayers::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
-                record: std::sync::Mutex::new(None),
+                record: crate::record::PublishedRecord::empty(),
                 history_bytes: AtomicU64::new(0),
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
                 wake_asked: AtomicBool::new(false),
@@ -3324,9 +3326,7 @@ impl Registry {
     pub fn open_global_record(&self) -> Option<SequencedRing<CallRecordEntry>> {
         let record =
             capacity(LiveSettings::get(&self.live.session_calls_capacity)).map(SequencedRing::new);
-        if let Ok(mut reader) = self.global_record.lock() {
-            *reader = record.as_ref().map(SequencedRing::reader);
-        }
+        self.publish_record(&self.global_record, record.as_ref());
         record
     }
 

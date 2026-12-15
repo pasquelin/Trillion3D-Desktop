@@ -28,8 +28,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_controls::widgets::{ImagePane, Look, Rect};
 use t3dd_gpu::BackendChoice;
 
@@ -211,7 +212,7 @@ impl Shared {
     /// thread then removes its folder. Never waits.
     fn stop(&self) {
         // Under the lock: the thread spawns and puts the program under it, and reads this first.
-        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut child = self.child.locked();
         self.stopped.store(true, Ordering::Release);
         if let Some(child) = child.as_mut() {
             // A program that ended already is not reaped: killing it does nothing.
@@ -401,12 +402,7 @@ impl Waited {
         }
         // Taken under the lock: from now on the stop never signals it, so its number, reaped
         // below, is never signalled again.
-        let child = self
-            .shared
-            .child
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let child = self.shared.child.locked().take();
         let status = child.map(|mut child| child.wait());
         if self.shared.stopped.load(Ordering::Acquire) {
             return None;
@@ -453,11 +449,7 @@ impl Waited {
             .spawn()
             .map_err(|error| Failure::about(Failed::Program, self.program.display(), error))?;
         let output = child.stdout.take();
-        let mut held = self
-            .shared
-            .child
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.shared.child.locked();
         if self.shared.stopped.load(Ordering::Acquire) {
             drop(held);
             let _ = child.kill();

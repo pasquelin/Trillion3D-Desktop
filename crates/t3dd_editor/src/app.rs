@@ -1815,7 +1815,7 @@ impl Running {
                 self.scroll_seen[place] =
                     crate::session::scrolled(self.scroll_seen[place], lines, (end, unknown_most));
                 self.show_scroll(place, self.scroll_seen[place]);
-                let number = t3dd_base::noise::saturated_u32(place);
+                let number = t3dd_base::saturated_u32(place);
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
             }
         }
@@ -2025,7 +2025,7 @@ impl Running {
         }
         match held.released(origin) {
             crate::carry::Step::Land((zone, rank)) => {
-                let rank = t3dd_base::noise::saturated_u32(rank);
+                let rank = t3dd_base::saturated_u32(rank);
                 self.call(Action::PanelMove(panel, zone, rank), Source::Mouse);
             }
             crate::carry::Step::Click => {
@@ -3252,7 +3252,7 @@ impl Running {
     /// [`Self::follow_documents`]).
     fn take_documents(&mut self, ask: crate::documents::DocumentAsk) {
         use crate::documents::DocumentAsk;
-        let number = t3dd_base::noise::saturated_u32;
+        let number = t3dd_base::saturated_u32;
         let action = match ask {
             DocumentAsk::None => return,
             DocumentAsk::Changed => None,
@@ -3271,7 +3271,7 @@ impl Running {
     /// (`open`): one call of `editor.fold.set` each that changes.
     fn fold_sections(&mut self, place: usize, sections: u32, open: bool) {
         let folds = self.session.editor.kept().folds;
-        let panel = t3dd_base::noise::saturated_u32(place);
+        let panel = t3dd_base::saturated_u32(place);
         for section in 0..u32::BITS {
             if sections & (1 << section) != 0 && folds.open_at(place, section) != Some(open) {
                 self.call(Action::Fold(panel, section, open), Source::Button);
@@ -5739,7 +5739,7 @@ impl Running {
         self.system_menu.clicked(event);
         // File › Recent documents: the document of the row opens again, by its command.
         if let Some(document) = sysmenu::recent_of(event) {
-            let document = t3dd_base::noise::saturated_u32(document);
+            let document = t3dd_base::saturated_u32(document);
             self.call(Action::DocumentOpen(document), Source::Menu);
             return;
         }
@@ -11296,13 +11296,13 @@ fn play(running: &mut Running, hit: Hit) {
         // The head of the recent documents of the welcome folds their tiles, or shows them.
         Hit::RecentFold => {
             let folded = running.inputs.documents.start.recent_folded;
-            let welcome = t3dd_base::noise::saturated_u32(panels::WELCOME_FOLDS);
+            let welcome = t3dd_base::saturated_u32(panels::WELCOME_FOLDS);
             running.call(Action::Fold(welcome, 0, folded), Source::Button);
         }
         // The button of the card of the recent document picked opens it again.
         Hit::RecentOpen => {
             if let Some(document) = running.inputs.documents.start.picked {
-                let document = t3dd_base::noise::saturated_u32(document);
+                let document = t3dd_base::saturated_u32(document);
                 running.call(Action::DocumentOpen(document), Source::Button);
             }
         }
@@ -11313,7 +11313,7 @@ fn play(running: &mut Running, hit: Hit) {
                 .kept()
                 .folds
                 .open(fold.panel, fold.section);
-            let panel = t3dd_base::noise::saturated_u32(fold.panel.rank());
+            let panel = t3dd_base::saturated_u32(fold.panel.rank());
             running.call(
                 Action::Fold(panel, u32::from(fold.section), !open),
                 Source::Button,

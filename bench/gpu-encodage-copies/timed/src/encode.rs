@@ -27,30 +27,25 @@
 //! arrived, the source's word at every place written; otherwise commands were skipped at their
 //! encoding, and the launch stops, measuring nothing.
 
+use crate::fields;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use t3dd_gpu::{
     BufferCopy, BufferId, BufferRange, BufferRef, BufferTexels, CommandTape, DeviceOptions,
-    GpuDevice, ImageTape, ImageTapes, Layout, PassHeader, PassRegion, ReadSource, SubresourceRange,
-    SyncCut, TextureCopy, TextureFormat, TextureId, TextureRegion,
+    GpuDevice, ImageTape, ImageTapes, Layout, ReadSource, SyncCut, TextureCopy, TextureFormat,
+    TextureId, TextureRegion,
 };
 use t3dd_topology::CpuTopology;
 use timed_gpu::{
-    Bands, GraphNames, ImageGraph, LotCounts, LotSums, Reading, Refused, options_for, play_lots,
-    push,
+    Bands, GraphNames, ImageGraph, LotSums, Reading, Refused, options_for, play_lots, push,
 };
 
 use crate::device::{self, Maker};
 use crate::setup::{Setup, Shape};
 
-/// The names of the graph of an image: the module of its nodes, the graph, the role of the thread
-/// of the program attached to the scheduler.
-const NAMES: GraphNames = GraphNames {
-    module: t3dd_base::ModuleName("bench.gpu_copies"),
-    graph: "bench.gpu_copies.image",
-    attached: "bench.gpu_copies",
-};
+/// The names of the graph of an image.
+const NAMES: GraphNames = timed_gpu::graph_names!("bench.gpu_copies");
 /// Fixed (format): the format of the texture of the rows, four bytes a texel.
 const ROWS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 /// Fixed (format): the word the source holds, its four bytes alike, since Metal fills by a byte
@@ -59,21 +54,10 @@ const ROWS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 const SOURCE_WORD: u32 = 0xA5A5_A5A5;
 /// Fixed (format): the word the destination buffer is cleared to before the first image.
 const CLEARED_WORD: u32 = 0;
-/// Fixed (format): the bytes of a word.
-const WORD_BYTES: u64 = 4;
-/// Fixed (structure): the first number of pass: a pass is numbered from 1, one per band.
-const FIRST_PASS: u32 = 1;
 /// Fixed (structure): the one row a buffer destination is read as.
 const ONE: u64 = 1;
 /// Fixed (structure): the one case of the ring of the check.
 const ONE_CASE: u32 = 1;
-/// Fixed (structure): the first level and layer, the only ones of the texture of the rows.
-const FIRST_LEVEL: SubresourceRange = SubresourceRange {
-    first_mip: 0,
-    mips: 1,
-    first_layer: 0,
-    layers: 1,
-};
 
 /// The objects of a shape: the source, the destination, and the place and the step of each copy.
 #[derive(Clone, Copy)]
@@ -129,10 +113,7 @@ fn band_tape(
     setup: &Setup,
     band: u32,
 ) -> Result<CommandTape, String> {
-    let header = PassHeader::main(FIRST_PASS.saturating_add(band), PassRegion::without());
-    let mut pass = device
-        .begin_copy(&header)
-        .map_err(|e| format!("a pass: {e}"))?;
+    let mut pass = timed_gpu::band_pass(device, band)?;
     let first = u64::from(band) * u64::from(setup.copies);
     // The step of the rows, read by a copy into a texture alone.
     let row_bytes = u32::try_from(objects.step).ok();
@@ -241,13 +222,7 @@ impl LotSums for Lots {
 /// plan are the parts asked: the parts divide the bands.
 fn lots(stage: &mut Stage<'_>, setup: &Setup) -> Result<Lots, String> {
     let mut out = Lots::default();
-    let counts = LotCounts {
-        images: setup.images,
-        warmup_lots: setup.warmup_lots,
-        lots: setup.lots,
-        blocks: u64::from(setup.parts),
-    };
-    out.refused = play_lots(&mut || stage.image(), &counts, &mut out)?;
+    out.refused = play_lots(&mut || stage.image(), &setup.counts, &mut out)?;
     Ok(out)
 }
 
@@ -265,7 +240,7 @@ fn make(
     let (objects, read, read_bytes) = match shape {
         Shape::Buffer => {
             let copy = setup.copy_bytes;
-            if !copy.is_multiple_of(WORD_BYTES) {
+            if !copy.is_multiple_of(bench_runner::WORD_BYTES) {
                 return Err(format!("a copy of {copy} bytes holds part of a word"));
             }
             let source = maker.buffer(product(copy, u64::from(setup.copies))?)?;
@@ -326,7 +301,7 @@ fn make(
             ),
             Destination::Rows(texture) => pass.cuts(&[SyncCut::Layout {
                 texture,
-                range: FIRST_LEVEL,
+                range: device::FIRST_LEVEL,
                 from: Layout::Undefined,
                 to: Layout::CopyDestination,
             }]),
@@ -366,7 +341,7 @@ fn check(
         device::run_outside(device, limit, |pass| {
             pass.cuts(&[SyncCut::Layout {
                 texture,
-                range: FIRST_LEVEL,
+                range: device::FIRST_LEVEL,
                 from: Layout::CopyDestination,
                 to: Layout::CopySource,
             }]);
@@ -429,16 +404,16 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
     }
     let defaults = DeviceOptions::default();
     let table = json!({
-        "bands": setup.bands,
+        fields::BANDS: setup.bands,
         "copies_per_band": setup.copies,
         "parts_asked": setup.parts,
-        "images_per_lot": setup.images,
+        "images_per_lot": setup.counts.images,
         "bytes_per_copy": match objects.destination {
             Destination::Buffer(_) => objects.copy,
             Destination::Rows(_) => u64::from(setup.row_texels) * ROWS_FORMAT.texel_bytes(),
         },
         "source_step_bytes": objects.step,
-        "row_texels": if shape == Shape::Rows { json!(setup.row_texels) } else { Value::Null },
+        fields::ROW_TEXELS: if shape == Shape::Rows { json!(setup.row_texels) } else { Value::Null },
         "image_cases_default": defaults.tapes.pools.image_cases,
         "image_cases_opened": options.tapes.pools.image_cases,
         "max_per_queue_default": defaults.tapes.pools.max_per_queue,
@@ -456,13 +431,13 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
         json!(played.most_part_calls)
     };
     Ok(json!({
-        "path": shape.path(),
-        "units_per_lot": setup.images,
+        fields::PATH: shape.path(),
+        fields::UNITS_PER_LOT: setup.counts.images,
         "values": played.values,
-        "readings_per_unit": readings,
-        "commands_per_unit": setup.commands_per_image(),
-        "refused": refused,
-        "table": table,
+        fields::READINGS_PER_UNIT: readings,
+        fields::COMMANDS_PER_UNIT: setup.commands_per_image(),
+        fields::REFUSED: refused,
+        fields::TABLE: table,
     }))
 }
 
@@ -485,8 +460,8 @@ mod tests {
         let (rows, row, step) = (3_u64, 8_u64, 16_u64);
         let mut bytes = vec![0_u8; usize::try_from(rows * step).unwrap_or(0)];
         for r in 0..rows {
-            for w in 0..row / WORD_BYTES {
-                let at = usize::try_from(r * step + w * WORD_BYTES).unwrap_or(0);
+            for w in 0..row / bench_runner::WORD_BYTES {
+                let at = usize::try_from(r * step + w * bench_runner::WORD_BYTES).unwrap_or(0);
                 bytes[at..at + word.len()].copy_from_slice(&word);
             }
         }

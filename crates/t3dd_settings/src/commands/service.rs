@@ -12,14 +12,15 @@ use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_reflect::value_as;
 
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, InvocationId, Registry, SourceId, Status, TopicId,
+    CallRequest, CallSource, CallTicket, EventPayload, InvocationId, Registry, SourceId, Status,
+    TopicId,
 };
 
 use crate::address::{Address, TrackName, UserProfileId, split_address};
 use crate::commands::declared::FileSettings;
 use crate::commands::topics::{
     CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState,
-    SETTING_CHANGED, Words, fact_words, file_words, pending_words, setting_changed_words,
+    SETTING_CHANGED, fact_words, file_words, pending_words, setting_changed_words,
 };
 use crate::decl::{ReloadTarget, Source};
 use crate::fact::{FactSet, FactValue};
@@ -221,7 +222,7 @@ pub struct SettingsService {
     /// The sets the last pass changed, as S3 took them: the output of the pass is emptied.
     changed_sets: Vec<usize>,
     /// The events of the pass besides `setting.changed`, emitted with it at its close.
-    events: Vec<(TopicId, Words, InvocationId)>,
+    events: Vec<(TopicId, EventPayload, InvocationId)>,
     /// The topics of the domain, found at the first service batch, listened to or not.
     topics: Option<Listened>,
     listened: Listened,
@@ -959,7 +960,7 @@ impl SettingsService {
     }
 
     /// Keeps an event for the close of the pass, when its topic has a subscriber.
-    fn note(&mut self, topic: Option<TopicId>, words: Words, invocation: u64) {
+    fn note(&mut self, topic: Option<TopicId>, words: EventPayload, invocation: u64) {
         if let Some(topic) = topic {
             self.events.push((topic, words, invocation_of(invocation)));
         }
@@ -1087,7 +1088,7 @@ pub fn invocation_of(word: u64) -> InvocationId {
         return InvocationId::NONE;
     }
     InvocationId {
-        source: t3dd_command::SourceId::live(t3dd_base::noise::saturated_u32_of(
+        source: t3dd_command::SourceId::live(t3dd_base::saturated_u32_of(
             word >> CALL_SOURCE_SHIFT,
         )),
         seq: u32::try_from(word & u64::from(u32::MAX)).unwrap_or_default(),

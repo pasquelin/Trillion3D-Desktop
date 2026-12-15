@@ -7,6 +7,8 @@ use core::fmt;
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_topology::TopologyError;
 
+use crate::{TaskPrimingSettings, TaskSettings};
+
 /// The codes the core of the scheduler gives; t3dd_topology declares
 /// `task.topology_invalid` and `task.class_refused`.
 pub mod codes {
@@ -251,18 +253,24 @@ impl HasErrorCode for TaskError {
 impl fmt::Display for TaskError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PoolFull => f.write_str(
-                "the reserve of tasks is full (`task.fixed_task_slots`): keep the task and post it again at the next cycle",
-            ),
-            Self::InboxFull => f.write_str(
-                "the inbox of the attached thread is full (`task.attached_inbox_slots`): keep the task and post it again",
-            ),
+            Self::PoolFull => f.write_str(t3dd_base::joined_text!(
+                "the reserve of tasks is full (`",
+                TaskSettings::FIXED_TASK_SLOTS_NAME,
+                "`): keep the task and post it again at the next cycle",
+            )),
+            Self::InboxFull => f.write_str(t3dd_base::joined_text!(
+                "the inbox of the attached thread is full (`",
+                TaskSettings::ATTACHED_INBOX_SLOTS_NAME,
+                "`): keep the task and post it again",
+            )),
             Self::BoundThreadGone => f.write_str(
                 "the attached thread left, its inbox with it: a task bound to it has no one to run it",
             ),
-            Self::QueueFull => f.write_str(
-                "the global queue of the band is full (`task.global_queue_slots`): keep the task and post it again at the next cycle",
-            ),
+            Self::QueueFull => f.write_str(t3dd_base::joined_text!(
+                "the global queue of the band is full (`",
+                TaskSettings::GLOBAL_QUEUE_SLOTS_NAME,
+                "`): keep the task and post it again at the next cycle",
+            )),
             Self::BlockingInFrameBand => f.write_str(
                 "a blocking task runs only in the bands `service` and `deferred`, never in a band of a frame",
             ),
@@ -301,25 +309,36 @@ impl fmt::Display for TaskError {
             Self::LaneFull => f.write_str(
                 "the queue of the lane is full (its capacity): keep the element and push it again",
             ),
-            Self::LaneTableFull => f.write_str(
-                "every case of the table of the lanes is taken (`task.max_lanes`): close a lane first",
-            ),
+            Self::LaneTableFull => f.write_str(t3dd_base::joined_text!(
+                "every case of the table of the lanes is taken (`",
+                TaskSettings::MAX_LANES_NAME,
+                "`): close a lane first",
+            )),
             Self::LaneTooLarge { capacity, most } => write!(
                 f,
-                "a lane of {capacity} elements was asked, past the most admitted here, {most}: ask for fewer; raising `task.max_lane_capacity` helps only while it is that bound, for the address space of the target may bound lower",
+                "a lane of {capacity} elements was asked, past the most admitted here, {most}: ask for fewer; raising `{setting}` helps only while it is that bound, for the address space of the target may bound lower",
+                setting = TaskSettings::MAX_LANE_CAPACITY_NAME,
             ),
-            Self::TimerTableFull => f.write_str(
-                "every case of the table of the timers is taken (`task.max_timers`): disarm a timer first",
-            ),
+            Self::TimerTableFull => f.write_str(t3dd_base::joined_text!(
+                "every case of the table of the timers is taken (`",
+                TaskSettings::MAX_TIMERS_NAME,
+                "`): disarm a timer first",
+            )),
             Self::TimerPeriodInvalid => f.write_str(
                 "a timer was asked with a period of zero: give a period of one nanosecond at least, or none for a timer of one due",
             ),
-            Self::JobTableFull => f.write_str(
-                "every place of the reserve of the jobs is taken (`task.job_slots`, or `job.max_running` for the jobs of the commands): start it again once one ends",
-            ),
-            Self::PrimingTableFull => f.write_str(
-                "every case of the table of the priming tasks is taken (`task.priming.max_entries`, 0 for none): withdraw an enlistment first",
-            ),
+            Self::JobTableFull => f.write_str(t3dd_base::joined_text!(
+                "every place of the reserve of the jobs is taken (`",
+                TaskSettings::JOB_SLOTS_NAME,
+                "`, or `",
+                t3dd_command::settings::names::JOB_MAX_RUNNING,
+                "` for the jobs of the commands): start it again once one ends",
+            )),
+            Self::PrimingTableFull => f.write_str(t3dd_base::joined_text!(
+                "every case of the table of the priming tasks is taken (`",
+                TaskPrimingSettings::MAX_ENTRIES_NAME,
+                "`, 0 for none): withdraw an enlistment first",
+            )),
             Self::PrimingFailed { code } => write!(
                 f,
                 "the priming task gave the fault `{}`: it is withdrawn, and the threads go on",

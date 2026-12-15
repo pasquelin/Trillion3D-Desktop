@@ -21,6 +21,7 @@ use t3dd_base::{ErrorCode, HasErrorCode, RawHandle};
 use crate::account::MemoryAccount;
 use crate::codes;
 use crate::rules;
+use crate::settings::names;
 
 use blocks::BlockStore;
 use flat::FlatStore;
@@ -134,8 +135,8 @@ impl PoolLimits {
         Ok(Self {
             layout: sizing.layout,
             slots_per_block,
-            initial_blocks: t3dd_base::noise::saturated_u32_of(initial),
-            max_blocks: t3dd_base::noise::saturated_u32_of(max),
+            initial_blocks: t3dd_base::saturated_u32_of(initial),
+            max_blocks: t3dd_base::saturated_u32_of(max),
             overflow: sizing.overflow,
         })
     }
@@ -230,9 +231,8 @@ impl<T> Pool<T> {
             Storage::Blocks(store) => store.block_count(),
             Storage::Flat(_) => self.limits.initial_blocks,
         };
-        let handle_blocks = t3dd_base::noise::saturated_u32_of(
-            HANDLE_SPACE / u64::from(self.limits.slots_per_block),
-        );
+        let handle_blocks =
+            t3dd_base::saturated_u32_of(HANDLE_SPACE / u64::from(self.limits.slots_per_block));
         self.limits.max_blocks = max_blocks.max(held).min(handle_blocks);
         self.limits.overflow = overflow;
         if self.limits.overflow == PoolOverflow::Refuse
@@ -472,13 +472,16 @@ impl<T> fmt::Display for PoolFull<T> {
         match self.overflow {
             PoolOverflow::Refuse => write!(
                 f,
-                "the pool is full at {} slots and never grows (`memory.pool.default_overflow` is `refuse`)",
-                self.capacity_slots
+                "the pool is full at {} slots and never grows (`{setting}` is `refuse`)",
+                self.capacity_slots,
+                setting = names::MEMORY_POOL_DEFAULT_OVERFLOW,
             ),
             PoolOverflow::GrowAndReport => write!(
                 f,
-                "the pool is full at {} slots, its ceiling of {} blocks (`memory.pool.max_bytes`)",
-                self.capacity_slots, self.max_blocks
+                "the pool is full at {} slots, its ceiling of {} blocks (`{setting}`)",
+                self.capacity_slots,
+                self.max_blocks,
+                setting = names::MEMORY_POOL_MAX_BYTES,
             ),
         }
     }
@@ -523,9 +526,13 @@ impl HasErrorCode for PoolLimitsError {
 impl fmt::Display for PoolLimitsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::LayoutNeedsRefuse => f.write_str(
-                "a flat pool never grows: with `memory.pool.layout = flat`, set `memory.pool.default_overflow = refuse` for its module",
-            ),
+            Self::LayoutNeedsRefuse => f.write_str(t3dd_base::joined_text!(
+                "a flat pool never grows: with `",
+                names::MEMORY_POOL_LAYOUT,
+                " = flat`, set `",
+                names::MEMORY_POOL_DEFAULT_OVERFLOW,
+                " = refuse` for its module",
+            )),
             Self::NoBlock => f.write_str("a pool holds at least one block"),
             Self::SlotsNotPowerOfTwo => f.write_str("the slots of a pool block are a power of two"),
             Self::CeilingUnderStart => {
@@ -539,7 +546,8 @@ impl fmt::Display for PoolLimitsError {
                 start_bytes,
             } => write!(
                 f,
-                "`memory.pool.max_bytes` is {max_bytes} bytes, under the {start_bytes} bytes of the pool's initial blocks: it takes {start_bytes} bytes or more"
+                "`{setting}` is {max_bytes} bytes, under the {start_bytes} bytes of the pool's initial blocks: it takes {start_bytes} bytes or more",
+                setting = names::MEMORY_POOL_MAX_BYTES,
             ),
         }
     }

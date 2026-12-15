@@ -3,6 +3,7 @@
 //! (`docs/design/frame.md` §3.3, §3.6, §12). The conductor is played by the test: it wakes
 //! when told, plans a lot, and the lot ends at once.
 
+use t3dd_base::Fnv;
 use t3dd_base::{NS_PER_MS, NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
 use t3dd_frame::clock::{
@@ -11,7 +12,6 @@ use t3dd_frame::clock::{
 };
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
-use t3dd_reflect::shape::Fnv;
 
 /// The settings of a clock at `rate`, at the declared defaults (every catch-up limit `auto`),
 /// at `speed`.
@@ -194,7 +194,7 @@ impl SegmentIndex {
     }
 
     fn pending(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.steps.len())
+        t3dd_base::saturated_u32(self.steps.len())
     }
 
     /// What the lot of `plan` publishes; the output, stalled, takes nothing.

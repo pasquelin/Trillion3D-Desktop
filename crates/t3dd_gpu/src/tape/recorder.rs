@@ -233,9 +233,9 @@ const BEGIN_RENDER_WORDS: u32 = 2;
 /// Fixed (format): the words of a draw: its four counts.
 const DRAW_WORDS: u32 = 4;
 /// Fixed (format): the words of a count of groups.
-const GROUP_WORDS: u32 = GROUP_AXES as u32;
+const GROUP_WORDS: u32 = t3dd_base::exact_u32_of_usize(GROUP_AXES);
 /// Fixed (format): the words of an extent copied.
-const EXTENT_WORDS: u32 = EXTENT_AXES as u32;
+const EXTENT_WORDS: u32 = t3dd_base::exact_u32_of_usize(EXTENT_AXES);
 /// Fixed (format): the words of a build of an acceleration structure: its handle, its two
 /// ranges, whether it updates.
 const BUILD_ACCEL_WORDS: u32 = HandleWord::WORDS + 2 * RANGE_WORDS + 1;
@@ -411,7 +411,7 @@ impl<'d> PassRecorder<'d> {
         if accesses.is_empty() {
             return Ok(());
         }
-        let words = t3dd_base::noise::saturated_u32(accesses.len()).saturating_mul(ACCESS_WORDS);
+        let words = t3dd_base::saturated_u32(accesses.len()).saturating_mul(ACCESS_WORDS);
         if words > self.command_words_limit() {
             return Err(GpuError::TapeFull {
                 dropped: 1,
@@ -511,7 +511,7 @@ impl<'d> PassRecorder<'d> {
 
     /// Opens the render pass `pass`: its attachments and their actions.
     fn begin_pass(&mut self, pass: &RenderPassDesc<'_>) {
-        let attachments = t3dd_base::noise::saturated_u32(pass.colors.len());
+        let attachments = t3dd_base::saturated_u32(pass.colors.len());
         let depth = u32::from(pass.depth.is_some());
         let words = BEGIN_RENDER_WORDS
             + (attachments.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
@@ -533,12 +533,15 @@ impl<'d> PassRecorder<'d> {
         (self.pool.chunk_words() - LINK_WORDS - 1).min(MAX_COMMAND_WORDS)
     }
 
-    /// Binds `pipeline`.
+    /// Binds `pipeline`: one acquire load of its state, nothing waits (§3.14).
     ///
     /// # Errors
     ///
-    /// None yet: no pipeline is made before the lot of the pipelines; its state is read there.
+    /// `gpu.pipeline_not_ready` while its creation runs or after it failed, `gpu.stale_handle` for
+    /// a handle no pipeline of the device holds: nothing is recorded; the caller skips the draw or
+    /// binds a fallback.
     pub fn set_pipeline(&mut self, pipeline: PipelineId) -> Result<(), GpuError> {
+        self.device.check_pipeline_ready(pipeline)?;
         self.command(Opcode::SetPipeline, HandleWord::WORDS, |sink| {
             sink.handle(pipeline_word(pipeline));
         });
@@ -551,13 +554,16 @@ impl<'d> PassRecorder<'d> {
     ///
     /// `gpu.out_of_bounds` for more bytes than a block holds: nothing is recorded.
     pub fn push_data(&mut self, bytes: &[u8]) -> Result<(), GpuError> {
-        let words = t3dd_base::noise::saturated_u32(bytes.len().div_ceil(WORD_LEN));
+        let words = t3dd_base::saturated_u32(bytes.len().div_ceil(WORD_LEN));
         if words > self.device.tapes.push_words {
             return Err(GpuError::OutOfBounds {
-                what: "a block of pushed data, set by gpu.push_data_bytes",
+                what: t3dd_base::joined_text!(
+                    "a block of pushed data, set by ",
+                    crate::GpuPushSettings::PUSH_DATA_BYTES_NAME
+                ),
             });
         }
-        let length = t3dd_base::noise::saturated_u32(bytes.len());
+        let length = t3dd_base::saturated_u32(bytes.len());
         self.command(Opcode::PushData, 1 + words, |sink| {
             sink.word(length);
             pushed_words(bytes, |word| sink.word(word));

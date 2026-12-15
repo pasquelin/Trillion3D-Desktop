@@ -324,7 +324,11 @@ pub(crate) fn read_of(
     };
     if what.case_bytes(device.read_row_step()) > limit {
         return Err(GpuError::OutOfBounds {
-            what: "a read past gpu.read.max_bytes or its limit_bytes",
+            what: t3dd_base::joined_text!(
+                "a read past ",
+                crate::GpuReadSettings::MAX_BYTES_NAME,
+                " or its limit_bytes"
+            ),
         });
     }
     Ok(what)
@@ -757,7 +761,7 @@ pub(crate) fn export_png(
     })
 }
 
-#[t3dd_command::command_set(module = "gpu")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan, Prepared};
 
@@ -773,8 +777,8 @@ mod set {
     use crate::queue::timeline::TimelinePoint;
 
     /// Fixed (format): the longest name of a logical queue (`QueueRole::as_str`), in bytes, read
-    /// off the queues at compile time: the bound of a queue named in an argument. The assertion
-    /// makes the cast exact.
+    /// off the queues at compile time: the bound of a queue named in an argument, narrowed
+    /// exactly.
     const QUEUE_NAME_MAX_BYTES: u32 = {
         let mut longest = 0;
         let mut rank = 0;
@@ -785,8 +789,7 @@ mod set {
             }
             rank += 1;
         }
-        assert!(longest <= u32::MAX as usize);
-        longest as u32
+        t3dd_base::exact_u32_of_usize(longest)
     };
 
     /// The arguments of `gpu.queue.wait`.

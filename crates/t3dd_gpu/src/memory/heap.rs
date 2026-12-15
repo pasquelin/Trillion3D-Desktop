@@ -17,9 +17,10 @@
 #[cfg(test)]
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{HasErrorCode, RawHandle};
 use t3dd_collections::{BitSet, NameError, NameId, intern};
 use t3dd_journal::journal;
@@ -247,7 +248,7 @@ impl HeapBlocks {
     fn lock(&self) -> std::sync::MutexGuard<'_, BlockSet> {
         #[cfg(test)]
         BLOCK_LOCKS.with(|count| count.set(count.get() + 1));
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner.locked()
     }
 
     /// The bytes of a block.
@@ -617,13 +618,13 @@ impl GpuDevice {
             let Some(number) = free.iter().next() else {
                 return Err(GpuError::TableFull {
                     table: "heaps",
-                    capacity: t3dd_base::noise::saturated_u32(open.len()),
-                    setting: "gpu.objects.max_heaps",
+                    capacity: t3dd_base::saturated_u32(open.len()),
+                    setting: crate::GpuHandleSettings::MAX_HEAPS_NAME,
                 });
             };
             free.remove(number);
             open[number] = BlockSlot::Making;
-            let block_number = t3dd_base::noise::saturated_u32(number);
+            let block_number = t3dd_base::saturated_u32(number);
             (number, block_number, ranges.needs_lists(block_number))
         };
         // The lists of a number never opened are made here, outside the lock; dropped after
@@ -695,7 +696,7 @@ impl GpuDevice {
                 GpuError::TableFull {
                     table: "ranges of the blocks",
                     capacity,
-                    setting: "gpu.objects.max_heaps",
+                    setting: crate::GpuHandleSettings::MAX_HEAPS_NAME,
                 }
             });
         };

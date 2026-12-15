@@ -11,9 +11,10 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::define_handle;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
 use t3dd_math::PAIR_PARTS;
 
@@ -23,7 +24,7 @@ use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
 use crate::line::{SurfaceLine, SurfaceState};
 use crate::pump::LifeState;
-use crate::settings::ClosePolicy;
+use crate::settings::{ClosePolicy, WindowBaseSettings};
 use crate::window::{BoardRead, SlotState, WindowBoard};
 
 define_handle! {
@@ -219,8 +220,7 @@ impl PumpCounts {
     /// What the last read of the displays found: added, removed, changed.
     pub(crate) fn last_read(&self) -> LastRead {
         let word = self.last_read.load(Ordering::Acquire);
-        let field =
-            |shift: u32| u32::try_from((word >> shift) & LAST_READ_MOST).unwrap_or(u32::MAX);
+        let field = |shift: u32| t3dd_base::saturated_u32_of((word >> shift) & LAST_READ_MOST);
         LastRead {
             added: field(LAST_READ_ADDED),
             removed: field(LAST_READ_BITS),
@@ -339,10 +339,7 @@ impl LoopLink {
     /// Takes the wait for a display, the one numbered `number` only when one is given: none when
     /// another waits, or none at all.
     fn take_display_wait(&self, number: Option<u64>) -> Option<DisplayWaiter> {
-        let mut wait = self
-            .display_wait
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut wait = self.display_wait.locked();
         let ours = wait
             .as_ref()
             .is_some_and(|(kept, _)| number.is_none_or(|number| *kept == number));
@@ -369,10 +366,7 @@ impl LoopLink {
     /// the start given at once.
     pub(crate) fn wait_for_display(&self, waiter: DisplayWaiter) -> Option<u64> {
         let (number, replaced) = {
-            let mut wait = self
-                .display_wait
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut wait = self.display_wait.locked();
             // The number drawn under the lock: the wait kept is always the one of the last number.
             let number = self
                 .display_wait_number
@@ -653,7 +647,10 @@ pub(crate) fn busy() -> WindowError {
     let mut error = WindowError::new(
         codes::BUSY,
         t3dd_base::message!("the loop of the windows is busy: its queue is full, or it was writing what was read";
-            hint = "retry after the next turn of the loop, or raise window.request_capacity"),
+        hint = t3dd_base::joined_text!(
+            "retry after the next turn of the loop, or raise ",
+            WindowBaseSettings::REQUEST_CAPACITY_NAME
+        )),
     );
     error.0.retryable = true;
     error
@@ -673,7 +670,11 @@ pub(crate) fn table_full() -> WindowError {
     WindowError::new(
         codes::TABLE_FULL,
         t3dd_base::message!("every slot of the table of the windows is taken";
-            hint = "destroy a window, or raise window.max, taken when the module starts again"),
+        hint = t3dd_base::joined_text!(
+            "destroy a window, or raise ",
+            WindowBaseSettings::MAX_NAME,
+            ", taken when the module starts again"
+        )),
     )
 }
 

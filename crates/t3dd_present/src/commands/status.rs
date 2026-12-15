@@ -32,17 +32,15 @@ impl core::fmt::Debug for PresentState {
 
 /// The resources of the module `present`, for the registry of the types of its world.
 pub(crate) static PRESENT_RESOURCES: ResourceSet = ResourceSet {
-    module: "present",
+    module: crate::MODULE_NAME.0,
     resources: &[PresentState::DECL],
     events: &[],
 };
 
 /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window given in an
-/// argument; the assertion makes the cast exact, at compile time.
-pub(crate) const ID_ARG_MAX_BYTES: u32 = {
-    assert!(t3dd_base::RAW_HANDLE_TEXT_BYTES <= u32::MAX as usize);
-    t3dd_base::RAW_HANDLE_TEXT_BYTES as u32
-};
+/// argument; narrowed exactly, at compile time.
+pub(crate) const ID_ARG_MAX_BYTES: u32 =
+    t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
 
 /// The refusal of an output no window of the module has.
 pub(crate) fn unknown_output() -> CommandError {

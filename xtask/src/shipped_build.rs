@@ -22,13 +22,14 @@ use std::fs;
 use std::io::BufRead;
 use std::path::{Component, Path, PathBuf};
 
-use crate::build_time::builder::{
-    BUILD_SCRIPT_KIND, MESSAGE_FORMAT, MESSAGES, PROC_MACRO_KIND, artifact_of,
-};
+use t3dd_settings::SettingRef;
+
+use crate::build_time::builder::{BUILD_SCRIPT_KIND, MESSAGE_FORMAT, MESSAGES, artifact_of};
 use crate::crate_graph::test_options::TestOptionList;
 use crate::error::{Error, Result};
 use crate::process;
-use crate::workspace::{BINARY_KIND, Member, Workspace};
+use crate::settings::ShippedBuildSettings;
+use crate::workspace::{BINARY_KIND, Member, PROC_MACRO_KIND, Workspace};
 
 /// The extension of the metadata a unit's analysis makes, beside which its file of dependencies
 /// lies.
@@ -143,6 +144,29 @@ struct Unit {
     dependency_files: Vec<PathBuf>,
 }
 
+/// The key of development of this machine, found in the variable of the build key of the
+/// shaders: a shipped build made with it would trust every package this machine signs.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DevelopmentKey;
+
+/// Refuses `variable`, the value of `T3DD_GPU_SHADER_TRUST_KEY` the analysis would build with,
+/// when it is the public key of development of the machine whose folder of data is `data_dir`
+/// (docs/design/workspace.md, amendment 49, point 7): read from its seed, never drawn; no
+/// variable, no seed, or another key (that of the project) passes. Given both values, so that no
+/// test touches the environment of its process.
+pub fn development_key_in_build(
+    variable: Option<&str>,
+    data_dir: Option<&Path>,
+) -> std::result::Result<(), DevelopmentKey> {
+    let Some(variable) = variable else {
+        return Ok(());
+    };
+    match crate::test_shaders::development_public_key(data_dir) {
+        Some(key) if variable.trim().eq_ignore_ascii_case(&key) => Err(DevelopmentKey),
+        _ => Ok(()),
+    }
+}
+
 /// Checks the shipped programs of the workspace at `root`: for each, its graph, then its own
 /// analysis in the release profile, in the build directory `folder` under the target directory
 /// (the setting `dev.shipped_build.target_dir`).
@@ -179,7 +203,11 @@ pub fn check(root: &Path, folder: &str) -> Result<ShippedReport> {
         .iter()
         .filter(|member| !list.is_tool(&member.name) && member.programs().next().is_some())
         .collect();
-    let target_directory = analysis_directory(&workspace.target_directory, folder)?;
+    let target_directory = folder_under_target(
+        &workspace.target_directory,
+        folder,
+        ShippedBuildSettings::TARGET_DIR,
+    )?;
     let mut report = ShippedReport::default();
     for program in &programs {
         let name = program.name.as_str();
@@ -332,10 +360,13 @@ fn dependency_files<'u>(program: &str, units: &'u [Unit]) -> Result<Vec<&'u Path
     Ok(files)
 }
 
-/// The build directory of the analysis, `folder` under the target directory `target`: folder
-/// names only, so that it stays under the target directory, where a file a build script made is
-/// told as such ([`Places`]); `..`, an absolute path, a root or nothing at all is refused.
-fn analysis_directory(target: &Path, folder: &str) -> Result<PathBuf> {
+/// The folder `folder`, the value of the setting `setting`, under the target directory `target`:
+/// folder names only, so that it stays under the target directory, which `cargo clean` empties
+/// and where a file a build script made is told as such ([`Places`]); `..`, an absolute path, a
+/// root or nothing at all is refused. The one reading of a folder of the tooling under the target
+/// directory: the build directory of the analysis (`dev.shipped_build.target_dir`), the package
+/// of the test shaders (`dev.test_shaders.target_dir`).
+pub fn folder_under_target(target: &Path, folder: &str, setting: SettingRef) -> Result<PathBuf> {
     let relative = Path::new(folder);
     let mut components = relative.components().peekable();
     let named = components.peek().is_some()
@@ -343,9 +374,9 @@ fn analysis_directory(target: &Path, folder: &str) -> Result<PathBuf> {
     if !named {
         return Err(Error::Failed {
             message: format!(
-                "the setting `dev.shipped_build.target_dir` is `{folder}`: it names a folder under \
-                 the target directory by folder names only, never `..`, an absolute path or \
-                 nothing"
+                "the setting `{}` is `{folder}`: it names a folder under the target directory \
+                 by folder names only, never `..`, an absolute path or nothing",
+                setting.name()
             ),
         });
     }
@@ -499,6 +530,36 @@ fn files_of_aids(
 mod tests {
     use super::*;
 
+    /// The key of development of the machine, read from a seed of a folder of data of the test,
+    /// is refused; another key, or none, passes; without a seed nothing is compared, and nothing
+    /// is drawn. Fault posed: the comparison taken away, the key of development passes.
+    #[test]
+    fn shipped_build_refuses_the_development_key() -> Result<()> {
+        let folder = t3dd_base::test_support::TestFolder::new("shipped-key");
+        let data = folder.path();
+        let other = "a".repeat(64);
+        assert_eq!(development_key_in_build(Some(&other), Some(data)), Ok(()));
+        assert_eq!(
+            crate::test_shaders::development_public_key(Some(data)),
+            None,
+            "the check never draws the key"
+        );
+        let key = crate::test_shaders::machine_key(Some(data))?;
+        let public = crate::test_shaders::hex(key.pk.as_ref());
+        assert_eq!(
+            development_key_in_build(Some(&public), Some(data)),
+            Err(DevelopmentKey)
+        );
+        assert_eq!(
+            development_key_in_build(Some(&public.to_uppercase()), Some(data)),
+            Err(DevelopmentKey)
+        );
+        assert_eq!(development_key_in_build(Some(&other), Some(data)), Ok(()));
+        assert_eq!(development_key_in_build(None, Some(data)), Ok(()));
+        assert_eq!(development_key_in_build(Some(&public), None), Ok(()));
+        Ok(())
+    }
+
     fn list() -> TestOptionList {
         let text = "option\t*/test-support\ta\noption\towner/probe\tb\n\
                     module\t*/test_support\tc\nmodule\towner/built\te\n\
@@ -579,7 +640,11 @@ mod tests {
     }
 
     fn files(text: &str, root: &str) -> Result<Vec<FileFound>> {
-        files_built(text, root, &[&Path::new(root).join("target")])
+        files_built(
+            text,
+            root,
+            &[&Path::new(root).join(crate::workspace::DEFAULT_BUILD_FOLDER)],
+        )
     }
 
     #[test]
@@ -707,7 +772,7 @@ mod tests {
         assert_eq!(dependency_files("editor", &read)?, [Path::new("/w/a-1.d")]);
         let unread = [
             unit("lib", vec![PathBuf::from("/w/a-1.d")]),
-            unit("bin", Vec::new()),
+            unit(BINARY_KIND, Vec::new()),
         ];
         assert!(matches!(
             dependency_files("editor", &unread),
@@ -749,7 +814,7 @@ mod tests {
                 Unit {
                     manifest: PathBuf::from("/w/editor/Cargo.toml"),
                     target: "editor".to_owned(),
-                    kinds: vec!["bin".to_owned()],
+                    kinds: vec![BINARY_KIND.to_owned()],
                     dependency_files: vec![PathBuf::from(
                         "/w/target/shipped-check/release/deps/editor-2.d"
                     )],
@@ -803,17 +868,17 @@ mod tests {
     fn the_build_directory_of_the_analysis_stays_under_the_target() -> Result<()> {
         let target = Path::new("/w/target");
         assert_eq!(
-            analysis_directory(target, "shipped-check")?,
+            folder_under_target(target, "shipped-check", ShippedBuildSettings::TARGET_DIR)?,
             Path::new("/w/target/shipped-check")
         );
         assert_eq!(
-            analysis_directory(target, "checks/shipped")?,
+            folder_under_target(target, "checks/shipped", ShippedBuildSettings::TARGET_DIR)?,
             Path::new("/w/target/checks/shipped")
         );
         for folder in ["", ".", "..", "../elsewhere", "a/../../b", "/tmp/shipped"] {
             assert!(
                 matches!(
-                    analysis_directory(target, folder),
+                    folder_under_target(target, folder, ShippedBuildSettings::TARGET_DIR),
                     Err(Error::Failed { .. })
                 ),
                 "{folder:?}"

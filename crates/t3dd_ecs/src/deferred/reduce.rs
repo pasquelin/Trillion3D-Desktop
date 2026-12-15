@@ -357,7 +357,7 @@ mod tests {
             let mut sum = ReduceInOrder::<f32>::with_capacity(blocks);
             sum.begin(blocks)?;
             for (block, chunk) in rows.chunks(chunk_rows).enumerate() {
-                let block = t3dd_base::noise::saturated_u32(block);
+                let block = t3dd_base::saturated_u32(block);
                 sum.write_block(block, ArchetypeId(0), 0, block, &mut chunk.to_vec())?;
             }
             assert_eq!(

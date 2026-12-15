@@ -296,7 +296,7 @@ impl LaneTable {
 
     /// The cases of the table: `task.max_lanes` held to its bounds.
     pub(crate) fn cases(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.cases.len())
+        t3dd_base::saturated_u32(self.cases.len())
     }
 
     #[inline]
@@ -978,7 +978,7 @@ pub(crate) fn runs_closed(shared: &Shared) {
                 let lane = EngineLane {
                     shared,
                     case,
-                    index: t3dd_base::noise::saturated_u32(index),
+                    index: t3dd_base::saturated_u32(index),
                     generation,
                     queue: None,
                     ctx: None,
@@ -1049,7 +1049,7 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
         let lane = EngineLane {
             shared,
             case,
-            index: t3dd_base::noise::saturated_u32(index),
+            index: t3dd_base::saturated_u32(index),
             generation,
             queue: None,
             ctx: None,
@@ -1069,7 +1069,7 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
         case.word.store(word(generation, OPEN), Ordering::Release);
         return Ok(Lane {
             shared: Arc::clone(shared),
-            case: t3dd_base::noise::saturated_u32(index),
+            case: t3dd_base::saturated_u32(index),
             generation,
             closed: false,
         });
@@ -1735,8 +1735,9 @@ mod capacity_tests {
 mod panic_tests {
     use core::num::NonZeroU32;
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::CpuTopology;
 
@@ -1891,7 +1892,7 @@ mod panic_tests {
                 let started = holder
                     .run_graph(slot, Band::Frame, VersionBase(0))
                     .unwrap_or_else(|error| panic!("the run starts: {error}"));
-                *ticket.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
+                *ticket.locked() = Some(started);
                 holder.pump(NanoDuration(u64::MAX))?;
                 Ok(())
             });
@@ -1901,7 +1902,7 @@ mod panic_tests {
                 until(|| inside.load(Ordering::Acquire)),
                 "the run never began"
             );
-            let after = *ticket.lock().unwrap_or_else(PoisonError::into_inner);
+            let after = *ticket.locked();
             let pumped = (|| -> Result<bool, TaskError> {
                 let mut me = scheduler.attach_current_thread(
                     AttachedRole::Participant("test"),

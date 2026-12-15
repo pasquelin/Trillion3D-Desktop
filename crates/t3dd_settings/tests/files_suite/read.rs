@@ -169,7 +169,11 @@ fn player_file_depth_within_schema() {
     };
     let (parsed, _) = player_within(&nested(1), &index, &small);
     assert_eq!(parsed.errors.len(), 1);
-    assert!(parsed.errors[0].message.contains("setting.file_max_bytes"));
+    assert!(
+        parsed.errors[0]
+            .message
+            .contains(t3dd_settings::commands::FileSettings::FILE_MAX_BYTES_NAME)
+    );
 }
 
 #[test]
@@ -437,7 +441,7 @@ fn parse_never_panics() {
     texts.extend(mutations(crate::author_read::PROJECT, &mut draws, 1_500));
     texts.extend(noise(&mut draws, 500));
     for text in &texts {
-        let lines = t3dd_base::noise::saturated_u32(text.lines().count()) + 1;
+        let lines = t3dd_base::saturated_u32(text.lines().count()) + 1;
         #[cfg(feature = "author-files")]
         {
             let author = crate::common::project(text, &index);

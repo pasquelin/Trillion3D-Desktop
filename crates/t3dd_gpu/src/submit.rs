@@ -181,7 +181,7 @@ fn code_rank(code: ErrorCode) -> u32 {
     codes::ALL
         .iter()
         .position(|listed| **listed == code)
-        .map_or(u32::MAX, t3dd_base::noise::saturated_u32)
+        .map_or(u32::MAX, t3dd_base::saturated_u32)
 }
 
 /// The code of rank `rank` in `codes::ALL`; a rank past it, written by no refusal, reads as
@@ -392,7 +392,7 @@ impl GpuDevice {
             };
             // Acquire: the submission that freed the case wrote its word last (release).
             if case.word.load(Ordering::Acquire) == PENDING {
-                let size = t3dd_base::noise::saturated_u32(deposits.images.len());
+                let size = t3dd_base::saturated_u32(deposits.images.len());
                 let count = background.skipped_images.fetch_add(1, Ordering::Relaxed) + 1;
                 journal!(
                     warn,

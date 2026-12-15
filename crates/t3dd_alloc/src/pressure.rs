@@ -19,7 +19,7 @@ use crate::settings::{
     PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST, PRESSURE_IDLE_POLL_MAX_MS_HIGHEST,
     PRESSURE_POLL_INTERVAL_MS_HIGHEST, PRESSURE_POLL_INTERVAL_MS_LOWEST,
     PSI_CRITICAL_PERCENT_HIGHEST, PSI_CRITICAL_PERCENT_LOWEST, PSI_WARNING_PERCENT_HIGHEST,
-    PSI_WARNING_PERCENT_LOWEST,
+    PSI_WARNING_PERCENT_LOWEST, names,
 };
 
 /// The pressure of the system on memory.
@@ -405,7 +405,7 @@ pub fn check_pressure_values(
 ) -> Result<(), PressureSettingRefused> {
     if poll_interval_ms != 0 {
         within(
-            &["memory.pressure.poll_interval_ms"],
+            &[names::MEMORY_PRESSURE_POLL_INTERVAL_MS],
             f64::from(poll_interval_ms),
             f64::from(PRESSURE_POLL_INTERVAL_MS_LOWEST),
             f64::from(PRESSURE_POLL_INTERVAL_MS_HIGHEST),
@@ -417,27 +417,27 @@ pub fn check_pressure_values(
     }
     within(
         &[
-            "memory.pressure.idle_poll_max_ms",
-            "memory.pressure.poll_interval_ms",
+            names::MEMORY_PRESSURE_IDLE_POLL_MAX_MS,
+            names::MEMORY_PRESSURE_POLL_INTERVAL_MS,
         ],
         f64::from(idle_poll_max_ms),
         f64::from(poll_interval_ms),
         f64::from(PRESSURE_IDLE_POLL_MAX_MS_HIGHEST),
     )?;
     within(
-        &["memory.pressure.idle_backoff_factor"],
+        &[names::MEMORY_PRESSURE_IDLE_BACKOFF_FACTOR],
         idle_backoff_factor,
         PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST,
         PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
     )?;
     within(
-        &["memory.pressure.psi_warning_percent"],
+        &[names::MEMORY_PRESSURE_PSI_WARNING_PERCENT],
         thresholds.psi_warning_percent,
         PSI_WARNING_PERCENT_LOWEST,
         PSI_WARNING_PERCENT_HIGHEST,
     )?;
     within(
-        &["memory.pressure.psi_critical_percent"],
+        &[names::MEMORY_PRESSURE_PSI_CRITICAL_PERCENT],
         thresholds.psi_critical_percent,
         PSI_CRITICAL_PERCENT_LOWEST,
         PSI_CRITICAL_PERCENT_HIGHEST,
@@ -446,8 +446,8 @@ pub fn check_pressure_values(
     if thresholds.available_critical_bytes > thresholds.available_warning_bytes {
         return Err(PressureSettingRefused {
             settings: &[
-                "memory.pressure.available_critical_bytes",
-                "memory.pressure.available_warning_bytes",
+                names::MEMORY_PRESSURE_AVAILABLE_CRITICAL_BYTES,
+                names::MEMORY_PRESSURE_AVAILABLE_WARNING_BYTES,
             ],
             value: thresholds.available_critical_bytes as f64,
             lowest: 0.0,
@@ -476,14 +476,14 @@ mod tests {
     use crate::machine::{UNREAD_TOTAL_TAKEN, read_machine_memory_facts};
     use crate::settings::DEFAULT_UNREAD_TOTAL_BYTES;
     use crate::test_support::desktop_values;
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::{GIB, MIB};
 
     /// The published value is shared by the whole process: the tests that write it take
     /// turns.
     fn published_alone() -> std::sync::MutexGuard<'static, ()> {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        TURN.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        TURN.locked()
     }
 
     fn values() -> MemorySettingsValues {

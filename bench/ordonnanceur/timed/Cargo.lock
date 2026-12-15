@@ -9,6 +9,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -685,14 +694,17 @@ dependencies = [
 name = "t3dd_command"
 version = "0.0.0"
 dependencies = [
+ "arc-swap",
  "serde",
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command_macros",
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -702,6 +714,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "t3dd_macro_support",
 ]
 
 [[package]]
@@ -712,6 +725,14 @@ dependencies = [
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+]
+
+[[package]]
+name = "t3dd_macro_support"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -732,8 +753,10 @@ name = "t3dd_reflect"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+ "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect_macros",
 ]
@@ -746,6 +769,7 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "t3dd_base",
+ "t3dd_macro_support",
 ]
 
 [[package]]
@@ -753,6 +777,7 @@ name = "t3dd_settings"
 version = "0.0.0"
 dependencies = [
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
@@ -760,6 +785,7 @@ dependencies = [
  "t3dd_math",
  "t3dd_reflect",
  "t3dd_settings_macros",
+ "t3dd_user_folders",
  "toml_edit",
  "zmij",
 ]
@@ -771,6 +797,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "t3dd_macro_support",
 ]
 
 [[package]]
@@ -803,6 +830,10 @@ dependencies = [
  "t3dd_collections",
  "t3dd_math",
 ]
+
+[[package]]
+name = "t3dd_user_folders"
+version = "0.0.0"
 
 [[package]]
 name = "thiserror"

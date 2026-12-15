@@ -340,8 +340,8 @@ pub fn run(
                 {
                     let _ = emitter.emit(crate::module::event_words(
                         shared.window(),
-                        resolved.mode.rank() as u64,
-                        resolved.reason.rank() as u64,
+                        u64::from(resolved.mode.byte()),
+                        u64::from(resolved.reason.byte()),
                     ));
                 }
             }
@@ -748,18 +748,15 @@ impl Capabilities {
     /// Writes what it counts for `present.status`.
     fn note(&self, shared: &OutputShared) {
         shared.note_capabilities(
-            u32::try_from(self.formats.len()).unwrap_or(u32::MAX),
-            u32::try_from(self.modes.len()).unwrap_or(u32::MAX),
+            t3dd_base::saturated_u32(self.formats.len()),
+            t3dd_base::saturated_u32(self.modes.len()),
         );
     }
 
     /// The words of `present.hdr_changed` for `window`: its slot and generation, whether the range
     /// is extended, then the bits of the headroom of its display now as a 32-bit float, 0 when the
     /// display does not say it.
-    fn event_words(
-        &self,
-        window: t3dd_platform::WindowId,
-    ) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+    fn event_words(&self, window: t3dd_platform::WindowId) -> t3dd_command::EventPayload {
         crate::module::event_words(
             window,
             u64::from(self.extended_range()),

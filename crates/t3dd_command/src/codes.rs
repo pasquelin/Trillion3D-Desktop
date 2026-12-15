@@ -176,6 +176,11 @@ t3dd_base::error_codes! {
     pub LINK_INTERRUPTED = "link.interrupted";
 }
 
+/// Fixed (format): the one owner of [`LINK_CODES`] in the table of the codes of every host, the
+/// module `link`, which this crate does not see: the module takes this constant as its name
+/// (`t3dd_link::MODULE_NAME`), so that the name is written once.
+pub const LINK_CODES_OWNER: t3dd_base::ModuleName = t3dd_base::ModuleName("link");
+
 t3dd_base::error_codes! {
     list MODULE_CODES;
     /// A module present misses what it needs to run — a fact, a device: it waits, blocked,
@@ -217,6 +222,30 @@ pub static GENERAL: &[&ErrorCode] = &[
     &NOT_SENDABLE_FROM_SYSTEM,
     &INTERNAL,
 ];
+
+/// The codes of a call refused, which end a program with the status of a refusal.
+const REFUSED_CODES: &[ErrorCode] = &[
+    PERMISSION_DENIED,
+    NEEDS_CONFIRMATION,
+    UNAVAILABLE,
+    UNSUPPORTED_IN_MODE,
+    MODULE_OFF,
+    MODULE_ABSENT,
+];
+
+/// The exit status (docs/design/commandes.md §3.12.1) of a program that ends on a failure of
+/// `code`: a command line not understood (an unknown command, arguments refused), a call refused,
+/// or else a failure. The one rule of the terminal and of the tooling; the terminal adds the
+/// status of the link, for its own codes.
+pub fn failure_exit_status(code: &str) -> u8 {
+    if code == UNKNOWN_COMMAND.as_str() || code == INVALID_ARGUMENTS.as_str() {
+        t3dd_base::exit_status::USAGE
+    } else if REFUSED_CODES.iter().any(|refused| refused.as_str() == code) {
+        t3dd_base::exit_status::REFUSED
+    } else {
+        t3dd_base::exit_status::FAILED
+    }
+}
 
 #[cfg(test)]
 mod tests {

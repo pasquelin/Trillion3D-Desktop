@@ -106,7 +106,7 @@ pub struct LiteralEntry {
     pub literal: String,
     /// Why it is refused: `literal-in-expression`, `literal-array-length`,
     /// `fixed-constant-without-kind`, `setting-constant-not-public` or
-    /// `constant-without-phrase` (`docs/manual/workspace-tools.md`).
+    /// `constant-without-phrase` (`docs/help/en/tools/workspace-tools.md`).
     #[reflect(trusted)]
     pub reason: String,
 }
@@ -177,8 +177,8 @@ impl HardcodedReport {
     fn of(report: Report) -> Self {
         Self {
             passed: report.findings.is_empty(),
-            files: crate::commands::saturated(report.files),
-            test_files: crate::commands::saturated(report.test_files),
+            files: t3dd_base::saturated_u32(report.files),
+            test_files: t3dd_base::saturated_u32(report.test_files),
             setting_constants: report
                 .setting_constants
                 .iter()
@@ -189,7 +189,7 @@ impl HardcodedReport {
                 .iter()
                 .map(|listed| BuildSettingEntry {
                     file: listed.file.clone(),
-                    line: crate::commands::saturated(listed.setting.line),
+                    line: t3dd_base::saturated_u32(listed.setting.line),
                     key: listed.setting.key.clone(),
                     variable: listed.setting.variable.clone(),
                 })
@@ -199,8 +199,8 @@ impl HardcodedReport {
                 .into_iter()
                 .map(|finding| LiteralEntry {
                     file: finding.file,
-                    line: crate::commands::saturated(finding.refused.line),
-                    column: crate::commands::saturated(finding.refused.column),
+                    line: t3dd_base::saturated_u32(finding.refused.line),
+                    column: t3dd_base::saturated_u32(finding.refused.column),
                     literal: finding.refused.literal,
                     reason: finding.refused.reason.to_owned(),
                 })
@@ -214,7 +214,7 @@ impl SettingConstantEntry {
     fn of(listed: &crate::hardcoded::ListedConstant) -> Self {
         Self {
             file: listed.file.clone(),
-            line: crate::commands::saturated(listed.constant.line),
+            line: t3dd_base::saturated_u32(listed.constant.line),
             kind: listed.constant.kind.word().to_owned(),
             key: listed.constant.key.clone(),
             path: listed.path.clone(),

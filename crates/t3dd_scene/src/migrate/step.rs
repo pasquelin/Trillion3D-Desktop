@@ -175,7 +175,8 @@ impl HasErrorCode for MigrationError {
 
 impl fmt::Display for MigrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.code(), self.reason())
+        t3dd_base::write_code_head(f, self.code())?;
+        f.write_str(self.reason())
     }
 }
 

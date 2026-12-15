@@ -225,13 +225,13 @@ impl Section {
     /// count it said, or its handles).
     fn rows_not_begun(&self, prepared: bool) -> u32 {
         if prepared {
-            return t3dd_base::noise::saturated_u32(self.origin.len());
+            return t3dd_base::saturated_u32(self.origin.len());
         }
         match self.columns.first() {
             Some(column) => column.len(),
             None => self
                 .declared
-                .unwrap_or_else(|| t3dd_base::noise::saturated_u32(self.handles.len())),
+                .unwrap_or_else(|| t3dd_base::saturated_u32(self.handles.len())),
         }
     }
 
@@ -661,7 +661,7 @@ impl CreationBatch {
 
     /// The groups left to apply.
     pub fn groups_left(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.groups.len().saturating_sub(self.next_group))
+        t3dd_base::saturated_u32(self.groups.len().saturating_sub(self.next_group))
     }
 
     /// The types a world of arrival did not have, removed from the batch by `World::extract`.
@@ -826,7 +826,7 @@ impl World {
             self.batch_counters.over_budget = self.batch_counters.over_budget.saturating_add(1);
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "ecs.world_batch_over_budget: a batch of {} rows took {} ns, past the budget of {} ns; bounds {} rows and {} bytes per step",
                 progress.rows_applied,
                 elapsed,
@@ -910,7 +910,7 @@ impl World {
                 }
                 None => section
                     .declared
-                    .unwrap_or_else(|| t3dd_base::noise::saturated_u32(section.handles.len())),
+                    .unwrap_or_else(|| t3dd_base::saturated_u32(section.handles.len())),
             };
             if section.reserved && section.handles.len() != usize::try_from(count).unwrap_or(0) {
                 return Err(EcsError::WrongType);
@@ -1324,8 +1324,9 @@ fn apply_row<const COMPANIONS: bool>(
     if taken {
         t3dd_journal::journal!(
             warn,
-            "ecs",
-            "world.identity_refused: a row of a batch holds a stable identity already held"
+            crate::CHANNEL,
+            line = crate::deferred::IDENTITY_REFUSED_LINE,
+            "a row of a batch holds a stable identity already held"
         );
         let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
         if span.reserved
@@ -1357,7 +1358,7 @@ fn apply_row<const COMPANIONS: bool>(
                 drop(entities);
                 t3dd_journal::journal!(
                     warn,
-                    "ecs",
+                    crate::CHANNEL,
                     "world.handle_refused: a row of a batch was given a handle that is not reserved"
                 );
                 refuse_row(section, row_index, position)?;
@@ -1386,8 +1387,9 @@ fn apply_row<const COMPANIONS: bool>(
     if references && !resolve_row(cells, span, sections, position)? {
         t3dd_journal::journal!(
             warn,
-            "ecs",
-            "world.value_refused: a row of a batch holds a reference to an entity deeper than a path to a field can name; it was refused"
+            crate::CHANNEL,
+            line = crate::deferred::VALUE_REFUSED_LINE,
+            "a row of a batch holds a reference to an entity deeper than a path to a field can name; it was refused"
         );
         cells.entities_mut()?.release(handle)?;
         let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;

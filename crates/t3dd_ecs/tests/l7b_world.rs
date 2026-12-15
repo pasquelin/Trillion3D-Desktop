@@ -22,8 +22,9 @@ mod page_rules;
 mod track;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::query::QueryState;
@@ -206,7 +207,7 @@ struct Records {
 
 impl StructureObserver for Records {
     fn applied(&mut self, _world: &mut World, records: &[StructureRecord], _from: &AppliedFrom) {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = self.seen.locked();
         seen.extend(records.iter().map(|record| {
             let name = record.key().map(|key| self.types.name_of(key));
             (record.kind(), name, record.entity())
@@ -216,7 +217,7 @@ impl StructureObserver for Records {
 
 /// What a log shared with the test holds since the last call, taken.
 fn taken<T>(log: &Arc<Mutex<Vec<T>>>) -> Vec<T> {
-    core::mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner))
+    core::mem::take(&mut *log.locked())
 }
 
 /// A world of `types`, of chunks of a page, with `observer`, one lane and one writer.
@@ -359,10 +360,7 @@ impl StructureObserver for Moves {
 
     fn moved(&mut self, _world: &World, entities: &[EntityHandle]) {
         assert!(!entities.is_empty());
-        self.moved
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(entities);
+        self.moved.locked().extend_from_slice(entities);
     }
 }
 
@@ -1198,8 +1196,11 @@ static EXCLUSIVE_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", true, 
 static MEMBER_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", false, Some("hold_team"));
 static KEY_REFUSED: t3dd_ecs::SystemDecl = by_hand("Hold Passes", false, None);
 static UNKNOWN_SETTING: t3dd_ecs::SystemDecl = by_hand("hold.no_such_setting", false, None);
-static FLOAT_SETTING: t3dd_ecs::SystemDecl =
-    by_hand("ecs.archetype.warn_tail_fraction", false, None);
+static FLOAT_SETTING: t3dd_ecs::SystemDecl = by_hand(
+    t3dd_ecs::settings::EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
+    false,
+    None,
+);
 
 #[test]
 fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
@@ -1207,7 +1208,10 @@ fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
     let types = world.types().clone();
     let setup = t3dd_ecs::SystemSetup::new(world.id(), &types, NodeRank(0));
     // Declared by the attribute: built, its setting said.
-    assert_eq!(SPREAD.passes, Some("ecs.spatial.depth_passes"));
+    assert_eq!(
+        SPREAD.passes,
+        Some(t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME)
+    );
     assert_eq!(GATHER.passes, None);
     SPREAD.build_for(&setup)?;
     // Written by hand: what the attribute refuses when it compiles is refused when it is
@@ -1238,17 +1242,17 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
         t3dd_base::HostProfile::Development,
     );
     for set in t3dd_ecs::settings::EcsSettings::SETS {
-        builder.add_set(t3dd_base::ModuleName("ecs"), set)?;
+        builder.add_set(t3dd_ecs::MODULE_NAME, set)?;
     }
     builder.add_set(
-        t3dd_base::ModuleName("ecs"),
+        t3dd_ecs::MODULE_NAME,
         t3dd_ecs::settings::EcsSpatialSettings::DECL,
     )?;
     let index = builder.decl_index();
     // An integer with bounds: its key, for the compiler of the graph to read the count.
     let key = SPREAD.passes_setting(index)?.ok_or("a key")?;
     assert!(matches!(
-        index.lookup("ecs.spatial.depth_passes"),
+        index.lookup(t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME),
         t3dd_settings::Lookup::Found { key: found, .. } if found == key
     ));
     // No passes: nothing to judge.

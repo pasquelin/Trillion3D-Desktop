@@ -1,11 +1,12 @@
 //! Foundation types: handles, ids, time, errors, module names and hosts, the units every
 //! crate counts in, the one reading of a numeric build setting, the one reading of the
 //! text of a caught panic, the one writing of a set of flags (`define_flags!`) and of the
-//! table of a closed choice (`define_choice_table!`), and the placement of the frame workers
-//! (`Placement`), a choice the reflection and the settings name.
+//! table of a closed choice (`define_choice_table!`), the placement of the frame workers
+//! (`Placement`), a choice the reflection and the settings name, and the one taking of a lock of
+//! the standard library through poison (`sync`).
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
-//! amendments 2 and 3, §15).
+//! amendments 2, 3 and 94, §15).
 //!
 //! No dependency of the engine, and a single third-party one, `quanta`, the source of the
 //! stopwatch of one thread (`ThreadStopwatch`, durations only, never leaving its thread)
@@ -23,18 +24,25 @@ mod args;
 mod build_setting;
 mod choice_table;
 mod error;
+pub mod exit_status;
 mod extension;
 mod field_path;
 mod flags;
+mod fnv;
 mod handle;
 mod id;
+mod integer;
+mod json_file;
 mod label;
 mod message;
+pub mod mix;
 mod module;
 pub mod noise;
 mod panic_text;
 mod placement;
 mod rate;
+// The locks of the standard library taken through poison, written once (core.md amendment 94).
+pub mod sync;
 // The aids the tests share: the bound of a wait with the option alone, the others behind the
 // debug assertions too (core.md amendment 69 point 7).
 #[cfg(any(test, feature = "test-support"))]
@@ -61,17 +69,27 @@ pub use extension::{
     ExtensionApiVersion, ExtensionTrust,
 };
 pub use field_path::{FIELD_PATH_BYTES, FieldPath, FieldPathFull, FieldPathSteps};
+pub use fnv::Fnv;
 pub use handle::{RAW_HANDLE_TEXT_BYTES, RawHandle};
 pub use id::{
     ASSET_ID_TEXT_BYTES, AssetId, DisplayKey, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,
     STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
+pub use integer::{
+    exact_u8_of_u32, exact_u8_of_usize, exact_u16_of_usize, exact_u32_of_u64, exact_u32_of_usize,
+    exact_usize_of_u64, greatest_common_divisor_u32, greatest_common_divisor_u64, saturated_u32,
+    saturated_u32_of, saturated_u32_of_u128,
+};
+pub use json_file::{JSON_EXTENSION, JSON_EXTENSION_NAME};
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
     NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_dotted_name,
     is_name_segment, name_distance, same_text,
 };
-pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
+pub use message::{
+    BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
+    write_code_head,
+};
 pub use module::{
     FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
     LoadFingerprint, ModuleName, ShippedOutput,
@@ -89,8 +107,9 @@ pub use time::{
 };
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
 pub use units::{
-    GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE, US_PER_SECOND,
-    processing_units_seen,
+    GIB, KIB, KIB_U32, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE,
+    PERMILLE_U32, US_PER_MS, US_PER_SECOND, nanoseconds_from_seconds, processing_units_seen,
+    seconds_from_nanoseconds,
 };
 pub use wall::{
     TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,

@@ -237,8 +237,11 @@ mod tests {
         }
     }
 
+    /// The module of these tests that brings pieces, rightly described or not.
+    const PIECES_MODULE: ModuleName = ModuleName("pieces");
+
     static P_PIECES: PresentModule = PresentModule::new(
-        ModuleName("pieces"),
+        PIECES_MODULE,
         &[],
         HostSet::of(&[HostKind::Game]),
         &Pieces(&PIECES),
@@ -262,7 +265,7 @@ mod tests {
     };
 
     static P_STRAYS: PresentModule = PresentModule::new(
-        ModuleName("pieces"),
+        PIECES_MODULE,
         &[],
         HostSet::of(&[HostKind::Game]),
         &Pieces(&STRAYS),
@@ -289,7 +292,7 @@ mod tests {
     };
 
     static P_MISDESCRIBED: PresentModule = PresentModule::new(
-        ModuleName("pieces"),
+        PIECES_MODULE,
         &[],
         HostSet::of(&[HostKind::Game]),
         &Pieces(&MISDESCRIBED),

@@ -8,7 +8,7 @@ use t3dd_math::{
     WorldPosition,
 };
 
-use super::{BITS_32, array_count, reflect_scalar, resize_fixed};
+use super::{BITS_32, reflect_scalar, resize_fixed};
 use crate::desc::{FieldDesc, TypeDesc, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
@@ -87,7 +87,7 @@ macro_rules! reflect_float_list {
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::List {
-                fixed: Some(array_count($count)),
+                fixed: Some(t3dd_base::saturated_u32($count)),
             };
             const ITEM_KIND: ValueKind = ValueKind::Float { bits: BITS_32 };
             const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(

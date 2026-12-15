@@ -10,191 +10,14 @@ use t3dd_alloc::AccountsFull;
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::NameError;
 
+use t3dd_gpu_words::PathSet;
+
 use crate::model::handles::{AdapterAsked, AdapterId};
 use crate::settings::base::BackendChoice;
 
-/// The codes of the domain `gpu` that the device and its adapters give.
-pub mod codes {
-    t3dd_base::error_codes! {
-        /// An adapter under the floor of its API: listed with what it misses, never chosen.
-        /// What to do: choose an adapter whose verdict is `meets` (`gpu.adapter.list`).
-        pub ADAPTER_BELOW_FLOOR = "gpu.adapter_below_floor";
-        /// The adapter asked for is not in the list (an identifier absent, a rank past its
-        /// end). What to do: read the adapters again (`gpu.adapter.reread`) and choose one of
-        /// the list.
-        pub ADAPTER_NOT_FOUND = "gpu.adapter_not_found";
-        /// No adapter of the list meets the floor, or the only ones run on the processor and
-        /// `gpu.adapter.allow_software` refuses them. What to do: read the verdict of each
-        /// adapter in the journal, channel gpu (`journal.read`), written as the module blocks;
-        /// on a machine of tests, allow the adapters that run on the processor; once an adapter
-        /// is there, turn the module off and on.
-        pub NO_USABLE_ADAPTER = "gpu.no_usable_adapter";
-        /// A path the device does not carry, or that a setting turned off. What to do: read
-        /// its reason (`gpu.capability.get`), and change the setting that forces it.
-        pub PATH_BLOCKED = "gpu.path_blocked";
-        /// The API refused to make an object. What to do: read the journal of the device.
-        pub NATIVE_REFUSED = "gpu.native_refused";
-        /// A table of the device is full: its cases, or its handles of one kind. It never
-        /// grows while the device runs. What to do: give objects back, or raise the setting it
-        /// names, which takes effect at the next opening.
-        pub TABLE_FULL = "gpu.table_full";
-        /// A resource not resident yet: a buffer view asked on a buffer that awaits its
-        /// residency. Nothing was taken. What to do: make the view again once `buffer_state`
-        /// says `Ready`, an image later.
-        pub NOT_RESIDENT_YET = "gpu.not_resident_yet";
-        /// A handle whose object is gone: given back, its slot taken again, or of another
-        /// device. What to do: drop the handle.
-        pub STALE_HANDLE = "gpu.stale_handle";
-        /// An object destroyed twice. What to do: destroy it once.
-        pub ALREADY_RETIRING = "gpu.already_retiring";
-        /// An object named after its destruction. What to do: name a live object.
-        pub USE_AFTER_DESTROY = "gpu.use_after_destroy";
-        /// A range, an index of a case or a placement outside its resource, its table or its
-        /// heap. What to do: keep it inside.
-        pub OUT_OF_BOUNDS = "gpu.out_of_bounds";
-        /// A description refused for another reason than its bounds: a size of zero, a kind
-        /// of memory that does not fit. What to do: read the reason and correct the
-        /// description.
-        pub INVALID_DESCRIPTION = "gpu.invalid_description";
-        /// A resource asked for a use it was not made for. What to do: make it with that use.
-        pub USAGE_MISMATCH = "gpu.usage_mismatch";
-        /// The case asked for a view or a sampler holds one already. What to do: take a free
-        /// case.
-        pub CASE_TAKEN = "gpu.case_taken";
-        /// The region of the upload ring of this image is full: it never grows while the
-        /// device runs. What to do: send less in this image, or raise
-        /// `gpu.upload.bytes_per_image`, which takes effect when the ring is made again.
-        pub UPLOAD_FULL = "gpu.upload_full";
-        /// A region of the upload ring written again after its image was submitted: the GPU
-        /// may read it already, nothing is written. What to do: write into the region of the
-        /// image in progress.
-        pub REGION_SUBMITTED = "gpu.region_submitted";
-        /// The queue of retirements, or its second queue, is full: every place of
-        /// `gpu.retire.capacity` is taken, the destruction was refused, nothing marked. What to
-        /// do: destroy it again after the next service point, or raise
-        /// `gpu.retire.capacity`.
-        pub RETIRE_FULL = "gpu.retire_full";
-        /// The realization `gpu.backend` names is not in this binary, or the binary holds no
-        /// realization of its platform for `auto`. What to do: choose a realization the binary
-        /// holds, as the refusal lists them (`gpu.backend`), or a binary that holds the one
-        /// asked; `auto` takes only the realizations of the platform, never `reference`.
-        pub BACKEND_ABSENT = "gpu.backend_absent";
-        /// A name of the layer (an adapter's, an extension's, that of a part of the device that
-        /// takes memory of its own) the table of interned names refused; the API refused
-        /// nothing. What to do: read the code of the table it carries (`name.table_full`,
-        /// `name.too_long`); for a name too long, raise `name.max_bytes`.
-        pub NAME_REFUSED = "gpu.name_refused";
-        /// An account of the memory a part of the device asks (the blocks of its heaps, its
-        /// upload ring) could not be declared: the table of the accounts of the process is
-        /// full (`memory.accounts_full`); off the frame, when the part is made. What to do:
-        /// declare fewer accounts in the modules of the project.
-        pub ACCOUNT_REFUSED = "gpu.account_refused";
-        /// The system refused the processor memory a part of the device keeps for itself; the
-        /// API refused nothing, and nothing was made on the card. What to do: free processor
-        /// memory, or ask for a smaller object; the error of the system is in the journal,
-        /// channel gpu.
-        pub PROCESSOR_MEMORY_REFUSED = "gpu.processor_memory_refused";
-        /// A size of the device set outside the range of its setting by a code that does not
-        /// go through the registry (the options of the objects filled by hand): never brought
-        /// back in silence. What to do: set it inside the range the message gives
-        /// (`setting.out_of_range` for the registry).
-        pub SETTING_OUT_OF_RANGE = "gpu.setting_out_of_range";
-        /// The reservoir of chunks of the tapes was empty while a pass recorded: the whole pass
-        /// is refused, never half of it, and the commands it lost are counted. What to do:
-        /// skip the pass for this image, and raise `gpu.tape.chunks`, which takes effect at the
-        /// next opening.
-        pub TAPE_FULL = "gpu.tape_full";
-        /// The submission token of the queue is held: nothing was submitted, the batches are
-        /// left as they were. What to do: submit them again once the token is given back.
-        pub QUEUE_BUSY = "gpu.queue_busy";
-        /// A batch, a kept form or a ring of another device. What to do: give it to the device
-        /// that made it.
-        pub WRONG_DEVICE = "gpu.wrong_device";
-        /// Every case of the ring of reading back is taken, each by a ticket not read nor
-        /// abandoned yet; counted, nothing recorded. What to do: read or abandon the tickets
-        /// already given, or make the ring with more cases.
-        pub READBACK_FULL = "gpu.readback_full";
-        /// A case of a ring of reading back that a writer or a reader holds: written by a batch
-        /// not finished, borrowed, or abandoned while its copy runs on the card. The command
-        /// that would write it is skipped; the ring is not given back. What to do: read or
-        /// abandon its ticket, then try again after the next service point.
-        pub READBACK_IN_USE = "gpu.readback_in_use";
-        /// A case of a ring of reading back that nothing was asked of: no copy written there,
-        /// or its bytes read already. What to do: read a ticket once, the one `read_back` gave.
-        pub READBACK_NOT_REQUESTED = "gpu.readback_not_requested";
-        /// A case of a ring of reading back abandoned by its ticket: nothing is to read. What
-        /// to do: drop the ticket.
-        pub READBACK_ABANDONED = "gpu.readback_abandoned";
-        /// A tape that writes a case of a ring of reading back is never kept: each submission
-        /// again would write the case without asking it. What to do: record that pass anew at
-        /// each image, or keep it without its reading back.
-        pub KEPT_TAPE_WRITES_READBACK = "gpu.kept_tape_writes_readback";
-        /// A reservoir the image needs is empty: the image is skipped before anything is
-        /// recorded or submitted, and no image of the chain is taken. What to do: nothing for an
-        /// image; the refusal names the reservoir and the settings that size it.
-        pub POOL_EXHAUSTED = "gpu.pool_exhausted";
-        /// A tape that reads the upload ring is never kept: each submission again would read
-        /// bytes the ring gave to another image since. The tape is given back, nothing kept.
-        /// What to do: send the lasting bytes once into a buffer of your own and keep the tape
-        /// that reads that buffer.
-        pub KEPT_TAPE_NAMES_UPLOAD_RING = "gpu.kept_tape_names_upload_ring";
-        /// A wait for the card asked on a thread of the image: a frame worker, the conductor,
-        /// or a thread that runs a task of the frame bands; nothing waited for. What to do: ask
-        /// it from a background job or a tool.
-        pub WAIT_IN_FRAME = "gpu.wait_in_frame";
-        /// A submission outside an image, a lease of a background region or a reread after a
-        /// call that held a token, asked on a thread of the image; nothing encoded. What to do:
-        /// make it from a background job or a tool.
-        pub BACKGROUND_IN_FRAME = "gpu.background_in_frame";
-        /// The value waited for is not reached at the deadline. It is not a hang, which
-        /// `gpu.watch.hang_ms` says. What to do: wait again, or ask a longer delay, up to
-        /// `gpu.wait.max_ms`.
-        pub WAIT_TIMED_OUT = "gpu.wait_timed_out";
-        /// A rank of queue the device has not. What to do: name a queue of the device
-        /// (`gpu.queue.list`).
-        pub UNKNOWN_QUEUE = "gpu.unknown_queue";
-        /// A wait for a value not submitted yet on its queue: it would never come. What to do:
-        /// wait for a value the queue was given (`gpu.queue.list` says the last).
-        pub WAIT_NOT_SUBMITTED = "gpu.wait_not_submitted";
-        /// Every background region of the upload ring is leased or waits for its value; nothing
-        /// taken, counted. What to do: try again after the next service point, or raise
-        /// `gpu.upload.background_regions`.
-        pub UPLOAD_REGION_BUSY = "gpu.upload_region_busy";
-        /// A call that touches the display layer, made off the main thread; nothing done. What
-        /// to do: call it from the main thread, with its `MainThreadToken`.
-        pub NOT_MAIN_THREAD = "gpu.not_main_thread";
-        /// The window of the surface is unavailable: the system took the native window back (an
-        /// application sent to the background); nothing executed. What to do: destroy the
-        /// surface, and make it again when the window comes back.
-        pub SURFACE_WINDOW_UNAVAILABLE = "gpu.surface.window_unavailable";
-        /// A window of a kind the realization does not take; nothing made. What to do: give the
-        /// window of the platform (AppKit under macOS, UIKit under the other systems of Apple).
-        pub SURFACE_WINDOW_KIND_UNSUPPORTED = "gpu.surface.window_kind_unsupported";
-        /// The surface refuses the path `copy`, and no other path is left; nothing made nor
-        /// changed. What to do: read the paths tried and the refusal of each in the message;
-        /// choose a path the surface takes in `gpu.surface.final_copy`.
-        pub SURFACE_COPY_UNSUPPORTED = "gpu.surface.copy_unsupported";
-        /// An image whose size, format or path are no longer those of its chain: let go, never
-        /// held.
-        /// What to do: acquire again; after a change of size, once the chain is recreated.
-        pub SURFACE_IMAGE_STALE = "gpu.surface.image_stale";
-        /// A target time, or a least duration, given to a present while the surface has a live
-        /// display link, or a display link asked while a present at a time waits; nothing
-        /// presented. What to do: present without a time under a link, or end the link.
-        pub SURFACE_TARGET_TIME_WITH_LINK = "gpu.surface.target_time_with_link";
-        /// A control of a display link whose surface is destroyed or whose link was replaced;
-        /// nothing done. What to do: drop the control, and use the one of the live link.
-        pub SURFACE_LINK_ENDED = "gpu.surface.link_ended";
-        /// A latency or a range of rates of a display link outside what the API takes; nothing
-        /// changed. What to do: give a value within the bounds the message names.
-        pub SURFACE_LINK_OUT_OF_BOUNDS = "gpu.surface.link_out_of_bounds";
-        /// A gate of the image asked of a device whose watcher does not run (never started, or
-        /// ended as the device closes); nothing given. What to do: for a device opened outside
-        /// the module, start its watcher (`GpuDevice::start_watch_on`); for the device of the
-        /// module, ask again once `module_device` gives another device.
-        pub DEVICE_UNWATCHED = "gpu.device_unwatched";
-    }
-}
+/// The codes of the domain `gpu` that the device and its adapters give, written once for the
+/// layer and its boundaries.
+pub use t3dd_gpu_words::codes;
 
 /// A refusal of the layer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -463,6 +286,36 @@ pub enum GpuError {
         /// Why, in words.
         why: &'static str,
     },
+    /// `gpu.artifact_unsealed`: bytes or a table of shaders outside their seal.
+    ArtifactUnsealed {
+        /// The artifact, by its index in its package; `None` for the table of the package.
+        artifact: Option<u32>,
+    },
+    /// `gpu.artifact_needs_unsupported`: an artifact needs what the device has not turned on.
+    ArtifactNeedsUnsupported {
+        /// The artifact, by its index in its package.
+        artifact: u32,
+        /// What it needs that the device does not carry at all.
+        absent: PathSet,
+        /// What it needs that the device carries without having turned it on at its opening:
+        /// forcible by `gpu.path.force`, at the next opening.
+        not_turned_on: PathSet,
+    },
+    /// `gpu.stencil_or_samples_unsupported`: a stencil or several samples asked of a
+    /// realization that makes neither yet.
+    StencilOrSamplesUnsupported,
+    /// `gpu.pipeline_not_ready`: a pipeline recorded while it is pending or failed.
+    PipelineNotReady {
+        /// Whether its creation still runs; false once it failed.
+        pending: bool,
+    },
+    /// `gpu.targets_beyond_limit`: more targets of color than the device carries.
+    TargetsBeyondLimit {
+        /// The targets the description writes.
+        asked: u32,
+        /// The targets the device carries.
+        carried: u32,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -519,13 +372,41 @@ impl HasErrorCode for GpuError {
             Self::SurfaceLinkEnded => codes::SURFACE_LINK_ENDED,
             Self::SurfaceLinkOutOfBounds { .. } => codes::SURFACE_LINK_OUT_OF_BOUNDS,
             Self::DeviceUnwatched { .. } => codes::DEVICE_UNWATCHED,
+            Self::ArtifactUnsealed { .. } => codes::ARTIFACT_UNSEALED,
+            Self::ArtifactNeedsUnsupported { .. } => codes::ARTIFACT_NEEDS_UNSUPPORTED,
+            Self::StencilOrSamplesUnsupported => codes::STENCIL_OR_SAMPLES_UNSUPPORTED,
+            Self::PipelineNotReady { .. } => codes::PIPELINE_NOT_READY,
+            Self::TargetsBeyondLimit { .. } => codes::TARGETS_BEYOND_LIMIT,
         }
     }
 }
 
 impl fmt::Display for GpuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let code = self.code();
+        // Its code first, then its text after the separator of every code of the engine.
+        t3dd_base::write_code_head(f, self.code())?;
+        self.write_text(f)
+    }
+}
+
+/// The text of a refusal of the layer without its code, as a refusal told as an error of the
+/// engine carries it beside its code (`GpuError::text`).
+pub(crate) struct GpuErrorText<'a>(&'a GpuError);
+
+impl fmt::Display for GpuErrorText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.write_text(f)
+    }
+}
+
+impl GpuError {
+    /// Its text without its code: the words its `Display` writes after the head of the code.
+    pub(crate) const fn text(&self) -> GpuErrorText<'_> {
+        GpuErrorText(self)
+    }
+
+    /// Writes its text, without its code.
+    fn write_text(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AdapterBelowFloor {
                 adapter,
@@ -533,11 +414,11 @@ impl fmt::Display for GpuError {
                 reason,
             } => write!(
                 f,
-                "{code}: adapter {adapter} misses {missing} ({reason}); choose an adapter that meets the floor"
+                "adapter {adapter} misses {missing} ({reason}); choose an adapter that meets the floor"
             ),
             Self::AdapterNotFound { asked } => write!(
                 f,
-                "{code}: no adapter {asked}; read the adapters again and choose one of the list"
+                "no adapter {asked}; read the adapters again and choose one of the list"
             ),
             Self::NoUsableAdapter {
                 listed,
@@ -545,13 +426,13 @@ impl fmt::Display for GpuError {
                 software_refused,
             } => write!(
                 f,
-                "{code}: {listed} listed, {below_floor} under the floor, {software_refused} refused as software"
+                "{listed} listed, {below_floor} under the floor, {software_refused} refused as software"
             ),
             Self::PathBlocked { capability, reason } => {
-                write!(f, "{code}: {capability} is blocked: {reason}")
+                write!(f, "{capability} is blocked: {reason}")
             }
             Self::NativeRefused { object } => {
-                write!(f, "{code}: the API refused to make {object}")
+                write!(f, "the API refused to make {object}")
             }
             Self::TableFull {
                 table,
@@ -559,61 +440,60 @@ impl fmt::Display for GpuError {
                 setting,
             } => write!(
                 f,
-                "{code}: the table of {table} is full ({capacity}, set by {setting}); give objects back or raise the setting"
+                "the table of {table} is full ({capacity}, set by {setting}); give objects back or raise the setting"
             ),
             Self::NotResidentYet => write!(
                 f,
-                "{code}: the buffer awaits its residency; make the view again once buffer_state says ready"
+                "the buffer awaits its residency; make the view again once buffer_state says ready"
             ),
-            Self::StaleHandle { object } => write!(f, "{code}: the {object} is gone"),
-            Self::AlreadyRetiring => write!(f, "{code}: the object is destroyed already"),
+            Self::StaleHandle { object } => write!(f, "the {object} is gone"),
+            Self::AlreadyRetiring => write!(f, "the object is destroyed already"),
             Self::UseAfterDestroy { object } => {
-                write!(f, "{code}: the {object} is named after its destruction")
+                write!(f, "the {object} is named after its destruction")
             }
-            Self::OutOfBounds { what } => write!(f, "{code}: {what} is out of bounds"),
+            Self::OutOfBounds { what } => write!(f, "{what} is out of bounds"),
             Self::InvalidDescription { reason } => {
-                write!(f, "{code}: the description is refused: {reason}")
+                write!(f, "the description is refused: {reason}")
             }
             Self::MoreImagesThanMade { made } => write!(
                 f,
-                "{code}: the description is refused: more images than the {made} the surface was made with; make the surface again to go past {made}"
+                "the description is refused: more images than the {made} the surface was made with; make the surface again to go past {made}"
             ),
             Self::UsageMismatch { what } => {
-                write!(f, "{code}: {what} asks a use the resource was not made for")
+                write!(f, "{what} asks a use the resource was not made for")
             }
-            Self::CaseTaken => write!(f, "{code}: the case holds an object already"),
+            Self::CaseTaken => write!(f, "the case holds an object already"),
             Self::UploadFull { asked, left } => write!(
                 f,
-                "{code}: {asked} bytes asked, {left} left in the region of this image"
+                "{asked} bytes asked, {left} left in the region of this image"
             ),
             Self::RegionSubmitted => write!(
                 f,
-                "{code}: the region was submitted already, nothing written; write into the region of the image in progress"
+                "the region was submitted already, nothing written; write into the region of the image in progress"
             ),
             Self::RetireFull { capacity } => write!(
                 f,
-                "{code}: the queue of retirements is full ({capacity}, set by gpu.retire.capacity); destroy again after the next service point"
+                "the queue of retirements is full ({capacity}, set by {setting}); destroy again after the next service point",
+                setting = crate::GpuRetireSettings::CAPACITY_NAME
             ),
             Self::BackendAbsent { asked } if *asked == BackendChoice::Auto.as_str() => write!(
                 f,
-                "{code}: no realization of its platform is in this binary, and auto takes only those"
+                "no realization of its platform is in this binary, and auto takes only those"
             ),
             Self::BackendAbsent { asked } => {
-                write!(f, "{code}: the realization {asked} is not in this binary")
+                write!(f, "the realization {asked} is not in this binary")
             }
-            Self::NameRefused { what, error } => write!(
-                f,
-                "{code}: {what} could not be named ({}: {error})",
-                error.code()
-            ),
+            Self::NameRefused { what, error } => {
+                write!(f, "{what} could not be named ({}: {error})", error.code())
+            }
             Self::AccountRefused { what, error } => write!(
                 f,
-                "{code}: {what} has no account of the memory ({}: {error})",
+                "{what} has no account of the memory ({}: {error})",
                 error.code()
             ),
             Self::ProcessorMemoryRefused { what, bytes } => write!(
                 f,
-                "{code}: the system refused {bytes} bytes of processor memory for {what}; its \
+                "the system refused {bytes} bytes of processor memory for {what}; its \
                  error is in the journal, channel gpu"
             ),
             Self::SettingOutOfRange {
@@ -623,97 +503,104 @@ impl fmt::Display for GpuError {
                 highest,
             } => write!(
                 f,
-                "{code}: {key} = {value} is outside its range, {lowest} to {highest}; set it inside"
+                "{key} = {value} is outside its range, {lowest} to {highest}; set it inside"
             ),
             Self::ReservoirPastItsCeiling { bytes, ceiling } => write!(
                 f,
-                "{code}: gpu.tape.chunks × gpu.tape.chunk_bytes is {bytes} bytes, above gpu.tape.reservoir_max_bytes ({ceiling} bytes); read it with setting.get, lower gpu.tape.chunks"
+                "{chunks} × {chunk_bytes} is {bytes} bytes, above {reservoir_max} ({ceiling} bytes); read it with setting.get, lower {chunks}",
+                chunks = crate::GpuTapeSettings::CHUNKS_NAME,
+                chunk_bytes = crate::GpuTapeSettings::CHUNK_BYTES_NAME,
+                reservoir_max = crate::GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME
             ),
             Self::WorstImagePastMemory { bytes, allowed } => write!(
                 f,
-                "{code}: gpu.tape.commands_per_image gives a reservoir of {bytes} bytes for the worst image, above the memory allowed to the process ({allowed} bytes); lower it"
+                "{setting} gives a reservoir of {bytes} bytes for the worst image, above the memory allowed to the process ({allowed} bytes); lower it",
+                setting = crate::GpuTapeSettings::COMMANDS_PER_IMAGE_NAME
             ),
             Self::TapeFull { dropped, chunks } => write!(
                 f,
-                "{code}: the pass is refused whole, {dropped} commands lost; the reservoir of {chunks} chunks is set by gpu.tape.chunks"
+                "the pass is refused whole, {dropped} commands lost; the reservoir of {chunks} chunks is set by {setting}",
+                setting = crate::GpuTapeSettings::CHUNKS_NAME
             ),
             Self::QueueBusy => write!(
                 f,
-                "{code}: the submission token of the queue is held, nothing submitted; submit again once it is given back"
+                "the submission token of the queue is held, nothing submitted; submit again once it is given back"
             ),
             Self::WrongDevice { object } => write!(
                 f,
-                "{code}: the {object} is of another device; give it to the device that made it"
+                "the {object} is of another device; give it to the device that made it"
             ),
             Self::ReadbackFull { slots } => write!(
                 f,
-                "{code}: the {slots} cases of the ring are taken; read or abandon a ticket, or make the ring larger"
+                "the {slots} cases of the ring are taken; read or abandon a ticket, or make the ring larger"
             ),
             Self::ReadbackInUse => write!(
                 f,
-                "{code}: the case is written, borrowed or abandoned while its copy runs; read or abandon its ticket"
+                "the case is written, borrowed or abandoned while its copy runs; read or abandon its ticket"
             ),
-            Self::ReadbackNotRequested => write!(
-                f,
-                "{code}: nothing was asked of the case, or it was read already"
-            ),
+            Self::ReadbackNotRequested => {
+                write!(f, "nothing was asked of the case, or it was read already")
+            }
             Self::ReadbackAbandoned => {
-                write!(f, "{code}: the case was abandoned; drop the ticket")
+                write!(f, "the case was abandoned; drop the ticket")
             }
             Self::KeptTapeWritesReadback => write!(
                 f,
-                "{code}: a tape that reads back to the processor is recorded at each image, never kept"
+                "a tape that reads back to the processor is recorded at each image, never kept"
             ),
             Self::PoolExhausted { reservoir, size } => write!(
                 f,
-                "{code}: the reservoir {reservoir} of {size} places is empty; the image is skipped, nothing recorded nor submitted"
+                "the reservoir {reservoir} of {size} places is empty; the image is skipped, nothing recorded nor submitted"
             ),
             Self::KeptTapeNamesUploadRing => write!(
                 f,
-                "{code}: a tape that reads the upload ring is never kept; send the lasting bytes once into a buffer of your own and keep the tape that reads it"
+                "a tape that reads the upload ring is never kept; send the lasting bytes once into a buffer of your own and keep the tape that reads it"
             ),
             Self::WaitInFrame { thread } => write!(
                 f,
-                "{code}: a GPU wait asked on {thread}; ask it from a background job or a tool"
+                "a GPU wait asked on {thread}; ask it from a background job or a tool"
             ),
             Self::BackgroundInFrame { thread } => write!(
                 f,
-                "{code}: a submission outside an image asked on {thread}; make it from a background job or a tool"
+                "a submission outside an image asked on {thread}; make it from a background job or a tool"
             ),
             Self::WaitTimedOut { value, reached } => write!(
                 f,
-                "{code}: the value {value} is not reached at the deadline ({reached} reached); not a hang, which gpu.watch.hang_ms says; wait again, or ask a longer delay, up to gpu.wait.max_ms"
+                "the value {value} is not reached at the deadline ({reached} reached); not a hang, which {hang} says; wait again, or ask a longer delay, up to {wait_max}",
+                hang = crate::GpuWatchSettings::HANG_MS_NAME,
+                wait_max = crate::GpuWaitSettings::MAX_MS_NAME
             ),
             Self::UnknownQueue { queue } => write!(
                 f,
-                "{code}: the device has no queue of rank {queue}; name a queue of gpu.queue.list"
+                "the device has no queue of rank {queue}; name a queue of gpu.queue.list"
             ),
             Self::WaitNotSubmitted { value, submitted } => write!(
                 f,
-                "{code}: the value {value} is not submitted on its queue (the last is {submitted}); it would never come"
+                "the value {value} is not submitted on its queue (the last is {submitted}); it would never come"
             ),
             Self::UploadRegionBusy { regions } => write!(
                 f,
-                "{code}: the {regions} background regions are leased or wait for their value; try again after the next service point, or raise gpu.upload.background_regions"
+                "the {regions} background regions are leased or wait for their value; try again after the next service point, or raise {setting}",
+                setting = crate::GpuUploadSettings::BACKGROUND_REGIONS_NAME
             ),
             Self::NotMainThread { what } => write!(
                 f,
-                "{code}: {what} touches the display layer off the main thread; call it from the main thread"
+                "{what} touches the display layer off the main thread; call it from the main thread"
             ),
             Self::SurfaceWindowUnavailable => write!(
                 f,
-                "{code}: the system took the window of the surface back, nothing executed; destroy the surface and make it again when the window comes back"
+                "the system took the window of the surface back, nothing executed; destroy the surface and make it again when the window comes back"
             ),
             Self::SurfaceWindowKindUnsupported { kind } => write!(
                 f,
-                "{code}: a window of kind {kind} is not taken by this realization; give the window of the platform"
+                "a window of kind {kind} is not taken by this realization; give the window of the platform"
             ),
             Self::SurfaceCopyUnsupported {
                 reason,
                 direct,
                 compose,
             } => {
-                write!(f, "{code}: the surface refuses copy ({reason})")?;
+                write!(f, "the surface refuses copy ({reason})")?;
                 if let Some(direct) = direct {
                     write!(f, "; direct tried, refused by {direct}")?;
                 }
@@ -723,27 +610,79 @@ impl fmt::Display for GpuError {
                 }
                 write!(
                     f,
-                    "; no path left, nothing made; choose a path the surface takes in gpu.surface.final_copy"
+                    "; no path left, nothing made; choose a path the surface takes in {setting}",
+                    setting = crate::GpuSurfaceSettings::FINAL_COPY_NAME
                 )
             }
             Self::SurfaceImageStale => write!(
                 f,
-                "{code}: the size or the format of the image are no longer those of its chain; it is let go, acquire again"
+                "the size or the format of the image are no longer those of its chain; it is let go, acquire again"
             ),
             Self::SurfaceTargetTimeWithLink => write!(
                 f,
-                "{code}: a target time and a live display link exclude each other; present without a time, or end the link"
+                "a target time and a live display link exclude each other; present without a time, or end the link"
             ),
             Self::SurfaceLinkEnded => write!(
                 f,
-                "{code}: the display link ended (its surface destroyed or its link replaced); use the control of the live link"
+                "the display link ended (its surface destroyed or its link replaced); use the control of the live link"
             ),
             Self::SurfaceLinkOutOfBounds { what } => {
-                write!(f, "{code}: {what} is outside what the API takes")
+                write!(f, "{what} is outside what the API takes")
             }
             Self::DeviceUnwatched { why } => write!(
                 f,
-                "{code}: the device gives no gate of the image, {why}; start its watcher, or ask the device the module holds now"
+                "the device gives no gate of the image, {why}; start its watcher, or ask the device the module holds now"
+            ),
+            Self::ArtifactUnsealed {
+                artifact: Some(artifact),
+            } => write!(
+                f,
+                "the artifact {artifact} of its package is outside its seal; seal the shaders again with the key of the build"
+            ),
+            Self::ArtifactUnsealed { artifact: None } => write!(
+                f,
+                "the table of the package is outside its seal (its signature, its form, or no key in the build); seal the shaders again with the key of the build"
+            ),
+            Self::ArtifactNeedsUnsupported {
+                artifact,
+                absent,
+                not_turned_on,
+            } => {
+                write!(f, "the artifact {artifact} needs")?;
+                if absent.is_empty() && not_turned_on.is_empty() {
+                    return f.write_str(
+                        " what the device has not turned on, without naming it; read the needs of its table",
+                    );
+                }
+                if !absent.is_empty() {
+                    write!(f, " [{absent}], which the device does not carry")?;
+                }
+                if !absent.is_empty() && !not_turned_on.is_empty() {
+                    f.write_str(", and")?;
+                }
+                if !not_turned_on.is_empty() {
+                    write!(
+                        f,
+                        " [{not_turned_on}], which it carries turned off; force those at the next opening"
+                    )?;
+                }
+                Ok(())
+            }
+            Self::StencilOrSamplesUnsupported => write!(
+                f,
+                "a stencil, or several samples, before the realization makes them; draw without a stencil and with one sample"
+            ),
+            Self::PipelineNotReady { pending: true } => write!(
+                f,
+                "the pipeline is still being made, nothing recorded; skip the draw or bind its fallback"
+            ),
+            Self::PipelineNotReady { pending: false } => write!(
+                f,
+                "the pipeline failed, nothing recorded; bind its fallback and read its error in the list of the pipelines"
+            ),
+            Self::TargetsBeyondLimit { asked, carried } => write!(
+                f,
+                "{asked} targets of color asked, the device carries {carried}; write at most {carried}"
             ),
         }
     }
@@ -753,6 +692,8 @@ impl std::error::Error for GpuError {}
 
 #[cfg(test)]
 mod tests {
+    use t3dd_gpu_words::PathId;
+
     use super::*;
 
     #[test]
@@ -779,7 +720,7 @@ mod tests {
             GpuError::TableFull {
                 table: "views",
                 capacity: 1_024,
-                setting: "gpu.table.resource_slots",
+                setting: crate::GpuTableSettings::RESOURCE_SLOTS_NAME,
             },
             GpuError::NotResidentYet,
             GpuError::StaleHandle { object: "buffer" },
@@ -812,7 +753,7 @@ mod tests {
                 bytes: 4_096,
             },
             GpuError::SettingOutOfRange {
-                key: "gpu.retire.capacity",
+                key: crate::GpuRetireSettings::CAPACITY_NAME,
                 value: 4,
                 lowest: 1_024,
                 highest: 16_777_216,
@@ -868,6 +809,18 @@ mod tests {
             GpuError::DeviceUnwatched {
                 why: "its watcher does not run",
             },
+            GpuError::ArtifactUnsealed { artifact: Some(2) },
+            GpuError::ArtifactNeedsUnsupported {
+                artifact: 1,
+                absent: PathSet::EMPTY.with(PathId::DXR),
+                not_turned_on: PathSet::EMPTY.with(PathId::MESH_SHADER),
+            },
+            GpuError::StencilOrSamplesUnsupported,
+            GpuError::PipelineNotReady { pending: true },
+            GpuError::TargetsBeyondLimit {
+                asked: 9,
+                carried: 8,
+            },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {
@@ -880,6 +833,24 @@ mod tests {
         assert_eq!(
             rank.to_string(),
             "gpu.adapter_not_found: no adapter rank:4; read the adapters again and choose one of the list"
+        );
+        let none_named = GpuError::ArtifactNeedsUnsupported {
+            artifact: 3,
+            absent: PathSet::EMPTY,
+            not_turned_on: PathSet::EMPTY,
+        };
+        assert_eq!(
+            none_named.to_string(),
+            "gpu.artifact_needs_unsupported: the artifact 3 needs what the device has not turned on, without naming it; read the needs of its table"
+        );
+        let absent_only = GpuError::ArtifactNeedsUnsupported {
+            artifact: 1,
+            absent: PathSet::EMPTY.with(PathId::DXR),
+            not_turned_on: PathSet::EMPTY,
+        };
+        assert_eq!(
+            absent_only.to_string(),
+            "gpu.artifact_needs_unsupported: the artifact 1 needs [dxr], which the device does not carry"
         );
         assert_eq!(
             refusals[2].to_string(),

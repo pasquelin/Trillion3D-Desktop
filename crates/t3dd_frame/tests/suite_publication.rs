@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::CallRequest;
@@ -54,7 +55,7 @@ use t3dd_settings::SettingValue;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
 use l2_common::settings::{TrialSettings, TrialTrack};
-use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
+use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, within};
 use trial::{TestSettings, add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
@@ -185,22 +186,22 @@ struct View {
 impl View {
     /// What it holds.
     fn rows(&self) -> BTreeMap<u32, f64> {
-        locked(&self.state).rows.clone()
+        self.state.locked().rows.clone()
     }
 
     /// The complete publications it applied.
     fn completes(&self) -> u32 {
-        locked(&self.state).completes
+        self.state.locked().completes
     }
 
     /// The images it drew.
     fn images(&self) -> u32 {
-        locked(&self.state).images
+        self.state.locked().images
     }
 
     /// The records of each step it applied, by step.
     fn records(&self) -> BTreeMap<u64, usize> {
-        locked(&self.state).records.clone()
+        self.state.locked().records.clone()
     }
 }
 
@@ -229,7 +230,7 @@ fn add_view_drawn(
         held_while(&holds.hold);
         let image = l2_common::image(input);
         image.apply_settings();
-        let mut state = locked(&held);
+        let mut state = held.locked();
         state.images += 1;
         for slot in &image.taken {
             for step in slot.steps() {
@@ -517,7 +518,7 @@ static BREAK: Mutex<Vec<WorldId>> = Mutex::new(Vec::new());
 /// Fails the step it runs in, once, in a world `BREAK` names.
 #[system(module = "suite_test", exclusive)]
 fn breaker(world: &mut World) -> Result<(), EcsError> {
-    let mut breaks = locked(&BREAK);
+    let mut breaks = BREAK.locked();
     if let Some(at) = breaks.iter().position(|&id| id == world.id()) {
         breaks.swap_remove(at);
         return Err(EcsError::Full);
@@ -537,7 +538,7 @@ fn a_resume_lost_to_a_fault_is_sent_again() {
         // publication: the track pauses on the fault.
         let late = add_view(&mut rig, "suite_late", 120, true, start);
         let world = rig.home_lot(track).world.id();
-        locked(&BREAK).push(world);
+        BREAK.locked().push(world);
         play(&mut rig, start, 10, 12);
         let paused = |rig: &Rig| {
             rig.conductor
@@ -886,7 +887,7 @@ fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
         );
         // The next lot carries it to node 1, and fails.
         let world = rig.home_lot(track).world.id();
-        locked(&BREAK).push(world);
+        BREAK.locked().push(world);
         rig.sim_mut(track).resume(now(12));
         play(&mut rig, start, 12, 14);
         let paused = rig
@@ -937,7 +938,7 @@ fn a_lot_in_fault_never_opens_a_view_on_its_resume() {
                 step += 1;
             }
             let late = add_view(&mut rig, "suite_late", 120, false, start);
-            locked(&BREAK).push(rig.home_lot(track).world.id());
+            BREAK.locked().push(rig.home_lot(track).world.id());
             for _ in 0..3 {
                 settle_but_held_by(&mut rig, at(start, step), &[&master]);
                 step += 1;

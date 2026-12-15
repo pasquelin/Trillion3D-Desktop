@@ -104,6 +104,7 @@ fn accepted_declaration_writes_its_parts() -> Result<(), String> {
         "const DECL : & 'static :: t3dd_settings :: SettingSetDecl = & __T3DD_SETTINGS_DECL",
         "const CASCADES : :: t3dd_settings :: SettingRef = :: t3dd_settings :: SettingRef { set : \
          & __T3DD_SETTINGS_DECL , field : :: t3dd_settings :: FieldIndex (0u16) , }",
+        "const CASCADES_NAME : & 'static str = \"shadow.cascades\" ;",
         "impl :: t3dd_settings :: SettingSetValue for ShadowSettings",
         "0u16 => :: t3dd_settings :: SettingType :: swap_value (& mut self . cascades , value)",
         "impl :: core :: default :: Default for ShadowSettings",
@@ -472,6 +473,52 @@ fn default_exists_once() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn a_read_named_by_its_constant_is_taken_and_checked() -> Result<(), String> {
+    let input = one_setting(quote::quote! {
+        default = derived(edge_rule, reads = [
+            ::t3dd_settings::fact_names::CPU_LEVELS, "task.rule.*", GlowSettings::PASSES_NAME
+        ]),
+        origin = "fact: cpu.levels", sources = "project, platform, user, session",
+        writer = player
+    });
+    let code = written(&input)?;
+    // The constants are read where the declaration lists its reads, never copied.
+    holds(
+        &code,
+        "reads : & [:: t3dd_settings :: fact_names :: CPU_LEVELS , \"task.rule.*\" , \
+         GlowSettings :: PASSES_NAME]",
+    )?;
+    // Each holds a name of a fact or a setting, checked at compile time.
+    for path in [
+        ":: t3dd_settings :: fact_names :: CPU_LEVELS",
+        "GlowSettings :: PASSES_NAME",
+    ] {
+        holds(
+            &code,
+            &format!(
+                ":: t3dd_reflect :: derive_support :: is_name_segment ({path}) || \
+                 :: t3dd_reflect :: derive_support :: is_stable_name ({path})"
+            ),
+        )?;
+    }
+    // Something else than a name written or a path is refused at the attribute.
+    let input = one_setting(quote::quote! {
+        default = derived(edge_rule, reads = [4]),
+        origin = "fact: cpu.levels", sources = "project, platform, user, session",
+        writer = player
+    });
+    refused(&input)?;
+    // A constant of the set itself is named by the set, never by `Self`, which the declaration
+    // written outside its impl does not see.
+    let input = one_setting(quote::quote! {
+        default = derived(edge_rule, reads = [Self::PASSES_NAME]),
+        origin = "fact: cpu.levels", sources = "project, platform, user, session",
+        writer = player
+    });
+    holds(&refused(&input)?, "write `TypeName::FIELD_NAME`")
 }
 
 #[test]
@@ -998,6 +1045,27 @@ fn reflection_takes_no_second_default_nor_skip() -> Result<(), String> {
     )
 }
 
+/// What follows `skip` or `default` in `#[reflect(…)]`, and a `rename` that is no text, are
+/// the reflection's to refuse: this derivation passes over them without a word and says its
+/// own refusal, once.
+#[test]
+fn reflection_keys_are_refused_once_whatever_follows_them() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// Out of the reflection, with a value it does not take, and a name that is no text.
+            #[reflect(rename = 3, skip true)]
+            #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            hidden: u8,
+        }
+    };
+    holds(
+        &refused(&input)?,
+        "every field of a set is a setting: `skip` would take `kit.hidden` out of the reflection",
+    )
+}
+
 #[test]
 fn numbers_are_bounded_and_have_a_unit_at_compile_time() -> Result<(), String> {
     let code = written(&one_setting(quote::quote! {
@@ -1089,7 +1157,7 @@ fn attribute_forms_refused() -> Result<(), String> {
         ),
         (
             quote::quote!(only_in = shipped),
-            "this is `all`, `development` or `test`",
+            "`shipped` is not `all`, `development` or `test`",
         ),
         (
             quote::quote!(origin = "guess: none"),
@@ -1097,7 +1165,8 @@ fn attribute_forms_refused() -> Result<(), String> {
         ),
         (
             quote::quote!(sources = "project, disk"),
-            "`disk` is not a source",
+            "`disk` is not a source: `all_projects`, `project`, `platform`, `scene`, `user` or \
+             `session`, separated by commas; the default is always one",
         ),
         (
             quote::quote!(sources = "user, user"),
@@ -1109,16 +1178,25 @@ fn attribute_forms_refused() -> Result<(), String> {
         ),
         (
             quote::quote!(writer = nobody),
-            "this is `author` or `player`",
+            "`nobody` is not `author` or `player`",
         ),
         (
             quote::quote!(scope = world),
-            "this is a scope: `global`, `track`, `output` or `user`",
+            "`world` is not a scope: `global`, `track`, `output` or `user`",
         ),
         (
             quote::quote!(writer = player, writer = author),
             "this key is given twice",
         ),
+        (
+            quote::quote!(admin = true),
+            "`admin` takes no value: write `admin` alone",
+        ),
+        (
+            quote::quote!(simulation("yes")),
+            "`simulation` takes no value: write `simulation` alone",
+        ),
+        (quote::quote!(admin, admin), "this key is given twice"),
         (quote::quote!(colour = 3), "a setting takes `default`"),
         (
             quote::quote!(default = by_host(development = 1)),
@@ -1162,7 +1240,7 @@ fn attribute_forms_refused() -> Result<(), String> {
         &text,
         "the setting `kit.first` does not say who may change it in a shipped game",
     )?;
-    holds(&text, "this is `author` or `player`")
+    holds(&text, "`nobody` is not `author` or `player`")
 }
 
 #[test]
@@ -1371,80 +1449,59 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
         #[setting_choice(table)]
         enum Policy { Clamp, Refuse, HdrPq }
     })?;
+    // The table is the macro's, with the words asked: never a second writing of it.
+    let invoked = |words: &str| {
+        format!(
+            ":: t3dd_settings :: define_choice_table ! (Policy {{ Clamp , Refuse , HdrPq }}{words})"
+        )
+    };
     for part in [
-        "pub const ALL : [Self ; 3] = [Self :: Clamp , Self :: Refuse , Self :: HdrPq] ;",
-        "pub const fn rank (self) -> usize { let choice = self ;",
+        invoked("").as_str(),
         "const fn rank (choice : & Policy) -> usize { Policy :: rank (* choice) }",
         "const fn from_rank (rank : usize) -> :: core :: option :: Option < Policy >",
     ] {
         holds(&table, part)?;
     }
-    for absent in ["pub const fn from_rank", "fn byte", "fn from_byte"] {
-        if table.contains(absent) {
-            return Err(format!("`{absent}` written without its word: {table}"));
-        }
+    if table.contains("pub const") {
+        return Err(format!(
+            "the table written by the derivation itself: {table}"
+        ));
     }
-    // `table, read`: the three on the type, the value read back by `from_rank` of the type.
+    // `table, read`: `from_rank` on the type, the value read back by it.
     let read = expand(parse_quote! {
         #[setting_choice(table, read)]
         enum Policy { Clamp, Refuse, HdrPq }
     })?;
     for part in [
-        "pub const ALL : [Self ; 3]",
-        "pub const fn rank (self) -> usize",
-        "pub const fn from_rank (rank : usize) -> :: core :: option :: Option < Self >",
+        invoked(" read").as_str(),
         "Policy :: from_rank (usize :: from (* rank)) . ok_or (:: t3dd_settings :: KindMismatch)",
     ] {
         holds(&read, part)?;
     }
-    // `table, byte`: the rank as a byte, never read back without `read`.
+    if read.contains("const fn from_rank") {
+        return Err(format!("`from_rank` written beside the table: {read}"));
+    }
+    // `table, byte` and `table, read, byte, wide`: the words passed on, in the order of the macro.
     let byte = expand(parse_quote! {
         #[setting_choice(table, byte)]
         enum Policy { Clamp, Refuse, HdrPq }
     })?;
-    holds(
-        &byte,
-        "pub const fn byte (self) -> u8 { self . rank () as u8 }",
-    )?;
-    if byte.contains("from_byte") {
-        return Err(format!("`from_byte` written without `read`: {byte}"));
-    }
-    // `table, read, byte`: and the variant of a byte, read by `from_rank`.
-    let read_byte = expand(parse_quote! {
-        #[setting_choice(table, read, byte)]
+    holds(&byte, &invoked(" byte"))?;
+    let read_byte_wide = expand(parse_quote! {
+        #[setting_choice(wide, table, byte, read)]
         enum Policy { Clamp, Refuse, HdrPq }
     })?;
-    for part in [
-        "pub const fn byte (self) -> u8",
-        "pub const fn from_byte (byte : u8) -> :: core :: option :: Option < Self > { Self :: \
-         from_rank (byte as usize) }",
-    ] {
-        holds(&read_byte, part)?;
-    }
-    // `table, read, crate`: the three inside the crate of the type, never public.
+    holds(&read_byte_wide, &invoked(" read byte wide"))?;
+    // `table, read, crate`: the table inside the crate of the type, never public.
     let inner = expand(parse_quote! {
         #[setting_choice(table, read, crate)]
         enum Policy { Clamp, Refuse, HdrPq }
     })?;
-    for part in [
-        "pub (crate) const ALL : [Self ; 3]",
-        "pub (crate) const fn rank (self) -> usize",
-        "pub (crate) const fn from_rank (rank : usize) -> :: core :: option :: Option < Self >",
-    ] {
-        holds(&inner, part)?;
-    }
-    if inner.contains("pub const") {
-        return Err(format!("a table kept in its crate made public: {inner}"));
-    }
-    // Asked for, the table holds at most as many variants as a byte numbers ranks.
-    for asked in [&table, &read, &byte, &read_byte, &inner] {
-        holds(asked, "3 <= :: t3dd_settings :: CHOICE_RANKS")?;
-    }
-    if bare.contains("CHOICE_RANKS") {
-        return Err(format!(
-            "the bound of a table checked without a table: {bare}"
-        ));
-    }
+    holds(
+        &inner,
+        ":: t3dd_settings :: define_choice_table ! (pub (crate) Policy { Clamp , Refuse , HdrPq } \
+         read)",
+    )?;
     // The two words in two attributes, `read` first: the same as in one.
     let apart = expand(parse_quote! {
         #[setting_choice(read)]
@@ -1454,11 +1511,12 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
     if apart != read {
         return Err(format!("two attributes differ from one: {apart}"));
     }
-    // A word unknown, a word twice, and `read`, `byte` or `crate` without `table` are refused.
+    // A word unknown, a word twice, and `read`, `byte`, `wide` or `crate` without `table` are
+    // refused.
     for (input, refusal) in [
         (
             parse_quote! { #[setting_choice(list)] enum Policy { Clamp } },
-            "`setting_choice` takes `table`, `read`, `byte` and `crate`",
+            "`setting_choice` takes `table`, `read`, `byte`, `wide` and `crate`",
         ),
         (
             parse_quote! { #[setting_choice(table, table)] enum Policy { Clamp } },
@@ -1466,15 +1524,19 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
         ),
         (
             parse_quote! { #[setting_choice(read)] enum Policy { Clamp } },
-            "`read`, `byte` and `crate` speak of the table: they come with `table`",
+            "`read`, `byte`, `wide` and `crate` speak of the table: they come with `table`",
         ),
         (
             parse_quote! { #[setting_choice(byte)] enum Policy { Clamp } },
-            "`read`, `byte` and `crate` speak of the table: they come with `table`",
+            "`read`, `byte`, `wide` and `crate` speak of the table: they come with `table`",
+        ),
+        (
+            parse_quote! { #[setting_choice(wide)] enum Policy { Clamp } },
+            "`read`, `byte`, `wide` and `crate` speak of the table: they come with `table`",
         ),
         (
             parse_quote! { #[setting_choice(crate)] enum Policy { Clamp } },
-            "`read`, `byte` and `crate` speak of the table: they come with `table`",
+            "`read`, `byte`, `wide` and `crate` speak of the table: they come with `table`",
         ),
     ] {
         let input: DeriveInput = input;

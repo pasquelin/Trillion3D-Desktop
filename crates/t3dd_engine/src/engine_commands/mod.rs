@@ -7,6 +7,7 @@
 
 pub(crate) mod codes;
 mod forms;
+mod loading;
 pub(crate) mod tracks;
 
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -20,7 +21,7 @@ use t3dd_frame::conductor::ConductorStop;
 use crate::service_only::LoopWaker;
 use crate::settings::foundation::RoleChoice;
 
-pub(crate) use set::SET as FOUNDATION_SET;
+pub(crate) use set::{LOADING_DONE, LOADING_OPENED, SET as FOUNDATION_SET};
 
 /// The declaration of `engine.stop`: the command the registry gives a place of its own on its
 /// way to node S2 (`RegistryBuilder::stop_command`).
@@ -312,18 +313,21 @@ mod set {
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
     };
-    use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES};
+    use t3dd_settings::fact_names::{
+        CPU_CACHE_LINE_BYTES, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES,
+    };
 
     use super::codes::CodeTable;
     use super::forms::{
-        EngineEventWords, EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry,
-        ErrorListArgs, ErrorListResult, JournalChannelEntry, JournalChannelList,
-        JournalClearResult, JournalLine, JournalReadArgs, JournalReadResult, MemoryFactEntry,
-        MemoryInfoResult, MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList,
-        MemoryTagListArgs, NameEntry, NameGetArgs, NameGetResult, NameStatusResult,
-        ProfilingStatusResult,
+        EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry, ErrorListArgs,
+        ErrorListResult, JournalChannelEntry, JournalChannelList, JournalClearResult, JournalLine,
+        JournalReadArgs, JournalReadResult, MemoryFactEntry, MemoryInfoResult,
+        MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList, MemoryTagListArgs,
+        NameEntry, NameGetArgs, NameGetResult, NameStatusResult, ProfilingStatusResult,
     };
+    use super::loading::{LoadingOpenArgs, LoadingOpenResult, LoadingStatusResult};
     use super::{FoundationFacts, MULTIPLAYER_OPTIONS, StopAsk, composition, role_name};
+    use t3dd_module::commands::board_of;
 
     /// A state the start publishes, or the refusal that says it is missing.
     fn state<'a, T: 'static>(
@@ -657,7 +661,7 @@ mod set {
                     machine.how_read.page,
                 ),
                 fact(
-                    "memory.cache_line_bytes",
+                    CPU_CACHE_LINE_BYTES,
                     machine.cache_line_bytes.map(u64::from),
                     machine.how_read.cache_line,
                 ),
@@ -695,9 +699,11 @@ mod set {
         let installed = facts.allocator.ok_or_else(|| {
             CommandError::new(
                 command_codes::UNAVAILABLE,
-                t3dd_base::message!(
-                    "the allocator memory.allocator chooses has no build on this target"
-                ),
+                t3dd_base::message!(t3dd_base::joined_text!(
+                    "the allocator ",
+                    crate::settings::memory::MemorySettings::ALLOCATOR_NAME,
+                    " chooses has no build on this target"
+                )),
             )
         })?;
         let info = t3dd_alloc::allocator_info(installed);
@@ -865,7 +871,96 @@ mod set {
     /// 1 service), its place, the origin of the panic and the head of the hash of its message;
     /// then 0. The journal says it in clear, at the level `error`.
     #[event_topic(name = "engine.stopped_on_panic")]
-    pub type StoppedOnPanic = EngineEventWords;
+    pub type StoppedOnPanic;
+
+    /// Say the window of loading, the modules that hold it and the depots of loading.
+    ///
+    /// The window: its number, open or closed, since when. A window closes once every module that
+    /// holds it said it done; it never closes on a timer.
+    /// `holds` names who holds it now, with the last window each said done and the count it says
+    /// it waits for; `depots` gives, for each depot, its posters, its taker, the values waiting
+    /// and the refusals counted.
+    #[command(
+        name = "engine.loading.status",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(t3dd_command::codes::UNAVAILABLE),
+        example(args = "{}"),
+    )]
+    fn engine_loading_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<LoadingStatusResult, CommandError> {
+        let board = board_of(ctx.registry())?;
+        Ok(LoadingStatusResult::of(&board.loading_report()))
+    }
+
+    /// Open a window of loading, as a module opens one at the loading of a level.
+    ///
+    /// `reason` says why, in the journal; `kind` is `loading_screen` (the default: no track
+    /// plays) or `in_play` (a progressive loading while the game plays). The window closes once
+    /// every module that holds it said it done; `engine.loading_opened` says it open and
+    /// `engine.loading_done` says it closed. Refused while a window is open
+    /// (`engine.loading_already_open`).
+    #[command(
+        name = "engine.loading.open",
+        effect = control,
+        scope = global,
+        errors(
+            t3dd_command::codes::UNAVAILABLE,
+            t3dd_module::codes::loading::LOADING_ALREADY_OPEN,
+        ),
+        example(args = "{\"reason\":\"the level loads\",\"kind\":\"loading_screen\"}"),
+    )]
+    fn engine_loading_open(
+        args: &LoadingOpenArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<LoadingOpenResult, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let epoch = board.open_loading(&args.reason, args.kind.unwrap_or_default())?;
+        Ok(LoadingOpenResult { epoch })
+    }
+
+    /// What `engine.loading.open` would open.
+    #[plan]
+    fn engine_loading_open_plan(
+        args: &LoadingOpenArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let summary = match board.loading_phase() {
+            // The refusal of the call itself, with its code.
+            t3dd_module::LoadingPhase::Open { epoch } => {
+                return Err(t3dd_module::loading::already_open(epoch).into());
+            }
+            t3dd_module::LoadingPhase::Closed { epoch } => format!(
+                "the window of loading {} opens, of the kind {}, for: {}",
+                epoch.saturating_add(1),
+                args.kind.unwrap_or_default().name(),
+                args.reason
+            ),
+        };
+        Ok(Plan {
+            summary,
+            ..Plan::default()
+        })
+    }
+
+    /// A window of loading opened, or is said late.
+    ///
+    /// Its number; 1 when it is said late — open past `engine.loading.warn_after_ms`, said once,
+    /// the journal naming the modules that hold it —, 0 when it opened; its kind (0 the screen of
+    /// loading, 1 in play); then 0.
+    #[event_topic(name = "engine.loading_opened")]
+    pub type LoadingOpened;
+
+    /// A window of loading closed: every module that held it said it done.
+    ///
+    /// Its number; the milliseconds it lasted; then 0.
+    #[event_topic(name = "engine.loading_done")]
+    pub type LoadingDone;
 }
 
 #[cfg(test)]

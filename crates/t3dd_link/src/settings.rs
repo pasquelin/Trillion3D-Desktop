@@ -15,15 +15,9 @@ use t3dd_settings::{
     CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingValue, Settings,
 };
 
-/// Fixed (format): the folder of the engine under the folder of run of the user (§3.9.1).
-pub const ENGINE_SUBDIR: &str = "t3dd";
-
 /// Setting bound (link.socket_dir): the cell of a path of `t3dd_command`, in the width of a
 /// length.
-pub const PATH_BYTES_MOST: u32 = {
-    assert!(PATH_SETTING_MAX_BYTES <= u32::MAX as usize);
-    PATH_SETTING_MAX_BYTES as u32
-};
+pub const PATH_BYTES_MOST: u32 = t3dd_base::exact_u32_of_usize(PATH_SETTING_MAX_BYTES);
 
 /// Setting bound (link.max_connections): the most connections served at once; the loop of the
 /// endpoint takes its room of events for them once, whatever is set after.
@@ -138,18 +132,13 @@ const _: () = assert!(
         && Effect::choices_are(TerminalScope::TYPE_DESC.variants, &["admin", "approve"])
 );
 
-/// The count of the choices of a list, in 32 bits, from the list of its choices.
-const fn choices(count: usize) -> u32 {
-    assert!(count <= u32::MAX as usize);
-    count as u32
-}
-
 /// The most scopes `link.grants` holds: one of each of its choices.
-const LINK_SCOPE_CHOICES: u32 = choices(LinkScope::TYPE_DESC.variants.len());
+const LINK_SCOPE_CHOICES: u32 = t3dd_base::exact_u32_of_usize(LinkScope::TYPE_DESC.variants.len());
 /// The most scopes `link.terminal_grants` holds: one of each of its choices.
-const TERMINAL_SCOPE_CHOICES: u32 = choices(TerminalScope::TYPE_DESC.variants.len());
+const TERMINAL_SCOPE_CHOICES: u32 =
+    t3dd_base::exact_u32_of_usize(TerminalScope::TYPE_DESC.variants.len());
 /// The most classes `link.confirm_classes` holds: one of each of its choices.
-const LINK_CLASS_CHOICES: u32 = choices(LinkClass::TYPE_DESC.variants.len());
+const LINK_CLASS_CHOICES: u32 = t3dd_base::exact_u32_of_usize(LinkClass::TYPE_DESC.variants.len());
 
 /// Fixed (structure): the bits of one list of scopes in the word of the scopes, each choice
 /// at the rank of its declaration; every list holds in them.
@@ -236,7 +225,7 @@ fn list_bits(values: &[SettingValue], first: u32) -> u64 {
 }
 
 /// `link.socket_buffer_bytes`, as a refusal of the check of the set names it.
-const SOCKET_BUFFER_SETTING: &[&str] = &["link.socket_buffer_bytes"];
+const SOCKET_BUFFER_SETTING: &[&str] = &[LinkSettings::SOCKET_BUFFER_BYTES_NAME];
 
 /// Why a size of buffer between 1 byte and the least is refused.
 const SOCKET_BUFFER_HOLE: &str =
@@ -245,7 +234,7 @@ const SOCKET_BUFFER_HOLE: &str =
 /// `link.socket_dir`: `t3dd/` under the folder of run of the user; empty where the system
 /// gives none (the module then takes its fallback, §3.9.1).
 fn socket_dir(view: &FactView<'_>) -> SettingValue {
-    view.folder_under(USER_RUNTIME_DIR, ENGINE_SUBDIR)
+    view.folder_under(USER_RUNTIME_DIR, t3dd_user_folders::ENGINE_USER_FOLDER)
 }
 
 /// The check of the set (REG-6): a size of buffer is 0, or at least the least.
@@ -271,7 +260,7 @@ pub struct LinkSettings {
     /// The private folder of the socket, the announcement and the token; empty: the fallback
     /// of the system (§3.9.1).
     #[reflect(length(0..=PATH_BYTES_MOST))]
-    #[setting(default = derived(socket_dir, reads = ["os.user_runtime_dir"]),
+    #[setting(default = derived(socket_dir, reads = [USER_RUNTIME_DIR]),
               origin = "fact: os.user_runtime_dir: a folder of the user alone, for the time of a session",
               sources = "user", writer = author,
               takes_effect = reload(module, reason = "the socket, the announcement and the token are made in it when the module starts"))]

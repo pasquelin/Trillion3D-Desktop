@@ -488,7 +488,7 @@ impl ImageOrder {
         let held = sort_by_waits(
             native_nodes,
             &native_after,
-            t3dd_base::noise::saturated_u32,
+            t3dd_base::saturated_u32,
             &mut order.natives,
         )
         .ok_or(WaitCycle::OfTheFolding)?;
@@ -560,7 +560,7 @@ pub(crate) fn give_encoding_back(tapes: &[&CommandTape]) {
 
 /// The native queue of rank `rank` among the queues of a device.
 pub(crate) fn queue_at(rank: usize) -> NativeQueue {
-    NativeQueue(t3dd_base::noise::saturated_u32(rank))
+    NativeQueue(t3dd_base::saturated_u32(rank))
 }
 
 /// A block of an image (§3.10 points 2 and 3): its batch, the ranks in the image of its first
@@ -1338,7 +1338,7 @@ impl ImageWork {
             return 0;
         };
         let queues = device.queues();
-        let natives = t3dd_base::noise::saturated_u32(self.lists.len());
+        let natives = t3dd_base::saturated_u32(self.lists.len());
         let order = match ImageOrder::of(&tapes, queues, natives) {
             Ok(order) => order,
             Err(cycle) => {
@@ -1607,7 +1607,7 @@ impl ImageWork {
                         queue,
                         part,
                         slot,
-                        rank: t3dd_base::noise::saturated_u32(rank),
+                        rank: t3dd_base::saturated_u32(rank),
                         before: 0,
                     };
                     if notes.len() < notes.capacity() {
@@ -1703,8 +1703,7 @@ impl ImageWork {
                                 skip_faulty(&mut case.report, tape, LEASE_IN_IMAGE);
                             } else if tape.take_encoding() {
                                 // At most a mark per group and one at the head: never full.
-                                let _ =
-                                    cuts.add(t3dd_base::noise::saturated_u32(run.len()), pending);
+                                let _ = cuts.add(t3dd_base::saturated_u32(run.len()), pending);
                                 pending = PassKinds::NONE;
                                 run.push(tape);
                             } else {
@@ -1935,7 +1934,7 @@ fn share(
         if tape.words() == 0 || queues.native(role).0 >= natives {
             continue;
         }
-        let rank = t3dd_base::noise::saturated_u32(rank);
+        let rank = t3dd_base::saturated_u32(rank);
         if image_tape.resubmitted(device) {
             if let Some((first, last)) = on.open.take() {
                 block(role.rank(), on.count, first, last);
@@ -2092,6 +2091,7 @@ pub(crate) mod tests {
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_tasks::SchedulerConfig;
     use t3dd_topology::test_support::one_level_machine;
 
@@ -2232,7 +2232,7 @@ pub(crate) mod tests {
         let max_per_queue = GpuPoolSettings::MAX_PER_QUEUE.name();
         match options.image_case_bound() {
             Err(GpuError::SettingOutOfRange { key, lowest, .. }) if key == max_per_queue => {
-                options.tapes.pools.max_per_queue = t3dd_base::noise::saturated_u32_of(lowest);
+                options.tapes.pools.max_per_queue = t3dd_base::saturated_u32_of(lowest);
             }
             other => panic!("one place is under the floor of {max_per_queue}: {other:?}"),
         }
@@ -3594,10 +3594,7 @@ pub(crate) mod tests {
                 skipped,
                 fill_on(&device, QueueRole::Main, next, 50),
             ];
-            passes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
+            passes.locked().clear();
             run_waiting(
                 &device,
                 &mut images,
@@ -3605,9 +3602,7 @@ pub(crate) mod tests {
                 &[(QueueRole::Main, QueueRole::Compute)],
             );
             assert_eq!(
-                *passes
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                *passes.locked(),
                 [50],
                 "the cut moves to the next tape of the queue that waits"
             );
@@ -3646,10 +3641,7 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("the read given back"));
         let faulty = || device.image.skipped()[SkipReason::Faulty.rank()];
         let before = faulty();
-        passes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        passes.locked().clear();
         let copy = tape_on(&device, QueueRole::Main, COPY_PASS, |pass| {
             pass.copy_buffer(&crate::tape::format::BufferCopy {
                 from: word_of(first),
@@ -3675,9 +3667,7 @@ pub(crate) mod tests {
         );
         assert_eq!(faulty(), before + 1, "the read skipped and said");
         assert_eq!(
-            *passes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            *passes.locked(),
             [COPY_PASS],
             "the mark moves to the rank 0 of the next block of the queue"
         );
@@ -3722,7 +3712,7 @@ pub(crate) mod tests {
     fn head_cuts_hold_every_folded_role_and_a_trailing_cut() {
         // Every logical queue and a trailing cut: never full.
         let mut cuts = HeadCuts::NONE;
-        for rank in 0..=t3dd_base::noise::saturated_u32(QueueRole::COUNT) {
+        for rank in 0..=t3dd_base::saturated_u32(QueueRole::COUNT) {
             assert!(
                 cuts.add(rank, PassKinds::ALL),
                 "the mark {rank} has its place"

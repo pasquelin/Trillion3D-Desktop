@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
@@ -18,13 +19,14 @@ use t3dd_gpu::{
     AccessMask, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId, BufferRange,
     BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
     COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape, CreateRequest, DeviceObject,
-    DeviceOptions, EncodeReport, GpuDevice, GpuError, HandleKind, HandleWord, HeapDesc, LoadAction,
-    MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE,
-    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
-    ResourceState, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend,
-    SyncCut, Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
-    TextureUsage, WaitOutcome,
+    DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuHandleSettings, GpuPoolSettings,
+    HandleKind, HandleWord, HeapDesc, LoadAction, MemoryKind, NativePlacement, NativeQueue,
+    NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, PassHeader, PassRecorder,
+    PassRegion, PathState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
+    RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut,
+    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -448,15 +450,10 @@ fn readback_slots_start_on_the_texture_copy_step() {
     // The step of the rows of a reading, as the recording computes it from the public limits:
     // the least common multiple of the step of the slices of the upload ring and of the step of
     // the rows of a copy of texels, each one at least.
-    let (upload, rows) = (
-        u64::from(limits.upload_align_bytes.max(1)),
-        u64::from(limits.copy_row_pitch_align_bytes.max(1)),
-    );
-    let (mut divisor, mut rest) = (upload, rows);
-    while rest != 0 {
-        (divisor, rest) = (rest, divisor % rest);
-    }
-    let row = texel.next_multiple_of(upload / divisor * rows);
+    let row = texel.next_multiple_of(t3dd_math::integer::steps_multiple(
+        limits.upload_align_bytes.max(1),
+        limits.copy_row_pitch_align_bytes.max(1),
+    ));
     let ring = card
         .device
         .create_readback_ring(SLOTS as u32, row + texel)
@@ -598,7 +595,7 @@ fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
     let texel = TextureFormat::Depth32Float.texel_bytes();
     let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION);
     let depth = card.texture(TextureFormat::Depth32Float, usage);
-    let step = t3dd_base::noise::saturated_u32_of((u64::from(side) + 1) * texel);
+    let step = t3dd_base::saturated_u32_of((u64::from(side) + 1) * texel);
     let bytes = u64::from(step) * u64::from(EXTENT[1]);
     let desc = buffer_desc(bytes, MemoryKind::Device, BufferUsage::COPY_SOURCE);
     let rows = card
@@ -1301,8 +1298,7 @@ fn a_heap_creation_sleeps_while_the_service_point_is_held() {
     // Counted on the time the maker really waited: a machine that runs it late makes it turn
     // fewer times, never more.
     let waited = at.saturating_duration_since(started);
-    let most = u32::try_from(waited.as_micros() / slice.as_micros().max(1))
-        .unwrap_or(u32::MAX)
+    let most = t3dd_base::saturated_u32_of_u128(waited.as_micros() / slice.as_micros().max(1))
         .saturating_add(2);
     assert!(
         turns <= most,
@@ -1408,9 +1404,7 @@ fn a_heap_retire_never_waits_for_a_placement() {
         panic!("the object is a heap");
     };
     // A placement in progress, held in the lock of the placer by this thread.
-    let placing = creator
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let placing = creator.locked();
     let (said, heard) = std::sync::mpsc::channel();
     let released = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -1466,7 +1460,7 @@ fn a_placement_into_a_full_table_names_its_kind() {
         Some(GpuError::TableFull {
             table: "buffers",
             capacity: buffers,
-            setting: "gpu.objects.max_buffers",
+            setting: GpuHandleSettings::MAX_BUFFERS_NAME,
         })
     );
 }
@@ -1609,7 +1603,7 @@ fn refusals_say_what_only_their_caller_knows() {
         Some(GpuError::TableFull {
             table: "textures",
             capacity: textures,
-            setting: "gpu.objects.max_textures",
+            setting: GpuHandleSettings::MAX_TEXTURES_NAME,
         })
     );
 }
@@ -1646,7 +1640,7 @@ fn a_refusal_without_its_caller_names_no_value() {
         GpuError::TableFull {
             table: "command pools of a native queue",
             capacity: metal.pools_per_queue.get(),
-            setting: "gpu.pools.max_per_queue",
+            setting: GpuPoolSettings::MAX_PER_QUEUE_NAME,
         }
     );
     assert_eq!(

@@ -6,7 +6,9 @@
 mod window;
 
 #[cfg(test)]
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+#[cfg(test)]
+use t3dd_base::sync::MutexThroughPoison;
 
 #[cfg(test)]
 use crate::reference::{ALL_LINKS, simulated_adapter, simulated_profile};
@@ -63,12 +65,12 @@ impl<T> OnceStep<T> {
 
     /// Sets `step`, for the next `run`.
     pub(crate) fn set(&self, step: Step<T>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(step);
+        *self.0.locked() = Some(step);
     }
 
     /// Runs the step set on `on`, once, outside the lock: a step may call what runs it.
     pub(crate) fn run(&self, on: &T) {
-        let step = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let step = self.0.locked().take();
         if let Some(step) = step {
             step(on);
         }

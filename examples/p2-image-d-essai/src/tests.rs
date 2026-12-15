@@ -3,6 +3,7 @@
 
 use super::*;
 use p2_image_d_essai::{Corner, cleared_part};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TestFolder;
 use t3dd_engine::test_support::launch_arguments;
 
@@ -11,9 +12,7 @@ static ONE_ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The turn of a test that starts the engine; a test that panicked holding it leaves it usable.
 fn engine_turn() -> std::sync::MutexGuard<'static, ()> {
-    ONE_ENGINE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    ONE_ENGINE.locked()
 }
 
 /// Fixed (structure): a test pattern small enough to run fast, its two sides apart, and of more

@@ -37,21 +37,22 @@ mod trial;
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::FrameBuffer;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
 use t3dd_frame::clock::RealAnchor;
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{FrameSettings, OutputBoard, WakeHandle};
 use t3dd_frame::publish::{
-    ChannelDecls, CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction,
-    SlotSettings, TransformRecord, copy_saturation_threads, flags,
+    CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction, SlotSettings,
+    TransformRecord, copy_saturation_threads, flags,
 };
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::settings::{
     COPY_SATURATION_FACT, FrameCadenceSettings, FramePublishProbeSettings, FramePublishSettings,
-    PUBLISH_SETS, publish_threads,
+    OutputBoardSettings, PUBLISH_SETS, publish_threads,
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
@@ -63,7 +64,7 @@ use t3dd_tasks::ExclusiveOutcome;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
 use l2_common::settings::{TrialOutput, TrialSettings, TrialTrack};
-use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
+use l2_common::{MS, Rig, TestStage, graph_of, within};
 use l4_common::account;
 use t3dd_base::TrackId;
 
@@ -247,9 +248,25 @@ fn display_sets_are_switches_of_the_world() {
 #[test]
 fn a_channel_reads_each_step_apart() {
     let account = account();
-    let mut decls = ChannelDecls::new();
-    let (Ok(lights), Ok(bones)) = (decls.declare::<u32>(account), decls.declare::<u64>(account))
-    else {
+    let board = OutputBoard::new(
+        WakeHandle::of_current_thread(),
+        t3dd_base::MonotonicClock::start(),
+        0,
+        &OutputBoardSettings::default(),
+    );
+    let channels = board.channels();
+    let (Ok(lights), Ok(bones)) = (
+        channels.declare::<u32>(
+            name_key("lights"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
+        channels.declare::<u64>(
+            name_key("bones"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
+    ) else {
         panic!("two channels");
     };
     let mut slot = FrameSlot::new(TrackId::MAIN, 4);
@@ -274,8 +291,16 @@ fn a_channel_reads_each_step_apart() {
         .steps()
         .map(|step| {
             (
-                channels.of_step(lights, step.rank).to_vec(),
-                channels.of_step(bones, step.rank).to_vec(),
+                channels
+                    .of_step(lights, step.rank)
+                    .values()
+                    .copied()
+                    .collect(),
+                channels
+                    .of_step(bones, step.rank)
+                    .values()
+                    .copied()
+                    .collect(),
             )
         })
         .collect();
@@ -283,14 +308,20 @@ fn a_channel_reads_each_step_apart() {
         by_step,
         [(vec![1, 2], vec![]), (vec![], vec![]), (vec![3], vec![9])]
     );
-    assert_eq!(channels.lane(lights), [1, 2, 3]);
+    assert!(channels.lane(lights).values().copied().eq([1, 2, 3]));
     // Started again, nothing of the former steps is read; the lanes keep their capacity.
     slot.restart(TickIndex(3));
     let alloc = allocation_counter::measure(|| {
         for round in 0..1_000_u32 {
             write(&mut slot, &[round]);
             assert!(slot.close_tick(l4_common::step_clock(3, STEP_NS)).is_ok());
-            assert_eq!(slot.publication().channels().of_step(lights, 0), [round]);
+            assert!(
+                slot.publication()
+                    .channels()
+                    .of_step(lights, 0)
+                    .values()
+                    .eq([round].iter())
+            );
             slot.restart(TickIndex(3));
         }
     });
@@ -389,17 +420,17 @@ fn publish_threads_default_read_at_start() {
     // The saturation measured: it bounds the threads.
     let measured = FactSet::new()
         .with(COPY_SATURATION_FACT, FactValue::Unsigned(5))
-        .with("cpu.levels", levels(8, 8));
+        .with(t3dd_settings::fact_names::CPU_LEVELS, levels(8, 8));
     assert_eq!(derived(&measured), SettingValue::Unsigned(5));
     // Absent, until it is measured: the units of the fastest level.
-    let unmeasured = FactSet::new().with("cpu.levels", levels(8, 8));
+    let unmeasured = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(8, 8));
     assert_eq!(derived(&unmeasured), SettingValue::Unsigned(8));
     // The process may use none of the fastest cores (an affinity, a quota): the next level
     // in use bounds the threads, never the one it may not use.
-    let kept_off = FactSet::new().with("cpu.levels", levels(0, 8));
+    let kept_off = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(0, 8));
     assert_eq!(derived(&kept_off), SettingValue::Unsigned(4));
     // Fewer units permitted than the level has: those permitted.
-    let quota = FactSet::new().with("cpu.levels", levels(3, 8));
+    let quota = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(3, 8));
     assert_eq!(derived(&quota), SettingValue::Unsigned(3));
     // Both bounded by the frame workers, never all of them by principle when the bound is
     // lower; at least one on a machine that says nothing.
@@ -474,7 +505,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
                         .iter()
                         .map(|lane| (lane.as_ptr().addr(), lane.len()))
                         .collect();
-                    locked(&log).push(StepSeen {
+                    log.locked().push(StepSeen {
                         tick: step.clock.tick.0,
                         real: step.real,
                         lanes,
@@ -491,7 +522,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     for ms in 0..VIEW_MS {
         rig.settle(start.saturating_add(NanoDuration(ms * MS)));
     }
-    seen.iter().map(|log| locked(log).clone()).collect()
+    seen.iter().map(|log| log.locked().clone()).collect()
 }
 
 #[test]

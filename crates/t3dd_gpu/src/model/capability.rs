@@ -9,6 +9,8 @@ use crate::model::identity::{ApiFamily, GpuAdapterInfo, GpuApiLevel};
 use crate::model::path::{
     BlockReason, LinkSet, PathForce, PathId, PathState, RowInput, Technique, link_rank,
 };
+use crate::pipeline::desc::NeedsPaths;
+use crate::pipeline::key::DynamicStates;
 use crate::settings::base::{MetalApi, VulkanBinding};
 
 /// The limits an adapter gives, read and never written: imposed by the hardware.
@@ -44,27 +46,26 @@ pub struct GpuLimits {
     /// bytes from a row to the next are a common multiple of it and of the texel (1 under Metal and
     /// Vulkan; 256 under Direct3D 12 without unrestricted pitches and under WebGPU).
     pub copy_row_pitch_align_bytes: u32,
+    /// The targets of color a pass of the device writes at once, as the API reads them (Metal 8,
+    /// Direct3D 12 8, Vulkan `maxColorAttachments`); a pipeline is compared with it brought to
+    /// `TARGET_SHAPE_COLORS` at most (`docs/design/gpu.md` amendment 67 line 2 (b)).
+    pub color_targets: u32,
+    /// The states of a pipeline the device sets at each draw rather than in its pipeline, which
+    /// the key of a pipeline folds (amendment 67 line 2 (c)): only those the API carries **and**
+    /// the realization sets from the tapes it encodes; none while no command of a tape sets one.
+    pub dynamic_states: DynamicStates,
 }
 
-/// A limit of bytes as a step, at least 1.
+/// A limit of bytes as a step: a limit of zero counts as one, the one writing of that rule.
+#[inline]
+pub(crate) const fn step_of_limit(limit: u32) -> u32 {
+    if limit == 0 { 1 } else { limit }
+}
+
+/// A limit of bytes as a step of 64 bits, at least 1 ([`step_of_limit`]).
+#[inline]
 pub(crate) const fn widen_limit(limit: u32) -> u64 {
-    if limit == 0 { 1 } else { limit as u64 }
-}
-
-/// The least common multiple of `a` and `b`, both at least 1, by Euclid's algorithm: no power of
-/// two is assumed.
-pub(crate) const fn least_common_multiple(a: u64, b: u64) -> u64 {
-    let (mut x, mut y) = (a, b);
-    while y != 0 {
-        let rest = x % y;
-        x = y;
-        y = rest;
-    }
-    // `x` is 0 only when both are: their multiple is then 0 too.
-    match a.checked_div(x) {
-        Some(part) => part * b,
-        None => 0,
-    }
+    step_of_limit(limit) as u64
 }
 
 /// The memory of an adapter, read at the listing.
@@ -129,6 +130,10 @@ pub struct GpuCapabilities {
     paths: [PathState; Technique::COUNT],
     /// The highest level of driving by the GPU in use, from `paths`.
     indirect_level: u8,
+    /// The paths turned on at the opening, and those carried turned on or not: read once, at the
+    /// opening, what each creation of a pipeline compares the needs of its artifacts with
+    /// (`missing_needs`, constat M2 of the conformity of `gpu-L6`).
+    pub(crate) needs_paths: NeedsPaths,
 }
 
 impl GpuCapabilities {
@@ -212,7 +217,9 @@ impl GpuCapabilities {
             api,
             paths,
             indirect_level,
-        })
+            needs_paths: NeedsPaths::default(),
+        }
+        .with_needs_paths())
     }
 
     /// The generation the device speaks: the value of the fact `gpu.api`.

@@ -659,10 +659,10 @@ fn decide(run: &Run<'_>, step: &mut StepWork, compiled: u32) -> Result<bool, Ecs
     let placement = run.cells.stores.borrow_store(run.keys.placement)?;
     let layouts = run.cells.stores.read_layouts()?;
     plan_alone(run, step, &placement, &layouts)?;
-    step.lone_blocks = t3dd_base::noise::saturated_u32(step.lone.len());
+    step.lone_blocks = t3dd_base::saturated_u32(step.lone.len());
     step.form = None;
     step.deepest = table.depth();
-    let attached = t3dd_base::noise::saturated_u32(table.node_count());
+    let attached = t3dd_base::saturated_u32(table.node_count());
     let mut marked = 0_u64;
     if attached > 0 && !trees_wait {
         let rules = &table.rules;
@@ -747,7 +747,7 @@ fn plan_trees_of_pass(run: &Run<'_>, step: &mut StepWork, pass: u32) -> Result<u
                     },
                 )?;
             }
-            Ok(t3dd_base::noise::saturated_u32(depth_chunks.len()))
+            Ok(t3dd_base::saturated_u32(depth_chunks.len()))
         }
     }
 }
@@ -877,7 +877,7 @@ fn mark_dirty(
     let StepWork { dirty, nodes, .. } = step;
     dirty.clear();
     if every {
-        let all = t3dd_base::noise::saturated_u32(table.node_count());
+        let all = t3dd_base::saturated_u32(table.node_count());
         if f64::from(all) <= limit {
             mark_roots(table, dirty);
         }
@@ -1819,7 +1819,7 @@ impl Propagation<'_> {
     phase = "react",
     predicted,
     derived,
-    passes = "ecs.spatial.depth_passes"
+    passes = crate::settings::EcsSpatialSettings::DEPTH_PASSES_NAME
 )]
 pub fn propagate(
     propagation: Propagation<'_>,

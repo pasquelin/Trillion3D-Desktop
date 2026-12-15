@@ -42,3 +42,12 @@ impl NameSettingsValues {
         }
     }
 }
+
+/// The names of the settings this crate names, which the facade declares (this crate lies
+/// below the settings): its refusals and those of the crates above it that do not see the
+/// facade cite them. The facade checks at compile time that each of its declarations holds
+/// the same name, so that a reader here or above takes this constant, never a copy.
+pub mod names {
+    /// `name.max_bytes`.
+    pub const NAME_MAX_BYTES: &str = "name.max_bytes";
+}

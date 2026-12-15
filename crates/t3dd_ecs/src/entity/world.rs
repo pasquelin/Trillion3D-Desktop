@@ -209,6 +209,10 @@ pub(crate) struct WorldCells {
     /// The bytes the nodes of the step `trim` gave back, summed by their shares, since the
     /// world last read them (`World::take_trimmed_by_nodes`).
     pub(crate) trimmed_by_nodes: AtomicU64,
+    /// The trims of the world that succeeded (`World::trim`), counted: a parameter that holds
+    /// room of its own gives it back at the first plan that sees the count move
+    /// (`StorageShare::trims`).
+    pub(crate) trims: AtomicU64,
     /// "A trim is asked" (`World::set_trim_requested`): set by the exclusive node before the
     /// nodes of the step `trim`, let down by the one after; the plan of each of them reads it
     /// first, and without it walks nothing.
@@ -539,15 +543,23 @@ impl World {
         let origin = if rules.chunk_target_bytes.is_none() {
             "the rule on the fallback"
         } else {
-            "the size ecs.chunk.target_bytes gives"
+            t3dd_base::joined_text!(
+                "the size ",
+                crate::settings::EcsChunkSettings::TARGET_BYTES_NAME,
+                " gives"
+            )
         };
         rules.check()?;
         let rules = *rules;
         if !rules.chunk_rule_read_the_cache() {
             t3dd_journal::journal!(
                 warn,
-                "ecs",
-                "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, {}; the rule takes {} bytes for the cache (ecs.chunk.unread_l1d_bytes)",
+                crate::CHANNEL,
+                t3dd_base::joined_text!(
+                    "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, {}; the rule takes {} bytes for the cache (",
+                    crate::settings::EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
+                    ")"
+                ),
                 rules.chunk_target(),
                 origin,
                 rules.chunk_unread_l1d_bytes
@@ -625,6 +637,7 @@ impl World {
             settings: AtomicRefCell::new(SettingsCopies::default()),
             settings_version: AtomicU64::new(0),
             trimmed_by_nodes: AtomicU64::new(0),
+            trims: AtomicU64::new(0),
             trim_requested: AtomicBool::new(false),
         };
         let mut world = Self {
@@ -1765,7 +1778,8 @@ impl World {
     /// the spare room of the index, and the room of what the world keeps between two calls.
     /// Where memory never returns to the system (`memory.returns_to_system` false), the
     /// reserve is kept and only what passes the memory budget is given back, never the room
-    /// kept between two calls: giving more would return nothing.
+    /// kept between two calls: giving more would return nothing. Each trim that succeeds moves
+    /// the count of the trims (`trims`); one that fails does not.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
         let facts = self.rules.facts;
         let resident = self.resident_bytes();
@@ -1823,7 +1837,15 @@ impl World {
         if log_given_back > 0 {
             report.record(LOG_ACCOUNT, log_given_back);
         }
+        // A trim that succeeded counts, whatever it gave back: the parameters that hold room of
+        // their own give theirs back at their next plan (`StorageShare::trims`).
+        self.cells.trims.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+
+    /// The trims of the world that succeeded so far (`trim`): one word, as `StorageShare::trims`.
+    pub fn trims(&self) -> u64 {
+        self.cells.trims.load(Ordering::Acquire)
     }
 
     /// Gives back the room of what the world keeps between two calls (the lists of a
@@ -2036,7 +2058,7 @@ impl World {
             world: cells.id,
             entities: entities.live(),
             reserved: entities.reserved(),
-            archetypes: t3dd_base::noise::saturated_u32(archetypes.len()),
+            archetypes: t3dd_base::saturated_u32(archetypes.len()),
             chunks,
             resident_bytes: self.resident_bytes(),
             chunk_target_bytes: archetypes.chunk_target(),
@@ -3625,7 +3647,7 @@ impl World {
         if shares > 0 || Arc::get_mut(&mut self.cells).is_none() {
             // Every holder of the storage but the world is a share: the count says them.
             let held = Arc::strong_count(&self.cells).saturating_sub(1);
-            let shares = shares.max(t3dd_base::noise::saturated_u32(held));
+            let shares = shares.max(t3dd_base::saturated_u32(held));
             return Err(refused(RekeyRefusal::SharesAlive { shares }));
         }
         if self.apply.planned || self.cells.deferred.pending() {
@@ -3657,7 +3679,7 @@ impl World {
             live_keyed,
             apply_room,
         } = made;
-        let archetype_count = t3dd_base::noise::saturated_u32(archetypes.len());
+        let archetype_count = t3dd_base::saturated_u32(archetypes.len());
         cells.stores.take_rekeyed(stores, &map);
         map.take_components(&mut cells.keyed, keyed);
         map.take_components(&mut cells.pairs, pairs);
@@ -3970,6 +3992,13 @@ impl StorageShare {
             versions: &self.cells.run_versions,
             guard: self.cells.stores.borrow_store(key)?,
         })
+    }
+
+    /// The trims of the world that succeeded so far (`World::trim`): one word, read by a
+    /// parameter at its plan to give back the room it holds at the first plan that sees it
+    /// move.
+    pub fn trims(&self) -> u64 {
+        self.cells.trims.load(Ordering::Acquire)
     }
 
     /// Where the rows of each archetype are, read once by a task: its chunks, its groups, its

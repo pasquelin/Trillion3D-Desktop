@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use t3dd_base::test_support::Outcome;
 
-use t3dd_base::test_support::rust_files;
+use t3dd_base::test_support::{is_comment_line, rust_files, without_line_comment};
 
 /// The one public type of `src/storage`.
 const PUBLIC_STORAGE_TYPE: &str = "BlockIndex";
@@ -29,37 +29,13 @@ fn code_lines(text: &str) -> Vec<&str> {
         {
             break;
         }
-        if trimmed.starts_with("//") {
+        if is_comment_line(line) {
             continue;
         }
         // A comment at the end of a line is left out too, never a `//` inside a string.
-        lines.push(without_comment(line));
+        lines.push(without_line_comment(line));
     }
     lines
-}
-
-/// `line` without its comment: what comes from a `//` outside a string.
-fn without_comment(line: &str) -> &str {
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut previous = ' ';
-    for (at, c) in line.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
-            }
-        } else if c == '"' {
-            in_string = true;
-        } else if c == '/' && previous == '/' {
-            return line.get(..at - 1).unwrap_or(line);
-        }
-        previous = c;
-    }
-    line
 }
 
 /// The words of a piece of code.

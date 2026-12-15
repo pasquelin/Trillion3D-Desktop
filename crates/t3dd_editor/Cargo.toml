@@ -101,6 +101,8 @@ t3dd_module = { path = "../t3dd_module" }
 t3dd_gpu = { path = "../t3dd_gpu" }
 t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
+# The sets of settings of the render graph, which the window of settings shows (engine_settings.rs).
+t3dd_render_graph = { path = "../t3dd_render_graph" }
 # The settings of the presentation (`present.*`), shown on the page of the rendering.
 t3dd_present = { path = "../t3dd_present" }
 t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
@@ -121,6 +123,9 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 png = { workspace = true }
 
 [dev-dependencies]
+# For the tests only: the settings `project.*` of the tools of a project, which no host links,
+# pinned with every other public name of the engine (`engine_settings/declared_names_tests.rs`).
+t3dd_project_settings = { path = "../t3dd_project_settings" }
 # For the tests only: the wait for a fact of the test kit, bounded (`test_support::until_within`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already

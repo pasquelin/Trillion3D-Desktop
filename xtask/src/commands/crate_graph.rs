@@ -10,7 +10,7 @@ use crate::crate_graph::{Report, Settings, Violation, verify_at};
 #[reflect(name = "dev.crate_graph_violation", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ViolationEntry {
-    /// Its stable identifier (`docs/manual/workspace-tools.md`).
+    /// Its stable identifier (`docs/help/en/tools/workspace-tools.md`).
     #[reflect(trusted)]
     pub kind: String,
     /// What is wrong, for a person.
@@ -47,7 +47,7 @@ pub struct CrateGraphReport {
 impl CrateGraphReport {
     /// The report of `report`.
     fn of(report: Report) -> Self {
-        let count = super::saturated::<usize>;
+        let count = t3dd_base::saturated_u32;
         Self {
             members: count(report.members),
             engine_crates: count(report.engine_crates),

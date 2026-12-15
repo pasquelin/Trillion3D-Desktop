@@ -80,8 +80,7 @@ fn read(source: &str) -> String {
     }
     body.push_str(rest);
     body.lines()
-        .map(str::trim_start)
-        .filter(|line| !line.starts_with("//"))
+        .filter(|line| !t3dd_base::test_support::is_comment_line(line))
         .flat_map(|line| line.chars().filter(|one| !one.is_whitespace()))
         .collect()
 }

@@ -12,6 +12,10 @@ use t3dd_reflect::{FieldDesc, FieldFlags, TypeDesc, TypeKind};
 /// of naming checked by test; changing it is an amendment of the design.
 pub use t3dd_base::NAME_MAX_BYTES;
 
+/// Whether two texts are the same, byte for byte, in a constant: a set checks with it, at
+/// compile time, that a topic named by the path of its constant meets no other topic of the set.
+pub use t3dd_base::same_text;
+
 /// Fixed (format): the longest `summary` of a command, in characters: a contract of the
 /// catalogue (the compact index and the first call of the `search` mode depend on it).
 pub const SUMMARY_MAX_CHARS: usize = 100;
@@ -19,8 +23,9 @@ pub const SUMMARY_MAX_CHARS: usize = 100;
 /// Fixed (format): the most segments of a name: a domain, at most two subdomains, the verb.
 pub const NAME_MAX_SEGMENTS: usize = 4;
 
-/// Fixed (format): the fewest segments of a name: a domain, then a verb or an event.
-pub const NAME_MIN_SEGMENTS: usize = 2;
+/// The fewest segments of a name: a domain, then a verb or an event; the foundation's, for every
+/// dotted name of the engine.
+pub const NAME_MIN_SEGMENTS: usize = t3dd_base::DOTTED_NAME_MIN_SEGMENTS;
 
 /// The closed list of verbs, each with one meaning. It grows only by amendment.
 pub const VERBS: &[&str] = &[
@@ -140,6 +145,13 @@ pub const ARG_OPTION: &str = "--arg";
 /// A flag, without a value.
 pub const DRY_RUN_OPTION: &str = "--dry-run";
 
+/// Fixed (format): the name of the tool that drives a host from outside, written once: its
+/// program on the search path (`t3dd_cli`, which names its binary so in its manifest), the name
+/// it gives itself when it greets a host, the name its server of MCP gives of itself and the key
+/// of that server in the configuration of a client, the program and the provider a manual of
+/// UTCP names. Each of those surfaces takes it from here.
+pub const TOOL_NAME: &str = "t3dd";
+
 /// Fixed (structure): the pairs of fields an event of the tooling carries to say its progress,
 /// each a rank counted from 1 (a step ended) and the number of them: the ratio of a progress
 /// is the rank over the number.
@@ -149,6 +161,21 @@ pub const PROGRESS_PAIRS: &[(&str, &str)] = &[
     ("project", "projects"),
     ("point", "points"),
 ];
+
+/// Fixed (format): the module `net`, owner of the reserved domain of its name, not yet
+/// declared: the facade takes this constant for the module the roles played with others need,
+/// so that the name is written once.
+pub const NET_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("net");
+
+/// Fixed (format): the module `input`, owner of the reserved domain of its name, which this
+/// crate does not see: the module takes this constant as its name (`t3dd_input::MODULE_NAME`),
+/// so that the name is written once.
+pub const INPUT_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("input");
+
+/// Fixed (format): the module `editor`, owner of the reserved domain of its name, which this
+/// crate does not see: the editor takes this constant as the module of its commands, so that
+/// the name is written once.
+pub const EDITOR_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("editor");
 
 /// The reserved domains and the module each belongs to, word for word and in the order of
 /// the modules of docs/design/core.md §3.2. A reserved domain is taken by its module only.
@@ -164,13 +191,13 @@ pub const RESERVED_DOMAINS: &[(&str, &str)] = &[
     ("replay", "debug"),
     ("console", "console"),
     ("render", "render"),
-    ("net", "net"),
+    (NET_MODULE.0, NET_MODULE.0),
     ("ui", "ui"),
     ("effects", "effects"),
-    ("input", "input"),
+    (INPUT_MODULE.0, INPUT_MODULE.0),
     ("water", "water"),
     ("traffic", "traffic"),
-    ("editor", "editor"),
+    (EDITOR_MODULE.0, EDITOR_MODULE.0),
 ];
 
 /// The subdomains of the foundation's domain `world` ceded to the module `world` (DEC-218):
@@ -332,30 +359,55 @@ pub fn check_command_name(name: &str) -> Result<(), NameFault> {
 }
 
 /// Checks the name of a topic: `domain[.subdomain].event`, the event a past participle or a
-/// noun (not checked: no closed list of them).
-pub fn check_topic_name(name: &str) -> Result<(), NameFault> {
+/// noun (not checked: no closed list of them). A constant function: a set checks with it, at
+/// compile time, a topic named by the path of its constant.
+pub const fn check_topic_name(name: &str) -> Result<(), NameFault> {
     check_segments(name)
 }
 
 /// Checks the length and the segments of a dotted name.
-fn check_segments(name: &str) -> Result<(), NameFault> {
+const fn check_segments(name: &str) -> Result<(), NameFault> {
     if name.len() > NAME_MAX_BYTES {
         return Err(NameFault::TooLong);
     }
-    let count = name.split('.').count();
-    if !(NAME_MIN_SEGMENTS..=NAME_MAX_SEGMENTS).contains(&count) {
+    let count = segment_count(name);
+    if count < NAME_MIN_SEGMENTS || count > NAME_MAX_SEGMENTS {
         return Err(NameFault::Segments);
     }
-    if name.split('.').all(t3dd_base::is_name_segment) {
+    // Each segment `[a-z][a-z0-9_]*`: the foundation's grammar of a dotted name.
+    if t3dd_base::is_dotted_name(name) {
         Ok(())
     } else {
         Err(NameFault::Segment)
     }
 }
 
-/// The domain of a name: its first segment.
-pub fn domain_of(name: &str) -> &str {
-    name.split_once('.').map_or(name, |(domain, _)| domain)
+/// The segments of a dotted name: its dots, plus one.
+const fn segment_count(name: &str) -> usize {
+    let bytes = name.as_bytes();
+    let mut count = 1;
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'.' {
+            count += 1;
+        }
+        at += 1;
+    }
+    count
+}
+
+/// The domain of a name: its first segment. A constant function: a list of domains written in a
+/// constant takes the domain of a declared name from it, never writes it a second time.
+pub const fn domain_of(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'.' {
+            return name.split_at(at).0;
+        }
+        at += 1;
+    }
+    name
 }
 
 /// The module a reserved domain belongs to.

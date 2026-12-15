@@ -12,8 +12,10 @@ mod l3_common;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use l3_common::{
     Harness, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues, one_level,
@@ -58,7 +60,7 @@ fn rearm(track_back: &mut Track, until: u64) {
 
 #[test]
 fn a_graph_in_steady_state_allocates_nothing() {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = TURN.locked();
     let allocated = within(|| {
         let mut harness = Harness::new(&config(3), &one_level(4));
         let output = Arc::new(BlockOutput::with_capacity(BLOCKS, || 0.0_f64));
@@ -191,7 +193,7 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
 
 #[test]
 fn burst_rearms_and_never_overlaps() {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = TURN.locked();
     let (allocated, played, expected) = within(|| {
         let mut harness = Harness::new(&config(3), &one_level(4));
         let step = harness.install(graph(2, NodeOrigin::Template));
@@ -287,7 +289,7 @@ const FRAME: u32 = 3;
 
 #[test]
 fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = TURN.locked();
     let (allocated, met) = within(|| {
         // The participants of a frame: the workers of frame and the test thread; the worker of
         // service never takes a part.
@@ -356,7 +358,7 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
 
 #[test]
 fn every_queue_full_during_a_run_allocates_nothing() {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = TURN.locked();
     let allocated = within(|| {
         let mut harness =
             Harness::with_provider(&small_queues(0), &one_level(1), Box::new(NoThreads));
@@ -460,7 +462,7 @@ const FAULTS_IN_A_ROW: usize = 50;
 
 #[test]
 fn faults_after_the_first_of_a_code_allocate_nothing() {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = TURN.locked();
     let allocated = within(|| {
         let mut harness = Harness::new(&config(3), &one_level(4));
         let slot = harness.install(GraphSpec::new(

@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 
 use t3dd_reflect::Reflected;
 
-pub use t3dd_base::is_name_segment;
+pub use t3dd_base::{is_dotted_name, is_name_segment};
 pub use t3dd_profiling::cpu_zone;
 
 use crate::registry::decl::ComponentDecl;
