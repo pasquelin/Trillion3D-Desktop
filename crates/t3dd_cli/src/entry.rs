@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
@@ -147,6 +147,31 @@ pub(crate) fn private_folder_words(taken: &[String], here: &Path) -> Vec<String>
         }
     }
     chosen
+}
+
+/// Fixed (format): the name of the thread that closes the transports of the providers as the tool
+/// stops.
+const CLOSE_THREAD: &str = "t3dd-cli-close";
+
+/// Closes the transports of the providers of `registry` and waits for the end of the tree of each
+/// call (`Registry::close_providers`), within `left`: on a thread of its own, whose end is awaited
+/// no longer than that; a thread the system refuses closes them on this one.
+fn close_providers_within(registry: Arc<Registry>, left: Duration) {
+    let (closing, closed) = mpsc::channel::<()>();
+    let held = Arc::clone(&registry);
+    let spawned = std::thread::Builder::new()
+        .name(CLOSE_THREAD.to_owned())
+        .spawn(move || {
+            held.close_providers();
+            drop(closing);
+        });
+    match spawned {
+        // Nothing is ever sent: the wait ends when the thread lets its end of the channel go.
+        Ok(_thread) => {
+            let _ended = closed.recv_timeout(left);
+        }
+        Err(_) => registry.close_providers(),
+    }
 }
 
 /// Fixed (structure): the entry point that keeps the tool alive as a server.
@@ -424,19 +449,22 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             let began = Instant::now();
             let (wait, closed) = CONTEXT.get().map_or_else(Default::default, |context| {
                 context.stop();
-                // The transports of the providers closed here, and the tree of each call stopped
-                // and reaped, whatever still holds the registry: a call of HTTP that outlives
+                let wait = context.cli.locked().call_timeout();
+                // The transports of the providers closed, and the tree of each call stopped and
+                // reaped, whatever still holds the registry: a call of HTTP that outlives
                 // `cli.call_timeout_ms` keeps it on a thread of blocking (`commandes.md`
-                // amendment 105).
-                let registry = context.registry.upgrade();
-                if let Some(registry) = &registry {
-                    registry.close_providers();
-                }
-                (context.cli.locked().call_timeout(), registry.is_some())
+                // amendment 105). Within the same wait: the close runs on a thread of its own,
+                // which a transport waiting for the end of a stream (Windows) may hold longer.
+                let closed = context.registry.upgrade().map(|registry| {
+                    close_providers_within(registry, wait.saturating_sub(began.elapsed()));
+                });
+                (wait, closed.is_some())
             });
-            let (status, _waited) =
-                told.1
-                    .wait_timeout_while_locked(told.0.locked(), wait, |status| status.is_none());
+            let (status, _waited) = told.1.wait_timeout_while_locked(
+                told.0.locked(),
+                wait.saturating_sub(began.elapsed()),
+                |status| status.is_none(),
+            );
             // The registry gone already: its last hold, maybe on another thread than the server's,
             // closes the transports as it drops them, the tree of each call stopped and reaped
             // first. Awaited within what is left of the same wait; nothing is ever sent, the wait
