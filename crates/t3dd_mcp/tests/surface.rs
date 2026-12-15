@@ -4963,7 +4963,7 @@ fn a_new_list_is_told_on_the_stream_that_asked_it() -> Outcome {
 #[test]
 fn the_manual_table_matches_the_declarations() -> Outcome {
     use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
-    let manual = include_str!("../../../docs/manual/mcp.md");
+    let manual = include_str!("../../../docs/help/en/commands-and-automation/mcp.md");
     let defaults = McpSettings::default();
     let set = defaults.decl();
     // The settings of the table: those of the events and of their subscriptions.
