@@ -92,7 +92,8 @@ pub struct GpuDevice {
     /// The handle that asks the conductor for an image, taken by the module from the board of
     /// the outputs once per device: a service point that made a resource ready asks one.
     image_requests: OnceLock<ImageRequestHandle>,
-    /// Its pipelines: dropped before the realization, its cache written as they drop.
+    /// Its pipelines: closed first of all by the end of the device (`impl Drop for GpuDevice`),
+    /// before any of its parts drops, the creation running ended and the cache written.
     pub(crate) pipelines: Pipelines,
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.

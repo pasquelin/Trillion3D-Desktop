@@ -34,9 +34,9 @@ pub(crate) const KEEP_IDENTITIES_HIGHEST: u32 = 64;
 pub(crate) const CACHE_BYTES_LOWEST: u64 = 1 << 20;
 /// Setting bound (gpu.pipeline_cache.max_bytes): `standard:` 16 GiB, the design's highest bound.
 pub(crate) const CACHE_BYTES_HIGHEST: u64 = 16 << 30;
-/// Setting bound (gpu.pipeline_cache.orphan_age_s): `reasoning:` a minute, past any writing of a
-/// cache in progress.
-pub(crate) const ORPHAN_AGE_S_LOWEST: u32 = 60;
+/// Setting bound (gpu.pipeline_cache.orphan_age_s): `reasoning:` ten minutes, past a slow writing
+/// of a cache of several GiB in progress.
+pub(crate) const ORPHAN_AGE_S_LOWEST: u32 = 600;
 /// Setting bound (gpu.pipeline_cache.orphan_age_s): `reasoning:` a week, past which a temporary is
 /// an orphan whatever the machine.
 pub(crate) const ORPHAN_AGE_S_HIGHEST: u32 = 604_800;
@@ -297,7 +297,7 @@ impl PipelineOptions {
 }
 
 /// Carries to the open `device` what `values` changed of `gpu.pipeline_cache.*`: the identities
-/// kept and the largest cache, read at its next writing. Off the frame, at node S3.
+/// kept, the largest cache and the age of an orphan temporary, read at its next writing. Off the frame, at node S3.
 pub(crate) fn carry_pipeline_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
     if let Some(cache) = value_as::<GpuPipelineCacheSettings>(values) {
         device.set_pipeline_cache_settings(cache);

@@ -201,6 +201,15 @@ impl Creation {
     }
 }
 
+/// A work counted in a call of the driver (`PipelineShared::calling`) while it lives.
+struct CallingGuard<'a>(&'a AtomicU32);
+
+impl Drop for CallingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Who posts the works that create.
 enum Poster {
     /// No module: every creation is refused, said by its state.
@@ -255,7 +264,8 @@ pub(crate) struct PipelineShared {
     works: u32,
     /// Who posts them.
     poster: Mutex<Poster>,
-    /// A post of a work was refused since the last end of a loading, said once.
+    /// A post of a work was refused since the last post that succeeded or the last end of a work
+    /// (or of a loading), said once.
     refusal_said: AtomicBool,
     /// The device closed: no creation runs any more, and every one asked is refused.
     closed: AtomicBool,
@@ -391,13 +401,13 @@ impl CreationWork {
             return BackgroundStep::Done;
         };
         if cancelled {
-            self.leave(true);
+            self.leave(Leaving::Cancelled);
             return BackgroundStep::Done;
         }
         match shared.run_one(&mut self.running) {
             CreationStep::Ran => BackgroundStep::Continue,
             CreationStep::Held => {
-                self.leave(false);
+                self.leave(Leaving::Held);
                 BackgroundStep::Done
             }
             CreationStep::Empty => {
@@ -415,11 +425,14 @@ impl CreationWork {
         }
     }
 
-    /// Gives its place back, once, ending `Failed` the creation a panic stopped; the last work
-    /// that leaves on a cancel refuses the creations still asked: none would be made.
-    fn leave(&mut self, cancelled: bool) {
+    /// Gives its place back, once, for `why`: on a panic, ending `Failed` the creation it
+    /// stopped; the last work that leaves on a cancel refuses the creations still asked, none
+    /// would be made.
+    fn leave(&mut self, why: Leaving) {
         if let Some(shared) = self.shared.take() {
-            if let Some(id) = self.running.take() {
+            if let Some(id) = self.running.take()
+                && why == Leaving::Panicked
+            {
                 shared.finish(
                     id,
                     Err(GpuError::NativeRefused {
@@ -428,11 +441,23 @@ impl CreationWork {
                     None,
                 );
             }
-            if shared.leave() == 0 && cancelled {
+            if shared.leave() == 0 && why == Leaving::Cancelled {
                 shared.fail_waiting();
             }
         }
     }
+}
+
+/// Why a work that creates leaves without its `Done`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Leaving {
+    /// The cache is being written, or the device closed: the creations wait for the works posted
+    /// again.
+    Held,
+    /// Cancelled, before or between its steps.
+    Cancelled,
+    /// A step panicked: the creation it ran is failed.
+    Panicked,
 }
 
 impl BackgroundWork for CreationWork {
@@ -446,13 +471,17 @@ impl BackgroundWork for CreationWork {
 }
 
 impl Drop for CreationWork {
-    /// A work dropped without its `Done` gives its place back here: cancelled before or between
-    /// its steps (no creation running), it is a cancel; dropped with a creation running, its step
-    /// panicked, and the module posts the works again at node S3, where every end of a work comes
-    /// back.
+    /// A work dropped without its `Done` gives its place back here: dropped as a step panics (the
+    /// thread unwinds), it is a panic; otherwise its work was cancelled before or between its
+    /// steps, or refused at its post. The module posts the works again at node S3, where every end
+    /// of a work comes back.
     fn drop(&mut self) {
-        let cancelled = self.running.is_none();
-        self.leave(cancelled);
+        let why = if std::thread::panicking() {
+            Leaving::Panicked
+        } else {
+            Leaving::Cancelled
+        };
+        self.leave(why);
     }
 }
 
@@ -518,14 +547,17 @@ impl PipelineShared {
         let Some(backend) = self.backend.upgrade() else {
             return CreationStep::Held;
         };
+        // Counted in a call before the creation leaves the queue (`SeqCst`, the one order of the
+        // queue's own operations): a work posted for a creation pushed meanwhile never counts this
+        // one as free; given back as it drops, the queue empty, the call ended or a panic in it.
+        let calling = self.calling_guard();
         let Some(mut creation) = self.queue.pop() else {
             return CreationStep::Empty;
         };
         *running = Some(creation.id);
-        self.calling.fetch_add(1, Ordering::AcqRel);
         let started = self.clock.now();
         let made = creation.make(backend.as_ref());
-        self.calling.fetch_sub(1, Ordering::AcqRel);
+        drop(calling);
         drop(backend);
         drop(guard);
         let took = self.clock.now().saturating_since(started);
@@ -557,6 +589,12 @@ impl PipelineShared {
         self.finish(id, Err(refusal), None);
     }
 
+    /// A work counted in a call of the driver until the guard drops.
+    fn calling_guard(&self) -> CallingGuard<'_> {
+        self.calling.fetch_add(1, Ordering::SeqCst);
+        CallingGuard(&self.calling)
+    }
+
     /// A work that found nothing to create and gave its place back: whether it takes a place again
     /// for a creation asked meanwhile.
     fn retake(&self) -> bool {
@@ -576,8 +614,10 @@ impl PipelineShared {
     /// work posted for nothing. The count of the calls is read apart: at worst a work too many,
     /// which finds nothing and leaves.
     fn enter(&self) -> bool {
+        // The creations waiting read first, then the calls: a creation taken between the two
+        // reads counts in a call already (`calling_guard`), never twice as waiting and free.
         let waiting = u32::try_from(self.queue.len()).unwrap_or(u32::MAX);
-        let calling = self.calling.load(Ordering::Acquire);
+        let calling = self.calling.load(Ordering::SeqCst);
         self.running
             .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
                 (running < self.works && running.saturating_sub(calling) < waiting)

@@ -320,8 +320,13 @@ fn remove_past(folder: &Path, written: &Path, keep: u32, orphan_age: Duration) {
                 .and_then(|data| data.modified().ok())
         };
         if extension.is_some_and(|extension| extension == TEMPORARY) {
+            // Its distance from now, either way: a temporary dated past the age of an orphan in the
+            // future (a clock set back since, a time written wrong) is an orphan as well.
             let old = modified()
-                .and_then(|modified| now.duration_since(modified).ok())
+                .map(|modified| {
+                    now.duration_since(modified)
+                        .unwrap_or_else(|ahead| ahead.duration())
+                })
                 .is_some_and(|age| age >= orphan_age);
             if old {
                 drop(fs::remove_file(&path));
@@ -422,10 +427,16 @@ pub(crate) mod tests {
         dated(&later, SystemTime::now() + Duration::from_secs(3_600));
         let orphan = folder.join(format!("left.{TEMPORARY}"));
         let in_progress = folder.join(format!("writing.{TEMPORARY}"));
+        let ahead = folder.join(format!("ahead.{TEMPORARY}"));
         assert!(fs::write(&orphan, b"half").is_ok() && fs::write(&in_progress, b"half").is_ok());
+        assert!(fs::write(&ahead, b"half").is_ok());
         dated(
             &orphan,
             SystemTime::now() - ORPHAN_AGE - Duration::from_secs(1),
+        );
+        dated(
+            &ahead,
+            SystemTime::now() + ORPHAN_AGE + Duration::from_secs(60),
         );
         assert!(write_cache(&folder, &identity(2), b"x", 1, ORPHAN_AGE).is_ok());
         assert!(
@@ -434,6 +445,10 @@ pub(crate) mod tests {
         );
         assert!(!later.exists(), "keep 1: the file written alone");
         assert!(!orphan.exists());
+        assert!(
+            !ahead.exists(),
+            "dated too far in the future: an orphan as well"
+        );
         assert!(in_progress.exists());
         let name = cache_file(&folder, &identity(2));
         let name = name.to_string_lossy();

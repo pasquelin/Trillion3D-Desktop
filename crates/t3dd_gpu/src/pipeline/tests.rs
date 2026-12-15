@@ -720,7 +720,12 @@ fn a_panic_in_a_creation_fails_it_and_gives_the_place_back() {
     let taken = shared.queue.pop().map(|creation| creation.id);
     assert_eq!(taken, Some(stopped));
     work.running = taken;
-    drop(work);
+    // Dropped as its step unwinds.
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _work = work;
+        panic!("a step that panics in its call");
+    }));
+    assert!(unwound.is_err());
     assert_eq!(shared.running.load(Ordering::SeqCst), 0);
     assert!(matches!(
         device.pipeline_state(stopped),
@@ -1176,6 +1181,24 @@ fn a_cache_off_reads_none_of_its_settings() {
         Err(GpuError::SettingOutOfRange { .. })
     ));
     drop(fs::remove_dir_all(folder));
+}
+
+/// A panic in the call of the driver leaves no work counted in a call: the guard gives it back as
+/// the thread unwinds.
+#[test]
+fn a_panic_in_a_call_leaves_no_call_counted() {
+    let device = device();
+    let shared = &device.pipelines.shared;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _calling = shared.calling_guard();
+        assert_eq!(shared.calling.load(Ordering::SeqCst), 1);
+        panic!("a call of the driver that panics");
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(shared.calling.load(Ordering::SeqCst), 0);
+    // A step that finds nothing gives its count back too.
+    assert_eq!(device.creation_step(), CreationStep::Empty);
+    assert_eq!(shared.calling.load(Ordering::SeqCst), 0);
 }
 
 mod through_the_module {
