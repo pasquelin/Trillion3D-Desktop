@@ -118,16 +118,6 @@ macro_rules! reflect_scalar {
 
 pub(crate) use reflect_scalar;
 
-/// The count of an array, as the descriptor holds it: saturated at `u32::MAX`, a count no
-/// array of the engine reaches.
-const fn array_count(count: usize) -> u32 {
-    if count > u32::MAX as usize {
-        u32::MAX
-    } else {
-        count as u32
-    }
-}
-
 /// The resize of a list of `fixed` items: only to its own count.
 fn resize_fixed(count: usize, fixed: usize) -> Result<(), ReflectError> {
     match count.cmp(&fixed) {

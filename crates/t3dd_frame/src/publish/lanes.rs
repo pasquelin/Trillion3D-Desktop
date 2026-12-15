@@ -675,7 +675,7 @@ impl TrimShare {
         match self {
             Self::OfNeed { keep_permille } => Self::OfRoom {
                 keep_permille,
-                kept_permille: u32::try_from(t3dd_base::PERMILLE).unwrap_or(u32::MAX),
+                kept_permille: t3dd_base::PERMILLE_U32,
             },
             room => room,
         }

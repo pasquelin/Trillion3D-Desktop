@@ -1496,7 +1496,7 @@ impl BridgeSurface {
     /// asked was set (`LayerDesc::images`), or the layer's own when none was: the bound of the
     /// number `configure` sets, fixed for the life of the surface. Read without a native call.
     pub fn made_images(&self) -> u32 {
-        u32::try_from(self.made_images).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.made_images)
     }
 
     /// The number of images of its layer in service: the one `configure` set last, or the number
@@ -1823,7 +1823,7 @@ impl BridgeSurface {
         }
         self.trim_after_lowering(mark, drawn);
         Inscribed::At {
-            place: u32::try_from(place).unwrap_or(u32::MAX),
+            place: t3dd_base::noise::saturated_u32(place),
             slot,
             fresh,
             mark,

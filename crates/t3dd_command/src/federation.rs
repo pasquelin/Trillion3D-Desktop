@@ -1595,8 +1595,8 @@ impl Registry {
         Ok(Inscribed {
             generation,
             commands,
-            added: saturated(added),
-            withdrawn: saturated(withdrawn),
+            added: t3dd_base::noise::saturated_u32(added),
+            withdrawn: t3dd_base::noise::saturated_u32(withdrawn),
             skipped,
             unchanged: false,
         })
@@ -1636,7 +1636,7 @@ impl Registry {
         if withdrawn > 0 {
             set_provider_generation(&declared, generation);
         }
-        Ok((generation, saturated(withdrawn)))
+        Ok((generation, t3dd_base::noise::saturated_u32(withdrawn)))
     }
 
     /// Makes the catalogue of today of the commands `federated` on the frozen catalogue, whose
@@ -1915,11 +1915,6 @@ fn read_catalog(provider: &str, bytes: &[u8]) -> Result<Vec<Value>, CommandError
     })
 }
 
-/// A count of names, in the width of a result.
-fn saturated(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
-}
-
 /// Fixed (format): the detail that names the provider of an error.
 const PROVIDER_DETAIL: &str = "provider";
 /// Fixed (format): the detail that names a setting.
@@ -2048,10 +2043,7 @@ mod declared {
     use super::{Federation, ProviderRead, ProviderState, READING_IN_FLIGHT, refused};
 
     /// Fixed (format): the longest name of a provider an argument holds: a segment of a name.
-    const PROVIDER_ARG_MAX_BYTES: u32 = {
-        assert!(t3dd_base::NAME_MAX_BYTES <= u32::MAX as usize);
-        t3dd_base::NAME_MAX_BYTES as u32
-    };
+    const PROVIDER_ARG_MAX_BYTES: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::NAME_MAX_BYTES);
 
     /// A provider, by its name.
     #[crate::command_args]
@@ -2441,7 +2433,7 @@ mod declared {
                 .to_owned(),
                 generation: state.generation,
                 commands,
-                calls_in_flight: super::saturated(federation.calls_of(rank).count()),
+                calls_in_flight: t3dd_base::noise::saturated_u32(federation.calls_of(rank).count()),
                 last_error,
                 last_error_message,
             });
@@ -2458,7 +2450,7 @@ mod declared {
 
     /// The commands the provider of rank `rank` has inscribed.
     fn inscribed_count(registry: &Registry, rank: usize) -> u32 {
-        super::saturated(registry.today().map_or(0, |today| {
+        t3dd_base::noise::saturated_u32(registry.today().map_or(0, |today| {
             today
                 .commands
                 .iter()

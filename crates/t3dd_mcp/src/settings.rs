@@ -5,7 +5,7 @@
 //! server; code without a registry sets them through the `with_*` methods, which refuse a value
 //! out of the bounds of the declaration, naming them.
 
-use t3dd_base::{KIB, MIB};
+use t3dd_base::{KIB_U32, MIB};
 use t3dd_command::grammar::check_command_name;
 use t3dd_command::{
     CALL_BY_NAME, COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, EVENT_READ, Effect, Grants,
@@ -262,13 +262,6 @@ const DOMAINS_SETTING: &[&str] = &[name_of(McpSettings::DOMAINS)];
 /// The meta-tools of the mode `search`, always listed in that mode: what reaches the rest of the
 /// catalogue (§3.12.2, amendment 32 point 22).
 pub(crate) const META_TOOLS: &[&str] = &[COMMAND_SEARCH, COMMAND_DESCRIBE, CALL_BY_NAME];
-
-/// Bytes in a kibibyte, the unit of the foundation in the 32 bits of `mcp.pipe_bytes`. It fits
-/// 32 bits: the assertion makes the cast exact, at compile time.
-const KIB_U32: u32 = {
-    assert!(KIB <= u32::MAX as u64);
-    KIB as u32
-};
 
 /// The default of `mcp.pinned`: the reads that orient an agent around the meta-tools of the
 /// mode `search`, in this order.

@@ -306,7 +306,7 @@ fn taking_over(
     entry: Range<usize>,
     cuts: &mut Vec<SyncCut>,
 ) -> Result<Range<usize>, RenderGraphError> {
-    let here = u32::try_from(position).unwrap_or(u32::MAX);
+    let here = t3dd_base::noise::saturated_u32(position);
     let first_here = |resource: u32| {
         let index = usize::try_from(resource).unwrap_or(usize::MAX);
         !needs_alias.get(index).copied().unwrap_or(true)

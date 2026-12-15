@@ -17,7 +17,7 @@ use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::time::Duration;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName};
+use t3dd_base::{HostKind, HostProfile, ModuleName, exact_u32_of_u64, exact_u32_of_usize};
 use t3dd_collections::ContentHash;
 use t3dd_command::{CommandError, codes, command_args};
 use t3dd_reflect::{Reflect, Reflected, value_as};
@@ -420,7 +420,7 @@ fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
 /// bits, read at compile time by `bench_runner::whole_default`: a default that is no whole
 /// number stops the compilation, never a 0 in silence.
 const fn machine_number(setting: &bench_runner::SettingName) -> u32 {
-    machine_bound(bench_runner::whole_default(*setting))
+    exact_u32_of_u64(bench_runner::whole_default(*setting))
 }
 
 /// The text the machine side of the benches writes as the default of `setting`, read at compile
@@ -453,66 +453,49 @@ const CLOCK_STEP_CHANGES_DEFAULT: u32 = machine_number(&bench_runner::CLOCK_STEP
 /// The default of `dev.bench.noise_iqr_permille`, that of the machine side.
 const NOISE_IQR_DEFAULT: u32 = machine_number(&bench_runner::NOISE_IQR);
 
-/// The bound `bound` of a setting of the machine side of the benches, in 32 bits: its width
-/// checked at compile time, so that the conversion never cuts it.
-const fn machine_bound(bound: u64) -> u32 {
-    assert!(
-        bound <= u32::MAX as u64,
-        "a bound of the machine side of the benches holds in 32 bits"
-    );
-    bound as u32
-}
+// The bounds of the machine side of the benches and the counts of the conformity check below are
+// narrowed to the 32 bits of their settings exactly, checked at compile time.
 
 /// The least of `dev.bench.load_limit_percent` given as a number, that of the machine side.
-const LOAD_LIMIT_LEAST: u32 = machine_bound(bench_runner::LEAST_LOAD_LIMIT_PERCENT);
+const LOAD_LIMIT_LEAST: u32 = exact_u32_of_u64(bench_runner::LEAST_LOAD_LIMIT_PERCENT);
 
 /// The least of `dev.bench.poll_seconds`, that of the machine side.
-const POLL_LEAST: u32 = machine_bound(bench_runner::LEAST_POLL_SECONDS);
+const POLL_LEAST: u32 = exact_u32_of_u64(bench_runner::LEAST_POLL_SECONDS);
 
 /// The most of `dev.bench.thermal_pressure_limit`, that of the machine side.
-const THERMAL_LIMIT_MOST: u32 = machine_bound(bench_runner::MOST_THERMAL_PRESSURE_LIMIT);
+const THERMAL_LIMIT_MOST: u32 = exact_u32_of_u64(bench_runner::MOST_THERMAL_PRESSURE_LIMIT);
 
 /// The most of `dev.bench.same_level_percent`, that of the machine side.
-const SAME_LEVEL_MOST: u32 = machine_bound(bench_runner::MOST_SAME_LEVEL_PERCENT);
+const SAME_LEVEL_MOST: u32 = exact_u32_of_u64(bench_runner::MOST_SAME_LEVEL_PERCENT);
 
 /// The least of `dev.bench.clock_step_changes`, that of the machine side.
-const CLOCK_STEP_CHANGES_LEAST: u32 = machine_bound(bench_runner::LEAST_CLOCK_STEP_CHANGES);
+const CLOCK_STEP_CHANGES_LEAST: u32 = exact_u32_of_u64(bench_runner::LEAST_CLOCK_STEP_CHANGES);
 
 /// The least of `dev.bench.noise_iqr_permille`, that of the machine side.
-const NOISE_IQR_LEAST: u32 = machine_bound(bench_runner::LEAST_NOISE_IQR_PERMILLE);
+const NOISE_IQR_LEAST: u32 = exact_u32_of_u64(bench_runner::LEAST_NOISE_IQR_PERMILLE);
 
 /// The most of `dev.bench.noise_iqr_permille`, that of the machine side.
-const NOISE_IQR_MOST: u32 = machine_bound(bench_runner::MOST_NOISE_IQR_PERMILLE);
+const NOISE_IQR_MOST: u32 = exact_u32_of_u64(bench_runner::MOST_NOISE_IQR_PERMILLE);
 
 /// The most of `dev.bench.clock_step_changes`, that of the machine side.
-const CLOCK_STEP_CHANGES_MOST: u32 = machine_bound(bench_runner::MOST_CLOCK_STEP_CHANGES);
+const CLOCK_STEP_CHANGES_MOST: u32 = exact_u32_of_u64(bench_runner::MOST_CLOCK_STEP_CHANGES);
 
 /// The least of `dev.bench.listed_processes`, that of the machine side.
-const LISTED_LEAST: u32 = machine_bound(bench_runner::LEAST_LISTED_PROCESSES);
-
-/// A count the conformity check writes, as a default or a bound of one of its settings, in 32
-/// bits: its width checked at compile time, so that the conversion never cuts it.
-const fn conformity_count(count: usize) -> u32 {
-    assert!(
-        count <= u32::MAX as usize,
-        "a count of the conformity check holds in 32 bits"
-    );
-    count as u32
-}
+const LISTED_LEAST: u32 = exact_u32_of_u64(bench_runner::LEAST_LISTED_PROCESSES);
 
 /// The default of `dev.conformity.threads`, that of the conformity check.
-const CONFORMITY_THREADS_DEFAULT: u32 = conformity_count(conformity_check::DEFAULT_THREADS);
+const CONFORMITY_THREADS_DEFAULT: u32 = exact_u32_of_usize(conformity_check::DEFAULT_THREADS);
 
 /// The default of `dev.conformity.files_per_batch`, that of the conformity check.
 const FILES_PER_BATCH_DEFAULT: u32 =
-    conformity_count(conformity_check::DEFAULT_FILES_PER_BATCH.get());
+    exact_u32_of_usize(conformity_check::DEFAULT_FILES_PER_BATCH.get());
 
 /// The least of `dev.conformity.files_per_batch`, that of the conformity check.
-const FILES_PER_BATCH_LEAST: u32 = conformity_count(conformity_check::LEAST_FILES_PER_BATCH);
+const FILES_PER_BATCH_LEAST: u32 = exact_u32_of_usize(conformity_check::LEAST_FILES_PER_BATCH);
 
 /// The default of `dev.conformity.header_stem_chars`, that of the conformity check.
 const HEADER_STEM_CHARS_DEFAULT: u32 =
-    conformity_count(conformity_check::DEFAULT_HEADER_STEM_CHARS);
+    exact_u32_of_usize(conformity_check::DEFAULT_HEADER_STEM_CHARS);
 
 /// The value of the setting `setting` of the machine side as its variable holds it, from the
 /// settings `bench` resolved in `resolved`: the load limit as the rule `auto` when the rule

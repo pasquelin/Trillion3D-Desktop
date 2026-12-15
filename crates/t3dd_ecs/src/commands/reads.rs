@@ -124,7 +124,7 @@ impl WorldCells {
                         continue;
                     }
                     if let Some(meta) = &meta
-                        && !meta.switch(u32::try_from(offset).unwrap_or(u32::MAX))
+                        && !meta.switch(t3dd_base::noise::saturated_u32(offset))
                     {
                         continue;
                     }

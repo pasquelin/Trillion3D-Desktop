@@ -17,8 +17,7 @@ use crate::decl::Source;
 
 /// Fixed (format): the characters of a name of profile or of platform at most: those of a
 /// `NameKey`, whose characters are ASCII, one byte each.
-pub(crate) const NAME_CHARS: u32 =
-    crate::commands::declared::in_32_bits(t3dd_base::NAME_KEY_MAX_BYTES as u64);
+pub(crate) const NAME_CHARS: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::NAME_KEY_MAX_BYTES);
 
 /// Fixed (format): the characters of a name of setting at most, its address included
 /// (`calls.steps@world`), or of a name of the catalogue that selects some (a prefix, a module,

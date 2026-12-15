@@ -64,10 +64,7 @@ const DRAINS_APART: usize = FIRST_DRAINING - 1;
 /// The room, on the stack, a draining socket is read into and thrown away: the least a
 /// connection reads into (`SOCKET_BUFFER_LEAST`), sized when the code is built, since a room on
 /// the stack has its size then. It sets how many reads a drain takes, never how much it reads.
-const DRAIN_ROOM: usize = {
-    assert!(crate::SOCKET_BUFFER_LEAST <= usize::MAX as u64);
-    crate::SOCKET_BUFFER_LEAST as usize
-};
+const DRAIN_ROOM: usize = t3dd_base::exact_usize_of_u64(crate::SOCKET_BUFFER_LEAST);
 
 /// What a host says of itself in its announcement.
 #[derive(Clone, Debug, PartialEq, Eq)]

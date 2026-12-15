@@ -254,11 +254,7 @@ impl Reflect for Predicted {
 
 /// Fixed (format): the bits of the word an asset handle is walked as, a `u64`: its index low,
 /// its generation high; the bits of a `u64` fit a `u8`, checked when the crate compiles.
-const ASSET_HANDLE_BITS: u8 = {
-    let bits = u64::BITS;
-    assert!(bits <= u8::MAX as u32);
-    bits as u8
-};
+const ASSET_HANDLE_BITS: u8 = t3dd_base::exact_u8_of_u32(u64::BITS);
 
 impl Reflected for AssetHandle {
     const VALUE_KIND: ValueKind = ValueKind::Int {

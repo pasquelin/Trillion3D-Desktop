@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use t3dd_base::PERMILLE;
+use t3dd_base::PERMILLE_U32;
 use t3dd_command::{
     CALL_BY_NAME, CONFIRMATION_LIST, EVENT_LIST_TOPICS, EVENT_READ, EVENT_UNSUBSCRIBE, JOB_CANCEL,
     RUN_BATCH, codes,
@@ -1726,11 +1726,8 @@ fn elicitation(call: &PreparedCall, token: &str, plan: &str) -> Value {
 
 /// The scale of the progress of a job: thousandths of the whole (`progress_permille` of
 /// `job.status`), the unit of the foundation, held in the 32 bits this server carries a
-/// progress in. It fits 32 bits: the assertion makes the cast exact, at compile time.
-const PROGRESS_SCALE: u32 = {
-    assert!(PERMILLE <= u32::MAX as u64);
-    PERMILLE as u32
-};
+/// progress in.
+const PROGRESS_SCALE: u32 = PERMILLE_U32;
 
 /// The progress an envelope tells, at most [`PROGRESS_SCALE`]: a job just started (`pending`
 /// with its ticket), or the report of a job (`job.status`, `job.wait`).

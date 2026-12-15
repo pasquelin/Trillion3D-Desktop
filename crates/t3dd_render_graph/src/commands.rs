@@ -15,10 +15,7 @@ use crate::module::RenderGraphState;
 pub(crate) const ID_BYTES: u32 = 24;
 
 /// Read from `t3dd_base::NAME_KEY_MAX_BYTES`: the longest name of a pass or of a resource.
-pub(crate) const NAME_BYTES: u32 = {
-    assert!(t3dd_base::NAME_KEY_MAX_BYTES <= u32::MAX as usize);
-    t3dd_base::NAME_KEY_MAX_BYTES as u32
-};
+pub(crate) const NAME_BYTES: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::NAME_KEY_MAX_BYTES);
 
 /// The refusal of an unknown output.
 fn unknown_output() -> CommandError {
