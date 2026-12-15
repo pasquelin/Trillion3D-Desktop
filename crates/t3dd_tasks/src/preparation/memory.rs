@@ -473,8 +473,7 @@ fn parse_status(text: &[u8]) -> (Option<u64>, Option<u64>) {
         text.split(|byte| *byte == b'\n')
             .find_map(|line| line.strip_prefix(name))
             .and_then(|rest| {
-                let start = rest.iter().position(|byte| !byte.is_ascii_whitespace())?;
-                let digits = &rest[start..];
+                let digits = rest.trim_ascii_start();
                 let end = digits
                     .iter()
                     .position(|byte| !byte.is_ascii_digit())

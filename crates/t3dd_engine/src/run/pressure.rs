@@ -14,7 +14,7 @@
 //! place; the conductor's thread arms and disarms its timer on a change only, lock-free.
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use t3dd_alloc::{MemorySettingsValues, PressureWatcher, pressure};
@@ -45,7 +45,7 @@ static SYNC_PREPARATION: TaskKind = TaskKind {
 };
 
 /// Fixed (structure): no window of preparation asked, in the word of node S3.
-const CLOSED: u64 = 0;
+const CLOSED: u8 = 0;
 
 /// The body of `SYNC_PREPARATION`: the window of preparation brought to what node S3 asked.
 fn sync_preparation_task(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
@@ -123,9 +123,9 @@ pub(crate) struct PressureOut {
     /// only by the tasks of service of the reading and of the window (`SYNC_PREPARATION`): never
     /// on node S3, never by a thread of the frame (amendment 76 point 3).
     preparation: Mutex<Option<PreparationWindow>>,
-    /// The window of preparation node S3 asks: `CLOSED`, or the word of its kind plus one. One
+    /// The window of preparation node S3 asks: `CLOSED`, or the byte of its kind plus one. One
     /// atomic word, the one thing node S3 writes; the task of service follows it.
-    preparation_wanted: AtomicU64,
+    preparation_wanted: AtomicU8,
 }
 
 impl PressureOut {
@@ -150,21 +150,22 @@ impl PressureOut {
     /// reserve full —, the next reading of the pressure does it. Nothing waits here: no lock, no
     /// reading of the system, no thread made (amendment 76 point 3).
     pub(crate) fn ask_preparation(&self, kind: Option<WindowKind>, scheduler: &Scheduler) {
-        let wanted = kind.map_or(CLOSED, |kind| kind.word() + 1);
+        let wanted = kind.map_or(CLOSED, |kind| kind.byte() + 1);
         self.preparation_wanted.store(wanted, Ordering::Release);
         let _posted =
             scheduler.spawn_fixed(&SYNC_PREPARATION, TaskPayload::default(), Band::Service);
     }
 
     /// Brings the window of preparation to what node S3 asked last, on `scheduler`, and gives it
-    /// the memory: the resident memory read first, out of the lock. A task of service.
+    /// the memory: the resident memory read first, out of the lock, and only while a window is
+    /// asked. A task of service.
     fn sync_preparation(&self, scheduler: &Scheduler) {
-        let resident = t3dd_alloc::resident_bytes();
-        let wanted = self.preparation_wanted.load(Ordering::Acquire);
-        let kind = wanted
+        let kind = self
+            .preparation_wanted
+            .load(Ordering::Acquire)
             .checked_sub(1)
-            .and_then(|word| u8::try_from(word).ok())
             .and_then(WindowKind::from_byte);
+        let resident = kind.and_then(|_| t3dd_alloc::resident_bytes());
         let mut held = self.preparation.locked();
         if held.as_ref().map(PreparationWindow::kind) != kind {
             if let Some(window) = held.take() {
@@ -241,7 +242,7 @@ impl PressureTimer {
             allowed_bytes: AtomicU64::new(allowed_bytes),
             wake,
             preparation: Mutex::new(None),
-            preparation_wanted: AtomicU64::new(CLOSED),
+            preparation_wanted: AtomicU8::new(CLOSED),
         });
         *READER.locked() = Some(PressureReader {
             watcher,
@@ -377,7 +378,7 @@ mod tests {
     /// point 3). Fault planted before it: the relay opened the window under that lock, on node S3.
     #[test]
     fn node_s3_asks_the_window_of_preparation_without_waiting() {
-        use std::sync::atomic::{AtomicBool, AtomicU64};
+        use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
         use std::sync::{Arc, Mutex};
 
         use t3dd_base::sync::MutexThroughPoison;
@@ -408,7 +409,7 @@ mod tests {
             allowed_bytes: AtomicU64::new(64 << 30),
             wake: WakeHandle::of_current_thread(),
             preparation: Mutex::new(None),
-            preparation_wanted: AtomicU64::new(super::CLOSED),
+            preparation_wanted: AtomicU8::new(super::CLOSED),
         };
         let held = out.preparation.locked();
         out.ask_preparation(Some(WindowKind::LoadingScreen), &scheduler);

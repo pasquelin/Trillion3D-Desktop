@@ -159,8 +159,7 @@ pub(super) fn spawn_helpers_of(shared: &Arc<Shared>, set: HelperSet, size: u32) 
         {
             continue;
         }
-        let born = spawn_helper(shared, set, index, place, generation);
-        match born {
+        match spawn_helper(shared, set, index, place, generation) {
             Ok(true) => {}
             Ok(false) => {
                 // The stop came during the birth: nothing more is made.
@@ -182,7 +181,7 @@ pub(super) fn spawn_helpers_of(shared: &Arc<Shared>, set: HelperSet, size: u32) 
 /// Fixed (structure): what the name of the thread of a helper begins with, before the letter of
 /// its set and its index (`t3dd-prep-l-0`): within the 15 bytes a name of a thread holds under
 /// Linux.
-pub(crate) const HELPER_THREAD_PREFIX: &str = "t3dd-prep-";
+const HELPER_THREAD_PREFIX: &str = "t3dd-prep-";
 
 /// Fixed (structure): the role of a helper, as the profiler names its thread.
 const HELPER_ROLE: &str = "preparation";
@@ -395,7 +394,7 @@ fn run_turns(
         }
         let still_allowed = || allowed_now(shared, start.set, start.index);
         if still_allowed()
-            && let Some(task) = super::take(shared, Taker::Helper, &still_allowed)
+            && let Some(task) = super::take(shared, Taker::Helper, still_allowed)
         {
             woken = false;
             // Another step waits: the next helper is woken, as a chain.

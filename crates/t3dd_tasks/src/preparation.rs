@@ -679,7 +679,7 @@ pub(crate) enum Taker {
 pub(crate) fn take(
     shared: &Shared,
     taker: Taker,
-    still_allowed: &dyn Fn() -> bool,
+    still_allowed: impl Fn() -> bool,
 ) -> Option<crate::queue::TaskRef> {
     if shared.globals.is_empty(Shelf::Preparation) {
         return None;
@@ -761,7 +761,7 @@ pub(crate) fn wake_for_shelf(shared: &Shared) {
 
 /// Wakes a sleeper of service for a step of the shelf of preparation, by the rule of the
 /// indivisible steps. Called after a barrier.
-pub(crate) fn wake_service_for_shelf(shared: &Shared) {
+fn wake_service_for_shelf(shared: &Shared) {
     if crate::participant::indivisible_takeable(shared) {
         crate::sleep::notify(shared, Family::Service, 0);
     }
@@ -810,7 +810,7 @@ pub(crate) fn open_window(shared: &Arc<Shared>, kind: WindowKind) -> Preparation
 }
 
 /// The set the rule applies to now is born if it was not, then `H` and `M` written again.
-pub(super) fn born_and_refreshed(shared: &Arc<Shared>) {
+fn born_and_refreshed(shared: &Arc<Shared>) {
     let state = &shared.preparation;
     if let Some(set) = state.rule() {
         let size = shared.preparation_inputs().born_size(set);

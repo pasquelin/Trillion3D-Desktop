@@ -267,20 +267,17 @@ fn judge(guard: &Guard, report: Report) -> bool {
         let scratch = &mut inner.scratch;
         let place = &mut inner.trends[report.stage.index()];
         // Made at the first report of its stage, and again at the length in use when it changed.
-        if place
-            .as_ref()
-            .is_none_or(|trend| trend.samples.len() != baseline)
-        {
-            // The scratch of the p95 takes its room with the trend, never at a late stage.
-            scratch.reserve(baseline);
-            *place = Some(Trend {
-                samples: vec![0; baseline].into_boxed_slice(),
-                next: 0,
-                filled: 0,
-            });
-        }
-        let Some(trend) = place.as_mut() else {
-            return false;
+        let trend = match place {
+            Some(trend) if trend.samples.len() == baseline => trend,
+            _ => {
+                // The scratch of the p95 takes its room with the trend, never at a late stage.
+                scratch.reserve(baseline);
+                place.insert(Trend {
+                    samples: vec![0; baseline].into_boxed_slice(),
+                    next: 0,
+                    filled: 0,
+                })
+            }
         };
         super::memory::push_sliding(
             &mut trend.samples,

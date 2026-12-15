@@ -634,7 +634,7 @@ fn shelf_open_to_participant(shared: &Shared, shelf: Shelf, capped: bool) -> boo
 #[inline]
 fn preparation_step(shared: &Shared) -> Option<Found> {
     let taker = crate::preparation::Taker::Other;
-    crate::preparation::take(shared, taker, &|| true).map(|task| Found {
+    crate::preparation::take(shared, taker, || true).map(|task| Found {
         task,
         band: Shelf::Preparation.band(),
         blocking: false,
