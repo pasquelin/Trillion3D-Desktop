@@ -789,17 +789,16 @@ missing entries changed. If another changed, or if the command fails, run it aga
 `--offline`. When the reading with the network fails for another reason, as without a
 network, while the offline reading finds the lock stale, the lock is said perhaps stale, with
 the command, then the errors of the reading with the network: an incomplete cache can make a
-fresh lock look stale offline. A project without
-its link to the maths library of Trillion3D is reported not verified, as in the whole check.
-It needs no `cargo-deny`, and it is the default step `bench-locks` of `tools/check.sh` and of
-the CI.
+fresh lock look stale offline. A project without its link to the maths library of Trillion3D
+is reported not verified, as in the whole check. It needs no `cargo-deny`, and it is the
+default step `bench-locks` of `tools/check.sh` and of the CI.
 
 The result: `verified` (the projects), `unverified` and `failed` (each a `project` and a
 `reason`). Each project checked is the event `dev.bench.project_done`. The command fails
-(`dev.bench.projects_failed`, status `1`) when a project failed. The check
-needs `cargo-deny`; `tools/check.sh --cargo-deny-install` prints the command that installs
-it. `bench/shared`, the machine side of the benches, is a member of the workspace: the
-steps of the workspace check it.
+(`dev.bench.projects_failed`, status `1`) when a project failed. The whole check, not
+`locks_only`, needs `cargo-deny`; `tools/check.sh --cargo-deny-install` prints the command
+that installs it. `bench/shared`, the machine side of the benches, is a member of the
+workspace: the steps of the workspace check it.
 
 ## Run a bench: `dev.bench.run`
 
@@ -2235,7 +2234,7 @@ Nine steps are left out of a plain run:
 |------|----------------|--------------------|
 | `advisories` | security advisories and yanked releases: `cargo deny check advisories` | it reads live data through the network, so it can fail without any change in your tree |
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
-| `bench` | the projects under bench/, outside the workspace: `cargo xtask call dev.bench.check` (format, lints of their manifests, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
+| `bench` | the projects under bench/, outside the workspace: `cargo xtask call dev.bench.check` (format, lints of their manifests, lock, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
 | `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which the tooling does not install: the CI installs it; on another machine, only where its installation is agreed, by `rustup target add`; a target that is missing is refused by its name |
 | `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded; then `dev.target.check` with the selection `apple_mobile`, then the test that shows it refuses such a call, in a library as in its tests, and a warning of the analysis, and goes on past a crate that fails (`dev.ignored_test.run`); the four run, each whatever the others give (the tests compile witnesses of their own, so they run even when their selection fails on the workspace), and the step fails if one does, naming each part that failed (`socle`, `socle-test`, `apple_mobile`, `apple_mobile-test`) | it needs the phone targets, which the tooling does not install (the CI installs them; on another machine, only those whose installation is agreed, by `rustup target add`; a target that is missing is refused by its name), and, for the foundation, the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the part of the foundation says so and names both, and the part of iOS runs all the same |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |

@@ -64,7 +64,9 @@ cd "$root" || exit "$usage_status"
 export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
-# before its merge: none of them depends on data that changes without a commit.
+# before its merge: none of them depends on data that changes without a commit, but
+# `bench-locks`, which reads the index of the registry through the network when the cache
+# lacks an entry a bench needs (docs/design/workspace.md, amendment 56, point 7).
 default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph bench-locks math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
@@ -589,7 +591,7 @@ step() {
             shown="the list of tests counted against the marks of the sources, then cargo xtask call dev.ignored_test.run of t3dd_frame (--test l2_conductor), for each of: $(printf '%s' "$frame_realtime_tests" | tr '\n' ' ')"
             set -- frame_realtime ;;
         bench)
-            description="the projects of bench/, outside the workspace: format, lints of their manifests, lints, tests, licences"
+            description="the projects of bench/, outside the workspace: format, lints of their manifests, lock, lints, tests, licences"
             set -- cargo xtask call dev.bench.check ;;
         build-settings)
             description="the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most"

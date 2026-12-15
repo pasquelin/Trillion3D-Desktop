@@ -225,17 +225,17 @@ enum Outcome {
 /// `workspace_lints`.
 fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Result<Outcome> {
     let folder = root.join(project);
-    let text = read(&folder.join(MANIFEST))?;
+    let manifest = manifest_of(&folder)?;
     let mut failed = Vec::new();
     // The format needs no dependency: checked for every project, linked or not.
     if !succeeded(&mut cargo_in(&folder, &["fmt", "--check"]))? {
         failed.push("format".to_owned());
     }
     // Read once: every check of the manifest below asks this document.
-    let manifest = match Document::read(&text) {
+    let manifest = match manifest {
         Ok(manifest) => manifest,
-        Err(error) => {
-            failed.push(format!("manifest: not TOML, {error}"));
+        Err(refusal) => {
+            failed.push(refusal);
             return Ok(Outcome::Failed(failed));
         }
     };
@@ -321,6 +321,14 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     })
 }
 
+/// The manifest of the project in `folder`, read as TOML; the refusal of its project, said once
+/// for the whole check and for the locks alone, when it is not TOML. A manifest that does not
+/// read fails the check.
+fn manifest_of(folder: &Path) -> Result<std::result::Result<Document, String>> {
+    Ok(Document::read(&read(&folder.join(MANIFEST))?)
+        .map_err(|error| format!("manifest: not TOML, {error}")))
+}
+
 /// Checks the lock of the project in the folder `project`, relative to `root`, alone
 /// ([`Part::Locks`]): verified when Cargo resolves its workspace with `--locked`; not verified,
 /// without failing, when it lacks its link to a library of [`BENCH_LICENCE_EXCLUSIONS`], which
@@ -328,13 +336,9 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
 /// command that writes it again.
 fn check_lock(root: &Path, project: &Path) -> Result<Outcome> {
     let folder = root.join(project);
-    let manifest = match Document::read(&read(&folder.join(MANIFEST))?) {
+    let manifest = match manifest_of(&folder)? {
         Ok(manifest) => manifest,
-        Err(error) => {
-            return Ok(Outcome::Failed(vec![format!(
-                "manifest: not TOML, {error}"
-            )]));
-        }
+        Err(refusal) => return Ok(Outcome::Failed(vec![refusal])),
     };
     Ok(
         match lock_state(project, &folder, excluded_dependency(&manifest))? {
