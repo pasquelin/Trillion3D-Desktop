@@ -49,12 +49,12 @@ pub(crate) const TEST_IMAGE_BACKENDS: [BackendChoice; 4] = [
 ];
 
 /// Whether the program of the test image takes `backend` here: its `--backend` takes the
-/// reference, on every system, and Metal, where the systems of Apple have it
+/// reference, on every system, and Metal on macOS, the one system of Apple the editor runs on
 /// (`examples/p2-image-d-essai`, its option `--backend`).
 pub(crate) fn backend_held(backend: BackendChoice) -> bool {
     match backend {
         BackendChoice::Reference => true,
-        BackendChoice::Metal => cfg!(target_vendor = "apple"),
+        BackendChoice::Metal => cfg!(target_os = "macos"),
         BackendChoice::Auto
         | BackendChoice::Vulkan
         | BackendChoice::D3d12
