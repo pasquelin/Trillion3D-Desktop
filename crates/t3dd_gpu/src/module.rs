@@ -493,7 +493,7 @@ fn text_of(error: &(impl HasErrorCode + core::fmt::Display)) -> String {
     let text = error.to_string();
     let code = error.code();
     text.strip_prefix(code.as_str())
-        .and_then(|rest| rest.strip_prefix(": "))
+        .and_then(|rest| rest.strip_prefix(t3dd_base::CODE_SEPARATOR))
         .map_or_else(|| text.clone(), str::to_owned)
 }
 
