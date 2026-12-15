@@ -43,6 +43,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [amendements-001-041.md](ordonnanceur/amendements-001-041.md) | 696 | amendements 1-41 |
 | [amendements-042-075.md](ordonnanceur/amendements-042-075.md) | 428 | amendements 42-75 |
 | [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 26 | amendements 76-76 |
+| [amendements-077-077.md](ordonnanceur/amendements-077-077.md) | 11 | amendements 77-77 |
 
 ## 1. Objectifs et non-objectifs
 
@@ -630,6 +631,7 @@ Les amendements sont rangés par tranches (texte intact) :
 | [amendements-001-041.md](ordonnanceur/amendements-001-041.md) | 1-41 | 696 |
 | [amendements-042-075.md](ordonnanceur/amendements-042-075.md) | 42-75 | 428 |
 | [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 76-76 | 26 |
+| [amendements-077-077.md](ordonnanceur/amendements-077-077.md) | 77-77 | 11 |
 
 ## 16. Validation
 

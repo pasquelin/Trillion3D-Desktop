@@ -1,160 +1,37 @@
 //! A system switched off and on, and the counts of each node (docs/design/ordonnanceur.md
 //! amendment 50): the word that holds a node — its suspension after a panic and its switch,
 //! each cleared only by its own call —, the runs counted at the end of a run, the skips read
-//! off the steps of the graph, never below zero, nothing written for a skip, and nothing
-//! allocated. The counting allocator of t3dd_alloc sees every allocation of the process; the
-//! tests of this program take turns, so that a window never sees another test.
+//! off the steps of the graph, never below zero, and nothing written for a skip. That nothing is
+//! allocated is the program `switch_no_allocation`, alone in its program.
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, mpsc};
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
+use std::sync::{Arc, mpsc};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within, within_limit};
 
-use t3dd_alloc::counting::AllocationWindow;
-use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{HasErrorCode, ModuleName};
-use t3dd_tasks::test_support::{KeptRuns, exclusive_node};
+use t3dd_base::HasErrorCode;
+use t3dd_tasks::test_support::KeptRuns;
 use t3dd_tasks::{
-    AttachedId, AttachedThread, Band, ExclusiveOutcome, FrameTask, GraphError, GraphSlot,
-    GraphSpec, ModulePresence, NodeActivity, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec,
-    PlanInput, RunInput, RunOutcome, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault,
-    VersionBase, WorkPlan, graph_codes,
+    AttachedId, Band, FrameTask, GraphError, GraphSlot, GraphSpec, ModulePresence, NodeActivity,
+    NodeKind, NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, RunWait, Scheduler,
+    TaskContext, TaskFault, VersionBase, WorkPlan, graph_codes,
 };
-use t3dd_topology::test_support::one_level_machine;
 
-mod l5_graphs;
+mod switch_common;
 
-t3dd_alloc::install_counting_allocator!();
-
-/// One test at a time in this program.
-static TURN: Mutex<()> = Mutex::new(());
-
-/// The module of the nodes of the tests.
-const MODULE: ModuleName = ModuleName("test");
-
-/// The blocks a parallel node plans when it plans something.
-const BLOCKS: u32 = 8;
-
-/// The steps of each run: its first, and those its final node plays again.
-const STEPS: u32 = 5;
+use switch_common::{
+    BLOCKS, MODULE, STEPS, System, always, install, l5_graphs, play, rank, reading, start,
+    system_node,
+};
 
 /// The systems more of the graph read while its runs end, and its runs.
 const READ_SYSTEMS: usize = 32;
 const READ_RUNS: u32 = 3_000;
 
-/// A parallel system: it plans `blocks` (0: nothing), counts the blocks it runs, and panics
-/// while `panics` is set.
-#[derive(Clone, Default)]
-struct System {
-    blocks: Arc<AtomicU32>,
-    planned: Arc<AtomicU64>,
-    ran: Arc<AtomicU64>,
-    panics: Arc<AtomicBool>,
-}
-
-impl System {
-    fn new() -> Self {
-        let system = Self::default();
-        system.blocks.store(BLOCKS, Ordering::Release);
-        system
-    }
-
-    fn ran(&self) -> u64 {
-        self.ran.load(Ordering::Acquire)
-    }
-}
-
-impl FrameTask for System {
-    fn plan(&self, _: &PlanInput) -> WorkPlan {
-        let blocks = self.blocks.load(Ordering::Acquire);
-        if blocks > 0 {
-            self.planned.fetch_add(1, Ordering::AcqRel);
-        }
-        WorkPlan { blocks, rows: None }
-    }
-
-    fn run(&self, _: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
-        assert!(
-            !self.panics.load(Ordering::Acquire),
-            "a system of the test fails"
-        );
-        self.ran
-            .fetch_add(u64::from(blocks.end - blocks.start), Ordering::AcqRel);
-        Ok(())
-    }
-}
-
-/// The node of `system`, named `name`.
-fn system_node(name: &'static str, system: &System) -> NodeSpec {
-    NodeSpec::new(name, MODULE, NodeKind::Parallel(Box::new(system.clone())))
-}
-
-/// An exclusive system that always runs.
-fn always(name: &'static str) -> NodeSpec {
-    exclusive_node(name, MODULE, |_, _| Ok(ExclusiveOutcome::Continue))
-}
-
-/// The final node, of the template of the step: it plays the step again until the run has
-/// played `STEPS`, then finishes. Exclusive and declared last, it follows every node.
-fn final_node() -> NodeSpec {
-    let played = AtomicU32::new(0);
-    let mut node = exclusive_node("end", MODULE, move |_, _| {
-        if played.fetch_add(1, Ordering::AcqRel) + 1 < STEPS {
-            Ok(ExclusiveOutcome::RepeatStep)
-        } else {
-            played.store(0, Ordering::Release);
-            Ok(ExclusiveOutcome::Finish)
-        }
-    });
-    node.origin = NodeOrigin::Template;
-    node
-}
-
-/// A scheduler of three workers of frame, `timed` or not, with the thread of the test attached
-/// as the conductor of its graphs.
-fn start(timed: bool) -> (Scheduler, AttachedThread) {
-    let mut config = SchedulerConfig::for_tests(3, 1);
-    config.graph.node_timing = timed;
-    let scheduler = Scheduler::start(&config, &one_level_machine(4))
-        .unwrap_or_else(|error| panic!("the scheduler did not start: {error}"));
-    let me = l5_graphs::participant(&scheduler);
-    (scheduler, me)
-}
-
-/// `nodes`, then the final node, installed in a new slot.
-fn install(scheduler: &Scheduler, mut nodes: Vec<NodeSpec>) -> GraphSlot {
-    let slot = l5_graphs::slot(scheduler);
-    nodes.push(final_node());
-    l5_graphs::install(scheduler, slot, GraphSpec::new("test", nodes));
-    slot
-}
-
-/// `runs` runs of `slot`, each of `STEPS` steps, waited for one after the other.
-fn play(me: &mut AttachedThread, slot: GraphSlot, runs: u32) {
-    for _ in 0..runs {
-        l5_graphs::run_once(me, slot);
-    }
-}
-
-/// The reading of node `name` of the graph of `slot`.
-fn reading(scheduler: &Scheduler, slot: GraphSlot, name: &str) -> NodeReading {
-    scheduler
-        .graph_nodes(slot)
-        .unwrap_or_else(|error| panic!("the graph is read: {error}"))
-        .into_iter()
-        .find(|node| node.name == name)
-        .unwrap_or_else(|| panic!("no node `{name}`"))
-}
-
 /// What node `name` of the graph of `slot` kept of its plans and its runs.
 fn activity(scheduler: &Scheduler, slot: GraphSlot, name: &str) -> NodeActivity {
     reading(scheduler, slot, name).activity
-}
-
-/// The rank of node `name` of the graph of `slot`.
-fn rank(scheduler: &Scheduler, slot: GraphSlot, name: &str) -> NodeId {
-    reading(scheduler, slot, name).rank
 }
 
 /// The steps `runs` runs play.
@@ -162,11 +39,11 @@ fn steps(runs: u32) -> u64 {
     u64::from(runs * STEPS)
 }
 
-/// Runs `body` on a thread of its own, its turn taken, and fails if it does not end within
-/// `TEST_RUN_LIMIT`.
-fn in_turn<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let _turn = TURN.locked();
-    t3dd_base::test_support::within_limit(body)
+impl System {
+    /// The blocks it ran.
+    fn ran(&self) -> u64 {
+        self.ran.load(Ordering::Acquire)
+    }
 }
 
 /// Switched off, a system plans nothing from its next step, and each step it misses reads as a
@@ -174,7 +51,7 @@ fn in_turn<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
 /// second time.
 #[test]
 fn a_switched_off_node_plans_nothing_and_counts_a_skip() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, mut me) = start(false);
         let system = System::new();
         let slot = install(
@@ -209,7 +86,7 @@ fn a_switched_off_node_plans_nothing_and_counts_a_skip() {
 /// it stays switched off, and plans nothing until it is switched on.
 #[test]
 fn resume_keeps_a_switch_off() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, mut me) = start(false);
         let system = System::new();
         let slot = install(&scheduler, vec![system_node("system", &system)]);
@@ -234,7 +111,7 @@ fn resume_keeps_a_switch_off() {
 /// again.
 #[test]
 fn a_switch_on_keeps_a_suspension() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, mut me) = start(false);
         let system = System::new();
         let slot = install(&scheduler, vec![system_node("system", &system)]);
@@ -263,7 +140,7 @@ fn a_switch_on_keeps_a_suspension() {
 /// a rank the graph does not have names no graph.
 #[test]
 fn a_switch_of_a_template_node_is_refused() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, mut me) = start(false);
         let slot = install(&scheduler, vec![always("first")]);
         let end = rank(&scheduler, slot, "end");
@@ -289,7 +166,7 @@ fn a_switch_of_a_template_node_is_refused() {
 /// successors without its signal.
 #[test]
 fn a_switch_of_a_milestone_is_refused() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, _me) = start(false);
         let slot = install(
             &scheduler,
@@ -309,7 +186,7 @@ fn a_switch_of_a_milestone_is_refused() {
 /// reads one skip and no run.
 #[test]
 fn a_node_whose_thread_left_is_not_counted_as_run() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, mut me) = start(false);
         let scheduler = &scheduler;
         with_a_thread_that_leaves(scheduler, |id, leave| {
@@ -374,7 +251,7 @@ impl RunInput for Empty {
 /// run counts it skipped.
 #[test]
 fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, mut me) = start(false);
         let kept = Arc::new(KeptRuns::new(core::num::NonZeroUsize::MIN));
         let port = scheduler
@@ -397,7 +274,7 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
             );
             leave();
             // The wait of the run itself, which parks until its last node wakes it: bounded by the
-            // bound of the whole test (`in_turn`).
+            // bound of the whole test (`within_limit`).
             loop {
                 match me.wait(ticket) {
                     Ok(RunWait::Finished(_)) => break,
@@ -436,7 +313,7 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
 /// end it on the spot when the module is absent, is refused at the compilation.
 #[test]
 fn a_milestone_with_a_presence_is_refused() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, _me) = start(false);
         let mut milestone = NodeSpec::new("milestone", MODULE, NodeKind::Milestone);
         milestone.presence = Some(ModulePresence::new_absent());
@@ -459,7 +336,7 @@ fn a_milestone_with_a_presence_is_refused() {
 /// in two, one switched off one run in two, and the final node.
 #[test]
 fn runs_and_skips_sum_to_the_steps() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, mut me) = start(false);
         let (sometimes, switched) = (System::new(), System::new());
         let alternate = Alternate {
@@ -524,7 +401,7 @@ impl FrameTask for Alternate {
 /// run writes its counts.
 #[test]
 fn skips_never_read_below_zero() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, mut me) = start(false);
         let system = System::new();
         let mut nodes = vec![always("first"), system_node("system", &system)];
@@ -576,7 +453,7 @@ fn skips_never_read_below_zero() {
 /// summed time stays absent until it runs —, and its other counts are those it had.
 #[test]
 fn a_skipped_node_writes_nothing() {
-    in_turn(|| {
+    within_limit(|| {
         let (scheduler, mut me) = start(true);
         let (never, once) = (System::new(), System::new());
         let slot = install(
@@ -620,30 +497,4 @@ fn a_skipped_node_writes_nothing() {
         );
         assert_eq!(after.skips, steps(2));
     });
-}
-
-/// Switching systems, and runs in which a system plans, skips and is counted, allocate
-/// nothing in steady state.
-#[test]
-fn node_counters_allocate_nothing() {
-    let allocated = in_turn(|| {
-        let (scheduler, mut me) = start(true);
-        let system = System::new();
-        let slot = install(
-            &scheduler,
-            vec![always("first"), system_node("system", &system)],
-        );
-        let node = rank(&scheduler, slot, "system");
-        let runs = |count: u32, me: &mut AttachedThread| {
-            for run in 0..count {
-                assert!(scheduler.switch_system(slot, node, run % 2 == 0).is_ok());
-                play(me, slot, 1);
-            }
-        };
-        runs(200, &mut me);
-        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
-        runs(1_000, &mut me);
-        window.allocated_bytes()
-    });
-    assert_eq!(allocated, 0, "bytes allocated by the counts of the nodes");
 }
