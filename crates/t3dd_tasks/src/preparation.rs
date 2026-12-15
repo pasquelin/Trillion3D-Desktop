@@ -923,8 +923,8 @@ pub(crate) fn wake_for_shelf(shared: &Shared) {
     let woken = helpers::wake_one(shared);
     // A helper below the service woken while no run of a frame band is open: a sleeper of service
     // beside it, since no end of a run would look (amendment 81 point 2). While one is open, the
-    // end of the last run looks (`preparation_at_run_end`): one wake per pass at most, never per
-    // post, and no step of service beside the image.
+    // end of the last run looks (`at_run_end`): for a single step, one wake per pass at most,
+    // none at its post, and no step of service beside the image.
     if woken.is_none_or(|set| {
         left > 1
             || (shared.runs_open.load(Ordering::SeqCst) == 0 && helpers_below_service(shared, set))
@@ -933,23 +933,25 @@ pub(crate) fn wake_for_shelf(shared: &Shared) {
     }
 }
 
-/// The close of the last run of a frame band: a step of preparation left on the shelf while the
-/// helpers allowed run below the service wakes a sleeper of service, so that no step waits for a
-/// helper the system keeps off the cores more than one pass (amendment 81 point 2). Called after
-/// the barrier of the close; one look at the shelves when they are empty.
+/// The close of the last run of a frame band: a birth asked and never posted is asked again
+/// (`birth_at_run_end`), and a step of preparation left on the shelf while the helpers allowed run
+/// below the service wakes one worker of service, so that no step waits for a helper the system
+/// keeps off the cores more than one pass (amendment 81 point 2). Without a worker of service, the
+/// close wakes an attached participant for the shelf itself. Called after the barrier of the
+/// close; one load and one look at the shelves when nothing waits.
 #[inline]
-pub(crate) fn preparation_at_run_end(shared: &Shared) {
-    if shared.globals.is_empty(Shelf::Preparation)
-        && shared.globals.is_empty(Shelf::PreparationWaited)
-    {
+pub(crate) fn at_run_end(shared: &Shared) {
+    birth_at_run_end(shared);
+    if shared.family_size(Family::Service) == 0 || !holds(shared) {
         return;
     }
     let state = &shared.preparation;
     if let Some(set) = state.rule()
         && state.allowed(set) > 0
         && helpers_below_service(shared, set)
+        && shared.sleep.searching(Family::Service) == 0
     {
-        wake_service_for_shelf(shared);
+        let _woken = crate::sleep::wake_worker(shared, Family::Service, 0);
     }
 }
 
@@ -1082,7 +1084,7 @@ fn birth_task(ctx: &crate::participant::TaskContext<'_>, _payload: crate::fixed:
 }
 
 /// Asks the birth of the set the rule applies to now from a task of service (`BIRTH`): never
-/// for a set alive already or of no helper, never without a worker of service — a frame worker
+/// for a set with no place missing or of no helper, never without a worker of service — a frame worker
 /// or the conductor would run it. Refused — the reserve full — or without a worker of service,
 /// the ask is kept, and posted again at the close of the next run of a frame band
 /// (`birth_at_run_end`); an opening or an application makes the set born meanwhile (amendment 76,
@@ -1161,19 +1163,17 @@ fn post_birth(shared: &Shared) -> bool {
         crate::queue::Band::Service,
     )
     .is_ok();
-    if !posted {
-        shared
-            .preparation
-            .birth_posted
-            .store(false, Ordering::SeqCst);
-    }
+    shared
+        .preparation
+        .birth_posted
+        .store(posted, Ordering::SeqCst);
     posted
 }
 
 /// The close of the last run of a frame band: a birth asked and never posted is asked again.
 /// One load when none waits.
 #[inline]
-pub(crate) fn birth_at_run_end(shared: &Shared) {
+fn birth_at_run_end(shared: &Shared) {
     if shared.preparation.birth_due.load(Ordering::Acquire) {
         ask_birth(shared);
     }
@@ -1724,15 +1724,7 @@ mod tests {
         assert!(crate::participant::until(
             || set.births() == 3 && set.alive() == 3
         ));
-        let old: Vec<std::thread::ThreadId> = shared
-            .preparation
-            .places_of(HelperSet::LoadingScreen)
-            .filter_map(|place| {
-                crate::participant::read_cell(&shared.slots[place].thread, |thread| {
-                    thread.as_ref().map(std::thread::Thread::id)
-                })
-            })
-            .collect();
+        let old = helper_threads(shared, HelperSet::LoadingScreen);
         assert_eq!(old.len(), 3);
         set.renew();
         helpers::wake_set(shared, HelperSet::LoadingScreen);
@@ -1809,14 +1801,14 @@ mod tests {
             &shared.preparation.sets[HelperSet::LoadingScreen.rank()]
         ));
         let held = t3dd_base::test_support::Lift::holding(&shared.preparation.hold_woken);
-        shared.runs_open.fetch_add(1, Ordering::SeqCst);
+        scheduler.open_frame_run();
         let ran = post_step(&scheduler, t3dd_command::JobPriority::Background);
         std::thread::sleep(DEFERRED_LOOK);
         assert!(
             !ran.load(Ordering::Acquire),
             "the post woke the service during a run"
         );
-        crate::participant::close_frame_run(shared);
+        scheduler.close_frame_run();
         assert!(
             crate::participant::until(|| ran.load(Ordering::Acquire)),
             "the end of the run gave the step no worker of service"
@@ -1909,15 +1901,10 @@ mod tests {
         let scheduler = started_as(&config);
         let shared = &scheduler.shared;
         // Every class taken as asked, none posed on a thread.
-        let every = ThreadClass::ALL
-            .into_iter()
-            .map(ThreadClass::priority)
-            .max()
-            .map_or(0, |most| most + 1);
-        shared
-            .class_test
-            .refuse_above
-            .store(every, Ordering::Release);
+        shared.class_test.refuse_above.store(
+            t3dd_base::saturated_u8(ThreadClass::ALL.len()),
+            Ordering::Release,
+        );
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
         assert!(until_asleep(set));
