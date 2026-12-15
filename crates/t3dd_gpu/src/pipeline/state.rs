@@ -158,14 +158,16 @@ pub(crate) struct PipelineTable {
 const FULL_TABLE_SLOT: u32 = 0;
 
 impl PipelineTable {
-    /// The table of `capacity` slots (`gpu.objects.max_pipelines`): its arrays asked of the
-    /// allocator at zero; its first slot kept for the refusals of a full table.
+    /// The table of `capacity` pipelines (`gpu.objects.max_pipelines`): its arrays of one slot
+    /// more asked of the allocator at zero, the first slot kept for the refusals of a full table,
+    /// so that `capacity` pipelines are held.
     ///
     /// # Errors
     ///
     /// `gpu.processor_memory_refused` when the allocator refuses an array.
     pub(crate) fn new(capacity: u32) -> Result<Self, GpuError> {
-        let slots = usize::try_from(capacity).unwrap_or(usize::MAX);
+        let capacity = capacity.saturating_add(1);
+        let slots = widen(capacity);
         let refused = |refused: ZeroedRefused| GpuError::ProcessorMemoryRefused {
             what: "the table of the pipelines",
             bytes: refused.bytes,
@@ -279,7 +281,8 @@ impl PipelineTable {
     fn full_error(&self) -> GpuError {
         GpuError::TableFull {
             table: "pipelines",
-            capacity: t3dd_base::noise::saturated_u32(self.words.len()),
+            // The slot of the refusals holds no pipeline.
+            capacity: t3dd_base::noise::saturated_u32(self.words.len().saturating_sub(1)),
             setting: crate::GpuHandleSettings::MAX_PIPELINES_NAME,
         }
     }
@@ -305,13 +308,14 @@ impl PipelineTable {
             .map(read)
     }
 
-    /// Ends the creation of `id`: its native slot `made`, or why it failed, and the time it took;
-    /// a slot ended twice keeps its first end.
+    /// Ends the creation of `id`: its native slot `made`, or why it failed, and the time its call
+    /// of the driver took (`None` for a refusal made before any call); a slot ended twice keeps
+    /// its first end.
     pub(crate) fn end(
         &self,
         id: PipelineId,
         made: Result<NativeSlot, GpuError>,
-        took: NanoDuration,
+        took: Option<NanoDuration>,
     ) {
         let slot = widen(id.raw().index());
         let Some(word) = self.word(id) else {
@@ -323,7 +327,7 @@ impl PipelineTable {
         {
             let mut entries = self.entries();
             if let Some(Some(entry)) = entries.get_mut(slot) {
-                entry.took = Some(took);
+                entry.took = took;
                 entry.error = made.err();
             }
         }
@@ -431,15 +435,43 @@ impl PipelineEnds {
     /// ended; whether some ended while the queue was full, in which case the caller reads the
     /// state of every pipeline it waits for again. No allocation past what `into` holds.
     pub fn take(&self, into: &mut Vec<PipelineId>) -> bool {
-        // Read and put down first: an end that finds the queue full after the drain below sets it
-        // again for the next call.
+        // The order holds every end (constat G1 of the review of `gpu-L6`). First the wake is put
+        // down, by a read-modify-write: an end that set it before (its `swap` with `SeqCst`, a
+        // release) is read here (acquire), so its push and its `reread` are seen below; an end
+        // whose `swap` comes after reads it down and wakes the watcher again. Then `reread`: an
+        // end that found the queue full before this swap is said now; one after it wakes the
+        // watcher, the wake being down. Last the drain.
+        self.inbox.woken.swap(false, Ordering::SeqCst);
+        #[cfg(test)]
+        between_steps_of_take();
         let reread = self.inbox.reread.swap(false, Ordering::AcqRel);
-        // Put down before the drain: an end pushed after it wakes the watcher again.
-        self.inbox.woken.store(false, Ordering::SeqCst);
         while let Some(id) = self.inbox.ended.pop() {
             into.push(id);
         }
         reread
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For the tests: what `take` runs between putting the wake down and reading `reread`.
+    pub(crate) static BETWEEN_STEPS_OF_TAKE: core::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// For the tests: runs the step a test set between two steps of `take`, once.
+#[cfg(test)]
+fn between_steps_of_take() {
+    if let Some(step) = BETWEEN_STEPS_OF_TAKE.with(core::cell::Cell::take) {
+        step();
+    }
+}
+
+#[cfg(test)]
+impl PipelineEnds {
+    /// For the tests: whether a wake is up, not yet put down by a `take`.
+    pub(crate) fn woken(&self) -> bool {
+        self.inbox.woken.load(Ordering::SeqCst)
     }
 }
 

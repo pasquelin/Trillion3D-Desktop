@@ -613,7 +613,7 @@ fn forged_table_is_refused() {
 fn artifact_needing_what_the_device_lacks_is_refused() {
     for stage in stages() {
         let bytes = &stage.shaders.triangle;
-        let needs = crate::seal::NeedSet::of_name(b"dxr").must();
+        let needs = t3dd_gpu_words::PathSet::EMPTY.with(crate::seal::need_named(b"dxr").must());
         let hash = *blake3::hash(bytes).as_bytes();
         let package = VerifiedPackage::for_tests(&[(hash, needs)]);
         let entry = ShaderEntry {

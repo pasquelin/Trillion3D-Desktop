@@ -61,6 +61,9 @@ t3dd_settings = { path = "../t3dd_settings" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 # The contract of the modules: the module `gpu` declares, prepares, installs, serves and stops.
 t3dd_module = { path = "../t3dd_module" }
+# The folder of the engine in the folders of the person, under which the rule of
+# `gpu.pipeline_cache.folder` names the folder of the cache of pipelines.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
 # The commands `gpu.*` and their results.
 t3dd_command = { path = "../t3dd_command" }
 # The state the commands read, a resource of the world of the main track.

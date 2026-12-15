@@ -22,7 +22,7 @@ use crate::pipeline::cache::{
     CacheLoad, CacheRefusal, cache_file, read_cache, write_cache, written_bytes,
 };
 use crate::pipeline::desc::{PipelineDesc, SealedArtifact};
-use crate::pipeline::key::{DynamicStates, key_of};
+use crate::pipeline::key::key_of;
 use crate::reference::seal::check_artifact;
 use crate::settings::pipeline::GpuPipelineCacheSettings;
 
@@ -74,7 +74,8 @@ impl ReferencePipelines {
         for stage in desc.kind.stages() {
             check_artifact(&stage.artifact, capabilities)?;
         }
-        let key = key_of(desc, DynamicStates::NONE);
+        // The key the layer gives too: folded by what the device sets at each draw.
+        let key = key_of(desc, capabilities.profile().limits.dynamic_states);
         let mut kept = self.kept();
         let rank = kept.made;
         kept.made = rank.checked_add(1).ok_or(GpuError::NativeRefused {
@@ -98,8 +99,9 @@ impl ReferencePipelines {
         Ok(())
     }
 
-    /// What its "API" gives as the bytes of its cache: the keys it holds and those it made, each
-    /// once, in order.
+    /// For the tests: what its "API" gives as the bytes of its cache, the keys it holds and those
+    /// it made, each once, in order, as its writing builds them.
+    #[cfg(test)]
     pub(crate) fn cache_bytes(&self) -> Vec<u8> {
         self.kept().keys.iter().flat_map(|key| key.0).collect()
     }
@@ -114,8 +116,9 @@ impl ReferencePipelines {
         let Some(folder) = &self.folder else {
             return CacheLoad::Off;
         };
-        let Ok(max_bytes) = settings.max_bytes_for(written_bytes(folder, identity)) else {
-            return CacheLoad::Refused(CacheRefusal::Oversized);
+        let Ok(max_bytes) = settings.read_limit(written_bytes(folder, identity)) else {
+            // Checked at the opening of the device, which refuses it first.
+            return CacheLoad::Refused(CacheRefusal::SettingOutOfRange);
         };
         match read_cache(&cache_file(folder, identity), identity, max_bytes) {
             Ok(content) => match keys_of(&content) {
@@ -145,23 +148,25 @@ impl ReferencePipelines {
                 reason: "no folder of cache: the cache is off",
             });
         };
-        let max_bytes = settings.max_bytes_for(written_bytes(folder, identity))?;
-        // Checked on the count of keys first: refused bytes are never built.
-        let bytes = u64::try_from(self.kept().keys.len().saturating_mul(CONTENT_HASH_BYTES))
-            .unwrap_or(u64::MAX);
-        if bytes > max_bytes {
-            return Err(GpuError::SettingOutOfRange {
-                key: GpuPipelineCacheSettings::MAX_BYTES_NAME,
-                value: bytes,
-                lowest: 0,
-                highest: max_bytes,
-            });
-        }
-        let content = self.cache_bytes();
-        write_cache(folder, identity, &content, settings.keep()?.get()).map_err(|_| {
-            GpuError::NativeRefused {
-                object: "the file of the cache of pipelines",
+        let max_bytes = settings.write_limit()?;
+        let keep = settings.keep()?.get();
+        // Counted and built under one hold of the lock: refused bytes are never built.
+        let content = {
+            let kept = self.kept();
+            let bytes = u64::try_from(kept.keys.len().saturating_mul(CONTENT_HASH_BYTES))
+                .unwrap_or(u64::MAX);
+            if bytes > max_bytes {
+                return Err(GpuError::OutOfBounds {
+                    what: t3dd_base::joined_text!(
+                        "the cache of pipelines, past ",
+                        GpuPipelineCacheSettings::MAX_BYTES_NAME
+                    ),
+                });
             }
+            kept.keys.iter().flat_map(|key| key.0).collect::<Vec<u8>>()
+        };
+        write_cache(folder, identity, &content, keep).map_err(|_| GpuError::NativeRefused {
+            object: "the file of the cache of pipelines",
         })
     }
 }

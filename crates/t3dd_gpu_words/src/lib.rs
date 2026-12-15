@@ -27,7 +27,7 @@ mod sync;
 pub use batch::{BatchKind, GROUP_AXES};
 pub use bounds::{PUSH_DATA_HIGHEST, PUSH_DATA_HIGHEST_U32, SAMPLER_SLOTS_LOWEST};
 pub use memory::{BufferUsage, Footprint, MemoryKind, RegionOutcome, TextureFormat, TextureUsage};
-pub use path::{PathId, PathSet};
+pub use path::{PathId, PathSet, SEALED_NEEDS};
 pub use pipeline::{
     BlendFactor, BlendOp, BlendState, BlendTerm, PrimitiveKind, WRITE_ALL, WRITE_ALPHA, WRITE_BLUE,
     WRITE_GREEN, WRITE_RED,

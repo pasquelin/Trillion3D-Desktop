@@ -206,6 +206,33 @@ impl fmt::Display for PathId {
     }
 }
 
+/// Fixed (format): the paths an artifact of shaders may name in its signed table as what it needs
+/// (`docs/design/gpu.md` §3.14, amendment 62 line 13 (b)): the one closed list the boundaries and
+/// the reference backend accept; a table that names any other path is refused as a whole. The
+/// capabilities the chain of compilation writes: the meshes, the matrices of a group of threads
+/// (Metal), the integers of 64 bits, the queries of rays; and the paths of the other APIs, which an
+/// artifact may need and a device of one API refuses by name rather than give to its driver.
+pub const SEALED_NEEDS: [PathId; 10] = [
+    PathId::MESH_SHADER,
+    PathId::SIMDGROUP_MATRIX,
+    PathId::SHADER_INT64,
+    PathId::RAY_QUERY,
+    PathId::DXR,
+    PathId::COOPERATIVE_MATRIX,
+    PathId::SHADER_MODEL_MATRIX,
+    PathId::FRAGMENT_SHADING_RATE,
+    PathId::VARIABLE_RATE_SHADING,
+    PathId::WORK_GRAPHS,
+];
+
+impl PathId {
+    /// The path an artifact of shaders needs, named `name` in its signed table: one of
+    /// [`SEALED_NEEDS`], `None` for any other name.
+    pub fn sealed_need(name: &[u8]) -> Option<Self> {
+        Self::named(name).filter(|path| SEALED_NEEDS.contains(path))
+    }
+}
+
 /// Fixed (structure): the words of a [`PathSet`], each of 64 paths.
 const SET_WORDS: usize = PathId::COUNT.div_ceil(u64::BITS as usize);
 

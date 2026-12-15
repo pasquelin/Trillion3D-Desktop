@@ -192,6 +192,10 @@ impl PipelineSort {
     }
 }
 
+/// Fixed (structure): the places of stage of a pipeline, the most a sort has: the tasks, the meshes
+/// and the fragments.
+const STAGE_SLOTS: usize = 3;
+
 impl PipelineKind<'_> {
     /// Its sort.
     pub fn sort(&self) -> PipelineSort {
@@ -203,8 +207,8 @@ impl PipelineKind<'_> {
         }
     }
 
-    /// Its three places of stage, in the order of the pipeline, `None` where it has none.
-    pub(crate) fn stage_slots(&self) -> [Option<&StageEntry<'_>>; 3] {
+    /// Its places of stage, in the order of the pipeline, `None` where it has none.
+    pub(crate) fn stage_slots(&self) -> [Option<&StageEntry<'_>>; STAGE_SLOTS] {
         match self {
             Self::Render { vertex, fragment } => [Some(vertex), fragment.as_ref(), None],
             Self::Mesh {
@@ -415,14 +419,19 @@ pub enum TargetShape {
 }
 
 impl TargetShape {
-    /// The targets of color it writes: those of a fixed shape, none for a flexible one.
-    pub fn color_count(&self) -> u32 {
+    /// The targets of color it writes: those of a fixed shape, packed from the first, none for a
+    /// flexible one; `None` for a fixed shape with a target after a missing one, which no API
+    /// reads the same.
+    pub fn color_count(&self) -> Option<u32> {
         match self {
-            Self::Fixed { colors, .. } => colors
-                .iter()
-                .filter(|color| color.is_some())
-                .fold(0, |count, _| count + 1),
-            Self::Flexible => 0,
+            Self::Fixed { colors, .. } => {
+                let written = colors.iter().take_while(|color| color.is_some()).count();
+                colors[written..]
+                    .iter()
+                    .all(Option::is_none)
+                    .then(|| u32::try_from(written).unwrap_or(u32::MAX))
+            }
+            Self::Flexible => Some(0),
         }
     }
 }
@@ -470,13 +479,15 @@ pub struct ReadField {
 
 /// What a pipeline reads of the indices of resources it is given: per field, read or not and by
 /// which stages; and the hash of the layout of each structure read by index. What the graph of
-/// rendering compiles its shapes against (`render-graph.md`).
+/// rendering compiles its shapes against (`render-graph.md`). Shared, never copied: the layer
+/// keeps it with the pipeline, the creation lends it to the realization, and `pipeline_reads`
+/// gives it back, without an allocation.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct PipelineReads {
     /// The fields.
-    pub fields: Box<[ReadField]>,
+    pub fields: Arc<[ReadField]>,
     /// The hashes of the layouts of the structures read by index.
-    pub layouts: Box<[ContentHash]>,
+    pub layouts: Arc<[ContentHash]>,
 }
 
 /// Whether a pipeline is made whole or from pieces made apart (a part before the

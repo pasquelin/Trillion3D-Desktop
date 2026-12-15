@@ -7,7 +7,7 @@ use core::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 
 use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::{SettingSetValue, Settings};
+use t3dd_settings::{CombinationError, SettingSetValue, Settings};
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
@@ -23,8 +23,8 @@ pub(crate) const CREATION_WORKS_HIGHEST: u32 = 64;
 /// Setting bound (gpu.pipeline.ends_per_watcher): `reasoning:` a few ends between two service
 /// points of the watcher.
 pub(crate) const ENDS_PER_WATCHER_LOWEST: u32 = 16;
-/// Setting bound (gpu.pipeline.ends_per_watcher): `reasoning:` a mebi-end, 4 MiB of handles at
-/// most per watcher.
+/// Setting bound (gpu.pipeline.ends_per_watcher): `reasoning:` a mebi-end, some 16 MiB at most per
+/// watcher (a place of the queue holds a handle and the word of its sequence).
 pub(crate) const ENDS_PER_WATCHER_HIGHEST: u32 = 1 << 20;
 /// Setting bound (gpu.pipeline_cache.keep_identities): `standard:` the design's own range.
 pub(crate) const KEEP_IDENTITIES_LOWEST: u32 = 1;
@@ -66,7 +66,7 @@ pub struct GpuPipelineSettings {
 /// player, read again at the next launch (§3.14).
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.pipeline_cache_settings", version = 1, default)]
-#[settings(domain = "gpu.pipeline_cache", group = none)]
+#[settings(domain = "gpu.pipeline_cache", group = none, check = cache_folder_valid)]
 pub struct GpuPipelineCacheSettings {
     /// Whether the cache of the driver is read at the opening and written at the end of the
     /// loading and at the close.
@@ -84,8 +84,9 @@ pub struct GpuPipelineCacheSettings {
               sources = "project, platform, user, session", writer = player)]
     pub keep_identities: u32,
 
-    /// The largest cache read or written. Empty: the rule, twice the size of the last cache
-    /// written, within the bounds.
+    /// The largest cache read or written. Empty: a cache read is bounded by the rule, twice the
+    /// size of the last cache written, within the bounds; a cache written by the highest bound
+    /// alone, so that it grows with each loading.
     #[reflect(range(CACHE_BYTES_LOWEST..=CACHE_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = None, machine = none,
               origin = "reasoning: a cache grows only by what a loading adds; empty is the rule on the last cache written",
@@ -107,24 +108,74 @@ pub struct GpuPipelineCacheSettings {
 /// short enough for every system.
 pub(crate) const CACHE_FOLDER_MAX_BYTES: u32 = 240;
 
-/// Fixed (format): the folders of the rule of `gpu.pipeline_cache.folder`, under the folder of
-/// cache of the person, before the name of the program.
-const CACHE_FOLDER_RULE: [&str; 2] = ["t3dd", "pipelines"];
+/// Fixed (format): the folder of the rule of `gpu.pipeline_cache.folder`, under the folder of the
+/// engine in the folder of cache of the person, before the name of the program.
+const CACHE_FOLDER_RULE: &str = "pipelines";
+
+/// Fixed (format): the setting the check of the folder names.
+const CACHE_FOLDER_IN_CAUSE: &[&str] = &[GpuPipelineCacheSettings::FOLDER_NAME];
+
+/// The check of `gpu.pipeline_cache.folder`: a path under the folder of cache of the person,
+/// never out of it: neither absolute (nor with a root or a prefix of a drive) nor climbing (`..`).
+fn cache_folder_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let Some(cache) = value_as::<GpuPipelineCacheSettings>(set) else {
+        return Ok(());
+    };
+    if folder_stays_under(&cache.folder) {
+        Ok(())
+    } else {
+        Err(CombinationError {
+            settings: CACHE_FOLDER_IN_CAUSE,
+            reason: "the folder of the cache of pipelines lies under the folder of cache of the person: a relative path without `..`",
+        })
+    }
+}
+
+/// Whether `folder` stays under the folder it is joined to: only plain names and `.`.
+fn folder_stays_under(folder: &str) -> bool {
+    std::path::Path::new(folder).components().all(|part| {
+        matches!(
+            part,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    })
+}
 
 impl GpuPipelineCacheSettings {
-    /// The largest cache read or written when the last one written held `last` bytes: the value
-    /// set, checked; empty, the rule.
+    /// The value set of `gpu.pipeline_cache.max_bytes`, checked; `None` when it is empty.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a value set outside its range.
-    pub fn max_bytes_for(&self, last: u64) -> Result<u64, GpuError> {
-        match self.max_bytes {
-            Some(bytes) => within(Self::MAX_BYTES, Self::MAX_BYTES_RANGE, bytes),
-            None => Ok(last
-                .saturating_mul(CACHE_BYTES_GROWTH)
-                .clamp(CACHE_BYTES_LOWEST, CACHE_BYTES_HIGHEST)),
-        }
+    pub fn set_max_bytes(&self) -> Result<Option<u64>, GpuError> {
+        self.max_bytes
+            .map(|bytes| within(Self::MAX_BYTES, Self::MAX_BYTES_RANGE, bytes))
+            .transpose()
+    }
+
+    /// The largest cache **read** when the last one written held `last` bytes: the value set,
+    /// checked; empty, the rule (twice the last cache written, within the bounds). The rule bounds
+    /// the reading alone (gpu.md amendment 69 line 5 (e)): a file grown on disk past what a
+    /// loading adds is refused.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside its range.
+    pub fn read_limit(&self, last: u64) -> Result<u64, GpuError> {
+        Ok(self.set_max_bytes()?.unwrap_or_else(|| {
+            last.saturating_mul(CACHE_BYTES_GROWTH)
+                .clamp(CACHE_BYTES_LOWEST, CACHE_BYTES_HIGHEST)
+        }))
+    }
+
+    /// The largest cache **written**: the value set, checked; empty, the highest bound alone, so
+    /// that a cache grows with what each loading adds (gpu.md amendment 69 line 5 (e)).
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside its range.
+    pub fn write_limit(&self) -> Result<u64, GpuError> {
+        Ok(self.set_max_bytes()?.unwrap_or(CACHE_BYTES_HIGHEST))
     }
 
     /// The identities kept, checked.
@@ -155,10 +206,14 @@ impl GpuPipelineCacheSettings {
         }
         let mut folder = user_cache?;
         if self.folder.is_empty() {
-            folder.extend(CACHE_FOLDER_RULE);
+            folder.push(t3dd_user_folders::ENGINE_USER_FOLDER);
+            folder.push(CACHE_FOLDER_RULE);
             folder.push(program());
-        } else {
+        } else if folder_stays_under(&self.folder) {
             folder.push(&self.folder);
+        } else {
+            // Refused by the check of the set; never a folder out of the person's.
+            return None;
         }
         Some(folder)
     }
@@ -214,5 +269,57 @@ impl PipelineOptions {
 pub(crate) fn carry_pipeline_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
     if let Some(cache) = value_as::<GpuPipelineCacheSettings>(values) {
         device.set_pipeline_cache_settings(cache);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder out of the folder of cache of the person is refused by the check of the set, and
+    /// never joined.
+    #[test]
+    fn a_folder_out_of_the_persons_cache_is_refused() {
+        let with = |folder: &str| GpuPipelineCacheSettings {
+            folder: folder.to_owned(),
+            ..GpuPipelineCacheSettings::default()
+        };
+        for refused in ["/etc", "../elsewhere", "games/../../out"] {
+            assert!(cache_folder_valid(&with(refused)).is_err(), "{refused}");
+            assert_eq!(
+                with(refused).folder_under(Some(PathBuf::from("/cache")), String::new),
+                None
+            );
+        }
+        for taken in ["", "games/mine", "./mine"] {
+            assert!(cache_folder_valid(&with(taken)).is_ok(), "{taken}");
+        }
+        assert_eq!(
+            with("").folder_under(Some(PathBuf::from("/cache")), || "game".to_owned()),
+            Some(PathBuf::from("/cache/t3dd/pipelines/game"))
+        );
+    }
+
+    /// The rule bounds the reading alone; the writing is bounded by the value set, else the
+    /// highest bound.
+    #[test]
+    fn the_rule_bounds_the_reading_alone() {
+        let rule = GpuPipelineCacheSettings::default();
+        assert_eq!(rule.read_limit(1), Ok(CACHE_BYTES_LOWEST));
+        assert_eq!(
+            rule.read_limit(CACHE_BYTES_LOWEST),
+            Ok(2 * CACHE_BYTES_LOWEST)
+        );
+        assert_eq!(rule.write_limit(), Ok(CACHE_BYTES_HIGHEST));
+        let set = GpuPipelineCacheSettings {
+            max_bytes: Some(CACHE_BYTES_LOWEST),
+            ..GpuPipelineCacheSettings::default()
+        };
+        assert_eq!(set.write_limit(), Ok(CACHE_BYTES_LOWEST));
+        let outside = GpuPipelineCacheSettings {
+            max_bytes: Some(1),
+            ..GpuPipelineCacheSettings::default()
+        };
+        assert!(outside.write_limit().is_err() && outside.read_limit(0).is_err());
     }
 }

@@ -40,7 +40,7 @@ use crate::device::BridgeDevice;
 use crate::encode::APPLE_COLOR_TARGETS_PER_PASS;
 use crate::memory::{NativeObject, TextureFormat, pixel_format};
 use crate::queue::ApiPath;
-use crate::seal::{NeedSet, SealedArtifact};
+use crate::seal::SealedArtifact;
 use crate::table::NativeSlot;
 
 /// A function of a sealed library: the artifact and the name of its entry.
@@ -164,7 +164,7 @@ pub(crate) struct ComputePipelineObject {
 #[derive(Debug)]
 pub(crate) struct PipelineHome {
     /// The capabilities the device carries, read at its opening (P119).
-    carried: NeedSet,
+    carried: t3dd_gpu_words::PathSet,
     /// The compiler of Metal 4, made at the first pipeline of a device of Metal 4.
     compiler: OnceLock<Retained<ProtocolObject<dyn MTL4Compiler>>>,
 }
@@ -179,7 +179,7 @@ impl PipelineHome {
     }
 
     /// The capabilities the device carries.
-    pub(crate) fn carried(&self) -> NeedSet {
+    pub(crate) fn carried(&self) -> t3dd_gpu_words::PathSet {
         self.carried
     }
 }
@@ -512,7 +512,7 @@ mod tests {
         for (adapter, api) in paths() {
             let opened = open(adapter, &drawing_options(api)).must();
             let device = &opened.device;
-            let package = VerifiedPackage::for_tests(&[([0; 32], NeedSet::default())]);
+            let package = VerifiedPackage::for_tests(&[([0; 32], t3dd_gpu_words::PathSet::EMPTY)]);
             let entry = ShaderEntry {
                 artifact: SealedArtifact {
                     bytes: &UNSEALED,

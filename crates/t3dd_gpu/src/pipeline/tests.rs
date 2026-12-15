@@ -31,6 +31,7 @@ use crate::reference::{ALL_LINKS, ReferenceBackend, simulated_profile};
 use crate::settings::pipeline::GpuPipelineSettings;
 use crate::system::GpuSystem;
 use crate::tape::recorder::{PassHeader, PassRegion};
+use t3dd_module::BackgroundStep;
 
 /// The bytes of the artifacts of the tests: the reference never runs them, it hashes them.
 const KERNEL: &[u8] = b"the bytes of a kernel";
@@ -310,13 +311,13 @@ fn unsealed_artifact_is_refused() {
 /// What the layer keeps with a pipeline, its reads among them.
 fn reads() -> PipelineReads {
     PipelineReads {
-        fields: Box::new([ReadField {
+        fields: Arc::new([ReadField {
             source: FieldSource::PushData,
             field: 2,
             read: true,
             stages: ShaderStages::VERTEX.with(ShaderStages::FRAGMENT),
         }]),
-        layouts: Box::new([ContentHash::of(b"a layout")]),
+        layouts: Arc::new([ContentHash::of(b"a layout")]),
     }
 }
 
@@ -625,8 +626,8 @@ fn a_full_table_says_so_through_the_handle() {
     };
     let device = device_with(adapter_on(ApiFamily::Vulkan), &options);
     let slots = *crate::GpuHandleSettings::MAX_PIPELINES_RANGE.start();
-    // One slot is the refusals' own.
-    let ids: Vec<_> = (1..slots)
+    // `gpu.objects.max_pipelines` pipelines held: the slot of the refusals is one more.
+    let ids: Vec<_> = (0..slots)
         .map(|_| device.create_pipeline(&kernel_desc(&sealed)))
         .collect();
     assert!(
@@ -637,9 +638,281 @@ fn a_full_table_says_so_through_the_handle() {
     assert!(matches!(
         device.pipeline_state(full),
         PipelineState::Failed {
-            error: GpuError::TableFull { .. }
+            error: GpuError::TableFull { capacity, .. }
+        } if capacity == slots
+    ));
+    // The ask refused counts, as an ask and as a failure.
+    let counts = device.pipeline_counts();
+    assert_eq!((counts.asked, counts.failed), (u64::from(slots) + 1, 1));
+}
+
+/// Constat G1 of the review: an end that finds the queue of a watcher full between two steps of its
+/// `take` is never lost: it is said by `reread` or the watcher is woken again.
+#[test]
+fn an_end_between_two_steps_of_take_is_never_lost() {
+    let sealed = package();
+    let options = DeviceOptions {
+        pipelines: PipelineOptions {
+            pipeline: GpuPipelineSettings {
+                ends_per_watcher: crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST,
+                ..GpuPipelineSettings::default()
+            },
+            ..PipelineOptions::default()
+        },
+        ..DeviceOptions::default()
+    };
+    let device = Arc::new(device_with(adapter_on(ApiFamily::Vulkan), &options));
+    let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
+    let full = crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST;
+    for _ in 0..full {
+        device.create_pipeline(&kernel_desc(&sealed));
+    }
+    run_all(&device);
+    // One more ends between the two steps of the next take, the queue full.
+    let late = device.create_pipeline(&kernel_desc(&sealed));
+    let ending = Arc::clone(&device);
+    crate::pipeline::state::BETWEEN_STEPS_OF_TAKE.with(|step| {
+        step.set(Some(Box::new(move || {
+            run_all(&ending);
+        })));
+    });
+    let mut ended = Vec::new();
+    let reread = ends.take(&mut ended);
+    assert_eq!(device.pipeline_state(late), PipelineState::Ready);
+    assert!(
+        reread || ends.woken(),
+        "the end is said now, or the watcher is woken for the next take"
+    );
+}
+
+/// Constat G2 of the review: a work dropped without its `Done` (cancelled before its first step)
+/// gives its place back; the last one to leave on a cancel refuses the creations still asked.
+#[test]
+fn a_cancelled_work_gives_its_place_back() {
+    let sealed = package();
+    let device = device();
+    let id = device.create_pipeline(&kernel_desc(&sealed));
+    let shared = &device.pipelines.shared;
+    assert!(shared.enter());
+    let work = CreationWork::new(shared);
+    drop(work);
+    assert_eq!(shared.running.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        device.pipeline_state(id),
+        PipelineState::Failed {
+            error: GpuError::PathBlocked { .. }
         }
     ));
+}
+
+/// Constat G2 of the review: a step that panics in the middle of a creation ends it `Failed` and
+/// gives the place of its work back, the creations still asked kept for the next works.
+#[test]
+fn a_panic_in_a_creation_fails_it_and_gives_the_place_back() {
+    let sealed = package();
+    let device = device();
+    let stopped = device.create_pipeline(&kernel_desc(&sealed));
+    let kept = device.create_pipeline(&kernel_desc(&sealed));
+    let shared = &device.pipelines.shared;
+    assert!(shared.enter());
+    let mut work = CreationWork::new(shared);
+    // As a step that panicked in its call: the creation taken, the work dropped.
+    let taken = shared.queue.pop().map(|creation| creation.id);
+    assert_eq!(taken, Some(stopped));
+    work.running = taken;
+    drop(work);
+    assert_eq!(shared.running.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        device.pipeline_state(stopped),
+        PipelineState::Failed {
+            error: GpuError::NativeRefused { .. }
+        }
+    ));
+    assert_eq!(device.pipeline_state(kept), PipelineState::Pending);
+    run_all(&device);
+    assert_eq!(device.pipeline_state(kept), PipelineState::Ready);
+}
+
+/// A work that answers `Done` lets the pipelines go and gives its place back once.
+#[test]
+fn a_work_done_lets_the_pipelines_go() {
+    let sealed = package();
+    let device = device();
+    device.create_pipeline(&kernel_desc(&sealed));
+    let shared = &device.pipelines.shared;
+    assert!(shared.enter());
+    let mut work = CreationWork::new(shared);
+    assert_eq!(work.advance(false), BackgroundStep::Continue);
+    assert_eq!(work.advance(false), BackgroundStep::Done);
+    assert!(work.shared.is_none());
+    drop(work);
+    assert_eq!(shared.running.load(Ordering::SeqCst), 0);
+}
+
+/// Constat G3 of the review: the realization is the device's alone: a work still holding the
+/// pipelines does not keep it past the device, and the creations still asked are refused.
+#[test]
+fn the_realization_ends_with_its_device() {
+    let sealed = package();
+    let device = device();
+    let id = device.create_pipeline(&kernel_desc(&sealed));
+    let shared = Arc::clone(&device.pipelines.shared);
+    assert!(shared.enter());
+    let mut work = CreationWork::new(&shared);
+    let realization = Arc::downgrade(&device.backend);
+    drop(device);
+    assert!(
+        realization.upgrade().is_none(),
+        "the realization ended with its device"
+    );
+    assert!(matches!(
+        shared.table.state(id),
+        PipelineState::Failed {
+            error: GpuError::PathBlocked { .. }
+        }
+    ));
+    assert_eq!(work.advance(false), BackgroundStep::Done);
+}
+
+/// Constat G4 of the review: the rule of `gpu.pipeline_cache.max_bytes` bounds the reading alone: a
+/// cache grows past twice its last writing, and is read back.
+#[test]
+fn the_cache_grows_past_the_rule_of_its_reading() {
+    let folder = fresh_folder("grows");
+    write_one(&folder, 1);
+    let device = device_with(adapter_of_driver(1), &cached_in(&folder));
+    // Keys enough for more than the least bound of the rule, 1 MiB.
+    let keys: Vec<u8> = (0_u32..40_000)
+        .flat_map(|key| ContentHash::of(&key.to_le_bytes()).0)
+        .collect();
+    let archive = seal(&[(&keys, &[])]);
+    assert_eq!(device.load_archive(&archive.artifact(&keys, 0)), Ok(()));
+    device.create_pipeline(&render_desc(&package(), 1));
+    run_all(&device);
+    device.store_pipeline_cache_now();
+    let written = crate::pipeline::cache::written_bytes(&folder, device.identity());
+    assert!(written > crate::settings::pipeline::CACHE_BYTES_LOWEST);
+    drop(device);
+    let again = device_with(adapter_of_driver(1), &cached_in(&folder));
+    assert!(matches!(again.pipeline_cache_load(), CacheLoad::Loaded { bytes } if bytes == written));
+    drop(again);
+    drop(fs::remove_dir_all(folder));
+}
+
+/// A creation that failed leaves the cache as it was: nothing to write.
+#[test]
+fn a_failed_creation_writes_no_cache() {
+    let folder = fresh_folder("failed");
+    let sealed = package();
+    let device = device_with(adapter_of_driver(1), &cached_in(&folder));
+    let mut forged = kernel_desc(&sealed);
+    if let PipelineKind::Compute { kernel, .. } = &mut forged.kind {
+        kernel.artifact.bytes = VERTEX;
+    }
+    device.create_pipeline(&forged);
+    run_all(&device);
+    assert!(!device.pipelines.shared.cache_to_write());
+    drop(device);
+    drop(fs::remove_dir_all(folder));
+}
+
+/// The end of the loading writes the cache once the creations asked before are made, never before.
+#[test]
+fn the_cache_waits_for_the_creations_of_the_loading() {
+    let sealed = package();
+    let device = device();
+    device.create_pipeline(&kernel_desc(&sealed));
+    device.mark_loading_done();
+    let shared = &device.pipelines.shared;
+    assert!(
+        shared.cache.after_loading.load(Ordering::SeqCst),
+        "a creation waits"
+    );
+    run_all(&device);
+    device.resume_pipeline_creation();
+    assert!(!shared.cache.after_loading.load(Ordering::SeqCst));
+}
+
+/// The reads given with a pipeline are kept and given back without a copy.
+#[test]
+fn the_reads_are_never_copied() {
+    let sealed = package();
+    let device = device();
+    let desc = PipelineDesc {
+        reads: reads(),
+        ..kernel_desc(&sealed)
+    };
+    let id = device.create_pipeline(&desc);
+    let kept = device.pipeline_reads(id).unwrap_or_default();
+    assert!(Arc::ptr_eq(&kept.fields, &desc.reads.fields));
+    assert!(Arc::ptr_eq(&kept.layouts, &desc.reads.layouts));
+}
+
+/// A refusal before any call of the driver says no time of a call; a target after a missing one is
+/// refused.
+#[test]
+fn a_shape_with_a_hole_is_refused_without_a_call() {
+    let sealed = package();
+    let device = device();
+    let mut desc = render_desc(&sealed, 1);
+    if let TargetShape::Fixed { colors, .. } = &mut desc.targets {
+        colors[2] = colors[0];
+    }
+    let id = device.create_pipeline(&desc);
+    assert!(matches!(
+        device.pipeline_state(id),
+        PipelineState::Failed {
+            error: GpuError::InvalidDescription { .. }
+        }
+    ));
+    let took = device
+        .pipelines
+        .shared
+        .table
+        .read_entry(id, |entry| entry.took);
+    assert_eq!(took, Some(None));
+}
+
+/// The key reads a float by its value: `-0.0` as `0.0`, and every NaN as one.
+#[test]
+fn the_key_reads_floats_by_value() {
+    let sealed = package();
+    let biased = |slope: f32| PipelineDesc {
+        fixed: FixedState {
+            raster: crate::pipeline::desc::RasterState {
+                bias: crate::pipeline::desc::DepthBias {
+                    constant: 1,
+                    slope,
+                    clamp: 0.0,
+                },
+                ..Default::default()
+            },
+            ..fixed()
+        },
+        ..render_desc(&sealed, 1)
+    };
+    let key = |slope| key_of(&biased(slope), DynamicStates::NONE);
+    assert_eq!(key(-0.0), key(0.0));
+    assert_eq!(key(f32::NAN), key(-f32::NAN));
+    assert_ne!(key(1.0), key(0.0));
+}
+
+/// The reference keys a pipeline as the device does, folded by what it sets at each draw.
+#[test]
+fn the_reference_keys_as_its_device() {
+    let sealed = package();
+    let mut adapter = adapter_on(ApiFamily::Vulkan);
+    adapter.profile.limits.dynamic_states = DynamicStates::CULL;
+    let device = device_with(adapter, &DeviceOptions::default());
+    let desc = render_desc(&sealed, 1);
+    device.create_pipeline(&desc);
+    run_all(&device);
+    assert_eq!(
+        crate::retire::tests::reference(&device)
+            .pipelines
+            .cache_bytes(),
+        device.pipeline_key(&desc).0.0
+    );
 }
 
 /// The options of a device whose cache lives under `folder`.

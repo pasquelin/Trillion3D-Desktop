@@ -170,8 +170,8 @@ fn fixed_words(writer: &mut KeyWriter, fixed: &FixedState, dynamic: DynamicState
     writer.field(dynamic.contains(DynamicStates::FILL), raster.fill as u32);
     let bias = dynamic.contains(DynamicStates::DEPTH_BIAS);
     writer.field(bias, raster.bias.constant.cast_unsigned());
-    writer.field(bias, raster.bias.slope.to_bits());
-    writer.field(bias, raster.bias.clamp.to_bits());
+    writer.field(bias, float_word(raster.bias.slope));
+    writer.field(bias, float_word(raster.bias.clamp));
     writer.field(
         dynamic.contains(DynamicStates::DEPTH_CLAMP),
         u32::from(raster.depth_clamp),
@@ -199,6 +199,17 @@ fn fixed_words(writer: &mut KeyWriter, fixed: &FixedState, dynamic: DynamicState
         dynamic.contains(DynamicStates::ALPHA_TO_COVERAGE),
         u32::from(fixed.alpha_to_coverage),
     );
+}
+
+/// The word of a float of the key: one word per value, `-0.0` written as `0.0` and every NaN as
+/// one, so that two descriptions equal by value give one key.
+fn float_word(value: f32) -> u32 {
+    if value.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        // `-0.0 + 0.0` is `0.0`: the sign of a zero goes, every other value stays.
+        (value + 0.0).to_bits()
+    }
 }
 
 fn format_word(format: Option<TextureFormat>) -> u32 {

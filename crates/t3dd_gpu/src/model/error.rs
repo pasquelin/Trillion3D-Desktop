@@ -627,10 +627,22 @@ impl fmt::Display for GpuError {
                 artifact,
                 absent,
                 not_turned_on,
-            } => write!(
-                f,
-                "{code}: the artifact {artifact} needs [{absent}], which the device does not carry, and [{not_turned_on}], which it carries turned off; force those at the next opening"
-            ),
+            } => {
+                write!(f, "{code}: the artifact {artifact} needs")?;
+                if !absent.is_empty() {
+                    write!(f, " [{absent}], which the device does not carry")?;
+                }
+                if !absent.is_empty() && !not_turned_on.is_empty() {
+                    f.write_str(", and")?;
+                }
+                if !not_turned_on.is_empty() {
+                    write!(
+                        f,
+                        " [{not_turned_on}], which it carries turned off; force those at the next opening"
+                    )?;
+                }
+                Ok(())
+            }
             Self::StencilOrSamplesUnsupported => write!(
                 f,
                 "{code}: a stencil, or several samples, before the realization makes them; draw without a stencil and with one sample"
@@ -796,6 +808,15 @@ mod tests {
         assert_eq!(
             rank.to_string(),
             "gpu.adapter_not_found: no adapter rank:4; read the adapters again and choose one of the list"
+        );
+        let absent_only = GpuError::ArtifactNeedsUnsupported {
+            artifact: 1,
+            absent: PathSet::EMPTY.with(PathId::DXR),
+            not_turned_on: PathSet::EMPTY,
+        };
+        assert_eq!(
+            absent_only.to_string(),
+            "gpu.artifact_needs_unsupported: the artifact 1 needs [dxr], which the device does not carry"
         );
         assert_eq!(
             refusals[2].to_string(),

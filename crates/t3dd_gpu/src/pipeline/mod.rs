@@ -32,7 +32,7 @@ pub(crate) mod state;
 use core::mem;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak};
 
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::{BoundedQueue, NameId};
@@ -229,8 +229,10 @@ struct CacheHold {
     lock: RwLock<()>,
     /// A writing is asked: the works that create take no new creation, so that it is not starved.
     wanted: AtomicBool,
-    /// Created since the last writing.
+    /// A creation made a pipeline since the last writing.
     dirty: AtomicBool,
+    /// The end of the loading asked a writing, once the creations asked before it are made.
+    after_loading: AtomicBool,
     /// The settings `gpu.pipeline_cache.*` in force.
     settings: Mutex<GpuPipelineCacheSettings>,
     /// What its reading at the opening gave.
@@ -249,6 +251,10 @@ pub(crate) struct PipelineShared {
     works: u32,
     /// Who posts them.
     poster: Mutex<Poster>,
+    /// A post of a work was refused since the last end of a loading, said once.
+    refusal_said: AtomicBool,
+    /// The device closed: no creation runs any more, and every one asked is refused.
+    closed: AtomicBool,
     /// The watchers of the ends.
     ends: EndWatchers,
     /// The ends a watcher holds.
@@ -259,9 +265,11 @@ pub(crate) struct PipelineShared {
     identity: DriverIdentity,
     /// The clock of the engine: the times of the creations.
     clock: MonotonicClock,
-    /// The realization: the creations run it. Shared with the works that create, so that one that
-    /// ends after the device keeps it until then.
-    backend: Arc<dyn DeviceBackend>,
+    /// The realization, weakly: the device alone holds it, so that it ends after the parts of the
+    /// device and before its system, on the thread the device ends on (constat G3 of the review).
+    /// A creation holds it only for its call, under the lock of the cache, which the close of the
+    /// device waits for.
+    backend: Weak<dyn DeviceBackend>,
 }
 
 /// The part of a device that holds its pipelines.
@@ -282,11 +290,12 @@ impl Pipelines {
         options: &PipelineOptions,
         identity: DriverIdentity,
         clock: MonotonicClock,
-        backend: Arc<dyn DeviceBackend>,
+        backend: &Arc<dyn DeviceBackend>,
     ) -> Result<Self, GpuError> {
         let works = options.creation_works()?.get();
         let ends_per_watcher = options.ends_per_watcher()?;
         options.cache.keep()?;
+        options.cache.set_max_bytes()?;
         let loaded = if options.cache_folder.is_some() {
             backend.load_pipeline_cache(&identity, &options.cache)
         } else {
@@ -308,57 +317,136 @@ impl Pipelines {
                 running: AtomicU32::new(0),
                 works,
                 poster: Mutex::new(Poster::Unarmed),
+                refusal_said: AtomicBool::new(false),
+                closed: AtomicBool::new(false),
                 ends: EndWatchers::default(),
                 ends_per_watcher,
                 cache: CacheHold {
                     lock: RwLock::new(()),
                     wanted: AtomicBool::new(false),
                     dirty: AtomicBool::new(false),
+                    after_loading: AtomicBool::new(false),
                     settings: Mutex::new(options.cache.clone()),
                     loaded,
                 },
                 identity,
                 clock,
-                backend,
+                backend: Arc::downgrade(backend),
             }),
         })
     }
 }
 
 impl Drop for Pipelines {
-    /// Writes the cache at the close when a creation ran since its last writing: on the thread
-    /// the device ends on, its watcher's, never a worker of the image.
+    /// Closes the pipelines as the device ends, on the thread it ends on (its watcher's, never a
+    /// worker of the image): the creation running ends first (the close takes the lock of the
+    /// cache it holds), the cache is written when a creation made a pipeline since its last
+    /// writing, and every creation still asked is refused; no work reaches the realization after.
     fn drop(&mut self) {
-        if self.shared.cache_to_write() {
-            self.shared.store_cache();
+        let shared = &self.shared;
+        shared.cache.wanted.store(true, Ordering::Release);
+        let guard = shared
+            .cache
+            .lock
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        shared.closed.store(true, Ordering::Release);
+        if shared.cache_to_write() {
+            shared.write_cache_held();
         }
+        drop(guard);
+        shared.fail_waiting();
     }
 }
 
 /// The work of the background that makes pipelines: one creation per step, as long as some wait.
+/// It holds a place among the works running from its post to its end, which it gives back once
+/// whatever the end: `Done`, cancelled before or during a step, or a step that panicked, when the
+/// work drops (constat G2 of the review).
 struct CreationWork {
-    shared: Arc<PipelineShared>,
+    /// What it makes pipelines for; let go as it answers `Done`.
+    shared: Option<Arc<PipelineShared>>,
+    /// The creation its step runs, ended `Failed` if the step panics.
+    running: Option<PipelineId>,
+}
+
+impl CreationWork {
+    /// A work posted for `shared`, its place taken.
+    fn new(shared: &Arc<PipelineShared>) -> Self {
+        Self {
+            shared: Some(Arc::clone(shared)),
+            running: None,
+        }
+    }
+
+    /// One step, `cancelled` as its context says.
+    fn advance(&mut self, cancelled: bool) -> BackgroundStep {
+        let Some(shared) = &self.shared else {
+            return BackgroundStep::Done;
+        };
+        if cancelled {
+            self.leave(true);
+            return BackgroundStep::Done;
+        }
+        match shared.run_one(&mut self.running) {
+            CreationStep::Ran => BackgroundStep::Continue,
+            CreationStep::Held => {
+                self.leave(false);
+                BackgroundStep::Done
+            }
+            CreationStep::Empty => {
+                // Its place given back first, then taken again for a creation pushed meanwhile,
+                // which saw this work running and posted none: never a creation left behind.
+                shared.leave();
+                if shared.retake() {
+                    BackgroundStep::Continue
+                } else {
+                    // The place is given back already: the work lets the pipelines go.
+                    self.shared = None;
+                    BackgroundStep::Done
+                }
+            }
+        }
+    }
+
+    /// Gives its place back, once, ending `Failed` the creation a panic stopped; the last work
+    /// that leaves on a cancel refuses the creations still asked: none would be made.
+    fn leave(&mut self, cancelled: bool) {
+        if let Some(shared) = self.shared.take() {
+            if let Some(id) = self.running.take() {
+                shared.finish(
+                    id,
+                    Err(GpuError::NativeRefused {
+                        object: "a pipeline: its creation stopped in the middle (a panic)",
+                    }),
+                    None,
+                );
+            }
+            if shared.leave() == 0 && cancelled {
+                shared.fail_waiting();
+            }
+        }
+    }
 }
 
 impl BackgroundWork for CreationWork {
     fn step(&mut self, ctx: &BackgroundContext<'_>) -> BackgroundStep {
-        if ctx.is_cancelled() {
-            self.shared.leave();
-            return BackgroundStep::Done;
-        }
-        match self.shared.run_one() {
-            CreationStep::Ran => BackgroundStep::Continue,
-            CreationStep::Held => {
-                self.shared.leave();
-                BackgroundStep::Done
-            }
-            CreationStep::Empty if self.shared.stay() => BackgroundStep::Continue,
-            CreationStep::Empty => BackgroundStep::Done,
-        }
+        self.advance(ctx.is_cancelled())
     }
 
     fn name(&self) -> &'static str {
         "gpu.pipeline.create"
+    }
+}
+
+impl Drop for CreationWork {
+    /// A work dropped without its `Done` gives its place back here: cancelled before or between
+    /// its steps (no creation running), it is a cancel; dropped with a creation running, its step
+    /// panicked, and the module posts the works again at node S3, where every end of a work comes
+    /// back.
+    fn drop(&mut self) {
+        let cancelled = self.running.is_none();
+        self.leave(cancelled);
     }
 }
 
@@ -369,7 +457,9 @@ struct CacheWork {
 
 impl BackgroundWork for CacheWork {
     fn step(&mut self, _ctx: &BackgroundContext<'_>) -> BackgroundStep {
-        self.shared.store_cache();
+        if self.shared.cache_to_write() {
+            self.shared.store_cache();
+        }
         BackgroundStep::Done
     }
 
@@ -404,8 +494,9 @@ impl PipelineShared {
         }
     }
 
-    /// Runs one creation waiting, unless the cache is being written.
-    pub(crate) fn run_one(&self) -> CreationStep {
+    /// Runs one creation waiting, unless the cache is being written or the device closed;
+    /// `running` names it while its call runs.
+    pub(crate) fn run_one(&self, running: &mut Option<PipelineId>) -> CreationStep {
         if self.cache.wanted.load(Ordering::Acquire) {
             return CreationStep::Held;
         }
@@ -414,50 +505,68 @@ impl PipelineShared {
             Err(TryLockError::WouldBlock) => return CreationStep::Held,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         };
+        // Read under the lock: the close of the device sets it holding the lock.
+        if self.closed.load(Ordering::Acquire) {
+            return CreationStep::Held;
+        }
+        let Some(backend) = self.backend.upgrade() else {
+            return CreationStep::Held;
+        };
         let Some(mut creation) = self.queue.pop() else {
             return CreationStep::Empty;
         };
+        *running = Some(creation.id);
         let started = self.clock.now();
-        let made = creation.make(self.backend.as_ref());
+        let made = creation.make(backend.as_ref());
+        drop(backend);
         drop(guard);
         let took = self.clock.now().saturating_since(started);
-        self.cache.dirty.store(true, Ordering::Release);
-        self.finish(creation.id, made, took);
+        if made.is_ok() {
+            self.cache.dirty.store(true, Ordering::Release);
+        }
+        self.finish(creation.id, made, Some(took));
+        *running = None;
         // The bytes of its artifacts are given back here, on the worker of service.
         drop(creation);
         CreationStep::Ran
     }
 
     /// Ends the creation of `id` in the table, and tells the watchers.
-    fn finish(&self, id: PipelineId, made: Result<NativeSlot, GpuError>, took: NanoDuration) {
+    fn finish(
+        &self,
+        id: PipelineId,
+        made: Result<NativeSlot, GpuError>,
+        took: Option<NanoDuration>,
+    ) {
         self.table.end(id, made, took);
         self.ends.tell(id);
     }
 
-    /// Ends the creation of `id` refused before any native call.
+    /// Ends the creation of `id` refused before any call of the driver.
     fn refuse(&self, id: PipelineId, refusal: GpuError) {
-        self.finish(id, Err(refusal), NanoDuration::default());
+        self.finish(id, Err(refusal), None);
     }
 
-    /// A work found nothing to create: whether it stays, taking again a creation asked between
-    /// its last look and its leaving. Leaves otherwise.
-    fn stay(&self) -> bool {
-        self.leave();
-        // A creation pushed after the look above and before the leave saw the work running and
-        // posted none: take its place again, while one is free.
+    /// A work that found nothing to create and gave its place back: whether it takes a place again
+    /// for a creation asked meanwhile.
+    fn retake(&self) -> bool {
         !self.queue.is_empty() && self.enter()
     }
 
-    /// A work leaves.
-    fn leave(&self) {
-        self.running.fetch_sub(1, Ordering::AcqRel);
+    /// A work leaves: the works still running.
+    fn leave(&self) -> u32 {
+        self.running
+            .fetch_sub(1, Ordering::AcqRel)
+            .saturating_sub(1)
     }
 
-    /// A place of a work taken, while one is free.
+    /// A place of a work taken, while one is free and fewer works run than creations wait: never
+    /// a work posted for nothing.
     fn enter(&self) -> bool {
+        let waiting = u32::try_from(self.queue.len()).unwrap_or(u32::MAX);
         self.running
             .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
-                (running < self.works).then_some(running + 1)
+                (running < self.works.min(waiting)).then_some(running + 1)
             })
             .is_ok()
     }
@@ -465,26 +574,35 @@ impl PipelineShared {
     /// Posts the works that create, up to `gpu.pipeline.creation_works`, while creations wait.
     /// Out of a step: at the request, or at node S3 after the cache was written.
     pub(crate) fn post_works(self: &Arc<Self>) {
-        while !self.queue.is_empty() && !self.cache.wanted.load(Ordering::Acquire) && self.enter() {
+        while !self.cache.wanted.load(Ordering::Acquire)
+            && !self.closed.load(Ordering::Acquire)
+            && self.enter()
+        {
             let posted = match &*self.poster() {
-                Poster::Module(opener) => match opener.spawn_background(
-                    Box::new(CreationWork {
-                        shared: Arc::clone(self),
-                    }),
-                    self.creation_traits(),
-                ) {
+                // The work is made before the post: a refused one gives its place back as it
+                // drops.
+                Poster::Module(opener) => match opener
+                    .spawn_background(Box::new(CreationWork::new(self)), self.creation_traits())
+                {
                     Ok(_) => true,
                     Err(error) => {
-                        journal!(
-                            warn,
-                            GPU_CHANNEL,
-                            "a work that creates pipelines was not posted ({}): the works running take the creations",
-                            error.code
-                        );
+                        // Said once per loading: past `module.background_per_module` works of the
+                        // module, every post until a work ends is refused alike.
+                        if !self.refusal_said.swap(true, Ordering::AcqRel) {
+                            journal!(
+                                warn,
+                                GPU_CHANNEL,
+                                "a work that creates pipelines was not posted ({}): the works running take the creations",
+                                error.code
+                            );
+                        }
                         false
                     }
                 },
-                Poster::Unarmed => false,
+                Poster::Unarmed => {
+                    self.leave();
+                    false
+                }
                 #[cfg(test)]
                 Poster::Manual => {
                     self.leave();
@@ -492,11 +610,51 @@ impl PipelineShared {
                 }
             };
             if !posted {
-                self.leave();
                 if self.running.load(Ordering::Acquire) == 0 {
                     self.fail_waiting();
                 }
                 return;
+            }
+        }
+    }
+
+    /// What follows the end of a work, at node S3: the works posted again while creations wait;
+    /// the cache written in the background once the creations asked before the end of the loading
+    /// are made.
+    pub(crate) fn after_work(self: &Arc<Self>) {
+        self.post_works();
+        if self.queue.is_empty()
+            && self.running.load(Ordering::Acquire) == 0
+            && self.cache.after_loading.swap(false, Ordering::AcqRel)
+        {
+            self.post_cache_writing();
+        }
+    }
+
+    /// Posts the work that writes the cache, when it is to be written.
+    fn post_cache_writing(self: &Arc<Self>) {
+        if !self.cache_to_write() {
+            return;
+        }
+        let traits = JobTraits {
+            priority: JobPriority::Normal,
+            blocking: true,
+            indivisible: true,
+        };
+        if let Poster::Module(opener) = &*self.poster() {
+            let posted = opener.spawn_background(
+                Box::new(CacheWork {
+                    shared: Arc::clone(self),
+                }),
+                traits,
+            );
+            if let Err(error) = posted {
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "the writing of the cache of pipelines was not posted ({}): it is written at the close",
+                    error.code
+                );
             }
         }
     }
@@ -521,13 +679,23 @@ impl PipelineShared {
             .lock
             .write()
             .unwrap_or_else(PoisonError::into_inner);
+        self.write_cache_held();
+        drop(guard);
+        self.cache.wanted.store(false, Ordering::Release);
+    }
+
+    /// Writes the cache, the lock of the cache held by the caller.
+    fn write_cache_held(&self) {
+        let Some(backend) = self.backend.upgrade() else {
+            return;
+        };
         let settings = self
             .cache
             .settings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        match self.backend.store_pipeline_cache(&self.identity, &settings) {
+        match backend.store_pipeline_cache(&self.identity, &settings) {
             Ok(_) => self.cache.dirty.store(false, Ordering::Release),
             Err(error) => journal!(
                 warn,
@@ -536,8 +704,6 @@ impl PipelineShared {
                 t3dd_base::HasErrorCode::code(&error)
             ),
         }
-        drop(guard);
-        self.cache.wanted.store(false, Ordering::Release);
     }
 }
 
@@ -545,7 +711,11 @@ impl PipelineShared {
 fn refused_early(desc: &PipelineDesc<'_>, device: &GpuDevice) -> Option<GpuError> {
     let limits = &device.capabilities().profile().limits;
     let carried = limits.color_targets.min(TARGET_SHAPE_COLORS_U32);
-    let asked = desc.targets.color_count();
+    let Some(asked) = desc.targets.color_count() else {
+        return Some(GpuError::InvalidDescription {
+            reason: "a target of color after a missing one: the formats of color are packed from the first",
+        });
+    };
     if asked > carried {
         return Some(GpuError::TargetsBeyondLimit { asked, carried });
     }
@@ -599,6 +769,17 @@ impl GpuDevice {
     pub fn create_pipeline(&self, desc: &PipelineDesc<'_>) -> PipelineId {
         let shared = &self.pipelines.shared;
         let after_load = shared.table.loading_done.load(Ordering::Acquire);
+        // Counted before any refusal, a full table's included: an ask is an ask (C-3).
+        shared.table.counts.asked.fetch_add(1, Ordering::Relaxed);
+        if after_load {
+            shared
+                .table
+                .counts
+                .after_load
+                .fetch_add(1, Ordering::Relaxed);
+            // The module says it at its service point (`gpu.pipeline.created_after_load`).
+            self.objects.ask_service();
+        }
         let entry = PipelineEntry {
             name: desc.name,
             sort: desc.kind.sort(),
@@ -611,18 +792,9 @@ impl GpuDevice {
             error: None,
         };
         let Some(id) = shared.table.take(entry) else {
+            shared.table.counts.failed.fetch_add(1, Ordering::Relaxed);
             return PipelineTable::full_table_id();
         };
-        shared.table.counts.asked.fetch_add(1, Ordering::Relaxed);
-        if after_load {
-            shared
-                .table
-                .counts
-                .after_load
-                .fetch_add(1, Ordering::Relaxed);
-            // The module says it at its service point (`gpu.pipeline.created_after_load`).
-            self.objects.ask_service();
-        }
         if let Some(refusal) = refused_early(desc, self) {
             shared.refuse(id, refusal);
             return id;
@@ -754,30 +926,12 @@ impl GpuDevice {
         if shared.table.loading_done.swap(true, Ordering::AcqRel) {
             return;
         }
-        if !shared.cache_to_write() {
-            return;
-        }
-        let traits = JobTraits {
-            priority: JobPriority::Normal,
-            blocking: true,
-            indivisible: true,
-        };
-        if let Poster::Module(opener) = &*shared.poster() {
-            let posted = opener.spawn_background(
-                Box::new(CacheWork {
-                    shared: Arc::clone(shared),
-                }),
-                traits,
-            );
-            if let Err(error) = posted {
-                journal!(
-                    warn,
-                    GPU_CHANNEL,
-                    "the writing of the cache of pipelines was not posted ({}): it is written at the close",
-                    error.code
-                );
-            }
-        }
+        // A new loading may say a refused post again.
+        shared.refusal_said.store(false, Ordering::Release);
+        // Written once the creations asked before are made: now if none waits, else at the end
+        // of the last work that makes them (`after_work`, node S3).
+        shared.cache.after_loading.store(true, Ordering::Release);
+        shared.after_work();
     }
 
     /// The ends of the creations, from now on, for a watcher woken by `wake` at each end: what
@@ -818,7 +972,7 @@ impl GpuDevice {
     /// Posts again the works that create, once the cache was written: at node S3, after the end
     /// of the work that wrote it.
     pub(crate) fn resume_pipeline_creation(&self) {
-        self.pipelines.shared.post_works();
+        self.pipelines.shared.after_work();
     }
 }
 
@@ -831,7 +985,7 @@ impl GpuDevice {
 
     /// For the tests: one step of a work that creates.
     pub(crate) fn creation_step(&self) -> CreationStep {
-        self.pipelines.shared.run_one()
+        self.pipelines.shared.run_one(&mut None)
     }
 
     /// For the tests: writes the cache now, as the work of the end of the loading does.

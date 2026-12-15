@@ -22,6 +22,7 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
 
@@ -68,6 +69,8 @@ pub enum CacheRefusal {
     Corrupt,
     /// The system refused to read it.
     Unreadable,
+    /// `gpu.pipeline_cache.max_bytes` is set outside its range: nothing is read.
+    SettingOutOfRange,
 }
 
 impl CacheRefusal {
@@ -80,6 +83,7 @@ impl CacheRefusal {
             Self::Foreign => "foreign",
             Self::Corrupt => "corrupt",
             Self::Unreadable => "unreadable",
+            Self::SettingOutOfRange => "setting_out_of_range",
         }
     }
 }
@@ -116,16 +120,34 @@ impl CacheLoad {
     }
 }
 
-/// The file of cache of `identity` under `folder`: one per identity, its name made of it.
+/// The file of cache of `identity` under `folder`: one per identity and per width of pointer of
+/// the program, its name made of both, so that a program of 32 bits and one of 64 never take each
+/// other's file.
 pub fn cache_file(folder: &Path, identity: &DriverIdentity) -> PathBuf {
     folder.join(format!(
-        "{vendor:08x}-{device:08x}-{driver:016x}-{system:016x}-{api}.{EXTENSION}",
+        "{vendor:08x}-{device:08x}-{driver:016x}-{system:016x}-{api}-{POINTER_BITS}.{EXTENSION}",
         vendor = identity.vendor,
         device = identity.device,
         driver = identity.driver_version,
         system = identity.os_version,
         api = identity.api.as_str(),
     ))
+}
+
+/// The temporaries written by this process: one number each, so that two writings, of this
+/// process or of another, never share a temporary file.
+static TEMPORARIES: AtomicU64 = AtomicU64::new(0);
+
+/// A temporary file of `file`, of this process alone.
+fn temporary_of(file: &Path) -> PathBuf {
+    // Relaxed: a number taken once, which orders nothing.
+    let number = TEMPORARIES.fetch_add(1, Ordering::Relaxed);
+    let mut name = file.as_os_str().to_owned();
+    name.push(format!(
+        ".{process}-{number}.{TEMPORARY}",
+        process = std::process::id()
+    ));
+    PathBuf::from(name)
 }
 
 /// The header of a cache of `content` for `identity`.
@@ -247,7 +269,7 @@ pub fn write_cache(
 ) -> io::Result<u64> {
     fs::create_dir_all(folder)?;
     let file = cache_file(folder, identity);
-    let temporary = file.with_extension(TEMPORARY);
+    let temporary = temporary_of(&file);
     let written = (|| {
         let mut out = fs::File::create(&temporary)?;
         out.write_all(&header(identity, content))?;
@@ -260,13 +282,13 @@ pub fn write_cache(
         drop(fs::remove_file(&temporary));
         return Err(error);
     }
-    remove_past(folder, keep);
+    remove_past(folder, &file, keep);
     Ok(u64::try_from(HEADER_BYTES + content.len()).unwrap_or(u64::MAX))
 }
 
-/// The size of the content of the cache of `identity` under `folder` as its header says it, the
-/// file not read past its header: what the rule of `gpu.pipeline_cache.max_bytes` reads; 0 when
-/// there is none.
+/// The size of the content of the cache of `identity` under `folder`: the size of its file as the
+/// system says it, less its header, the file not opened; what the rule of
+/// `gpu.pipeline_cache.max_bytes` reads; 0 when there is none.
 pub fn written_bytes(folder: &Path, identity: &DriverIdentity) -> u64 {
     let Ok(metadata) = fs::metadata(cache_file(folder, identity)) else {
         return 0;
@@ -276,26 +298,31 @@ pub fn written_bytes(folder: &Path, identity: &DriverIdentity) -> u64 {
         .saturating_sub(u64::try_from(HEADER_BYTES).unwrap_or(u64::MAX))
 }
 
-/// Removes the files of cache of `folder` past the `keep` most recently written; a file the system
-/// refuses to remove is left for the next writing.
-fn remove_past(folder: &Path, keep: u32) {
+/// Keeps, in `folder`, the file `written` and the `keep` − 1 other files of cache most recently
+/// written, and removes the others, and the temporaries a writing stopped before its end left
+/// (this writing renamed its own already); a file the system refuses to remove is left for the
+/// next writing.
+fn remove_past(folder: &Path, written: &Path, keep: u32) {
     let Ok(listed) = fs::read_dir(folder) else {
         return;
     };
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = listed
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == EXTENSION)
-        })
-        .filter_map(|path| Some((fs::metadata(&path).ok()?.modified().ok()?, path)))
-        .collect();
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for path in listed.filter_map(Result::ok).map(|entry| entry.path()) {
+        let extension = path.extension();
+        if extension.is_some_and(|extension| extension == TEMPORARY) {
+            drop(fs::remove_file(&path));
+        } else if extension.is_some_and(|extension| extension == EXTENSION)
+            && path != written
+            && let Some(modified) = fs::metadata(&path)
+                .ok()
+                .and_then(|data| data.modified().ok())
+        {
+            files.push((modified, path));
+        }
+    }
     files.sort_by_key(|file| core::cmp::Reverse(file.0));
-    for (_, past) in files
-        .into_iter()
-        .skip(usize::try_from(keep).unwrap_or(usize::MAX))
-    {
+    let others = usize::try_from(keep.saturating_sub(1)).unwrap_or(usize::MAX);
+    for (_, past) in files.into_iter().skip(others) {
         drop(fs::remove_file(past));
     }
 }
@@ -356,6 +383,29 @@ pub(crate) mod tests {
         assert!(!cache_file(&folder, &identity(0)).exists());
         assert!(cache_file(&folder, &identity(1)).exists());
         assert!(cache_file(&folder, &identity(2)).exists());
+        drop(fs::remove_dir_all(folder));
+    }
+
+    /// The file written is always kept, whatever the times the system gives, with `keep` - 1
+    /// others; a temporary a writing left is removed.
+    #[test]
+    fn the_file_written_is_kept_and_orphans_removed() {
+        let folder = fresh_folder("written");
+        assert!(write_cache(&folder, &identity(1), b"x", 2).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let orphan = folder.join(format!("left.{TEMPORARY}"));
+        assert!(fs::write(&orphan, b"half").is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(write_cache(&folder, &identity(2), b"x", 2).is_ok());
+        // A file written later than the one this writing makes, as a clock moved back would.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(write_cache(&folder, &identity(3), b"x", 1).is_ok());
+        assert!(cache_file(&folder, &identity(3)).exists());
+        assert!(!cache_file(&folder, &identity(2)).exists());
+        assert!(!orphan.exists());
+        let name = cache_file(&folder, &identity(3));
+        let name = name.to_string_lossy();
+        assert!(name.contains(&format!("-{POINTER_BITS}.")), "{name}");
         drop(fs::remove_dir_all(folder));
     }
 }

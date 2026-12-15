@@ -99,7 +99,7 @@ fn read_table(table: &[u8]) -> Result<Box<[ArtifactSeal]>, GpuError> {
         let mut needs = PathSet::EMPTY;
         for _ in 0..reader.word()? {
             let length = usize::try_from(reader.word()?).map_err(|_| UNSEALED_TABLE)?;
-            needs = needs.with(PathId::named(reader.take(length)?).ok_or(UNSEALED_TABLE)?);
+            needs = needs.with(PathId::sealed_need(reader.take(length)?).ok_or(UNSEALED_TABLE)?);
         }
         artifacts.push(ArtifactSeal { hash, needs });
     }

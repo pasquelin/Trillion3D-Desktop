@@ -125,7 +125,7 @@ impl GpuDevice {
             &options.pipelines,
             identity,
             clock,
-            Arc::clone(&backend),
+            &backend,
         )?;
         let natives = objects.queues.native_count();
         let in_flight = options.objects.flight.images_in_flight_capacity;

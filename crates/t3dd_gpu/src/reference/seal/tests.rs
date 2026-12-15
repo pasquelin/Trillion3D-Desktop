@@ -166,6 +166,16 @@ fn reference_refuses_a_capability_it_lacks() {
         check_artifact(&sealed.artifact(b"plain", 1), capabilities),
         Ok(())
     );
+    // A path of the table that no artifact may need is refused as a name nobody wrote: the one
+    // closed list of the boundaries (`SEALED_NEEDS`).
+    for name in ["a_name_nobody_wrote", "argument_table"] {
+        let refused = table_of(&[(ContentHash::of(b"x"), &[name])]);
+        assert_eq!(
+            verify_under(Some(&test_keys().pk), &refused, &signed(&refused))
+                .map(|package| package.artifacts()),
+            Err(GpuError::ArtifactUnsealed { artifact: None })
+        );
+    }
     let unknown = table_of(&[(ContentHash::of(b"x"), &["a_name_nobody_wrote"])]);
     assert_eq!(
         verify_under(Some(&test_keys().pk), &unknown, &signed(&unknown))
