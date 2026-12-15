@@ -1419,14 +1419,31 @@ pub mod commands {
         Ok(path)
     }
 
-    /// `path`, the end of a scene added when it lacks.
-    fn with_scene_end(path: std::path::PathBuf) -> std::path::PathBuf {
+    /// The file `text` names to save into, the end of a scene added when it lacks: refused
+    /// (`editor.no_name`) when it names a folder (`Scenes/`), no file.
+    fn with_scene_end(
+        scene: &crate::session::SceneDocument,
+        text: &str,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        let path = scene_path(scene, text)?;
+        let folder = text
+            .trim()
+            .ends_with(|end: char| end == '/' || std::path::is_separator(end));
+        if folder || path.file_name().is_none() {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!(
+                    "{path} names a folder: name the file of the scene",
+                    path = path.display().to_string()
+                ),
+            ));
+        }
         if crate::scene_file::is_scene(&path) {
-            return path;
+            return Ok(path);
         }
         let mut named = path.into_os_string();
         named.push(crate::scene_file::SCENE_EXTENSION);
-        std::path::PathBuf::from(named)
+        Ok(std::path::PathBuf::from(named))
     }
 
     /// Open a file of a scene: its entities in the tree of the scene and in the view.
@@ -1446,6 +1463,7 @@ pub mod commands {
         let session = session(ctx)?;
         let path = open_target(&session.editor, args)?;
         session.editor.scene.open_asked = Some(Some(path));
+        session.editor.scene.forgetting = false;
         session
             .editor
             .kept_mut(writ())
@@ -1474,37 +1492,30 @@ pub mod commands {
         Ok(path)
     }
 
-    /// The image of the scene as it stands, to write: its entities that stay still (the boxes of
-    /// the swarm, which move, are never written), each with its name in words.
-    fn scene_image(
-        session: &mut Session,
-    ) -> Result<Vec<crate::scene_file::SceneObject>, CommandError> {
-        let still = session.swarm.still().map_err(|why| {
+    /// Asks the window to write the scene as it stands into `path`: the components of its
+    /// entities that stay still (the boxes of the swarm, which move, are never written), read in
+    /// one walk of the world, and the names given; their names are written in words by the thread
+    /// of the files, off the images.
+    fn save_into(session: &mut Session, path: std::path::PathBuf) -> Result<(), CommandError> {
+        let mut values = Vec::new();
+        session.swarm.still_values(&mut values).map_err(|why| {
             refuse(
                 &t3dd_command::codes::INTERNAL,
                 t3dd_base::message!("the world of the scene: {why}", why = why),
             )
         })?;
-        let given = session.names.all();
-        Ok(still
-            .into_iter()
-            .map(|(_, values)| crate::scene_file::SceneObject::named(values, given))
-            .collect())
-    }
-
-    /// Asks the window to write the scene as it stands into `path`.
-    fn save_into(session: &mut Session, path: std::path::PathBuf) -> Result<(), CommandError> {
-        let objects = scene_image(session)?;
+        let given = session.names.all().to_vec();
         let point = session.editor.history.point();
-        session
-            .editor
-            .scene
-            .save_asked
-            .push(crate::session::SaveAsk {
-                path,
-                objects,
-                point,
-            });
+        let scene = &mut session.editor.scene;
+        let id = scene.last_save.as_ref().map_or(0, |(id, _)| id + 1);
+        scene.last_save = Some((id, path.clone()));
+        scene.save_asked.push(crate::session::SaveAsk {
+            id,
+            path,
+            values,
+            given,
+            point,
+        });
         Ok(())
     }
 
@@ -1538,14 +1549,18 @@ pub mod commands {
         )))
     }
 
-    /// The file of the scene, refused (`editor.no_file`) when it has none.
+    /// The file `editor.scene.save` writes into ([`crate::session::SceneDocument::save_file`]),
+    /// refused (`editor.no_file`) when the scene has none.
     fn file_of(scene: &crate::session::SceneDocument) -> Result<std::path::PathBuf, CommandError> {
-        scene.file.clone().ok_or_else(|| {
-            refuse(
-                &codes::NO_FILE,
-                t3dd_base::message!("the scene has no file yet: save it under a name"),
-            )
-        })
+        scene
+            .save_file()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| {
+                refuse(
+                    &codes::NO_FILE,
+                    t3dd_base::message!("the scene has no file yet: save it under a name"),
+                )
+            })
     }
 
     /// Save the scene into another file, which becomes its file once written.
@@ -1584,7 +1599,7 @@ pub mod commands {
         args: &ScenePathArgs,
     ) -> Result<std::path::PathBuf, CommandError> {
         not_making(editor)?;
-        Ok(with_scene_end(scene_path(&editor.scene, &args.path)?))
+        with_scene_end(&editor.scene, &args.path)
     }
 
     /// The scene: its file, its name, whether it has changes not saved.
@@ -1634,7 +1649,14 @@ pub mod commands {
         let Some(edit) = (if undo { history.undo() } else { history.redo() }) else {
             return Ok(false);
         };
-        let played = play_back(session, edit, undo)?;
+        let played = match play_back(session, edit, undo) {
+            Ok(played) => played,
+            Err(refused) => {
+                // Not played: the edit goes back on its pile, the history as it stood.
+                session.editor.history.put_back(edit, undo);
+                return Err(refused);
+            }
+        };
         let history = &mut session.editor.history;
         if undo {
             history.undone(played);
@@ -2374,7 +2396,9 @@ pub mod commands {
             kept_or_forgotten(&session.editor, args.discard)?;
             if session.editor.history.unsaved() {
                 not_making(&session.editor)?;
-                session.editor.scene.open_asked = Some(session.editor.scene.file.clone());
+                let scene = &mut session.editor.scene;
+                scene.open_asked = Some(scene.file.clone());
+                scene.forgetting = true;
             }
         }
         let kept = session.editor.kept_mut(writ());
@@ -2405,6 +2429,9 @@ pub mod commands {
             tab_of(&session.editor.kept().documents, args.tab)?;
             if closes_scene(&session.editor, args.tab) {
                 kept_or_forgotten(&session.editor, args.discard)?;
+                if session.editor.history.unsaved() {
+                    not_making(&session.editor)?;
+                }
             }
         }
         Ok(plan_of(format!("the tab {} closes", args.tab)))
@@ -7859,15 +7886,19 @@ mod tests {
         assert_eq!(session.editor.kept().project_asked, 2, "nothing asked");
         // Read off the images: a folder that can be read is a project; a file, or a folder
         // that is not there, is refused with what the system says.
-        assert!(crate::panels::project_found(&folder, usize::MAX).is_ok());
+        const WHOLE: crate::panels::SceneWalk = crate::panels::SceneWalk {
+            most_listed: usize::MAX,
+            most_walked: usize::MAX,
+        };
+        assert!(crate::panels::project_found(&folder, WHOLE).is_ok());
         let file = folder.join("not-a-project.txt");
         assert!(std::fs::write(&file, "a file").is_ok());
-        let refused = crate::panels::project_found(&file, usize::MAX);
+        let refused = crate::panels::project_found(&file, WHOLE);
         let Err(why) = refused else {
             panic!("a file is no project");
         };
         assert!(why.starts_with(&file.display().to_string()), "{why}");
-        assert!(crate::panels::project_found(&folder.join("no-such-folder"), usize::MAX).is_err());
+        assert!(crate::panels::project_found(&folder.join("no-such-folder"), WHOLE).is_err());
     }
 
     /// Every code a command of the step 2 refuses with is declared by it (`errors(...)`): the

@@ -36,8 +36,15 @@ fn opened_in(folder: &std::path::Path) -> (Host, Session) {
 /// its point once written, its file from then on.
 fn write_asked(session: &mut Session, keeper: &mut SceneKeeper) {
     for ask in std::mem::take(&mut session.editor.scene.save_asked) {
-        assert_eq!(keeper.apply(&ask.objects), Ok(()));
-        assert_eq!(keeper.write(&ask.path, true), Ok(()));
+        let objects: Vec<SceneObject> = ask
+            .values
+            .into_iter()
+            .map(|values| SceneObject::named(values, &ask.given))
+            .collect();
+        let key = crate::swarm::test_id(1001);
+        assert_eq!(keeper.apply(&objects, key), Ok(()));
+        assert_eq!(keeper.write(&ask.path, true, key), Ok(()));
+        session.editor.scene.last_save = None;
         session.editor.history.mark_saved(ask.point);
         session.editor.scene.shows(Some(ask.path));
     }
@@ -242,6 +249,13 @@ fn what_would_lose_changes_not_saved_is_refused_unless_asked_to_forget_them() {
         Some(None),
         "the example made again: its changes forgotten"
     );
+    // While the window reads it, every edit and opening waits (`editor.making`).
+    assert_eq!(
+        code(&mut session, "editor.scene.open", other),
+        Some(codes::MAKING)
+    );
+    // Taken by the window.
+    session.editor.scene.open_asked = None;
     assert_eq!(
         code(
             &mut session,
@@ -305,5 +319,99 @@ fn the_plans_of_the_commands_of_the_scene_refuse_what_their_calls_refuse() {
     assert!(
         session.editor.scene.save_asked.is_empty(),
         "a dry run asks nothing"
+    );
+}
+
+/// A file named as a folder is refused (`editor.no_name`): « Scenes/ » never writes
+/// « Scenes/.scene.toml ». A saving into the file of a saving under a name not yet written goes to
+/// that file. A close that forgets the changes is refused by its plan while a world is made, as by
+/// its call.
+#[test]
+fn a_saving_names_a_file_and_follows_the_last_one_asked() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let project = folder.project();
+    let (mut host, mut session) = opened_in(&project);
+    assert_eq!(
+        code_of(
+            (&mut host, &mut session),
+            "editor.scene.save_as",
+            r#"{"path": "Scenes/"}"#
+        ),
+        Some(codes::NO_NAME)
+    );
+    assert!(session.editor.scene.save_asked.is_empty());
+    assert_eq!(
+        code_of(
+            (&mut host, &mut session),
+            "editor.scene.save_as",
+            r#"{"path": "Scenes/Hall"}"#
+        ),
+        None
+    );
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.scene.save", "{}"),
+        None,
+        "the example: into the file of the saving under a name asked"
+    );
+    let paths: Vec<_> = session
+        .editor
+        .scene
+        .save_asked
+        .iter()
+        .map(|ask| (ask.id, ask.path.clone()))
+        .collect();
+    let hall = project.join("Scenes/Hall.scene.toml");
+    assert_eq!(paths, [(0, hall.clone()), (1, hall)]);
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.entity.create", "{}"),
+        None
+    );
+    session.editor.making = Some(0);
+    let close = r#"{"tab": 0, "discard": true}"#;
+    let planned = match host.dry_json("editor.document.close", close) {
+        Some(refused) => refused.error_code(),
+        None => {
+            host.boundary(&mut session);
+            host.answer().and_then(|envelope| envelope.error_code())
+        }
+    };
+    assert_eq!(planned, Some(codes::MAKING));
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.document.close", close),
+        Some(codes::MAKING)
+    );
+}
+
+/// A measure, not a test (`--ignored --nocapture`, in release): the time a saving takes on the
+/// thread of the images, its call applied at a boundary, with a million boxes in the swarm (the
+/// image of the scene taken in one walk of the world; its names written by the thread of the
+/// files). The longest image during a saving is this boundary.
+#[test]
+#[ignore]
+fn the_image_of_a_saving_with_a_large_swarm_measured() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let (mut host, mut session) = crate::test_kit::opened(1_000_000);
+    session.editor.scene.in_project(folder.project());
+    let mut times = Vec::new();
+    for _ in 0..9 {
+        session.editor.scene.save_asked.clear();
+        session.editor.scene.last_save = None;
+        assert!(
+            host.call_json("editor.scene.save_as", r#"{"path": "Large"}"#)
+                .is_none()
+        );
+        let began = std::time::Instant::now();
+        host.boundary(&mut session);
+        times.push(began.elapsed().as_secs_f64() * crate::readout::MILLI);
+        if let Some(envelope) = host.answer() {
+            assert_eq!(envelope.error_code(), None);
+            host.give_back(envelope);
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    eprintln!(
+        "a saving's boundary, a million boxes: median {:.2} ms, worst {:.2} ms",
+        times[times.len() / 2],
+        times[times.len() - 1]
     );
 }

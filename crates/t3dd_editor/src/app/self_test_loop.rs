@@ -1106,6 +1106,14 @@ impl Running {
         if self.project_box_due() {
             self.project_asked = false;
         }
+        // The question before a scene closes: the test keeps the scene open, as Cancel does.
+        if let Some((_, leaving)) = self.scene_asked.take() {
+            self.scene_ask = Some((asks::answered_now(asks::Keep::Stay), leaving));
+        }
+        // The box that names the file of a scene: the test cancels it.
+        if self.save_box_due.take().is_some() {
+            self.woken = true;
+        }
     }
 
     /// What the essay of the calls log reads at this image of the self-test ([`KeptSeen`]): what

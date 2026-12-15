@@ -65,12 +65,22 @@ impl Edit {
     }
 }
 
-/// Where the scene stands against its file (docs/design/editeur.md, amendment 27 point 6): the
-/// stamp of the edit at the top of the pile when the scene was last written or opened (`None`: no
-/// edit done then), or lost, when that state can no longer be reached by undo or redo.
+/// A state of the scene, as its history names it (docs/design/editeur.md, amendment 27 point 6):
+/// the state after the edit of a stamp at the top of the pile (stamps are never given twice), or
+/// the pile empty in an epoch. What an empty pile stands for changes each time edits are forgotten
+/// (the oldest past the room, the pile cleared, a world made again, a new document): each such
+/// forgetting starts another epoch, so that an empty pile of before is never taken for one of now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Point {
+    Edit(u64),
+    Empty(u64),
+}
+
+/// Where the scene stands against its file: the state it held when it was last written or
+/// opened, or lost, when that state can no longer be reached by undo or redo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Saved {
-    At(Option<u64>),
+    At(Point),
     Lost,
 }
 
@@ -95,6 +105,8 @@ pub(crate) struct History {
     next_stamp: u64,
     /// The stamp of the edit undo or redo took off its pile, until it is played back.
     in_hand: Option<u64>,
+    /// The epoch of an empty pile ([`Point::Empty`]).
+    epoch: u64,
     /// The state of the scene its file holds.
     saved: Saved,
 }
@@ -112,7 +124,8 @@ impl History {
             trimmed: false,
             next_stamp: 0,
             in_hand: None,
-            saved: Saved::At(None),
+            epoch: 0,
+            saved: Saved::At(Point::Empty(0)),
         }
     }
 
@@ -163,19 +176,31 @@ impl History {
     }
 
     /// The state of the scene now, as a writing of its file names it ([`Self::mark_saved`]): the
-    /// stamp of the edit at the top of the pile, none when none is done.
-    pub(crate) fn point(&self) -> Option<u64> {
-        self.done.back().map(|(stamp, _)| *stamp)
+    /// stamp of the edit at the top of the pile, or the epoch of the pile empty.
+    pub(crate) fn point(&self) -> Point {
+        self.done
+            .back()
+            .map_or(Point::Empty(self.epoch), |(stamp, _)| Point::Edit(*stamp))
     }
 
     /// The file of the scene now holds the state `point` named when its image was taken: the
-    /// scene is saved while the top of the pile is that edit. A state no longer kept in either
-    /// pile cannot be reached again: the scene stays not saved.
-    pub(crate) fn mark_saved(&mut self, point: Option<u64>) {
-        self.saved = match point {
-            Some(stamp) if !self.keeps(stamp) => Saved::Lost,
-            _ => Saved::At(point),
+    /// scene is saved while the history stands there. A state no longer kept in either pile, or
+    /// an empty pile of another epoch, cannot be reached again: the scene stays not saved.
+    pub(crate) fn mark_saved(&mut self, point: Point) {
+        let reachable = match point {
+            Point::Edit(stamp) => self.keeps(stamp),
+            Point::Empty(epoch) => epoch == self.epoch,
         };
+        self.saved = if reachable {
+            Saved::At(point)
+        } else {
+            Saved::Lost
+        };
+    }
+
+    /// A new epoch of the empty pile: what it stood for is forgotten.
+    fn forget_empty(&mut self) {
+        self.epoch += 1;
     }
 
     /// Whether the edit `stamp` is kept, to undo or to redo.
@@ -192,7 +217,8 @@ impl History {
         self.undone.clear();
         self.trimmed = false;
         self.in_hand = None;
-        self.saved = Saved::At(None);
+        self.forget_empty();
+        self.saved = Saved::At(Point::Empty(self.epoch));
     }
 
     /// Whether the scene, whose edits these are, is the document in front.
@@ -223,13 +249,26 @@ impl History {
     /// opened, and a scene not saved stays so.
     pub(crate) fn clear(&mut self) {
         self.trimmed |= !self.done.is_empty();
-        self.saved = if self.unsaved() {
-            Saved::Lost
-        } else {
-            Saved::At(None)
-        };
+        let saved = !self.unsaved();
         self.done.clear();
         self.undone.clear();
+        self.forget_empty();
+        self.saved = if saved {
+            Saved::At(Point::Empty(self.epoch))
+        } else {
+            Saved::Lost
+        };
+    }
+
+    /// The edit taken off its pile by undo (`undo`) or redo, which could not be played back, put
+    /// back where it was, its stamp kept: nothing is lost, and the history stands as before.
+    pub(crate) fn put_back(&mut self, edit: Edit, undo: bool) {
+        let stamp = self.take_in_hand();
+        if undo {
+            self.done.push_back((stamp, edit));
+        } else {
+            self.undone.push_back((stamp, edit));
+        }
     }
 
     /// The edit to undo, if any, taken off its pile; once played back, [`History::undone`].
@@ -276,17 +315,16 @@ impl History {
     /// state before it can no longer be.
     fn forgot_done(&mut self, stamp: u64) {
         self.trimmed = true;
-        self.saved = match self.saved {
-            Saved::At(Some(known)) if known == stamp => Saved::At(None),
-            Saved::At(None) => Saved::Lost,
-            other => other,
-        };
+        self.forget_empty();
+        if self.saved == Saved::At(Point::Edit(stamp)) {
+            self.saved = Saved::At(Point::Empty(self.epoch));
+        }
     }
 
     /// The edit undone `stamp`, the farthest to redo, was forgotten: the state after it can no
     /// longer be reached.
     fn forgot_undone(&mut self, stamp: u64) {
-        if self.saved == Saved::At(Some(stamp)) {
+        if self.saved == Saved::At(Point::Edit(stamp)) {
             self.saved = Saved::Lost;
         }
     }
@@ -318,8 +356,9 @@ impl History {
         }
         if self.done.len() < done {
             self.trimmed = true;
+            self.forget_empty();
             self.saved = Saved::Lost;
-        } else if let Saved::At(Some(stamp)) = self.saved
+        } else if let Saved::At(Point::Edit(stamp)) = self.saved
             && !self.keeps(stamp)
         {
             self.saved = Saved::Lost;
@@ -456,11 +495,73 @@ mod tests {
             history.unsaved(),
             "the point written can no longer be reached"
         );
-        history.mark_saved(Some(u64::MAX));
+        history.mark_saved(Point::Edit(u64::MAX));
         assert!(history.unsaved(), "a point never kept is no point saved");
         history.reset();
         assert!(!history.unsaved() && !history.trimmed(), "a new document");
         assert_eq!(history.depths(), (0, 0));
+    }
+
+    /// An empty pile of before is never taken for one of now: a scene written with no edit
+    /// done, then edited and cleared before its writing was told, stays not saved.
+    /// Fault caught: a pile emptied (cleared, forgotten past its room, a new document) took the
+    /// meaning of the empty pile of before, and the mark fell when it should not.
+    #[test]
+    fn an_empty_pile_of_before_is_not_the_empty_pile_of_now() {
+        let mut history = History::new(DEPTH);
+        let written = history.point();
+        history.record(edit(1));
+        history.clear();
+        history.mark_saved(written);
+        assert!(
+            history.unsaved(),
+            "cleared since: the file holds the scene of before"
+        );
+        let mut history = History::new(2);
+        let written = history.point();
+        for rank in 0..3 {
+            history.record(edit(rank));
+        }
+        for _ in 0..2 {
+            if let Some(undone) = history.undo() {
+                history.undone(undone);
+            }
+        }
+        history.mark_saved(written);
+        assert!(
+            history.unsaved(),
+            "the empty pile now stands after the first edit"
+        );
+        history.reset();
+        let written = history.point();
+        history.reset();
+        history.mark_saved(written);
+        assert!(history.unsaved(), "another document since");
+    }
+
+    /// An edit that could not be played back goes back on its pile: nothing is lost, and the
+    /// mark of the scene stands as before.
+    #[test]
+    fn an_edit_not_played_back_goes_back_on_its_pile() {
+        let mut history = History::new(DEPTH);
+        history.record(edit(1));
+        history.record(edit(2));
+        let point = history.point();
+        history.mark_saved(point);
+        let Some(taken) = history.undo() else {
+            panic!("an edit to undo");
+        };
+        history.put_back(taken, true);
+        assert_eq!(history.depths(), (2, 0));
+        assert!(!history.unsaved(), "the same point as before");
+        assert_eq!(history.undo(), Some(edit(2)), "the same edit on top");
+        history.undone(edit(2));
+        let Some(taken) = history.redo() else {
+            panic!("an edit to redo");
+        };
+        history.put_back(taken, false);
+        assert_eq!(history.depths(), (1, 1));
+        assert_eq!(history.redo(), Some(edit(2)));
     }
 
     #[test]

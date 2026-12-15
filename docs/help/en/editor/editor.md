@@ -278,7 +278,8 @@ measure and are never saved.
   quitting asks Save, Don't Save or Cancel (`editor.scene_file.ask_on_close`; off, it closes without
   saving and without asking). Don't Save forgets the changes: the file is read again.
 
-The settings: `editor.scene_file.durable`, `.ask_on_close`, `.most_listed`, `.most_bytes` (a larger
+The settings: `editor.scene_file.durable`, `.ask_on_close`, `.most_listed`, `.most_walked` (the
+entries the walk of a project visits at most), `.most_bytes` (a larger
 file is refused, never read) and `.open_at_start`, on the page « General » of the window of
 settings.
 

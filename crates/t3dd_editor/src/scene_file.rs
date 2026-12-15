@@ -31,8 +31,10 @@ use t3dd_scene::document::{
 use t3dd_scene::format::{ReadReport, RecordReader};
 use t3dd_scene::migrate::MigrationRegistry;
 
+use crate::history::Point;
 use crate::swarm::{
-    EntityValues, Extent, GivenNames, Kind, NUMBER_SPACE, Naming, Position, Swarm, Tint, Visibility,
+    BOX_NAME, EntityValues, Extent, GivenNames, Kind, NUMBER_SPACE, Naming, Position, Swarm, Tint,
+    Visibility,
 };
 
 /// Fixed (format): the end of the name of a file of a scene (docs/design/scene.md §3.4).
@@ -112,11 +114,27 @@ fn naming_of(words: &str, names: &mut GivenNames) -> Option<Naming> {
 }
 
 /// What a scene read gives: the world made of its entities and the boxes of the swarm, the names
-/// given in it, and how many remarks its reading made (blocks kept, fields unknown…).
+/// given in it, how many remarks its reading made (blocks kept, fields unknown…), and the highest
+/// number of a box read, less one: what the boxes made by a command count from (« Box 3 » read,
+/// the next is « Box 4 »).
 pub(crate) struct Opened {
     pub(crate) swarm: Swarm,
     pub(crate) names: GivenNames,
     pub(crate) remarks: usize,
+    pub(crate) made: u32,
+}
+
+/// A file of a scene read, not yet the keeper's: its document, the objects it shows, those read
+/// without a name and the words the world names them by, its entities, the names given in them,
+/// the remarks of the reading and the boxes it counts ([`Opened::made`]).
+pub(crate) struct ReadScene {
+    document: Document,
+    shown: Vec<StableId>,
+    unnamed: Vec<(StableId, String)>,
+    entities: Vec<EntityValues>,
+    names: GivenNames,
+    remarks: usize,
+    made: u32,
 }
 
 /// The document of the scene shown, as read, and what reads and writes it: its buffers kept from
@@ -126,11 +144,21 @@ pub(crate) struct SceneKeeper {
     migrations: MigrationRegistry,
     reader: RecordReader,
     writer: DocumentWriter,
-    document: Document,
+    /// The document of the scene shown; none before the first opening.
+    document: Option<Document>,
+    /// The file the document was read from or last written to; none for the scene of example.
+    file: Option<PathBuf>,
     /// The objects of the document the world shows: the only ones a saving may take away.
     shown: Vec<StableId>,
+    /// The objects read without a name, and the words the world names them by: written without
+    /// a name while the world names them so.
+    unnamed: Vec<(StableId, String)>,
     /// The objects a saving keeps, sorted: its room kept from one saving to the next.
     kept: Vec<StableId>,
+    /// The objects of a subtree taken away that a saving keeps, taken out of it first.
+    kept_under: Vec<ObjectSlot>,
+    /// The objects of a subtree walked.
+    walked: Vec<ObjectSlot>,
     replaced: Replaced,
     removed: Removed,
     order: String,
@@ -163,9 +191,13 @@ impl SceneKeeper {
             migrations: MigrationRegistry::new(),
             reader: RecordReader::new(),
             writer: DocumentWriter::new(),
-            document: Document::new(),
+            document: None,
+            file: None,
             shown: Vec::new(),
+            unnamed: Vec::new(),
             kept: Vec::new(),
+            kept_under: Vec::new(),
+            walked: Vec::new(),
             replaced: Replaced::default(),
             removed: Removed::default(),
             order: String::new(),
@@ -174,22 +206,19 @@ impl SceneKeeper {
         })
     }
 
-    /// A new document of identity `key`, no object in it: the scene of example, which has no
-    /// file until it is saved.
+    /// A new document of identity `key`, no object in it, no file: the scene of example.
     pub(crate) fn begin(&mut self, key: StableId) {
-        self.document = Document::create(DocumentKey(key));
+        self.document = Some(Document::create(DocumentKey(key)));
+        self.file = None;
         self.shown.clear();
+        self.unnamed.clear();
     }
 
-    /// Reads the file at `path`, `most_bytes` at most, into the document: its objects that hold a
-    /// place (`editor.position`), as entities, the names given in them, and the remarks of the
-    /// reading. Refused, the document kept as it was, for a file that cannot be read, too large,
-    /// or of a format the engine cannot read.
-    pub(crate) fn read(
-        &mut self,
-        path: &Path,
-        most_bytes: u64,
-    ) -> Result<(Vec<EntityValues>, GivenNames, usize), String> {
+    /// Reads the file at `path`, `most_bytes` at most, into a document of its own, the keeper's
+    /// left as it is ([`Self::adopt`] makes it the keeper's): its objects that hold a place
+    /// (`editor.position`), as entities, the names given in them, and the remarks of the reading.
+    /// Refused for a file that cannot be read, too large, or of a format the engine cannot read.
+    pub(crate) fn read_file(&mut self, path: &Path, most_bytes: u64) -> Result<ReadScene, String> {
         let (backend, file) = local_file(path)?;
         let most = usize::try_from(most_bytes).unwrap_or(usize::MAX);
         let bytes = StorageCalls::immediate(&backend)
@@ -213,24 +242,70 @@ impl SceneKeeper {
         document
             .read(&text, &context, &mut self.reader, &mut report)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        self.document = document;
-        self.shown.clear();
-        let mut names = GivenNames::default();
-        let entities: Vec<EntityValues> = self
-            .document
-            .slots()
-            .filter_map(|slot| self.entity_of(slot, &mut names))
-            .collect();
-        self.shown
-            .extend(entities.iter().map(|values| values.identity.id()));
-        Ok((entities, names, report.remarks.list().len()))
+        let mut read = ReadScene {
+            shown: Vec::new(),
+            unnamed: Vec::new(),
+            entities: Vec::new(),
+            names: GivenNames::default(),
+            remarks: report.remarks.list().len(),
+            made: 0,
+            document,
+        };
+        for slot in read.document.slots() {
+            let Some(values) = self.entity_of(&read.document, slot, &mut read.names) else {
+                continue;
+            };
+            let id = values.identity.id();
+            if read.document.name(slot).is_none() {
+                let mut words = String::new();
+                crate::panels::write_name(&mut words, values.naming, read.names.all());
+                read.unnamed.push((id, words));
+            }
+            if values.naming.name == BOX_NAME {
+                read.made = read.made.max(values.naming.number.saturating_sub(1));
+            }
+            read.shown.push(id);
+            read.entities.push(values);
+        }
+        Ok(read)
     }
 
-    /// The entity of the object `slot`, if it holds a place: what it lacks is taken from a box made
-    /// by a command; its name read back into `names`.
-    fn entity_of(&self, slot: ObjectSlot, names: &mut GivenNames) -> Option<EntityValues> {
-        let id = self.document.id(slot)?;
-        let read = |key: ComponentKey| self.document.component(slot, key);
+    /// Makes `read`, read from `file`, the keeper's document: its entities, the names given in
+    /// them, the remarks of the reading and the boxes it counts.
+    pub(crate) fn adopt(
+        &mut self,
+        read: ReadScene,
+        file: &Path,
+    ) -> (Vec<EntityValues>, GivenNames, usize, u32) {
+        self.document = Some(read.document);
+        self.file = Some(file.to_path_buf());
+        self.shown = read.shown;
+        self.unnamed = read.unnamed;
+        (read.entities, read.names, read.remarks, read.made)
+    }
+
+    /// Reads the file at `path` and makes it the keeper's document, at once.
+    #[cfg(test)]
+    pub(crate) fn read(
+        &mut self,
+        path: &Path,
+        most_bytes: u64,
+    ) -> Result<(Vec<EntityValues>, GivenNames, usize), String> {
+        let read = self.read_file(path, most_bytes)?;
+        let (entities, names, remarks, _) = self.adopt(read, path);
+        Ok((entities, names, remarks))
+    }
+
+    /// The entity of the object `slot` of `document`, if it holds a place: what it lacks is taken
+    /// from a box made by a command; its name read back into `names` (none: a box's).
+    fn entity_of(
+        &self,
+        document: &Document,
+        slot: ObjectSlot,
+        names: &mut GivenNames,
+    ) -> Option<EntityValues> {
+        let id = document.id(slot)?;
+        let read = |key: ComponentKey| document.component(slot, key);
         let position = *value_as::<Position>(read(self.keys[0])?)?;
         let mut values = EntityValues::newborn(0, id);
         values.position = position;
@@ -246,52 +321,91 @@ impl SceneKeeper {
         if let Some(visibility) = read(self.keys[4]).and_then(value_as::<Visibility>) {
             values.visibility = *visibility;
         }
-        let words = self.document.name(slot).unwrap_or_default();
-        if let Some(naming) = naming_of(words, names) {
+        if let Some(words) = document.name(slot)
+            && let Some(naming) = naming_of(words, names)
+        {
             values.naming = naming;
         }
         Some(values)
     }
 
-    /// Puts `objects`, the entities of the scene as they stand, into the document: an object the
-    /// world showed and no longer holds taken away (with what lies under it), an entity of no
-    /// object added at the end of the roots, every one given its name and its components. What
-    /// the world does not show is left as it was read.
-    pub(crate) fn apply(&mut self, objects: &[SceneObject]) -> Result<(), String> {
+    /// Puts `objects`, the entities of the scene as they stand, into the document (a new one of
+    /// identity `key` when none was opened): an object the world showed and no longer holds taken
+    /// away, with what lies under it but the objects the world still shows, taken out of it first
+    /// to the end of the roots; an entity of no object added at the end of the roots; every one
+    /// given its name (an object read without one keeps none while the world names it as read)
+    /// and its components. What the world does not show is left as it was read.
+    pub(crate) fn apply(&mut self, objects: &[SceneObject], key: StableId) -> Result<(), String> {
         let failed = |error: t3dd_scene::document::DocumentError| format!("{error}");
+        let document = self
+            .document
+            .get_or_insert_with(|| Document::create(DocumentKey(key)));
         self.kept.clear();
         self.kept
             .extend(objects.iter().map(|object| object.values.identity.id()));
         self.kept.sort_unstable();
+        let mut last = document.children(None).last();
         for &id in &self.shown {
-            if self.kept.binary_search(&id).is_err()
-                && let Some(slot) = self.document.find(id)
-            {
-                self.document
-                    .remove_subtree(slot, &self.types, &mut self.removed)
-                    .map_err(failed)?;
+            if self.kept.binary_search(&id).is_ok() {
+                continue;
             }
+            let Some(slot) = document.find(id) else {
+                continue;
+            };
+            // What lies under it that the world still shows is taken out of it first.
+            self.kept_under.clear();
+            self.walked.clear();
+            self.walked.extend(document.children(Some(slot)));
+            while let Some(under) = self.walked.pop() {
+                let still = document
+                    .id(under)
+                    .is_some_and(|known| self.kept.binary_search(&known).is_ok());
+                if still {
+                    self.kept_under.push(under);
+                } else {
+                    self.walked.extend(document.children(Some(under)));
+                }
+            }
+            for &under in &self.kept_under {
+                self.order.clear();
+                document
+                    .order_key_for(None, last, &mut self.order)
+                    .map_err(failed)?;
+                document
+                    .move_object(under, None, last, &self.order)
+                    .map_err(failed)?;
+                last = Some(under);
+            }
+            if last == Some(slot) {
+                last = document.children(None).filter(|root| *root != slot).last();
+            }
+            document
+                .remove_subtree(slot, &self.types, &mut self.removed)
+                .map_err(failed)?;
         }
-        let mut last = self.document.children(None).last();
         for object in objects {
             let id = object.values.identity.id();
-            let slot = match self.document.find(id) {
+            let slot = match document.find(id) {
                 Some(slot) => slot,
                 None => {
                     self.order.clear();
-                    self.document
+                    document
                         .order_key_for(None, last, &mut self.order)
                         .map_err(failed)?;
-                    let slot = self
-                        .document
+                    let slot = document
                         .insert_object(id, None, last, Some(&object.name), &self.order)
                         .map_err(failed)?;
                     last = Some(slot);
                     slot
                 }
             };
-            if self.document.name(slot) != Some(object.name.as_str()) {
-                self.document
+            let named_as_read = document.name(slot).is_none()
+                && self
+                    .unnamed
+                    .iter()
+                    .any(|(known, words)| *known == id && *words == object.name);
+            if !named_as_read && document.name(slot) != Some(object.name.as_str()) {
+                document
                     .set_name(slot, Some(&object.name))
                     .map_err(failed)?;
             }
@@ -304,7 +418,7 @@ impl SceneKeeper {
                 &values.visibility,
             ];
             for component in components {
-                self.document
+                document
                     .set_component(slot, &self.types, component, &mut self.replaced)
                     .map_err(failed)?;
             }
@@ -316,17 +430,62 @@ impl SceneKeeper {
     /// The canonical text of the document, as a saving writes it.
     fn text(&mut self) -> Result<&str, String> {
         self.text.clear();
+        let Some(document) = self.document.as_ref() else {
+            return Err("no scene opened".to_owned());
+        };
         self.writer
-            .write_text(&self.document, &mut self.text)
+            .write_text(document, &mut self.text)
             .map_err(|error| format!("{error}"))?;
         Ok(&self.text)
     }
 
     /// Writes the document at `path`, whole or not at all ([`write_whole`]), synced when
-    /// `durable`.
-    pub(crate) fn write(&mut self, path: &Path, durable: bool) -> Result<(), String> {
+    /// `durable`; `path` is its file from then on. Written into another file than the one it
+    /// came from, it is a copy: given the identity `key` (the file it came from keeps its own),
+    /// and read back as such.
+    pub(crate) fn write(
+        &mut self,
+        path: &Path,
+        durable: bool,
+        key: StableId,
+    ) -> Result<(), String> {
         self.text()?;
-        write_whole(path, self.text.as_bytes(), durable, None)
+        let copy = self.file.as_deref().is_some_and(|file| file != path);
+        if copy {
+            self.rekey(key)?;
+        }
+        write_whole(path, self.text.as_bytes(), durable, None)?;
+        self.file = Some(path.to_path_buf());
+        Ok(())
+    }
+
+    /// Gives the text written the identity `key` in its head, and makes the document the one it
+    /// reads: a copy of its own.
+    fn rekey(&mut self, key: StableId) -> Result<(), String> {
+        let old = self
+            .document
+            .as_ref()
+            .and_then(Document::key)
+            .map(|known| format!("id = \"{}\"", known.0));
+        let head_end = self.text.find("\n[").unwrap_or(self.text.len());
+        if let Some(old) = old
+            && let Some(at) = self.text[..head_end].find(&old)
+        {
+            self.text
+                .replace_range(at..at + old.len(), &format!("id = \"{key}\""));
+        }
+        let mut document = Document::new();
+        let mut report = ReadReport::new();
+        let context = DocumentRead {
+            types: &self.types,
+            migrations: &self.migrations,
+            limits: DocumentLimits::default(),
+        };
+        document
+            .read(&self.text, &context, &mut self.reader, &mut report)
+            .map_err(|error| format!("{error}"))?;
+        self.document = Some(document);
+        Ok(())
     }
 }
 
@@ -382,30 +541,44 @@ fn local_file(path: &Path) -> Result<(NativeFiles, StoragePath), String> {
 pub(crate) enum Job {
     /// Open the file at `path` (none: the scene of example again, a new document of identity
     /// `key`), `most_bytes` at most, and make its world with `boxes` boxes in its swarm, its steps
-    /// numbered at `rate_hz`.
+    /// numbered at `rate_hz`; `forgetting`, an opening that forgets the changes of the scene.
     Open {
         path: Option<PathBuf>,
         key: StableId,
         most_bytes: u64,
         boxes: u64,
         rate_hz: u32,
+        forgetting: bool,
     },
-    /// Write the scene `objects` as it stood at the point `point` of its history into the file
-    /// at `path`, synced when `durable`.
+    /// Write the saving `id`: the entities `values` named with the names `given`, as they stood at
+    /// the point `point` of the history, into the file at `path`, synced when `durable`; `key`, the
+    /// identity of a document made for it, or of a copy into another file.
     Save {
+        id: u64,
         path: PathBuf,
-        objects: Vec<SceneObject>,
-        point: Option<u64>,
+        values: Vec<EntityValues>,
+        given: Vec<String>,
+        point: Point,
         durable: bool,
+        key: StableId,
     },
 }
 
 /// What the thread of the files of the scenes answers.
 pub(crate) enum Answer {
-    /// The scene of `path` opened, or why not.
-    Opened(Option<PathBuf>, Result<Box<Opened>, String>),
-    /// The scene written at `path`, as it stood at `point`, or why not.
-    Saved(PathBuf, Option<u64>, Result<(), String>),
+    /// The scene of `path` opened, or why not; whether the opening forgot the changes.
+    Opened {
+        path: Option<PathBuf>,
+        forgetting: bool,
+        opened: Result<Box<Opened>, String>,
+    },
+    /// The saving `id` written at `path`, as the scene stood at `point`, or why not.
+    Saved {
+        id: u64,
+        path: PathBuf,
+        point: Point,
+        written: Result<(), String>,
+    },
 }
 
 /// The thread that reads and writes the files of the scenes, off the images, one job after the
@@ -468,7 +641,8 @@ impl Drop for SceneFiles {
     }
 }
 
-/// Plays `job` with `keeper`.
+/// Plays `job` with `keeper`. A scene opened becomes the keeper's only once its world is made:
+/// an opening that fails leaves the document of the scene shown as it was.
 fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
     match job {
         Job::Open {
@@ -477,35 +651,59 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
             most_bytes,
             boxes,
             rate_hz,
+            forgetting,
         } => {
-            let read = match &path {
-                Some(path) => keeper.read(path, most_bytes),
-                None => {
-                    keeper.begin(key);
-                    Ok((EntityValues::example(), GivenNames::default(), 0))
-                }
-            };
-            let opened = read.and_then(|(entities, names, remarks)| {
-                Swarm::carrying(&entities, boxes, Some(rate_hz)).map(|(swarm, _)| {
-                    Box::new(Opened {
+            let opened = match &path {
+                Some(file) => keeper.read_file(file, most_bytes).and_then(|read| {
+                    let (swarm, _) = Swarm::carrying(&read.entities, boxes, Some(rate_hz))?;
+                    let (_, names, remarks, made) = keeper.adopt(read, file);
+                    Ok(Box::new(Opened {
                         swarm,
                         names,
                         remarks,
-                    })
-                })
-            });
-            Answer::Opened(path, opened)
+                        made,
+                    }))
+                }),
+                None => Swarm::carrying(&EntityValues::example(), boxes, Some(rate_hz)).map(
+                    |(swarm, _)| {
+                        keeper.begin(key);
+                        Box::new(Opened {
+                            swarm,
+                            names: GivenNames::default(),
+                            remarks: 0,
+                            made: 0,
+                        })
+                    },
+                ),
+            };
+            Answer::Opened {
+                path,
+                forgetting,
+                opened,
+            }
         }
         Job::Save {
+            id,
             path,
-            objects,
+            values,
+            given,
             point,
             durable,
+            key,
         } => {
+            let objects: Vec<SceneObject> = values
+                .into_iter()
+                .map(|values| SceneObject::named(values, &given))
+                .collect();
             let written = keeper
-                .apply(&objects)
-                .and_then(|()| keeper.write(&path, durable));
-            Answer::Saved(path, point, written)
+                .apply(&objects, key)
+                .and_then(|()| keeper.write(&path, durable, key));
+            Answer::Saved {
+                id,
+                path,
+                point,
+                written,
+            }
         }
     }
 }
@@ -513,8 +711,21 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
 /// The answer to `job` when the thread could not make its keeper: `why`.
 fn refused(job: Job, why: String) -> Answer {
     match job {
-        Job::Open { path, .. } => Answer::Opened(path, Err(why)),
-        Job::Save { path, point, .. } => Answer::Saved(path, point, Err(why)),
+        Job::Open {
+            path, forgetting, ..
+        } => Answer::Opened {
+            path,
+            forgetting,
+            opened: Err(why),
+        },
+        Job::Save {
+            id, path, point, ..
+        } => Answer::Saved {
+            id,
+            path,
+            point,
+            written: Err(why),
+        },
     }
 }
 

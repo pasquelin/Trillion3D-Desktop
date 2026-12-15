@@ -358,20 +358,30 @@ pub(crate) struct SceneDocument {
     /// The opening asked of the window and not yet given to it: the file (none: the scene of
     /// example again), by `editor.scene.open`, or by a close that forgets the changes.
     pub(crate) open_asked: Option<Option<std::path::PathBuf>>,
+    /// Whether the opening asked forgets the changes of the scene (a close that forgets them):
+    /// its file not read again, the scene of example comes back in its place.
+    pub(crate) forgetting: bool,
     /// The savings asked of the window, in their order, each with the image of the scene taken at
     /// its call.
     pub(crate) save_asked: Vec<SaveAsk>,
     /// The savings given to the thread of the files and not yet answered.
     pub(crate) saving: u32,
+    /// The last saving asked, by its number, and the file it writes: the one whose writing makes
+    /// that file the scene's; a saving asked before it, written later, changes no file. Its file
+    /// is the one `editor.scene.save` writes into while it waits.
+    pub(crate) last_save: Option<(u64, std::path::PathBuf)>,
 }
 
-/// A saving asked by `editor.scene.save` or `editor.scene.save_as`: where, the entities of the
-/// scene and their names as they stood at the call, and the point of the history they stood at.
+/// A saving asked by `editor.scene.save` or `editor.scene.save_as`, by its number: where, the
+/// entities of the scene that stay still as they stood at the call and the names given then (the
+/// thread of the files writes their names in words), and the point of the history they stood at.
 #[derive(Debug)]
 pub(crate) struct SaveAsk {
+    pub(crate) id: u64,
     pub(crate) path: std::path::PathBuf,
-    pub(crate) objects: Vec<crate::scene_file::SceneObject>,
-    pub(crate) point: Option<u64>,
+    pub(crate) values: Vec<crate::swarm::EntityValues>,
+    pub(crate) given: Vec<String>,
+    pub(crate) point: crate::history::Point,
 }
 
 impl SceneDocument {
@@ -383,9 +393,20 @@ impl SceneDocument {
             file_words: crate::panels::SCENE_FILE.to_owned(),
             project: std::path::PathBuf::new(),
             open_asked: None,
+            forgetting: false,
             save_asked: Vec::new(),
             saving: 0,
+            last_save: None,
         }
+    }
+
+    /// The file `editor.scene.save` writes into: that of the last saving asked while it waits,
+    /// else the scene's.
+    pub(crate) fn save_file(&self) -> Option<&std::path::Path> {
+        self.last_save
+            .as_ref()
+            .map(|(_, path)| path.as_path())
+            .or(self.file.as_deref())
     }
 
     /// The scene now shows the file `file` (none: the example), named after it.
@@ -620,7 +641,7 @@ impl Editor {
     /// earlier in the same image (made at its end), which the commands that edit it refuse. The
     /// one rule what greys their controls reads.
     pub(crate) fn edits_refused(&self) -> Option<crate::labels::Label> {
-        (self.making.is_some() || self.asked_world.is_some())
+        (self.making.is_some() || self.asked_world.is_some() || self.scene.open_asked.is_some())
             .then_some(crate::labels::Label::RefusedMaking)
     }
 

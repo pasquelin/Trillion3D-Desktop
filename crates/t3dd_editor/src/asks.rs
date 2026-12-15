@@ -61,6 +61,13 @@ impl<T> Pending<T> {
     }
 }
 
+/// An answer given at once, without the system: what the self-test answers for the person, who
+/// cannot press a box of the system.
+#[cfg(feature = "self-test")]
+pub(crate) fn answered_now<T: Send + 'static>(answer: T) -> Pending<T> {
+    Pending(Box::pin(std::future::ready(answer)))
+}
+
 /// Shows `question` as an alert of the system attached to `parent`: its first button, the one
 /// Enter plays, keeps; its second acts. Answers `true` when the second was pressed.
 pub(crate) fn alert(question: &Question, parent: &Window) -> Pending<bool> {

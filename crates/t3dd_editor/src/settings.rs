@@ -417,6 +417,14 @@ pub(crate) struct SceneFileSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) most_listed: u32,
 
+    /// The most entries (files and folders) the walk of a project for its scenes visits: a
+    /// project of very many files is listed in part, never read whole before its scenes show.
+    #[reflect(range(1..=100_000_000), unit = "count(entries)", editor(title = "Entries walked at most", category = "general"))]
+    #[setting(default = 200_000, machine = none,
+              origin = "reasoning: a large project of tens of thousands of files walked whole, a fraction of a second off the images; past it, an index of the project",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) most_walked: u32,
+
     /// The largest file of a scene the editor reads, in bytes: a larger one is refused, said in
     /// the log, never read.
     #[reflect(range(1024..=4_294_967_295), unit = "bytes", editor(title = "Largest scene read", category = "general"))]

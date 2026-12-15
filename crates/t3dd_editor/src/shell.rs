@@ -1868,10 +1868,10 @@ mod tests {
 
     #[test]
     fn the_status_bar_says_where_the_project_lies_then_the_file_of_the_scene() {
-        // `07-panneaux.md`: « Navigateur · Scenes/Main.scene.json », never the project's name.
+        // `07-panneaux.md`: « Navigateur · Scenes/Main.scene.toml », never the project's name.
         assert_eq!(
             status_place(Language::French, crate::panels::SCENE_FILE).concat(),
-            "Navigateur · Scenes/Main.scene.json"
+            "Navigateur · Scenes/Main.scene.toml"
         );
     }
 

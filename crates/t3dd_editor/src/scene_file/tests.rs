@@ -56,6 +56,9 @@ fn as_written(objects: &[SceneObject]) -> Vec<Written> {
     seen
 }
 
+/// The identity a document made for a saving, or a copy, is given in these tests.
+const KEY: StableId = StableId::from_parts(1, 990);
+
 /// A keeper of a new document.
 fn keeper() -> SceneKeeper {
     match SceneKeeper::new() {
@@ -81,8 +84,8 @@ fn a_scene_saved_then_opened_again_gives_the_same_world() {
     });
     objects[1].values.position.at = Vec3::new(1.5, 0.5, -2.25);
     objects.remove(4);
-    assert_eq!(keeper.apply(&objects), Ok(()));
-    assert_eq!(keeper.write(&path, true), Ok(()));
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    assert_eq!(keeper.write(&path, true, KEY), Ok(()));
     let read = read_back(&path);
     assert_eq!(as_written(&read), as_written(&objects));
     assert!(
@@ -103,8 +106,8 @@ fn a_scene_saved_then_opened_again_gives_the_same_world() {
         green: 2,
         blue: 3,
     };
-    assert_eq!(keeper.apply(&objects), Ok(()));
-    assert_eq!(keeper.write(&path, false), Ok(()));
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    assert_eq!(keeper.write(&path, false, KEY), Ok(()));
     assert_eq!(as_written(&read_back(&path)), as_written(&objects));
 }
 
@@ -116,7 +119,7 @@ fn a_saving_keeps_what_the_editor_does_not_show() {
     let path = folder.project().join("Other.scene.toml");
     let mut keeper = keeper();
     let objects = example_objects();
-    assert_eq!(keeper.apply(&objects), Ok(()));
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
     let text = match keeper.text() {
         Ok(text) => text.to_owned(),
         Err(why) => panic!("{why}"),
@@ -140,8 +143,8 @@ fn a_saving_keeps_what_the_editor_does_not_show() {
         "the marker has no place: not shown"
     );
     shown[0].values.position.at = Vec3::new(0.0, 4.0, 0.0);
-    assert_eq!(keeper.apply(&shown), Ok(()));
-    assert_eq!(keeper.write(&path, true), Ok(()));
+    assert_eq!(keeper.apply(&shown, KEY), Ok(()));
+    assert_eq!(keeper.write(&path, true, KEY), Ok(()));
     let written = std::fs::read_to_string(&path).unwrap_or_default();
     for kept in [
         "# Placed by hand",
@@ -245,23 +248,38 @@ fn the_thread_of_the_files_opens_and_saves_off_the_images() {
         most_bytes: u64::MAX,
         boxes: 0,
         rate_hz: 60,
+        forgetting: false,
     }));
     assert!(files.give(Job::Save {
+        id: 7,
         path: path.clone(),
-        objects: example_objects(),
-        point: Some(4),
+        values: EntityValues::example(),
+        given: Vec::new(),
+        point: Point::Edit(4),
         durable: true,
+        key: KEY,
     }));
     let mut answers = Vec::new();
     assert!(crate::test_kit::until(|| {
         answers.extend(files.take());
         answers.len() == 2
     }));
-    let Answer::Opened(None, Ok(opened)) = &answers[0] else {
+    let Answer::Opened {
+        path: None,
+        opened: Ok(opened),
+        ..
+    } = &answers[0]
+    else {
         panic!("the example opened");
     };
     assert_eq!(opened.swarm.entities(), 5);
-    let Answer::Saved(saved, Some(4), Ok(())) = &answers[1] else {
+    let Answer::Saved {
+        id: 7,
+        path: saved,
+        point: Point::Edit(4),
+        written: Ok(()),
+    } = &answers[1]
+    else {
         panic!("the scene saved");
     };
     assert_eq!(saved, &path);
@@ -269,4 +287,234 @@ fn the_thread_of_the_files_opens_and_saves_off_the_images() {
         as_written(&read_back(&path)),
         as_written(&example_objects())
     );
+}
+
+/// The head of the text of the file at `path`: its identity.
+fn head_id(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .find(|line| line.starts_with("id = "))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A scene saved by a keeper that opened none (the scene of example saved under a name before
+/// any opening) is a whole file, its format and its identity in its head, and opens again.
+/// Fault caught: a document made empty wrote no head, and the file no longer opened.
+#[test]
+fn a_scene_saved_by_a_new_keeper_opens_again() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let path = folder.project().join("First.scene.toml");
+    let mut keeper = match SceneKeeper::new() {
+        Ok(keeper) => keeper,
+        Err(why) => panic!("{why}"),
+    };
+    let objects = example_objects();
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    assert_eq!(keeper.write(&path, true, KEY), Ok(()));
+    assert_eq!(head_id(&path), format!("id = \"{KEY}\""));
+    assert_eq!(as_written(&read_back(&path)), as_written(&objects));
+}
+
+/// A scene read but not made the keeper's (its world could not be made) leaves the document of
+/// the scene shown as it was: the next saving writes that scene, never the one read.
+#[test]
+fn a_scene_read_and_not_taken_leaves_the_scene_shown() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let first = folder.project().join("A.scene.toml");
+    let second = folder.project().join("B.scene.toml");
+    let mut other = keeper();
+    let mut keeper = keeper();
+    let objects = example_objects();
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    assert_eq!(keeper.write(&first, true, KEY), Ok(()));
+    let mut moved = example_objects();
+    moved.truncate(2);
+    assert_eq!(other.apply(&moved, KEY), Ok(()));
+    assert_eq!(other.write(&second, true, KEY), Ok(()));
+    // B read, not taken; A saved again: A as it stands, nothing of B.
+    assert!(keeper.read_file(&second, u64::MAX).is_ok());
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    assert_eq!(keeper.write(&first, true, KEY), Ok(()));
+    assert_eq!(as_written(&read_back(&first)), as_written(&objects));
+}
+
+/// An object the world removes takes with it what lies under it, but the objects the world still
+/// shows: they are taken out of it, whole, with what the editor does not know of them.
+#[test]
+fn removing_a_parent_keeps_its_children_still_shown() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let path = folder.project().join("Nested.scene.toml");
+    let mut keeper = keeper();
+    let objects = example_objects();
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    let text = match keeper.text() {
+        Ok(text) => text.to_owned(),
+        Err(why) => panic!("{why}"),
+    };
+    // The box under the floor, with a block of a type the editor does not know.
+    let floor = objects[0].values.identity.id();
+    let box_id = format!("id = \"{}\"", objects[1].values.identity.id());
+    let nested = text.replacen(
+        &format!("{box_id}\n"),
+        &format!("{box_id}\nparent = \"{floor}\"\n"),
+        1,
+    );
+    let nested = format!("{nested}\n[object.\"other.light@1\"]\npower = 2.5\n");
+    assert!(std::fs::write(&path, &nested).is_ok());
+    let mut keeper = keeper_reading(&path);
+    let mut shown = read_back(&path);
+    shown.retain(|object| object.values.identity.id() != floor);
+    assert_eq!(keeper.apply(&shown, KEY), Ok(()));
+    assert_eq!(keeper.write(&path, true, KEY), Ok(()));
+    let written = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(!written.contains(&format!("id = \"{floor}\"")), "{written}");
+    assert!(
+        written.contains("power = 2.5"),
+        "kept with its object: {written}"
+    );
+    assert_eq!(as_written(&read_back(&path)), as_written(&shown));
+}
+
+/// An object read without a name is written without one while the world names it as read.
+#[test]
+fn an_object_without_a_name_stays_without_one() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let path = folder.project().join("Unnamed.scene.toml");
+    let mut keeper = keeper();
+    let objects = example_objects();
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    let text = match keeper.text() {
+        Ok(text) => text.to_owned(),
+        Err(why) => panic!("{why}"),
+    };
+    let unnamed = text.replacen("name = \"Box\"\n", "", 1);
+    assert_ne!(unnamed, text, "the box named in the text");
+    assert!(std::fs::write(&path, &unnamed).is_ok());
+    let mut keeper = keeper_reading(&path);
+    let shown = read_back(&path);
+    assert_eq!(keeper.apply(&shown, KEY), Ok(()));
+    assert_eq!(keeper.write(&path, true, KEY), Ok(()));
+    let written = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(!written.contains("name = \"Box\""), "{written}");
+    assert!(!written.contains("name = \"\""), "{written}");
+}
+
+/// A scene saved into another file is a copy with an identity of its own; the file it came from
+/// keeps its own.
+#[test]
+fn a_scene_saved_under_another_name_is_a_copy_of_its_own() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let first = folder.project().join("Original.scene.toml");
+    let second = folder.project().join("Copy.scene.toml");
+    let mut keeper = keeper();
+    let objects = example_objects();
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    assert_eq!(keeper.write(&first, true, KEY), Ok(()));
+    let copy = StableId::from_parts(1, 991);
+    assert_eq!(keeper.apply(&objects, copy), Ok(()));
+    assert_eq!(keeper.write(&second, true, copy), Ok(()));
+    let original = test_id(900);
+    assert_eq!(head_id(&first), format!("id = \"{original}\""));
+    assert_eq!(head_id(&second), format!("id = \"{copy}\""));
+    assert_eq!(as_written(&read_back(&second)), as_written(&objects));
+    // Saved again into the copy, the copy keeps its identity.
+    assert_eq!(keeper.apply(&objects, StableId::from_parts(1, 992)), Ok(()));
+    assert_eq!(
+        keeper.write(&second, true, StableId::from_parts(1, 992)),
+        Ok(())
+    );
+    assert_eq!(head_id(&second), format!("id = \"{copy}\""));
+}
+
+/// A scene read counts the boxes it holds: the next box made is numbered past the highest.
+#[test]
+fn a_scene_read_counts_its_boxes() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let path = folder.project().join("Boxes.scene.toml");
+    let mut keeper = keeper();
+    let mut objects = example_objects();
+    objects.push(SceneObject::named(
+        EntityValues::newborn(2, test_id(70)),
+        &[],
+    ));
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    assert_eq!(keeper.write(&path, true, KEY), Ok(()));
+    let read = match keeper.read_file(&path, u64::MAX) {
+        Ok(read) => read,
+        Err(why) => panic!("{why}"),
+    };
+    assert_eq!(
+        read.made, 1,
+        "« Box 2 » read: the next box made is « Box 3 »"
+    );
+}
+
+/// The scenes of a project are walked in the order of their names, the same on every machine:
+/// a cut at the most listed keeps the first ones; the walk stops at the most entries visited.
+/// A scene written into the project is listed at its place, once.
+#[test]
+fn the_scenes_of_a_project_are_walked_in_order_and_within_bounds() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let root = folder.project();
+    for file in [
+        "B/One.scene.toml",
+        "A/Two.scene.toml",
+        "A/Deep/Three.scene.toml",
+        "C.scene.toml",
+    ] {
+        let path = root.join(file);
+        assert!(std::fs::create_dir_all(path.parent().unwrap_or(&root)).is_ok());
+        assert!(std::fs::write(&path, "").is_ok());
+    }
+    let walk = |most_listed, most_walked| crate::panels::SceneWalk {
+        most_listed,
+        most_walked,
+    };
+    let all = crate::panels::scenes_under(&root, walk(usize::MAX, usize::MAX));
+    assert_eq!(
+        all,
+        [
+            "A/Deep/Three.scene.toml",
+            "A/Two.scene.toml",
+            "B/One.scene.toml",
+            "C.scene.toml"
+        ]
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            crate::panels::scenes_under(&root, walk(1, usize::MAX)),
+            ["C.scene.toml"],
+            "the scenes of the root first, then its folders in order: always the same"
+        );
+    }
+    assert!(
+        crate::panels::scenes_under(&root, walk(usize::MAX, 1)).len() <= 1,
+        "one entry visited at most"
+    );
+    let mut project = match crate::panels::project_found(&root, walk(usize::MAX, usize::MAX)) {
+        Ok(project) => project,
+        Err(why) => panic!("{why}"),
+    };
+    let revision = project.revision;
+    assert!(project.note_scene(&root.join("A/New.scene.toml")));
+    assert!(!project.note_scene(&root.join("A/New.scene.toml")), "once");
+    assert!(!project.note_scene(Path::new("/elsewhere/Out.scene.toml")));
+    assert_ne!(project.revision, revision, "what shows it gathers again");
+    let paths: Vec<&str> = project
+        .scenes
+        .iter()
+        .map(|scene| scene.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "A/Deep/Three.scene.toml",
+            "A/New.scene.toml",
+            "A/Two.scene.toml",
+            "B/One.scene.toml",
+            "C.scene.toml"
+        ]
+    );
+    assert_eq!(project.scenes[1].name(), "New");
 }

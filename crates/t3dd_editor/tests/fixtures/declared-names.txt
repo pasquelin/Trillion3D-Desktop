@@ -600,6 +600,7 @@ setting editor.scene_file.ask_on_close
 setting editor.scene_file.durable
 setting editor.scene_file.most_bytes
 setting editor.scene_file.most_listed
+setting editor.scene_file.most_walked
 setting editor.scene_file.open_at_start
 setting editor.scroll_unknown_most
 setting editor.settings.save_target

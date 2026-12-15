@@ -2424,7 +2424,12 @@ impl Scroll {
 /// simulation), each a form of example as the engine's schema would declare it, the groups a game
 /// is not tuned by first folded. The engine plays no game yet: the files and lists do nothing,
 /// and their tooltips say so; the forms keep what is typed. It scrolls by `scroll`.
-pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
+pub(crate) fn game_setup(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    (folds, scene): (&Folds, &str),
+    scroll: &mut Scroll,
+) {
     let panel = PanelId::GameSetup;
     let shown = folds.shown(panel, sections_of(panel, false));
     let body = paint.panel(rect, (panel, Label::PanelGameSetup), Some(shown), None);
@@ -2498,7 +2503,7 @@ pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
         lines.close_groups(paint);
     }
     let open = folds.open(panel, 1);
-    if !lines.head(paint, (1, Label::SetupThisScene, SCENE_NAME), open, None) {
+    if !lines.head(paint, (1, Label::SetupThisScene, scene), open, None) {
         return;
     }
     if open {
@@ -3614,8 +3619,9 @@ const ENTITY_SECTIONS: [Label; 3] = [
 /// The name of the scene.
 pub(crate) const SCENE_NAME: &str = "Main";
 
-/// The file a scene of the project would be saved in, which the engine does not save yet.
-pub(crate) const SCENE_FILE: &str = "Scenes/Main.scene.json";
+/// The file the scene of example shows before it is saved under a name: a file of the engine's
+/// format of the scenes.
+pub(crate) const SCENE_FILE: &str = "Scenes/Main.scene.toml";
 
 /// Paints the properties (§3.3, §4.4) at `rect`: of the entity chosen, else of the scene.
 pub(crate) fn properties(
@@ -4499,7 +4505,53 @@ pub(crate) struct Project {
     pub(crate) name: String,
     pub(crate) root: std::path::PathBuf,
     pub(crate) folders: Vec<String>,
-    pub(crate) scenes: Vec<String>,
+    pub(crate) scenes: Vec<SceneEntry>,
+    /// A number of its lists, another each time they change: what shows them gathers its rows
+    /// again only when it moved.
+    pub(crate) revision: u64,
+}
+
+/// A file of a scene of the project: its path in it (`/` between folders), and where in it lies
+/// the name it shows (its file's, without the end of a scene), found once when it is listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SceneEntry {
+    pub(crate) path: String,
+    name: std::ops::Range<usize>,
+}
+
+impl SceneEntry {
+    /// The file of a scene at `path` in the project.
+    pub(crate) fn of(path: String) -> Self {
+        let start = path.rfind('/').map_or(0, |slash| slash + 1);
+        let end = start + crate::scene_file::scene_stem(&path[start..]).len();
+        Self {
+            path,
+            name: start..end,
+        }
+    }
+
+    /// The name it shows.
+    pub(crate) fn name(&self) -> &str {
+        self.path.get(self.name.clone()).unwrap_or_default()
+    }
+}
+
+/// Fixed (structure): the last number given to the lists of a project ([`Project::revision`]).
+static PROJECT_REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A number of the lists of a project that no other has had.
+pub(crate) fn project_revision() -> u64 {
+    // Relaxed: only that two numbers differ counts, not an order with other memory.
+    PROJECT_REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+/// How far the walk of a project for its scenes goes: the most files of scenes it lists
+/// (`editor.scene_file.most_listed`) and the most entries it visits
+/// (`editor.scene_file.most_walked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SceneWalk {
+    pub(crate) most_listed: usize,
+    pub(crate) most_walked: usize,
 }
 
 /// What a row of the file browser shows, by its place: a folder of the project, or a file of a
@@ -4543,36 +4595,33 @@ fn folders_listed(entries: std::io::Result<std::fs::ReadDir>) -> Vec<String> {
     folders
 }
 
-/// The project at `path`, read off the images (`editor.project.open`), `most` files of scenes at
-/// most: refused, with what the system says, when `path` is no folder that can be read.
-pub(crate) fn project_found(path: &std::path::Path, most: usize) -> Result<Project, String> {
+/// The project at `path`, read off the images (at the launch, and by `editor.project.open`), its
+/// scenes walked as far as `walk` goes: refused, with what the system says, when `path` is no
+/// folder that can be read.
+pub(crate) fn project_found(path: &std::path::Path, walk: SceneWalk) -> Result<Project, String> {
     let entries =
         std::fs::read_dir(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(Project::listed(path, Ok(entries), most))
+    let mut project = Project::named(path);
+    project.folders = folders_listed(Ok(entries));
+    project.scenes = scenes_under(path, walk)
+        .into_iter()
+        .map(SceneEntry::of)
+        .collect();
+    Ok(project)
 }
 
 impl Project {
-    /// The project at `path`: its folders (those deeper are read as they are walked to), and
-    /// `most` files of scenes at most.
-    pub(crate) fn read(path: &std::path::Path, most: usize) -> Self {
-        Self::listed(path, std::fs::read_dir(path), most)
-    }
-
-    /// The project at `path`, its folders among `entries`, the folder read once; its files of
-    /// scenes, `most` at most.
-    fn listed(
-        path: &std::path::Path,
-        entries: std::io::Result<std::fs::ReadDir>,
-        most: usize,
-    ) -> Self {
+    /// The project at `path`, its lists empty until it is read off the images ([`project_found`]).
+    pub(crate) fn named(path: &std::path::Path) -> Self {
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         Self {
             name,
             root: path.to_path_buf(),
-            folders: folders_listed(entries),
-            scenes: scenes_under(path, most),
+            folders: Vec::new(),
+            scenes: Vec::new(),
+            revision: project_revision(),
         }
     }
 
@@ -4583,8 +4632,7 @@ impl Project {
             return Some(FileEntry::Folder(folder));
         }
         let scene = self.scenes.get(place - self.folders.len())?;
-        let file = scene.rsplit('/').next().unwrap_or(scene);
-        Some(FileEntry::Scene(crate::scene_file::scene_stem(file)))
+        Some(FileEntry::Scene(scene.name()))
     }
 
     /// The file of the scene of place `place` (past the folders), as a command names it: its path
@@ -4592,22 +4640,56 @@ impl Project {
     pub(crate) fn scene_at(&self, place: usize) -> Option<&str> {
         self.scenes
             .get(place.checked_sub(self.folders.len())?)
-            .map(String::as_str)
+            .map(|scene| scene.path.as_str())
+    }
+
+    /// The file of a scene at `path` written: listed at its place when it lies in the project
+    /// and is not listed yet. Whether it was added.
+    pub(crate) fn note_scene(&mut self, path: &std::path::Path) -> bool {
+        let Ok(inside) = path.strip_prefix(&self.root) else {
+            return false;
+        };
+        let parts: Option<Vec<&str>> = inside.iter().map(|part| part.to_str()).collect();
+        let Some(parts) = parts else {
+            return false;
+        };
+        let relative = parts.join("/");
+        match self
+            .scenes
+            .binary_search_by(|known| known.path.as_str().cmp(&relative))
+        {
+            Ok(_) => false,
+            Err(at) => {
+                self.scenes.insert(at, SceneEntry::of(relative));
+                self.revision = project_revision();
+                true
+            }
+        }
     }
 }
 
-/// The files of scenes under the folder `root`, their paths in it (`/` between folders), sorted,
-/// `most` at most: its folders walked one after the other, those whose name begins with a point
-/// (hidden) passed over; the walk stops at the `most`-th. Off the images.
-fn scenes_under(root: &std::path::Path, most: usize) -> Vec<String> {
+/// The files of scenes under the folder `root`, their paths in it (`/` between folders), sorted:
+/// its folders walked in the order of their names, the same on every machine, those whose name
+/// begins with a point (hidden) passed over; the walk stops at the `walk.most_listed`-th scene, or
+/// once it visited `walk.most_walked` entries. Off the images.
+pub(crate) fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
     let mut found = Vec::new();
-    // Each folder to walk by its path in the project, `/` after each of its folders.
+    let mut visited = 0_usize;
+    // Each folder to walk by its path in the project, `/` after each of its folders; the next to
+    // walk last.
     let mut folders = vec![String::new()];
+    // The entries of a folder, by their names, and whether each is a folder.
+    let mut entries: Vec<(String, bool)> = Vec::new();
     'walk: while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(root.join(&folder)) else {
+        let Ok(listed) = std::fs::read_dir(root.join(&folder)) else {
             continue;
         };
-        for entry in entries.flatten() {
+        entries.clear();
+        for entry in listed.flatten() {
+            if visited == walk.most_walked {
+                break;
+            }
+            visited += 1;
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 continue;
@@ -4615,16 +4697,28 @@ fn scenes_under(root: &std::path::Path, most: usize) -> Vec<String> {
             if name.starts_with('.') {
                 continue;
             }
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => folders.push(format!("{folder}{name}/")),
-                Ok(_) if crate::scene_file::is_scene(std::path::Path::new(name)) => {
-                    if found.len() == most {
-                        break 'walk;
-                    }
-                    found.push(format!("{folder}{name}"));
-                }
-                _ => {}
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            entries.push((name.to_owned(), is_folder));
+        }
+        entries.sort();
+        for (name, _) in entries.iter().filter(|(name, is_folder)| {
+            !is_folder && crate::scene_file::is_scene(std::path::Path::new(name))
+        }) {
+            if found.len() == walk.most_listed {
+                break 'walk;
             }
+            found.push(format!("{folder}{name}"));
+        }
+        let start = folders.len();
+        folders.extend(
+            entries
+                .iter()
+                .filter(|(_, is_folder)| *is_folder)
+                .map(|(name, _)| format!("{folder}{name}/")),
+        );
+        folders[start..].reverse();
+        if visited == walk.most_walked {
+            break;
         }
     }
     found.sort();
@@ -4805,12 +4899,22 @@ impl t3dd_controls::widgets::Branches for FolderBranches<'_> {
 #[derive(Default)]
 pub(crate) struct FileRows {
     places: Vec<u32>,
+    /// What they were gathered for: the number of the lists of the project, the order, and the
+    /// words searched; gathered again only when one changes.
+    gathered: Option<(u64, bool)>,
+    filter: String,
 }
 
 impl FileRows {
     /// The folders, then the files of scenes, of `project` found by `filter`, each from Z to A if
     /// `descending`.
     pub(crate) fn gather(&mut self, project: &Project, filter: &str, descending: bool) {
+        if self.gathered == Some((project.revision, descending)) && self.filter == filter {
+            return;
+        }
+        self.gathered = Some((project.revision, descending));
+        self.filter.clear();
+        self.filter.push_str(filter);
         self.places.clear();
         let folders = project.folders.len();
         for (first, total) in [(0, folders), (folders, project.scenes.len())] {
@@ -5994,6 +6098,7 @@ mod tests {
                 .map(str::to_owned)
                 .to_vec(),
             scenes: Vec::new(),
+            revision: 0,
         }
     }
 
@@ -6351,6 +6456,7 @@ mod tests {
                         root: std::path::PathBuf::from("/sample-project"),
                         folders: vec!["Audio".to_owned(), "Materials".to_owned()],
                         scenes: Vec::new(),
+                        revision: 0,
                     },
                     FileRows::default(),
                     String::new(),
@@ -6421,7 +6527,12 @@ mod tests {
                     let (project, rows, count) = &mut self.files;
                     files(&mut paint, rect, (project, rows), &self.session, count);
                 }
-                PanelId::GameSetup => game_setup(&mut paint, rect, &self.folds, &mut self.scroll),
+                PanelId::GameSetup => game_setup(
+                    &mut paint,
+                    rect,
+                    (&self.folds, SCENE_NAME),
+                    &mut self.scroll,
+                ),
                 PanelId::History => history(&mut paint, rect, &self.session.editor),
                 _ => properties(
                     &mut paint,

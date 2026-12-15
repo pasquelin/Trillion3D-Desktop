@@ -190,7 +190,7 @@ fn answered<T, U>(slot: &mut Option<(Pending<T>, U)>) -> Option<(T, U)> {
 /// opens (docs/design/editeur.md, amendment 27 point 7).
 enum Leaving {
     Quit,
-    CloseTab(u32),
+    CloseScene,
     Open(String),
 }
 
@@ -199,6 +199,7 @@ enum Leaving {
 type ProjectReading = (
     std::thread::JoinHandle<()>,
     std::sync::mpsc::Receiver<ProjectRead>,
+    bool,
 );
 
 /// What the thread that reads the folder of a project answers: the folder, the project read or
@@ -1169,13 +1170,22 @@ struct Running {
     /// The thread that reads and writes the files of the scenes, started at the first file asked
     /// (docs/design/editeur.md, amendment 27).
     scene_files: Option<crate::scene_file::SceneFiles>,
-    /// What closes the scene once its saving is written: the person asked to save before.
-    after_save: Option<Leaving>,
-    /// The question asked before a scene with changes not saved closes, and what closes it.
+    /// What closes the scene once the saving of this number is written: the person asked to save
+    /// before.
+    after_save: Option<(u64, Leaving)>,
+    /// What closes the scene once the saving the window just asked by its command is written:
+    /// tied to that saving at the boundary that applies the call, dropped if the call is refused.
+    leave_pending: Option<Leaving>,
+    /// The question to ask before a scene with changes not saved closes, and what closes it,
+    /// until it is shown; then the question shown.
+    scene_asked: Option<(asks::SaveQuestion, Leaving)>,
     scene_ask: Option<(Pending<asks::Keep>, Leaving)>,
-    /// The box of the system that names the file a scene is saved to, and what closes the scene
-    /// once it is written, if anything.
+    /// The box of the system that names the file a scene is saved to asked, until it is shown
+    /// (with what closes the scene once written, if anything); then the box shown.
+    save_box_due: Option<Option<Leaving>>,
     save_box: Option<(Pending<Option<std::path::PathBuf>>, Option<Leaving>)>,
+    /// The folder of the project of the launch, read off the images at the first boundary.
+    launch_project: Option<String>,
     /// Whether the window last told the system its document has changes not saved.
     edited_said: bool,
     /// What the window last showed what is kept from ([`follow_due`]): none to show it again.
@@ -3437,22 +3447,37 @@ impl Running {
     /// own (one at a time; an ask meanwhile is read once it ended), which wakes the loop when it
     /// answers ([`Self::take_project_read`]).
     fn follow_project(&mut self) {
+        if self.project_reading.is_some() {
+            return;
+        }
+        // The project of the launch first, its folders and scenes read off the images.
+        if let Some(folder) = self.launch_project.take() {
+            self.read_project(folder, true);
+            return;
+        }
         let kept = self.session.editor.kept();
-        if kept.project_asked == self.project_seen || self.project_reading.is_some() {
+        if kept.project_asked == self.project_seen {
             return;
         }
         self.project_seen = kept.project_asked;
         let Some(folder) = kept.project.clone() else {
             return;
         };
+        self.read_project(folder, false);
+    }
+
+    /// Reads the folder `folder` of a project, its folders and its scenes, on a thread of its own,
+    /// which wakes the loop when it answers; `launch`, the project of the launch, shown once read
+    /// and nothing more.
+    fn read_project(&mut self, folder: String, launch: bool) {
         let (answer, answered) = std::sync::mpsc::channel();
         let proxy = self.proxy.clone();
-        let most = most_scenes(&self.session);
+        let walk = scene_walk(&self.session);
         let read = std::thread::Builder::new()
             .name(PROJECT_READER.to_owned())
             .spawn(move || {
                 let path = std::path::Path::new(&folder);
-                let found = panels::project_found(path, most);
+                let found = panels::project_found(path, walk);
                 // Read off the images too: whether the folder is gone, not only unreadable.
                 let gone = found.is_err() && !path.exists();
                 if answer.send((folder, found, gone)).is_ok() {
@@ -3460,7 +3485,7 @@ impl Running {
                 }
             });
         match read {
-            Ok(thread) => self.project_reading = Some((thread, answered)),
+            Ok(thread) => self.project_reading = Some((thread, answered, launch)),
             Err(error) => self.log_project_refused(&error.to_string()),
         }
     }
@@ -3471,16 +3496,23 @@ impl Running {
     /// why it is refused; a folder no longer there leaves the projects opened, by its command, as
     /// the menus « Open Recent » of the systems forget it. The thread, ended, is joined.
     fn take_project_read(&mut self) {
-        let Some((_, answered)) = self.project_reading.as_ref() else {
+        let Some((_, answered, _)) = self.project_reading.as_ref() else {
             return;
         };
         let Ok((folder, found, gone)) = answered.try_recv() else {
             return;
         };
-        if let Some((thread, _)) = self.project_reading.take() {
+        let mut launch = false;
+        if let Some((thread, _, at_launch)) = self.project_reading.take() {
             let _ = thread.join();
+            launch = at_launch;
         }
         match found {
+            Ok(project) if launch => {
+                // The project of the launch: the browser shows its folders and scenes.
+                self.project = project;
+                self.stale_panel(PanelId::Files);
+            }
             Ok(project) => {
                 self.session.editor.scene.in_project(project.root.clone());
                 self.project = project;
@@ -3536,6 +3568,7 @@ impl Running {
 
     /// Whether a box or a question of the system is open: one at a time.
     fn system_box_open(&self) -> bool {
+        // The ones shown; those asked wait for them.
         self.project_box.is_some()
             || self.picking.is_some()
             || self.question.is_some()
@@ -3602,14 +3635,14 @@ impl Running {
     }
 
     /// Whether `action` closes the scene with changes not saved (the editor quits, the tab of
-    /// the scene closes) and was taken here, to ask first ([`Self::leave`]).
+    /// the scene closes) and was taken here, to ask first ([`Self::ask_before_closing`]).
     fn asks_before_leaving(&mut self, action: Action) -> bool {
         let leaving = match action {
             Action::Quit => Leaving::Quit,
             Action::DocumentClose(tab)
                 if command::commands::closes_scene(&self.session.editor, tab) =>
             {
-                Leaving::CloseTab(tab)
+                Leaving::CloseScene
             }
             _ => return false,
         };
@@ -3617,9 +3650,9 @@ impl Running {
     }
 
     /// The scene is to close for `leaving`: when it has changes not saved, the person is asked
-    /// first (Save, Don't Save, Cancel), or, when `editor.scene_file.ask_on_close` is off, it
-    /// closes forgetting them. `leaving` given back when it was not taken here (the scene has no
-    /// change not saved: the caller closes it).
+    /// first (Save, Don't Save, Cancel), once no other box or question of the system is open, or,
+    /// when `editor.scene_file.ask_on_close` is off, it closes forgetting them. `leaving` given
+    /// back when it was not taken here (the scene has no change not saved: the caller closes it).
     fn ask_before_closing(&mut self, leaving: Leaving) -> Option<Leaving> {
         if !self.session.editor.history.unsaved() {
             return Some(leaving);
@@ -3636,7 +3669,7 @@ impl Running {
             return None;
         }
         // One question at a time: another asked meanwhile is not asked twice.
-        if self.system_box_open() {
+        if self.scene_ask.is_some() || self.scene_asked.is_some() {
             return None;
         }
         let language = self.language;
@@ -3653,11 +3686,24 @@ impl Running {
             discard: Label::SceneDontSave.text(language),
             stay: Label::SetCancel.text(language),
         };
-        self.scene_ask = Some((asks::save_alert(&question, &self.window), leaving));
+        self.scene_asked = Some((question, leaving));
+        self.woken = true;
         None
     }
 
-    /// Closes the scene for `leaving` by its command, its changes forgotten when `discard`.
+    /// Shows the question asked before the scene closes, once no other box or question of the
+    /// system is open: never waited for.
+    fn follow_scene_ask(&mut self) {
+        if self.scene_asked.is_none() || self.system_box_open() {
+            return;
+        }
+        if let Some((question, leaving)) = self.scene_asked.take() {
+            self.scene_ask = Some((asks::save_alert(&question, &self.window), leaving));
+        }
+    }
+
+    /// Closes the scene for `leaving` by its command, its changes forgotten when `discard`: the
+    /// tab of the scene, wherever it stands now (closed already, nothing).
     fn leave_now(&mut self, leaving: Leaving, discard: bool, source: Source) {
         match leaving {
             Leaving::Quit => self.send(
@@ -3665,11 +3711,19 @@ impl Running {
                 &command::CloseArgs { discard },
                 source,
             ),
-            Leaving::CloseTab(tab) => self.send(
-                command::commands::DocumentCloseCommand::REF.name,
-                &command::TabCloseArgs { tab, discard },
-                source,
-            ),
+            Leaving::CloseScene => {
+                let documents = &self.session.editor.kept().documents;
+                let tab = (0..documents.count())
+                    .find(|tab| documents.document(*tab) == Some(crate::documents::SCENE));
+                if let Some(tab) = tab {
+                    let tab = t3dd_base::saturated_u32(tab);
+                    self.send(
+                        command::commands::DocumentCloseCommand::REF.name,
+                        &command::TabCloseArgs { tab, discard },
+                        source,
+                    );
+                }
+            }
             Leaving::Open(path) => self.send(
                 command::commands::SceneOpenCommand::REF.name,
                 &command::SceneOpenArgs { path, discard },
@@ -3692,14 +3746,14 @@ impl Running {
         }
     }
 
-    /// Saves the scene into its file by its command, then closes it for `after` once written; a
-    /// scene without a file asks the system's box for one first.
+    /// Saves the scene into its file by its command, then closes it for `after` once that saving
+    /// is written; a scene without a file asks the system's box for one first.
     fn save_scene(&mut self, after: Option<Leaving>) {
-        if self.session.editor.scene.file.is_none() {
+        if self.session.editor.scene.save_file().is_none() {
             self.ask_save_box(after);
             return;
         }
-        self.after_save = after;
+        self.leave_pending = after;
         self.send(
             command::commands::SceneSaveCommand::REF.name,
             &t3dd_command::NoArgs::default(),
@@ -3707,17 +3761,28 @@ impl Running {
         );
     }
 
-    /// Shows the system's box that names the file the scene is saved to, open on the folder of
-    /// its file (the project's, for the scene of example), then closes the scene for `after`
-    /// once written. Not while another box or question of the system is open.
+    /// Asks for the system's box that names the file the scene is saved to (shown once no other
+    /// box or question of the system is open), then closes the scene for `after` once written.
     fn ask_save_box(&mut self, after: Option<Leaving>) {
-        if self.system_box_open() {
+        if self.save_box.is_none() && self.save_box_due.is_none() {
+            self.save_box_due = Some(after);
+            self.woken = true;
+        }
+    }
+
+    /// Shows the system's box that names the file the scene is saved to, if one is asked and no
+    /// box nor question of the system is open, open on the folder of its file (the project's,
+    /// for the scene of example).
+    fn follow_save_box(&mut self) {
+        if self.save_box_due.is_none() || self.system_box_open() {
             return;
         }
+        let Some(after) = self.save_box_due.take() else {
+            return;
+        };
         let scene = &self.session.editor.scene;
         let folder = scene
-            .file
-            .as_deref()
+            .save_file()
             .and_then(std::path::Path::parent)
             .unwrap_or(&scene.project)
             .to_path_buf();
@@ -3738,7 +3803,7 @@ impl Running {
         let Some(path) = answer else {
             return;
         };
-        self.after_save = after;
+        self.leave_pending = after;
         let args = command::ScenePathArgs {
             path: path.display().to_string(),
         };
@@ -3751,8 +3816,14 @@ impl Running {
 
     /// Gives the thread of the files of the scenes what the commands asked: the savings first,
     /// in their order, then the opening (none: the scene of example again). While a scene opens,
-    /// its edits are refused, as while a world is made.
+    /// its edits are refused, as while a world is made. What closes the scene once saved waits
+    /// for the last saving its call asked; that call refused (no saving asked), nothing closes.
     fn follow_scene(&mut self) {
+        if let Some(leaving) = self.leave_pending.take()
+            && let Some(last) = self.session.editor.scene.save_asked.last()
+        {
+            self.after_save = Some((last.id, leaving));
+        }
         let scene = &self.session.editor.scene;
         if scene.open_asked.is_none() && scene.save_asked.is_empty() {
             return;
@@ -3765,9 +3836,16 @@ impl Running {
                 Ok(files) => self.scene_files = Some(files),
                 Err(error) => {
                     let scene = &mut self.session.editor.scene;
+                    let heading = if scene.save_asked.is_empty() {
+                        Label::SceneOpenLog
+                    } else {
+                        Label::Save
+                    };
                     scene.open_asked = None;
                     scene.save_asked.clear();
-                    self.log_scene_refused(Label::SceneOpenLog, &error.to_string());
+                    scene.last_save = None;
+                    self.after_save = None;
+                    self.log_scene_refused(heading, &error.to_string());
                     return;
                 }
             }
@@ -3775,37 +3853,51 @@ impl Running {
         let durable = self.session.settings.followed().scene_file.now().durable;
         let saves = std::mem::take(&mut self.session.editor.scene.save_asked);
         for ask in saves {
+            let id = ask.id;
             let job = crate::scene_file::Job::Save {
+                id,
                 path: ask.path,
-                objects: ask.objects,
+                values: ask.values,
+                given: ask.given,
                 point: ask.point,
                 durable,
+                key: self.session.ids.next(),
             };
-            if self.give_scene_job(job) {
+            if self.give_scene_job(job, Label::Save) {
                 self.session.editor.scene.saving += 1;
+            } else {
+                self.save_ended(id);
             }
         }
         if let Some(path) = self.session.editor.scene.open_asked.take() {
-            let boxes = self.session.swarm.swarm();
-            let job = crate::scene_file::Job::Open {
-                path,
-                key: self.session.ids.next(),
-                most_bytes: self.session.settings.followed().scene_file.now().most_bytes,
-                boxes,
-                rate_hz: self.host.rate_hz(),
-            };
-            if self.give_scene_job(job) {
-                // The gestures under way given up: the world they edit goes.
-                let _ = self.give_up_edits();
-                self.session.editor.making = Some(boxes);
-                self.moved_outside = true;
-            }
+            let forgetting = std::mem::take(&mut self.session.editor.scene.forgetting);
+            self.open_scene(path, forgetting);
+        }
+    }
+
+    /// Gives the thread of the files the opening of `path` (none: the scene of example); the
+    /// edits of the world refused until it is read.
+    fn open_scene(&mut self, path: Option<std::path::PathBuf>, forgetting: bool) {
+        let boxes = self.session.swarm.swarm();
+        let job = crate::scene_file::Job::Open {
+            path,
+            key: self.session.ids.next(),
+            most_bytes: self.session.settings.followed().scene_file.now().most_bytes,
+            boxes,
+            rate_hz: self.host.rate_hz(),
+            forgetting,
+        };
+        if self.give_scene_job(job, Label::SceneOpenLog) {
+            // The gestures under way given up: the world they edit goes.
+            let _ = self.give_up_edits();
+            self.session.editor.making = Some(boxes);
+            self.moved_outside = true;
         }
     }
 
     /// Gives `job` to the thread of the files of the scenes; whether it took it (a thread gone is
-    /// said in the log).
-    fn give_scene_job(&mut self, job: crate::scene_file::Job) -> bool {
+    /// said in the log, under `heading`, what the job does).
+    fn give_scene_job(&mut self, job: crate::scene_file::Job, heading: Label) -> bool {
         let given = self
             .scene_files
             .as_ref()
@@ -3813,9 +3905,29 @@ impl Running {
         if !given {
             self.scene_files = None;
             eprintln!("t3dd-editor: the thread of the files of the scenes stopped");
-            self.log_scene_refused(Label::SceneOpenLog, "");
+            self.log_scene_refused(heading, "");
         }
         given
+    }
+
+    /// The saving `id` will not be written: what waited for it closes nothing, and the scene's
+    /// next saving no longer aims at its file.
+    fn save_ended(&mut self, id: u64) {
+        if self
+            .after_save
+            .as_ref()
+            .is_some_and(|(after, _)| *after == id)
+        {
+            self.after_save = None;
+        }
+        let scene = &mut self.session.editor.scene;
+        if scene
+            .last_save
+            .as_ref()
+            .is_some_and(|(last, _)| *last == id)
+        {
+            scene.last_save = None;
+        }
     }
 
     /// Takes what the thread of the files of the scenes answered, after the boundary: a scene
@@ -3828,11 +3940,20 @@ impl Running {
             .and_then(crate::scene_file::SceneFiles::take)
         {
             match answer {
-                crate::scene_file::Answer::Opened(path, opened) => {
-                    self.scene_opened(path, opened)?;
+                crate::scene_file::Answer::Opened {
+                    path,
+                    forgetting,
+                    opened,
+                } => {
+                    self.scene_opened(path, forgetting, opened)?;
                 }
-                crate::scene_file::Answer::Saved(path, point, written) => {
-                    self.scene_saved(path, point, written);
+                crate::scene_file::Answer::Saved {
+                    id,
+                    path,
+                    point,
+                    written,
+                } => {
+                    self.scene_saved(id, (path, point), written);
                 }
             }
         }
@@ -3845,11 +3966,14 @@ impl Running {
     }
 
     /// The scene of `path` (none: the example) read: its world takes the place of the one shown,
-    /// which ends on a thread of its own; its history empty, nothing chosen. Not read: the log
-    /// says why, the world shown stays.
+    /// which ends on a thread of its own; its history empty, nothing chosen, the boxes made by a
+    /// command numbered past those it holds. Not read: the log says why, and the world shown stays;
+    /// but when the opening was to forget the changes of the scene (`forgetting`), the scene of
+    /// example takes its place, without a file, so that no change asked to be forgotten stays.
     fn scene_opened(
         &mut self,
         path: Option<std::path::PathBuf>,
+        forgetting: bool,
         opened: Result<Box<crate::scene_file::Opened>, String>,
     ) -> Result<(), String> {
         self.session.editor.making = None;
@@ -3860,6 +3984,9 @@ impl Running {
             Ok(opened) => *opened,
             Err(why) => {
                 self.log_scene_refused(Label::SceneOpenLog, &why);
+                if forgetting && path.is_some() {
+                    self.open_scene(None, false);
+                }
                 return Ok(());
             }
         };
@@ -3872,6 +3999,7 @@ impl Running {
         editor.history.reset();
         editor.carry_chosen(|_| None);
         editor.scene.shows(path);
+        editor.made = opened.made;
         self.session.names = opened.names;
         let before = std::mem::replace(&mut self.session.swarm, made);
         self.view_kept.forget();
@@ -3891,40 +4019,56 @@ impl Running {
         Ok(())
     }
 
-    /// The scene written at `path`, as it stood at `point`: saved while its history stands there,
-    /// `path` its file from now (a saving under another name too); then what waited for it
-    /// closes the scene. Not written: the log says why, the scene keeps its changes, and nothing
-    /// closes.
+    /// The saving `id` written at `path`, as the scene stood at `point`. The last saving asked
+    /// alone makes the scene saved and `path` its file (a saving under another name too), and
+    /// lists it in the file browser when it lies in the project; then what waited for that
+    /// saving closes the scene. Not written: the log says why, the scene keeps its changes, and
+    /// what waited for it closes nothing.
     fn scene_saved(
         &mut self,
-        path: std::path::PathBuf,
-        point: Option<u64>,
+        id: u64,
+        (path, point): (std::path::PathBuf, crate::history::Point),
         written: Result<(), String>,
     ) {
         let scene = &mut self.session.editor.scene;
         scene.saving = scene.saving.saturating_sub(1);
+        let last = scene
+            .last_save
+            .as_ref()
+            .is_some_and(|(known, _)| *known == id);
         self.layer_stale = true;
         self.woken = true;
         if let Err(why) = written {
-            self.after_save = None;
+            self.save_ended(id);
             self.log_scene_refused(Label::Save, &why);
             return;
         }
-        self.session.editor.history.mark_saved(point);
-        if self.session.editor.scene.file.as_deref() != Some(path.as_path()) {
-            self.session.editor.scene.shows(Some(path));
-            self.texts.scene_tip.clear();
+        if last {
+            self.session.editor.scene.last_save = None;
+            self.session.editor.history.mark_saved(point);
+            if self.session.editor.scene.file.as_deref() != Some(path.as_path()) {
+                self.session.editor.scene.shows(Some(path.clone()));
+                self.texts.scene_tip.clear();
+            }
+        }
+        if self.project.note_scene(&path) {
+            self.stale_panel(PanelId::Files);
         }
         let language = self.language;
-        let file = self.session.editor.scene.file_words.clone();
+        let file = path
+            .strip_prefix(&self.session.editor.scene.project)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
         self.log.noted(
             [Label::SceneSavedLog.text(language), &file, ""],
             (LogLevel::Info, LogTopic::Document),
         );
-        let scene = &self.session.editor.scene;
-        if scene.saving == 0
-            && scene.save_asked.is_empty()
-            && let Some(leaving) = self.after_save.take()
+        if self
+            .after_save
+            .as_ref()
+            .is_some_and(|(after, _)| *after == id)
+            && let Some((_, leaving)) = self.after_save.take()
         {
             self.leave_now(leaving, false, Source::Window);
         }
@@ -5742,7 +5886,12 @@ impl Running {
                             (event_loop, &mut self.gpu),
                             (&self.window, main),
                             (kind, self.language, self.zoom),
-                            (&self.project, &self.proxy, self.system.buttons),
+                            (
+                                &self.project,
+                                &self.session.editor.scene.name,
+                                &self.proxy,
+                                self.system.buttons,
+                            ),
                         )
                     });
                     match opened {
@@ -6064,7 +6213,7 @@ impl Running {
             pane.stale = true;
         }
         for window in &mut self.windows {
-            window.set_language(asked);
+            window.set_language(asked, &self.session.editor.scene.name);
         }
         if let Some(config) = self.config.take() {
             self.config = Some(remade_settings(
@@ -8592,7 +8741,12 @@ fn paint_panel(
             let quality = (&from.session.samples, from.folds, &mut *from.scrolls.0);
             panels::quality(paint, rect, quality, drawn);
         }
-        PanelId::GameSetup => panels::game_setup(paint, rect, from.folds, from.scrolls.1),
+        PanelId::GameSetup => panels::game_setup(
+            paint,
+            rect,
+            (from.folds, &from.session.editor.scene.name),
+            from.scrolls.1,
+        ),
         PanelId::Properties => {
             panels::properties(paint, rect, from.session, from.folds, from.properties)
         }
@@ -8913,17 +9067,23 @@ impl App {
             },
         );
         let swarm = Swarm::new(self.options.swarm, Some(rate.hz))?;
-        let (host, mut session) = Host::open(swarm, rate, settings)?;
-        // The scene of the launch (`editor.scene_file.open_at_start`, `--scene`), read at the
-        // first boundary, in the folder of the project.
+        let (mut host, mut session) = Host::open(swarm, rate, settings)?;
+        // The scene of the launch (`editor.scene_file.open_at_start`, `--scene`), in the folder
+        // of the project, by its command: applied at the first boundary, refused as a call is.
         let project = std::path::absolute(&self.options.project)
             .unwrap_or_else(|_| self.options.project.clone());
-        session.editor.scene.in_project(project.clone());
+        session.editor.scene.in_project(project);
         let start = &session.settings.followed().scene_file.now().open_at_start;
         if !start.is_empty() {
-            session.editor.scene.open_asked = Some(Some(project.join(start)));
+            let args = command::SceneOpenArgs {
+                path: start.clone(),
+                discard: false,
+            };
+            if let Some(refused) = host.lend(command::commands::SceneOpenCommand::REF.name, &args) {
+                eprintln!("t3dd-editor: the scene {start} is not opened at the launch");
+                host.give_back(refused);
+            }
         }
-        let most_listed = most_scenes(&session);
         let followed = session.settings.followed();
         // The camera at the speed of its setting, and the list of the speeds of the bar.
         let navigation = followed.navigation.now();
@@ -9031,8 +9191,12 @@ impl App {
             project_reading: None,
             scene_files: None,
             after_save: None,
+            leave_pending: None,
+            scene_asked: None,
             scene_ask: None,
+            save_box_due: None,
             save_box: None,
+            launch_project: Some(self.options.project.display().to_string()),
             edited_said: false,
             #[cfg(feature = "self-test")]
             kept_before: None,
@@ -9108,7 +9272,7 @@ impl App {
                 items: text_bytes(),
                 scene_tip: text_bytes(),
             },
-            project: Project::read(&self.options.project, most_listed),
+            project: Project::named(&self.options.project),
             log,
             language,
             opening_language: language,
@@ -11987,11 +12151,9 @@ impl ApplicationHandler<Wake> for App {
             }
             Route::Main | Route::Settings | Route::Picker | Route::Window(_) | Route::Panel(_) => {}
         }
-        // While a question is open, it alone takes the input: the other windows drop theirs.
-        let modal = self
-            .running
-            .as_ref()
-            .is_some_and(|running| running.question.is_some());
+        // While a box or a question of the system is open, it alone takes the input: the other
+        // windows drop theirs.
+        let modal = self.running.as_ref().is_some_and(Running::system_box_open);
         if modal
             && matches!(
                 event,
@@ -12239,7 +12401,9 @@ impl ApplicationHandler<Wake> for App {
             running.read_files();
             running.follow_project_box();
             running.read_project_box();
+            running.follow_scene_ask();
             running.read_scene_ask();
+            running.follow_save_box();
             running.read_save_box();
         }
         // What the controls open over the content follows them, in windows of its own; the
@@ -12927,9 +13091,15 @@ fn end_world(world: Swarm) {
     }
 }
 
-/// The most files of scenes the file browser lists in a project (`editor.scene_file.most_listed`).
-fn most_scenes(session: &Session) -> usize {
-    usize::try_from(session.settings.followed().scene_file.now().most_listed).unwrap_or(usize::MAX)
+/// How far the walk of a project for its scenes goes (`editor.scene_file.most_listed`,
+/// `.most_walked`).
+fn scene_walk(session: &Session) -> panels::SceneWalk {
+    let settings = session.settings.followed().scene_file.now();
+    let most = |count: u32| usize::try_from(count).unwrap_or(usize::MAX);
+    panels::SceneWalk {
+        most_listed: most(settings.most_listed),
+        most_walked: most(settings.most_walked),
+    }
 }
 
 /// Fixed (structure): what the file a file of the person's preferences is written into first is
@@ -14153,7 +14323,7 @@ mod tests {
         );
         assert_eq!(
             scene,
-            "La scène ouverte : Scenes/Main.scene.json. Un point orange après son nom dit \
+            "La scène ouverte : Scenes/Main.scene.toml. Un point orange après son nom dit \
              qu’elle a des modifications non enregistrées."
         );
         assert!(tip_of(Hit::Scene).is_none(), "its words are its file's");
