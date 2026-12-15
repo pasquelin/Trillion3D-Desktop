@@ -18,7 +18,7 @@ use t3dd_tasks::AttachedThread;
 use switch_common::{System, always, install, play, rank, start, system_node};
 
 /// The runner of the test programs without the harness, shared by them, included by path.
-#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
+#[path = "../../t3dd_base/tests/common/main_thread_runner.rs"]
 mod main_thread_runner;
 
 use main_thread_runner::Test;

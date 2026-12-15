@@ -1,9 +1,10 @@
-//! How a test run on the main thread ended, written once (`docs/design/presentation.md`
-//! amendment 32): the module `outcome` of the aids of the tests of this crate, and included by
-//! path by the test programs that run without the standard harness where these aids do not exist
-//! (the programs of the bridge to Metal, which the step `bridge-alloc` builds without them, and any
-//! other such program built without the debug assertions), so that every such program and its
-//! runner speak of one result.
+//! How a test of a program without the standard harness ended, written once
+//! (`docs/design/presentation.md` amendment 32, `docs/design/ordonnanceur.md` amendment 77):
+//! included by path by the runner of those programs (`main_thread_runner.rs`, beside it) and by the
+//! aids of the tests of `t3dd_platform` (`src/test_support.rs`, its module `outcome`), never a
+//! module of a crate's own aids, so that a program built without them (the programs of the bridge
+//! to Metal, which the step `bridge-alloc` builds without the debug assertions) speaks of the same
+//! result, and the option `test-support` of `t3dd_platform` turns nothing on.
 
 /// The result of a test: passed (`None`), skipped with its reason (`Some`), or the message of its
 /// failure.

@@ -11,7 +11,7 @@
 //! by the test itself, never from the answer of the function alone.
 //!
 //! The runner the binaries without the harness share
-//! (`t3dd_platform/tests/common/main_thread_runner.rs`) has `libtest-mimic` choose, run and report
+//! (`t3dd_base/tests/common/main_thread_runner.rs`) has `libtest-mimic` choose, run and report
 //! the tests, on the main thread; each test prints its notes (what AppKit did). Its two tests of
 //! allocation (the head held in full screen: a second call, and its signs) run under `--ignored`,
 //! as the step `bridge-alloc` runs them, without debug assertions (under which `objc2` allocates to
@@ -49,7 +49,7 @@ mod main_thread_aids;
 
 /// The runner of the test programs without the harness, shared by them, included by path.
 #[cfg(target_os = "macos")]
-#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
+#[path = "../../t3dd_base/tests/common/main_thread_runner.rs"]
 mod main_thread_runner;
 
 /// The bound of the waits of the tests of the crate (`tests/fault_delay.rs`).
