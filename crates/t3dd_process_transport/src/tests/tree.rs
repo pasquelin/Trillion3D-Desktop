@@ -6,8 +6,6 @@ use std::time::Duration;
 use t3dd_command::Status;
 use t3dd_command::codes;
 
-use crate::bounds::NOT_LAUNCHED;
-
 use super::probe::{Probe, TreeStep};
 use super::{CALL_WAIT_SETTING, Outcome, Trial};
 
@@ -222,9 +220,9 @@ fn a_waiting_thread_fallen_fails_its_call_and_is_born_again() -> Outcome {
 /// The program that stops closes the providers of its registry while another hold of it lives (in
 /// the tool `t3dd`, a call of HTTP past `cli.call_timeout_ms` on a thread of blocking): the leader
 /// of the call in flight is reaped before `close_providers` returns, its grandchild ends, and a
-/// later call is refused, nothing launched (`commandes.md` amendment 105). Fault posed: the trees
-/// stopped only by the destruction of the last hold of the registry → the grandchild still alive,
-/// the registry held.
+/// later call is refused by the federation before it reaches the transport, nothing launched
+/// (`commandes.md` amendment 105). Fault posed: a close that does not wait → the leader still
+/// alive at the return.
 #[test]
 fn closing_the_providers_stops_every_tree_while_the_registry_lives() -> Outcome {
     let mut trial = Trial::of("plain")?;
@@ -244,12 +242,7 @@ fn closing_the_providers_stops_every_tree_while_the_registry_lives() -> Outcome 
     let launches = Probe::count(&trial.probe.launches);
     let later = trial.call("envelope", "later")?;
     let refused = trial.answer(&later)?;
-    assert_eq!(
-        refused.error_code(),
-        Some(codes::PROVIDER_FAILED),
-        "{refused:?}"
-    );
-    assert_eq!(trial.detail(&refused, "exit"), NOT_LAUNCHED);
+    assert_eq!(refused.error_code(), Some(codes::CANCELLED), "{refused:?}");
     assert_eq!(Probe::count(&trial.probe.launches), launches);
     Ok(())
 }
