@@ -2543,7 +2543,7 @@ impl ModuleHost {
     /// Says in `module.status` how many threads of stopped modules are still watched.
     fn count_waiting(&self) {
         self.board.counts.waiting_threads.store(
-            t3dd_base::noise::saturated_u32(self.waiting.len()),
+            t3dd_base::saturated_u32(self.waiting.len()),
             Ordering::Release,
         );
     }

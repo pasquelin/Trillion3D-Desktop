@@ -98,17 +98,12 @@ t3dd_base::define_choice_table!(pub(crate) TargetKind {
     Track,
     Output,
     User
-} read);
+} read wide);
 
 impl TargetKind {
-    /// The kind whose rank is `rank`, if any.
-    fn of(rank: u64) -> Option<Self> {
-        Self::from_rank(usize::try_from(rank).ok()?)
-    }
-
     /// The kind, above the bits of the target.
     const fn word(self) -> u64 {
-        (self.rank() as u64) << TARGET_SHIFT
+        self.wide_word() << TARGET_SHIFT
     }
 }
 
@@ -153,7 +148,7 @@ impl EventTarget {
     /// The target of `word`.
     fn of_word(word: u64) -> Option<Self> {
         let below = word & TARGET_BITS;
-        match TargetKind::of(word >> TARGET_SHIFT)? {
+        match TargetKind::from_wide_word(word >> TARGET_SHIFT)? {
             TargetKind::Track => u16::try_from(below)
                 .ok()
                 .map(|raw| Self::Track(TrackId::from_raw(raw))),
@@ -289,7 +284,7 @@ pub(crate) enum PendingState {
     Ended,
 }
 
-t3dd_base::define_choice_table!(pub(crate) PendingState { Waiting, Ended });
+t3dd_base::define_choice_table!(pub(crate) PendingState { Waiting, Ended } read wide);
 
 /// The words of `setting.pending.changed`: the setting, the state, the moment its value waits
 /// for, and the world, output or profile that waits (`EventTarget::word`, 0 for the common
@@ -301,8 +296,8 @@ pub(crate) fn pending_words(
 ) -> EventPayload {
     [
         u64::from(key.0),
-        state.rank() as u64,
-        WaitMoment::of(target).rank() as u64,
+        state.wide_word(),
+        WaitMoment::of(target).wide_word(),
         0,
         place,
         0,
@@ -328,7 +323,7 @@ t3dd_base::define_choice_table!(pub(crate) WaitMoment {
     Scene,
     Module,
     Program
-} read);
+} read wide);
 
 impl WaitMoment {
     /// The moment of `target`.
@@ -363,12 +358,8 @@ impl PendingChangedEvent {
         };
         Some(Self {
             key: SettingKey(u32::try_from(key).ok()?),
-            ended: match state {
-                0 => false,
-                1 => true,
-                _ => return None,
-            },
-            moment: WaitMoment::from_rank(usize::try_from(moment).ok()?)?,
+            ended: PendingState::from_wide_word(state)? == PendingState::Ended,
+            moment: WaitMoment::from_wide_word(moment)?,
             target: EventTarget::of_word(place),
         })
     }
@@ -382,7 +373,7 @@ pub(crate) fn file_words(
     changed: u32,
 ) -> EventPayload {
     [
-        source_of(layer).rank() as u64,
+        u64::from(source_of(layer).byte()),
         content.map_or(0, u64::from_le_bytes),
         u64::from(changed),
         0,
@@ -470,7 +461,7 @@ mod tests {
             FileLayer::Session,
         ] {
             let words = file_words(layer, None, 1);
-            let named = usize::try_from(words[0]).ok().and_then(Source::from_rank);
+            let named = u8::try_from(words[0]).ok().and_then(Source::from_byte);
             assert_eq!(named, Some(source_of(layer)));
         }
     }

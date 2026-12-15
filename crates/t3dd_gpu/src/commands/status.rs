@@ -771,7 +771,7 @@ fn adapter_entries(system: &GpuSystem, device: &GpuDevice) -> Vec<AdapterEntry> 
 
 /// The entry of `adapter`, at `rank` in its list.
 fn adapter_entry(rank: usize, adapter: &GpuAdapterInfo, device: &GpuDevice) -> AdapterEntry {
-    let rank = t3dd_base::noise::saturated_u32(rank);
+    let rank = t3dd_base::saturated_u32(rank);
     let (floor, missing, reason) = match adapter.floor {
         FloorVerdict::Meets => (FLOOR_MEETS, "", ""),
         FloorVerdict::Below { missing, reason } => (FLOOR_BELOW, missing, reason),

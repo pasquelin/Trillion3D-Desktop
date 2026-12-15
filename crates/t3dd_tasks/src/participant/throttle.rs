@@ -241,7 +241,7 @@ fn tagged(epoch: u64, count: u32) -> u64 {
 #[inline]
 fn count_of(word: u64, epoch: u64) -> u32 {
     if (word ^ (epoch << 32)) >> 32 == 0 {
-        t3dd_base::noise::saturated_u32_of(word & u64::from(u32::MAX))
+        t3dd_base::saturated_u32_of(word & u64::from(u32::MAX))
     } else {
         0
     }
@@ -842,7 +842,7 @@ impl Throttle {
                 place.clear();
             }
         }
-        let wanted = wanted.min(t3dd_base::noise::saturated_u32(level.places.len()));
+        let wanted = wanted.min(t3dd_base::saturated_u32(level.places.len()));
         let epoch = level.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         #[cfg(test)]
         crate::participant::worker::tests::hold_at_point(&level.hold_launch, &level.held_launch);

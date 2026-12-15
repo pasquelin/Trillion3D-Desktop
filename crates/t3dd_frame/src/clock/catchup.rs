@@ -49,7 +49,7 @@ pub fn ticks_per_job_for_span(rate: Rate, span_ms: u32) -> u32 {
     let bounds = FrameSimSettings::MAX_TICKS_PER_JOB_RANGE;
     let steps =
         u64::from(span_ms) * u64::from(rate.num()) / (MS_PER_SECOND * u64::from(rate.den()));
-    t3dd_base::noise::saturated_u32_of(steps).clamp(*bounds.start(), *bounds.end())
+    t3dd_base::saturated_u32_of(steps).clamp(*bounds.start(), *bounds.end())
 }
 
 /// The `auto` rule of `frame.sim.max_backlog_ticks`, and through it of

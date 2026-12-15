@@ -409,10 +409,10 @@ mod tests {
     /// start and once per piece, so the pieces of the build change how often it may be cut.
     #[test]
     fn the_pieces_set_the_reads_of_the_clock() {
-        let iterations = t3dd_base::noise::saturated_u32_of(PROBE_PIECES_MOST);
+        let iterations = t3dd_base::saturated_u32_of(PROBE_PIECES_MOST);
         for pieces in [PROBE_PIECES_LEAST, PROBE_PIECES_DEFAULT] {
             let clock = KeepingClock::default();
-            let pieces = t3dd_base::noise::saturated_u32_of(pieces);
+            let pieces = t3dd_base::saturated_u32_of(pieces);
             let run = run_in_pieces(iterations, pieces, &clock, None);
             assert!(run.is_whole());
             assert_eq!(
@@ -429,7 +429,7 @@ mod tests {
         // down would leave a remainder, in every build.
         let longer = PROBE_PIECES_MOST + 1;
         assert!((2..=PROBE_PIECES_MOST).all(|each| !longer.is_multiple_of(each)));
-        let iterations = t3dd_base::noise::saturated_u32_of(longer);
+        let iterations = t3dd_base::saturated_u32_of(longer);
         let clock = KeepingClock::default();
         let _ = run_probe_loop(iterations, &clock, None);
         let reads = clock.reads();
@@ -460,8 +460,8 @@ mod tests {
     /// piece, or too few for a reading to fall between the cut and the end).
     #[test]
     fn a_run_in_pieces_stops_at_the_first_reading_past_its_cut() {
-        let iterations = t3dd_base::noise::saturated_u32_of(PROBE_PIECES_MOST);
-        let pieces = t3dd_base::noise::saturated_u32_of(PROBE_PIECES_DEFAULT);
+        let iterations = t3dd_base::saturated_u32_of(PROBE_PIECES_MOST);
+        let pieces = t3dd_base::saturated_u32_of(PROBE_PIECES_DEFAULT);
         let piece = u64::from(iterations).div_ceil(u64::from(pieces));
         // The clock reads one nanosecond an iteration: the cut lies halfway through the run.
         let cut = NanoDuration(u64::from(iterations) / 2);

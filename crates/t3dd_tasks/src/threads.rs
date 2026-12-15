@@ -572,7 +572,7 @@ impl ThreadRegistry {
                     })
                 })
                 .count();
-        t3dd_base::noise::saturated_u32(count)
+        t3dd_base::saturated_u32(count)
     }
 
     /// Whether the thread enlisted as `enlisted` ended: one read, without the lock.
@@ -616,7 +616,7 @@ impl ThreadRegistry {
             .flatten()
             .filter(|listed| test(&listed.record))
             .count();
-        t3dd_base::noise::saturated_u32(count)
+        t3dd_base::saturated_u32(count)
     }
 
     /// The threads listed that occupy a core during the frame (the fact

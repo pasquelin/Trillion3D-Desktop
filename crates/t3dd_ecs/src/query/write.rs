@@ -45,7 +45,7 @@ pub(crate) fn set_row_switch(
     // storage holds in fewer than 32 bits, so it always fits. The row stays a `usize` as the
     // query hands it, so that a switch costs no conversion where the row is made; and were it
     // ever too large, `u32::MAX` names no word of the switches: nothing is written.
-    let offset = t3dd_base::noise::saturated_u32(row);
+    let offset = t3dd_base::saturated_u32(row);
     meta.flip_switch(offset, on, version, marked)
 }
 

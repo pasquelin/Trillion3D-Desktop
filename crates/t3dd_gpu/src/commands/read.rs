@@ -777,8 +777,8 @@ mod set {
     use crate::queue::timeline::TimelinePoint;
 
     /// Fixed (format): the longest name of a logical queue (`QueueRole::as_str`), in bytes, read
-    /// off the queues at compile time: the bound of a queue named in an argument. The assertion
-    /// makes the cast exact.
+    /// off the queues at compile time: the bound of a queue named in an argument, narrowed
+    /// exactly.
     const QUEUE_NAME_MAX_BYTES: u32 = {
         let mut longest = 0;
         let mut rank = 0;
@@ -789,8 +789,7 @@ mod set {
             }
             rank += 1;
         }
-        assert!(longest <= u32::MAX as usize);
-        longest as u32
+        t3dd_base::exact_u32_of_usize(longest)
     };
 
     /// The arguments of `gpu.queue.wait`.

@@ -196,7 +196,7 @@ t3dd_base::define_choice_table!(pub(crate) OutputRedraw {
     OnDemand,
     Continuous,
     WhileAwake
-} read);
+} read wide);
 
 impl OutputRedraw {
     /// The name of the rule, as `frame.status` says it.
@@ -256,7 +256,7 @@ t3dd_base::define_choice_table!(pub(crate) ImageReason {
     DatedRequest,
     Continuous,
     Awake
-} read);
+} read wide);
 
 /// Which side limits a stage's images.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

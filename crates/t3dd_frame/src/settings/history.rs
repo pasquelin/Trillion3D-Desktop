@@ -84,7 +84,7 @@ fn steps_for_span(span_ms: u32, rate: Rate, bounds: core::ops::RangeInclusive<u3
     // One more when the remainder is half the divisor or more: the nearest, a half up.
     let rest = product % per;
     let steps = product / per + u64::from(rest >= per - rest);
-    t3dd_base::noise::saturated_u32_of(steps).clamp(*bounds.start(), *bounds.end())
+    t3dd_base::saturated_u32_of(steps).clamp(*bounds.start(), *bounds.end())
 }
 
 /// The settings `frame.interpolation.blend_*`: the blend of the instants an output stage

@@ -2770,7 +2770,7 @@ impl SettingsRegistry {
 
     /// The entries of `key` in `source`, common and aimed at a context.
     fn entries_everywhere(&self, key: SettingKey, source: Source) -> u32 {
-        t3dd_base::noise::saturated_u32(self.contexts_holding(key, source).count())
+        t3dd_base::saturated_u32(self.contexts_holding(key, source).count())
     }
 
     /// The contexts, the common one first, where `source` holds an entry of `key`.
@@ -2882,7 +2882,7 @@ impl SettingsRegistry {
         // How many lists of a file of the session are still posed once checked: the first ones of
         // `prepared.session_lists`.
         let mut posed_lists = 0;
-        let count = t3dd_base::noise::saturated_u32(prepared.changed.len());
+        let count = t3dd_base::saturated_u32(prepared.changed.len());
         // What depends on the shape of the files is rebuilt only when that shape changed, or
         // when a file of platform or of profiles comes in.
         let mut reshape = shape_changed;

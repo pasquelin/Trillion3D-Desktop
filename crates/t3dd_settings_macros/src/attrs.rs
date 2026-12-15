@@ -5,9 +5,14 @@
 
 use proc_macro2::{Span, TokenTree};
 use syn::meta::ParseNestedMeta;
+use syn::parse::discouraged::Speculative;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, Ident, Lit, LitStr, Path, Token, token};
+use syn::{Attribute, Expr, Ident, LitStr, Path, Token, token};
+use t3dd_macro_support::{
+    GIVEN_TWICE, Words, doc_line, flag_at, known_word, pass_over, set_once, word_named, word_of,
+    word_value,
+};
 
 /// The attribute of a set.
 const SET_ATTRIBUTE: &str = "settings";
@@ -15,9 +20,6 @@ const SET_ATTRIBUTE: &str = "settings";
 const SETTING_ATTRIBUTE: &str = "setting";
 /// The attribute of the reflection, read for the name of a field only.
 const REFLECT_ATTRIBUTE: &str = "reflect";
-
-/// A word of an attribute, and the variant of `t3dd_settings` it names.
-pub(crate) type Words<T> = &'static [(&'static str, T)];
 
 /// `group = none` or `group = "name"`.
 pub(crate) enum GroupAttr {
@@ -137,10 +139,7 @@ impl SourceWord {
 
     /// The name of the source, in messages.
     pub(crate) fn name(self) -> &'static str {
-        Self::WORDS
-            .iter()
-            .find(|(_, word)| *word == self)
-            .map_or("", |(name, _)| name)
+        word_of(Self::WORDS, self)
     }
 }
 
@@ -269,30 +268,6 @@ pub(crate) struct ReflectFieldAttrs {
     pub(crate) length: Option<BoundExprs>,
 }
 
-/// Sets `slot` once; a second time is refused.
-fn set_once<T>(slot: &mut Option<T>, value: T, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if slot.is_some() {
-        return Err(meta.error("this key is given twice"));
-    }
-    *slot = Some(value);
-    Ok(())
-}
-
-/// The variant `text` names among `words`.
-fn find_word<T: Copy>(words: Words<T>, text: &str) -> Option<T> {
-    words
-        .iter()
-        .find(|(word, _)| *word == text)
-        .map(|(_, value)| *value)
-}
-
-/// Reads `= <word>` among `words`; refused with the list `expected` otherwise.
-fn word_value<T: Copy>(meta: &ParseNestedMeta, words: Words<T>, expected: &str) -> syn::Result<T> {
-    let ident: Ident = meta.value()?.parse()?;
-    find_word(words, &ident.to_string())
-        .ok_or_else(|| syn::Error::new(ident.span(), format!("this is {expected}")))
-}
-
 /// Reads `= "…"`.
 fn text_value(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
     meta.value()?.parse()
@@ -361,7 +336,7 @@ fn by_host(content: ParseStream) -> syn::Result<DefaultAttr> {
             ));
         };
         if slot.is_some() {
-            return Err(syn::Error::new(key.span(), "this key is given twice"));
+            return Err(syn::Error::new(key.span(), GIVEN_TWICE));
         }
         *slot = Some(Box::new(value));
         if content.is_empty() {
@@ -425,7 +400,7 @@ fn origin_value(meta: &ParseNestedMeta) -> syn::Result<At<(OriginKind, String)>>
         )
     };
     let (prefix, rest) = value.split_once(':').ok_or_else(refused)?;
-    let kind = find_word(OriginKind::WORDS, prefix.trim()).ok_or_else(refused)?;
+    let kind = word_named(OriginKind::WORDS, prefix.trim()).ok_or_else(refused)?;
     let rest = rest.trim();
     if rest.is_empty() {
         return Err(refused());
@@ -441,15 +416,13 @@ fn sources_value(meta: &ParseNestedMeta) -> syn::Result<At<Vec<SourceWord>>> {
     let text = text_value(meta)?;
     let mut sources = Vec::new();
     for part in text.value().split(',').map(str::trim) {
-        let source = find_word(SourceWord::WORDS, part).ok_or_else(|| {
-            syn::Error::new(
-                text.span(),
-                format!(
-                    "`{part}` is not a source: `project`, `platform`, `scene`, `user` or \
-                     `session`, separated by commas; the default is always one"
-                ),
-            )
-        })?;
+        let source =
+            known_word(part, text.span(), SourceWord::WORDS, "a source").map_err(|refused| {
+                syn::Error::new(
+                    text.span(),
+                    format!("{refused}, separated by commas; the default is always one"),
+                )
+            })?;
         if sources.contains(&source) {
             return Err(syn::Error::new(
                 text.span(),
@@ -651,19 +624,15 @@ impl SettingAttrs {
         } else if path.is_ident("sources") {
             set_once(&mut self.sources, sources_value(meta)?, meta)
         } else if path.is_ident("writer") {
-            let writer = word_value(meta, WriterWord::WORDS, "`author` or `player`")?;
+            let writer = word_value(meta, WriterWord::WORDS, "")?.0;
             set_once(&mut self.writer, writer, meta)
         } else if path.is_ident("scope") {
-            let scope = word_value(
-                meta,
-                ScopeWord::WORDS,
-                "a scope: `global`, `track`, `output` or `user`",
-            )?;
+            let scope = word_value(meta, ScopeWord::WORDS, "a scope")?.0;
             set_once(&mut self.scope, At { value: scope, span }, meta)
         } else if path.is_ident("simulation") {
-            set_once(&mut self.simulation, span, meta)
+            flag_at(&mut self.simulation, meta)
         } else if path.is_ident("admin") {
-            set_once(&mut self.admin, span, meta)
+            flag_at(&mut self.admin, meta)
         } else if path.is_ident("takes_effect") {
             set_once(&mut self.takes_effect, takes_effect_value(meta)?, meta)
         } else if path.is_ident("group") {
@@ -683,7 +652,7 @@ impl SettingAttrs {
         } else if path.is_ident("deprecated") {
             set_once(&mut self.deprecated, deprecated_value(meta)?, meta)
         } else if path.is_ident("only_in") {
-            let only_in = word_value(meta, OnlyInWord::WORDS, "`all`, `development` or `test`")?;
+            let only_in = word_value(meta, OnlyInWord::WORDS, "")?.0;
             set_once(&mut self.only_in, only_in, meta)
         } else {
             Err(meta.error(
@@ -698,7 +667,8 @@ impl SettingAttrs {
 impl ReflectFieldAttrs {
     /// Reads, in the `#[reflect(…)]` of a field, its `rename`, `skip`, `default`, `range` and
     /// `length` (the last two for the constants of its bounds and the texts of its
-    /// declaration); every other key is the reflection's, and passed over.
+    /// declaration); every other key is the reflection's, and passed over. What does not read
+    /// is passed over too, without a word: the reflection refuses it, once.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
         for attr in attrs
@@ -707,10 +677,15 @@ impl ReflectFieldAttrs {
         {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("rename") {
-                    read.rename = Some(text_value(&meta)?);
-                    return Ok(());
-                }
-                if meta.path.is_ident("skip") {
+                    // Read on a copy, taken only when it is `= "…"`.
+                    let ahead = meta.input.fork();
+                    if ahead.parse::<Token![=]>().is_ok()
+                        && let Ok(text) = ahead.parse::<LitStr>()
+                    {
+                        meta.input.advance_to(&ahead);
+                        read.rename = Some(text);
+                    }
+                } else if meta.path.is_ident("skip") {
                     read.skip = Some(meta.path.span());
                 } else if meta.path.is_ident("default") {
                     read.default = Some(meta.path.span());
@@ -751,27 +726,10 @@ fn bound_exprs(meta: &ParseNestedMeta) -> syn::Result<Option<BoundExprs>> {
     })
 }
 
-/// Passes over the value of a key of the reflection: `= expression`, or `(…)`.
-fn pass_over(meta: &ParseNestedMeta) -> syn::Result<()> {
-    if meta.input.peek(Token![=]) {
-        meta.value()?.parse::<Expr>()?;
-    } else if meta.input.peek(token::Paren) {
-        meta.input.parse::<TokenTree>()?;
-    }
-    Ok(())
-}
-
 /// Whether an item has a description: a `///` comment with a word in it.
 pub(crate) fn has_description(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path().is_ident("doc")
-            && matches!(
-                &attr.meta,
-                syn::Meta::NameValue(pair) if matches!(
-                    &pair.value,
-                    Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. })
-                        if !text.value().trim().is_empty()
-                )
-            )
-    })
+    attrs
+        .iter()
+        .filter_map(doc_line)
+        .any(|line| !line.trim().is_empty())
 }

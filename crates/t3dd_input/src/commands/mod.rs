@@ -52,21 +52,18 @@ pub(crate) fn overflow_words(
 
 /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a device given in an
 /// argument, the text of its handle, `<slot>v<generation>`, as `input.device.list` writes it;
-/// the assertion makes the cast exact, at compile time.
-pub(crate) const DEVICE_ARG_MAX_BYTES: u32 = {
-    assert!(t3dd_base::RAW_HANDLE_TEXT_BYTES <= u32::MAX as usize);
-    t3dd_base::RAW_HANDLE_TEXT_BYTES as u32
-};
+/// narrowed exactly, at compile time.
+pub(crate) const DEVICE_ARG_MAX_BYTES: u32 =
+    t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
 
 /// Read from `INJECT_MAX_EVENTS_MOST` and `TEXT_PIECE_BYTES`: the longest text an argument
 /// carries, which the registry counts in characters. A text of more characters has more bytes
 /// still, so it needs more pieces than any call injects: the bound refuses nothing that could
 /// pass; the product is computed and checked at compile time.
 pub(crate) const TEXT_ARG_MAX_BYTES: u32 = {
-    assert!(crate::record::TEXT_PIECE_BYTES <= u32::MAX as usize);
-    match crate::settings::INJECT_MAX_EVENTS_MOST
-        .checked_mul(crate::record::TEXT_PIECE_BYTES as u32)
-    {
+    match crate::settings::INJECT_MAX_EVENTS_MOST.checked_mul(t3dd_base::exact_u32_of_usize(
+        crate::record::TEXT_PIECE_BYTES,
+    )) {
         Some(bytes) => bytes,
         None => panic!("the longest text of a call fits 32 bits"),
     }

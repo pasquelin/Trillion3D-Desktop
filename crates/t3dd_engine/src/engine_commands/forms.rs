@@ -367,7 +367,7 @@ pub struct EngineStopResult {
 }
 
 /// The longest name of a track: a name of the engine, whose length a byte holds.
-const TRACK_NAME_MAX_BYTES: u32 = t3dd_base::NAME_KEY_MAX_BYTES as u32;
+const TRACK_NAME_MAX_BYTES: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::NAME_KEY_MAX_BYTES);
 
 /// The arguments of `world.track.open`.
 #[t3dd_command::command_args]

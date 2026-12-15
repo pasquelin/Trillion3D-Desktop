@@ -150,7 +150,7 @@ pub trait RowAccess {
 /// which `QueryState::new` refuses).
 pub(crate) fn rank_bit(rank: usize) -> u64 {
     1_u64
-        .checked_shl(t3dd_base::noise::saturated_u32(rank))
+        .checked_shl(t3dd_base::saturated_u32(rank))
         .unwrap_or(0)
 }
 

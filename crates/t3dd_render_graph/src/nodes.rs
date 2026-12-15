@@ -315,7 +315,7 @@ impl OutputImage {
         let mut taking_first = Vec::with_capacity(passes);
         let mut taking_over = Vec::new();
         for (position, pass) in parts.form.passes.iter().enumerate() {
-            taking_first.push(t3dd_base::noise::saturated_u32(taking_over.len()));
+            taking_first.push(t3dd_base::saturated_u32(taking_over.len()));
             let takes = parts.takes_over
                 && parts
                     .bound
@@ -379,7 +379,7 @@ impl OutputImage {
                 .map(|(at, used)| (at, used.resource))
                 .collect(),
             recorded_once: (0..passes).map(|_| AtomicBool::new(false)).collect(),
-            takes_over: AtomicU32::new(t3dd_base::noise::saturated_u32(
+            takes_over: AtomicU32::new(t3dd_base::saturated_u32(
                 taking_over
                     .iter()
                     .filter(|flag| flag.load(Ordering::Relaxed))
@@ -516,7 +516,7 @@ impl OutputImage {
             .switched_off
             .get(position)
             .is_some_and(|slot| slot.swap(off, Ordering::Relaxed));
-        Ok((t3dd_base::noise::saturated_u32(position), before != off))
+        Ok((t3dd_base::saturated_u32(position), before != off))
     }
 
     /// Whether the pass at `position` recorded once.
@@ -544,7 +544,7 @@ impl OutputImage {
                 .bound_uses
                 .get(at)
                 .is_some_and(|flag| flag.load(Ordering::Relaxed));
-            (!bound && !target).then(|| t3dd_base::noise::saturated_u32(rank))
+            (!bound && !target).then(|| t3dd_base::saturated_u32(rank))
         })
     }
 
@@ -633,7 +633,7 @@ impl OutputImage {
         // here.
         if self.form.block_bytes() > 0 {
             let head = PassHeader::main(
-                t3dd_base::noise::saturated_u32(self.form.passes.len()),
+                t3dd_base::saturated_u32(self.form.passes.len()),
                 PassRegion::image(region),
             );
             let bytes = usize::try_from(self.form.block_bytes()).unwrap_or(usize::MAX);
@@ -722,7 +722,7 @@ impl OutputImage {
             byte.store(decision, Ordering::Relaxed);
             stamp.store(plan.stamp(position), Ordering::Relaxed);
         }
-        let count = t3dd_base::noise::saturated_u32(units.len());
+        let count = t3dd_base::saturated_u32(units.len());
         self.unit_count.store(count, Ordering::Release);
         if self.tapes.begin(count).is_err() {
             return self.lose();
@@ -766,9 +766,7 @@ impl OutputImage {
                 .get(position)
                 .map_or(0, |words| words.load(Ordering::Relaxed));
             *count = if pass.max_units > 1 && words > 0 {
-                u32::try_from(words.div_ceil(target))
-                    .unwrap_or(u32::MAX)
-                    .clamp(1, pass.max_units)
+                t3dd_base::saturated_u32_of(words.div_ceil(target)).clamp(1, pass.max_units)
             } else {
                 1
             };
@@ -831,7 +829,7 @@ impl OutputImage {
             .bound
             .case(position, ImagePlan::case_of(pass, &facts))?;
         let header = PassHeader {
-            pass: t3dd_base::noise::saturated_u32(position),
+            pass: t3dd_base::saturated_u32(position),
             queue: QueueRole::Main,
             region: PassRegion::image(facts.region),
             accesses: case.accesses(),
@@ -885,7 +883,7 @@ impl OutputImage {
         // The items of the unit: an even share of the items of the pass, contiguous.
         let items = u64::from(pass.items.max(1));
         let share = |unit: u32| {
-            u32::try_from(items * u64::from(unit) / u64::from(units.max(1))).unwrap_or(u32::MAX)
+            t3dd_base::saturated_u32_of(items * u64::from(unit) / u64::from(units.max(1)))
         };
         let recorded = pass.record.record(&mut ctx, share(unit)..share(unit + 1));
         OutputCounts::add(&self.counts.tokens_refused, u64::from(ctx.refused.get()));

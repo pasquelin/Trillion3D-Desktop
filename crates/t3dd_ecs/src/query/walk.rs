@@ -152,10 +152,7 @@ impl RunRows<'_> {
     #[inline]
     fn said(&self, at: usize) {
         if let Some(rows) = self.rows {
-            rows.set(
-                self.first
-                    .saturating_add(t3dd_base::noise::saturated_u32(at)),
-            );
+            rows.set(self.first.saturating_add(t3dd_base::saturated_u32(at)));
         }
     }
 
@@ -412,7 +409,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             if let Some(cursor) = cursor {
                 cursor.set(ROW_UNSAID);
             }
-            let first = t3dd_base::noise::saturated_u32(rows.start);
+            let first = t3dd_base::saturated_u32(rows.start);
             f(ChunkView {
                 run: D::run(chunks, rows, whole, version),
                 entities,
@@ -445,7 +442,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 }
                 Some(cursor) => {
                     for (row, &entity) in rows.zip(entities) {
-                        cursor.set(t3dd_base::noise::saturated_u32(row));
+                        cursor.set(t3dd_base::saturated_u32(row));
                         f(D::item(chunks, row, entity, version));
                     }
                 }

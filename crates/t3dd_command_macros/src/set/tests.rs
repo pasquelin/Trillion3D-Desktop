@@ -1171,7 +1171,7 @@ fn keys_stand_in_their_place() -> Result<(), String> {
         (quote!(effect = control), "this key is given twice"),
         (
             quote!(admin = true),
-            "this key is a flag: written alone, without a value",
+            "`admin` takes no value: write `admin` alone",
         ),
         (
             quote!(colour = "red"),
@@ -1179,7 +1179,7 @@ fn keys_stand_in_their_place() -> Result<(), String> {
         ),
         (
             quote!(phase = later),
-            "this is a phase: `immediate`, `frame_boundary` or `background`",
+            "`later` is not a phase: `immediate`, `frame_boundary` or `background`",
         ),
         (
             quote!(errors = "demo.not_paused"),

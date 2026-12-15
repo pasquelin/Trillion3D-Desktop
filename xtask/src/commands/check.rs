@@ -226,7 +226,7 @@ pub fn read_steps(
 
 /// A duration in whole milliseconds.
 fn milliseconds(duration: Duration) -> u32 {
-    super::saturated(duration.as_millis())
+    t3dd_base::saturated_u32_of_u128(duration.as_millis())
 }
 
 /// Runs `command` with its two streams into one, read line by line by `read`; gives what
@@ -385,13 +385,10 @@ pub fn script_shell(shell: &str, path: Option<&OsStr>) -> Result<PathBuf> {
     }
 }
 
-/// Every file named `file_name` in the folders of `path`, in their order.
-pub(crate) fn programs_on_path(path: &OsStr, file_name: &str) -> Vec<PathBuf> {
-    std::env::split_paths(path)
-        .map(|folder| folder.join(file_name))
-        .filter(|candidate| candidate.is_file())
-        .collect()
-}
+// Every file named `file_name` in the folders of `path`, in their order: the one search of a
+// program in the path of the system, written once in `t3dd_process_transport`
+// (docs/design/core.md, amendment 90, point 11).
+pub(crate) use t3dd_process_transport::programs_on_path;
 
 /// Whether `program` is the `bash` of a folder of [`SUBSYSTEM_LAUNCHER_FOLDERS`]: its name
 /// without its extension and its folder, both compared without case.

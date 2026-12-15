@@ -1,0 +1,266 @@
+# gpu — 4. API publique
+Index : [gpu.md](../gpu.md)
+
+## 4. API publique
+
+Esquisses de signatures, en anglais comme le code. Aucun générique public entre crates :
+les seuls traits sont des traits objets appelés à des frontières froides (§3.23), et le chemin
+chaud (enregistrer) est fait de types concrets de `t3dd_gpu`.
+
+```rust
+// t3dd_gpu — identities and capabilities
+pub struct GpuSystem;                                          // one per process, made by the module's install
+impl GpuSystem {
+    pub fn adapters(&self) -> &[GpuAdapterInfo];
+    pub fn reread_adapters(&mut self) -> Result<AdapterChange, GpuError>;   // off-frame
+    pub fn open(&mut self, adapter: AdapterId, options: &DeviceOptions) -> Result<GpuDevice, GpuError>;
+    pub fn realization(&self) -> &dyn core::any::Any;          // cold; the backend's as_any, never the trait (amendment 7 touch-ups)
+}
+pub struct AdapterId(pub u64);                                 // stable across a session; LUID, registry id or vendor+device+index
+pub enum AdapterKind { Integrated, Discrete, Software, Virtual }
+pub struct GpuAdapterInfo { pub id: AdapterId, pub kind: AdapterKind, pub name: NameId, pub driver: DriverIdentity,
+                            pub unified_memory: bool, pub floor: FloorVerdict, pub displays: Box<[DisplayId]> }  // no cap: read off-frame
+pub enum FloorVerdict { Meets, Below { missing: &'static str } }   // refused by name, never chosen silently
+pub struct DriverIdentity { pub vendor: u32, pub device: u32, pub driver_version: u64, pub os_version: u64, pub api: GpuApiLevel }
+pub enum GpuApiLevel { Metal4, Metal3, Vulkan13, Vulkan14, D3d12Sm66, Reference }
+pub enum PathState { Taken(PathId), Forced(PathId), Blocked { capability: &'static str, reason: &'static str } }
+pub struct GpuCapabilities { /* limits, families, queues, memory, one PathState per technique of §3.5 */ }
+// GpuLimits (amendment 29 line 2, carried by amendment 32), three fields more, each at least 1: texture_to_buffer_align_bytes: u32 (the step of the offset
+// in the buffer of a copy from a texture to a buffer), buffer_to_texture_align_bytes: u32 (the same for a copy from a buffer to a texture), copy_row_pitch_align_bytes: u32
+// (the step of the rows of a copy between buffer and texture, both ways); Metal 16, 1 and 1, the reference 1, 1 and 1; a copy off its step is a fault of the caller
+// (gpu.out_of_bounds, SkipReason::Faulty), never a blocked path; upload_align_bytes stays a multiple of buffer_to_texture_align_bytes
+
+// devices, queues, timelines
+pub struct GpuDevice { /* backend: Arc<dyn DeviceBackend> (amendment 10 line 220, 2026-12-02: shared with the watcher thread, cloned once at its start), tables, heaps, rings, retire queue, watcher */ }
+pub fn module_device(world: &World) -> Option<Weak<GpuDevice>>;   // amendment 10 line 223 (validated), carried in place 2026-12-03; the carrying written by the architect in draft, its validation falls to the conducting agent, DEC-233: off the frame; the weak reference the state of the module holds; upgraded for one step, let go before every service point and before the stop of the host
+pub enum QueueRole { Main, Compute, Copy, Background }
+pub struct TimelinePoint { pub role: QueueRole, pub value: u64 }
+impl GpuDevice {
+    pub fn capabilities(&self) -> &GpuCapabilities;
+    pub fn completed(&self, role: QueueRole) -> u64;           // one relaxed atomic load
+    pub fn arm_wake(&self, point: TimelinePoint, wake: &WakeHandle);   // the watcher wakes `wake` once the point is reached
+    pub fn wait_until(&self, point: TimelinePoint, timeout: NanoDuration) -> Result<(), GpuError>; // tools only: gpu.wait_in_frame on frame workers and the conductor
+    pub fn mark_loading_done(&self);                           // C-3: pipelines created from now on are counted
+    pub fn realization(&self) -> &dyn core::any::Any;          // cold; only the realization names its device type (pub(crate)) and can downcast it
+}
+
+// memory and resources (creation off-frame or at the service point; never inside a tape)
+pub enum MemoryKind { Device, Upload, Readback, DeviceVisible }
+define_handle! { pub struct BufferId; }  define_handle! { pub struct TextureId; }
+define_handle! { pub struct PipelineId; } define_handle! { pub struct AccelId; } define_handle! { pub struct HeapId; }
+pub struct BindIndex(pub u32);  pub struct SamplerIndex(pub u32);
+define_handle! { pub struct ViewId; }      // a view held by its owner; ViewId::index() -> BindIndex, what shaders index (amendment 10)
+define_handle! { pub struct SamplerId; }   // a sampler held by its owner; SamplerId::index() -> SamplerIndex, what shaders index (amendment 10)
+pub enum DeviceObject { Buffer(BufferId), Texture(TextureId), Heap(HeapId), View(ViewId), Sampler(SamplerId) }   // an object of a device, as destroy takes it; a view by its ViewId, a sampler by its SamplerId (amendment 10)
+pub struct BufferDesc { pub bytes: u64, pub kind: MemoryKind, pub usage: BufferUsage, pub account: MemoryAccount, pub name: NameId }
+pub struct TextureDesc { /* extent, format, mips, layers, samples, usage, transient: bool, account, name */ }
+// amendment 10 line 204 (inserted 2026-12-01; validated by DEC-233): transient is the use TextureUsage::TRANSIENT, not a field of TextureDesc
+pub struct Placement { pub heap: HeapId, pub offset: u64 }   // render-graph aliasing
+pub enum ResourceState { Ready, AwaitingResidency }  // AwaitingResidency: Metal, own allocation, before the service point that commits it; Direct3D 12, evicted, before the service point that makes it resident again (P151); Vulkan and the reference backend: always Ready (amendment 2 line 11)
+impl GpuDevice {
+    pub fn create_buffer(&self, desc: &BufferDesc, at: Option<Placement>) -> Result<BufferId, GpuError>;  // placed: nameable at once; own allocation under Metal: nameable once buffer_state (texture_state) says Ready (after the next service point); a command naming it earlier is skipped and counted (gpu.not_resident_yet), a buffer view on it is refused (see create_view), and the next image is requested (ImageRequestHandle::request_all of frame.md, amendment 2 line 11, amendment 3 line 5)
+    pub fn create_texture(&self, desc: &TextureDesc, at: Option<Placement>) -> Result<TextureId, GpuError>;  // same residency rule as create_buffer; a view on it reserves its case, which holds the neutral texture until the service point
+    pub fn create_view(&self, view: &ViewDesc) -> Result<ViewId, GpuError>;          // gpu.table_full when full; a buffer view on a buffer whose buffer_state is AwaitingResidency: GpuError::NotResidentYet (gpu.not_resident_yet), nothing taken; make the view again once buffer_state says Ready, an image later (amendment 8 line 9, its touch-ups line 18)
+    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<SamplerId, GpuError>;
+    pub fn create_heap(&self, desc: &HeapDesc) -> Result<HeapId, GpuError>;
+    pub fn buffer_state(&self, id: BufferId) -> ResourceState;    // one atomic read through DeviceBackend::is_ready (amendment 2 line 11)
+    pub fn texture_state(&self, id: TextureId) -> ResourceState;  // same
+    pub fn destroy(&self, object: DeviceObject) -> Result<(), GpuError>;   // gpu.stale_handle, gpu.already_retiring, gpu.retire_full; nothing marked on a refusal                  // any thread; retired after every queue passed (§3.12)
+    pub fn create_pipeline(&self, desc: &PipelineDesc<'_>) -> PipelineId;                // Pending at once; built off-frame; desc holds SealedArtifact values only
+pub struct VerifiedPackage { /* built only by the boundary (verify_package): the signed table whose Ed25519 signature it checked (key fixed at build: gpu.shader.trust_key), keyed by the BLAKE3 hash of the table bytes; per artifact: its hash and the capability bits it requires */ }
+pub struct SealedArtifact<'p> { /* artifact bytes + &'p VerifiedPackage + its index in the table; at creation the boundary hashes the bytes against the table and compares the required capabilities with those enabled at open */ }
+    pub fn pipeline_state(&self, id: PipelineId) -> PipelineState;                       // Pending | Ready | Failed { error }
+    pub fn export_allocation(&self, buffer_or_texture: DeviceObject) -> Result<ExportableAllocation, GpuError>;
+    pub fn import_allocation(&self, from: &ExportedHandle) -> Result<DeviceObject, GpuError>;
+}
+// memory settings and sizes (gpu-L2; amendment 10, lines 156, 170 (a), 180 and 195)
+impl ObjectOptions { pub fn sizes(&self, profile: &CapabilityProfile) -> Result<ObjectSizes, GpuError>; }   // off the frame, once per opening; an empty setting takes its rule; last, a table the card bounds is brought down to the profile's limit and said (card_limited); gpu.setting_out_of_range for a value set outside its declaration
+impl GpuDevice {
+    pub fn set_dedicated_min_bytes(&self, value: Option<u64>, permille: u32) -> Result<(), GpuError>;   // takes effect at once; gpu.setting_out_of_range: nothing changed
+    pub fn set_memory_settings(&self, settings: &GpuMemorySettings);   // both pressure thresholds together, from the next service point on
+}
+
+// tapes and recording (hot path: concrete types, no allocation, no destructor per command)
+pub struct CommandTape { /* chunk ids; header: pass id, declared resources and accesses, timing labels */ }
+pub struct PassRecorder<'t> { /* the tape being written; no upload chunk kept: each upload takes its exact bytes */ }
+impl GpuDevice {
+    pub fn begin_render(&self, pass: &RenderPassDesc<'_>, header: &PassHeader<'_>) -> Result<PassRecorder<'_>, GpuError>;
+    pub fn begin_compute(&self, header: &PassHeader<'_>) -> Result<PassRecorder<'_>, GpuError>;
+    pub fn begin_copy(&self, header: &PassHeader<'_>) -> Result<PassRecorder<'_>, GpuError>;
+}
+impl PassRecorder<'_> {
+    pub fn cuts(&mut self, cuts: &[SyncCut]);
+    pub fn set_pipeline(&mut self, pipeline: PipelineId) -> Result<(), GpuError>;          // gpu.pipeline_not_ready
+    pub fn push_data(&mut self, bytes: &[u8]) -> Result<(), GpuError>;                    // at most gpu.push_data_bytes
+    pub fn upload(&mut self, bytes: usize, write: &mut dyn FnMut(&mut [MaybeUninit<u8>])) -> Result<BufferRange, GpuError>;           // gpu.upload_full; exactly bytes, at an offset the realization aligns on GpuLimits::upload_align_bytes
+    // amendment 10 line 202 (inserted 2026-12-01; validated by DEC-233): write takes &mut UploadBytes<'_>, which writes initialized bytes only, so that the reference backend reads its ring without unsafe; same for take_upload_chunk and ObjectBackend::upload_write
+    pub fn draw(&mut self, draw: &DrawArgs);
+    pub fn draw_indirect(&mut self, batch: &IndirectBatch);   // level 1 everywhere (§3.15)
+    pub fn draw_one_indirect(&mut self, args: BufferRange);   // amendment 62: one draw whose four words the GPU reads at args; no count; everywhere, no capability
+    pub fn draw_mesh(&mut self, groups: [u32; 3]);  pub fn draw_mesh_indirect(&mut self, batch: &IndirectBatch);
+    pub fn dispatch(&mut self, groups: [u32; 3]);   pub fn dispatch_indirect(&mut self, args: BufferRange);
+    pub fn next_phase(&mut self) -> Result<(), GpuError>;     // tile phases of one render pass (§3.16)
+    pub fn copy_buffer(&mut self, copy: &BufferCopy);  pub fn copy_texture(&mut self, copy: &TextureCopy);
+    pub fn fill_buffer(&mut self, range: BufferRange, value: u32);   // amendment 10 line 206 (inserted 2026-12-01; validated by DEC-233): offset and bytes multiples of 4, COPY_DESTINATION; otherwise skipped and counted at encoding, as a faulty copy
+    pub fn build_accel(&mut self, build: &AccelBuild);
+    pub fn begin_timing(&mut self, label: TimingLabel);  pub fn end_timing(&mut self);
+    pub fn read_back(&mut self, ring: &ReadbackRing, from: ReadSource) -> Result<ReadTicket, GpuError>;
+    pub fn finish(self) -> Result<CommandTape, GpuError>;      // GpuError::TapeFull { dropped, chunks }: never half a pass
+}
+impl CommandTape { pub fn keep(self) -> Result<KeptTape, GpuError>; }  // reused while unchanged (D16); refused if it writes a readback slot or if it names the upload ring (gpu.kept_tape_names_upload_ring); takes a part of the kept table by one atomic operation, none free: kept without a form (amendment 10 line 220, 2026-12-02); KeptTape::form is withdrawn
+pub struct IndirectBatch { pub args: BufferRange, pub count: BufferRange, pub max_count: u32, pub stride: u32 }
+pub enum SyncCut {
+    Stages { before: StageMask, after: StageMask, before_access: AccessMask, after_access: AccessMask },
+    Layout { texture: TextureId, range: SubresourceRange, from: Layout, to: Layout },
+    Alias { before: Option<DeviceObject>, after: DeviceObject },
+    Handoff { object: DeviceObject, from: QueueRole, to: QueueRole },
+    Discard { texture: TextureId },
+}
+
+// submission (exclusive node of the image graph), watcher, readback
+pub struct SubmitTask { /* ExclusiveTask of ordonnanceur.md: encodes nothing, submits blocks in queue order */ }
+pub struct NativeEncodeTask { /* FrameTask: whole tapes grouped into balanced blocks by word count over the applied frame worker count (Scheduler::worker_counts, at least 1); one native command buffer per block */ } // amendment 10 line 218 (draft 2026-12-02, DEC-233): W' = PlanInput::participants of its plan, at most gpu.pools.max_per_queue; the blocks of the image in a BlockOutput<ImageBlock>; no WorkerLocal; NativeEncodeTask::new(device: &Arc<GpuDevice>) and SubmitTask::new(device: &Arc<GpuDevice>) keep a Weak<GpuDevice>; what they change lives in GpuDevice's ImageWork (point (5))
+pub struct HandleTable { /* concrete: generation check and native slot lookup, inlined; no virtual call per handle */ }
+impl HandleTable { #[inline] pub fn resolve(&self, word: HandleWord) -> Resolved; }   // four loads and no fence: the word (acquire), the native slot (acquire), the device, the word again (amendment 10 line 172)   // Live(NativeSlot) | Stale | Retiring
+// amendment 10 line 206 (inserted 2026-12-01; validated by DEC-233): HandleTable<'d> borrows its device's tables; GpuDevice::handles(&self) -> HandleTable<'_>; encode takes handles: &HandleTable<'_>
+// amendment 10 line 202 (inserted 2026-12-01; validated by DEC-233): pub struct UploadBytes<'a> { /* the mapped memory of a realization, or, under the reference module only, the reference's own bytes */ }
+// impl UploadBytes<'a> { pub fn mapped(bytes: &'a mut [MaybeUninit<u8>]) -> UploadBytes<'a>; pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool;
+//                        pub fn write(&mut self, at: usize, bytes: &[u8]) -> Result<(), GpuError>; pub fn fill(&mut self, at: usize, count: usize, byte: u8) -> Result<(), GpuError>; }   // gpu.out_of_bounds, nothing written
+pub struct Submission<'a> { pub role: QueueRole, pub tapes: &'a [TapeRef], pub waits: &'a [TimelinePoint] }   // amendment 10 line 218 point (5) (draft 2026-12-02; its validation is the conducting agent's, DEC-233): for an image, pub struct ImageTapes { /* tapes in submission order, a wait per pair of queue roles */ }, made by GpuDevice::new_image_tapes(&self) -> ImageTapes (off the frame);
+// ImageTapes::push(&mut self, tape: ImageTape) -> Result<(), ImageTape>; ImageTapes::wait(&mut self, on: QueueRole, point: TimelinePoint); len, is_empty, drain(&mut self) -> std::vec::Drain<'_, ImageTape>; pub enum ImageTape { Recorded(CommandTape), Kept(KeptTape) }: the owned form of TapeRef
+// GpuDevice::lend_image_tapes(&self, tapes: ImageTapes) -> Result<(), ImageTapes> (before NativeEncodeTask); GpuDevice::take_back_image_tapes(&self) -> Option<ImageTapes> (after SubmitTask); never wait, never allocate
+pub struct ReadbackRing { /* cases of Readback memory, reserved at creation */ }
+impl ReadbackRing { pub fn try_take(&self, ticket: ReadTicket) -> ReadOutcome<'_>; }  // Ready(MappedRead) | NotYet | Lost; never waits
+// MappedRead derefs to &[u8]; made by the boundary only once the writing batch is complete; while it lives no batch writing the slot is submitted (§3.13)
+// amendment 10 line 207 (inserted 2026-12-01; validated by DEC-233): ReadbackRing::try_take(&self, device: &GpuDevice, ticket: ReadTicket, read: &mut dyn FnMut(&[u8])) -> ReadOutcome;
+//   Ready: read got the bytes of the slot once, the slot borrowed for the time of the call only (the boundary's MappedRead lives inside the realization's call) | NotYet | Lost; never waits
+// ReadbackRing::abandon(&self, device: &GpuDevice, ticket: ReadTicket) -> Result<(), GpuError>; GpuDevice::create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadbackRing, GpuError>;
+// GpuDevice::release_readback_ring(&self, ring: &ReadbackRing) -> Result<(), GpuError>; ReadTicket { ring, slot, bytes, row_bytes }: Copy; ReadSource { Buffer(BufferRange), Texture { from: TextureRegion, extent: [u32; 2] } }
+//   amendment 10 line 231 (validated), carried in place 2026-12-03; the carrying written by the architect in draft, its validation falls to the conducting agent, DEC-233: release_readback_ring: given back now, or at a service point once no copy runs into it; every call that follows on it is refused
+// amendment 10 line 212 (inserted 2026-12-01; validated by DEC-233): a submission outside an image; never waits; refused on frame workers and the conductor (gpu.background_in_frame)
+// GpuDevice::submit_background(&self, role: QueueRole, tapes: &[&CommandTape], waits: &[TimelinePoint], region: Option<&mut BackgroundRegion<'_>>) -> Result<BackgroundSubmit, GpuError>;
+//   pub enum BackgroundSubmit { Submitted(TimelinePoint), Queued(BackgroundTicket) }; BackgroundTicket: Copy; GpuDevice::background_state(&self, ticket: BackgroundTicket) -> Result<BackgroundState, GpuError>; BackgroundState { Pending, Submitted(TimelinePoint), Lost }
+// GpuDevice::begin_background_region(&self) -> Result<BackgroundRegion<'_>, GpuError>;   // never waits: gpu.upload_region_busy; gpu.path_blocked when gpu.upload.background_regions is 0
+//   BackgroundRegion<'d>: neither Copy nor Clone; pass_region(&self) -> PassRegion; dropped unsubmitted, its region opens again at the next service point
+// GpuDevice::wait_service_point(&self, timeout: NanoDuration) -> Result<bool, GpuError>;   // tools only: gpu.wait_in_frame on frame workers and the conductor; false at the deadline, not a failure; amendment 10 line 233 (validated), carried in place 2026-12-03; the carrying written by the architect in draft, its validation falls to the conducting agent, DEC-233: its box full (gpu.wait.max_waiters places), refused gpu.table_full naming gpu.wait.max_waiters at once, counted; false means only that the deadline passed
+// PassHeader<'_> gains region: PassRegion in place of the region index; its other fields stay (the declared resources and accesses, §3.9) (retouched after the third conformity reading, 2026-12-01); PassRegion: Copy; PassRegion::image(region: u32), PassRegion::without(), or BackgroundRegion::pass_region
+// amendment 10 line 212, retouched after the third conformity reading (2026-12-01; validated by DEC-233): BackgroundState gains Refused(code); one image case per image in flight on each native queue (an image deposit never skips the image); GpuDevice::claim_image_cases(&self, region: u32) -> Result<(), GpuError>: called just before reserve_frame_pools; a case still taken: gpu.pool_exhausted { reservoir: image_case }, no growth
+//   GpuDevice::after_queue_call(&self, role: QueueRole) -> Result<(), GpuError>;   // after a call that held the submission token outside this layer (XrFrameGate): rereads the deposits and drains; never waits; gpu.background_in_frame on frame workers
+pub struct RangeBuffer { /* durable Device buffer cut in ranges (T-ANI-11) */ }
+pub struct RangeId { /* the node, its offset, its bytes and its generation; Copy */ }
+pub type SendSpan<'a> = dyn FnMut(u64, &[u8]) -> Result<u64, GpuError> + 'a;   // the bytes it took from the start of the span (amendment 10 line 165)
+impl RangeBuffer { pub fn take_range(&mut self, bytes: u64, align: u64) -> Option<RangeId>; pub fn pending_bytes(&self) -> u64; pub fn destroy(&mut self, device: &GpuDevice) -> Result<(), GpuError>; }   // destroy: refused, the buffer stays whole, to destroy again; done, it is emptied at once, no allocation (amendment 10 line 173)   // pending_bytes: the bytes of the two spans of every listed node, the one leaving and the fresh one (they may overlap)
+impl RangeBuffer { pub fn give_range(&mut self, range: RangeId) -> Result<(), GpuError>; }   // gpu.stale_handle for a range given back already: nothing changed
+impl RangeBuffer { pub fn write(&mut self, range: RangeId, offset: u64, bytes: &[u8]) -> Result<(), GpuError>; }   // gpu.stale_handle; gpu.out_of_bounds
+impl RangeBuffer { pub fn send(&mut self, send: &mut SendSpan<'_>) -> Result<(), GpuError>; }   // SendSpan<'a> = dyn FnMut(u64, &[u8]) -> Result<u64, GpuError> + 'a: the bytes it took from the start of the span; fewer than handed, the rest stays pending and the send stops; its zone put last only when it is the head of the send and took a byte (amendment 10 lines 186 and 187) (amendment 10 line 165)   // stops at the first refusal and returns it; the zones not sent, the refused one included, stay pending
+
+// surfaces (policy: presentation.md)
+pub struct GpuSurface { /* owns its SurfaceTarget: the window cannot be dropped before the surface; Send, not Sync */ }
+pub trait SurfaceWindow: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle + Send + Sync {}
+impl GpuDevice { pub fn create_surface(&self, target: SurfaceTarget, desc: &SurfaceDesc) -> Result<GpuSurface, GpuError>; }
+pub enum SurfaceTarget { Window(Box<dyn SurfaceWindow>), Runtime(RuntimeImages), Offscreen }   // owned, off-frame
+impl GpuSurface {
+    pub fn formats(&self) -> &[SurfaceFormat];                 // formats, colour spaces, modes announced
+    pub fn acquire(&mut self, timeout: NanoDuration) -> Result<Option<SurfaceImage>, GpuError>; // None: none free yet, counted; Metal: timeout ignored and said so (gpu.surface.list shows the acquisition bound as the layer's), the layer's own bound (one second, allowsNextDrawableTimeout set true at creation), the wait measured by two CACurrentMediaTime reads and counted by the bridge; with a link, never waits (amendment 5 line 8)
+    pub fn present(&mut self, output: TextureId, image: SurfaceImage, compose: Option<&CommandTape>, target: Option<MonotonicInstant>) -> Result<PresentTicket, GpuError>; // ticket carries the engine frame number
+    pub fn resize_layer(&mut self, extent: Extent2d, main: MainThreadToken) -> Result<(), GpuError>;   // Apple: main thread only; MainThreadToken (ours, !Send, !Sync, every platform): Some only on the main thread under Apple, always Some elsewhere; the bridge re-checks with objc2 itself
+    pub fn presented_times(&self) -> &[PresentedTime];         // brought to the engine's monotonic clock; under Metal the bridge gives its ring in two parts, oldest first, and metal-L1 converts only the new times into this history, kept in one piece (each time written twice, in a buffer of twice the history, the window of the last ones read whole; amendment 6)
+    pub fn counters(&self) -> SurfaceCounters;                 // missed acquisitions, dropped presents, lost
+    pub fn display_link(&mut self, desc: &DisplayLinkDesc, sink: DisplayLinkSink, main: MainThreadToken)
+        -> Result<DisplayLinkControl, GpuError>;               // Metal; gpu.path_blocked elsewhere; a second call ends the first link (amendment 3 line 1)
+    pub fn link_update(&mut self) -> Option<LinkUpdate>;      // present thread: the newest update, popped from a one-place sink the delegate force-pushes into (the newest wins, the one before is let go and counted); its image is held for acquire; never waits (amendment 4 line 1; amendment 8 line 1); starts the turn: the presented times are read here, not again by acquire nor present (amendment 8 line 2)
+    // display_link: refused by gpu.surface.target_time_with_link while a presentation at a time waits; present: an image whose size or format no longer matches is released, gpu.surface.image_stale (amendment 5 line 15)
+    // SurfaceCounters: missed and expired acquisitions, dropped presents, lost, link images replaced (in the sink or held, one count, amendment 8 line 1), past target times, skipped and overwritten presentation times, delegate calls off the main thread (amendment 5 lines 13 and 15)
+}   // present: while the surface has a live link, any target time or minimum duration is refused before the native call, gpu.surface.target_time_with_link (amendment 4 line 2)
+pub struct DisplayLinkSink { pub wake: std::thread::Thread }  // the thread the delegate unparks after every update (deposited, or replacing the one before: amendment 8); Send + Sync; no code of the caller runs on the main thread
+pub struct LinkUpdate { pub render_deadline: MonotonicInstant, pub target_display: MonotonicInstant }  // targetTimestamp and targetPresentationTimestamp, on the engine's monotonic clock: the bridge gives Core Animation seconds (f64), metal-L1 converts (amendment 5 line 11)
+pub struct DisplayLinkDesc { pub latency_frames: u8, pub rate: FrameRateRange }   // latency 1 or 2 (APPLE_LINK_LATENCY_FRAMES, P155)
+pub struct FrameRateRange { pub minimum_hz: f32, pub maximum_hz: f32, pub preferred_hz: Option<f32> }  // finite, positive, minimum <= preferred <= maximum
+pub struct DisplayLinkControl { /* the link, not the surface: rank and generation of its entry in the bridge's main-thread table; Send + Sync by its fields, no mark */ }
+impl DisplayLinkControl {                                      // main thread only; one message to the link per call, nothing per image
+    pub fn set_paused(&self, paused: bool, main: MainThreadToken) -> Result<(), GpuError>;
+    pub fn set_latency(&self, frames: u8, main: MainThreadToken) -> Result<(), GpuError>;            // gpu.surface.link_out_of_bounds
+    pub fn set_rate_range(&self, range: FrameRateRange, main: MainThreadToken) -> Result<(), GpuError>;  // gpu.surface.link_out_of_bounds
+}   // every call: gpu.not_main_thread off the main thread; gpu.surface.link_ended once its surface is destroyed or its link replaced
+
+// diagnostics
+pub struct PassMarkers { /* one ring per image in flight, written by the GPU at pass begin and end */ }
+pub struct CrashReport { /* JSON-serialisable: device, driver, fault, last pass per queue, resources, timelines, settings */ }
+
+// amendment 29 line 1 (carried by amendment 32): PassKinds, three bits (render, compute, copy), a type of the layer, never a bare u8 between crates; TapeShape keeps `serves` and `owes` (PassKinds) in place of ends_with_cut;
+// one table of the kind of each command and each stage (tape/cut.rs, a match with no default arm); HeadCuts carries, by marked rank, the kinds of the `after` of its mark
+// (ranks: [u32; QueueRole::COUNT + 1], afters: [PassKinds; QueueRole::COUNT + 1], len: u8; fn after_of(&self, rank: u32) -> Option<PassKinds>; two marks of one rank join; HeadCuts::AT_HEAD carries the three bits; a mark of the due cut is written for the sorts due only)
+// backend contract (§3.23): trait objects at cold boundaries only
+pub trait GpuBackend: Send {
+    fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError>;               // off-frame, may allocate; driver.os_version left 0, written by t3dd_gpu from the fact os.version (§3.6)
+    fn open(&mut self, adapter: AdapterId, options: &DeviceOptions) -> Result<Box<dyn DeviceBackend>, GpuError>;
+    fn as_any(&self) -> &dyn core::any::Any;                    // cold: read through GpuSystem::realization only (xr_adapter, amendment 7)
+}
+// DeviceOptions gains `runtime: Option<RuntimeConstraints>` (amendment 7): plain values read from the XR runtime by the
+// module `xr` — instance and device extension names, API version bounds, imposed adapter — no type of OpenXR in t3dd_gpu
+// WatchOptions (src/settings/watch.rs; amendment 10 line 221, 2026-12-02): what a realization reads at the opening for the parts that watch the card: gpu.readback.*, gpu.watch.*, gpu.device.*; close_wait_ms() -> Result<u32, GpuError>, the one wait of the closing (§9)
+pub struct RuntimeConstraints { pub instance_extensions: Box<[NameId]>, pub device_extensions: Box<[NameId]>,
+                                pub api_version: (u32, u32), pub adapter: Option<AdapterId> }
+pub struct DeviceId(u64);   // boundary instance id: process-wide counter, new at every open (reopen included), never reused
+pub struct NativeSlot { rank: u32, generation: u32, device: DeviceTag }   // fields private to the boundary; DeviceTag = low 32 bits of DeviceId, opens refused past u32::MAX
+// NativeBatch, KeptBatch, EpochGuard, MappedRead, KeptObjects, SurfaceImage carry the DeviceId of the device that made them;
+// every boundary call that receives one compares it first (one integer comparison) and refuses with gpu.wrong_device.
+pub trait DeviceBackend: Send + Sync {
+    fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError>;  // views: the boundary writes the descriptor into the given case itself and records the link view -> resource
+    fn retire(&self, slot: NativeSlot) -> Result<(), GpuError>; // stale slot (wrong generation or device) or already retiring: refused, nothing marked
+    fn release(&self, slot: NativeSlot) -> Result<Released, NotYet>; // the proof is here: epochs, dependants, then null written (Released::Nulled) and a second wait (Released::Gone) (§3.12; amendment 10 line 191); from the second time of gpu-L2; until then `Result<(), NotYet>`
+    fn service(&self) -> ServiceNote;                                        // once per service point: advances the epoch if the previous one is closed (§3.12 point 3)
+//   amendment 25 line 4 and amendment 26 line 2 (carried by amendment 32): #[must_use] pub struct ServiceNote { pub growth_refused: Option<GrowthRefusal>, pub epochs_held: Option<EpochHold> } (Clone, Copy, Debug, Default, PartialEq, Eq);
+//   GrowthRefusal { pub wanted: u32, pub error: GpuError }; EpochHold { pub epoch: u64, pub held: NanoDuration, pub open_batches: u64, pub open_background: u64 }; a growth of the image cases refused is returned once per number of parts wanted, tried again only when more parts are wanted or a native object was destroyed since; the layer counts it (encode.image_case_growth_refused), says it once, declares gpu.epoch.stall_ms and gpu.epoch.background_stall_ms and compares them with `held`
+    fn encode(&self, block: &[&CommandTape], handles: &HandleTable<'_>, out: &mut NativeBatch) -> EncodeReport;  // one call per block; HandleTable<'_>: amendment 10 line 206, accorded in place (2026-12-01; validated by DEC-233) // amendment 10 line 218 (draft 2026-12-02; its validation is the conducting agent's, DEC-233): becomes fn encode(&self, block: &[&CommandTape], handles: &HandleTable<'_>, part: u32, out: &mut NativeBatch) -> EncodeReport; part: the rank of the part of the encoding node for an image batch (< W' <= gpu.pools.max_per_queue), 0 and unread for a background batch
+    fn submit(&self, queue: NativeQueue, batches: &mut BatchList, waits: &[NativeWait]) -> Result<u64, GpuError>;  // drains the list (reused, reserved: no allocation): each batch moved out once; returns the value the boundary signals (next of that native queue); waits are taken here, never when a batch opens, each checked against the value already submitted on its queue (Metal 3: a wait-only command buffer committed just before, amendment 2 line 3)
+//   amendment 10 line 220 (2026-12-02): pub struct KeptEntry { pub before: u32, pub slot: NativeSlot } (Clone, Copy); BatchList gains its kept entries, gpu.kept.max_tapes places reserved: pub fn kept(&self) -> &[KeptEntry]; pub(crate) fn push_kept(&mut self, kept: &KeptBatch) -> Result<(), GpuError> (full: gpu.table_full); submit runs batches and kept forms in their order, in one native call; drain and discard empty the entries too; discard of a kept entry closes its epoch token only, never touches the form nor its case (amendment 10 line 221, 2026-12-02)
+    fn verify_kept(&self, queue: NativeQueue, kept: &KeptBatch) -> Result<(), KeptStale>;  // amendment 10 line 220 (2026-12-02): device, pending state, queue, then retirements (§3.10); no native call; opens the epoch token of the form, held until the submission that carries it is submitted or discarded
+// NativeQueue: index into this device's native queues, checked against their count; NativeWait { queue, value }: value checked to be already
+// submitted on that queue and within the device's timeline limit. Neither carries a DeviceId: an index from another device can only name
+// one of this device's own queues and an already submitted value, which is a valid call (wrong waiting, never an invalid API call).
+    fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome;  // the watcher thread only
+    fn cut_wait(&self);  // amendment 10 line 221 (2026-12-02): any thread, no wait, no allocation: the wait_any in progress returns WaitOutcome::Cut (a new variant) at once, and every later one: a cut is final, as the stop it follows; called by the stop of the module and the drop of the watch (§3.11)
+    fn wake_wait(&self);  // amendment 10 line 228 (validated), carried in place 2026-12-03; the carrying written by the architect in draft, its validation falls to the conducting agent, DEC-233: any thread, no wait, no allocation: the wait_any in progress, or the next one, returns Woken once; never final; WaitOutcome gains Woken
+    fn completed(&self, queue: NativeQueue) -> u64;
+    fn read_fault(&self, out: &mut FaultInfo);                 // device fault, DRED, encoder status
+    fn is_ready(&self, slot: NativeSlot) -> bool;              // residency of an object (Metal: the ready bit of its state word; Direct3D 12: not evicted; others: true) (amendment 2 line 11)
+//   amendment 25 line 1 (carried by amendment 32): ResourceDesc gains Heap(&HeapDesc); footprint of a heap = Footprint { bytes: the size the API will make for desc.bytes, align: the step of that rounding, a power of two }; fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError>; (the size the API made, at least the one asked; off the image, after create); the layer counts the size made (HeapInfo::taken) and says a heap made past its footprint (heaps_past_footprint)
+//   amendment 25 line 3: switch_upload_ring refuses with gpu.usage_mismatch the ring already in use (a ring left never serves again, and the one in use is never switched to), on every realization, the reference too
+//   amendment 30 line 5 (b), amendment 31 line 1 (the fifteenth method of the contract of the realizations, a reading, no allocation, off the image): fn count_background_reserves(&self, queue: NativeQueue) -> ReserveCount; #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct ReserveCount { pub free: u32, pub places: u32 } (the reserves of the background pool of the main family, free and places, growth and presentation reserves included; exact at rest only; a queue with no background pool: 0 and 0); GpuDevice::count_service_points(&self) -> u64 and GpuDevice::count_background_reserves(&self) -> ReserveCount read them for tools and tests
+    fn as_any(&self) -> &dyn core::any::Any;                    // cold, never on the path of an image; read through GpuDevice::realization only (amendment 7)
+}
+
+// t3dd_gpu_vulkan and t3dd_gpu_d3d12, Cargo feature `xr` only, enabled by t3dd_xr alone (amendment 7; §3.20 "la session d'un casque")
+pub fn xr_adapter(system: &GpuSystem, instance: &openxr::Instance, system_id: openxr::SystemId) -> Result<AdapterId, GpuError>;
+pub fn create_xr_session(device: &GpuDevice, instance: &openxr::Instance, system: openxr::SystemId, desc: &XrSessionDesc)
+    -> Result<XrSessionParts, GpuError>;   // gpu.path_blocked { capability: "xr_session" } while the audit list of its card is not empty (§3.20 point 6), or for a device of another realization
+pub struct XrSessionParts { pub session: XrSession, pub waiter: openxr::FrameWaiter, pub frames: XrFrameGate, pub surface: GpuSurface }
+// XrSession: the session of the bridge's API, wrapped; no swapchain creation, no frame begin or end (P197).
+// XrFrameGate: begin(), end(display_time, &[XrViewLayer], blend) under the submission token of the main queue; gpu.queue_busy if held.
+// GpuSurface of SurfaceTarget::Runtime(RuntimeImages): RuntimeImages is made by a realization only.
+
+// t3dd_gpu_metal, Cargo feature `xr` only, enabled by t3dd_xr alone (amendment 7 touch-ups; §3.20 point 7; visionOS, macOS 26)
+pub fn compositor_adapter(system: &GpuSystem, renderer: &CompositorRenderer) -> Result<AdapterId, GpuError>;
+pub fn create_compositor_session(device: &GpuDevice, renderer: CompositorRenderer, desc: &CompositorSessionDesc)
+    -> Result<CompositorSessionParts, GpuError>;   // gpu.path_blocked { capability: "xr_session" } while P204 to P206 are not read
+pub struct CompositorSessionParts { pub frames: CompositorFrameGate, pub surface: GpuSurface }
+// CompositorRenderer: the layer renderer received from presentation.md's shell, wrapped by the bridge (P204).
+// CompositorFrameGate: next frame, update, submission, drawables; one thread at a time; plain predicted times and views out (P205).
+
+// t3dd_offload (module `offload`)
+pub struct GpuJob { pub label: TimingLabel, pub budget: NanoDuration, pub tape: KeptTape, pub result: JobResult }
+pub trait OffloadSink: Send { fn submit_job(&mut self, job: GpuJob) -> Result<JobTicket, OffloadError>; }
+```
+
+`WakeHandle`, `FrameLoad` et `ImageRequestHandle` (amendement 13, point 91 ; ici, amendement 3,
+ligne 5) viennent de `frame.md` ; `MemoryAccount`, `NameId`,
+`NanoDuration`, `define_handle!` de `core.md` ; `ExclusiveTask`, `FrameTask`,
+`WorkerLocal` d'`ordonnanceur.md`. `GpuAdapterInfo` est rendu dans un `Vec` par le backend au
+démarrage seulement (hors image), avec la liste de ses écrans sans plafond. `SurfaceWindow`
+est réalisé par le type de fenêtre de `presentation.md` (§13.6). `HandleTable` est un type
+concret de `t3dd_gpu`, que les réalisations reçoivent par référence : elles dépendent déjà de
+`t3dd_gpu`, aucun générique public n'est nécessaire, et la résolution d'une poignée est une
+lecture et une comparaison en ligne.
+
+

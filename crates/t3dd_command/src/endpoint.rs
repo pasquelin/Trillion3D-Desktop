@@ -223,7 +223,7 @@ impl ArgsLog {
 
     /// The reference of `len` bytes written at `at`, the end moved past them.
     fn written(&mut self, at: u64, len: usize) -> ArgsRef {
-        let len = t3dd_base::noise::saturated_u32(len);
+        let len = t3dd_base::saturated_u32(len);
         self.end = at + u64::from(len);
         ArgsRef { at, len }
     }
@@ -766,7 +766,7 @@ impl CallSource {
         let seq = self.invocations.issue();
         InvocationId {
             source: self.id,
-            seq: t3dd_base::noise::saturated_u32_of(seq),
+            seq: t3dd_base::saturated_u32_of(seq),
         }
     }
 
@@ -1142,7 +1142,7 @@ impl CallSource {
     /// What the reserve of envelopes counted, and the arguments its journal did not keep.
     pub fn reserve_counts(&self) -> ReserveCounts {
         ReserveCounts {
-            kept: t3dd_base::noise::saturated_u32(self.reserve.kept.len()),
+            kept: t3dd_base::saturated_u32(self.reserve.kept.len()),
             hits: self.reserve.hits,
             misses: self.reserve.misses,
             dropped: self.reserve.dropped,

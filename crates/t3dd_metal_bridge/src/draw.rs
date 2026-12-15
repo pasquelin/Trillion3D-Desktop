@@ -25,6 +25,8 @@ use objc2_metal::{
     MTLStoreAction, MTLTexture, MTLViewport, MTLWinding,
 };
 
+use t3dd_alloc::zeroed_u64;
+
 use crate::BridgeError;
 use crate::access::AccessEntry;
 use crate::argument_table::{Binding, pose};
@@ -308,6 +310,13 @@ impl Wanted {
 /// bits per rank of the table of the native objects, read and written, in words of
 /// [`RANKS_PER_WORD`] ranks; and the words it set, in the order set, so that it is cleared by
 /// what it set, never at the size of the table.
+///
+/// Nothing of it that follows the size of the table is written by the bridge at its making: its
+/// words are asked of the allocator at zero (`t3dd_alloc::zeroed_u64`), and the room of its indexes
+/// is reserved, never written. What the making then costs is the allocator's, and still follows
+/// the size of the table where the allocator writes the block itself: the allocator of the system
+/// of macOS does for a set at the defaults (520 KiB), about 35 µs a set on fresh pages and 4.5 µs
+/// on a warm block taken back (`docs/design/gpu.md` amendment 70, lines 1 and 5).
 #[derive(Debug, Default)]
 struct DeclaredSet {
     words: Box<[u64]>,
@@ -317,21 +326,17 @@ struct DeclaredSet {
 
 impl DeclaredSet {
     /// A set for a table of `ranks` ranks, empty (`gpu.processor_memory_refused` when the
-    /// allocator refuses): `⌈ranks / RANKS_PER_WORD⌉` words of 8 bytes and as many indexes of 4.
+    /// allocator refuses): `⌈ranks / RANKS_PER_WORD⌉` words of 8 bytes, at zero, and room for as
+    /// many indexes of 4.
     fn reserved(ranks: usize) -> Result<Self, BridgeError> {
         let count = ranks.div_ceil(RANKS_PER_WORD);
         let refused = || BridgeError::ProcessorMemoryRefused {
             bytes: (count * (size_of::<u64>() + size_of::<u32>())) as u64,
         };
-        let mut words = Vec::new();
-        words.try_reserve_exact(count).map_err(|_| refused())?;
-        words.resize(count, 0);
+        let words = zeroed_u64(count).map_err(|_| refused())?;
         let mut posed = Vec::new();
         posed.try_reserve_exact(count).map_err(|_| refused())?;
-        Ok(Self {
-            words: words.into_boxed_slice(),
-            posed,
-        })
+        Ok(Self { words, posed })
     }
 
     /// The word of `rank` and the bit of `wanted` in it; none past the table.
@@ -894,7 +899,7 @@ impl NativeBatch {
             encoder.setDepthStencilState(state);
         });
         work.pipeline = Some(PosedRender {
-            primitive: posed.primitive.native(),
+            primitive: crate::pipeline::native_primitive(posed.primitive),
             push_bytes: posed.push_bytes,
         });
         self.parts.native.work = OpenWork::Render(work);

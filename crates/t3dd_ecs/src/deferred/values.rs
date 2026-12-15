@@ -325,7 +325,7 @@ impl Reach {
 /// The bytes a step of rank `rank` takes in a path (`FieldPath::step_bytes`).
 #[inline]
 pub(super) fn step_bytes(rank: usize) -> usize {
-    FieldPath::step_bytes(u32::try_from(rank).unwrap_or(u32::MAX))
+    FieldPath::step_bytes(t3dd_base::saturated_u32(rank))
 }
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it; a field of

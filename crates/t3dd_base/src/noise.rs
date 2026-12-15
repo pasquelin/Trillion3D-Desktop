@@ -10,6 +10,12 @@
 //! the rule compares are read here too, by the interpolation of the benches. It holds as well
 //! the one conversion of a whole number to a real of the engine (`real`).
 
+// The saturated narrowings live with the exact ones, in `crate::integer`, and are reached as
+// `t3dd_base::saturated_u32`. This former path stays only for the files another session holds
+// (`t3dd_command/src/{boundary,commands}.rs`, `t3dd_editor/src/{app,command}.rs`): it goes when
+// they take the path of the foundation. A path, not a second writing; `real` reads it too.
+pub use crate::integer::{saturated_u32, saturated_u32_of};
+
 /// Setting default (task.noise.iqrs): a gap is read only past this many times the larger
 /// interquartile range of the two (DEC-103).
 pub const NOISE_IQRS: f64 = 2.0;
@@ -87,22 +93,6 @@ fn gap_by(rule: &NoiseRule, first: (f64, f64), second: (f64, f64), clock_gap: Op
     } else {
         Gap::SecondLower
     }
-}
-
-/// A count (a length, a rank) as a `u32`, `u32::MAX` past what a `u32` holds: no conversion
-/// that truncates in silence; the one writing of it.
-#[must_use]
-#[inline]
-pub fn saturated_u32(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
-}
-
-/// A wide value as a `u32`, `u32::MAX` past what a `u32` holds: the same rule as
-/// [`saturated_u32`], for a value held on 64 bits.
-#[must_use]
-#[inline]
-pub fn saturated_u32_of(value: u64) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 /// A whole count as a real: exact up to 2⁵³, rounded to the nearest real beyond (a real

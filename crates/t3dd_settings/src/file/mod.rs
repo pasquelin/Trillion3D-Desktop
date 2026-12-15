@@ -252,11 +252,14 @@ impl SettingsFileError {
 impl fmt::Display for SettingsFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid(error) => write!(
-                f,
-                "{}: line {}, column {}: {}",
-                error.code, error.at.line, error.at.column, error.message
-            ),
+            Self::Invalid(error) => {
+                t3dd_base::write_code_head(f, error.code)?;
+                write!(
+                    f,
+                    "line {}, column {}: {}",
+                    error.at.line, error.at.column, error.message
+                )
+            }
             Self::VersionTooNew => f.write_str(
                 "the file was written by a newer engine: this one neither reads nor writes it",
             ),
@@ -563,8 +566,8 @@ impl<'t> LineIndex<'t> {
             None => offset.saturating_sub(start),
         };
         FilePosition {
-            line: t3dd_base::noise::saturated_u32(line + 1),
-            column: t3dd_base::noise::saturated_u32(column + 1),
+            line: t3dd_base::saturated_u32(line + 1),
+            column: t3dd_base::saturated_u32(column + 1),
         }
     }
 

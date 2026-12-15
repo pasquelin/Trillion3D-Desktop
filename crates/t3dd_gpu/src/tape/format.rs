@@ -215,7 +215,7 @@ pub struct HandleWord {
 
 impl HandleWord {
     /// Fixed (format): the words of a handle.
-    pub(crate) const WORDS: u32 = PAIR as u32;
+    pub(crate) const WORDS: u32 = t3dd_base::exact_u32_of_usize(PAIR);
 
     /// The handle of the buffer of the upload ring.
     pub(crate) const UPLOAD: Self = Self {
@@ -524,16 +524,18 @@ pub struct AccelBuild {
 }
 
 /// Fixed (format): the words of an offset or a size of 64 bits.
-pub(crate) const WIDE_WORDS: u32 = PAIR as u32;
+pub(crate) const WIDE_WORDS: u32 = t3dd_base::exact_u32_of_usize(PAIR);
 /// Fixed (format): the words of a range of a buffer: its handle, its offset, its bytes.
 pub(crate) const RANGE_WORDS: u32 = HandleWord::WORDS + 2 * WIDE_WORDS;
 /// Fixed (format): the words of a place in a texture: its handle, level, layer, x, y.
-pub(crate) const REGION_WORDS: u32 = HandleWord::WORDS + PLACE_FIELDS as u32;
+pub(crate) const REGION_WORDS: u32 =
+    HandleWord::WORDS + t3dd_base::exact_u32_of_usize(PLACE_FIELDS);
 /// Fixed (format): the words of the rows of a buffer: its range and the bytes of a row.
 pub(crate) const TEXELS_WORDS: u32 = RANGE_WORDS + 1;
 /// Fixed (format): the words of an attachment: its place, its load (its kind and four
 /// channels), its store.
-pub(crate) const ATTACHMENT_WORDS: u32 = REGION_WORDS + 1 + CHANNELS as u32 + 1;
+pub(crate) const ATTACHMENT_WORDS: u32 =
+    REGION_WORDS + 1 + t3dd_base::exact_u32_of_usize(CHANNELS) + 1;
 /// Fixed (format): the words of a batch of indirect draws: two ranges, the most draws and the
 /// bytes of a record.
 pub(crate) const INDIRECT_WORDS: u32 = 2 * RANGE_WORDS + 2;
@@ -542,7 +544,8 @@ pub(crate) const INDIRECT_WORDS: u32 = 2 * RANGE_WORDS + 2;
 pub(crate) const READ_BACK_HEAD_WORDS: u32 = 4;
 /// Fixed (format): the words of the source of a read back from a texture: its place, its
 /// extent, the format its caller declares, the bytes of a row in the case.
-pub(crate) const READ_TEXTURE_WORDS: u32 = REGION_WORDS + EXTENT_AXES as u32 + 1 + WIDE_WORDS;
+pub(crate) const READ_TEXTURE_WORDS: u32 =
+    REGION_WORDS + t3dd_base::exact_u32_of_usize(EXTENT_AXES) + 1 + WIDE_WORDS;
 
 /// Fixed (format): the words of a typical command of the worst image the reservoir holds: an
 /// indirect draw, the end of the chain of fallbacks of the driving by the GPU (§3.10), its

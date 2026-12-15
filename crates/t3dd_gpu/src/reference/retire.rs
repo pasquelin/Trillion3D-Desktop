@@ -63,7 +63,7 @@ t3dd_base::define_choice_table!(pub(crate) SlotState {
     Marking,
     Retiring,
     Nulled
-} read);
+} read wide);
 
 /// What a slot names in the table of a device.
 #[derive(Clone, Copy, Debug)]
@@ -94,7 +94,7 @@ t3dd_base::define_choice_table!(pub(crate) NativeKind {
     BufferView,
     TextureView,
     Sampler
-} read);
+} read wide);
 
 impl NativeKind {
     const fn has_case(self) -> bool {
@@ -120,20 +120,20 @@ impl Word {
     /// The word, its generation held less one: a word at zero is a free slot of generation 1.
     fn pack(self) -> u64 {
         u64::from(self.generation.wrapping_sub(1))
-            | (self.state.rank() as u64) << STATE_SHIFT
-            | (self.kind.rank() as u64) << KIND_SHIFT
-            | (self.memory.rank() as u64) << MEMORY_SHIFT
+            | self.state.wide_word() << STATE_SHIFT
+            | self.kind.wide_word() << KIND_SHIFT
+            | self.memory.wide_word() << MEMORY_SHIFT
     }
 
     /// The word `pack` wrote. `pack` is the one writer of these words and puts the rank of a
     /// variant in each byte: a byte no variant has is a broken invariant, which stops here
     /// rather than read as a variant (a live case read free would be given back twice).
     fn unpack(word: u64) -> Self {
-        let byte = |shift: u32| usize::try_from((word >> shift) & BYTE_MASK).unwrap_or(0);
+        let byte = |shift: u32| (word >> shift) & BYTE_MASK;
         let (Some(state), Some(kind), Some(memory)) = (
-            SlotState::from_rank(byte(STATE_SHIFT)),
-            NativeKind::from_rank(byte(KIND_SHIFT)),
-            MemoryKind::from_rank(byte(MEMORY_SHIFT)),
+            SlotState::from_wide_word(byte(STATE_SHIFT)),
+            NativeKind::from_wide_word(byte(KIND_SHIFT)),
+            MemoryKind::from_wide_word(byte(MEMORY_SHIFT)),
         ) else {
             panic!("a word of a case is written by `pack` alone, a rank in each byte: {word:#x}");
         };
@@ -294,9 +294,15 @@ impl ReferenceObjects {
         self.ranks.fresh_taken()
     }
 
+    /// The number of its device, which its native slots carry: the pipelines of the device carry
+    /// it too.
+    pub(super) fn device(&self) -> u32 {
+        self.device
+    }
+
     /// Its slots: the ranks the shapes and the contents of the execution count too.
     pub(super) fn capacity(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.words.len())
+        t3dd_base::saturated_u32(self.words.len())
     }
 
     /// What `slot` names in this table: its rank and its word when it is of this device and
@@ -343,7 +349,7 @@ impl ReferenceObjects {
             // Never reached through the layer, whose tables are full first.
             return Err(GpuError::TableFull {
                 table: "native objects of the reference backend",
-                capacity: t3dd_base::noise::saturated_u32(self.words.len()),
+                capacity: t3dd_base::saturated_u32(self.words.len()),
                 setting: "gpu.objects.*",
             });
         };

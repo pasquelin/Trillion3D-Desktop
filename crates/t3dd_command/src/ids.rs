@@ -115,7 +115,7 @@ pub(crate) const LOCAL_SOURCE_FIRST: u32 =
 
 /// The number of the local source of the place `place`, the inverse of `SourceId::local_place`.
 pub(crate) fn local_source_number(place: usize) -> u32 {
-    LOCAL_SOURCE_FIRST.saturating_add(u32::try_from(place).unwrap_or(u32::MAX))
+    LOCAL_SOURCE_FIRST.saturating_add(t3dd_base::saturated_u32(place))
 }
 
 /// The number of a call: its source and its rank in that source.

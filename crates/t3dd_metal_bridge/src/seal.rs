@@ -29,7 +29,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLDevice, MTLGPUFamily, MTLLibrary};
 use t3dd_base::{HEX_DIGITS_PER_BYTE, hex_digit_value};
-use t3dd_gpu_words::PathId;
+use t3dd_gpu_words::{PathId, PathSet, SEALED_NEEDS};
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -70,17 +70,9 @@ enum Reading {
     OtherApi,
 }
 
-/// A capability the boundary knows: its path in the table of the paths, whose name a package
-/// names, and how it is read.
-#[derive(Debug, Clone, Copy)]
-struct Need {
-    path: PathId,
-    reading: Reading,
-}
-
-/// Fixed (format): the capabilities an artifact may need, by the names of the table of the paths
-/// (`t3dd_gpu_words`, §3.5), the bit of each its rank here; each name is the path's own, never a
-/// second text (`docs/design/gpu.md` amendment 68). Each capability is read on every
+/// Fixed (format): how Metal says whether a device carries each path an artifact may need, in the
+/// order of `SEALED_NEEDS` (`t3dd_gpu_words`, the one closed list of the boundaries and of the
+/// reference backend; `docs/design/gpu.md` amendments 68 and 69). Each capability is read on every
 /// family that carries it, as Apple's tables list them: the edition of 2022-06-06, the last that
 /// has a column `Mac2` (archived by the Wayback Machine on 2023-05-30, read on 2026-12-14), gives
 /// "Mesh shading" on `Metal3`, Apple7, Apple8 and `Mac2`, all of which carry `Metal3`, read alone;
@@ -90,104 +82,56 @@ struct Need {
 /// pipelines" from Apple6, a question the device answers itself). The paths of the other APIs are
 /// never carried under Metal, so an artifact that needs one is refused by name rather than given
 /// to the driver.
-const KNOWN_NEEDS: [Need; 10] = [
-    Need {
-        path: PathId::MESH_SHADER,
-        reading: Reading::Families(&[MTLGPUFamily::Metal3]),
-    },
-    Need {
-        path: PathId::SIMDGROUP_MATRIX,
-        reading: Reading::Families(&[MTLGPUFamily::Apple7]),
-    },
-    Need {
-        path: PathId::SHADER_INT64,
-        reading: Reading::Families(&[MTLGPUFamily::Apple3, MTLGPUFamily::Metal3]),
-    },
-    Need {
-        path: PathId::RAY_QUERY,
-        reading: Reading::Rays,
-    },
-    Need {
-        path: PathId::DXR,
-        reading: Reading::OtherApi,
-    },
-    Need {
-        path: PathId::COOPERATIVE_MATRIX,
-        reading: Reading::OtherApi,
-    },
-    Need {
-        path: PathId::SHADER_MODEL_MATRIX,
-        reading: Reading::OtherApi,
-    },
-    Need {
-        path: PathId::FRAGMENT_SHADING_RATE,
-        reading: Reading::OtherApi,
-    },
-    Need {
-        path: PathId::VARIABLE_RATE_SHADING,
-        reading: Reading::OtherApi,
-    },
-    Need {
-        path: PathId::WORK_GRAPHS,
-        reading: Reading::OtherApi,
-    },
+const READINGS: [(PathId, Reading); SEALED_NEEDS.len()] = [
+    (
+        PathId::MESH_SHADER,
+        Reading::Families(&[MTLGPUFamily::Metal3]),
+    ),
+    (
+        PathId::SIMDGROUP_MATRIX,
+        Reading::Families(&[MTLGPUFamily::Apple7]),
+    ),
+    (
+        PathId::SHADER_INT64,
+        Reading::Families(&[MTLGPUFamily::Apple3, MTLGPUFamily::Metal3]),
+    ),
+    (PathId::RAY_QUERY, Reading::Rays),
+    (PathId::DXR, Reading::OtherApi),
+    (PathId::COOPERATIVE_MATRIX, Reading::OtherApi),
+    (PathId::SHADER_MODEL_MATRIX, Reading::OtherApi),
+    (PathId::FRAGMENT_SHADING_RATE, Reading::OtherApi),
+    (PathId::VARIABLE_RATE_SHADING, Reading::OtherApi),
+    (PathId::WORK_GRAPHS, Reading::OtherApi),
 ];
 
-// Every known capability has a bit of a `NeedSet`.
-const _: () = assert!(KNOWN_NEEDS.len() <= u64::BITS as usize);
-
-/// A set of capabilities of the device, by the bit of each in the closed list of the boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct NeedSet(u64);
-
-impl NeedSet {
-    /// Whether the set holds nothing.
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
+// Each path of the closed list is read, in its order: a path added to the list without its reading
+// stops the compilation.
+const _: () = {
+    let mut rank = 0;
+    while rank < SEALED_NEEDS.len() {
+        assert!(READINGS[rank].0.rank() == SEALED_NEEDS[rank].rank());
+        rank += 1;
     }
-
-    /// The paths of the capabilities of the set, in the order of the list: their names are the
-    /// paths' own (`PathId::name`).
-    pub fn paths(self) -> impl Iterator<Item = PathId> {
-        KNOWN_NEEDS
-            .iter()
-            .enumerate()
-            .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
-            .map(|(_, need)| need.path)
-    }
-
-    /// The capabilities of this set that `carried` does not hold.
-    fn missing_from(self, carried: Self) -> Self {
-        Self(self.0 & !carried.0)
-    }
-
-    /// The bit of the capability named `name`: refused if the boundary does not know it.
-    pub(crate) fn of_name(name: &[u8]) -> Result<Self, BridgeError> {
-        KNOWN_NEEDS
-            .iter()
-            .position(|need| need.path.name().as_bytes() == name)
-            .map(|bit| Self(1 << bit))
-            .ok_or(BridgeError::ArtifactUnsealed)
-    }
-}
+};
 
 /// The capabilities the device carries, read once at its opening (P119): under Metal what a device
 /// carries is what it offers; nothing is turned on at the opening. A few messages, off the image.
-pub(crate) fn carried_needs(device: &ProtocolObject<dyn MTLDevice>) -> NeedSet {
-    let mut carried = 0;
-    for (bit, need) in KNOWN_NEEDS.iter().enumerate() {
-        let held = match need.reading {
+pub(crate) fn carried_needs(device: &ProtocolObject<dyn MTLDevice>) -> PathSet {
+    READINGS
+        .iter()
+        .filter(|(_, reading)| match reading {
             Reading::Families(families) => {
                 families.iter().any(|family| device.supportsFamily(*family))
             }
             Reading::Rays => device.supportsRaytracing(),
             Reading::OtherApi => false,
-        };
-        if held {
-            carried |= 1 << bit;
-        }
-    }
-    NeedSet(carried)
+        })
+        .fold(PathSet::EMPTY, |carried, (path, _)| carried.with(*path))
+}
+
+/// The path named `name` in a signed table: refused if it is not one an artifact may need.
+pub(crate) fn need_named(name: &[u8]) -> Result<PathId, BridgeError> {
+    PathId::sealed_need(name).ok_or(BridgeError::ArtifactUnsealed)
 }
 
 /// What the signed table says of one artifact.
@@ -196,7 +140,7 @@ struct ArtifactSeal {
     /// The BLAKE3 hash of its bytes.
     hash: [u8; HASH_BYTES],
     /// The capabilities it needs.
-    needs: NeedSet,
+    needs: PathSet,
 }
 
 /// A package whose signed table the boundary verified (§3.14): the only proof that an artifact may
@@ -236,7 +180,7 @@ impl VerifiedPackage {
     /// A package of `artifacts`, as a verified table would give them, for the tests of the
     /// comparisons made after the verification.
     #[cfg(test)]
-    pub(crate) fn for_tests(artifacts: &[([u8; HASH_BYTES], NeedSet)]) -> Self {
+    pub(crate) fn for_tests(artifacts: &[([u8; HASH_BYTES], PathSet)]) -> Self {
         Self {
             table_hash: [0; HASH_BYTES],
             artifacts: artifacts
@@ -306,11 +250,11 @@ fn read_table(table: &[u8]) -> Result<Box<[ArtifactSeal]>, BridgeError> {
         Vec::with_capacity(usize::try_from(count).map_or(fits, |count| count.min(fits)));
     for _ in 0..count {
         let hash = reader.array::<HASH_BYTES>()?;
-        let mut needs = NeedSet::default();
+        let mut needs = PathSet::EMPTY;
         for _ in 0..reader.word()? {
             let length =
                 usize::try_from(reader.word()?).map_err(|_| BridgeError::ArtifactUnsealed)?;
-            needs.0 |= NeedSet::of_name(reader.take(length)?)?.0;
+            needs = needs.with(need_named(reader.take(length)?)?);
         }
         artifacts.push(ArtifactSeal { hash, needs });
     }
@@ -373,7 +317,7 @@ impl BridgeDevice {
             .package
             .seal(artifact.index)
             .ok_or(BridgeError::ArtifactUnsealed)?;
-        let missing = seal.needs.missing_from(self.pipeline_home().carried());
+        let missing = seal.needs.without(self.pipeline_home().carried());
         if !missing.is_empty() {
             return Err(BridgeError::ArtifactNeedsUnsupported {
                 artifact: artifact.index,
@@ -400,7 +344,7 @@ mod tests {
 
     /// A table of `artifacts`, each its hash and the names it needs, in the form of the writer.
     fn table_of(artifacts: &[([u8; HASH_BYTES], &[&str])]) -> Vec<u8> {
-        let word = |count: usize| u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes();
+        let word = |count: usize| t3dd_base::saturated_u32(count).to_le_bytes();
         let mut table = Vec::new();
         table.extend_from_slice(&TABLE_VERSION.to_le_bytes());
         table.extend_from_slice(&word(artifacts.len()));

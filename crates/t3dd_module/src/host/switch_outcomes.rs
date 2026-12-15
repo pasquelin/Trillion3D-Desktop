@@ -65,13 +65,13 @@ t3dd_base::define_choice_table!(pub(crate) SwitchKind {
     Disable,
     DisableCascade,
     Reopen
-} read);
+} read wide);
 
 impl SwitchKind {
     /// The kind of `byte`, a byte of a record (`BYTE_MASK`), which a rank holds whole; a byte
     /// no kind writes reads as a switch-on.
     pub(crate) const fn of(byte: u64) -> Self {
-        match Self::from_rank(byte as usize) {
+        match Self::from_wide_word(byte) {
             Some(kind) => kind,
             None => Self::Enable,
         }
@@ -116,7 +116,7 @@ impl SwitchRequest {
     /// As one word.
     pub(crate) const fn word(self) -> u64 {
         let admin = if self.admin { ADMIN_BIT } else { 0 };
-        self.module as u64 | ((self.kind.rank() as u64) << KIND_SHIFT) | admin
+        self.module as u64 | (self.kind.wide_word() << KIND_SHIFT) | admin
     }
 
     /// From one word.
@@ -146,13 +146,13 @@ t3dd_base::define_choice_table!(pub(crate) SwitchDecision {
     Done,
     Unchanged,
     Failed
-} read);
+} read wide);
 
 impl SwitchDecision {
     /// The decision of `byte`, a byte of a record (`BYTE_MASK`), which a rank holds whole; a
     /// byte no decision writes reads failed.
     const fn of(byte: u64) -> Self {
-        match Self::from_rank(byte as usize) {
+        match Self::from_wide_word(byte) {
             Some(decision) => decision,
             None => Self::Failed,
         }
@@ -202,8 +202,8 @@ impl OutcomeHead {
     /// The head word, with its mark.
     const fn head_word(self) -> u64 {
         HEAD_MARK
-            | ((self.kind.rank() as u64) << OUTCOME_KIND_SHIFT)
-            | ((self.decision.rank() as u64) << DECISION_SHIFT)
+            | (self.kind.wide_word() << OUTCOME_KIND_SHIFT)
+            | (self.decision.wide_word() << DECISION_SHIFT)
             | ((self.cause as u64) << CAUSE_SHIFT)
             | (((self.module as u64) & NAMED_MODULE_MASK) << NAMED_MODULE_SHIFT)
             | if self.unchanged { UNCHANGED } else { 0 }

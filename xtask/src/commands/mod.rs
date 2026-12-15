@@ -488,12 +488,6 @@ fn start_root() -> Result<PathBuf, CommandError> {
     repository_root(&start_directory()?)
 }
 
-/// A count, a line, a column or a duration as a result carries it, in 32 bits: the greatest one
-/// a `u32` holds when it holds no more.
-pub fn saturated<T: TryInto<u32>>(value: T) -> u32 {
-    value.try_into().unwrap_or(u32::MAX)
-}
-
 /// The line that runs the command `name` with the arguments `args` again, from the root of the
 /// workspace: `cargo xtask call <name> --args '<json>'`, quoted for a shell.
 pub fn replay_line(name: &str, args: &Value) -> String {

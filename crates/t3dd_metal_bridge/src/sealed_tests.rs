@@ -34,14 +34,12 @@ use crate::encode::{BufferFill, NativeBatch};
 use crate::memory::{
     BufferDesc, BufferUsage, MemoryKind, TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
-use crate::pipeline::{
-    ColorTargetState, ComputePipelineDesc, PrimitiveKind, RenderPipelineDesc, ShaderEntry,
-    WRITE_ALPHA, WRITE_BLUE, WRITE_GREEN, WRITE_RED,
-};
+use crate::pipeline::{ColorTargetState, ComputePipelineDesc, RenderPipelineDesc, ShaderEntry};
 use crate::queue::ApiPath;
 use crate::seal::{SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 use crate::table::NativeSlot;
 use crate::test_support::Must;
+use t3dd_gpu_words::{PrimitiveKind, WRITE_ALL, WRITE_RED};
 
 /// Fixed (format): the variable that names the folder of the package (`workspace.md` amendment 49
 /// point 5).
@@ -331,7 +329,7 @@ impl DrawStage {
         let colors = [ColorTargetState {
             format: COLOR,
             blend: None,
-            write_mask: WRITE_RED | WRITE_GREEN | WRITE_BLUE | WRITE_ALPHA,
+            write_mask: WRITE_ALL,
         }];
         self.device().create_render_pipeline(&RenderPipelineDesc {
             vertex: self.shaders.entry(bytes, &vertex),
@@ -615,7 +613,7 @@ fn forged_table_is_refused() {
 fn artifact_needing_what_the_device_lacks_is_refused() {
     for stage in stages() {
         let bytes = &stage.shaders.triangle;
-        let needs = crate::seal::NeedSet::of_name(b"dxr").must();
+        let needs = t3dd_gpu_words::PathSet::EMPTY.with(crate::seal::need_named(b"dxr").must());
         let hash = *blake3::hash(bytes).as_bytes();
         let package = VerifiedPackage::for_tests(&[(hash, needs)]);
         let entry = ShaderEntry {

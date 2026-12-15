@@ -172,7 +172,7 @@ impl KeyMap {
     /// What was kept, added and forgotten: the components, the resources and the events
     /// together.
     pub(crate) fn counts(&self) -> (u32, u32, u32) {
-        let count = |found: usize| t3dd_base::noise::saturated_u32(found);
+        let count = |found: usize| t3dd_base::saturated_u32(found);
         let kept = self.components.iter().flatten().count()
             + self.resources.iter().flatten().count()
             + self.events.iter().flatten().count();

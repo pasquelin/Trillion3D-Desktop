@@ -185,10 +185,166 @@ impl PathId {
     pub const fn rank(self) -> usize {
         self.0 as usize
     }
+
+    /// The count of the paths: every rank is below it.
+    pub const COUNT: usize = PATH_NAMES.len();
+
+    /// The path whose name is `name`, as a table signed for shaders writes it: `None` for a name
+    /// no path has. A walk of the table of names, off the image (at the verification of a package
+    /// of shaders).
+    pub fn named(name: &[u8]) -> Option<Self> {
+        let rank = PATH_NAMES
+            .iter()
+            .position(|known| known.as_bytes() == name)?;
+        u8::try_from(rank).ok().map(Self)
+    }
 }
 
 impl fmt::Display for PathId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
+    }
+}
+
+/// Fixed (format): the paths an artifact of shaders may name in its signed table as what it needs
+/// (`docs/design/gpu.md` §3.14, amendment 62 line 13 (b)): the one closed list the boundaries and
+/// the reference backend accept; a table that names any other path is refused as a whole. The
+/// capabilities the chain of compilation writes: the meshes, the matrices of a group of threads
+/// (Metal), the integers of 64 bits, the queries of rays; and the paths of the other APIs, which an
+/// artifact may need and a device of one API refuses by name rather than give to its driver.
+pub const SEALED_NEEDS: [PathId; 10] = [
+    PathId::MESH_SHADER,
+    PathId::SIMDGROUP_MATRIX,
+    PathId::SHADER_INT64,
+    PathId::RAY_QUERY,
+    PathId::DXR,
+    PathId::COOPERATIVE_MATRIX,
+    PathId::SHADER_MODEL_MATRIX,
+    PathId::FRAGMENT_SHADING_RATE,
+    PathId::VARIABLE_RATE_SHADING,
+    PathId::WORK_GRAPHS,
+];
+
+impl PathId {
+    /// The path an artifact of shaders needs, named `name` in its signed table: one of
+    /// [`SEALED_NEEDS`], `None` for any other name.
+    pub fn sealed_need(name: &[u8]) -> Option<Self> {
+        Self::named(name).filter(|path| SEALED_NEEDS.contains(path))
+    }
+}
+
+/// Fixed (structure): the words of a [`PathSet`], each of 64 paths.
+const SET_WORDS: usize = PathId::COUNT.div_ceil(u64::BITS as usize);
+
+/// A set of paths, one bit per rank: what an artifact of shaders needs, what a device carries or
+/// turned on. Words of 64 bits, aligned as a word: a refusal that carries two sets stays small.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct PathSet([u64; SET_WORDS]);
+
+impl PathSet {
+    /// No path.
+    pub const EMPTY: Self = Self([0; SET_WORDS]);
+
+    /// The word and the bit of `path`.
+    const fn place(path: PathId) -> (usize, u64) {
+        let rank = path.rank();
+        (rank / u64::BITS as usize, 1 << (rank % u64::BITS as usize))
+    }
+
+    /// This set with `path` in it.
+    #[must_use]
+    pub const fn with(mut self, path: PathId) -> Self {
+        let (word, bit) = Self::place(path);
+        self.0[word] |= bit;
+        self
+    }
+
+    /// Whether `path` is in it.
+    pub const fn contains(self, path: PathId) -> bool {
+        let (word, bit) = Self::place(path);
+        self.0[word] & bit != 0
+    }
+
+    /// Whether it holds no path.
+    pub fn is_empty(self) -> bool {
+        self.0.iter().all(|word| *word == 0)
+    }
+
+    /// The paths of this set that `other` does not hold.
+    #[must_use]
+    pub fn without(self, other: Self) -> Self {
+        let mut left = self;
+        for (word, removed) in left.0.iter_mut().zip(other.0) {
+            *word &= !removed;
+        }
+        left
+    }
+
+    /// The paths of this set that `other` holds too.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        let mut kept = self;
+        for (word, held) in kept.0.iter_mut().zip(other.0) {
+            *word &= held;
+        }
+        kept
+    }
+
+    /// Its paths, by rank.
+    pub fn paths(self) -> impl Iterator<Item = PathId> {
+        (0..PathId::COUNT).filter_map(move |rank| {
+            let path = PathId(u8::try_from(rank).ok()?);
+            self.contains(path).then_some(path)
+        })
+    }
+}
+
+impl fmt::Display for PathSet {
+    /// Its names, by rank, a space between two.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, path) in self.paths().enumerate() {
+            if index > 0 {
+                f.write_str(" ")?;
+            }
+            f.write_str(path.name())?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PathId, PathSet};
+
+    /// A path is found by its name, and a name no path has finds none.
+    #[test]
+    fn a_path_is_found_by_its_name() {
+        assert_eq!(PathId::named(b"mesh_shader"), Some(PathId::MESH_SHADER));
+        assert_eq!(PathId::named(b"off"), Some(PathId::OFF));
+        assert_eq!(PathId::named(b"a_name_nobody_wrote"), None);
+        assert_eq!(PathId::named(b"mesh_shader "), None);
+    }
+
+    /// A set keeps its paths, says them by name in their order, and takes another away.
+    #[test]
+    fn a_set_of_paths_holds_and_names_its_paths() {
+        let last = PathId::OPENXR_D3D12;
+        let set = PathSet::EMPTY
+            .with(PathId::DXR)
+            .with(last)
+            .with(PathId::MESH_SHADER);
+        assert!(set.contains(last) && set.contains(PathId::DXR));
+        assert!(!set.contains(PathId::RAY_QUERY));
+        assert_eq!(set.to_string(), "mesh_shader dxr openxr_d3d12");
+        let left = set.without(PathSet::EMPTY.with(PathId::DXR));
+        assert_eq!(
+            left.paths().collect::<Vec<_>>(),
+            [PathId::MESH_SHADER, last]
+        );
+        assert_eq!(
+            set.and(PathSet::EMPTY.with(last)),
+            PathSet::EMPTY.with(last)
+        );
+        assert!(PathSet::EMPTY.is_empty() && !set.is_empty());
     }
 }

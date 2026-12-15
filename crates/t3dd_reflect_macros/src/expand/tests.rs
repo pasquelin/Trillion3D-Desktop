@@ -34,7 +34,7 @@ fn holds(text: &str, part: &str) -> Result<(), String> {
 
 #[test]
 fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 22] = [
+    let cases: [(DeriveInput, &str); 26] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.light")]
@@ -208,6 +208,47 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
             parse_quote! {
                 #[reflect(name = "demo.report")]
                 struct Report {
+                    #[reflect(editor(display = "color", hidden))]
+                    tint: u32,
+                }
+            },
+            "`display` and `hidden` both say how the editor shows the value",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(editor(hidden))]
+                    #[reflect(editor(display = "angle"))]
+                    tint: u32,
+                }
+            },
+            "`display` and `hidden` both say how the editor shows the value",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(editor(hidden, hidden))]
+                    tint: u32,
+                }
+            },
+            "this key is given twice",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(editor(display = "bold"))]
+                    tint: u32,
+                }
+            },
+            "`bold` is not a display: `color`, `angle`, `length`, `slider` or `hidden`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
                     #[reflect(flatten, unit = "s")]
                     counts: Counts,
                 }
@@ -256,6 +297,91 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
     ];
     for (input, expected) in &cases {
         holds(&refused(input)?, expected)?;
+    }
+    Ok(())
+}
+
+/// A key without value written with one is refused by its name, in the words every macro of
+/// the engine gives that fault (docs/design/workspace.md amendment 33, point 4), rather than
+/// in the words of the parser.
+#[test]
+fn a_reflect_flag_with_a_value_names_its_key() -> Result<(), String> {
+    let cases: [(DeriveInput, &str); 7] = [
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cache", relation = true)]
+                struct Cache {
+                    hits: u32,
+                }
+            },
+            "relation",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cache", default("yes"))]
+                struct Cache {
+                    hits: u32,
+                }
+            },
+            "default",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cache")]
+                struct Cache {
+                    #[reflect(skip = true)]
+                    hits: u32,
+                }
+            },
+            "skip",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cache")]
+                struct Cache {
+                    #[reflect(read_only = 1, unit = "m")]
+                    hits: u32,
+                }
+            },
+            "read_only",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(untrusted = true)]
+                    name: String,
+                }
+            },
+            "untrusted",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(trusted("engine"))]
+                    name: String,
+                }
+            },
+            "trusted",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(editor(hidden = true))]
+                    name: String,
+                }
+            },
+            "hidden",
+        ),
+    ];
+    for (input, key) in &cases {
+        let expected = format!("`{key}` takes no value: write `{key}` alone");
+        let refusal = refused(input)?;
+        if refusal != expected {
+            return Err(format!("expected `{expected}`, got `{refusal}`"));
+        }
     }
     Ok(())
 }

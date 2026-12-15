@@ -98,6 +98,10 @@ pub struct PathDependency {
     pub kind: DependencyKind,
 }
 
+/// Kind of Cargo target of a procedural-macro crate: a library too, built for the machine
+/// that builds, never linked into the program that uses its macros.
+pub const PROC_MACRO_KIND: &str = "proc-macro";
+
 /// Something a member builds: a library, a binary, an example.
 #[derive(Debug)]
 pub struct Target {

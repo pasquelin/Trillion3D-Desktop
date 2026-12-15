@@ -201,13 +201,12 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
             Some(_) => {}
         }
     }
-    out.removed = u32::try_from(
+    out.removed = t3dd_base::saturated_u32(
         before
             .iter()
             .filter(|kept| !after.iter().any(|display| display.key == kept.key))
             .count(),
-    )
-    .unwrap_or(u32::MAX);
+    );
     out.tells_lines = out.tells_lines || out.added > 0 || out.removed > 0;
     out
 }
@@ -409,10 +408,8 @@ impl DisplayBoard {
             cell.peak_nits
                 .store(bits_of(display.hdr.peak_nits), Ordering::Relaxed);
         }
-        copy.count.store(
-            u32::try_from(written).unwrap_or(u32::MAX),
-            Ordering::Relaxed,
-        );
+        copy.count
+            .store(t3dd_base::saturated_u32(written), Ordering::Relaxed);
         copy.seq
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
         // The cast is exact: `next` is 0 or 1.

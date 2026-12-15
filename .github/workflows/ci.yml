@@ -92,6 +92,11 @@ jobs:
       # in a circle.
       - name: Crate graph
         run: tools/check.sh crate-graph
+      # Fails if the lock of a project of bench/, outside the workspace, no longer matches its
+      # manifests: a crate of the engine that gains a dependency leaves stale the locks of the
+      # benches that build it, and no other step reads them.
+      - name: Locks of the benches
+        run: tools/check.sh bench-locks
       # Fails if a public signature of the maths crate names a library it wraps (glam,
       # wide, ultraviolet): no other crate may depend on them (docs/design/core.md
       # §3.11.4).

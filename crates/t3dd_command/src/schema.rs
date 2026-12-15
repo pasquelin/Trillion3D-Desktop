@@ -39,11 +39,8 @@ pub const VALUE_KIND_MARK: &str = "x-t3dd-kind";
 pub(crate) const TYPE_DEPTH_MAX: usize = 32;
 
 /// Fixed (format): the bits of a wide integer, the rule of the integers of 64 bits of the
-/// schema; the assertion makes the cast exact, at compile time.
-const WIDE_BITS: u8 = {
-    assert!(u64::BITS <= u8::MAX as u32);
-    u64::BITS as u8
-};
+/// schema, narrowed exactly at compile time.
+const WIDE_BITS: u8 = t3dd_base::exact_u8_of_u32(u64::BITS);
 
 /// How a schema is written.
 #[derive(Clone, Copy, Debug)]
