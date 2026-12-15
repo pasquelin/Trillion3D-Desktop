@@ -1575,8 +1575,9 @@ mod tests {
     }
 
     /// The signed table has the form its reader reads (its bytes are held once, by the test
-    /// `the_seal_keeps_its_bytes` of `t3dd_gpu_words`, docs/design/gpu.md amendment 72 line 1),
-    /// and its signature verifies under the key that signed it only, for those bytes only.
+    /// `signed_table_form_is_unchanged` of `t3dd_gpu_words`, docs/design/gpu.md amendment 72
+    /// line 1), and its signature verifies under the key that signed it only, for those bytes
+    /// only.
     #[test]
     fn the_signed_table_has_its_form() -> Outcome {
         let first = ContentHash([7; CONTENT_HASH_BYTES]);

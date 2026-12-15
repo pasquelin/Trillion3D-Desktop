@@ -22,7 +22,9 @@
 //!
 //! Reading and writing allocate nothing: the reader gives each artifact to its caller, which keeps
 //! it where it wants; the writer gives each run of bytes to its caller, which puts it where it
-//! wants.
+//! wants. The writer lives under the option `write`, which only the tooling and the tests of the
+//! readers turn on: a shipped game holds the reader alone (`docs/design/shaders-et-pipelines.md`
+//! amendment 2).
 
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
 
@@ -156,7 +158,9 @@ impl<'t> SealTable<'t> {
     }
 }
 
-/// One artifact of a table to write: its hash and the names of the capabilities it needs.
+/// One artifact of a table to write: its hash and the names of the capabilities it needs. Under
+/// the option `write` only.
+#[cfg(any(test, feature = "write"))]
 #[derive(Clone, Copy, Debug)]
 pub struct SealWritten<'a> {
     /// The BLAKE3 hash of its bytes.
@@ -168,6 +172,9 @@ pub struct SealWritten<'a> {
 /// Writes the signed table of `entries`, in their order, giving each run of its bytes to `out`:
 /// the one writing of its form. `Err` with the count or the length that does not fit a word of
 /// 32 bits, nothing more given after it. The writer does not judge the names: the readers do.
+/// Under the option `write`, which only the tooling and the tests of the readers turn on: a
+/// shipped game holds no writer (`docs/design/shaders-et-pipelines.md` amendment 2).
+#[cfg(any(test, feature = "write"))]
 pub fn write_seal_table(
     entries: &[SealWritten<'_>],
     out: &mut dyn FnMut(&[u8]),
@@ -226,11 +233,12 @@ mod tests {
         Some(entries)
     }
 
-    /// `the_seal_keeps_its_bytes` (amendment 72 line 1): the writer writes the very bytes the form
-    /// fixes, those the writers of the tooling and of the two readers wrote before it was written
-    /// once, and the reader reads them back.
+    /// `signed_table_form_is_unchanged` (`shaders-et-pipelines.md` §12 and amendment 2; `gpu.md`
+    /// amendment 72 line 1): the writer writes the very bytes the form fixes, those the writers of
+    /// the tooling and of the two readers wrote before it was written once, and the reader reads
+    /// them back. Fault: a word written big-endian.
     #[test]
-    fn the_seal_keeps_its_bytes() {
+    fn signed_table_form_is_unchanged() {
         let entries = [
             SealWritten {
                 hash: ContentHash([0x11; 32]),

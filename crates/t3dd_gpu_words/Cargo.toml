@@ -27,5 +27,14 @@ t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_math = { path = "../t3dd_math" }
 
+[features]
+# The one writer of the signed table of the shaders (`write_seal_table`, `SealWritten`;
+# docs/design/shaders-et-pipelines.md amendment 2, docs/design/gpu.md amendment 72 line 1): turned
+# on by the tooling (`xtask`) and by the tests of the readers only, never by a normal dependency of
+# the layer or of a boundary, so that a shipped game holds no writer. The tests of this crate
+# compile the writer without it (`cfg(any(test, feature = "write"))`), for their test of the bytes
+# of the form (`signed_table_form_is_unchanged`).
+write = []
+
 [lints]
 workspace = true

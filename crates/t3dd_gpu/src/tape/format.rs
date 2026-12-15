@@ -591,7 +591,7 @@ impl RenderCounts {
 
     /// The count of every attachment the pass names, in the order they follow: the colors, then
     /// the depth.
-    pub const fn attachments(self) -> u32 {
+    pub(crate) const fn attachments(self) -> u32 {
         self.colors() + self.depth()
     }
 }

@@ -193,8 +193,8 @@ fn reference_refuses_a_capability_it_lacks() {
 
 /// `reference_reads_the_table_form_of_the_writer` (amendment 67 line 9 (d), amendment 72 line 1):
 /// the reference reads back what the one writer of the form writes, each artifact with its hash
-/// and its needs; the bytes of the form are held once, by the test `the_seal_keeps_its_bytes` of
-/// `t3dd_gpu_words`.
+/// and its needs; the bytes of the form are held once, by the test
+/// `signed_table_form_is_unchanged` of `t3dd_gpu_words`.
 #[test]
 fn reference_reads_the_table_form_of_the_writer() {
     let first = ContentHash([0x11; CONTENT_HASH_BYTES]);
