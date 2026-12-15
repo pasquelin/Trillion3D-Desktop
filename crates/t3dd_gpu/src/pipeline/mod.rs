@@ -111,13 +111,15 @@ struct ArtifactBytes {
 impl ArtifactBytes {
     /// The bytes of `artifact`, shared with every creation of it still waiting; copied once when
     /// none holds them. Bytes given under the same artifact but not equal are copied apart: the
-    /// realization compares each copy with the table.
+    /// realization compares each copy with the table. A request never waits for the lock (it may
+    /// come during an image): held by another thread, the bytes are copied apart, unshared.
     fn shared(&self, artifact: &SealedArtifact<'_>) -> Arc<[u8]> {
         let key = (artifact.package.table_hash(), artifact.index);
-        let mut held = self
-            .by_artifact
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut held = match self.by_artifact.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Arc::from(artifact.bytes),
+        };
         if let Some(bytes) = held.get(&key).and_then(Weak::upgrade)
             && *bytes == *artifact.bytes
         {
@@ -570,12 +572,27 @@ impl CreationWork {
     }
 }
 
-/// Runs `post` with the thread marked posting: a work dropped in it was refused at its post.
+/// Runs `post` with the thread marked posting: a work dropped in it was refused at its post. The
+/// mark is put down by a guard, a panic of the post included.
 fn posting<R>(post: impl FnOnce() -> R) -> R {
-    POSTING.with(|marked| marked.set(true));
-    let posted = post();
-    POSTING.with(|marked| marked.set(false));
-    posted
+    let _posting = PostingMark::set();
+    post()
+}
+
+/// The mark of a post on this thread while it lives.
+struct PostingMark;
+
+impl PostingMark {
+    fn set() -> Self {
+        POSTING.with(|marked| marked.set(true));
+        Self
+    }
+}
+
+impl Drop for PostingMark {
+    fn drop(&mut self) {
+        POSTING.with(|marked| marked.set(false));
+    }
 }
 
 /// Why a work that creates leaves without its `Done`.

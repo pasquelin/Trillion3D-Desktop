@@ -783,6 +783,54 @@ fn a_pipeline_made_says_its_bytes() {
     assert_eq!(bytes, Some(Some(artifacts)));
 }
 
+/// A request never waits for the lock of the shared bytes: held by another thread, its bytes are
+/// copied apart, unshared, at once.
+#[test]
+fn a_held_lock_of_the_bytes_copies_apart_at_once() {
+    let device = Arc::new(device());
+    let shared = Arc::clone(&device.pipelines.shared);
+    let asking = Arc::clone(&device);
+    let (sent, done) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        // Held inside the scope: a failure unwinds through it and lets the requests go on.
+        let held = shared
+            .artifact_bytes
+            .by_artifact
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        scope.spawn(move || {
+            let package = package();
+            asking.create_pipeline(&kernel_desc(&package));
+            asking.create_pipeline(&kernel_desc(&package));
+            assert!(sent.send(()).is_ok());
+        });
+        // The lock stays held: the requests end without it, or the test fails at the limit.
+        let ended = done.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
+        assert!(ended.is_ok(), "the requests did not wait for the lock");
+        assert!(
+            held.is_empty(),
+            "nothing written under a lock it never took"
+        );
+    });
+    let bytes = |creation: Option<Box<Creation>>| match creation.map(|creation| creation.kind) {
+        Some(OwnedKind::Compute { kernel, .. }) => Some(kernel.bytes),
+        _ => None,
+    };
+    let (first, second) = (bytes(shared.queue.pop()), bytes(shared.queue.pop()));
+    assert!(matches!((&first, &second), (Some(a), Some(b)) if !Arc::ptr_eq(a, b) && a == b));
+}
+
+/// A post that panics puts its mark down: a work dropped afterwards on the thread is never taken
+/// for one refused at its post.
+#[test]
+fn a_panic_in_a_post_puts_the_mark_down() {
+    let unwound = std::panic::catch_unwind(|| {
+        posting(|| panic!("a post that panics"));
+    });
+    assert!(unwound.is_err());
+    assert!(!POSTING.with(core::cell::Cell::get));
+}
+
 /// Constat G2 of the review: a work dropped without its `Done` (cancelled before its first step)
 /// gives its place back; the last one to leave on a cancel refuses the creations still asked.
 #[test]
