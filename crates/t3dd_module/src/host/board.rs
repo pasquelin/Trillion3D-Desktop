@@ -838,10 +838,37 @@ impl ModuleBoard {
         instance: u32,
         opener: Option<&TaskOpener>,
     ) -> bool {
-        let Some(job) = self
-            .shelf(place)
-            .and_then(|(_, shelf)| shelf.cancel(ticket, instance))
-        else {
+        self.cancel_background_as(place, (ticket, instance), opener, false)
+    }
+
+    /// Cancels the work of the background of `ticket` as `cancel_background` does, only while
+    /// it is at rest — no step of it ran nor runs (`docs/design/core.md` amendment 100 point 1):
+    /// false once a step passed its gate.
+    pub(crate) fn cancel_background_idle(
+        &self,
+        place: usize,
+        ticket: BackgroundTicket,
+        instance: u32,
+        opener: Option<&TaskOpener>,
+    ) -> bool {
+        self.cancel_background_as(place, (ticket, instance), opener, true)
+    }
+
+    /// The cancel of `cancel_background`, at rest only when `idle` says so.
+    fn cancel_background_as(
+        &self,
+        place: usize,
+        (ticket, instance): (BackgroundTicket, u32),
+        opener: Option<&TaskOpener>,
+        idle: bool,
+    ) -> bool {
+        let Some(job) = self.shelf(place).and_then(|(_, shelf)| {
+            if idle {
+                shelf.cancel_idle(ticket, instance)
+            } else {
+                shelf.cancel(ticket, instance)
+            }
+        }) else {
             return false;
         };
         if let Some(opener) = opener {
