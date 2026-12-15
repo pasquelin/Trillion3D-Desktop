@@ -1109,7 +1109,7 @@ fn ask_birth(shared: &Shared) {
     }
     state
         .birth_due
-        .store(post_birth(shared) != BirthPost::Posted, Ordering::Release);
+        .store(!post_birth(shared), Ordering::Release);
 }
 
 /// A helper of a set renewed left, its rule still in force: the new set is asked from a task of
@@ -1138,36 +1138,26 @@ pub(super) fn ask_birth_after_leave(shared: &Arc<Shared>) {
     }
     // Its place given back, a barrier, then the look at the mark of a birth posted.
     fence(Ordering::SeqCst);
-    if post_birth(shared) != BirthPost::Posted {
+    if !post_birth(shared) {
         state.birth_due.store(true, Ordering::Release);
     }
 }
 
-/// What a post of `BIRTH` did.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum BirthPost {
-    /// Posted by this call.
-    Posted,
-    /// Another `BIRTH` posted and not begun: the ask stays kept, since that post may yet be
-    /// refused (amendment 81 point 1).
-    Pending,
-    /// Refused: no worker of service, or the reserve full.
-    Refused,
-}
-
 /// Posts `BIRTH`, never without a worker of service — a frame worker or the conductor would run
-/// it.
-fn post_birth(shared: &Shared) -> BirthPost {
+/// it: whether this call posted it. Refused — no worker of service, the reserve full — or finding
+/// another `BIRTH` posted and not begun, `false`: the ask stays kept, since that other post may
+/// yet be refused (amendment 81 point 1).
+fn post_birth(shared: &Shared) -> bool {
     if shared.family_size(Family::Service) == 0 {
-        return BirthPost::Refused;
+        return false;
     }
     #[cfg(test)]
     if shared.preparation.refuse_births.load(Ordering::Acquire) {
-        return BirthPost::Refused;
+        return false;
     }
     // One `BIRTH` posted and not begun answers every ask: it makes every place free at its start.
     if shared.preparation.birth_posted.swap(true, Ordering::SeqCst) {
-        return BirthPost::Pending;
+        return false;
     }
     #[cfg(test)]
     shared
@@ -1188,16 +1178,17 @@ fn post_birth(shared: &Shared) -> BirthPost {
             .preparation
             .birth_posted
             .store(false, Ordering::SeqCst);
-        return BirthPost::Refused;
     }
-    BirthPost::Posted
+    posted
 }
 
 /// The close of a run of a frame band, or the end of a creation: a birth asked and never posted is
-/// asked again. One load when none waits.
+/// asked again. One load when none waits; two while a `BIRTH` posted has not begun — the ask kept
+/// for the next look, without the rule read nor the mark exchanged at each close.
 #[inline]
 fn birth_if_due(shared: &Shared) {
-    if shared.preparation.birth_due.load(Ordering::Acquire) {
+    let state = &shared.preparation;
+    if state.birth_due.load(Ordering::Acquire) && !state.birth_posted.load(Ordering::Acquire) {
         ask_birth(shared);
     }
 }
@@ -1518,6 +1509,19 @@ mod tests {
                     .take(3)
                     .all(|asleep| asleep.load(Ordering::SeqCst))
         })
+    }
+
+    /// The set of the screen of loading renewed, its births refused: every helper gone and the ask
+    /// kept. The refusal lifted when the lift returned drops.
+    fn renewed_with_birth_kept(shared: &Shared) -> t3dd_base::test_support::Lift<'_> {
+        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
+        let refused = t3dd_base::test_support::Lift::holding(&shared.preparation.refuse_births);
+        set.renew();
+        helpers::wake_set(shared, HelperSet::LoadingScreen);
+        assert!(crate::participant::until(
+            || set.alive() == 0 && shared.preparation.birth_due.load(Ordering::Acquire)
+        ));
+        refused
     }
 
     /// Posts one indivisible step of preparation of `priority`: the mark it sets when it ran.
@@ -1892,12 +1896,7 @@ mod tests {
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
         assert!(until_asleep(set));
-        let refused = t3dd_base::test_support::Lift::holding(&shared.preparation.refuse_births);
-        set.renew();
-        helpers::wake_set(shared, HelperSet::LoadingScreen);
-        assert!(crate::participant::until(
-            || set.alive() == 0 && shared.preparation.birth_due.load(Ordering::Acquire)
-        ));
+        let refused = renewed_with_birth_kept(shared);
         drop(refused);
         // A step of preparation, taken by the worker of service: its end asks the birth again.
         let ran = post_step(&scheduler, t3dd_command::JobPriority::Background);
@@ -1919,12 +1918,7 @@ mod tests {
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
         assert!(until_asleep(set));
-        let refused = t3dd_base::test_support::Lift::holding(&shared.preparation.refuse_births);
-        set.renew();
-        helpers::wake_set(shared, HelperSet::LoadingScreen);
-        assert!(crate::participant::until(
-            || set.alive() == 0 && shared.preparation.birth_due.load(Ordering::Acquire)
-        ));
+        let refused = renewed_with_birth_kept(shared);
         drop(refused);
         // Another `BIRTH` said posted, and not begun.
         shared
@@ -1974,12 +1968,7 @@ mod tests {
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
         assert!(until_asleep(set));
-        let refused = t3dd_base::test_support::Lift::holding(&shared.preparation.refuse_births);
-        set.renew();
-        helpers::wake_set(shared, HelperSet::LoadingScreen);
-        assert!(crate::participant::until(
-            || set.alive() == 0 && shared.preparation.birth_due.load(Ordering::Acquire)
-        ));
+        let refused = renewed_with_birth_kept(shared);
         // Two of the three born again by births taken; the last ask refused, kept.
         helpers::spawn_helpers_of(shared, HelperSet::LoadingScreen, 2);
         assert!(crate::participant::until(|| set.alive() == 2));
