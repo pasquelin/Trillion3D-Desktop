@@ -75,7 +75,7 @@ fn region_word(state: u8, number: u64) -> u64 {
 
 /// The state the word `word` of a region holds.
 fn state_of(word: u64) -> u8 {
-    u8::try_from(word & u64::from(u8::MAX)).unwrap_or(u8::MAX)
+    t3dd_base::saturated_u8_of(word & u64::from(u8::MAX))
 }
 
 /// The number of the lease the word `word` of a region holds.

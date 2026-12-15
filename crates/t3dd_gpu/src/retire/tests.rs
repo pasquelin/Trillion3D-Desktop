@@ -2629,7 +2629,7 @@ fn upload_slices_never_overlap_on_every_backend() {
             .map(|writer| {
                 let device = &device;
                 scope.spawn(move || {
-                    let mark = u8::try_from(writer).unwrap_or(u8::MAX);
+                    let mark = t3dd_base::saturated_u8_of_u32(writer);
                     let mut mine = Vec::new();
                     let mut asked = chunk;
                     // At most every slice of the region and the rest: a ring that does not
@@ -2886,7 +2886,7 @@ fn a_refused_send_keeps_what_it_did_not_send() {
     let device = device_at_step(1, &DeviceOptions::default());
     let (mut ranges, taken) = ranges_taken(&device);
     for (rank, range) in taken.iter().enumerate() {
-        let byte = u8::try_from(rank + 1).unwrap_or(u8::MAX);
+        let byte = t3dd_base::saturated_u8(rank + 1);
         ranges
             .write(*range, 8, &[byte; 8])
             .unwrap_or_else(|error| panic!("written: {error}"));
@@ -2922,7 +2922,7 @@ fn a_refused_send_keeps_what_it_did_not_send() {
         .iter()
         .enumerate()
         .map(|(rank, range)| {
-            let byte = u8::try_from(rank + 1).unwrap_or(u8::MAX);
+            let byte = t3dd_base::saturated_u8(rank + 1);
             (range.offset() + 8, vec![byte; 8])
         })
         .collect();
