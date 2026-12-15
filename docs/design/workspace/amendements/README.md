@@ -66,3 +66,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [055.md](055.md) | 17 | Amendement 55, « Le dossier de build, la sorte d'un programme et les statuts de sortie écrits une fois dans l'outillage et l'exemple de P0 » — Validé … |
 | [056.md](056.md) | 19 | Amendement 56, « Les verrous des bancs vérifiés à chaque contrôle » — Validé par la session des doublons le 2026-12-15, pendant l'absence du … |
 | [057.md](057.md) | 41 | Amendement 57 (2026-12-08 ; brouillon écrit par l'implémenteur du lot P1-audit-macros, branche lot/P1-audit-macros, sous le numéro 36 ; renuméroté 57 … |
+| [058.md](058.md) | 16 | Amendement 58, « Les mots répétés de l'outillage écrits une fois : xtask/src/words.rs » — à valider par le mainteneur (questionnaire). (2026-12-15 ; … |
