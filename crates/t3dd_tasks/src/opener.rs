@@ -8,7 +8,13 @@
 //! module, and `close_owned` closes, after the stop of that module, what it still holds.
 //! It holds the shared state of the scheduler weakly: a work of the background that keeps it —
 //! a preparation still queued in the scheduler's own tables — never keeps the scheduler alive,
-//! and once the scheduler is gone every opening is refused with `task.stopping`.
+//! and once the scheduler is gone — or its stop written — every opening is refused with
+//! `task.stopping`. Once the stop is written, by the very functions `Scheduler` and
+//! `JobSpawner` call: a job reads `Running` while a step of it is under way, otherwise its end
+//! when one is written for it, `Finished` when none is; a cancel answers false, though a step
+//! under way still reads it; a change of the period of a timer is refused. A disarm, the close
+//! of what a module holds and the count of its threads still act after it, as the threads of a
+//! module and a round of timers already begun outlive the stop.
 //! Its cost: one clone of a weak count when it is handed out; at each opening, one upgrade of
 //! that count, off the frame.
 
@@ -91,16 +97,18 @@ impl TaskOpener {
         crate::job::spawn_stepped(&*self.shared()?, job, traits)
     }
 
-    /// Cancels the job of `handle`, as `JobSpawner::cancel_job`: whether it was still there;
-    /// false once the scheduler is gone.
+    /// Cancels the job of `handle`, as `JobSpawner::cancel_job` — the same function: whether it
+    /// was still there; false once the stop of the scheduler is written, or the scheduler gone.
     pub fn cancel_job(&self, handle: JobHandle) -> bool {
         self.shared
             .upgrade()
             .is_some_and(|shared| crate::job::cancel_stepped(&shared, handle))
     }
 
-    /// What the job of `handle` is now, as `JobSpawner::job_state`; `Finished` once the
-    /// scheduler is gone.
+    /// What the job of `handle` is now, as `JobSpawner::job_state` — the same function: once the
+    /// stop of the scheduler is written, `Running` while a step of it is under way, otherwise its
+    /// end if one is written for it, `Finished` when none is; `Finished` once the scheduler is
+    /// gone.
     pub fn job_state(&self, handle: JobHandle) -> SteppedJobState {
         self.shared
             .upgrade()
@@ -186,9 +194,12 @@ impl TaskOpener {
 
     /// The threads of the module `module` still running that a life before `before_instance`
     /// opened: what a switch-on reads before it opens again what the life before held. Off the
-    /// frame: one walk of the list of the threads, under its lock; 0 once the scheduler is
+    /// frame: one walk of the list of the threads, under its lock; 0 once the shared state is
     /// gone.
     pub fn threads_alive(&self, module: ModuleName, before_instance: u32) -> u32 {
+        // The upgrade alone, not the stop: the stop of the scheduler neither asks nor waits for
+        // a dedicated thread, which runs on after it; a 0 read while one still runs would be
+        // false.
         self.shared.upgrade().map_or(0, |shared| {
             shared.threads.alive_before(module, before_instance)
         })
@@ -219,15 +230,19 @@ impl TaskOpener {
     }
 
     /// Disarms a timer, as `Scheduler::disarm_timer`: after the return no departure begins; one
-    /// that runs ends. Whether it was armed.
+    /// that runs ends. Whether it was armed; false once the scheduler is gone.
     pub fn disarm_timer(&self, timer: TimerHandle) -> bool {
+        // The upgrade alone, not the stop: a round of the timers begun before the stop is not
+        // cut by it, so a timer left armed could still depart after a disarm that refused; the
+        // table outlives the stop, and a disarm there is safe.
         self.shared
             .upgrade()
             .is_some_and(|shared| crate::timer::disarm_timer(&shared, timer, None))
     }
 
     /// Changes the period of a timer, from its next due on, as `Scheduler::retime_timer`.
-    /// Whether it is armed; a period of zero is refused.
+    /// Whether it is armed; a period of zero is refused; false once the stop of the scheduler is
+    /// written — the same function — or the scheduler gone.
     pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
         self.shared
             .upgrade()
@@ -254,9 +269,13 @@ impl TaskOpener {
     /// the threads, under the lock of their list; no allocation while `report.still_running`
     /// has room.
     pub fn close_owned(&self, owner: TaskOwner, report: &mut OwnedReport) {
+        // The upgrade alone, not the stop: a life may end after the stop of the scheduler —
+        // a host stopped after the scheduler —, and its threads, which the stop neither asks
+        // nor waits for, are asked and watched as before it; nothing else ends them.
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
+        // Its timers too, as `disarm_timer`: a round begun before the stop is not cut by it.
         report.timers_disarmed = report
             .timers_disarmed
             .saturating_add(crate::timer::close_owned_timers(&shared, owner.module));

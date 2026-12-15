@@ -31,6 +31,7 @@ mod local;
 mod opener;
 mod output;
 mod participant;
+mod preparation;
 mod priming;
 #[cfg(test)]
 mod priming_model;
@@ -90,6 +91,7 @@ pub use participant::{
     ThrottleReading, WaitReport, WakePolicy, WorkerCounts, calling_thread, codes,
     on_conductor_thread, probe_age_rule_ms,
 };
+pub use preparation::WindowKind;
 pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
 #[cfg(feature = "allocation-probe")]
 pub use probe::install_allocation_probe;
