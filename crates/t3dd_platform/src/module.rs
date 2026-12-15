@@ -506,6 +506,7 @@ mod tests {
     use t3dd_tasks::test_support::test_scheduler;
     use t3dd_tasks::{AttachedRole, CoreOccupancy};
     use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::TEST_CORES;
 
     use super::{MAIN_THREAD_CAPABILITY, WindowModule};
     use crate::backend::{WindowBackend, WindowError};
@@ -651,7 +652,7 @@ mod tests {
         door: bool,
         window_on: bool,
     ) -> Outcome<Listening> {
-        let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+        let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
             &[&P_INPUT, window],
@@ -1144,7 +1145,7 @@ mod tests {
 
     #[test]
     fn window_off_costs_nothing() -> Outcome {
-        let threads = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+        let threads = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
         let before = threads.thread_list().len();
         threads.stop();
         let (host, given, _asker, scheduler) = prepared(true, false)?;
