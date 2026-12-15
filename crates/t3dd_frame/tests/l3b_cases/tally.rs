@@ -34,8 +34,8 @@ pub struct Tally {
 }
 
 /// Fixed (structure): the factor of the fold of a tally, odd so that the fold never forgets a
-/// value: the golden ratio of 64 bits.
-const ORDER_FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
+/// value: the golden ratio of 64 bits of the foundation.
+const ORDER_FACTOR: u64 = t3dd_base::mix::GAMMA;
 
 impl Tally {
     /// Appends `digit`, wrapping around past the digits a tally holds, and folds it.
