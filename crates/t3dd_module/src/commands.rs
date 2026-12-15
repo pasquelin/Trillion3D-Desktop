@@ -1659,3 +1659,33 @@ mod set {
     #[event_topic(name = "module.stop_cancelled")]
     pub type StopCancelled;
 }
+
+/// The public names of the commands `module.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 9] = [
+        "module.background.cancel",
+        "module.background.list",
+        "module.describe",
+        "module.disable",
+        "module.enable",
+        "module.get_switch_outcome",
+        "module.list",
+        "module.list_changes",
+        "module.status",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::set::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
+    }
+}

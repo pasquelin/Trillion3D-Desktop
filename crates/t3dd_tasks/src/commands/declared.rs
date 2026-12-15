@@ -718,3 +718,39 @@ mod set {
     #[event_topic(name = "task.worker_panicked")]
     pub type WorkerPanicked;
 }
+
+/// The public names of the commands `task.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 15] = [
+        "task.counter.clear",
+        "task.graph.get",
+        "task.graph.list",
+        "task.lane.list",
+        "task.preparation.status",
+        "task.priming.list",
+        "task.probe.status",
+        "task.status",
+        "task.system.resume",
+        "task.thread.list",
+        "task.timer.list",
+        "task.topology.get",
+        "task.topology.reread",
+        "task.topology.simulate",
+        "task.worker.list",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::set::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
+    }
+}

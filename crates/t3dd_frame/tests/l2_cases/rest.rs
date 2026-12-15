@@ -16,7 +16,7 @@ use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
-use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
+use t3dd_command::test_support::{call_now, listen, local_person, result_now, test_registry};
 use t3dd_command::{CallRequest, Registry, SourceId};
 use t3dd_frame::clock::{SimClock, tick_start};
 use t3dd_frame::commands::{ActivityClearResult, FRAME_SET, OutputActivityList};
@@ -550,12 +550,7 @@ fn registry_with(board: &OutputBoard) -> Registry {
 
 /// The result of `name` with `args`, as a person on the machine calls it.
 fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
-    let envelope = call_now(
-        registry,
-        &mut local_person(false),
-        CallRequest::json(name, args),
-    );
-    result_of(name, &envelope).unwrap_or_else(|said| panic!("{said}"))
+    result_now(registry, name, args).unwrap_or_else(|said| panic!("{said}"))
 }
 
 #[test]
