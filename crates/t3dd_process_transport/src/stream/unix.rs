@@ -5,6 +5,8 @@
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::process::ChildStderr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -40,9 +42,15 @@ const SEND_FLAGS: SendFlags = SendFlags::empty();
 /// Fixed (structure): the most words read from the pair at once.
 const WORDS_AT_ONCE: usize = 16;
 
-/// The end of the pair the thread of the transport speaks on.
+/// The end of the pair the thread of the transport speaks on, and the mark the reading thread
+/// raises as it leaves its loop.
 pub(crate) struct ReaderControl {
     pair: UnixStream,
+    /// Raised by the reading thread before it closes its end of the pair: a word said after it is
+    /// refused, whoever else still holds that end — a child of another thread of the program
+    /// between its fork and its exec holds a copy of every descriptor, and the pair then takes the
+    /// word without a reader ever to hear it.
+    left: Arc<AtomicBool>,
 }
 
 impl ReaderControl {
@@ -61,9 +69,12 @@ impl ReaderControl {
         self.say(CLOSE)
     }
 
-    /// Sends `word` on the pair, never raising a signal: a pair its reader closed answers
-    /// `EPIPE`.
+    /// Sends `word` on the pair, never raising a signal: a reading thread that left its loop, or
+    /// a pair its reader closed, answers `EPIPE`.
     fn say(&self, word: u8) -> io::Result<()> {
+        if self.left.load(Ordering::Acquire) {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
         loop {
             match send(&self.pair, &[word], SEND_FLAGS) {
                 Ok(1) => return Ok(()),
@@ -94,15 +105,17 @@ pub(crate) fn spawn_reader(
         target_os = "netbsd"
     ))]
     rustix::net::sockopt::set_socket_nosigpipe(&ours, true)?;
+    let left = Arc::new(AtomicBool::new(false));
+    let leaving = Arc::clone(&left);
     let handle = thread::Builder::new()
         .name("provider-read".to_owned())
         .spawn(move || {
             let gone = GoneOnExit(stops, number);
-            read_until_closed(theirs, &stream, &gone.0);
+            read_until_closed(theirs, &stream, &gone.0, &leaving);
             #[cfg(test)]
             super::hold_before_gone(&stream);
         })?;
-    Ok((ReaderControl { pair: ours }, handle))
+    Ok((ReaderControl { pair: ours, left }, handle))
 }
 
 /// What the reading thread holds between two waits.
@@ -122,8 +135,14 @@ struct Reading<'a> {
 }
 
 /// The loop of the reading thread, until the word `CLOSE`, or the end of the pair (the thread of
-/// the transport gone).
-fn read_until_closed(pair: UnixStream, stream: &SharedStream, stops: &Sender<Stop>) {
+/// the transport gone); `left` raised as it leaves, before its end of the pair is closed and
+/// before anything it tells after.
+fn read_until_closed(
+    pair: UnixStream,
+    stream: &SharedStream,
+    stops: &Sender<Stop>,
+    left: &AtomicBool,
+) {
     let line_bytes = stream.locked().line_bytes;
     let mut reading = Reading {
         stream,
@@ -141,6 +160,7 @@ fn read_until_closed(pair: UnixStream, stream: &SharedStream, stops: &Sender<Sto
             break;
         }
     }
+    left.store(true, Ordering::Release);
     drop(pair);
     #[cfg(test)]
     if reading.drained_late {
