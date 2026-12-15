@@ -4480,3 +4480,26 @@ mod objects_served {
         Ok(())
     }
 }
+
+/// The text a refusal of another layer carries, beside its code, never begins with that code:
+/// its `Display` writes none, so the refusal says its code once.
+fn says_its_text_without_its_code(error: &impl RefusalText) {
+    let text = error.text_of();
+    assert!(!text.is_empty());
+    assert!(!text.starts_with(error.code().as_str()), "{text}");
+}
+
+#[test]
+fn a_refusal_of_the_scheduler_is_told_without_its_code() {
+    says_its_text_without_its_code(&TaskError::Stopping);
+}
+
+#[test]
+fn a_refusal_of_the_foundation_is_told_without_its_code() {
+    says_its_text_without_its_code(&t3dd_base::BaseError::RateZero);
+}
+
+#[test]
+fn a_refusal_of_the_world_is_told_without_its_code() {
+    says_its_text_without_its_code(&t3dd_ecs::EcsError::Stale);
+}
