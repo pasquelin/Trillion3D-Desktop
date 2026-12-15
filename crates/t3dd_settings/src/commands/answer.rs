@@ -337,8 +337,8 @@ pub(crate) fn target_text(target: Option<PublishTarget>) -> String {
     address.to_string()
 }
 
-/// The text of what reloads, in the words of the schema: `resource <name>`, `scene`, `module`,
-/// `host`.
+/// The text of what reloads, in the words of the answers: `resource <name>`, or the schema word
+/// `scene`/`module`/`host`.
 pub(crate) fn reload_text(target: ReloadTarget) -> String {
     match target {
         ReloadTarget::Resource(name) => format!("resource {name}"),
@@ -362,8 +362,16 @@ pub(crate) const BUILD_TEXT: &str = "build";
 /// One allocation, of the final length; the pieces between the underscores are copied whole,
 /// a space between two.
 pub(crate) fn reload_effect_text(what: &str) -> String {
-    const RELOAD_OF_THE: &str = "reload of the ";
     let mut text = String::with_capacity(RELOAD_OF_THE.len() + what.len());
+    push_reload_effect(&mut text, what);
+    text
+}
+
+/// What starts the words of a reload.
+const RELOAD_OF_THE: &str = "reload of the ";
+
+/// Writes the words of [`reload_effect_text`] at the end of `text`, which holds room for them.
+fn push_reload_effect(text: &mut String, what: &str) {
     text.push_str(RELOAD_OF_THE);
     for (at, piece) in what.split('_').enumerate() {
         if at > 0 {
@@ -371,17 +379,32 @@ pub(crate) fn reload_effect_text(what: &str) -> String {
         }
         text.push_str(piece);
     }
-    text
+}
+
+/// The length of the words of [`reload_target_effect_text`] for `target`, in bytes.
+pub(crate) const fn reload_target_effect_len(target: ReloadTarget) -> usize {
+    match target {
+        ReloadTarget::Host => RESTART_TEXT.len(),
+        other => RELOAD_OF_THE.len() + reload_word(other).len(),
+    }
+}
+
+/// Writes the words of [`reload_target_effect_text`] for `target` at the end of `text`, which
+/// holds room for them ([`reload_target_effect_len`]).
+pub(crate) fn push_reload_target_effect(text: &mut String, target: ReloadTarget) {
+    match target {
+        ReloadTarget::Host => text.push_str(RESTART_TEXT),
+        other => push_reload_effect(text, reload_word(other)),
+    }
 }
 
 /// The words of a value that takes effect when `target` reloads, in the answers, the manual and
 /// the plan of a session: the restart of the program for the host, the reload of the scene, of
-/// the module or of a named resource otherwise.
+/// the module or of a named resource otherwise. One allocation, of the final length.
 pub(crate) fn reload_target_effect_text(target: ReloadTarget) -> String {
-    match target {
-        ReloadTarget::Host => String::from(RESTART_TEXT),
-        other => reload_effect_text(reload_word(other)),
-    }
+    let mut text = String::with_capacity(reload_target_effect_len(target));
+    push_reload_target_effect(&mut text, target);
+    text
 }
 
 /// When a new value takes effect, in the words of the manual of the settings.

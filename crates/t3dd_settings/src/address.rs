@@ -121,19 +121,12 @@ pub(crate) fn split_address(text: &str) -> Result<(&str, Address), AddressInvali
 
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let prefix = match self {
-            Self::Common => return Ok(()),
-            Self::Track(_) => ADDRESS_MARK,
-            Self::Output(_) => t3dd_base::joined_text!(ADDRESS_MARK, OUTPUT_PREFIX),
-            Self::User(_) => t3dd_base::joined_text!(ADDRESS_MARK, USER_PREFIX),
-        };
-        f.write_str(prefix)?;
         match self {
             Self::Common => Ok(()),
-            Self::Track(TrackName::Id(id)) => write!(f, "{id}"),
-            Self::Track(TrackName::Named(name)) => write!(f, "{name}"),
-            Self::Output(stage) => write!(f, "{stage}"),
-            Self::User(profile) => write!(f, "{profile}"),
+            Self::Track(TrackName::Id(id)) => write!(f, "{ADDRESS_MARK}{id}"),
+            Self::Track(TrackName::Named(name)) => write!(f, "{ADDRESS_MARK}{name}"),
+            Self::Output(stage) => write!(f, "{ADDRESS_MARK}{OUTPUT_PREFIX}{stage}"),
+            Self::User(profile) => write!(f, "{ADDRESS_MARK}{USER_PREFIX}{profile}"),
         }
     }
 }
