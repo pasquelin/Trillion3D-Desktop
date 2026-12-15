@@ -64,6 +64,10 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 # 49): the key of development of the machine drawn by `getrandom` (the option `random`) and the
 # table signed with Ed25519; the BLAKE3 hashes come from `t3dd_collections::ContentHash`.
 ed25519-compact = { workspace = true, features = ["random"] }
+# The form of the signed table and the variable of the key of the build, written once for the
+# writer of the tooling and for the readers of the engine (docs/design/gpu.md, amendment 72,
+# line 1): words without state, nothing of the GPU layer itself.
+t3dd_gpu_words = { path = "../crates/t3dd_gpu_words", features = ["write"] }
 
 # The conformity check (`dev.conformity.check`), the generators of the crate map and of the
 # index of the specs, the lists of the maintainer, and the reader of TOML the checks of the

@@ -10,6 +10,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::TEST_MODULE;
 
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
@@ -25,7 +26,7 @@ use t3dd_tasks::{
 use crate::apply::{Shape, deferred_world, deferred_world_of, item_of, write_step};
 use crate::script::{Census, Keys, Mix, act, drawn, record};
 use crate::support::{CHUNK_SIZES, layout};
-use runner::{MODULE, Machine, Runner, close_node, exclusive_node, fault, world_back};
+use runner::{Machine, Runner, close_node, exclusive_node, fault, world_back};
 
 #[path = "../common/emptied.rs"]
 mod emptied;
@@ -128,7 +129,7 @@ fn script_node(
     let writer = world.add_writer(SystemId(NodeRank(1 + system)))?;
     Ok(NodeSpec::new(
         "test.script",
-        MODULE,
+        TEST_MODULE,
         NodeKind::Parallel(Box::new(ScriptNode {
             world: world.id(),
             stamp: world.types().stamp(),
@@ -769,7 +770,7 @@ fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
             vec![
                 NodeSpec::new(
                     "test.sum",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(SumNode {
                         sum: Arc::clone(&sum),
                         blocks: Arc::clone(&blocks),

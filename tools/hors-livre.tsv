@@ -41,6 +41,7 @@ module	*/test_support	the module of the aids a crate shares with the tests of ot
 module	t3dd_gpu/test_images	the graph of the images the tests of the card run
 module	*/conformance	the conformance suites of the card, of the window and of the input
 module	*/test_kit	the kit the tests of a crate share; that of the controls opens its public part to the tests of other crates
+module	t3dd_frame/context	the context of the main track without a board the tests lend a host of modules (`ServiceContext::main`)
 module	t3dd_tasks/test_waits	the waits of the tests of the scheduler and the holds the shared aids give a worker
 module	t3dd_tasks/built	the probe of allocation per task, built only with the option `allocation-probe`
 module	t3dd_alloc/counting	the allocator that counts every allocation, built only with the option `counting`

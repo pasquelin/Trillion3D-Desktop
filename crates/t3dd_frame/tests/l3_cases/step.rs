@@ -3,6 +3,7 @@
 //! the step opens, the step a failed run leaves, and the systems of a module absent.
 
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_base::{NanoDuration, TickIndex};
 use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{AuthorityCheck, Component, EcsError, Query, ReflectedValues, World, system};
@@ -24,7 +25,7 @@ use super::trial::{
     add_track_of, assemble, core, order, ran, trial_world,
 };
 use crate::l2_common::settings::{TrialSettings, TrialTrack, world_value};
-use crate::l2_common::{MODULE, Rig, STEP_120, wait_for, within};
+use crate::l2_common::{Rig, STEP_120, wait_for, within};
 use t3dd_tasks::test_support::exclusive_task;
 
 /// A system `cosmetic` that writes a type that is not.
@@ -137,7 +138,7 @@ fn empty_variant_adds_no_node() {
         // A side node is the variant's: placed beside the publication, before the closing node.
         let side = NodeSpec::new(
             "trial.side",
-            MODULE,
+            TEST_MODULE,
             NodeKind::Exclusive(exclusive_task(|_, _| Ok(ExclusiveOutcome::Continue))),
         );
         let variant = StepVariant {
@@ -426,7 +427,7 @@ fn ended_in_an_open_step_comes_back_out_of_it() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let side = NodeSpec::new(
             "trial.ender",
-            MODULE,
+            TEST_MODULE,
             NodeKind::Exclusive(exclusive_task(|_, _| {
                 if END_INSIDE.swap(false, Ordering::AcqRel) {
                     Ok(ExclusiveOutcome::EndRun)

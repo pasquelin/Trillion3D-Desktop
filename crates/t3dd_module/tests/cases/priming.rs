@@ -8,7 +8,7 @@ use super::common::{
     closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve, until,
     world,
 };
-use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
+use t3dd_base::{EngineError, ErrorCode, ModuleName};
 use t3dd_module::{
     ChangeCause, ModuleDefinition, ModuleState, PrepareContext, PreparedModule, PresentModule,
     RunningModule, ServiceContext,
@@ -105,11 +105,7 @@ fn a_priming_enlisted_by_the_preparation_falls_with_its_module() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_PRIMER], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.board().state_of("primer"), Some(ModuleState::On));
     assert!(

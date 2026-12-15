@@ -3381,6 +3381,7 @@ dependencies = [
  "serde_json",
  "t3dd_alloc",
  "t3dd_base",
+ "t3dd_collections",
  "t3dd_command",
  "t3dd_controls",
  "t3dd_ecs",
@@ -3569,6 +3570,7 @@ name = "t3dd_gpu_words"
 version = "0.0.0"
 dependencies = [
  "t3dd_base",
+ "t3dd_collections",
  "t3dd_math",
 ]
 
@@ -3590,6 +3592,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_ecs",
+ "t3dd_frame",
  "t3dd_math",
  "t3dd_module",
  "t3dd_reflect",
@@ -3633,6 +3636,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_ecs",
+ "t3dd_frame",
  "t3dd_journal",
  "t3dd_module",
  "t3dd_reflect",
@@ -3753,6 +3757,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_ecs",
+ "t3dd_frame",
  "t3dd_input",
  "t3dd_journal",
  "t3dd_math",
@@ -5272,6 +5277,7 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
+ "t3dd_gpu_words",
  "t3dd_process_transport",
  "t3dd_project",
  "t3dd_reflect",

@@ -1548,7 +1548,7 @@ mod tests {
     use t3dd_base::test_support::{
         Lift, TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, held_until, until_within,
     };
-    use t3dd_base::{HostKind, NanoDuration, TrackId};
+    use t3dd_base::{HostKind, NO_MODULES, NanoDuration, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
@@ -1852,7 +1852,7 @@ mod tests {
         );
         let conductor = ConductorLaunch {
             present,
-            directory: &[],
+            directory: NO_MODULES,
             mark: super::super::NO_MARK,
             seed: None,
             host_offers: Vec::new(),
@@ -2142,9 +2142,6 @@ mod tests {
         }
     }
 
-    /// Fixed (test): how long a setting written is waited for to take effect.
-    const SETTING_BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
-
     /// Fixed (test): the length of a page of `command.list` the tests write.
     const LIST_LIMIT: usize = 2;
 
@@ -2167,7 +2164,7 @@ mod tests {
             .extend(more.iter().map(|argument| (*argument).to_owned()));
         let conductor = ConductorLaunch {
             present: &[],
-            directory: &[],
+            directory: NO_MODULES,
             mark: super::super::NO_MARK,
             seed: None,
             host_offers: Vec::new(),
@@ -2199,11 +2196,11 @@ mod tests {
     }
 
     /// Runs `engine` by short runs until a page of `command.list` holds `LIST_LIMIT` commands:
-    /// whether it came within `SETTING_BOUND`.
+    /// whether it came within `TEST_WAIT_LIMIT`.
     fn runs_until_the_limit(engine: &mut super::super::LocalEngine) -> bool {
         let commands = commands_of(engine);
         // A short run between two looks, kept in the fact waited for.
-        until_within(SETTING_BOUND, Duration::ZERO, &mut || {
+        until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             let reached = page_length(&commands) == Some(LIST_LIMIT);
             if !reached {
                 run_a_little(engine);
@@ -2480,11 +2477,7 @@ mod tests {
             let Some(host) = self.services.host_mut() else {
                 panic!("the host is at home");
             };
-            let mut ctx = ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut self.world,
-                output: None,
-            };
+            let mut ctx = ServiceContext::main(&mut self.world);
             host.serve(
                 &mut ctx,
                 ServeLent {
@@ -3284,11 +3277,7 @@ mod tests {
             panic!("the host is at home");
         };
         host.types_changed(types);
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut harness.world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut harness.world);
         let _report = host.serve(
             &mut ctx,
             ServeLent {

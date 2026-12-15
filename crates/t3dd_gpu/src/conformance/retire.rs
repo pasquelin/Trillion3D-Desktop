@@ -360,8 +360,9 @@ fn run_then_refuse(
 mod tests {
     use super::KEPT_FORMS_BLOCKED;
     use crate::backend::submit::SkipReason;
-    use crate::conformance::tests::{PATIENCE, played_on_the_reference};
+    use crate::conformance::tests::played_on_the_reference;
     use crate::conformance::{CaseComparison, CaseOutcome, ConformanceCase, play};
+    use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
     #[test]
     fn retired_resource_outlives_every_queue() {
@@ -392,7 +393,7 @@ mod tests {
         ] {
             let comparison = CaseComparison {
                 case,
-                played: play(&device, case, PATIENCE),
+                played: play(&device, case, TEST_DEVICE_WAIT_LIMIT),
                 reference: CaseOutcome::Played { footprint: 1 },
             };
             assert_eq!(comparison.played, KEPT_FORMS_BLOCKED, "{}", case.name());

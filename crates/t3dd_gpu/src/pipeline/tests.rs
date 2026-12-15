@@ -1422,7 +1422,6 @@ mod through_the_module {
     //! The creation through the module and its scheduler: posted as works of the background,
     //! played by the workers of service, ready with no step of the test.
 
-    use t3dd_base::TrackId;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
     use t3dd_ecs::World;
     use t3dd_module::ServiceContext;
@@ -1477,11 +1476,7 @@ mod through_the_module {
         for present in [&P_METAL, &P_VULKAN, &P_DIRECT3D] {
             let mut host = host_of(present, &Start::on(Vec::new()), &scheduler, &commands)?;
             let mut world = new_world(&host)?;
-            let mut ctx = ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut world,
-                output: None,
-            };
+            let mut ctx = ServiceContext::main(&mut world);
             if serve_point(&mut host, &mut ctx).failed > 0 {
                 return Err("the installation of the module failed".into());
             }

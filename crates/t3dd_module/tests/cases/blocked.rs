@@ -14,7 +14,7 @@ use super::common::{
     open_thread, place, prepared_host, present, put_facts, result, said_host, scheduler, serve,
     serve_until, serve_with, settings_service, until, witness, world,
 };
-use t3dd_base::{EngineError, TrackId};
+use t3dd_base::EngineError;
 use t3dd_command::{CallRequest, EVENT_PAYLOAD_WORDS, Registry};
 use t3dd_module::commands::{HostStatus, ModuleList, SwitchOutcomeEntry};
 use t3dd_module::{
@@ -145,11 +145,7 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_RESTART], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let blocked = Some(ModuleState::Blocked { capability: CARD });
     for _ in 0..5 {
@@ -191,11 +187,7 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_DISABLED], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(
         host.board().state_of("disabled_watch"),
@@ -237,11 +229,7 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     let mut heard = Heard::of(&commands, &["module.blocked", "module.unblocked"])?;
 
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "saying_watch", true, 3)?;
     assert!(serve_until(
         &mut host,
@@ -332,11 +320,7 @@ fn unblocked_is_not_said_for_a_life_never_blocked() -> Outcome {
     let (mut host, commands) = said_host(&[&P_ONCE], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.unblocked"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let blocked = ModuleState::Blocked { capability: CARD };
     for (invocation, on, state) in [
         (4, true, blocked),
@@ -404,11 +388,7 @@ fn needy_blocked(
 fn blocked_module_says_why() -> Outcome {
     let scheduler = scheduler()?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let (mut host, commands, mut service) = needy_blocked(&P_NEEDY, &scheduler, &mut ctx)?;
     assert!(NEEDY_LOG.of(Step::Prepare).is_empty(), "its code ran");
     let list: ModuleList = result(&commands, "module.list", "{}")?;
@@ -472,11 +452,7 @@ fn blocked_module_says_why() -> Outcome {
 fn a_blocked_module_wakes_when_its_fact_comes() -> Outcome {
     let scheduler = scheduler()?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let (mut host, commands, mut service) = needy_blocked(&P_WOKEN, &scheduler, &mut ctx)?;
     put_facts(
         &mut service,
@@ -509,11 +485,7 @@ static P_LATE: PresentModule = PresentModule {
 fn a_fact_that_comes_during_the_preparation_wakes_its_module() -> Outcome {
     let scheduler = scheduler()?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let (mut host, commands) = said_host(&[&P_LATE], false, &scheduler)?;
     let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
     ask(&host, "needy", true, NEEDY_INVOCATION)?;
@@ -665,11 +637,7 @@ static P_PINGED: PresentModule = PresentModule {
 fn the_gate_lets_a_blocked_module_say_why() -> Outcome {
     let scheduler = scheduler()?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let clock = t3dd_base::MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_PINGED], &[], super::common::values(), clock)?;
     let settings = super::common::command_settings();
@@ -798,11 +766,7 @@ static P_SLOW: PresentModule = present("pinged", &[], &SLOW);
 fn the_gate_says_a_module_starting() -> Outcome {
     let scheduler = scheduler()?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let clock = t3dd_base::MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_SLOW], &[], super::common::values(), clock)?;
     let settings = super::common::command_settings();

@@ -329,10 +329,126 @@ pub(crate) struct Editor {
     /// What the program of each view of the calibrator does, as the window last heard it: noted
     /// by the window alone, read by `editor.calibrator.status`.
     pub(crate) calibrator_states: Vec<(u32, crate::calibrator::ViewState)>,
+    /// The document of the scene the view shows: its file, what its commands asked of the window
+    /// (docs/design/editeur.md, amendment 27).
+    pub(crate) scene: SceneDocument,
     /// How many times what is kept was written (a command, a world carried over): none, nothing
     /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
     /// compares this count, never what is kept ([`Self::kept_version`]).
     version: u64,
+}
+
+/// The document of the scene the view shows (docs/design/editeur.md, amendment 27): the file it
+/// was opened from or last saved to, and what its commands asked of the window, which reads and
+/// writes the files off the images. Written by the commands, and by the window once a file is
+/// read or written.
+#[derive(Debug)]
+pub(crate) struct SceneDocument {
+    /// The file of the scene, none for the scene of example (it has none until saved).
+    pub(crate) file: Option<std::path::PathBuf>,
+    /// The name the scene shows: its file's, without the end of a scene; the example's without one.
+    pub(crate) name: String,
+    /// Its file in words, as the status bar, its properties and a bubble write it: its path in the
+    /// project when it lies there, else whole; the example's file without one. Written when the
+    /// file or the project changes, never at an image.
+    pub(crate) file_words: String,
+    /// The folder of the project, as the window last read it: a path a command gives that is not
+    /// absolute is read in it.
+    pub(crate) project: std::path::PathBuf,
+    /// The opening asked of the window and not yet given to it: the file (none: the scene of
+    /// example again), by `editor.scene.open`, or by a close that forgets the changes.
+    pub(crate) open_asked: Option<Option<std::path::PathBuf>>,
+    /// Whether the opening asked forgets the changes of the scene (a close that forgets them):
+    /// its file not read again, the scene of example comes back in its place.
+    pub(crate) forgetting: bool,
+    /// The savings asked of the window, in their order, each with the image of the scene taken at
+    /// its call.
+    pub(crate) save_asked: Vec<SaveAsk>,
+    /// The savings given to the thread of the files and not yet answered.
+    pub(crate) saving: u32,
+    /// The last saving asked, by its number, and the file it writes: the one whose writing makes
+    /// that file the scene's; a saving asked before it, written later, changes no file. Its file
+    /// is the one `editor.scene.save` writes into while it waits.
+    pub(crate) last_save: Option<(u64, std::path::PathBuf)>,
+    /// The number the next saving asked is given: never twice, whatever was answered meanwhile.
+    pub(crate) next_save: u64,
+}
+
+/// A saving asked by `editor.scene.save` or `editor.scene.save_as`, by its number: where, the
+/// entities of the scene that stay still as they stood at the call and the names given then (the
+/// thread of the files writes their names in words), and the point of the history they stood at.
+#[derive(Debug)]
+pub(crate) struct SaveAsk {
+    pub(crate) id: u64,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) values: Vec<crate::swarm::EntityValues>,
+    pub(crate) given: Vec<String>,
+    pub(crate) point: crate::history::Point,
+}
+
+impl SceneDocument {
+    /// The scene of example, no file, the project not read yet.
+    fn example() -> Self {
+        Self {
+            file: None,
+            name: crate::panels::SCENE_NAME.to_owned(),
+            file_words: crate::panels::SCENE_FILE.to_owned(),
+            project: std::path::PathBuf::new(),
+            open_asked: None,
+            forgetting: false,
+            save_asked: Vec::new(),
+            saving: 0,
+            last_save: None,
+            next_save: 0,
+        }
+    }
+
+    /// The file `editor.scene.save` writes into: that of the last saving asked while it waits,
+    /// else the scene's.
+    pub(crate) fn save_file(&self) -> Option<&std::path::Path> {
+        self.last_save
+            .as_ref()
+            .map(|(_, path)| path.as_path())
+            .or(self.file.as_deref())
+    }
+
+    /// The scene now shows the file `file` (none: the example), named after it.
+    pub(crate) fn shows(&mut self, file: Option<std::path::PathBuf>) {
+        self.name = file.as_deref().map_or_else(
+            || crate::panels::SCENE_NAME.to_owned(),
+            crate::scene_file::scene_name,
+        );
+        self.file = file;
+        self.write_file_words();
+    }
+
+    /// The folder of the project the files of the scene must lie in; none without a project, where
+    /// any path is admitted.
+    pub(crate) fn in_a_project(&self) -> Option<std::path::PathBuf> {
+        (!self.project.as_os_str().is_empty()).then(|| self.project.clone())
+    }
+
+    /// The project now lies in `folder`: the paths of the commands are read in it.
+    pub(crate) fn in_project(&mut self, folder: std::path::PathBuf) {
+        self.project = folder;
+        self.write_file_words();
+    }
+
+    /// Writes the file of the scene in words ([`Self::file_words`]).
+    fn write_file_words(&mut self) {
+        self.file_words = match &self.file {
+            Some(file) => self.words_of(file),
+            None => crate::panels::SCENE_FILE.to_owned(),
+        };
+    }
+
+    /// The file `file` in words: its path in the project, or whole when it lies out of it.
+    pub(crate) fn words_of(&self, file: &std::path::Path) -> String {
+        file.strip_prefix(&self.project)
+            .unwrap_or(file)
+            .display()
+            .to_string()
+    }
 }
 
 /// What the editor keeps for the person beyond a gesture (docs/design/editeur.md, amendment 16,
@@ -538,7 +654,7 @@ impl Editor {
     /// earlier in the same image (made at its end), which the commands that edit it refuse. The
     /// one rule what greys their controls reads.
     pub(crate) fn edits_refused(&self) -> Option<crate::labels::Label> {
-        (self.making.is_some() || self.asked_world.is_some())
+        (self.making.is_some() || self.asked_world.is_some() || self.scene.open_asked.is_some())
             .then_some(crate::labels::Label::RefusedMaking)
     }
 
@@ -597,6 +713,7 @@ impl Editor {
             scroll_ends: [f32::INFINITY; SCROLL_PLACES],
             project_read: Vec::new(),
             calibrator_states: Vec::new(),
+            scene: SceneDocument::example(),
             version: 0,
         }
     }
@@ -805,7 +922,9 @@ pub(crate) struct Session {
     /// carries its entities with their names.
     pub(crate) names: crate::swarm::GivenNames,
     pub(crate) editor: Editor,
-    /// The engine's settings, in their registry.
+    /// The source of the identities of the objects made in the scene, its seed drawn at the
+    /// launch (docs/design/editeur.md, amendment 27 point 2).
+    pub(crate) ids: t3dd_base::IdSource,
     pub(crate) settings: EngineSettings,
     /// The values of the lines of example of the window of settings.
     pub(crate) samples: Samples,
@@ -814,6 +933,16 @@ pub(crate) struct Session {
     reads: BoundaryReads,
     players: PlayerTable,
     documents: OpenDocuments,
+}
+
+/// Fixed (structure): the rank of the first identity a session hands out.
+const FIRST_RANK: u64 = 1;
+
+/// A source of identities whose seed is drawn now, as the facade draws its own
+/// (`t3dd_collections::drawn_bits`): two launches never hand out the same identities.
+fn drawn_ids() -> Result<t3dd_base::IdSource, String> {
+    let seed = SessionSeed::from_drawn_bits(t3dd_collections::drawn_bits());
+    t3dd_base::IdSource::new(seed, FIRST_RANK).map_err(|error| format!("the identities: {error}"))
 }
 
 impl Session {
@@ -1075,6 +1204,7 @@ impl Host {
             swarm,
             names: crate::swarm::GivenNames::default(),
             editor,
+            ids: drawn_ids()?,
             settings: engine_settings,
             samples,
             shortcuts: command::Shortcuts::new(),
@@ -1126,21 +1256,21 @@ impl Host {
     /// Calls the command `name` with `args`, lent: applied at the next boundary. A call refused at
     /// once gives its envelope at once, to give back once read ([`Self::give_back`]).
     pub(crate) fn lend(&mut self, name: &str, args: &dyn Reflect) -> Option<Box<Envelope>> {
-        self.request(CallRequest::lent(name, args))
+        self.request(CallRequest::lent(name, args)).err()
     }
 
     /// Calls the command `name` with arguments written in JSON, as a terminal or MCP sends them:
     /// the registry reads them against their bounds.
     #[cfg(test)]
     pub(crate) fn call_json(&mut self, name: &str, args: &str) -> Option<Box<Envelope>> {
-        self.request(CallRequest::json(name, args))
+        self.request(CallRequest::json(name, args)).err()
     }
 
     /// Plans the command `name` with arguments written in JSON, as a terminal asks a dry run: the
     /// plan answered at the next boundary, nothing applied.
     #[cfg(test)]
     pub(crate) fn dry_json(&mut self, name: &str, args: &str) -> Option<Box<Envelope>> {
-        self.request(CallRequest::json(name, args).dry_run())
+        self.request(CallRequest::json(name, args).dry_run()).err()
     }
 
     /// Whether the registry resolves the reference `name` to a command it holds, as the interface
@@ -1152,12 +1282,25 @@ impl Host {
             .is_ok()
     }
 
-    /// Sends `request`: its envelope if it is refused at once, none for a call that waits for the
-    /// boundary.
-    fn request(&mut self, request: CallRequest<'_>) -> Option<Box<Envelope>> {
+    /// Calls the command `name`, its arguments `args` lent: the invocation of the call that waits
+    /// for the boundary, whose answer bears it; or its envelope if it is refused at once.
+    pub(crate) fn lend_queued(
+        &mut self,
+        name: &str,
+        args: &dyn Reflect,
+    ) -> Result<t3dd_command::InvocationId, Box<Envelope>> {
+        self.request(CallRequest::lent(name, args))
+    }
+
+    /// Sends `request`: the invocation of a call that waits for the boundary, or its envelope if
+    /// it is refused at once.
+    fn request(
+        &mut self,
+        request: CallRequest<'_>,
+    ) -> Result<t3dd_command::InvocationId, Box<Envelope>> {
         match self.registry.call(&mut self.source, request) {
-            CallTicket::Ready(envelope) => Some(envelope),
-            CallTicket::Queued(_) => None,
+            CallTicket::Ready(envelope) => Err(envelope),
+            CallTicket::Queued(invocation) => Ok(invocation),
         }
     }
 

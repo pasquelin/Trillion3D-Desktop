@@ -33,7 +33,7 @@ mod apple {
     use std::thread::JoinHandle;
     use std::time::Instant;
 
-    use t3dd_base::{FrameIndex, NanoDuration};
+    use t3dd_base::FrameIndex;
     use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
@@ -66,10 +66,6 @@ mod apple {
     const SHOWN: Duration = Duration::from_secs(8);
     /// The pause between two looks of the loop, and between two asks of a region of the upload ring.
     const BETWEEN: Duration = Duration::from_millis(16);
-    /// How long a wait of the card may take.
-    const WAIT: NanoDuration = NanoDuration(2_000_000_000);
-    /// The cores of the machine of the scheduler of the watcher.
-    const CORES: u16 = 4;
 
     /// The test on the main thread.
     struct OnMain {
@@ -142,7 +138,7 @@ mod apple {
             BackgroundSubmit::Queued(_) => return Err("a submission queued".to_owned()),
         };
         device
-            .wait_until(point, WAIT)
+            .wait_until(point, t3dd_gpu::test_support::TEST_DEVICE_WAIT)
             .map_err(|error| format!("the copy: {error:?}"))?;
         Ok(texture)
     }
@@ -204,7 +200,7 @@ mod apple {
         while Instant::now() < until {
             frame += 1;
             let Some(image) = surface
-                .acquire(device, WAIT)
+                .acquire(device, t3dd_gpu::test_support::TEST_DEVICE_WAIT)
                 .map_err(|error| format!("an acquisition: {error:?}"))?
             else {
                 continue;
@@ -235,7 +231,7 @@ mod apple {
         fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<&'static str>, String> {
             let Some((scheduler, device)) = watched_device(
                 &SchedulerConfig::for_tests(1, 1),
-                &one_level_machine(CORES),
+                &one_level_machine(t3dd_topology::test_support::TEST_CORES),
                 &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
             )
             .map_err(|error| error.to_string())?

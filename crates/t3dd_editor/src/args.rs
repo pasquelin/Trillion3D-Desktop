@@ -10,7 +10,8 @@ use t3dd_controls::settings::TextValues;
 use crate::labels::Language;
 use crate::settings::{
     EditorSettings, EngineHostSettings, FontSettings, FullScreenSettings, HistorySettings,
-    MeasureSettings, PresentSettings, ProjectSettings, ReadoutSettings, WindowSizeSettings,
+    MeasureSettings, PresentSettings, ProjectSettings, ReadoutSettings, SceneFileSettings,
+    WindowSizeSettings,
 };
 
 /// The folder of the project the files show when `editor.project.path` names none: the sample of
@@ -86,6 +87,8 @@ Options:
     ")
   --project <path>   the folder of the project the files show (default: the sample beside the
                      editor)
+  --scene <file>     the file of the scene opened at the launch, in the folder of the project
+                     (default: the scene of example)
   --history <n>      the edits undo keeps (default ",
     t3dd_base::decimal_text!(HistorySettings::DEPTH_DEFAULT as u64),
     ")
@@ -633,6 +636,15 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.give(ProjectSettings::PATH_NAME, path.to_string_lossy());
                 options.given_paths.0 = Some(PathBuf::from(path));
             }
+            "--scene" => {
+                let file = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a file"))?;
+                options.give(
+                    SceneFileSettings::OPEN_AT_START_NAME,
+                    file.to_string_lossy(),
+                );
+            }
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => {
                 let range = WindowSizeSettings::WIDTH_RANGE;
@@ -823,13 +835,13 @@ mod tests {
         // shipped not (docs/design/editeur.md, amendment 21): its length and their hash, so that
         // the text is not written twice. A default changed changes the help, and this test with it.
         #[cfg(not(feature = "self-test"))]
-        const LEN_BEFORE: usize = 10_347;
+        const LEN_BEFORE: usize = 10_494;
         #[cfg(not(feature = "self-test"))]
-        const HASH_BEFORE: u64 = 9_119_983_120_151_241_975;
+        const HASH_BEFORE: u64 = 13_648_568_477_614_609_375;
         #[cfg(feature = "self-test")]
-        const LEN_BEFORE: usize = 10_757;
+        const LEN_BEFORE: usize = 10_904;
         #[cfg(feature = "self-test")]
-        const HASH_BEFORE: u64 = 1_462_360_642_383_408_457;
+        const HASH_BEFORE: u64 = 1_233_137_408_371_850_225;
         let hash = Fnv::start().bytes(usage().as_bytes()).value();
         assert_eq!((usage().len(), hash), (LEN_BEFORE, HASH_BEFORE));
         // The share of `--least-presented`, the one default the help writes, is its default.

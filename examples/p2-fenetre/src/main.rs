@@ -46,8 +46,8 @@ use p2_image_d_essai::{
 };
 use t3dd_alloc::AccountsFull;
 use t3dd_base::{
-    EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, KnownModule, ModuleName,
-    MonotonicClock, NanoDuration, Nanos,
+    EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, ModuleName,
+    MonotonicClock, NO_MODULES, NanoDuration, Nanos,
 };
 use t3dd_collections::NameError;
 #[cfg(feature = "module-window")]
@@ -1299,16 +1299,13 @@ static MODULES: &[&PresentModule] = &[
     &TEST_PATTERN_ENTRY,
 ];
 
-/// The directory of the example: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
-
 /// Fixed (format): the build mark of the example, which names no build: its list is written by
 /// hand.
 const MARK: BuildMark = BuildMark("");
 
 fn main() -> ExitCode {
     EngineBuilder::new(HostKind::Game, LAUNCH_PROFILE)
-        .modules(MODULES, DIRECTORY, MARK)
+        .modules(MODULES, NO_MODULES, MARK)
         .run_to_exit()
 }
 

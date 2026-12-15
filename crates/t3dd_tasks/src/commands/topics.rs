@@ -571,6 +571,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
 mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
+    use t3dd_topology::test_support::TEST_CORES;
 
     use t3dd_base::sync::MutexThroughPoison;
 
@@ -589,7 +590,7 @@ mod tests {
     /// second was counted, tells the head of its own message, never of the other's.
     #[test]
     fn a_panic_told_keeps_the_message_of_its_place() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
         let signals = &scheduler.shared.signals;
         signals.worker_panicked(
@@ -629,7 +630,7 @@ mod tests {
     /// second.
     #[test]
     fn a_stopping_panic_keeps_the_message_of_its_place() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
         let signals = &scheduler.shared.signals;
         let mut seen = scheduler.stopping_worker_panic_count();
@@ -669,7 +670,7 @@ mod tests {
     /// the second.
     #[test]
     fn a_panic_told_takes_its_origin_with_its_message() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
         let signals = &scheduler.shared.signals;
         signals.worker_panicked(
@@ -712,7 +713,7 @@ mod tests {
     /// the first with the message of the second.
     #[test]
     fn a_stopping_panic_takes_its_origin_with_its_message() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
         let signals = &scheduler.shared.signals;
         let mut seen = scheduler.stopping_worker_panic_count();
@@ -758,7 +759,7 @@ mod tests {
     /// the look → the panic under `suspend` read as one that stops it.
     #[test]
     fn a_stopping_worker_panic_is_read_with_its_words() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = Arc::new(start_without_workers(&topology, Box::new(NativeThreads))?);
         let woken = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen_at_wake = Arc::new(AtomicU64::new(u64::MAX));

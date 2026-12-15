@@ -7,9 +7,10 @@ use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::ThreadId;
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_base::test_support::{Lift, TestFolder};
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName};
 use t3dd_command::Registry;
 use t3dd_module::{
     BuildMark, EngineEnd, InitialState, LoopLeave, MainThreadDoor, MainThreadLoop,
@@ -307,9 +308,6 @@ static WITH_WINDOW: [&PresentModule; 1] = [&WINDOW];
 static WITH_WINDOW_OFF: [&PresentModule; 1] = [&WINDOW_OFF];
 static WITHOUT_WINDOW: [&PresentModule; 1] = [&OTHER];
 
-/// The directory of the engine of the tests: no module beyond those present.
-static DIRECTORY: [KnownModule; 0] = [];
-
 /// An engine of the profile `profile` with the modules `present`, started on the folder `name`
 /// of the test; the folder, removed at the end.
 fn started(
@@ -334,7 +332,7 @@ fn started_with(
         .extend(more.iter().map(|argument| (*argument).to_owned()));
     let started = EngineBuilder::new(HostKind::Game, profile)
         .arguments(launch.arguments)
-        .modules(present, &DIRECTORY, BuildMark(""))
+        .modules(present, NO_MODULES, BuildMark(""))
         .start()
         .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
     (started, folder)

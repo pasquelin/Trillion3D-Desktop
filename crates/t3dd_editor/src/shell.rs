@@ -42,6 +42,11 @@ pub(crate) enum Row {
     Recent,
     /// Asks the system's box for the folder of a project, opened by `editor.project.open`.
     OpenProject,
+    /// Saves the scene into its file by `editor.scene.save`; one without a file asks the system's
+    /// box for one first, as « Save as » does.
+    Save,
+    /// Asks the system's box for the file the scene is saved to, by `editor.scene.save_as`.
+    SaveAs,
     /// File › Recent projects: a row whose rows hang to its right, the projects opened, the most
     /// recent first (`editor.recent_projects_most` of them, kept from one opening to the next); a
     /// click on one opens it again by `editor.project.open`.
@@ -215,8 +220,8 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             does(Row::Recent, Label::HomeRecent, ""),
             inert(Label::MenuImportProject, ""),
             RULE,
-            inert(Label::Save, "Meta+KeyS"),
-            inert(Label::SaveSceneAs, "Shift+Meta+KeyS"),
+            does(Row::Save, Label::Save, "Meta+KeyS"),
+            does(Row::SaveAs, Label::SaveSceneAs, "Shift+Meta+KeyS"),
             RULE,
             inert(Label::ImportFiles, "Meta+KeyI"),
             RULE,
@@ -381,6 +386,8 @@ impl Row {
             | Self::Sub(_)
             | Self::Recent
             | Self::OpenProject
+            | Self::Save
+            | Self::SaveAs
             | Self::RecentProjects
             | Self::Debug => None,
         }
@@ -1147,7 +1154,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         paint.tagged(&tagged, (x, line.y, line.h), width);
         x += width + between;
     }
-    for words in status_place(paint.language) {
+    for words in status_place(paint.language, &state.editor.scene.file_words) {
         paint.write(
             (x, line.y, line.h),
             Style::Label,
@@ -1246,13 +1253,9 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
 const STATUS_PLACE_WORDS: usize = 3;
 
 /// What the status bar says after its buttons, in `language`, as the web editor's: where the
-/// project lies, then the file of the scene in front.
-fn status_place(language: Language) -> [&'static str; STATUS_PLACE_WORDS] {
-    [
-        Label::Browser.text(language),
-        " · ",
-        crate::panels::SCENE_FILE,
-    ]
+/// project lies, then the file of the scene in front, `file`.
+fn status_place(language: Language, file: &str) -> [&str; STATUS_PLACE_WORDS] {
+    [Label::Browser.text(language), " · ", file]
 }
 
 /// The line of text of the status bar at `rect`: the bar less the gutter `under` under it (no
@@ -1865,10 +1868,10 @@ mod tests {
 
     #[test]
     fn the_status_bar_says_where_the_project_lies_then_the_file_of_the_scene() {
-        // `07-panneaux.md`: « Navigateur · Scenes/Main.scene.json », never the project's name.
+        // `07-panneaux.md`: « Navigateur · Scenes/Main.scene.toml », never the project's name.
         assert_eq!(
-            status_place(Language::French).concat(),
-            "Navigateur · Scenes/Main.scene.json"
+            status_place(Language::French, crate::panels::SCENE_FILE).concat(),
+            "Navigateur · Scenes/Main.scene.toml"
         );
     }
 
@@ -1905,6 +1908,8 @@ mod tests {
                             | Row::Debug
                             | Row::Recent
                             | Row::OpenProject
+                            | Row::Save
+                            | Row::SaveAs
                             | Row::RecentProjects
                     ),
                     "the row {place} of the menu {menu} plays nothing"

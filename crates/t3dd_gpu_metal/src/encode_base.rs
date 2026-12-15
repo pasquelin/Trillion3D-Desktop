@@ -18,11 +18,12 @@ use t3dd_gpu::{
     COPY_ACROSS_FORMATS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError,
     GpuPoolSettings, GpuReadbackSettings, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale,
     LoadAction, MemoryKind, NativeBatch, NativeQueue, NativeWait, Opcode, PASS_COMMAND_REFUSED,
-    PLACE_FIELDS, PassKinds, READ_OF_ANOTHER_FORMAT, ReadKind, ReadRingId, ReserveCount, Resolved,
-    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, StageMask, SubmitBackend,
-    SyncCut, Technique, TextureFormat, TextureUsage, WaitOutcome, check_apart,
-    check_copy_destination, check_copy_source, check_fill, check_inside, check_rows_hold,
-    check_rows_steps, faulty_command, misused_command, places_overlap, ranges_overlap, read_cuts,
+    PLACE_FIELDS, PassKinds, READ_OF_ANOTHER_FORMAT, ReadKind, ReadRingId, RenderCounts,
+    ReserveCount, Resolved, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead,
+    StageMask, SubmitBackend, SyncCut, Technique, TextureFormat, TextureUsage, WaitOutcome,
+    check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
+    check_rows_hold, check_rows_steps, faulty_command, misused_command, places_overlap,
+    ranges_overlap, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -895,16 +896,15 @@ impl MetalDevice {
             }
             Opcode::FillBuffer => self.fill(handles, words, batch),
             Opcode::BeginRender => {
-                let counts = words.word();
+                let counts = RenderCounts::from_word(words.word());
                 let _flags = words.word();
-                let colours = counts & u32::from(u16::MAX);
-                if counts >> u16::BITS != 0 {
+                if counts.depth() != 0 {
                     return Err(later("depth_attachment"));
                 }
                 // Every attachment checked and resolved first: nothing is cleared for a pass
                 // refused.
                 let mut clears = [None; bridge::APPLE_COLOR_TARGETS_PER_PASS];
-                self.attachments(handles, words, colours, &mut clears)?;
+                self.attachments(handles, words, counts.colors(), &mut clears)?;
                 for (slot, colour) in clears.iter().flatten() {
                     batch
                         .clear(self.bridge(), *slot, colour.map(f64::from))

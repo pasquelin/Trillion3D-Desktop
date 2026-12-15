@@ -5,7 +5,7 @@
 //! write.
 
 use t3dd_base::test_support::name_key;
-use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
+use t3dd_base::{HostKind, HostProfile, ModuleName, NS_PER_MS, NameKey, Nanos, TrackId};
 use t3dd_command::test_support::{HeldJobs, listen, test_registry};
 use t3dd_command::{CallSource, CommandSet, EventPayload, Registry};
 use t3dd_reflect::Reflect;
@@ -107,9 +107,6 @@ fn file_settings(registry: &SettingsRegistry) -> t3dd_settings::commands::FileSe
         None => panic!("the set is FileSettings"),
     }
 }
-
-/// Nanoseconds in a millisecond, for the delays the settings give in milliseconds.
-const NS_PER_MS: u64 = 1_000_000;
 
 /// `setting.user_save_delay_ms` of `registry`, in nanoseconds.
 fn save_delay(registry: &SettingsRegistry) -> u64 {

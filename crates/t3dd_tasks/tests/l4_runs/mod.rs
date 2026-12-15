@@ -3,14 +3,11 @@
 use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use t3dd_base::ModuleName;
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_tasks::{
     AttachedThread, Band, Choice, ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeSpec,
     RunInput, RunTicket, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
-
-/// The module of the graphs of the tests.
-pub const MODULE: ModuleName = ModuleName("test");
 
 /// An exclusive node that holds its run open until it is let go, at most the bound of a whole
 /// test: a run is held open across several waits of the test in a row, longer than the bound of
@@ -39,7 +36,7 @@ pub fn held_run(
         "test",
         vec![NodeSpec::new(
             "test.held_open",
-            MODULE,
+            TEST_MODULE,
             NodeKind::Exclusive(Box::new(HeldOpen(Arc::clone(release)))),
         )],
     );

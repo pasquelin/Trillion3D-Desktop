@@ -41,7 +41,7 @@ use p2_image_d_essai::{
     test_pattern_in,
 };
 use t3dd_base::{
-    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration,
+    EngineError, HostKind, HostProfile, HostSet, ModuleName, NO_MODULES, NanoDuration,
 };
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry, Status};
 use t3dd_engine::settings::foundation::{
@@ -780,9 +780,6 @@ static DRAWING_ENTRY: PresentModule = PresentModule::new(
 /// The modules of the example, in start order.
 static MODULES: &[&PresentModule] = &[&GPU, &DRAWING_ENTRY];
 
-/// The directory of the example: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
-
 /// Fixed (format): the build mark of the example, which names no build: its list is written by
 /// hand.
 const MARK: BuildMark = BuildMark("");
@@ -800,7 +797,7 @@ fn run_engine(
 ) -> Result<(), String> {
     let mut engine = EngineBuilder::new(HostKind::Game, HostProfile::Headless)
         .arguments(arguments)
-        .modules(modules, DIRECTORY, MARK)
+        .modules(modules, NO_MODULES, MARK)
         .host_offer(ORDER, Box::new(Some(order)))
         .start()
         .map_err(|refused| error_text(&refused))?;

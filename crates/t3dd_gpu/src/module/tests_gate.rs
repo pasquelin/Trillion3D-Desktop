@@ -13,9 +13,9 @@ use std::thread::ThreadId;
 use std::time::Instant;
 use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
+use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
-use t3dd_base::{ModuleName, TrackId};
 use t3dd_ecs::World;
 use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
 use t3dd_settings::SettingSetValue;
@@ -28,7 +28,7 @@ use t3dd_tasks::{
 use t3dd_topology::test_support::one_level_machine;
 
 use super::tests::{
-    CORES, Start, commands, host_of, new_world, present, realization, scheduler, serve_point,
+    Start, commands, host_of, new_world, present, realization, scheduler, serve_point,
 };
 use super::*;
 use crate::BufferId;
@@ -131,8 +131,11 @@ impl Images {
             service_helps_frame: Choice::Off,
             ..SchedulerConfig::for_tests(frame, 1)
         };
-        let scheduler =
-            Scheduler::start_with(&config, &one_level_machine(CORES), Box::new(NativeThreads))?;
+        let scheduler = Scheduler::start_with(
+            &config,
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
+            Box::new(NativeThreads),
+        )?;
         let me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         Ok(Self { me, scheduler })
@@ -345,11 +348,7 @@ impl Hosted {
 
     /// One service point.
     fn serve(&mut self) -> ServeReport {
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut self.world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut self.world);
         serve_point(&mut self.host, &mut ctx)
     }
 
@@ -367,11 +366,7 @@ impl Hosted {
     /// The stop of the module by the host.
     fn stop(&mut self) {
         let Self { host, world, .. } = self;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(world);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
     }
 

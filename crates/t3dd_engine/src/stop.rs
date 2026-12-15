@@ -254,20 +254,18 @@ fn said_if_busy(drained: t3dd_journal::DrainReport, what: &str) {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
 
     use t3dd_base::NanoDuration;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
     use t3dd_command::test_support::Heard;
 
     use super::{StopReport, write_pending_user_files};
     use crate::engine_commands::{PANICS_READ_AT_MOST, a_worker_panics, wait_until};
     use crate::service_only::test_host::host;
 
-    /// Fixed (test): the longest a test waits for what another thread does.
-    const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
-    /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice `BOUND`: the
-    /// stop never gives up a write the test holds less than `BOUND`.
-    const STOP_BUDGET_MS: u128 = BOUND.as_millis() * 2;
+    /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice
+    /// `TEST_WAIT_LIMIT`: the stop never gives up a write the test holds less than it.
+    const STOP_BUDGET_MS: u128 = TEST_WAIT_LIMIT.as_millis() * 2;
     // The budget of the writes of the stop stays within its setting.
     const _: () = assert!(
         STOP_BUDGET_MS <= crate::settings::foundation::STOP_USER_FILES_BUDGET_MS_HIGHEST as u128
@@ -300,9 +298,9 @@ mod tests {
             wait_until(
                 || files.held() >= 1,
                 "the stop writes the file of the player",
-                BOUND,
+                TEST_WAIT_LIMIT,
             );
-            a_worker_panics(&scheduler, BOUND);
+            a_worker_panics(&scheduler, TEST_WAIT_LIMIT);
             drop(scheduler);
             files.answer_later(false);
             let _ended = files.release();
@@ -330,7 +328,7 @@ mod tests {
         let commands = Arc::clone(test.host.commands());
         let mut heard = Heard::sorted_by_the_host(&commands, &["engine.stopped_on_panic"])
             .unwrap_or_else(|said| panic!("{said}"));
-        a_worker_panics(&test.host.service_loop().scheduler, BOUND);
+        a_worker_panics(&test.host.service_loop().scheduler, TEST_WAIT_LIMIT);
         let crate::boot::RunningHost {
             service_loop,
             threads,
@@ -390,7 +388,7 @@ mod tests {
                         })
                     },
                     "the stop of the scheduler",
-                    BOUND,
+                    TEST_WAIT_LIMIT,
                 );
                 refusal_seen.store(true, Ordering::SeqCst);
                 panic!("the trial panic of a worker while the scheduler stops");
@@ -400,7 +398,7 @@ mod tests {
         wait_until(
             || running.load(Ordering::SeqCst),
             "the task that waits for the stop runs",
-            BOUND,
+            TEST_WAIT_LIMIT,
         );
         let crate::boot::RunningHost {
             service_loop,

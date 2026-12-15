@@ -150,6 +150,9 @@ impl Draws {
     }
 }
 
+/// The name of the module that owns the nodes and works of a test (core.md amendment 104).
+pub const TEST_MODULE: crate::ModuleName = crate::ModuleName("test");
+
 /// Fixed (structure): the bound of a wait made inside one other wait bound by
 /// [`super::TEST_WAIT_LIMIT`] (a task held at a gate, a meeting of two elements, a thread held
 /// until a fact the outer wait looks for): half of it, so that the inner wait ends first and the

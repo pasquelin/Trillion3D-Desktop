@@ -18,7 +18,7 @@ use super::common::{
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use super::service_due::{DueRule, DueSeen, Timed};
-use t3dd_base::{EngineError, NanoDuration, TrackId};
+use t3dd_base::{EngineError, NanoDuration};
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
     ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule, PresentModule,
@@ -50,11 +50,7 @@ fn a_due_in_the_past_is_served_once_per_gap() -> Outcome {
     let (mut host, commands) = said_host(&[&P_PAST], true, &scheduler)?;
     host.set_main_step(STEP);
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let after = t3dd_journal::newest_sequence();
     let opener = PAST_SEEN.opener.take()?;
@@ -102,11 +98,7 @@ fn a_due_still_to_come_is_kept() -> Outcome {
     let mut host = prepared_host(&[&P_SOON], true, &scheduler, &commands)?;
     host.set_main_step(STEP);
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let opener = SOON_SEEN.opener.take()?;
     opener.request_service();
@@ -226,11 +218,7 @@ fn a_switch_on_waiting_for_an_earlier_thread_costs_no_spin() -> Outcome {
     host.set_main_step(STEP);
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let name = "idle_linger";
     assert!(serve_until_with(
         &mut host,
@@ -294,11 +282,7 @@ fn a_held_offer_past_its_wait_is_refused_on_time() -> Outcome {
     let grace_ms = short_grace_ms()?;
     let mut service = grace_service(grace_ms, &[])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = "idle_window";
     assert!(serve_until_with(
         &mut host,

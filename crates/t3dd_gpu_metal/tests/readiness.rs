@@ -27,11 +27,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
-use t3dd_base::{
-    HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, TrackId,
-};
+use t3dd_base::{HostKind, HostSet, ModuleName, MonotonicClock, NanoDuration, TrackId};
 use t3dd_command::test_support::test_registry_builder;
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_ecs::World;
@@ -41,6 +40,7 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::test_support::OnDemandStage;
 use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
+use t3dd_gpu::test_support::TEST_DEVICE_WAIT;
 use t3dd_gpu::{
     GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, ResourceState, TextureDesc, TextureFormat,
     TextureId, TextureUsage, module_device,
@@ -53,7 +53,7 @@ use t3dd_module::{
 };
 use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler};
-use t3dd_topology::test_support::one_level_machine;
+use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 /// The module `gpu` on the realization of Metal alone.
 static MODULE: GpuModule = GpuModule::new(&[t3dd_gpu_metal::REALIZATION], None);
@@ -63,12 +63,6 @@ static PRESENT: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Editor]),
     &MODULE,
 );
-
-/// The directory of the test: no module beyond the one present.
-static DIRECTORY: &[KnownModule] = &[];
-
-/// Fixed (test): the cores of the machine of the scheduler.
-const CORES: u16 = 8;
 /// Fixed (test): the side of a texture past the threshold of an allocation of its own.
 const SIDE: u32 = 256;
 /// Fixed (test): the bytes past which a texture takes an allocation of its own.
@@ -79,8 +73,6 @@ const WINDOW: NonZeroUsize = NonZeroUsize::MIN;
 const REST_POINTS: u32 = 4;
 /// Fixed (test): the cycles of the conductor after each service point at rest.
 const CYCLES_PER_REST_POINT: u32 = 4;
-/// Fixed (test): the bound of the wait of the tool for a service point.
-const WAIT_SERVICE: NanoDuration = NanoDuration(5_000_000_000);
 /// Fixed (test): one image period at rest between two cycles.
 const PERIOD: NanoDuration = NanoDuration(8_333_333);
 
@@ -126,7 +118,7 @@ fn service_point(
     let served = std::thread::spawn(move || {
         asker
             .upgrade()
-            .is_some_and(|device| device.wait_service_point(WAIT_SERVICE) == Ok(true))
+            .is_some_and(|device| device.wait_service_point(TEST_DEVICE_WAIT) == Ok(true))
     });
     let _finished =
         t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
@@ -144,7 +136,7 @@ fn service_point(
 
 #[test]
 fn readiness_requests_the_next_image() {
-    let topology = one_level_machine(CORES);
+    let topology = one_level_machine(TEST_CORES);
     let scheduler = Scheduler::start(&t3dd_tasks::test_support::test_config(), &topology)
         .unwrap_or_else(|error| panic!("the scheduler: {error}"));
     let attached = scheduler
@@ -168,7 +160,7 @@ fn readiness_requests_the_next_image() {
     };
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(heap)];
     let mut builder = test_registry_builder(
-        DIRECTORY,
+        NO_MODULES,
         HostFacts {
             capabilities: Capabilities::GPU,
             ..HostFacts::for_tests()
@@ -177,7 +169,7 @@ fn readiness_requests_the_next_image() {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&PRESENT],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )
@@ -230,7 +222,7 @@ fn readiness_requests_the_next_image() {
             "readiness.image",
             vec![t3dd_tasks::test_support::exclusive_node(
                 "readiness.draw",
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 move |_, _| {
                     let texture = drawn.texture.locked().clone();
                     // A task of the image: the device through its gate alone.

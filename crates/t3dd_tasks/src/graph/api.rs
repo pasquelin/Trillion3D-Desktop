@@ -561,7 +561,7 @@ mod tests {
             "test",
             vec![NodeSpec::new(
                 "finishes",
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 NodeKind::Exclusive(Box::new(FinishingNode)),
             )],
         );
@@ -615,7 +615,7 @@ mod tests {
             "test",
             vec![NodeSpec::new(
                 "finishes",
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 NodeKind::Exclusive(Box::new(FinishingNode)),
             )],
         );
@@ -700,12 +700,12 @@ mod tests {
             vec![
                 NodeSpec::new(
                     "blocks",
-                    t3dd_base::ModuleName("test"),
+                    t3dd_base::test_support::TEST_MODULE,
                     NodeKind::Parallel(Box::new(counted_blocks())),
                 ),
                 NodeSpec::new(
                     "finishes",
-                    t3dd_base::ModuleName("test"),
+                    t3dd_base::test_support::TEST_MODULE,
                     NodeKind::Exclusive(Box::new(FinishingNode)),
                 ),
             ],
@@ -718,7 +718,7 @@ mod tests {
             "test",
             vec![NodeSpec::new(
                 "finishes",
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 NodeKind::Exclusive(Box::new(FinishingNode)),
             )],
         )
@@ -829,7 +829,7 @@ mod tests {
     fn halves(band: Band) -> GraphSpec {
         let mut node = NodeSpec::new(
             "halves",
-            t3dd_base::ModuleName("test"),
+            t3dd_base::test_support::TEST_MODULE,
             NodeKind::Parallel(Box::new(IdleBlocks::new(8))),
         );
         node.band = band;

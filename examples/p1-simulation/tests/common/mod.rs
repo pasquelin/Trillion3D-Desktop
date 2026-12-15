@@ -7,9 +7,10 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TestFolder;
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Nanos};
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, Nanos};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry};
 use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{Engine, EngineBuilder, error_text};
@@ -94,9 +95,6 @@ pub const fn present(module: &'static Served) -> PresentModule {
     )
 }
 
-/// The directory of the engine of the tests: no module beyond those present.
-static DIRECTORY: [KnownModule; 0] = [];
-
 /// The folder of a test, removed at its end, failed or not.
 pub struct Folder(TestFolder);
 
@@ -123,7 +121,7 @@ pub fn started(
 ) -> (Engine, Arc<Registry>) {
     let engine = EngineBuilder::new(HostKind::Game, HostProfile::Headless)
         .arguments(folder.arguments(more))
-        .modules(present, &DIRECTORY, BuildMark(""))
+        .modules(present, NO_MODULES, BuildMark(""))
         .start()
         .unwrap_or_else(|error| panic!("the engine starts: {}", error_text(&error)));
     let lent = LENT

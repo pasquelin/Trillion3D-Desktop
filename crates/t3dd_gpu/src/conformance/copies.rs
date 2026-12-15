@@ -1124,12 +1124,15 @@ mod tests {
         crate::conformance::CaseOutcome,
         u64,
     ) {
-        use crate::conformance::tests::PATIENCE;
+        use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
         let device = crate::retire::tests::device_with_ring_changes_refused_by(step);
         let before = device.upload_ring().switched();
-        let outcome =
-            crate::conformance::play(&device, ConformanceCase::SwitchToTheRingInUse, PATIENCE);
+        let outcome = crate::conformance::play(
+            &device,
+            ConformanceCase::SwitchToTheRingInUse,
+            TEST_DEVICE_WAIT_LIMIT,
+        );
         let switched = device.upload_ring().switched() - before;
         (device, outcome, switched)
     }
@@ -1138,8 +1141,8 @@ mod tests {
     fn a_switch_accepted_fails_the_case_and_is_undone_for_the_cases_after() {
         use core::sync::atomic::AtomicU8;
 
-        use crate::conformance::tests::PATIENCE;
         use crate::conformance::{CaseFailure, CaseOutcome, play};
+        use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
         static STEP: AtomicU8 = AtomicU8::new(crate::retire::tests::RING_IN_USE_OPENED);
         let (device, outcome, switched) = switch_accepted(&STEP);
@@ -1158,7 +1161,7 @@ mod tests {
             core::sync::atomic::Ordering::SeqCst,
         );
         for case in [ConformanceCase::UploadSlices, ConformanceCase::BufferCopy] {
-            let outcome = play(&device, case, PATIENCE);
+            let outcome = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
             assert!(
                 matches!(outcome, CaseOutcome::Played { .. }),
                 "{}: {outcome:?}",
@@ -1191,8 +1194,8 @@ mod tests {
 
     #[test]
     fn the_cases_after_a_switch_play_on_the_ring_the_layer_names() {
-        use crate::conformance::tests::PATIENCE;
         use crate::conformance::{CaseOutcome, open_reference, play};
+        use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
         // Played twice in a row, then cases that upload: each new ring of the case is the one
@@ -1203,7 +1206,7 @@ mod tests {
             ConformanceCase::UploadSlices,
             ConformanceCase::BufferCopy,
         ] {
-            let outcome = play(&device, case, PATIENCE);
+            let outcome = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
             assert!(
                 matches!(outcome, CaseOutcome::Played { .. }),
                 "{}: {outcome:?}",
@@ -1239,14 +1242,18 @@ mod tests {
     #[test]
     fn a_range_off_the_copy_step_arrives_whole_at_a_wide_step() {
         use crate::backend::DeviceOptions;
-        use crate::conformance::tests::PATIENCE;
         use crate::conformance::{CaseOutcome, play};
         use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_uploads_on_texel_steps};
+        use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
         let device =
             device_with_uploads_on_texel_steps(STRICT_TEXEL_STEPS, &DeviceOptions::default());
         assert!(device.upload_align() >= 512, "slices at 512 bytes or more");
-        let outcome = play(&device, ConformanceCase::RangeOffCopyStep, PATIENCE);
+        let outcome = play(
+            &device,
+            ConformanceCase::RangeOffCopyStep,
+            TEST_DEVICE_WAIT_LIMIT,
+        );
         assert!(matches!(outcome, CaseOutcome::Played { .. }), "{outcome:?}");
     }
 
@@ -1258,14 +1265,18 @@ mod tests {
     #[test]
     fn a_narrow_texture_is_read_back_whole_at_a_packed_step() {
         use crate::backend::DeviceOptions;
-        use crate::conformance::tests::PATIENCE;
         use crate::conformance::{CaseOutcome, play};
         use crate::retire::tests::device_at_step;
+        use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
         // The reference opened at a copy step of one byte: its rows packed, 12 bytes apart,
         // where its own step of 16 spaces them as a realization that pads its rows does.
         let device = device_at_step(1, &DeviceOptions::default());
-        let outcome = play(&device, ConformanceCase::NarrowTextureReadWhole, PATIENCE);
+        let outcome = play(
+            &device,
+            ConformanceCase::NarrowTextureReadWhole,
+            TEST_DEVICE_WAIT_LIMIT,
+        );
         assert!(matches!(outcome, CaseOutcome::Played { .. }), "{outcome:?}");
     }
 }

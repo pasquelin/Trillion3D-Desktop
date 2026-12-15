@@ -4,6 +4,10 @@
 //! tree loses its links and its depth in one move of its row, without an allocation once the
 //! keeper made its room, at once or by the deferred writer.
 
+#[path = "common/rounds.rs"]
+mod rounds;
+
+use rounds::{MEASURED, WARM};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -194,13 +198,6 @@ fn a_tree_left_in_one_move() -> Outcome {
     assert_eq!((status.trees, status.nodes), (0, 0));
     Ok(())
 }
-
-/// Fixed (test): the rounds played before the measure, so that the keeper, the free handles,
-/// the lists of the world and the rings of the log made their room.
-const WARM: u32 = 32_768;
-
-/// Fixed (test): the rounds measured.
-const MEASURED: u32 = 256;
 
 /// A world of the placement and of the types of the tests, its structure log at the floor of
 /// `ecs.log.max_bytes`: its two rings reach their bound within the warm rounds, and stop
