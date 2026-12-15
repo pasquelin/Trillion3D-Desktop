@@ -1,6 +1,7 @@
 //! What the tests share, and nothing the crate ships: the aids of the tests of the crate, under
 //! `cfg(test)`, and, for the programs of tests of this crate and of others, the device and the
-//! surface of a test of a window (`window`), under the two barriers of the rule of the test aids
+//! surface of a test of a window (`window`) and the bound of a wait handed to a device
+//! ([`TEST_DEVICE_WAIT_LIMIT`]), under the two barriers of the rule of the test aids
 //! (`docs/regles/07-conventions-rust.md`) by the declaration of this module.
 
 mod window;
@@ -16,6 +17,17 @@ use crate::reference::{ALL_LINKS, simulated_adapter, simulated_profile};
 use crate::{AdapterId, AdapterKind, ApiFamily, CapabilityProfile, FloorVerdict, GpuAdapterInfo};
 
 pub use window::{LendableWindow, WatchRefusal, watched_device, window_surface};
+
+/// Fixed (structure): the bound of a wait a test hands to a device (`GpuDevice::wait_until`,
+/// `wait_service_point`, the acquisition of an image of a surface) and of the steps around it:
+/// under the default of `gpu.wait.max_ms`, which refuses a longer wait (`gpu.out_of_bounds`), so
+/// not the bound of a wait of the tests, `TEST_WAIT_LIMIT` (gpu.md amendment 73). Only a hang
+/// reaches it.
+pub const TEST_DEVICE_WAIT_LIMIT: core::time::Duration = core::time::Duration::from_secs(5);
+
+/// [`TEST_DEVICE_WAIT_LIMIT`] in the nanoseconds a device takes.
+pub const TEST_DEVICE_WAIT: t3dd_base::NanoDuration =
+    t3dd_base::NanoDuration::from_duration(TEST_DEVICE_WAIT_LIMIT);
 
 #[cfg(test)]
 /// What an adapter under the floor misses in the tests, and why.

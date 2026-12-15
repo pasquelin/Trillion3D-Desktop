@@ -466,8 +466,9 @@ impl WatchShared {
 /// tests (`t3dd_base::test_support::held_while`) until a test lets it go. A hold is
 /// raised by a guard that lowers it as it falls (`WatcherHold`, or the tests' `Lift`), so a
 /// test that fails, panics or returns early never leaves it raised; its bound of last resort is
-/// `TEST_RUN_LIMIT`, above every wait of the tests (`tests::BOUND`, `TEST_WAIT_LIMIT`), so it
-/// never lets go by itself before the test saw what it must (core.md amendment 71 point 2).
+/// `TEST_RUN_LIMIT`, above every wait of the tests (`test_support::TEST_DEVICE_WAIT_LIMIT`,
+/// `TEST_WAIT_LIMIT`), so it never lets go by itself before the test saw what it must (core.md
+/// amendment 71 point 2).
 #[cfg(test)]
 fn hold_while(hold: &AtomicBool, held: &AtomicBool) {
     if hold.load(Ordering::SeqCst) {
@@ -1796,17 +1797,13 @@ pub(crate) mod tests {
 
     use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE};
 
-    /// Fixed (structure): the bound of time of a step of a test, and the deadline its waits hand
-    /// to the device: under `gpu.wait.max_ms`, which refuses a longer wait, so not the bound of a
-    /// wait of the tests (`TEST_WAIT_LIMIT`, core.md amendment 71). The reads of the tests
-    /// (`commands/read/tests.rs`) hand it too.
-    pub(crate) const BOUND: Duration = Duration::from_secs(5);
+    use crate::test_support::{TEST_DEVICE_WAIT, TEST_DEVICE_WAIT_LIMIT};
 
     /// The deadline the tests hand to the device stays under the default of `gpu.wait.max_ms`:
     /// above it, their waits are refused (`gpu.out_of_bounds`), never waited.
     #[test]
     fn the_bound_of_the_tests_stays_under_the_longest_wait() {
-        assert!(BOUND.as_millis() < u128::from(GpuWaitSettings::default().max_ms));
+        assert!(TEST_DEVICE_WAIT_LIMIT.as_millis() < u128::from(GpuWaitSettings::default().max_ms));
     }
 
     /// Fixed (structure): a short wait, which a test lets pass.
@@ -1815,7 +1812,7 @@ pub(crate) mod tests {
     /// A scheduler of one frame worker and one worker of service, which never helps the frame:
     /// a task of the frame band runs on the frame worker.
     pub(crate) fn scheduler() -> Outcome<Scheduler> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
         let config = SchedulerConfig {
             max_participants: Count::Set(4),
             service_helps_frame: Choice::Off,
@@ -1875,7 +1872,7 @@ pub(crate) mod tests {
 
     /// Whether `done` holds within the bound of a step.
     fn until(mut done: impl FnMut() -> bool) -> bool {
-        t3dd_base::test_support::until_within(BOUND, TEST_PAUSE, &mut done)
+        t3dd_base::test_support::until_within(TEST_DEVICE_WAIT_LIMIT, TEST_PAUSE, &mut done)
     }
 
     /// The waits for a value admitted now.
@@ -1937,7 +1934,10 @@ pub(crate) mod tests {
                 let _ = sender.send(both_waits(&on_worker));
             }),
         )?;
-        readings.push(("a frame worker", receiver.recv_timeout(BOUND)?));
+        readings.push((
+            "a frame worker",
+            receiver.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?,
+        ));
         // The conductor.
         let conductor =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
@@ -1982,10 +1982,9 @@ pub(crate) mod tests {
         // On a thread of the standard library, a value reached returns at once.
         reach(&device, point);
         let on_plain = Arc::clone(&device);
-        let plain =
-            thread::spawn(move || on_plain.wait_until(point, NanoDuration::from_duration(BOUND)))
-                .join()
-                .map_err(|_| "the thread of the standard library panicked")?;
+        let plain = thread::spawn(move || on_plain.wait_until(point, TEST_DEVICE_WAIT))
+            .join()
+            .map_err(|_| "the thread of the standard library panicked")?;
         assert_eq!(plain, Ok(()));
         drop(device);
         scheduler.stop();
@@ -2025,7 +2024,7 @@ pub(crate) mod tests {
                 let _ = sender.send(background_work(&on_worker));
             }),
         )?;
-        let in_frame = receiver.recv_timeout(BOUND)?;
+        let in_frame = receiver.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?;
         let refused = Some(codes::BACKGROUND_IN_FRAME);
         assert_eq!(
             in_frame,
@@ -2074,7 +2073,7 @@ pub(crate) mod tests {
     /// (`frame.md` amendment 34).
     #[test]
     fn a_task_of_service_the_conductor_plays_submits_but_never_waits() -> Outcome {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
         let config = SchedulerConfig {
             max_participants: Count::Set(4),
             service_helps_frame: Choice::Off,
@@ -2140,17 +2139,17 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (
-                    device.wait_until(point, NanoDuration::from_duration(BOUND)),
-                    start.elapsed(),
-                )
+                (device.wait_until(point, TEST_DEVICE_WAIT), start.elapsed())
             })
         };
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         reach(&device, point);
         let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
         assert_eq!(result, Ok(()));
-        assert!(took < BOUND, "woken before its deadline: {took:?}");
+        assert!(
+            took < TEST_DEVICE_WAIT_LIMIT,
+            "woken before its deadline: {took:?}"
+        );
         // Never reached: at its deadline, never before, even with a wake given in advance.
         let later = submitted(&device);
         thread::current().unpark();
@@ -2196,10 +2195,7 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (
-                    device.wait_until(first, NanoDuration::from_duration(BOUND)),
-                    start.elapsed(),
-                )
+                (device.wait_until(first, TEST_DEVICE_WAIT), start.elapsed())
             })
         };
         assert!(
@@ -2208,8 +2204,11 @@ pub(crate) mod tests {
         );
         // The only place is taken: a second wait is refused at once, counted.
         let start = Instant::now();
-        let second = device.wait_until(first, NanoDuration::from_duration(BOUND));
-        assert!(start.elapsed() < BOUND / 2, "refused at once");
+        let second = device.wait_until(first, TEST_DEVICE_WAIT);
+        assert!(
+            start.elapsed() < TEST_DEVICE_WAIT_LIMIT / 2,
+            "refused at once"
+        );
         let (code, text) = refusal(second).ok_or("the second wait was admitted")?;
         assert_eq!(code, codes::TABLE_FULL);
         assert!(
@@ -2229,7 +2228,7 @@ pub(crate) mod tests {
                 woken.store(sent.is_ok(), Ordering::SeqCst);
             })
         };
-        device.arm_wake(armed, &handle_in.recv_timeout(BOUND)?);
+        device.arm_wake(armed, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
         reach(&device, armed);
         assert!(
             until(|| woken.load(Ordering::SeqCst)),
@@ -2237,7 +2236,10 @@ pub(crate) mod tests {
         );
         let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
         assert_eq!(result, Ok(()));
-        assert!(took < BOUND, "woken before its deadline: {took:?}");
+        assert!(
+            took < TEST_DEVICE_WAIT_LIMIT,
+            "woken before its deadline: {took:?}"
+        );
         sleeper.join().map_err(|_| "the sleeper panicked")?;
         // Its place given back: a third wait is admitted, and lapses at its deadline.
         let third = submitted(&device);
@@ -2289,7 +2291,7 @@ pub(crate) mod tests {
         let point = submitted(&device);
         let tool = {
             let device = Arc::clone(&device);
-            thread::spawn(move || device.wait_until(point, NanoDuration::from_duration(BOUND)))
+            thread::spawn(move || device.wait_until(point, TEST_DEVICE_WAIT))
         };
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         // The watcher ends, cut, its value not reached: it wakes the tool and gives its place
@@ -2310,7 +2312,10 @@ pub(crate) mod tests {
         );
         assert!(held, "the watcher stops before its end");
         assert_eq!(joined.map_err(|_| "the tool panicked")?, Ok(()));
-        assert!(took < BOUND / 2, "seen within a hang: {took:?}");
+        assert!(
+            took < TEST_DEVICE_WAIT_LIMIT / 2,
+            "seen within a hang: {took:?}"
+        );
         drop(device);
         scheduler.stop();
         Ok(())
@@ -2326,17 +2331,17 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (
-                    device.wait_until(point, NanoDuration::from_duration(BOUND)),
-                    start.elapsed(),
-                )
+                (device.wait_until(point, TEST_DEVICE_WAIT), start.elapsed())
             })
         };
         thread::sleep(SHORT);
         reach(&device, point);
         let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
         assert_eq!(result, Ok(()));
-        assert!(took < BOUND / 2, "seen within a hang: {took:?}");
+        assert!(
+            took < TEST_DEVICE_WAIT_LIMIT / 2,
+            "seen within a hang: {took:?}"
+        );
         Ok(())
     }
 
@@ -2348,10 +2353,7 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (
-                    device.wait_service_point(NanoDuration::from_duration(BOUND)),
-                    start.elapsed(),
-                )
+                (device.wait_service_point(TEST_DEVICE_WAIT), start.elapsed())
             })
         };
         let services = || !device.watch.shared.tools.services.is_empty();
@@ -2359,7 +2361,10 @@ pub(crate) mod tests {
         device.end_service_point();
         let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
         assert_eq!(result, Ok(true));
-        assert!(took < BOUND, "woken before its deadline: {took:?}");
+        assert!(
+            took < TEST_DEVICE_WAIT_LIMIT,
+            "woken before its deadline: {took:?}"
+        );
         // No service point: `false` at its deadline, never before.
         thread::current().unpark();
         let start = Instant::now();
@@ -2396,10 +2401,7 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (
-                    device.wait_service_point(NanoDuration::from_duration(BOUND)),
-                    start.elapsed(),
-                )
+                (device.wait_service_point(TEST_DEVICE_WAIT), start.elapsed())
             })
         };
         assert!(
@@ -2416,7 +2418,10 @@ pub(crate) mod tests {
         device.end_service_point();
         let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
         assert_eq!(result, Ok(true));
-        assert!(took < BOUND, "woken by the next end: {took:?}");
+        assert!(
+            took < TEST_DEVICE_WAIT_LIMIT,
+            "woken by the next end: {took:?}"
+        );
         Ok(())
     }
 
@@ -2517,12 +2522,15 @@ pub(crate) mod tests {
         let device = Arc::new(device_of_one_waiter());
         let tool = {
             let device = Arc::clone(&device);
-            thread::spawn(move || device.wait_service_point(NanoDuration::from_duration(BOUND)))
+            thread::spawn(move || device.wait_service_point(TEST_DEVICE_WAIT))
         };
         assert!(until(|| !device.watch.shared.tools.services.is_empty()));
         let start = Instant::now();
-        let refused = refusal(device.wait_service_point(NanoDuration::from_duration(BOUND)));
-        assert!(start.elapsed() < BOUND / 2, "refused at once");
+        let refused = refusal(device.wait_service_point(TEST_DEVICE_WAIT));
+        assert!(
+            start.elapsed() < TEST_DEVICE_WAIT_LIMIT / 2,
+            "refused at once"
+        );
         let (code, text) = refused.ok_or("the full box refuses")?;
         assert_eq!(code, codes::TABLE_FULL);
         assert!(
@@ -2532,8 +2540,12 @@ pub(crate) mod tests {
         assert_eq!(device.service_waits_refused(), 1);
         // A read of a command waiting for a service point ends on that refusal, at once.
         let start = Instant::now();
-        let ended = crate::commands::read::next_service_point(&device, start + BOUND);
-        assert!(start.elapsed() < BOUND / 2, "the read ends at once");
+        let ended =
+            crate::commands::read::next_service_point(&device, start + TEST_DEVICE_WAIT_LIMIT);
+        assert!(
+            start.elapsed() < TEST_DEVICE_WAIT_LIMIT / 2,
+            "the read ends at once"
+        );
         assert_eq!(ended.map_err(|error| error.code()), Err(codes::TABLE_FULL));
         device.end_service_point();
         assert_eq!(tool.join().map_err(|_| "the tool panicked")?, Ok(true));
@@ -2584,7 +2596,7 @@ pub(crate) mod tests {
                 woken.store(sent.is_ok(), Ordering::SeqCst);
             })
         };
-        device.arm_wake(first, &handle_in.recv_timeout(BOUND)?);
+        device.arm_wake(first, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
         // The arm wakes the wait: the watcher takes the first value, long before a hang.
         let takes_the_first = until(|| publishes(&device, first));
         assert!(takes_the_first, "the watcher waits for the value armed");
@@ -2610,17 +2622,17 @@ pub(crate) mod tests {
             let device = Arc::clone(&device);
             thread::spawn(move || {
                 let start = Instant::now();
-                (
-                    device.wait_until(first, NanoDuration::from_duration(BOUND)),
-                    start.elapsed(),
-                )
+                (device.wait_until(first, TEST_DEVICE_WAIT), start.elapsed())
             })
         };
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         reach(&device, first);
         let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
         assert_eq!(result, Ok(()));
-        assert!(took < BOUND, "served at its value: {took:?}");
+        assert!(
+            took < TEST_DEVICE_WAIT_LIMIT,
+            "served at its value: {took:?}"
+        );
         assert!(
             until(|| admitted(&device) == 0),
             "its place is given back at its value"
@@ -2670,7 +2682,7 @@ pub(crate) mod tests {
                 woken.store(sent.is_ok(), Ordering::SeqCst);
             })
         };
-        device.arm_wake(beyond, &handle_in.recv_timeout(BOUND)?);
+        device.arm_wake(beyond, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
         assert!(
             until(|| woken.load(Ordering::SeqCst)),
             "the handle is woken at once, before its value is even submitted"
@@ -3162,8 +3174,8 @@ pub(crate) mod tests {
                 break reach_began;
             }
             assert!(
-                began.elapsed() < BOUND,
-                "{served} service points while images passed for {BOUND:?}"
+                began.elapsed() < TEST_DEVICE_WAIT_LIMIT,
+                "{served} service points while images passed for {TEST_DEVICE_WAIT_LIMIT:?}"
             );
             thread::sleep(IMAGE_STEP);
         };

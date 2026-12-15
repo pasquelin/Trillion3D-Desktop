@@ -13,9 +13,9 @@ use std::thread::ThreadId;
 use std::time::Instant;
 use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
+use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
-use t3dd_base::{ModuleName, TrackId};
 use t3dd_ecs::World;
 use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
 use t3dd_settings::SettingSetValue;
@@ -133,7 +133,7 @@ impl Images {
         };
         let scheduler = Scheduler::start_with(
             &config,
-            &one_level_machine(t3dd_module::test_support::TEST_CORES),
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
             Box::new(NativeThreads),
         )?;
         let me = scheduler
@@ -366,11 +366,7 @@ impl Hosted {
     /// The stop of the module by the host.
     fn stop(&mut self) {
         let Self { host, world, .. } = self;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(world);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
     }
 

@@ -11,7 +11,7 @@ use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
-use t3dd_base::{HostKind, HostProfile, HostSet, MonotonicClock, TickIndex, TrackId};
+use t3dd_base::{HostKind, HostProfile, HostSet, MonotonicClock, TickIndex};
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
 use t3dd_ecs::test_support::test_world;
@@ -103,7 +103,7 @@ pub(crate) const fn realization(
 /// The scheduler of the tests, on a machine of `TEST_CORES` cores given rather than read.
 pub(crate) fn scheduler() -> Outcome<Scheduler> {
     Ok(test_scheduler(&CpuTopology::given_one_level(
-        t3dd_module::test_support::TEST_CORES,
+        t3dd_topology::test_support::TEST_CORES,
     )?)?)
 }
 
@@ -126,11 +126,7 @@ pub(crate) fn new_world(host: &ModuleHost) -> Outcome<World> {
 /// The module of `host` installed in `world` by the first service point: the context of its
 /// service points. An installation that failed is the error.
 fn installed<'w>(host: &mut ModuleHost, world: &'w mut World) -> Outcome<ServiceContext<'w>> {
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(world);
     if serve_point(host, &mut ctx).failed > 0 {
         return Err("the installation of the module failed".into());
     }
@@ -1797,7 +1793,7 @@ fn scheduler_with(
     };
     Ok(Scheduler::start(
         &config,
-        &CpuTopology::given_one_level(t3dd_module::test_support::TEST_CORES)?,
+        &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
     )?)
 }
 
