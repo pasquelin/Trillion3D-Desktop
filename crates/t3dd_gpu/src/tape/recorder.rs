@@ -515,8 +515,8 @@ impl<'d> PassRecorder<'d> {
         let depth = u32::from(pass.depth.is_some());
         // Counted whole: a pass of more attachments than one command holds is refused for its
         // words, before its counts are packed in their halves.
-        let words = BEGIN_RENDER_WORDS
-            + (colours.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
+        let words =
+            BEGIN_RENDER_WORDS + (colours.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
         self.command(Opcode::BeginRender, words, |sink| {
             sink.word(RenderCounts::of(colours, depth).word());
             sink.word(u32::from(pass.resumes) | u32::from(pass.suspends) << 1);
