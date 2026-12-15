@@ -32,7 +32,7 @@ is generated, and does not compile.
 ## Reading it back
 
 `t3dd_alloc::allocator_info` reads what the program runs on; it is the reading the command
-`memory.info` is to give, a command the engine does not serve yet:
+`memory.info` serves (see [Arenas, frame buffers and pools](arenas-and-pools.md)):
 
 | Field | What it holds |
 |-------|---------------|

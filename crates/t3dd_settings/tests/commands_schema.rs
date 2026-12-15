@@ -662,7 +662,7 @@ fn manual_matches_schema() {
     const MANUAL_END: &str = "<!-- END GENERATED: settings reference -->\n";
     let catalog = SettingsCatalog::freeze(&registry(HostProfile::Development, false));
     let generated = t3dd_settings::commands::settings_manual(&catalog);
-    let path = repository().join("docs/manual/settings.md");
+    let path = repository().join("docs/help/en/settings/settings.md");
     let page = match std::fs::read_to_string(&path) {
         Ok(page) => page,
         Err(error) => panic!("{}: {error}", path.display()),

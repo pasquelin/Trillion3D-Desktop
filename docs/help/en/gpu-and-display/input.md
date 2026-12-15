@@ -59,7 +59,7 @@ nothing writes in it.
 ## Events
 
 A client that subscribes to the topics of the module (`event.subscribe`, or a resource of
-the MCP server, see [Following the engine from an AI agent](mcp.md)) is told when a device
+the MCP server, see [Following the engine from an AI agent](../commands-and-automation/mcp.md)) is told when a device
 comes and goes, and when a ring overflows, without reading the lists again. Each event
 carries six numbers.
 
@@ -156,7 +156,7 @@ of a console's kit, and at the next change of the focus for the window and the r
 | `input.report_interval_ms` | the next service point | the least time between two events `input.ring_overflowed` of one producer |
 
 The reference of every setting is generated from the registry of the settings: see
-[Settings](settings.md).
+[Settings](../settings/settings.md).
 
 ## The kit of a console
 
