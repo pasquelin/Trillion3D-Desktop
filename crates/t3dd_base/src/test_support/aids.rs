@@ -5,20 +5,12 @@ use core::fmt::Debug;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 
+use crate::mix::xorshift;
+
 /// The outcome of a test, or of a step of one that gives a value: a failure says what went
 /// wrong. Generic for that value alone, `()` by default: an alias makes no code (no
 /// monomorphisation), so it costs nothing to the crates that name it (core.md amendment 69).
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-/// The next number of the generator of the kind xorshift held in `state`: enough to scatter the
-/// cases of a test, the same on every machine (its shifts are its definition). `state` is never
-/// 0: from 0 it stays 0.
-pub fn scattered(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
-}
 
 /// The key `text`; a failure of the test when it is not one. The one writing of a key of the
 /// tests of every crate (core.md amendment 71).
@@ -65,7 +57,7 @@ impl TestFolder {
             // of the draw): the folder already there is refused by `create_dir`, and the next
             // count draws another name, at most `NAME_TRIES` times.
             let count = FOLDERS.fetch_add(1, Ordering::Relaxed);
-            let token = scattered(&mut ((start ^ (count << 1)) | 1)) as u32;
+            let token = xorshift(&mut ((start ^ (count << 1)) | 1)) as u32;
             let path = base.join(format!("{label}-{token:08x}"));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Self(path),
@@ -128,19 +120,19 @@ pub(crate) fn refused<T: Debug, E>(result: Result<T, E>) -> Outcome<E> {
     }
 }
 
-/// A generator of numbers for the tests, the same on every machine ([`scattered`]): the cases a
+/// A generator of numbers for the tests, the same on every machine ([`xorshift`]): the cases a
 /// test draws (lengths, shapes, mutations of a text).
 pub struct Draws(u64);
 
 impl Draws {
-    /// The generator seeded by `seed` (made odd: [`scattered`] stays at 0 from 0).
+    /// The generator seeded by `seed` (made odd: [`xorshift`] stays at 0 from 0).
     pub fn new(seed: u64) -> Self {
         Self(seed | 1)
     }
 
     /// The next number.
     pub fn number(&mut self) -> u64 {
-        scattered(&mut self.0)
+        xorshift(&mut self.0)
     }
 
     /// A number below `bound` (below 1 when `bound` is 0), to index a list.
