@@ -474,7 +474,7 @@ impl AttachedThread {
             if let Err(payload) = frontier.caught(
                 &shared,
                 place,
-                Family::Service,
+                Some(Family::Service),
                 Family::Service.name(),
                 payload,
             ) {

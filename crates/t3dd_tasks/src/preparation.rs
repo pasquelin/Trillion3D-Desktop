@@ -250,17 +250,37 @@ fn count_word(count: Count) -> u32 {
     }
 }
 
+/// Fixed (structure): the bits of the openings in the word of the window, below its number.
+const OPENING_BITS: u32 = u32::BITS;
+/// Fixed (structure): the bit of the fact « a track plays », below the number of its window.
+const TRACK_PLAYS: u64 = 1;
+/// Fixed (structure): the bits below the number of the window in the word of the tracks.
+const TRACK_BITS: u32 = 1;
+
+/// The openings the word of the window holds.
+fn window_openings(word: u64) -> u64 {
+    word & ((1 << OPENING_BITS) - 1)
+}
+
+/// The number of the window the word of the window holds.
+fn window_number(word: u64) -> u64 {
+    word >> OPENING_BITS
+}
+
 /// What the window of preparation shares, made at start (`Shared::preparation`).
 pub(crate) struct PreparationState {
     tunables: Tunables,
-    /// The values of the window that open, then each opening: one word each.
-    openings: AtomicU32,
+    /// The window in one word: its number — moved at each first opening, so that what a window
+    /// learned (its tracks, its guard) never leaks into the next one —, then its openings
+    /// (`window_number`, `window_openings`).
+    window: AtomicU64,
     /// The openings of the kind `InPlay` among them: the strictest kind wins.
     in_play_openings: AtomicU32,
     /// When the window opened last, in nanoseconds of the clock of the scheduler.
     opened_at: AtomicU64,
-    /// A track plays (`PreparationWindow::set_tracks_playing`).
-    tracks_playing: AtomicBool,
+    /// A track plays (`PreparationWindow::set_tracks_playing`): the number of the window that said
+    /// it, then the fact in the low bit — a fact of a window closed since never counts.
+    tracks_playing: AtomicU64,
     /// `P`: the hardware threads permitted to the process, bounded by its quota rounded down.
     hardware_threads: AtomicU32,
     /// The threads that occupy a core during the frame, read at the last application.
@@ -300,6 +320,19 @@ pub(crate) struct PreparationState {
     pub(crate) cgroup: AtomicU8,
     /// The timer of the samples of memory, while a window is open: off the frame.
     sampler: Mutex<Option<TimerHandle>>,
+    /// Tests only: the next turn of a helper panics, out of any step (its frontier tried).
+    #[cfg(test)]
+    pub(crate) panic_next_turn: AtomicBool,
+    /// Tests only: a close holds after its count fell while this is set, `held_in_close` saying
+    /// it holds — an opening crossing it.
+    #[cfg(test)]
+    pub(crate) hold_in_close: AtomicBool,
+    /// Tests only: a helper holds at its birth, before it looks whether it leaves, while this is
+    /// set.
+    #[cfg(test)]
+    pub(crate) hold_at_birth: AtomicBool,
+    #[cfg(test)]
+    pub(crate) held_in_close: AtomicBool,
 }
 
 impl PreparationState {
@@ -323,10 +356,10 @@ impl PreparationState {
                 warning_share: AtomicU32::new(0),
                 cgroup_idle: AtomicBool::new(false),
             },
-            openings: AtomicU32::new(0),
+            window: AtomicU64::new(0),
             in_play_openings: AtomicU32::new(0),
             opened_at: AtomicU64::new(0),
-            tracks_playing: AtomicBool::new(false),
+            tracks_playing: AtomicU64::new(0),
             hardware_threads: AtomicU32::new(hardware_threads_permitted(topology)),
             occupying: AtomicU32::new(0),
             allowed: core::array::from_fn(|_| CacheAligned(AtomicU32::new(0))),
@@ -346,6 +379,14 @@ impl PreparationState {
             in_play_priority: AtomicU8::new(InPlayPriority::NotYet.byte()),
             cgroup: AtomicU8::new(priority::CgroupState::NotAsked.byte()),
             sampler: Mutex::new(None),
+            #[cfg(test)]
+            panic_next_turn: AtomicBool::new(false),
+            #[cfg(test)]
+            hold_in_close: AtomicBool::new(false),
+            #[cfg(test)]
+            hold_at_birth: AtomicBool::new(false),
+            #[cfg(test)]
+            held_in_close: AtomicBool::new(false),
         };
         let _renewed = state.configure(config);
         state
@@ -411,7 +452,18 @@ impl PreparationState {
     /// Whether a window is open: one load.
     #[inline]
     pub(crate) fn window_open(&self) -> bool {
-        self.openings.load(Ordering::Acquire) > 0
+        window_openings(self.window.load(Ordering::Acquire)) > 0
+    }
+
+    /// The number of the window open now, or of the last one.
+    pub(crate) fn window_number(&self) -> u64 {
+        window_number(self.window.load(Ordering::Acquire))
+    }
+
+    /// Whether a track of the window open now plays.
+    fn tracks_playing_now(&self) -> bool {
+        let word = self.tracks_playing.load(Ordering::Acquire);
+        word & TRACK_PLAYS != 0 && word >> TRACK_BITS == self.window_number()
     }
 
     /// The set whose rule applies now: none while the window is closed; play when an opening
@@ -420,9 +472,7 @@ impl PreparationState {
         if !self.window_open() {
             return None;
         }
-        if self.in_play_openings.load(Ordering::Acquire) > 0
-            || self.tracks_playing.load(Ordering::Acquire)
-        {
+        if self.in_play_openings.load(Ordering::Acquire) > 0 || self.tracks_playing_now() {
             Some(HelperSet::InPlay)
         } else {
             Some(HelperSet::LoadingScreen)
@@ -773,6 +823,8 @@ pub struct PreparationWindow {
     shared: Arc<Shared>,
     kind: WindowKind,
     open: bool,
+    /// The number of the window it opened.
+    number: u64,
 }
 
 impl core::fmt::Debug for PreparationWindow {
@@ -791,7 +843,19 @@ pub(crate) fn open_window(shared: &Arc<Shared>, kind: WindowKind) -> Preparation
     if kind == WindowKind::InPlay {
         state.in_play_openings.fetch_add(1, Ordering::AcqRel);
     }
-    let first = state.openings.fetch_add(1, Ordering::AcqRel) == 0;
+    // One exchange: a first opening takes a new number, the others count one more on it — the
+    // number a value holds is always that of the window it opened.
+    let before = state
+        .window
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+            Some(if window_openings(word) == 0 {
+                ((window_number(word) + 1) << OPENING_BITS) | 1
+            } else {
+                word + 1
+            })
+        })
+        .unwrap_or_else(|word| word);
+    let first = window_openings(before) == 0;
     if first {
         state
             .opened_at
@@ -799,13 +863,21 @@ pub(crate) fn open_window(shared: &Arc<Shared>, kind: WindowKind) -> Preparation
         state
             .occupying
             .store(shared.threads.occupying(), Ordering::Relaxed);
+        // A new window learns its guard anew, at its own number: a report of an older one
+        // never writes in it (amendment 76 point 8).
+        state.guard.reset_for(window_number(before) + 1);
         memory::prepare_samples(shared);
+        // Creations already in flight: their burst is measured from now (amendment 76 point 6).
+        if state.in_flight.load(Ordering::SeqCst) > 0 {
+            memory::burst_begins(shared);
+        }
     }
     born_and_refreshed(shared);
     PreparationWindow {
         shared: Arc::clone(shared),
         kind,
         open: true,
+        number: state.window_number(),
     }
 }
 
@@ -839,11 +911,15 @@ impl PreparationWindow {
         if self.kind == WindowKind::InPlay {
             state.in_play_openings.fetch_sub(1, Ordering::AcqRel);
         }
-        if state.openings.fetch_sub(1, Ordering::AcqRel) == 1 {
-            // The last value: the window forgets its tracks and its guard, which a next window
-            // learns again, and the sampler stops.
-            state.tracks_playing.store(false, Ordering::Release);
-            state.guard.reset();
+        // What the window learned — its tracks, its guard — is left with its number: the next
+        // window takes a new one at its first opening, so no close races an opening for it.
+        let last = window_openings(state.window.fetch_sub(1, Ordering::AcqRel)) == 1;
+        #[cfg(test)]
+        while state.hold_in_close.load(Ordering::Acquire) {
+            state.held_in_close.store(true, Ordering::Release);
+            std::thread::yield_now();
+        }
+        if last {
             memory::disarm_sampler(shared);
         }
         refresh(shared);
@@ -864,7 +940,8 @@ impl PreparationWindow {
     /// image: the first time the rule of play applies, its helpers are born here.
     pub fn set_tracks_playing(&self, playing: bool) {
         let state = &self.shared.preparation;
-        if state.tracks_playing.swap(playing, Ordering::AcqRel) != playing {
+        let word = (self.number << TRACK_BITS) | u64::from(playing);
+        if state.tracks_playing.swap(word, Ordering::AcqRel) != word {
             born_and_refreshed(&self.shared);
         }
     }
@@ -872,7 +949,7 @@ impl PreparationWindow {
     /// The time of work of `stage` against its own `period`, from the conductor: one atomic
     /// write of the stage, then the few comparisons of the guard (amendment 72 point 4 bis).
     pub fn report_stage(&self, stage: GuardStage, work: NanoDuration, period: NanoDuration) {
-        guard::report(&self.shared, stage, work, period);
+        guard::report(&self.shared, self.number, stage, work, period);
     }
 }
 
@@ -905,10 +982,7 @@ pub(crate) fn apply(shared: &Arc<Shared>, config: &PreparationConfig, topology: 
     // again when that class changes, as for its own (amendment 76 point 7).
     let service = shared.tunables.class_of(Family::Service).byte();
     let before = state.service_class.swap(service, Ordering::AcqRel);
-    if before != CLASS_RULE
-        && before != service
-        && state.class_of(HelperSet::LoadingScreen).is_none()
-    {
+    if before != service && state.class_of(HelperSet::LoadingScreen).is_none() {
         state.sets[HelperSet::LoadingScreen.rank()].renew();
         renewed[HelperSet::LoadingScreen.rank()] = true;
     }
@@ -929,6 +1003,15 @@ pub(crate) fn apply(shared: &Arc<Shared>, config: &PreparationConfig, topology: 
     } else {
         refresh(shared);
     }
+}
+
+/// The class of the workers of service resolved at the start, noted for the set of the screen of
+/// loading that follows it (amendment 76, round 2 point 5).
+pub(crate) fn note_service_class(shared: &Shared) {
+    shared.preparation.service_class.store(
+        shared.tunables.class_of(Family::Service).byte(),
+        Ordering::Release,
+    );
 }
 
 /// The stop, once its workers and helpers left: what the helpers made outside the process given
@@ -985,7 +1068,7 @@ pub(crate) fn reading(shared: &Shared) -> PreparationReading {
         } else {
             NanoDuration(0)
         },
-        tracks_playing: state.tracks_playing.load(Ordering::Acquire),
+        tracks_playing: state.tracks_playing_now(),
         rule,
         width: width(shared),
         helpers_allowed: state.helpers_allowed_now(),
@@ -1148,6 +1231,128 @@ mod tests {
         } else {
             assert_eq!(taken, InPlayPriority::LowestClass);
         }
+        window.close();
+    }
+
+    /// A panic of the turns of a helper themselves, out of any step and of the fall of any job:
+    /// its frontier gives its place, its count, its record and its claim back, and the stop ends
+    /// with no thread left (amendment 76, round 2). Fault planted before it: no frontier — the
+    /// helper died holding its place, and the stop waited for it forever.
+    #[test]
+    fn a_panic_in_the_turns_of_a_helper_gives_everything_back() {
+        let scheduler = started(InPlayMode::Off);
+        let shared = &scheduler.shared;
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let held = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
+        assert!(crate::participant::until(|| held.alive() == 3));
+        shared
+            .preparation
+            .panic_next_turn
+            .store(true, Ordering::Release);
+        // The helpers woken: one turns, and panics.
+        helpers::wake_set(shared, HelperSet::LoadingScreen);
+        assert!(crate::participant::until(|| held.alive() == 2));
+        window.close();
+        let report = scheduler.stop_here();
+        assert_eq!(report.workers_left, 0, "{report:?}");
+    }
+
+    /// A close that crosses a first opening never takes from the new window what it learned: the
+    /// tracks a new window says play stay its own (amendment 76, round 2 point 8). Fault planted
+    /// before it: the last close forgot the tracks after the new window said them.
+    #[test]
+    fn a_close_crossing_an_opening_leaves_its_tracks() {
+        let scheduler = std::sync::Arc::new(started(InPlayMode::Off));
+        let shared = std::sync::Arc::clone(&scheduler.shared);
+        let first = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        shared
+            .preparation
+            .hold_in_close
+            .store(true, Ordering::Release);
+        let closing = std::thread::spawn(move || first.close());
+        assert!(crate::participant::until(|| shared
+            .preparation
+            .held_in_close
+            .load(Ordering::Acquire)));
+        let next = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        next.set_tracks_playing(true);
+        shared
+            .preparation
+            .hold_in_close
+            .store(false, Ordering::Release);
+        assert!(closing.join().is_ok());
+        assert_eq!(
+            shared.preparation.rule(),
+            Some(HelperSet::InPlay),
+            "the close forgot the tracks of the next window"
+        );
+        next.close();
+    }
+
+    /// The class of service resolved at the start is noted: the first application that changes it
+    /// renews the set of the screen of loading that follows it (amendment 76, round 2 point 5).
+    /// Fault planted before it: the class unknown until the first application, which renewed
+    /// nothing.
+    #[test]
+    fn the_class_of_service_at_the_start_is_followed() {
+        let mut config = crate::SchedulerConfig::for_tests(1, 1);
+        config.service_class = Some(ThreadClass::Standard);
+        let topology = t3dd_topology::test_support::one_level_machine(4);
+        let scheduler =
+            crate::Scheduler::start(&config, &topology).unwrap_or_else(|error| panic!("{error}"));
+        let set = &scheduler.shared.preparation.sets[HelperSet::LoadingScreen.rank()];
+        let before = set.generation();
+        config.service_class = Some(ThreadClass::Economy);
+        let _ = scheduler.apply(&config, &topology);
+        assert_eq!(set.generation(), before + 1, "the set was not renewed");
+    }
+
+    /// Creations already in flight at the first opening: the sampler is armed at once, their
+    /// burst measured (amendment 76, round 2 point 6). Fault planted before it: armed only at a
+    /// later passage from none to one.
+    #[test]
+    fn a_window_opened_on_creations_in_flight_samples_them() {
+        let scheduler = started(InPlayMode::Off);
+        let shared = &scheduler.shared;
+        shared
+            .preparation
+            .memory
+            .measure_in_tests
+            .store(true, Ordering::Release);
+        shared.preparation.in_flight.store(1, Ordering::SeqCst);
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let armed =
+            t3dd_base::sync::MutexThroughPoison::locked(&shared.preparation.sampler).is_some();
+        shared.preparation.in_flight.store(0, Ordering::SeqCst);
+        window.close();
+        assert!(armed, "the sampler was not armed");
+    }
+
+    /// A helper of a set renewed that leaves before it made anything makes the new set born, as
+    /// one that leaves by its ordinary way (amendment 76, round 2 point 4). Fault planted before
+    /// it: the early way left the set unborn.
+    #[test]
+    fn a_helper_leaving_early_makes_the_set_again() {
+        let scheduler = started(InPlayMode::Off);
+        let shared = &scheduler.shared;
+        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
+        // Held at their birth, before they look whether they leave; renewed meanwhile: each
+        // leaves by the early way.
+        shared
+            .preparation
+            .hold_at_birth
+            .store(true, Ordering::Release);
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let born = set.births();
+        set.renew();
+        shared
+            .preparation
+            .hold_at_birth
+            .store(false, Ordering::Release);
+        assert!(
+            crate::participant::until(|| set.births() >= born + 3 && set.alive() == 3),
+            "the set was not born again"
+        );
         window.close();
     }
 

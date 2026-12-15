@@ -1563,14 +1563,127 @@ fn wake_protocol_targeted_an_end_of_creation_without_its_look_is_found() {
     preparation_shelf_scenario(false);
 }
 
-/// A take of the shelf of preparation that held the one place of the bound for a step another
-/// took meanwhile gives the place back (`give_place_back`): the same order as the end of a
-/// creation — the count, a barrier, the look —, so a helper that read the bound full and sleeps is
-/// woken for the step left (amendment 76 point 6 (b)).
+/// A take that fails (`give_place_back`): a taker held the one place of the bound for a step
+/// another took meanwhile, while a step is posted and a helper falls asleep on the bound full. The
+/// post pushes, passes a barrier and wakes the helper only when the bound admits; the failed take
+/// gives its place back, passes a barrier and wakes the helper when the shelf holds a step
+/// (amendment 76 point 6 (b)). Three threads cross: the step posted is taken.
+struct FailedTake {
+    shelf: AtomicU32,
+    in_flight: AtomicU32,
+    asleep: AtomicBool,
+    stands: AtomicU32,
+    release: AtomicBool,
+    thread: OnceLock<Thread>,
+    /// The give-back looks at the shelf (fault planted: off).
+    give_looks: bool,
+}
+
+impl FailedTake {
+    fn wake(&self) {
+        if self
+            .asleep
+            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            && let Some(thread) = self.thread.get()
+        {
+            thread.unpark();
+        }
+    }
+
+    fn admits(&self) -> bool {
+        crate::preparation::admits_by(self.in_flight.load(Ordering::SeqCst), ADMITTED)
+    }
+
+    /// The post of a step (`notify_shelf`, `wake_for_shelf`).
+    fn post(&self) {
+        self.shelf.fetch_add(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.admits() {
+            self.wake();
+        }
+    }
+
+    /// The take that found nothing gives its place back (`give_place_back`).
+    fn give_back(&self) {
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.give_looks && self.shelf.load(Ordering::SeqCst) > 0 {
+            self.wake();
+        }
+    }
+
+    /// One sleep of the helper, as its loop sleeps; it ends when the main thread lets it.
+    fn sleep_once(&self) {
+        self.asleep.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.shelf.load(Ordering::SeqCst) > 0 && self.admits() {
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        } else {
+            self.stands.store(PARKED, Ordering::SeqCst);
+            thread::park();
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        }
+        while !self.release.load(Ordering::SeqCst) {
+            thread::park();
+        }
+    }
+}
+
+/// The scenario of the failed take; `give_looks` off reconstructs a give-back that never looks.
+fn failed_take_scenario(give_looks: bool) {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
+        let world = Arc::new(FailedTake {
+            shelf: AtomicU32::new(0),
+            in_flight: AtomicU32::new(ADMITTED),
+            asleep: AtomicBool::new(false),
+            stands: AtomicU32::new(LOOKING),
+            release: AtomicBool::new(false),
+            thread: OnceLock::new(),
+            give_looks,
+        });
+        let sleeper = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.sleep_once())
+        };
+        assert!(world.thread.set(sleeper.thread().clone()).is_ok());
+        let poster = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.post())
+        };
+        world.give_back();
+        assert!(poster.join().is_ok());
+        while world.stands.load(Ordering::SeqCst) == LOOKING {
+            thread::yield_now();
+        }
+        let lost =
+            world.stands.load(Ordering::SeqCst) == PARKED && world.asleep.load(Ordering::SeqCst);
+        world.release.store(true, Ordering::SeqCst);
+        if let Some(thread) = world.thread.get() {
+            thread.unpark();
+        }
+        assert!(sleeper.join().is_ok());
+        assert!(
+            !lost,
+            "a step of preparation was left to nobody once a failed take gave its place back"
+        );
+    });
+}
+
+/// A take that fails gives its place back and the step posted meanwhile is taken
+/// (`preparation_wakes_after_a_take_that_fails`).
 #[test]
 fn preparation_wakes_after_a_take_that_fails() {
-    // The place given back by the failed take is the place of the scenario: the same protocol.
-    preparation_shelf_scenario(true);
+    failed_take_scenario(true);
+}
+
+/// Fault planted: a give-back that never looks at the shelf.
+#[test]
+#[should_panic(
+    expected = "a step of preparation was left to nobody once a failed take gave its place back"
+)]
+fn wake_protocol_targeted_a_failed_take_without_its_look_is_found() {
+    failed_take_scenario(false);
 }
 
 /// The helpers allowed fall to zero while a step waits that a helper was woken for: a worker of

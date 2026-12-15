@@ -1638,6 +1638,9 @@ impl Scheduler {
         // The start is the first application: numbered before its classes are written.
         let application = shared.begin_application();
         tune(&shared.tunables, config, &resolved, application);
+        // The class of service the set of the screen of loading follows, as resolved at the
+        // start: the first application that changes it renews that set (amendment 76).
+        crate::preparation::note_service_class(&shared);
         refresh_budgets(&shared);
         shared.throttle.refresh_factor(&shared);
         let scheduler = Scheduler {

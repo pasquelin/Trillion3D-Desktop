@@ -710,6 +710,10 @@ impl PipelineShared {
             },
             blocking: false,
             indivisible: true,
+            // A creation is a step of preparation: during a window of preparation, the helpers
+            // of preparation take it besides the workers of service (`ordonnanceur.md`
+            // amendment 72 point 4 (a), `gpu.md` amendment 69 line 1).
+            preparation: true,
         }
     }
 
@@ -908,6 +912,8 @@ impl PipelineShared {
             priority: JobPriority::Normal,
             blocking: true,
             indivisible: true,
+            // The writing of the cache waits on the disk: no step of preparation.
+            preparation: false,
         };
         if let Poster::Module(opener) = &*self.poster() {
             let posted = opener.spawn_background(

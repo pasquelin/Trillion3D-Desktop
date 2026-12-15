@@ -823,7 +823,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         let Err(payload) = turned else {
             break;
         };
-        if let Err(payload) = frontier.caught(shared, place, family, start.role(), payload) {
+        if let Err(payload) = frontier.caught(shared, place, Some(family), start.role(), payload) {
             // Not taken up: it leaves by its own way, its count of search, its role of keeper and
             // its place given back — the stop no longer waits for it —, then the panic goes on.
             // Its cache is said clean, and the retirement posted, as on its ordinary way out: the
@@ -1037,7 +1037,7 @@ impl Frontier {
         &mut self,
         shared: &Shared,
         place: usize,
-        family: Family,
+        family: Option<Family>,
         role: &str,
         payload: Box<dyn core::any::Any + Send>,
     ) -> Result<(), Box<dyn core::any::Any + Send>> {

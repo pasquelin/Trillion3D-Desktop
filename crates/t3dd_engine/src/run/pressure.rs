@@ -126,6 +126,18 @@ pub(crate) struct PressureOut {
     /// The window of preparation node S3 asks: `CLOSED`, or the byte of its kind plus one. One
     /// atomic word, the one thing node S3 writes; the task of service follows it.
     preparation_wanted: AtomicU8,
+    /// A synchronisation of the window of preparation is due: set by each ask, lowered when its
+    /// task is posted.
+    sync_due: AtomicBool,
+    /// Tests only: every post of the synchronisation refused, as by a full reserve.
+    #[cfg(test)]
+    refuse_posts: AtomicBool,
+    /// Tests only: a synchronisation holds before the lock while this is set, `held_before_lock`
+    /// saying it holds.
+    #[cfg(test)]
+    hold_before_lock: AtomicBool,
+    #[cfg(test)]
+    held_before_lock: AtomicBool,
 }
 
 impl PressureOut {
@@ -152,21 +164,49 @@ impl PressureOut {
     pub(crate) fn ask_preparation(&self, kind: Option<WindowKind>, scheduler: &Scheduler) {
         let wanted = kind.map_or(CLOSED, |kind| kind.byte() + 1);
         self.preparation_wanted.store(wanted, Ordering::Release);
-        let _posted =
-            scheduler.spawn_fixed(&SYNC_PREPARATION, TaskPayload::default(), Band::Service);
+        self.sync_due.store(true, Ordering::Release);
+        self.post_sync(scheduler);
+    }
+
+    /// Posts the task of service that synchronises the window of preparation, while one is due:
+    /// refused — the reserve full —, the synchronisation stays due, posted again at the next ask
+    /// or the next `PressureTimer::follow`, whatever the reading of the pressure does (amendment
+    /// 76, round 2 point 2). Lock-free.
+    fn post_sync(&self, scheduler: &Scheduler) {
+        if !self.sync_due.load(Ordering::Acquire) {
+            return;
+        }
+        #[cfg(test)]
+        if self.refuse_posts.load(Ordering::Acquire) {
+            return;
+        }
+        if scheduler
+            .spawn_fixed(&SYNC_PREPARATION, TaskPayload::default(), Band::Service)
+            .is_ok()
+        {
+            self.sync_due.store(false, Ordering::Release);
+        }
     }
 
     /// Brings the window of preparation to what node S3 asked last, on `scheduler`, and gives it
     /// the memory: the resident memory read first, out of the lock, and only while a window is
     /// asked. A task of service.
     fn sync_preparation(&self, scheduler: &Scheduler) {
+        // The resident memory out of the lock; what node S3 asked read under it, so that two
+        // synchronisations apply in the order they took it, and none opens after the stop
+        // (amendment 76, round 2 point 1).
+        let resident = t3dd_alloc::resident_bytes();
+        #[cfg(test)]
+        while self.hold_before_lock.load(Ordering::Acquire) {
+            self.held_before_lock.store(true, Ordering::Release);
+            std::thread::yield_now();
+        }
+        let mut held = self.preparation.locked();
         let kind = self
             .preparation_wanted
             .load(Ordering::Acquire)
             .checked_sub(1)
             .and_then(WindowKind::from_byte);
-        let resident = kind.and_then(|_| t3dd_alloc::resident_bytes());
-        let mut held = self.preparation.locked();
         if held.as_ref().map(PreparationWindow::kind) != kind {
             if let Some(window) = held.take() {
                 window.close();
@@ -243,6 +283,13 @@ impl PressureTimer {
             wake,
             preparation: Mutex::new(None),
             preparation_wanted: AtomicU8::new(CLOSED),
+            sync_due: AtomicBool::new(false),
+            #[cfg(test)]
+            refuse_posts: AtomicBool::new(false),
+            #[cfg(test)]
+            hold_before_lock: AtomicBool::new(false),
+            #[cfg(test)]
+            held_before_lock: AtomicBool::new(false),
         });
         *READER.locked() = Some(PressureReader {
             watcher,
@@ -267,6 +314,9 @@ impl PressureTimer {
     /// the timer of the old ones disarmed, a new one armed with their interval. Nothing when no
     /// value changed: one atomic word.
     pub(crate) fn follow(&mut self, first: bool) {
+        // A synchronisation of the window of preparation refused before: posted again here,
+        // lock-free, whatever the reading of the pressure does (amendment 76, round 2 point 2).
+        self.out.post_sync(&self.scheduler);
         if !first && !self.out.values_new.swap(false, Ordering::AcqRel) {
             return;
         }
@@ -356,16 +406,20 @@ fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
         out.facts_waiting.store(true, Ordering::Release);
         out.wake.wake();
     }
-    // The window of preparation follows the window of loading, and reads the memory at each
-    // reading: the resident memory moves with the creations, whatever the pressure does.
-    if let Some(scheduler) = reader.scheduler.upgrade() {
-        out.sync_preparation(&scheduler);
-    }
     if let (Some(next), Some((timer, period))) = (poll.next_poll_ms, reader.timer.as_mut())
         && next != *period
         && ctx.retime_timer(*timer, NanoDuration::from_millis(u64::from(next)))
     {
         *period = next;
+    }
+    // The window of preparation follows the window of loading, and reads the memory at each
+    // reading: the resident memory moves with the creations, whatever the pressure does. Out of
+    // the cell of the reader, which an opening that makes threads never holds (amendment 76,
+    // round 2).
+    let (out, scheduler) = (Arc::clone(&reader.out), reader.scheduler.upgrade());
+    drop(cell);
+    if let Some(scheduler) = scheduler {
+        out.sync_preparation(&scheduler);
     }
 }
 
@@ -373,31 +427,33 @@ fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
 mod tests {
     use super::WholeRest;
 
-    /// Node S3 asks the window of preparation and waits for nothing: with the lock of the window
-    /// held elsewhere, its ask returns; the task of service then opens and closes it (amendment 76
-    /// point 3). Fault planted before it: the relay opened the window under that lock, on node S3.
-    #[test]
-    fn node_s3_asks_the_window_of_preparation_without_waiting() {
-        use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
-        use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
 
-        use t3dd_base::sync::MutexThroughPoison;
-        use t3dd_collections::BoundedQueue;
-        use t3dd_frame::conductor::WakeHandle;
-        use t3dd_tasks::WindowKind;
-        use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+    use t3dd_base::sync::MutexThroughPoison;
+    use t3dd_collections::BoundedQueue;
+    use t3dd_frame::conductor::WakeHandle;
+    use t3dd_tasks::WindowKind;
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
+    /// A scheduler of the tests on four cores, one worker of frame and one of service.
+    fn scheduler() -> Arc<t3dd_tasks::Scheduler> {
         let topology = CpuTopology::from_description(&TopologyDescription::of_levels(
             vec![LevelDescription::cores("test", 4)],
             0,
             0,
         ))
         .unwrap_or_else(|error| panic!("{error:?}"));
-        let scheduler = Arc::new(
+        Arc::new(
             t3dd_tasks::Scheduler::start(&t3dd_tasks::SchedulerConfig::for_tests(1, 1), &topology)
                 .unwrap_or_else(|error| panic!("{error}")),
-        );
-        let out = super::PressureOut {
+        )
+    }
+
+    /// What the reading shares, alone: its window of preparation asked and synchronised by hand,
+    /// never through the reader of the process, which the hosts of the other tests hold.
+    fn out() -> super::PressureOut {
+        super::PressureOut {
             values: BoundedQueue::new(std::num::NonZeroUsize::MIN),
             armed: BoundedQueue::new(std::num::NonZeroUsize::MIN),
             values_new: AtomicBool::new(false),
@@ -410,7 +466,20 @@ mod tests {
             wake: WakeHandle::of_current_thread(),
             preparation: Mutex::new(None),
             preparation_wanted: AtomicU8::new(super::CLOSED),
-        };
+            sync_due: AtomicBool::new(false),
+            refuse_posts: AtomicBool::new(false),
+            hold_before_lock: AtomicBool::new(false),
+            held_before_lock: AtomicBool::new(false),
+        }
+    }
+
+    /// Node S3 asks the window of preparation and waits for nothing: with the lock of the window
+    /// held elsewhere, its ask returns; the task of service then opens and closes it (amendment 76
+    /// point 3). Fault planted before it: the relay opened the window under that lock, on node S3.
+    #[test]
+    fn node_s3_asks_the_window_of_preparation_without_waiting() {
+        let scheduler = scheduler();
+        let out = out();
         let held = out.preparation.locked();
         out.ask_preparation(Some(WindowKind::LoadingScreen), &scheduler);
         drop(held);
@@ -423,6 +492,52 @@ mod tests {
         out.ask_preparation(None, &scheduler);
         out.sync_preparation(&scheduler);
         assert_eq!(scheduler.preparation_width(), 1, "closed");
+    }
+
+    /// A synchronisation that started before the stop, held before the lock, finds the stop's
+    /// close there and opens nothing after it (amendment 76, round 2 point 1). Fault planted
+    /// before it: what node S3 asked was read before the lock, and the window opened after the
+    /// stop.
+    #[test]
+    fn a_synchronisation_never_opens_after_the_stop() {
+        let scheduler = scheduler();
+        let out = Arc::new(out());
+        out.preparation_wanted
+            .store(WindowKind::LoadingScreen.byte() + 1, Ordering::Release);
+        out.hold_before_lock.store(true, Ordering::Release);
+        let late = {
+            let (out, scheduler) = (Arc::clone(&out), Arc::clone(&scheduler));
+            std::thread::spawn(move || out.sync_preparation(&scheduler))
+        };
+        while !out.held_before_lock.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        out.close_preparation();
+        out.hold_before_lock.store(false, Ordering::Release);
+        assert!(late.join().is_ok());
+        assert_eq!(
+            scheduler.preparation_width(),
+            1,
+            "a window opened after the stop"
+        );
+    }
+
+    /// A post of the synchronisation refused — the reserve full — stays due, and is posted again
+    /// at the next turn of `follow` (amendment 76, round 2 point 2). Fault planted before it: the
+    /// refusal was forgotten, left to a reading of the pressure that may be off.
+    #[test]
+    fn a_refused_synchronisation_stays_due() {
+        let scheduler = scheduler();
+        let out = out();
+        out.refuse_posts.store(true, Ordering::Release);
+        out.ask_preparation(Some(WindowKind::LoadingScreen), &scheduler);
+        assert!(
+            out.sync_due.load(Ordering::Acquire),
+            "the refusal was forgotten"
+        );
+        out.refuse_posts.store(false, Ordering::Release);
+        out.post_sync(&scheduler);
+        assert!(!out.sync_due.load(Ordering::Acquire));
     }
 
     /// The reading backs off only after a whole rest: an odd count unchanged since the reading

@@ -53,7 +53,23 @@ struct Inner {
     blames: u64,
 }
 
+/// Fixed (structure): the turns `configure` waits for a report that holds the guard.
+const CONFIGURE_TRIES: u32 = 64;
+
 impl Inner {
+    /// Every trend made again at `length`, empty, and the scratch of their p95 with its room:
+    /// off the image (`Guard::configure`).
+    fn remake_trends(&mut self, length: usize) {
+        for trend in self.trends.iter_mut().filter(|trend| trend.is_some()) {
+            *trend = Some(Trend {
+                samples: vec![0; length].into_boxed_slice(),
+                next: 0,
+                filled: 0,
+            });
+        }
+        self.scratch.reserve(length);
+    }
+
     /// Back to what a guard knows before its first report, its trends kept.
     fn forget(&mut self) {
         self.fail = None;
@@ -78,8 +94,15 @@ pub(crate) struct Guard {
     fail_factor: AtomicU32,
     climb_images: AtomicU32,
     climb: AtomicU32,
-    /// A reset asked while a report held the guard: the next report forgets first.
+    /// A reset asked while a report held the guard: the next report forgets first, and a report
+    /// that holds it now writes nothing but zero (amendment 76, round 2 point 3).
     reset_asked: AtomicBool,
+    /// The number of the window the guard learns for: a report of another writes nothing.
+    window: AtomicU64,
+    /// Tests only: a reset made from inside the next report, just before it writes, as a reset
+    /// from another thread while the report holds the guard.
+    #[cfg(test)]
+    reset_inside_report: AtomicBool,
     inner: AtomicRefCell<Inner>,
 }
 
@@ -111,6 +134,9 @@ impl Guard {
             climb_images: AtomicU32::new(1),
             climb: AtomicU32::new(0),
             reset_asked: AtomicBool::new(false),
+            window: AtomicU64::new(0),
+            #[cfg(test)]
+            reset_inside_report: AtomicBool::new(false),
             inner: AtomicRefCell::new(Inner {
                 // One place per stage, empty: a trend is made at the first report of its stage.
                 trends: (0..GuardStage::COUNT).map(|_| None).collect(),
@@ -135,18 +161,34 @@ impl Guard {
         self.climb_images
             .store(config.climb_images.max(1), Ordering::Relaxed);
         self.climb.store(config.climb_permille, Ordering::Relaxed);
-        // A new length of trend: each trend is made again at its next report, at the length in
-        // use then (`judge`), whatever report holds the guard now.
-        self.baseline
-            .store(config.baseline_images.max(1), Ordering::Release);
+        // A new length of trend: the trends are made again here, off the image, at that length
+        // (amendment 76, round 2). A report that holds the guard for a few comparisons is waited
+        // for a few turns; past them, its next report makes them at the length in use (`judge`).
+        let baseline = config.baseline_images.max(1);
+        if self.baseline.swap(baseline, Ordering::AcqRel) != baseline {
+            for _ in 0..CONFIGURE_TRIES {
+                if let Ok(mut inner) = self.inner.try_borrow_mut() {
+                    inner.remake_trends(usize::try_from(baseline).unwrap_or(1));
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+        }
+    }
+
+    /// A new window, numbered `window`: back to zero, and what a report of an older one would
+    /// write is refused (amendment 76 point 8).
+    pub(crate) fn reset_for(&self, window: u64) {
+        self.window.store(window, Ordering::SeqCst);
+        self.reset();
     }
 
     /// Back to zero: no helper allowed, nothing learned of a level — the last value of the window
     /// fell, or the mode of play changed (amendment 76 point 8 (b)). A report that holds the guard
     /// meanwhile leaves the forgetting to the next one.
     pub(crate) fn reset(&self) {
-        self.reset_asked.store(true, Ordering::Release);
-        self.allows.store(0, Ordering::Release);
+        self.reset_asked.store(true, Ordering::SeqCst);
+        self.allows.store(0, Ordering::SeqCst);
         if let Ok(mut inner) = self.inner.try_borrow_mut()
             && self.reset_asked.swap(false, Ordering::AcqRel)
         {
@@ -214,10 +256,18 @@ struct Report {
     ceiling: u32,
     /// A creation of a helper is in flight.
     helpers_in_flight: bool,
+    /// The number of the window it reports for.
+    window: u64,
 }
 
 /// A report of the conductor (`PreparationWindow::report_stage`).
-pub(super) fn report(shared: &Shared, stage: GuardStage, work: NanoDuration, period: NanoDuration) {
+pub(super) fn report(
+    shared: &Shared,
+    window: u64,
+    stage: GuardStage,
+    work: NanoDuration,
+    period: NanoDuration,
+) {
     let state = &shared.preparation;
     let guard = &state.guard;
     let word = (u64::from(micros(work)) << 32) | u64::from(micros(period));
@@ -240,11 +290,32 @@ pub(super) fn report(shared: &Shared, stage: GuardStage, work: NanoDuration, per
             now: shared.clock.now(),
             ceiling,
             helpers_in_flight: state.helpers_in_flight.load(Ordering::Acquire) > 0,
+            window,
         },
     );
     if changed {
         super::refresh(shared);
     }
+}
+
+/// Writes what the guard allows after a report of the window `window`: then, a reset asked
+/// meanwhile — by a thread that found the guard held — or a window changed wins, and zero is
+/// written over it (amendment 76, round 2 point 3). Whether `value` stayed.
+fn write_allows(guard: &Guard, inner: &mut Inner, window: u64, value: u32) -> bool {
+    #[cfg(test)]
+    if guard.reset_inside_report.swap(false, Ordering::AcqRel) {
+        guard.reset();
+    }
+    guard.allows.store(value, Ordering::SeqCst);
+    let reset = guard.reset_asked.swap(false, Ordering::SeqCst);
+    if reset || guard.window.load(Ordering::SeqCst) != window {
+        if reset {
+            inner.forget();
+        }
+        guard.allows.store(0, Ordering::SeqCst);
+        return false;
+    }
+    true
 }
 
 /// Judges one report: whether what the guard allows changed.
@@ -255,6 +326,10 @@ fn judge(guard: &Guard, report: Report) -> bool {
     let inner = &mut *inner;
     if guard.reset_asked.swap(false, Ordering::AcqRel) {
         inner.forget();
+    }
+    // A report of a window closed since writes nothing.
+    if guard.window.load(Ordering::SeqCst) != report.window {
+        return false;
     }
     let held = guard.allows();
     let slack = NanoDuration(guard.slack_ns.load(Ordering::Relaxed));
@@ -311,7 +386,7 @@ fn judge(guard: &Guard, report: Report) -> bool {
             inner.last_blame = Some(report.now);
             inner.fail_raised = None;
             inner.blames += 1;
-            guard.allows.store(0, Ordering::Release);
+            let _ = write_allows(guard, inner, report.window, 0);
             return true;
         }
     }
@@ -362,7 +437,7 @@ fn judge(guard: &Guard, report: Report) -> bool {
     if target == held {
         return false;
     }
-    guard.allows.store(target, Ordering::Release);
+    write_allows(guard, inner, report.window, target);
     true
 }
 
@@ -402,6 +477,7 @@ mod tests {
             now: Nanos(at_ms * MS),
             ceiling: 16,
             helpers_in_flight: false,
+            window: 0,
         }
     }
 
@@ -582,6 +658,49 @@ mod tests {
         assert_eq!(status.allows, 0);
         assert_eq!(status.fail, None);
         assert_eq!(status.calm, 0);
+    }
+
+    /// A reset from another thread while a report holds the guard wins over what the report
+    /// writes (amendment 76, round 2 point 3). Fault planted before it: the report wrote its
+    /// level over the reset.
+    #[test]
+    fn a_reset_during_a_report_wins() {
+        let guard = guard();
+        let at = calm(&guard, u64::from(config().climb_images) - 1, 8, 0);
+        guard.reset_inside_report.store(true, Ordering::Release);
+        let _ = judge(&guard, report(GuardStage::Output, 8, 16, at + 16));
+        assert_eq!(guard.allows(), 0, "the report wrote over the reset");
+        assert_eq!(guard.status().fail, None);
+    }
+
+    /// A report of a window closed since writes nothing in the next one.
+    #[test]
+    fn a_report_of_another_window_writes_nothing() {
+        let guard = guard();
+        guard.reset_for(1);
+        let at = calm(&guard, u64::from(config().climb_images), 8, 0);
+        assert_eq!(
+            guard.allows(),
+            0,
+            "a report of window 0 climbed in window 1"
+        );
+        let _ = at;
+    }
+
+    /// A new length of the trends makes them again in `configure`, off the image: the next
+    /// report finds them at the new length and allocates nothing (amendment 76, round 2).
+    #[test]
+    fn a_new_baseline_remakes_the_trends_in_configure() {
+        let guard = guard();
+        let _ = calm(&guard, 4, 8, 0);
+        let mut shorter = config();
+        shorter.baseline_images = 8;
+        guard.configure(&shorter);
+        let inner = guard.inner.borrow();
+        let length = inner.trends[GuardStage::Output.index()]
+            .as_ref()
+            .map(|trend| trend.samples.len());
+        assert_eq!(length, Some(8));
     }
 
     /// A machine whose image misses from five helpers: the guard settles below without a miss

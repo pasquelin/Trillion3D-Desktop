@@ -271,8 +271,8 @@ pub(crate) struct TaskSignals {
 pub(crate) struct WorkerStack {
     /// The place of the worker.
     pub(crate) place: usize,
-    /// Its family.
-    pub(crate) family: Family,
+    /// Its family; `None` for a helper of preparation, which has none.
+    pub(crate) family: Option<Family>,
     /// The stack, its symbols not resolved.
     pub(crate) stack: Backtrace,
 }
@@ -388,7 +388,7 @@ impl TaskSignals {
     pub(crate) fn worker_panicked(
         &self,
         place: usize,
-        family: Family,
+        family: Option<Family>,
         source: PanicSource,
         message: &str,
         stops: bool,
@@ -484,11 +484,30 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
-fn panic_kind(family: Family, source: PanicSource) -> u32 {
-    let family = t3dd_base::saturated_u32(family.rank());
+fn panic_kind(family: Option<Family>, source: PanicSource) -> u32 {
+    let family = t3dd_base::saturated_u32(family_word(family));
     let origin = t3dd_base::saturated_u32(source.rank());
     (family << u16::BITS) | origin
 }
+
+/// The word of the family of a thread that panicked, as `task.worker_panicked` gives it: the rank
+/// of its family; `PREPARATION_FAMILY_WORD` for a helper of preparation (`ordonnanceur.md`
+/// amendment 72), which has none.
+pub(crate) fn family_word(family: Option<Family>) -> usize {
+    family.map_or(PREPARATION_FAMILY_WORD, Family::rank)
+}
+
+/// Fixed (format): the word of the family of a helper of preparation in `task.worker_panicked`,
+/// past the families.
+pub const PREPARATION_FAMILY_WORD: usize = Family::COUNT;
+
+/// The name of the family of a thread that panicked: its family's, or `preparation`.
+pub(crate) fn family_name(family: Option<Family>) -> &'static str {
+    family.map_or(PREPARATION_FAMILY_NAME, Family::name)
+}
+
+/// Fixed (format): the name of the family of a helper of preparation, in the journal.
+const PREPARATION_FAMILY_NAME: &str = "preparation";
 
 /// The family and the origin `panic_kind` put in `kind`.
 pub(crate) fn panic_kind_parts(kind: u32) -> (u32, u32) {
@@ -2386,7 +2405,7 @@ mod tests {
         let signals = TaskSignals::new(&SchedulerConfig::default(), PLACES);
         let kept = |stack| WorkerStack {
             place: 1,
-            family: Family::Frame,
+            family: Some(Family::Frame),
             stack,
         };
         signals.keep_worker_stack(kept(Backtrace::disabled()));

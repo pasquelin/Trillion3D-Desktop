@@ -95,6 +95,9 @@ pub(crate) struct MemoryBound {
     /// Tests only: the resets of the high water mark asked, by this bound alone.
     #[cfg(test)]
     pub(crate) resets: AtomicU32,
+    /// Tests only: the sampler armed whatever the system.
+    #[cfg(test)]
+    pub(crate) measure_in_tests: AtomicBool,
 }
 
 impl MemoryBound {
@@ -120,6 +123,8 @@ impl MemoryBound {
             }),
             #[cfg(test)]
             resets: AtomicU32::new(0),
+            #[cfg(test)]
+            measure_in_tests: AtomicBool::new(false),
         }
     }
 
@@ -195,10 +200,27 @@ static SAMPLE: TaskKind = TaskKind {
 /// not under the systems of Apple, whose compilation runs in a service of the system.
 const MEASURES_HERE: bool = !cfg!(target_vendor = "apple");
 
+/// Whether a creation is measured here: `MEASURES_HERE`, or, in a test, where the test asks it —
+/// a system of Apple tries the sampler too.
+fn measures_here(shared: &Shared) -> bool {
+    #[cfg(test)]
+    if shared
+        .preparation
+        .memory
+        .measure_in_tests
+        .load(Ordering::Acquire)
+    {
+        return true;
+    }
+    #[cfg(not(test))]
+    let _ = shared;
+    MEASURES_HERE
+}
+
 /// Makes the places of the samples at the opening of a window, where a creation is measured here:
 /// off the frame, never per sample.
 pub(super) fn prepare_samples(shared: &Shared) {
-    if !MEASURES_HERE {
+    if !measures_here(shared) {
         return;
     }
     let bound = &shared.preparation.memory;
@@ -220,7 +242,7 @@ pub(super) fn prepare_samples(shared: &Shared) {
 /// so that a close or the end of a burst at the same moment never leaves a timer armed for
 /// nothing, nor arms a second one. Off the image: a take of the shelf of preparation.
 pub(super) fn burst_begins(shared: &Shared) {
-    if !MEASURES_HERE {
+    if !measures_here(shared) {
         return;
     }
     let state = &shared.preparation;

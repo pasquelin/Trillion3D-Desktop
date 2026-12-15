@@ -264,6 +264,14 @@ mod cgroup {
             Ok(threads) => threads,
             Err(refused) => return *refused,
         };
+        // Removed by the stop of a scheduler before, in this process: made again, at the same
+        // path (amendment 76, round 2 point 7).
+        let missing = std::path::Path::new(threads)
+            .parent()
+            .is_some_and(|sub| !sub.is_dir());
+        if missing && let Err(refused) = made() {
+            return refused;
+        }
         let tid = rustix::thread::gettid().as_raw_nonzero().get();
         if std::fs::write(threads, tid.to_string()).is_err() {
             return CgroupState::Failed;

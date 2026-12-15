@@ -22,8 +22,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use super::{HelperSet, Taker};
 use crate::atomics::Hardware;
 use crate::participant::{
-    Family, Frontier, Occupant, ParticipantIndex, Shared, WorkerThread, put_cell,
-    unpark_participant,
+    Frontier, Occupant, ParticipantIndex, Shared, WorkerThread, put_cell, unpark_participant,
 };
 use crate::queue::{Band, Shelf};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
@@ -38,6 +37,9 @@ pub(crate) struct HelperSetState {
     alive: AtomicU32,
     /// Each place claimed by a birth or held by a helper, by its index: taken by one exchange.
     claimed: Box<[AtomicBool]>,
+    /// Tests only: the helpers born since the start.
+    #[cfg(test)]
+    births: core::sync::atomic::AtomicU64,
 }
 
 impl HelperSetState {
@@ -47,12 +49,26 @@ impl HelperSetState {
             asleep: (0..places).map(|_| AtomicBool::new(false)).collect(),
             alive: AtomicU32::new(0),
             claimed: (0..places).map(|_| AtomicBool::new(false)).collect(),
+            #[cfg(test)]
+            births: core::sync::atomic::AtomicU64::new(0),
         }
     }
 
     /// The helpers born and not left.
     pub(super) fn alive(&self) -> u32 {
         self.alive.load(Ordering::Acquire)
+    }
+
+    /// Tests only: the number of its birth.
+    #[cfg(test)]
+    pub(super) fn generation(&self) -> u32 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Tests only: the helpers born since the start.
+    #[cfg(test)]
+    pub(super) fn births(&self) -> u64 {
+        self.births.load(Ordering::Acquire)
     }
 
     /// The set is to be born again: its helpers leave as they wake.
@@ -303,8 +319,8 @@ const fn helper_main_occupies(set: HelperSet) -> CoreOccupancy {
 
 /// The body of a helper: born into a stop or into a set renewed, it leaves before it makes
 /// anything; otherwise its turns run behind a frontier, as a worker's (§3.24 « 1 bis »): a panic
-/// of the code of the application — the fall of a job ended, a cancelled step — is taken up and
-/// the turns start again; any other gives everything back, then goes on.
+/// of the code of the application is taken up and the turns start again; any other gives
+/// everything back, then unwinds on, ending the thread.
 fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     let place = start.place;
     let slot = &shared.slots[place];
@@ -314,10 +330,20 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     // Its thread never waits nor is attached, as a worker's: a step it runs that asks a wait, an
     // attach or a stop from here is refused.
     let _mark = WorkerThread::mark_helper(shared, place);
+    #[cfg(test)]
+    {
+        shared.preparation.sets[start.set.rank()]
+            .births
+            .fetch_add(1, Ordering::AcqRel);
+        while shared.preparation.hold_at_birth.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
     if leaves(shared, &start) {
         // Born into a stop or a set renewed: no ring of the journal, no arena, no priority.
         let mut graphs = shared.graphs.new_cache();
         gives_back(shared, &start, &mut graphs, &mut life);
+        born_again(shared, &start);
         return;
     }
     let _ = t3dd_journal::register_current_thread();
@@ -341,8 +367,7 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
         let Err(payload) = turned else {
             break;
         };
-        if let Err(payload) = frontier.caught(shared, place, Family::Service, HELPER_ROLE, payload)
-        {
+        if let Err(payload) = frontier.caught(shared, place, None, HELPER_ROLE, payload) {
             gives_back(shared, &start, &mut stage.graphs, &mut life);
             drop(arena);
             drop(stage);
@@ -351,9 +376,14 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     }
     gives_back(shared, &start, &mut stage.graphs, &mut life);
     drop(arena);
-    // A helper of a set renewed while its rule still applies makes the new set: its place free
-    // now, the new set born in it (amendment 76 point 7).
-    if !shared.stopping.load(Ordering::Acquire) && leaves(shared, &start) {
+    born_again(shared, &start);
+}
+
+/// A helper of a set renewed while its rule still applies makes the new set as it leaves — by
+/// its ordinary way or before it made anything —: its place free now, the new set born in it
+/// (amendment 76 point 7). Not in a stop.
+fn born_again(shared: &Arc<Shared>, start: &HelperStart) {
+    if !shared.stopping.load(Ordering::Acquire) && leaves(shared, start) {
         super::born_and_refreshed(shared);
     }
 }
@@ -387,6 +417,15 @@ fn run_turns(
     loop {
         if leaves(shared, start) {
             return;
+        }
+        // Tests only: a panic of the turns themselves, out of any step, for the frontier.
+        #[cfg(test)]
+        if shared
+            .preparation
+            .panic_next_turn
+            .swap(false, Ordering::AcqRel)
+        {
+            panic!("a test panics in the turns of a helper of preparation");
         }
         let word = slot.state.departure.load(Ordering::Acquire);
         if crate::participant::priming_asked(word) {
