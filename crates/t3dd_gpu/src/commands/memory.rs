@@ -78,7 +78,7 @@ pub enum ResourceSort {
 
 // Every sort, in the order the list walks them, a cursor holding the rank of the one it
 // stopped in.
-t3dd_base::define_choice_table!(pub(crate) ResourceSort { Buffer, Texture, Heap });
+t3dd_base::define_choice_table!(pub(crate) ResourceSort { Buffer, Texture, Heap } wide);
 
 impl ResourceSort {
     /// The text form.
@@ -272,7 +272,7 @@ impl GpuDevice {
             if out.len() == limit
                 && let Some(at) = self.slot_from(walked, index, account)
             {
-                return Some((walked.rank() as u64) << CURSOR_SORT_SHIFT | u64::from(at));
+                return Some(walked.wide_word() << CURSOR_SORT_SHIFT | u64::from(at));
             }
             index = 0;
         }
@@ -527,7 +527,7 @@ impl MemoryGroup {
     /// keys of two groupings are never compared.
     fn key(&self) -> u64 {
         match self {
-            Self::Kind(kind, _) => kind.rank() as u64,
+            Self::Kind(kind, _) => kind.wide_word(),
             Self::Account(account, _) => u64::from(account.raw()),
             Self::Heap(heap, _) => {
                 let raw = heap.raw();

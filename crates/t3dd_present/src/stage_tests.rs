@@ -2203,7 +2203,7 @@ fn the_mode_follows_the_setting_and_is_said() {
         t3dd_settings::SettingType::to_value(&crate::settings::ModeChoice::Fifo),
     );
     // Waited for by the event the test reads, said after the mode is set on the surface.
-    let fifo = crate::settings::ModeChoice::Fifo.rank() as u64;
+    let fifo = u64::from(crate::settings::ModeChoice::Fifo.byte());
     let mut heard = Vec::new();
     assert!(
         bench.until(|bench| {
