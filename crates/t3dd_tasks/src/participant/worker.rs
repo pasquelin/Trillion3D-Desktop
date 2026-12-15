@@ -1439,11 +1439,10 @@ fn run_waited_turns(
         }
         if let Some(found) = found {
             let pooled = found.task.pool_slot().is_some();
-            // `SeqCst`: the count a helper reads before the shelf of the steps of preparation a
-            // person waits for (`preparation::helper_shelves`).
-            shared.waited_running.fetch_add(1, Ordering::SeqCst);
-            run_found(shared, place, arena, stage, found);
-            shared.waited_running.fetch_sub(1, Ordering::SeqCst);
+            {
+                let _running = WaitedRunning::enter(shared);
+                run_found(shared, place, arena, stage, found);
+            }
             if pooled {
                 shared.jobs.waited_task_ran();
             }
@@ -3607,6 +3606,27 @@ pub(super) mod tests {
 /// within the cap of the blocking tasks and their budget; nobody is woken for nothing, and no
 /// step is ever left. Every wait is bounded by `test_waits::until`, never by a duration of the
 /// clock.
+
+/// A waited worker counted running a step (`Shared::waited_running`) while it lives: the count
+/// is lowered by its drop, so that a panic taken up at the bound of the worker never leaves it
+/// raised — the helpers of preparation would then take the steps a person waits for at the lowest
+/// priority (ordonnanceur amendment 76, round 5 point 1).
+struct WaitedRunning<'a>(&'a core::sync::atomic::AtomicU32);
+
+impl<'a> WaitedRunning<'a> {
+    /// Counts the waited worker running. `SeqCst`: the count a helper reads before the shelf of
+    /// the steps of preparation a person waits for (`preparation::helper_shelves`).
+    fn enter(shared: &'a Shared) -> Self {
+        shared.waited_running.fetch_add(1, Ordering::SeqCst);
+        Self(&shared.waited_running)
+    }
+}
+
+impl Drop for WaitedRunning<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 #[cfg(test)]
 mod waited_tests {
     use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -4112,6 +4132,38 @@ mod waited_tests {
         assert_eq!(roles(&log, "test.apply"), ["waited"; 2]);
         // A task of the reserve is counted once its body returned: the count itself is awaited.
         assert!(until(|| scheduler.status().jobs.waited_tasks_run == 4));
+        Ok(())
+    }
+
+    /// A waited task that panics, taken up at the bound of the waited worker, leaves no waited
+    /// worker counted running: the helpers of preparation still leave the steps a person waits
+    /// for to it (ordonnanceur amendment 76, round 5 point 1). Fault planted: the count raised
+    /// before the run and lowered after it, the panic skipping the lowering for good.
+    #[test]
+    fn a_waited_task_that_panics_leaves_no_waited_worker_running() -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
+        let waited = TaskTraits {
+            waited: true,
+            ..TaskTraits::default()
+        };
+        scheduler.spawn_boxed(
+            Band::Service,
+            waited,
+            Box::new(|_| panic!("a waited task of the test panics")),
+        )?;
+        assert!(
+            until(|| scheduler.status().worker_panics_application == 1),
+            "the waited task never panicked"
+        );
+        assert!(
+            waited_free_reaches(&scheduler, 1),
+            "the waited worker was not taken up"
+        );
+        assert_eq!(
+            scheduler.shared.waited_running.load(Ordering::SeqCst),
+            0,
+            "a waited worker left counted running after a panic"
+        );
         Ok(())
     }
 
