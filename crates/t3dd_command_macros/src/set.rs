@@ -17,7 +17,7 @@
 //! own names.
 
 use proc_macro2::{Span, TokenStream, TokenTree};
-use quote::{format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
@@ -1947,7 +1947,13 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         let name = &command.name;
         let args_ty = &command.params.args;
         let result_ty = &command.params.result;
-        let vis = &command.vis;
+        // The visibility of the marker: the set's when it gathers its markers, else the
+        // function's.
+        let vis = if set.markers.is_some() {
+            quote!(pub)
+        } else {
+            command.vis.to_token_stream()
+        };
         let doc = format!(
             "The command `{}`: {}",
             command.text, command.description.summary
@@ -2112,6 +2118,15 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                 .to_owned(),
         ),
     };
+    if set.markers.is_some() && !markers.is_empty() {
+        written.extend(quote! {
+            /// The marker of each command of the set, public: its name (`NAME`) and its
+            /// reference (`REF`), which the crate re-exports once (`pub use …::markers::*`).
+            pub mod markers {
+                pub use super::{#(#markers),*};
+            }
+        });
+    }
     let set_static = format_ident!("{SET_STATIC}");
     written.extend(quote! {
         #[doc = #set_doc]

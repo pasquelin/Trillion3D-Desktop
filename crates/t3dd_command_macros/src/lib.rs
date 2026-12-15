@@ -48,6 +48,11 @@
 //! declares it, `module = crate::MODULE_NAME`, so that a module whose name is declared writes
 //! it once.
 //!
+//! `#[command_set(…, markers)]` makes the marker of each command public, whatever the
+//! visibility of its function, and gathers them in a module `markers` of the set: a crate whose
+//! commands are named by other crates or by its tests re-exports them once,
+//! `pub use set::markers::*;`, its functions staying private to the set.
+//!
 //! # What it writes
 //!
 //! | Item | What it is |

@@ -2515,3 +2515,27 @@ fn a_switch_names_its_module_and_an_end_its_topics() -> Result<(), String> {
     holds(&refusal, "an end by an event says its topic")?;
     Ok(())
 }
+
+#[test]
+fn a_set_that_gathers_its_markers_makes_them_public_and_its_functions_stay() -> Result<(), String> {
+    let attribute = quote!(
+        name = "demo.sim.step",
+        effect = control,
+        example(args = "{}")
+    );
+    let code = written(
+        quote!(module = "demo", markers),
+        one_command(attribute.clone(), control_step()),
+    )?;
+    holds(&code, "pub enum StepCommand { }")?;
+    holds(
+        &code,
+        "pub mod markers { pub use super :: { StepCommand } ; }",
+    )?;
+    holds(&code, "fn step (args : & StepArgs")?;
+    lacks(&code, "pub fn step (")?;
+    // Without the key, the marker keeps the visibility of its function, and no module is written.
+    let code = written(module(), one_command(attribute, control_step()))?;
+    lacks(&code, "pub enum StepCommand")?;
+    lacks(&code, "mod markers")
+}

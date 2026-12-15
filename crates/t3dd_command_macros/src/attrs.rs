@@ -220,13 +220,17 @@ const TOPIC_FORM: &str = "a topic takes `name = \"<domain>.<event>\"` or `name =
 
 /// The refusal of a key a set does not take.
 const SET_FORM: &str = "a set takes `module = \"<name>\"` or `module = <path of its ModuleName>`, \
-                        or nothing for the foundation and the tool";
+                        or nothing for the foundation and the tool, and `markers` to make the \
+                        marker of each command public, gathered in its module `markers`";
 
 /// What the attributes of a set say.
 #[derive(Default)]
 pub(crate) struct SetAttrs {
     /// The module whose commands these are; none for the foundation and the tool.
     pub(crate) module: Option<NameAttr>,
+    /// `markers`: the marker of each command public whatever the visibility of its function,
+    /// and gathered in a module `markers` of the set, which a crate re-exports once.
+    pub(crate) markers: Option<Span>,
 }
 
 /// What the attribute of a command says.
@@ -460,6 +464,8 @@ impl SetAttrs {
             if meta.path.is_ident("module") {
                 let module = name_value(&meta, MODULE_FORM)?;
                 set_once(&mut read.module, module, &meta)
+            } else if meta.path.is_ident("markers") {
+                set_once(&mut read.markers, meta.path.span(), &meta)
             } else {
                 Err(meta.error(SET_FORM))
             }
