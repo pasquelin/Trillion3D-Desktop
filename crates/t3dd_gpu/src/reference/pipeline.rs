@@ -18,9 +18,8 @@ use crate::backend::objects::NativeSlot;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::identity::DriverIdentity;
-use crate::pipeline::cache::{
-    CacheLoad, CacheRefusal, cache_file, read_cache, write_cache, written_bytes,
-};
+use crate::pipeline::cache::file::{cache_file, read_cache, write_cache, written_bytes};
+use crate::pipeline::cache::{CacheLoad, CacheRefusal};
 use crate::pipeline::desc::{PipelineDesc, SealedArtifact};
 use crate::pipeline::key::key_of;
 use crate::reference::seal::check_artifact;
@@ -33,8 +32,9 @@ const GENERATION: u32 = 1;
 /// What the pipelines of a device of the reference keep, under one lock.
 #[derive(Debug, Default)]
 struct Kept {
-    /// The number of pipelines made: the rank of the next native slot.
-    made: u32,
+    /// The bytes of each pipeline made, by the rank of its native slot: the bytes of its
+    /// artifacts, what the reference holds in place of a binary of the driver.
+    made: Vec<u64>,
     /// The keys its cache holds, each once, in order: read at the opening, from archives, and
     /// made since.
     keys: BTreeSet<ContentHash>,
@@ -87,13 +87,27 @@ impl ReferencePipelines {
         }
         // The key the layer gives too: folded by what the device sets at each draw.
         let key = key_of(desc, capabilities.profile().limits.dynamic_states);
+        let bytes = desc
+            .kind
+            .stages()
+            .map(|stage| u64::try_from(stage.artifact.bytes.len()).unwrap_or(u64::MAX))
+            .fold(0, u64::saturating_add);
         let mut kept = self.kept();
-        let rank = kept.made;
-        kept.made = rank.checked_add(1).ok_or(GpuError::NativeRefused {
+        let rank = u32::try_from(kept.made.len()).map_err(|_| GpuError::NativeRefused {
             object: "a pipeline past the ranks of the reference",
         })?;
+        kept.made.push(bytes);
         kept.keys.insert(key.0);
         Ok(NativeSlot::new(rank, GENERATION, self.device))
+    }
+
+    /// The bytes the pipeline of `native` holds, when it is one of this device.
+    pub(super) fn bytes_of(&self, native: NativeSlot) -> Option<u64> {
+        if native.device() != self.device || native.generation() != GENERATION {
+            return None;
+        }
+        let rank = usize::try_from(native.rank()).ok()?;
+        self.kept().made.get(rank).copied()
     }
 
     /// Takes the keys an archive sealed as an artifact holds: compared with its table first.
@@ -127,7 +141,7 @@ impl ReferencePipelines {
         let Some(folder) = &self.folder else {
             return CacheLoad::Off;
         };
-        let Ok(max_bytes) = settings.read_limit(written_bytes(folder, identity)) else {
+        let Ok(max_bytes) = settings.read_limit() else {
             // Checked at the opening of the device, which refuses it first.
             return CacheLoad::Refused(CacheRefusal::SettingOutOfRange);
         };
@@ -159,7 +173,7 @@ impl ReferencePipelines {
                 reason: "no folder of cache: the cache is off",
             });
         };
-        let max_bytes = settings.write_limit()?;
+        let max_bytes = settings.write_limit(written_bytes(folder, identity))?;
         let keep = settings.keep()?.get();
         let orphan_age = settings.orphan_age()?;
         // Counted and built under one hold of the lock: refused bytes are never built.

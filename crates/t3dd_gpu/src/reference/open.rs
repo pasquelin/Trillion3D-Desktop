@@ -303,6 +303,10 @@ impl DeviceBackend for ReferenceDevice {
         self.pipelines.create(desc, &self.capabilities)
     }
 
+    fn pipeline_bytes(&self, native: NativeSlot) -> Option<u64> {
+        self.pipelines.bytes_of(native)
+    }
+
     fn load_sealed_archive(&self, archive: &SealedArtifact<'_>) -> Result<(), GpuError> {
         self.pipelines.load_archive(archive, &self.capabilities)
     }

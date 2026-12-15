@@ -87,6 +87,9 @@ pub(crate) struct PipelineLine {
     pub(crate) error: String,
     /// How long its creation took on its worker, in milliseconds; absent while it runs.
     pub(crate) creation_ms: Option<f64>,
+    /// The bytes of memory its native object holds, once made; absent where the API does not say
+    /// it (Metal gives no size of a pipeline state).
+    pub(crate) bytes: Option<u64>,
     /// Whether it was asked after the end of the loading (C-3).
     pub(crate) after_load: bool,
     /// The account of memory it counts against, by its number.
@@ -121,7 +124,7 @@ pub(crate) struct PipelineStatusResult {
     pub(crate) created_after_load: u64,
     /// What reading the cache of the driver at the opening gave: `loaded`, `absent`, `off`,
     /// `unsupported`, or why it was refused (`truncated`, `oversized`, `other_form`, `foreign`,
-    /// `corrupt`, `unreadable`).
+    /// `corrupt`, `unreadable`, `setting_out_of_range`).
     #[reflect(trusted)]
     pub(crate) cache: String,
     /// The bytes of the cache read, when it was.
@@ -165,6 +168,7 @@ pub(crate) fn pipeline_page(device: &GpuDevice, args: &PipelineListArgs) -> Pipe
                 _ => String::new(),
             },
             creation_ms: entry.took.map(|took| millis(took.0)),
+            bytes: entry.bytes,
             after_load: entry.after_load,
             account: u32::from(entry.account.raw()),
         });
@@ -240,12 +244,14 @@ mod set {
     };
     use crate::commands::memory::observe_device;
 
-    /// The pipelines of the device, by pages: handle, name, sort, state, time of creation.
+    /// The pipelines of the device, by pages: handle, name, sort, state, time of creation, memory.
     ///
     /// Each pipeline in the order of its slot, of one `state` when given: its handle, its name, its
     /// sort (`render`, `mesh`, `compute`, `tile`), its state (`pending`, `ready`, `failed`, with
     /// the code of its failure), how long its creation took on its worker, whether it was asked
-    /// after the end of the loading, and its account of memory. A page holds `limit` entries,
+    /// after the end of the loading, its account of memory, and the bytes its native object holds
+    /// once made, absent where the API does not say it (Metal gives no size of a pipeline
+    /// state). A page holds `limit` entries,
     /// `gpu.memory.list_limit` when 0; `next_cursor` starts the next page, 0 at the end. Read at
     /// the call, off the frame.
     #[command(

@@ -100,6 +100,8 @@ pub(crate) struct PipelineEntry {
     pub(crate) after_load: bool,
     /// How long its creation took on its worker, once it ended.
     pub(crate) took: Option<NanoDuration>,
+    /// The bytes of memory its native object holds, when the API says it.
+    pub(crate) bytes: Option<u64>,
     /// Why it failed, once it did.
     pub(crate) error: Option<GpuError>,
 }
@@ -309,13 +311,15 @@ impl PipelineTable {
     }
 
     /// Ends the creation of `id`: its native slot `made`, or why it failed, and the time its call
-    /// of the driver took (`None` for a refusal made before any call); a slot ended twice keeps
+    /// of the driver took (`None` for a refusal made before any call) and the bytes its native
+    /// object holds, when the API says it; a slot ended twice keeps
     /// its first end.
     pub(crate) fn end(
         &self,
         id: PipelineId,
         made: Result<NativeSlot, GpuError>,
         took: Option<NanoDuration>,
+        bytes: Option<u64>,
     ) {
         let slot = widen(id.raw().index());
         let Some(word) = self.word(id) else {
@@ -328,6 +332,7 @@ impl PipelineTable {
             let mut entries = self.entries();
             if let Some(Some(entry)) = entries.get_mut(slot) {
                 entry.took = took;
+                entry.bytes = bytes;
                 entry.error = made.err();
             }
         }

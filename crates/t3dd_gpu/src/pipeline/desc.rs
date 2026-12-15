@@ -194,7 +194,7 @@ impl PipelineSort {
 
 /// Fixed (structure): the places of stage of a pipeline, the most a sort has: the tasks, the meshes
 /// and the fragments.
-const STAGE_SLOTS: usize = 3;
+pub(crate) const STAGE_SLOTS: usize = 3;
 
 impl PipelineKind<'_> {
     /// Its sort.
@@ -537,19 +537,45 @@ pub struct PipelineDesc<'p> {
     pub account: MemoryAccount,
 }
 
+/// The paths a device turned on at its opening and those it carries, read once by
+/// `GpuCapabilities::select`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(crate) struct NeedsPaths {
+    turned_on: PathSet,
+    carried: PathSet,
+}
+
 impl GpuCapabilities {
+    /// These capabilities with the paths they turned on and those they carry, walked once.
+    pub(crate) fn with_needs_paths(mut self) -> Self {
+        let turned_on = self.walk_turned_on();
+        let carried = self.walk_carried(turned_on);
+        self.needs_paths = NeedsPaths { turned_on, carried };
+        self
+    }
+
     /// The paths the device turned on at its opening: the path in use of each capability, what an
-    /// artifact of shaders may need (§3.14). A walk of the table, off the image.
+    /// artifact of shaders may need (§3.14). Read once, at the opening.
     pub fn turned_on_paths(&self) -> PathSet {
+        self.needs_paths.turned_on
+    }
+
+    /// The paths the device carries, turned on or not: every link of every capability its
+    /// profile reads in its column. Read once, at the opening.
+    pub fn carried_paths(&self) -> PathSet {
+        self.needs_paths.carried
+    }
+
+    /// The walk of the table for `turned_on_paths`.
+    fn walk_turned_on(&self) -> PathSet {
         Technique::ALL
             .iter()
             .filter_map(|technique| self.path(*technique).path())
             .fold(PathSet::EMPTY, PathSet::with)
     }
 
-    /// The paths the device carries, turned on or not: every link of every capability its
-    /// profile reads in its column. A walk of the table, off the image.
-    pub fn carried_paths(&self) -> PathSet {
+    /// The walk of the table for `carried_paths`, with the paths `turned_on`.
+    fn walk_carried(&self, turned_on: PathSet) -> PathSet {
         let profile = self.profile();
         Technique::ALL
             .iter()
@@ -563,7 +589,7 @@ impl GpuCapabilities {
                     .filter(move |(rank, _)| links.carries(*rank))
                     .map(|(_, link)| link.path)
             })
-            .chain(self.turned_on_paths().paths())
+            .chain(turned_on.paths())
             .fold(PathSet::EMPTY, PathSet::with)
     }
 
@@ -572,8 +598,8 @@ impl GpuCapabilities {
     /// next opening). Both empty: the artifact may reach the driver. What a realization compares
     /// before any native call (§3.14, P119), off the image, at the creation.
     pub fn missing_needs(&self, needs: PathSet) -> (PathSet, PathSet) {
-        let missing = needs.without(self.turned_on_paths());
-        let carried = self.carried_paths();
+        let missing = needs.without(self.needs_paths.turned_on);
+        let carried = self.needs_paths.carried;
         (missing.without(carried), missing.and(carried))
     }
 }

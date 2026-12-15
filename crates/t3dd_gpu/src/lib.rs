@@ -148,9 +148,7 @@ pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
 pub use module::{GpuModule, MODULE_NAME, RefusedWhy, say_refused_adapter};
-pub use pipeline::cache::{
-    CacheLoad, CacheRefusal, cache_file, read_cache, write_cache, written_bytes,
-};
+pub use pipeline::cache::{CacheLoad, CacheRefusal};
 pub use pipeline::desc::{
     CompareOp, ConstantValue, CullMode, DepthBias, DepthState, FieldSource, FillMode, FixedState,
     FrontFace, PieceUse, PipelineDesc, PipelineFallbacks, PipelineKind, PipelineReads,
@@ -178,9 +176,7 @@ pub use settings::memory::{
     SAMPLER_SLOTS_LOWEST,
 };
 pub use settings::metal::{GpuMetalTimesSettings, PresentedTimes};
-pub use settings::pipeline::{
-    CACHE_BYTES_GROWTH, GpuPipelineCacheSettings, GpuPipelineSettings, PipelineOptions,
-};
+pub use settings::pipeline::{GpuPipelineCacheSettings, GpuPipelineSettings, PipelineOptions};
 pub use settings::surface::{FinalCopyChoice, GpuSurfaceSettings, SurfaceOptions, WINDOW_MAX};
 pub use settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,

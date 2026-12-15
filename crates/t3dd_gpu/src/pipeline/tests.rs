@@ -19,11 +19,12 @@ use crate::backend::{BackendOptions, DeviceOptions, GpuBackend};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
-use crate::pipeline::cache::tests::fresh_folder;
-use crate::pipeline::cache::{CacheRefusal, cache_file};
+use crate::pipeline::cache::CacheRefusal;
+use crate::pipeline::cache::file::cache_file;
+use crate::pipeline::cache::file::tests::fresh_folder;
 use crate::pipeline::desc::{
-    CompareOp, CullMode, DepthState, FieldSource, PipelineSort, ReadField, ShaderStages,
-    StencilFace, StencilState, TARGET_SHAPE_COLORS, TargetBlend,
+    CompareOp, CullMode, DepthState, FieldSource, ReadField, ShaderStages, StencilFace,
+    StencilState, TARGET_SHAPE_COLORS, TargetBlend,
 };
 use crate::pipeline::key::{DynamicStates, key_of};
 use crate::reference::seal::tests::{Sealed, seal};
@@ -236,7 +237,10 @@ fn pipeline_on_the_image_path_allocates_nothing() {
     // The first command settles the chunk of the tape.
     assert_eq!(pass.set_pipeline(ready), Ok(()));
     let handles = device.handles();
+    let described = render_desc(&sealed, 1);
     let counted = allocation_counter::measure(|| {
+        // The key a description is deduplicated by: hashed in pieces, nothing allocated.
+        let _key = device.pipeline_key(&described);
         assert_eq!(pass.set_pipeline(ready), Ok(()));
         assert!(pass.set_pipeline(pending).is_err());
         assert!(matches!(
@@ -685,6 +689,100 @@ fn an_end_between_two_steps_of_take_is_never_lost() {
     );
 }
 
+/// Constat G1 of the conformity: a post refused because the works of the module are all held
+/// (`module.background_busy`), no work of creation running, leaves the creations pending; the end
+/// of a work, at node S3, posts the works again and they are made.
+#[test]
+fn a_busy_refusal_keeps_the_creations_for_the_next_end_of_a_work() {
+    let sealed = package();
+    let device = device();
+    device.refuse_posts_as_busy();
+    let ids: Vec<_> = (0..3)
+        .map(|_| device.create_pipeline(&kernel_desc(&sealed)))
+        .collect();
+    let shared = &device.pipelines.shared;
+    assert_eq!(
+        shared.running.load(Ordering::SeqCst),
+        0,
+        "the place refused given back"
+    );
+    assert!(
+        ids.iter()
+            .all(|id| device.pipeline_state(*id) == PipelineState::Pending)
+    );
+    // The works free again: the end of a work at node S3 posts them.
+    device.create_by_hand();
+    device.resume_pipeline_creation();
+    run_all(&device);
+    assert!(
+        ids.iter()
+            .all(|id| device.pipeline_state(*id) == PipelineState::Ready)
+    );
+}
+
+/// An unarmed device says why its creations are refused: opened outside the module.
+#[test]
+fn an_unarmed_device_says_why() {
+    let sealed = package();
+    let device = device();
+    device.unarm();
+    let id = device.create_pipeline(&kernel_desc(&sealed));
+    assert!(matches!(
+        device.pipeline_state(id),
+        PipelineState::Failed {
+            error: GpuError::PathBlocked { reason, .. }
+        } if reason.contains("outside the module")
+    ));
+}
+
+/// Constat M1 of the conformity: two creations of one artifact share one copy of its bytes.
+#[test]
+fn creations_of_one_artifact_share_its_bytes() {
+    let sealed = package();
+    let device = device();
+    device.create_pipeline(&kernel_desc(&sealed));
+    device.create_pipeline(&kernel_desc(&sealed));
+    let shared = &device.pipelines.shared;
+    let bytes = |creation: Option<Box<Creation>>| match creation.map(|creation| creation.kind) {
+        Some(OwnedKind::Compute { kernel, .. }) => Some(kernel.bytes),
+        _ => None,
+    };
+    let (first, second) = (bytes(shared.queue.pop()), bytes(shared.queue.pop()));
+    assert!(matches!((&first, &second), (Some(a), Some(b)) if Arc::ptr_eq(a, b)));
+    // Bytes given under the artifact but not equal are a copy apart, which the realization
+    // compares with the table.
+    let mut forged = kernel_desc(&sealed);
+    if let PipelineKind::Compute { kernel, .. } = &mut forged.kind {
+        kernel.artifact.bytes = VERTEX;
+    }
+    device.create_pipeline(&forged);
+    let third = bytes(shared.queue.pop());
+    assert!(matches!((&first, &third), (Some(a), Some(c)) if !Arc::ptr_eq(a, c)));
+    drop((first, second, third));
+    // Once no creation holds them, the bytes and their entry go.
+    device.create_pipeline(&kernel_desc(&sealed));
+    assert_eq!(shared.artifact_bytes.kept(), 1);
+    run_all(&device);
+    assert_eq!(shared.artifact_bytes.kept(), 0);
+}
+
+/// Constat M5 of the conformity: a pipeline made says the bytes its native object holds, where the
+/// API says it (the reference: the bytes of its artifacts).
+#[test]
+fn a_pipeline_made_says_its_bytes() {
+    let sealed = package();
+    let device = device();
+    let id = device.create_pipeline(&render_desc(&sealed, 1));
+    run_all(&device);
+    let bytes = device
+        .pipelines
+        .shared
+        .table
+        .read_entry(id, |entry| entry.bytes);
+    let artifacts = u64::try_from(VERTEX.len() + FRAGMENT.len()).unwrap_or(0);
+    assert_eq!(bytes, Some(Some(artifacts)));
+}
+
 /// Constat G2 of the review: a work dropped without its `Done` (cancelled before its first step)
 /// gives its place back; the last one to leave on a cancel refuses the creations still asked.
 #[test]
@@ -779,25 +877,47 @@ fn the_realization_ends_with_its_device() {
     assert_eq!(work.advance(false), BackgroundStep::Done);
 }
 
-/// Constat G4 of the review: the rule of `gpu.pipeline_cache.max_bytes` bounds the reading alone: a
-/// cache grows past twice its last writing, and is read back.
+/// The rule of `gpu.pipeline_cache.max_bytes` bounds the writing (constat M4 of the conformity,
+/// DEC-264): a cache past twice its last writing, and past the floor of a first cache, is not
+/// written, the former one kept; within its floor, a first cache of more than the least bound is
+/// written and read back.
 #[test]
-fn the_cache_grows_past_the_rule_of_its_reading() {
+fn the_cache_grows_within_twice_its_last_writing() {
     let folder = fresh_folder("grows");
     write_one(&folder, 1);
-    let device = device_with(adapter_of_driver(1), &cached_in(&folder));
+    let floor = crate::settings::pipeline::CACHE_BYTES_LOWEST;
+    let options = |first_bytes| DeviceOptions {
+        pipelines: PipelineOptions {
+            cache: crate::settings::pipeline::GpuPipelineCacheSettings {
+                first_bytes,
+                ..Default::default()
+            },
+            cache_folder: Some(folder.clone()),
+            ..PipelineOptions::default()
+        },
+        ..DeviceOptions::default()
+    };
     // Keys enough for more than the least bound of the rule, 1 MiB.
     let keys: Vec<u8> = (0_u32..40_000)
         .flat_map(|key| ContentHash::of(&key.to_le_bytes()).0)
         .collect();
     let archive = seal(&[(&keys, &[])]);
-    assert_eq!(device.load_archive(&archive.artifact(&keys, 0)), Ok(()));
-    device.create_pipeline(&render_desc(&package(), 1));
-    run_all(&device);
-    device.store_pipeline_cache_now();
-    let written = crate::pipeline::cache::written_bytes(&folder, device.identity());
-    assert!(written > crate::settings::pipeline::CACHE_BYTES_LOWEST);
-    drop(device);
+    let grown = |first_bytes| {
+        let device = device_with(adapter_of_driver(1), &options(first_bytes));
+        assert_eq!(device.load_archive(&archive.artifact(&keys, 0)), Ok(()));
+        device.create_pipeline(&render_desc(&package(), 1));
+        run_all(&device);
+        device.store_pipeline_cache_now();
+        let written = crate::pipeline::cache::file::written_bytes(&folder, device.identity());
+        drop(device);
+        written
+    };
+    let last = crate::pipeline::cache::file::written_bytes(&folder, &adapter_of_driver(1).driver);
+    // Past twice the last cache and past the floor: kept as it was.
+    assert_eq!(grown(floor), last);
+    // Within the floor of a first cache: written whole, and read back.
+    let written = grown(crate::settings::pipeline::FIRST_BYTES_DEFAULT);
+    assert!(written > floor);
     let again = device_with(adapter_of_driver(1), &cached_in(&folder));
     assert!(matches!(again.pipeline_cache_load(), CacheLoad::Loaded { bytes } if bytes == written));
     drop(again);
@@ -1080,10 +1200,6 @@ fn creation_traits_are_indivisible() {
     assert_eq!(before.priority, JobPriority::Interactive);
     device.mark_loading_done();
     assert_eq!(shared.creation_traits().priority, JobPriority::Normal);
-    assert_eq!(
-        crate::pipeline::desc::PipelineSort::Compute.as_str(),
-        PipelineSort::Compute.as_str()
-    );
 }
 
 /// Constat 1 of the second round of the review: a creation asked while every work running is in a

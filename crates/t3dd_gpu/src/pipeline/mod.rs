@@ -32,12 +32,13 @@ pub(crate) mod state;
 use core::mem;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard, TryLockError, Weak,
 };
 
 use t3dd_base::{MonotonicClock, NanoDuration};
-use t3dd_collections::{BoundedQueue, NameId};
+use t3dd_collections::{BoundedQueue, ContentHash, NameId};
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_journal::journal;
 use t3dd_module::{
@@ -54,8 +55,8 @@ use crate::module::GPU_CHANNEL;
 use crate::pipeline::cache::CacheLoad;
 use crate::pipeline::desc::{
     ConstantValue, FixedState, PieceUse, PipelineDesc, PipelineFallbacks, PipelineKind,
-    PipelineReads, SIGNATURE_BYTES, SealedArtifact, StageEntry, TARGET_SHAPE_COLORS_U32,
-    TargetShape, VerifiedPackage,
+    PipelineReads, SIGNATURE_BYTES, STAGE_SLOTS, SealedArtifact, StageEntry,
+    TARGET_SHAPE_COLORS_U32, TargetShape, VerifiedPackage,
 };
 use crate::pipeline::state::{
     EndWatchers, PipelineCountsReading, PipelineEnds, PipelineEntry, PipelineState, PipelineTable,
@@ -64,18 +65,19 @@ use crate::retire::widen;
 use crate::settings::pipeline::{GpuPipelineCacheSettings, PipelineOptions};
 use crate::settings::tape::WORD_BYTES;
 
-/// A stage of a creation, owned: its bytes copied once at the request, its package shared.
+/// A stage of a creation, owned: its bytes shared by every creation of the same artifact (one
+/// copy per artifact, `ArtifactBytes`), its package shared.
 struct OwnedStage {
-    bytes: Box<[u8]>,
+    bytes: Arc<[u8]>,
     package: VerifiedPackage,
     index: u32,
     entry: NameId,
 }
 
 impl OwnedStage {
-    fn of(stage: &StageEntry<'_>) -> Self {
+    fn of(stage: &StageEntry<'_>, bytes: &ArtifactBytes) -> Self {
         Self {
-            bytes: stage.artifact.bytes.into(),
+            bytes: bytes.shared(&stage.artifact),
             package: stage.artifact.package.share(),
             index: stage.artifact.index,
             entry: stage.entry,
@@ -91,6 +93,63 @@ impl OwnedStage {
             },
             entry: self.entry,
         }
+    }
+}
+
+/// An artifact, by the hash of the table of its package and its index in it.
+type ArtifactKey = (ContentHash, u32);
+
+/// The bytes of the artifacts of the creations not yet made, one copy per artifact (constat M1 of
+/// the conformity): known by their `ArtifactKey`, held weakly; the entry of an artifact is
+/// removed as the last creation that holds its bytes ends, so that a weak reference never keeps
+/// the copy of bytes no creation needs (a `Weak` keeps the allocation of its `Arc`).
+#[derive(Default)]
+struct ArtifactBytes {
+    by_artifact: Mutex<HashMap<ArtifactKey, Weak<[u8]>>>,
+}
+
+impl ArtifactBytes {
+    /// The bytes of `artifact`, shared with every creation of it still waiting; copied once when
+    /// none holds them. Bytes given under the same artifact but not equal are copied apart: the
+    /// realization compares each copy with the table.
+    fn shared(&self, artifact: &SealedArtifact<'_>) -> Arc<[u8]> {
+        let key = (artifact.package.table_hash(), artifact.index);
+        let mut held = self
+            .by_artifact
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(bytes) = held.get(&key).and_then(Weak::upgrade)
+            && *bytes == *artifact.bytes
+        {
+            return bytes;
+        }
+        let bytes: Arc<[u8]> = Arc::from(artifact.bytes);
+        held.insert(key, Arc::downgrade(&bytes));
+        bytes
+    }
+
+    /// Lets `creation` go, and forgets the artifacts of its stages no creation holds any more.
+    fn let_go(&self, creation: Box<Creation>) {
+        let keys = creation.kind.artifact_keys();
+        drop(creation);
+        let mut held = self
+            .by_artifact
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for key in keys.iter().flatten() {
+            if held.get(key).is_some_and(|bytes| bytes.strong_count() == 0) {
+                held.remove(key);
+            }
+        }
+    }
+
+    /// The artifacts it keeps bytes of now.
+    #[cfg(test)]
+    fn kept(&self) -> usize {
+        self.by_artifact
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 }
 
@@ -115,28 +174,48 @@ enum OwnedKind {
 }
 
 impl OwnedKind {
-    fn of(kind: &PipelineKind<'_>) -> Self {
+    fn of(kind: &PipelineKind<'_>, bytes: &ArtifactBytes) -> Self {
+        let own = |stage: &StageEntry<'_>| OwnedStage::of(stage, bytes);
         match kind {
             PipelineKind::Render { vertex, fragment } => Self::Render {
-                vertex: OwnedStage::of(vertex),
-                fragment: fragment.as_ref().map(OwnedStage::of),
+                vertex: own(vertex),
+                fragment: fragment.as_ref().map(own),
             },
             PipelineKind::Mesh {
                 task,
                 mesh,
                 fragment,
             } => Self::Mesh {
-                task: task.as_ref().map(OwnedStage::of),
-                mesh: OwnedStage::of(mesh),
-                fragment: fragment.as_ref().map(OwnedStage::of),
+                task: task.as_ref().map(own),
+                mesh: own(mesh),
+                fragment: fragment.as_ref().map(own),
             },
             PipelineKind::Compute { kernel, group } => Self::Compute {
-                kernel: OwnedStage::of(kernel),
+                kernel: own(kernel),
                 group: *group,
             },
-            PipelineKind::Tile { tile } => Self::Tile {
-                tile: OwnedStage::of(tile),
-            },
+            PipelineKind::Tile { tile } => Self::Tile { tile: own(tile) },
+        }
+    }
+
+    /// The artifacts of its stages.
+    fn artifact_keys(&self) -> [Option<ArtifactKey>; STAGE_SLOTS] {
+        let key = |stage: &OwnedStage| (stage.package.table_hash(), stage.index);
+        match self {
+            Self::Render { vertex, fragment } => {
+                [Some(key(vertex)), fragment.as_ref().map(key), None]
+            }
+            Self::Mesh {
+                task,
+                mesh,
+                fragment,
+            } => [
+                task.as_ref().map(key),
+                Some(key(mesh)),
+                fragment.as_ref().map(key),
+            ],
+            Self::Compute { kernel, .. } => [Some(key(kernel)), None, None],
+            Self::Tile { tile } => [Some(key(tile)), None, None],
         }
     }
 
@@ -219,6 +298,45 @@ enum Poster {
     /// The tests of the crate run each step themselves.
     #[cfg(test)]
     Manual,
+    /// The tests of the crate: every post refused as the module refuses one past
+    /// `module.background_per_module` (`module.background_busy`), the work dropped in the post.
+    #[cfg(test)]
+    Busy,
+}
+
+/// Why the creations still asked are refused: no work may ever make them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NoWork {
+    /// The device was opened outside the module `gpu`: nothing posts its works.
+    Unarmed,
+    /// The life of the module that opened the device ended, or the scheduler stops.
+    Stopped,
+    /// The device closed.
+    Closed,
+}
+
+impl NoWork {
+    /// The refusal of a creation for this reason.
+    const fn refusal(self) -> GpuError {
+        GpuError::PathBlocked {
+            capability: "pipeline_creation",
+            reason: match self {
+                Self::Unarmed => {
+                    "the device was opened outside the module gpu: no work of the background makes its pipelines"
+                }
+                Self::Stopped => {
+                    "the module gpu that opened the device stopped: no work of the background may make it"
+                }
+                Self::Closed => "the device closed before its pipeline was made",
+            },
+        }
+    }
+}
+
+thread_local! {
+    /// Set on the thread that posts a work that creates, for the time of the post: a work dropped
+    /// there is one the module refused at its post, never a cancel.
+    static POSTING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 /// What a step of a work that creates did.
@@ -271,6 +389,8 @@ pub(crate) struct PipelineShared {
     closed: AtomicBool,
     /// The watchers of the ends.
     ends: EndWatchers,
+    /// The bytes of the artifacts of the creations waiting, one copy per artifact.
+    artifact_bytes: ArtifactBytes,
     /// The ends a watcher holds.
     ends_per_watcher: NonZeroUsize,
     /// The cache of the driver.
@@ -312,6 +432,7 @@ impl Pipelines {
         let loaded = if options.cache_folder.is_some() {
             options.cache.keep()?;
             options.cache.set_max_bytes()?;
+            options.cache.write_limit(0)?;
             options.cache.orphan_age()?;
             backend.load_pipeline_cache(&identity, &options.cache)
         } else {
@@ -337,6 +458,7 @@ impl Pipelines {
                 refusal_said: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
                 ends: EndWatchers::default(),
+                artifact_bytes: ArtifactBytes::default(),
                 ends_per_watcher,
                 cache: CacheHold {
                     lock: RwLock::new(()),
@@ -371,7 +493,7 @@ impl Pipelines {
             shared.write_cache_held();
         }
         drop(guard);
-        shared.fail_waiting();
+        shared.fail_waiting(NoWork::Closed);
     }
 }
 
@@ -442,10 +564,18 @@ impl CreationWork {
                 );
             }
             if shared.leave() == 0 && why == Leaving::Cancelled {
-                shared.fail_waiting();
+                shared.fail_waiting(NoWork::Stopped);
             }
         }
     }
+}
+
+/// Runs `post` with the thread marked posting: a work dropped in it was refused at its post.
+fn posting<R>(post: impl FnOnce() -> R) -> R {
+    POSTING.with(|marked| marked.set(true));
+    let posted = post();
+    POSTING.with(|marked| marked.set(false));
+    posted
 }
 
 /// Why a work that creates leaves without its `Done`.
@@ -458,6 +588,10 @@ enum Leaving {
     Cancelled,
     /// A step panicked: the creation it ran is failed.
     Panicked,
+    /// Refused at its post (the works of the module all held, `module.background_busy`): the
+    /// creations wait for the end of a work, at node S3, where the works are posted again
+    /// (constat G1 of the conformity).
+    RefusedAtPost,
 }
 
 impl BackgroundWork for CreationWork {
@@ -478,6 +612,8 @@ impl Drop for CreationWork {
     fn drop(&mut self) {
         let why = if std::thread::panicking() {
             Leaving::Panicked
+        } else if POSTING.with(core::cell::Cell::get) {
+            Leaving::RefusedAtPost
         } else {
             Leaving::Cancelled
         };
@@ -558,18 +694,23 @@ impl PipelineShared {
         let started = self.clock.now();
         let made = creation.make(backend.as_ref());
         drop(calling);
+        let bytes = made
+            .as_ref()
+            .ok()
+            .and_then(|native| backend.pipeline_bytes(*native));
         drop(backend);
         drop(guard);
         let took = self.clock.now().saturating_since(started);
         if made.is_ok() {
             self.cache.dirty.store(true, Ordering::Release);
         }
-        self.table.end(creation.id, made, Some(took));
+        self.table.end(creation.id, made, Some(took), bytes);
         // Ended in the table: a panic of what follows fails no pipeline made.
         *running = None;
-        self.ends.tell(creation.id);
         // The bytes of its artifacts are given back here, on the worker of service.
-        drop(creation);
+        let id = creation.id;
+        self.artifact_bytes.let_go(creation);
+        self.ends.tell(id);
         CreationStep::Ran
     }
 
@@ -580,7 +721,7 @@ impl PipelineShared {
         made: Result<NativeSlot, GpuError>,
         took: Option<NanoDuration>,
     ) {
-        self.table.end(id, made, took);
+        self.table.end(id, made, took, None);
         self.ends.tell(id);
     }
 
@@ -636,32 +777,45 @@ impl PipelineShared {
             let posted = match &*self.poster() {
                 // The work is made before the post: a refused one gives its place back as it
                 // drops.
-                Poster::Module(opener) => match opener
-                    .spawn_background(Box::new(CreationWork::new(self)), self.creation_traits())
-                {
+                Poster::Module(opener) => match posting(|| {
+                    opener
+                        .spawn_background(Box::new(CreationWork::new(self)), self.creation_traits())
+                }) {
                     Ok(_) => {
                         // Posted again: a later refusal is a new one, said again.
                         self.refusal_said.store(false, Ordering::Release);
-                        true
+                        Ok(true)
                     }
                     Err(error) => {
-                        // Said once until a post succeeds or a work ends: past
-                        // `module.background_per_module` works of the module, every post until
-                        // then is refused alike.
-                        if !self.refusal_said.swap(true, Ordering::AcqRel) {
-                            journal!(
-                                warn,
-                                GPU_CHANNEL,
-                                "a work that creates pipelines was not posted ({}): the works running take the creations",
-                                error.code
-                            );
+                        let definitive = error.code == t3dd_tasks::codes::OWNER_REVOKED
+                            || error.code == t3dd_tasks::codes::STOPPING;
+                        if definitive {
+                            Err(NoWork::Stopped)
+                        } else {
+                            // Said once until a post succeeds or a work ends: past
+                            // `module.background_per_module` works of the module, every post
+                            // until then is refused alike, and the end of a work, at node S3,
+                            // posts them again (`after_work`).
+                            if !self.refusal_said.swap(true, Ordering::AcqRel) {
+                                journal!(
+                                    warn,
+                                    GPU_CHANNEL,
+                                    "a work that creates pipelines was not posted ({}): the creations wait for the end of a work",
+                                    error.code
+                                );
+                            }
+                            Ok(false)
                         }
-                        false
                     }
                 },
                 Poster::Unarmed => {
                     self.leave();
-                    false
+                    Err(NoWork::Unarmed)
+                }
+                #[cfg(test)]
+                Poster::Busy => {
+                    posting(|| drop(Box::new(CreationWork::new(self))));
+                    Ok(false)
                 }
                 #[cfg(test)]
                 Poster::Manual => {
@@ -669,11 +823,17 @@ impl PipelineShared {
                     return;
                 }
             };
-            if !posted {
-                if self.running.load(Ordering::Acquire) == 0 {
-                    self.fail_waiting();
+            match posted {
+                Ok(true) => {}
+                // Refused for now: the places held give their ends back at node S3, which posts
+                // again; the creations wait, never refused.
+                Ok(false) => return,
+                Err(no_work) => {
+                    if self.running.load(Ordering::Acquire) == 0 {
+                        self.fail_waiting(no_work);
+                    }
+                    return;
                 }
-                return;
             }
         }
     }
@@ -721,14 +881,12 @@ impl PipelineShared {
         }
     }
 
-    /// Fails every creation waiting: no work runs, and none may be posted.
-    fn fail_waiting(&self) {
-        let refused = GpuError::PathBlocked {
-            capability: "pipeline_creation",
-            reason: "no work of the background of the module gpu may make it: the module is stopped, or its works are all held",
-        };
+    /// Fails every creation waiting: no work runs, and none may ever be posted, for `why`.
+    fn fail_waiting(&self, why: NoWork) {
+        let refused = why.refusal();
         while let Some(creation) = self.queue.pop() {
             self.refuse(creation.id, refused);
+            self.artifact_bytes.let_go(creation);
         }
     }
 
@@ -856,6 +1014,7 @@ impl GpuDevice {
             account: desc.account,
             after_load,
             took: None,
+            bytes: None,
             error: None,
         };
         let Some(id) = shared.table.take(entry) else {
@@ -869,7 +1028,7 @@ impl GpuDevice {
         let creation = Box::new(Creation {
             id,
             name: desc.name,
-            kind: OwnedKind::of(&desc.kind),
+            kind: OwnedKind::of(&desc.kind, &shared.artifact_bytes),
             constants: desc.constants.into(),
             fixed: desc.fixed,
             targets: desc.targets,
@@ -1066,6 +1225,16 @@ impl GpuDevice {
     /// For the tests: the creations are run by the test, step by step, as a work would.
     pub(crate) fn create_by_hand(&self) {
         *self.pipelines.shared.poster() = Poster::Manual;
+    }
+
+    /// For the tests: every post of a work refused as busy, the work dropped in its post.
+    pub(crate) fn refuse_posts_as_busy(&self) {
+        *self.pipelines.shared.poster() = Poster::Busy;
+    }
+
+    /// For the tests: nothing posts the works, as a device opened outside the module.
+    pub(crate) fn unarm(&self) {
+        *self.pipelines.shared.poster() = Poster::Unarmed;
     }
 
     /// For the tests: one step of a work that creates.

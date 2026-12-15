@@ -210,6 +210,13 @@ pub trait DeviceBackend:
         Err(not_carried_yet("pipelines"))
     }
 
+    /// The bytes of memory the pipeline of `native` holds, when the API says it (`gpu.pipeline.list`,
+    /// §3.14, §9); `None` where it does not: Metal gives no size of a pipeline state. Off the image,
+    /// once per creation. By default, none.
+    fn pipeline_bytes(&self, _native: NativeSlot) -> Option<u64> {
+        None
+    }
+
     /// Gives the API an archive of pipelines prepared off the game, sealed as an artifact (F27,
     /// P118): its bytes compared with its table first. Off the image. By default, none is read.
     ///

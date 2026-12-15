@@ -9,6 +9,7 @@ use crate::model::identity::{ApiFamily, GpuAdapterInfo, GpuApiLevel};
 use crate::model::path::{
     BlockReason, LinkSet, PathForce, PathId, PathState, RowInput, Technique, link_rank,
 };
+use crate::pipeline::desc::NeedsPaths;
 use crate::pipeline::key::DynamicStates;
 use crate::settings::base::{MetalApi, VulkanBinding};
 
@@ -129,6 +130,10 @@ pub struct GpuCapabilities {
     paths: [PathState; Technique::COUNT],
     /// The highest level of driving by the GPU in use, from `paths`.
     indirect_level: u8,
+    /// The paths turned on at the opening, and those carried turned on or not: read once, at the
+    /// opening, what each creation of a pipeline compares the needs of its artifacts with
+    /// (`missing_needs`, constat M2 of the conformity of `gpu-L6`).
+    pub(crate) needs_paths: NeedsPaths,
 }
 
 impl GpuCapabilities {
@@ -212,7 +217,9 @@ impl GpuCapabilities {
             api,
             paths,
             indirect_level,
-        })
+            needs_paths: NeedsPaths::default(),
+        }
+        .with_needs_paths())
     }
 
     /// The generation the device speaks: the value of the fact `gpu.api`.

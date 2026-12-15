@@ -41,8 +41,12 @@ pub(crate) const ORPHAN_AGE_S_LOWEST: u32 = 600;
 /// an orphan whatever the machine.
 pub(crate) const ORPHAN_AGE_S_HIGHEST: u32 = 604_800;
 /// Setting default (gpu.pipeline_cache.max_bytes): `reasoning:` a cache grows only by what a
-/// loading adds: twice the size of the last cache written, within the bounds.
+/// loading adds: a cache written is at most twice the size of the last one written, within the
+/// bounds.
 pub const CACHE_BYTES_GROWTH: u64 = 2;
+/// Setting default (gpu.pipeline_cache.first_bytes): `reasoning:` 64 MiB, the pipelines of a full
+/// game on one card and driver hold some tens of MiB of binaries in the caches of the drivers.
+pub const FIRST_BYTES_DEFAULT: u64 = 64 << 20;
 
 /// The settings `gpu.pipeline.*`: how the creations of the pipelines run.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -90,15 +94,22 @@ pub struct GpuPipelineCacheSettings {
               sources = "project, platform, user, session", writer = player)]
     pub keep_identities: u32,
 
-    /// The largest cache read or written. Empty: a cache written is bounded by the highest bound
-    /// alone, so that it grows with each loading; a cache read by the rule, twice the size of its
-    /// file within the bounds, which refuses a header that announces more than its file holds (a
-    /// content changed is refused by its hash).
+    /// The largest cache written or read. Empty: a cache written is at most twice the size of the
+    /// last one written, at least `gpu.pipeline_cache.first_bytes` (the first cache); a cache read
+    /// at most the highest bound, its size the one its file holds.
     #[reflect(range(CACHE_BYTES_LOWEST..=CACHE_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = None, machine = none,
               origin = "reasoning: a cache grows only by what a loading adds; empty is the rule on the last cache written",
               sources = "project, platform, user, session", writer = player)]
     pub max_bytes: Option<u64>,
+
+    /// The largest first cache written, where none was written yet, and the least the rule of
+    /// `gpu.pipeline_cache.max_bytes` gives.
+    #[reflect(range(CACHE_BYTES_LOWEST..=CACHE_BYTES_HIGHEST), unit = "bytes")]
+    #[setting(default = FIRST_BYTES_DEFAULT, machine = none,
+              origin = "reasoning: room for the first cache of a full game, which the rule of max_bytes then lets grow twice per writing",
+              sources = "project, platform, user, session", writer = player)]
+    pub first_bytes: u64,
 
     /// The age past which a temporary file of a writing of the cache that never ended (a process
     /// stopped in the middle) is removed by the next writing; a younger one may be another
@@ -169,31 +180,32 @@ impl GpuPipelineCacheSettings {
             .transpose()
     }
 
-    /// The largest cache **read** when the file of the cache holds `last` bytes past its header:
-    /// the value set, checked; empty, the rule (twice that size, within the bounds). Read on the
-    /// file itself, the rule never refuses a file grown on disk (its content is guarded by its
-    /// BLAKE3 hash: a file changed is `corrupt`); what it guards is a header that announces more
-    /// than its file holds, refused before a buffer of that size is asked (gpu.md amendment 69
-    /// line 5 (e)).
+    /// The ceiling of a cache **read**: the value set, checked; empty, the highest bound. The
+    /// size read is the one its file holds past its header, checked before any buffer is asked (a
+    /// header that announces more than its file is refused), and its content is guarded by its
+    /// BLAKE3 hash (gpu.md amendment 69 line 5 (e)).
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a value set outside its range.
-    pub fn read_limit(&self, last: u64) -> Result<u64, GpuError> {
-        Ok(self.set_max_bytes()?.unwrap_or_else(|| {
-            last.saturating_mul(CACHE_BYTES_GROWTH)
-                .clamp(CACHE_BYTES_LOWEST, CACHE_BYTES_HIGHEST)
-        }))
+    pub fn read_limit(&self) -> Result<u64, GpuError> {
+        Ok(self.set_max_bytes()?.unwrap_or(CACHE_BYTES_HIGHEST))
     }
 
-    /// The largest cache **written**: the value set, checked; empty, the highest bound alone, so
-    /// that a cache grows with what each loading adds (gpu.md amendment 69 line 5 (e)).
+    /// The largest cache **written** when the last one written held `last` bytes: the value set,
+    /// checked; empty, the rule the design promises, twice the last cache written, at least
+    /// `gpu.pipeline_cache.first_bytes`, within the bounds (gpu.md amendment 69 line 5 (e)).
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a value set outside its range.
-    pub fn write_limit(&self) -> Result<u64, GpuError> {
-        Ok(self.set_max_bytes()?.unwrap_or(CACHE_BYTES_HIGHEST))
+    pub fn write_limit(&self, last: u64) -> Result<u64, GpuError> {
+        let first = within(Self::FIRST_BYTES, Self::FIRST_BYTES_RANGE, self.first_bytes)?;
+        Ok(self.set_max_bytes()?.unwrap_or_else(|| {
+            last.saturating_mul(CACHE_BYTES_GROWTH)
+                .max(first)
+                .clamp(CACHE_BYTES_LOWEST, CACHE_BYTES_HIGHEST)
+        }))
     }
 
     /// The age past which a temporary file of a writing is an orphan, checked.
@@ -333,26 +345,29 @@ mod tests {
         );
     }
 
-    /// The rule bounds the reading alone; the writing is bounded by the value set, else the
-    /// highest bound.
+    /// The rule bounds the writing, twice the last cache written, its floor the first; the reading
+    /// is bounded by a ceiling alone.
     #[test]
-    fn the_rule_bounds_the_reading_alone() {
+    fn the_rule_bounds_the_writing() {
         let rule = GpuPipelineCacheSettings::default();
-        assert_eq!(rule.read_limit(1), Ok(CACHE_BYTES_LOWEST));
+        assert_eq!(rule.read_limit(), Ok(CACHE_BYTES_HIGHEST));
+        // The first cache: the floor; then twice the last one written.
+        assert_eq!(rule.write_limit(0), Ok(FIRST_BYTES_DEFAULT));
         assert_eq!(
-            rule.read_limit(CACHE_BYTES_LOWEST),
-            Ok(2 * CACHE_BYTES_LOWEST)
+            rule.write_limit(FIRST_BYTES_DEFAULT),
+            Ok(2 * FIRST_BYTES_DEFAULT)
         );
-        assert_eq!(rule.write_limit(), Ok(CACHE_BYTES_HIGHEST));
+        assert_eq!(rule.write_limit(u64::MAX), Ok(CACHE_BYTES_HIGHEST));
         let set = GpuPipelineCacheSettings {
             max_bytes: Some(CACHE_BYTES_LOWEST),
             ..GpuPipelineCacheSettings::default()
         };
-        assert_eq!(set.write_limit(), Ok(CACHE_BYTES_LOWEST));
+        assert_eq!(set.write_limit(1 << 30), Ok(CACHE_BYTES_LOWEST));
+        assert_eq!(set.read_limit(), Ok(CACHE_BYTES_LOWEST));
         let outside = GpuPipelineCacheSettings {
             max_bytes: Some(1),
             ..GpuPipelineCacheSettings::default()
         };
-        assert!(outside.write_limit().is_err() && outside.read_limit(0).is_err());
+        assert!(outside.write_limit(0).is_err() && outside.read_limit().is_err());
     }
 }
