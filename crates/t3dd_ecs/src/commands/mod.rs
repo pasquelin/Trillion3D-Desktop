@@ -21,6 +21,15 @@ mod reads;
 mod write;
 
 pub use declared::SET;
+/// The marker of each command of the world: its name (`NAME`) and its reference (`REF`).
+pub use declared::{
+    ComponentDescribeCommand, ComponentDisableCommand, ComponentEnableCommand,
+    ComponentListCommand, EntityDestroyCommand, EntityListCommand, EntityRelationAddCommand,
+    EntityRelationListCommand, EntityRelationRemoveCommand, EntitySearchCommand,
+    EntitySetParentCommand, WorldArchetypeListCommand, WorldChangeListCommand,
+    WorldGetFingerprintCommand, WorldHierarchyStatusCommand, WorldRandomSetCommand,
+    WorldResourceListCommand, WorldTypesReloadCommand,
+};
 pub use forms::{
     ArchetypeListArgs, ArchetypeListResult, ArchetypeRow, ChangeCursor, ChangeListArgs,
     ChangeListResult, ChangeRow, ComponentDescribeArgs, ComponentDescribeResult, ComponentListArgs,

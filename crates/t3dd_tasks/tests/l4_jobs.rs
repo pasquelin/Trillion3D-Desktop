@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_command::HostFacts;
 use t3dd_command::test_support::local_person;
 
+use demo::{BakeCommand, FallCommand, ImportCommand, IndexCommand, TripCommand, WatchCommand};
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
@@ -180,7 +181,7 @@ fn command_job_never_on_frame_worker() {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(3, 2), &one_level(8))?;
         let registry = registry(&scheduler)?;
         let mut source = local_person(false);
-        let commands = ["demo.bake.run", "demo.import.run", "demo.index.run"];
+        let commands = [BakeCommand::NAME, ImportCommand::NAME, IndexCommand::NAME];
         for command in commands {
             assert!(
                 start(&registry, &mut source, command),
@@ -212,7 +213,7 @@ fn registry_gone_drops_its_jobs() {
         let busy = hold(&scheduler, Band::Service, &release)?;
         let registry = registry(&scheduler)?;
         let mut source = local_person(false);
-        assert!(start(&registry, &mut source, "demo.index.run"));
+        assert!(start(&registry, &mut source, IndexCommand::NAME));
         assert_eq!(scheduler.status().jobs.in_use, 1);
         drop(source);
         drop(registry);
@@ -670,7 +671,7 @@ fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place
         let registry = registry(&scheduler)?;
         let mut source = local_person(false);
         let envelope = registry
-            .call(&mut source, CallRequest::json("demo.watch.run", "{}"))
+            .call(&mut source, CallRequest::json(WatchCommand::NAME, "{}"))
             .ready()
             .ok_or("the job answers pending at once")?;
         assert_eq!(envelope.status, Status::Pending);
@@ -1112,7 +1113,7 @@ fn a_panicking_job_step_keeps_its_worker() {
             let registry = (service > 0).then(|| registry(&scheduler)).transpose()?;
             if let Some(registry) = &registry {
                 let mut source = local_person(false);
-                assert!(start(registry, &mut source, "demo.fall.run"));
+                assert!(start(registry, &mut source, FallCommand::NAME));
                 assert!(
                     until(|| scheduler.status().jobs.in_use == 0),
                     "the job of the command whose step panicked kept its place"
@@ -1153,7 +1154,7 @@ fn a_panicking_command_job_answers_its_caller() {
         // Each job that ended adds one line naming the command, and one only.
         for (jobs_done, round) in (1_usize..).zip(["first", "second"]) {
             let pending = registry
-                .call(&mut source, CallRequest::json("demo.trip.run", "{}"))
+                .call(&mut source, CallRequest::json(TripCommand::NAME, "{}"))
                 .ready()
                 .ok_or("the call answers at once")?;
             assert_eq!(
@@ -1213,12 +1214,12 @@ fn a_panicking_command_job_answers_its_caller() {
                 "the panic of the {round} job in the journal"
             );
             assert_eq!(
-                journal_lines(Some(t3dd_tasks::CHANNEL), "demo.trip.run"),
+                journal_lines(Some(t3dd_tasks::CHANNEL), TripCommand::NAME),
                 0,
                 "the scheduler wrote the panic of the {round} job to the journal too"
             );
             assert_eq!(
-                journal_lines(None, "demo.trip.run"),
+                journal_lines(None, TripCommand::NAME),
                 jobs_done,
                 "the lines of the journal that name the command, at the {round} job"
             );

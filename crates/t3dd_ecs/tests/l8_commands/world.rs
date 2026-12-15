@@ -16,6 +16,11 @@ use t3dd_ecs::component_set;
 use t3dd_reflect::Reflect;
 
 use crate::support::{Bench, Health, Visible, declared, text};
+use t3dd_ecs::commands::{
+    EntityListCommand, WorldArchetypeListCommand, WorldChangeListCommand,
+    WorldGetFingerprintCommand, WorldHierarchyStatusCommand, WorldRandomSetCommand,
+    WorldResourceListCommand, WorldTypesReloadCommand,
+};
 
 /// A type a reload of the code of the game adds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
@@ -33,7 +38,8 @@ fn archetypes_say_their_rows_and_bytes() -> Outcome {
             .world
             .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(at))]))?;
     }
-    let listed: ArchetypeListResult = bench.call("world.archetype.list", r#"{"limit":100}"#)?;
+    let listed: ArchetypeListResult =
+        bench.call(WorldArchetypeListCommand::NAME, r#"{"limit":100}"#)?;
     let health = listed
         .archetypes
         .iter()
@@ -45,7 +51,7 @@ fn archetypes_say_their_rows_and_bytes() -> Outcome {
     assert!(health.empty_bytes < health.used_bytes);
     assert!(health.group_key.is_empty());
     let paged: ArchetypeListResult =
-        bench.call_on_share("world.archetype.list", r#"{"limit":1}"#)?;
+        bench.call_on_share(WorldArchetypeListCommand::NAME, r#"{"limit":1}"#)?;
     assert_eq!(paged.archetypes.len(), 1);
     assert_eq!(paged.archetypes[0], listed.archetypes[0]);
     assert!(paged.next.is_some() == (listed.archetypes.len() > 1));
@@ -56,10 +62,10 @@ fn archetypes_say_their_rows_and_bytes() -> Outcome {
 fn resources_listed_with_their_versions() -> Outcome {
     let mut bench = Bench::new()?;
     let spatial: ResourceListResult =
-        bench.call("world.resource.list", r#"{"module":"spatial"}"#)?;
+        bench.call(WorldResourceListCommand::NAME, r#"{"module":"spatial"}"#)?;
     assert!(!spatial.resources.is_empty());
     assert!(spatial.resources.iter().all(|row| row.module == "spatial"));
-    let every: ResourceListResult = bench.call_on_share("world.resource.list", "{}")?;
+    let every: ResourceListResult = bench.call_on_share(WorldResourceListCommand::NAME, "{}")?;
     assert!(every.resources.len() >= spatial.resources.len());
     Ok(())
 }
@@ -77,7 +83,7 @@ fn change_list_reads_the_log_by_kind_and_type() -> Outcome {
         .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
     bench.world.insert_now(entity, Visible)?;
     let every: ChangeListResult = bench.call(
-        "world.change.list",
+        WorldChangeListCommand::NAME,
         &format!(r#"{{"after":"{after}","limit":100}}"#),
     )?;
     let kinds: Vec<&str> = every.records.iter().map(|row| row.kind.as_str()).collect();
@@ -85,12 +91,12 @@ fn change_list_reads_the_log_by_kind_and_type() -> Outcome {
     assert!(every.records.iter().all(|row| row.entity == text(entity)));
     assert_eq!(every.records[1].r#type, "game.visible");
     let added: ChangeListResult = bench.call_on_share(
-        "world.change.list",
+        WorldChangeListCommand::NAME,
         &format!(r#"{{"after":"{after}","kinds":["add"],"types":["game.visible"],"limit":100}}"#),
     )?;
     assert_eq!(added.records.len(), 1);
     let one: ChangeListResult = bench.call(
-        "world.change.list",
+        WorldChangeListCommand::NAME,
         &format!(r#"{{"after":"{after}","limit":1}}"#),
     )?;
     let cursor = one.next.ok_or("a next page")?;
@@ -98,7 +104,7 @@ fn change_list_reads_the_log_by_kind_and_type() -> Outcome {
     assert_eq!(cursor.rank, 1, "the second record of the version");
     // The next page, from the cursor, at the same version: nothing lost, nothing twice.
     let two: ChangeListResult = bench.call(
-        "world.change.list",
+        WorldChangeListCommand::NAME,
         &format!(
             r#"{{"after":"{after}","limit":1,"cursor":{{"version":"{}","rank":{}}}}}"#,
             cursor.version, cursor.rank
@@ -113,7 +119,7 @@ fn change_list_reads_the_log_by_kind_and_type() -> Outcome {
     assert_eq!(two.next, None);
     assert_eq!(
         bench.refusal(
-            "world.change.list",
+            WorldChangeListCommand::NAME,
             r#"{"after":"0","kinds":["moved"],"limit":1}"#
         )?,
         "command.invalid_arguments"
@@ -128,13 +134,14 @@ fn fingerprint_same_on_world_and_share() -> Outcome {
         .world
         .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(7))]))?;
     let args = r#"{"form":"layout","by_component":true,"components":["game.health"]}"#;
-    let on_world: FingerprintResult = bench.call("world.get_fingerprint", args)?;
-    let on_share: FingerprintResult = bench.call_on_share("world.get_fingerprint", args)?;
+    let on_world: FingerprintResult = bench.call(WorldGetFingerprintCommand::NAME, args)?;
+    let on_share: FingerprintResult =
+        bench.call_on_share(WorldGetFingerprintCommand::NAME, args)?;
     assert_eq!(on_world, on_share);
     assert_eq!(on_world.components.len(), 1);
     assert_eq!(on_world.components[0].r#type, "game.health");
     let content: FingerprintResult = bench.call(
-        "world.get_fingerprint",
+        WorldGetFingerprintCommand::NAME,
         r#"{"form":"content","by_component":true,"keys":"identity"}"#,
     )?;
     assert_ne!(content.fingerprint, on_world.fingerprint);
@@ -144,10 +151,10 @@ fn fingerprint_same_on_world_and_share() -> Outcome {
 #[test]
 fn seed_set_and_set_back() -> Outcome {
     let mut bench = Bench::new()?;
-    let set: RandomSetResult = bench.call("world.random.set", r#"{"seed":"2a"}"#)?;
+    let set: RandomSetResult = bench.call(WorldRandomSetCommand::NAME, r#"{"seed":"2a"}"#)?;
     assert_eq!(set.seed, "2a");
     let back: RandomSetResult = bench.call(
-        "world.random.set",
+        WorldRandomSetCommand::NAME,
         &format!(r#"{{"seed":"{}"}}"#, set.seed_before),
     )?;
     assert_eq!(
@@ -155,7 +162,7 @@ fn seed_set_and_set_back() -> Outcome {
         (set.seed_before.as_str(), "2a")
     );
     assert_eq!(
-        bench.refusal("world.random.set", r#"{"seed":"not hex"}"#)?,
+        bench.refusal(WorldRandomSetCommand::NAME, r#"{"seed":"not hex"}"#)?,
         "command.invalid_arguments"
     );
     Ok(())
@@ -166,7 +173,7 @@ fn types_reload_gives_the_world_new_keys() -> Outcome {
     // The same declarations: nothing renumbered.
     let mut same = Bench::new()?;
     let kept = same.world.types().stamp();
-    let nothing: TypesReloadResult = same.call("world.types.reload", "{}")?;
+    let nothing: TypesReloadResult = same.call(WorldTypesReloadCommand::NAME, "{}")?;
     assert!(!nothing.rekeyed);
     assert_eq!(same.world.types().stamp(), kept, "no key changed");
     let mut reloaded_types = declared();
@@ -176,18 +183,20 @@ fn types_reload_gives_the_world_new_keys() -> Outcome {
         .world
         .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(3))]))?;
     let stamp = bench.world.types().stamp();
-    let plan = bench.plan("world.types.reload", "{}")?;
+    let plan = bench.plan(WorldTypesReloadCommand::NAME, "{}")?;
     assert_eq!(
         bench.world.types().stamp(),
         stamp,
         "a dry run changes nothing"
     );
     assert!(!plan.summary.is_empty());
-    let reloaded: TypesReloadResult = bench.call("world.types.reload", "{}")?;
+    let reloaded: TypesReloadResult = bench.call(WorldTypesReloadCommand::NAME, "{}")?;
     assert!(reloaded.rekeyed);
     assert_ne!(bench.world.types().stamp(), stamp);
-    let listed: EntityListResult =
-        bench.call("entity.list", r#"{"with":["game.health"],"limit":10}"#)?;
+    let listed: EntityListResult = bench.call(
+        EntityListCommand::NAME,
+        r#"{"with":["game.health"],"limit":10}"#,
+    )?;
     assert_eq!(listed.entities, vec![text(entity)]);
     Ok(())
 }
@@ -201,7 +210,7 @@ fn types_reload_refused_while_a_share_lives() -> Outcome {
     let share = bench.world.storage_binding()?.share();
     let held = bench.world.types().stamp();
     assert_eq!(
-        bench.refusal("world.types.reload", "{}")?,
+        bench.refusal(WorldTypesReloadCommand::NAME, "{}")?,
         "ecs.rekey_refused"
     );
     drop(share);
@@ -230,7 +239,7 @@ fn a_pair_of_a_link_is_never_cut() -> Outcome {
         .world
         .relate_now(follows, source, target, &crate::support::Follows)?;
     let relate: ChangeListResult = bench.call(
-        "world.change.list",
+        WorldChangeListCommand::NAME,
         &format!(r#"{{"after":"{after}","kinds":["relate"],"limit":1}}"#),
     )?;
     let kinds: Vec<&str> = relate.records.iter().map(|row| row.kind.as_str()).collect();
@@ -242,7 +251,7 @@ fn a_pair_of_a_link_is_never_cut() -> Outcome {
     assert_eq!(relate.records[1].entity, text(target));
     // A page of three that ends on the link: its target comes with it, a fourth line.
     let pages: ChangeListResult = bench.call(
-        "world.change.list",
+        WorldChangeListCommand::NAME,
         &format!(r#"{{"after":"{after}","limit":3}}"#),
     )?;
     let kinds: Vec<&str> = pages.records.iter().map(|row| row.kind.as_str()).collect();
@@ -255,7 +264,7 @@ fn fingerprint_refuses_an_unknown_type() -> Outcome {
     let mut bench = Bench::new()?;
     assert_eq!(
         bench.refusal(
-            "world.get_fingerprint",
+            WorldGetFingerprintCommand::NAME,
             r#"{"form":"layout","by_component":true,"components":["game.nothing"]}"#,
         )?,
         "ecs.unknown_type"
@@ -295,7 +304,7 @@ fn by_pages(bench: &mut Bench, after: u64, kinds: &str, limit: u32) -> Outcome<V
     let mut cursor = String::new();
     loop {
         let page: ChangeListResult = bench.call(
-            "world.change.list",
+            WorldChangeListCommand::NAME,
             &format!(r#"{{"after":"{after}","kinds":{kinds},"limit":{limit}{cursor}}}"#),
         )?;
         rows.extend(page.records);
@@ -367,7 +376,7 @@ fn link_targets_asked_are_kept() -> Outcome {
         .world
         .relate_now(follows, source, target, &crate::support::Follows)?;
     let targets: ChangeListResult = bench.call(
-        "world.change.list",
+        WorldChangeListCommand::NAME,
         &format!(r#"{{"after":"{after}","kinds":["link_target"],"limit":10}}"#),
     )?;
     let kinds: Vec<&str> = targets
@@ -406,7 +415,7 @@ fn a_declaration_changed_at_the_same_shape_is_no_reload_of_nothing() -> Outcome 
     changed.declare_resources(&t3dd_ecs::spatial::SPATIAL_RESOURCES);
     let mut bench = Bench::publishing(changed)?;
     let stamp = bench.world.types().stamp();
-    let (code, text) = bench.refusal_text("world.types.reload", "{}")?;
+    let (code, text) = bench.refusal_text(WorldTypesReloadCommand::NAME, "{}")?;
     assert_eq!(code, "ecs.rekey_refused", "never `rekeyed: false`");
     assert!(text.contains("declared otherwise"), "the reason: {text}");
     assert_eq!(bench.world.types().stamp(), stamp, "the world as it was");
@@ -419,18 +428,18 @@ fn a_declaration_changed_at_the_same_shape_is_no_reload_of_nothing() -> Outcome 
 #[test]
 fn the_hierarchy_status_reads_the_table() -> Outcome {
     let mut bench = Bench::new()?;
-    let empty: HierarchyStatus = bench.call("world.hierarchy.status", "{}")?;
+    let empty: HierarchyStatus = bench.call(WorldHierarchyStatusCommand::NAME, "{}")?;
     assert_eq!((empty.trees, empty.nodes, empty.depth), (0, 0, 0));
     let root = bench.spawn(Placement::default(), None)?;
     let child = bench.spawn(Placement::default(), Some(root))?;
     bench.spawn(Placement::default(), Some(child))?;
     let other = bench.spawn(Placement::default(), None)?;
     bench.spawn(Placement::default(), Some(other))?;
-    let status: HierarchyStatus = bench.call("world.hierarchy.status", "{}")?;
+    let status: HierarchyStatus = bench.call(WorldHierarchyStatusCommand::NAME, "{}")?;
     assert_eq!((status.trees, status.nodes, status.depth), (2, 5, 2));
     assert!(status.applications > empty.applications);
     assert_eq!(status, bench.world.hierarchy_status()?);
-    let on_share: HierarchyStatus = bench.call_on_share("world.hierarchy.status", "{}")?;
+    let on_share: HierarchyStatus = bench.call_on_share(WorldHierarchyStatusCommand::NAME, "{}")?;
     assert_eq!(on_share, status);
     Ok(())
 }

@@ -56,6 +56,7 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
 use l2_common::settings::{TrialSettings, TrialTrack};
 use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, within};
+use t3dd_frame::commands::FrameStatusCommand;
 use trial::{TestSettings, add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
@@ -1473,9 +1474,9 @@ fn the_runs_are_read_by_command() {
             let envelope = t3dd_command::test_support::call_now(
                 &registry,
                 &mut local_person(false),
-                CallRequest::json("frame.status", args),
+                CallRequest::json(FrameStatusCommand::NAME, args),
             );
-            result_of("frame.status", &envelope).unwrap_or_else(|said| panic!("{said}"))
+            result_of(FrameStatusCommand::NAME, &envelope).unwrap_or_else(|said| panic!("{said}"))
         };
         // The runs of the main track alone, named.
         let main_args = format!("{{\"track\":\"{}\"}}", track.to_raw());

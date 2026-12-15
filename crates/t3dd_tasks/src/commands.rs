@@ -10,8 +10,13 @@ mod settings;
 mod topics;
 
 pub use declared::{
-    GraphListCommand, SET as TASK_SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED,
-    TaskThreadListCommand, UNTHROTTLED,
+    GraphGetCommand, GraphListCommand, TaskCounterClearCommand, TaskLaneListCommand,
+    TaskPrimingListCommand, TaskProbeStatusCommand, TaskStatusCommand, TaskSystemResumeCommand,
+    TaskThreadListCommand, TaskTimerListCommand, TaskTopologyGetCommand, TaskTopologyRereadCommand,
+    TaskTopologySimulateCommand, TaskWorkerListCommand,
+};
+pub use declared::{
+    SET as TASK_SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED,
 };
 pub(crate) use preparation::preparation_of;
 pub use preparation::{PreparationSetEntry, PreparationStatus};

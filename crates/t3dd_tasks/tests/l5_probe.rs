@@ -22,6 +22,7 @@ use l5_calls::result;
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_graphs::{install, participant, run_once, slot};
+use t3dd_tasks::TaskProbeStatusCommand;
 use t3dd_tasks::test_support::test_config;
 
 t3dd_alloc::install_counting_allocator!();
@@ -118,7 +119,11 @@ fn play(scheduler: &Scheduler, spec: GraphSpec, runs: usize) {
 
 /// What `task.probe.status` says, read as a person or an agent reads it.
 fn probe_status(scheduler: &Arc<Scheduler>) -> ProbeStatus {
-    let status: ProbeStatus = result(&registry(Some(scheduler)), "task.probe.status", "{}");
+    let status: ProbeStatus = result(
+        &registry(Some(scheduler)),
+        TaskProbeStatusCommand::NAME,
+        "{}",
+    );
     assert!(status.compiled && status.counting);
     assert!(!status.limit.is_empty(), "the limit is said");
     status

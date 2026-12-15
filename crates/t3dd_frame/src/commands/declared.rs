@@ -2,7 +2,6 @@
 //! immediate, read on the caller's thread from the board the conductor writes at each cycle,
 //! which the host publishes with the registry (`StatusReader`).
 
-pub use set::FrameTrackListCommand;
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
@@ -10,9 +9,9 @@ pub use set::{
     OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET,
     SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
-pub(crate) use set::{
+pub use set::{
     FrameChannelListCommand, FrameConsumerListCommand, FrameOutputActivityListCommand,
-    FrameStatusCommand,
+    FrameStatusCommand, FrameTrackDescribeCommand, FrameTrackListCommand,
 };
 
 // The name of `frame.track.list` that the crates below this one cite, held once by
@@ -588,7 +587,7 @@ mod set {
         errors(UNKNOWN_OUTPUT),
         example(args = "{}"),
     )]
-    pub(crate) fn frame_output_activity_list(
+    pub fn frame_output_activity_list(
         args: &ActivityListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<OutputActivityList, CommandError> {
@@ -762,7 +761,7 @@ mod set {
         errors(UNKNOWN_OUTPUT),
         example(args = "{}"),
     )]
-    pub(crate) fn frame_consumer_list(
+    pub fn frame_consumer_list(
         args: &ConsumerListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ConsumerList, CommandError> {
@@ -789,7 +788,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub(crate) fn frame_channel_list(
+    pub fn frame_channel_list(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ChannelList, CommandError> {
@@ -912,7 +911,7 @@ mod set {
         errors(UNKNOWN_TRACK),
         example(args = "{}"),
     )]
-    pub(crate) fn frame_status(
+    pub fn frame_status(
         args: &StatusArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<FrameStatus, CommandError> {
@@ -1072,7 +1071,7 @@ mod set {
         errors(UNKNOWN_TRACK),
         example(args = "{\"track\":\"0\"}"),
     )]
-    fn frame_track_describe(
+    pub fn frame_track_describe(
         args: &TrackArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<TrackEntry, CommandError> {

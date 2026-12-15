@@ -44,6 +44,7 @@ use l2_common::{
     MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, idle_service, images_made,
     main_service, start_scheduler, step_lots, wait_by, wait_for, wakes, within, within_alone,
 };
+use t3dd_frame::commands::FrameStatusCommand;
 
 /// The modules that hold activities on the board of the outputs of these tests.
 const BOARD_MODULES: usize = 4;
@@ -360,9 +361,9 @@ fn status(registry: &Registry) -> FrameStatus {
     let envelope = call_now(
         registry,
         &mut local_person(false),
-        CallRequest::json("frame.status", "{}"),
+        CallRequest::json(FrameStatusCommand::NAME, "{}"),
     );
-    result_of("frame.status", &envelope).unwrap_or_else(|said| panic!("{said}"))
+    result_of(FrameStatusCommand::NAME, &envelope).unwrap_or_else(|said| panic!("{said}"))
 }
 
 #[test]

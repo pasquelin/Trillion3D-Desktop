@@ -45,7 +45,7 @@ mod wait;
 mod wake_model;
 
 pub use commands::{
-    AudioFallback, AutoOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass, GraphListCommand,
+    AudioFallback, AutoOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
     GraphTableSettings, InPlayClass, KEPT_PLACES, OnPanic, PauseAtThermal, PreparationClass,
     PreparationSetEntry, PreparationStatus, SYSTEM_RESUMED, ServiceClass, ServiceHelps,
     SimulateArgs, SimulatedLevel, TASK_MODULE, TASK_SET, TASK_SETS, THROTTLED,
@@ -55,10 +55,16 @@ pub use commands::{
     TaskPortsSettings, TaskPreparationSettings, TaskPrimingSettings, TaskRuleSettings,
     TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
     TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
-    TaskTestSettings, TaskThreadListCommand, TaskThreadsSettings, TaskThrottleSettings,
-    TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WORKER_PANIC_FAMILY,
-    WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, declare_sets, service_class_rule,
-    task_codes,
+    TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
+    TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD,
+    WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, declare_sets, service_class_rule, task_codes,
+};
+/// The marker of each command `task.*`: its name (`NAME`) and its reference (`REF`).
+pub use commands::{
+    GraphGetCommand, GraphListCommand, TaskCounterClearCommand, TaskLaneListCommand,
+    TaskPrimingListCommand, TaskProbeStatusCommand, TaskStatusCommand, TaskSystemResumeCommand,
+    TaskThreadListCommand, TaskTimerListCommand, TaskTopologyGetCommand, TaskTopologyRereadCommand,
+    TaskTopologySimulateCommand, TaskWorkerListCommand,
 };
 pub use counters::Counter;
 pub use diagnostics::{

@@ -8,9 +8,12 @@ pub(crate) use set::{
     RUN_FAILED, STEP_OVERRAN, SYSTEM_SUSPENDED, TOPOLOGY_CHANGED, WORKER_PANICKED, WORKERS_CHANGED,
 };
 pub use set::{
-    GraphListCommand, SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED,
-    TaskThreadListCommand, UNTHROTTLED,
+    GraphGetCommand, GraphListCommand, TaskCounterClearCommand, TaskLaneListCommand,
+    TaskPrimingListCommand, TaskProbeStatusCommand, TaskStatusCommand, TaskSystemResumeCommand,
+    TaskThreadListCommand, TaskTimerListCommand, TaskTopologyGetCommand, TaskTopologyRereadCommand,
+    TaskTopologySimulateCommand, TaskWorkerListCommand,
 };
+pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED};
 
 #[t3dd_command::command_set]
 mod set {
@@ -53,7 +56,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    fn task_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<StatusReport, CommandError> {
+    pub fn task_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<StatusReport, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(status_of(&scheduler))
     }
@@ -76,7 +79,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    fn task_topology_get(
+    pub fn task_topology_get(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<TopologyReport, CommandError> {
@@ -141,7 +144,7 @@ mod set {
             args = "{\"levels\":[{\"label\":\"performance\",\"cores\":8},{\"label\":\"efficiency\",\"cores\":4}]}"
         ),
     )]
-    fn task_topology_simulate(
+    pub fn task_topology_simulate(
         args: &SimulateArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<WorkerRuleEntry, CommandError> {
@@ -215,7 +218,7 @@ mod set {
         errors(STOPPING, TOPOLOGY_INVALID),
         example(args = "{}"),
     )]
-    fn task_topology_reread(
+    pub fn task_topology_reread(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RereadReport, CommandError> {
@@ -277,7 +280,7 @@ mod set {
         errors(STOPPING),
         example(args = "{\"family\":\"frame\"}"),
     )]
-    fn task_worker_list(
+    pub fn task_worker_list(
         args: &WorkerListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<WorkerList, CommandError> {
@@ -403,7 +406,7 @@ mod set {
     )]
     // Not named after its command, as the others are: the vocabulary check refuses that root
     // (`CONTAINED_ROOTS`, `tools/conformity/src/vocabulary_patterns.rs`).
-    fn graph_get(args: &GraphArgs, ctx: &ObserveCtx<'_>) -> Result<GraphReport, CommandError> {
+    pub fn graph_get(args: &GraphArgs, ctx: &ObserveCtx<'_>) -> Result<GraphReport, CommandError> {
         let slot = parse_slot(&args.slot)?;
         let scheduler = scheduler_of(ctx.registry())?;
         graph_of(&scheduler, slot).map_err(|error| graph_error(&error))
@@ -466,7 +469,7 @@ mod set {
         errors(STOPPING, SYSTEM_NOT_SUSPENDED, UNKNOWN_GRAPH, GRAPH_BUSY),
         example(args = "{\"system\":\"physics.integrate\"}"),
     )]
-    fn task_system_resume(
+    pub fn task_system_resume(
         args: &SystemResumeArgs,
         out: &mut ResumeReport,
         ctx: &mut ControlCtx<'_>,
@@ -528,7 +531,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    fn task_lane_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<LaneList, CommandError> {
+    pub fn task_lane_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<LaneList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(lanes_of(&scheduler))
     }
@@ -543,7 +546,10 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    fn task_timer_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<TimerList, CommandError> {
+    pub fn task_timer_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<TimerList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(timers_of(&scheduler))
     }
@@ -564,7 +570,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    fn task_priming_list(
+    pub fn task_priming_list(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PrimingList, CommandError> {
@@ -584,7 +590,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    fn task_counter_clear(
+    pub fn task_counter_clear(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -611,7 +617,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    fn task_probe_status(
+    pub fn task_probe_status(
         _args: &NoArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<ProbeStatus, CommandError> {

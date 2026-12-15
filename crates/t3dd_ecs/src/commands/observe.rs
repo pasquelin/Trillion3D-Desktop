@@ -499,7 +499,7 @@ pub(crate) fn pair_of(
     if Some(key) == cells.types.key_of::<ParentLink>() {
         return Err(CommandError::new(
             EcsError::NotRelation.code(),
-            message!("the hierarchy reads as the link `spatial.parent`, and is changed by `entity.set_parent`"; hint_command = super::declared::EntitySetParentCommand::NAME),
+            message!("the hierarchy reads as the link `spatial.parent`, and is changed by `entity.set_parent`"; hint_command = super::EntitySetParentCommand::NAME),
         ));
     }
     let link = cells

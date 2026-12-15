@@ -8,7 +8,7 @@ use t3dd_base::{HasErrorCode, StableId, message};
 use t3dd_command::grammar::cited_below;
 use t3dd_command::{CommandError, WorldAccess, WorldRead, codes};
 
-use super::declared::{
+use super::{
     ComponentDescribeCommand, ComponentListCommand, EntityListCommand, EntityRelationListCommand,
     EntitySearchCommand,
 };

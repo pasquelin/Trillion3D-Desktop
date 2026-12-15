@@ -23,8 +23,6 @@ pub use consumers::{
     ChannelList, ChannelListEntry, ConsumerChannelEntry, ConsumerList, ConsumerListEntry,
     ConsumerStageEntry, WaitingLeaseEntry,
 };
-/// The command `frame.track.list`, whose name a refusal of a track unknown names.
-pub use declared::FrameTrackListCommand;
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
@@ -33,7 +31,9 @@ pub use declared::{
     SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
     ViewRunEntry,
 };
-pub(crate) use declared::{
+/// The marker of each command `frame.*` whose name is cited: its name (`NAME`) and its
+/// reference (`REF`).
+pub use declared::{
     FrameChannelListCommand, FrameConsumerListCommand, FrameOutputActivityListCommand,
-    FrameStatusCommand,
+    FrameStatusCommand, FrameTrackDescribeCommand, FrameTrackListCommand,
 };
