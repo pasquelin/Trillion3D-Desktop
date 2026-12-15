@@ -16,6 +16,7 @@ use muda::{
     CheckMenuItem, IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
 
+use crate::calibrator::{MENU, MenuRow};
 use crate::command::{self, Combination, Shortcuts};
 use crate::documents::{document_tile, held};
 use crate::labels::{Label, Language};
@@ -137,6 +138,9 @@ pub(crate) struct SystemMenu {
     recent: Option<RecentMenu>,
     /// File › Recent projects, once built.
     projects: Option<ProjectsMenu>,
+    /// The rows of Tools › Debug that may be greyed, once built: each row, its item and whether it
+    /// shows active.
+    debug: Vec<(MenuRow, MenuItem, bool)>,
 }
 
 /// File › Recent projects in the bar: its submenu, the place of its row in the table (its menu,
@@ -262,6 +266,14 @@ fn fill_recent(submenu: &Submenu, rows: &[RecentRow], scale: f64) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// The action a row of Tools › Debug clicked plays, if `event` names one that plays.
+pub(crate) fn debug_of(event: &MenuEvent) -> Option<command::Action> {
+    let (line, place) = hung_of(event)?;
+    (line.row == Row::Debug)
+        .then(|| MENU.get(place).and_then(|row| row.action()))
+        .flatten()
 }
 
 /// The document a row of File › Recent documents clicked opens again, by its place in
@@ -476,6 +488,7 @@ struct Kept {
     fixed: Vec<Fixed>,
     recent: Option<RecentMenu>,
     projects: Option<ProjectsMenu>,
+    debug: Vec<(MenuRow, MenuItem, bool)>,
 }
 
 impl Kept {
@@ -546,6 +559,28 @@ fn item_of(
             });
             return Ok(Box::new(hung));
         }
+        // The calibrator, a heading per family and a row per test scene, the test images; a row
+        // that cannot play greyed, saying why in its words.
+        Row::Debug => {
+            let hung = Submenu::new(words, true);
+            let calibrator = &editor.kept().calibrator;
+            for (place, debug) in MENU.iter().enumerate() {
+                if *debug == MenuRow::Rule {
+                    hung.append(&PredefinedMenuItem::separator())?;
+                    continue;
+                }
+                let enabled = debug.enabled(calibrator);
+                let item = MenuItem::with_id(
+                    id_of(menu, row, Some(place)),
+                    debug.words(language),
+                    enabled,
+                    None,
+                );
+                hung.append(&item)?;
+                kept.debug.push((*debug, item, enabled));
+            }
+            return Ok(Box::new(hung));
+        }
         // The projects opened, the most recent first, by the names of their folders.
         Row::RecentProjects => {
             let hung = Submenu::new(words, true);
@@ -612,6 +647,7 @@ impl SystemMenu {
             scale: state.scale,
             recent: kept.recent,
             projects: kept.projects,
+            debug: kept.debug,
         })
     }
 
@@ -669,6 +705,12 @@ impl SystemMenu {
         for (line, item, shown) in &mut self.live {
             if let Some(on) = to_write(shown, has_work(line, editor)) {
                 item.enable(on);
+            }
+        }
+        let calibrator = &editor.kept().calibrator;
+        for (debug, item, shown) in &mut self.debug {
+            if let Some(on) = to_write(shown, debug.enabled(calibrator)) {
+                item.set_enabled(on);
             }
         }
         if self.shortcuts != shortcuts.version() {
@@ -736,8 +778,9 @@ mod tests {
 
     /// Each menu as the editor of the style lists it with the scene in front, in French: a rule
     /// is `—`, a heading starts with `#`, a row that hangs is indented under its parent, a
-    /// greyed row ends with `(grey)`, and the keys follow in brackets, as the editor of the style
-    /// writes them; those of a row that plays an action are its keys by default, place by place
+    /// greyed row ends with `(grey)`, a row the web editor has not ends with `(wanted gap)` (a
+    /// wanted gap from it, said where it is written), and the keys follow in brackets, as the
+    /// editor of the style writes them; those of a row that plays an action are its keys by default, place by place
     /// (removing has two: ⌫, the key every keyboard has, then ⌦; the box made has N, the editor's).
     const WEB: [&[&str]; MENU_COUNT] = [
         &[
@@ -910,6 +953,11 @@ mod tests {
             "—",
             "Connecter une IA (MCP)… (grey)",
             "Copier la liste des actions (grey)",
+            // A wanted gap from the web editor, which has no such row (docs/design/mires.md,
+            // amendment 1, A1.2 A): the tools of debugging and the test scenes, as the editor
+            // of reference ranks them under its menu of tools.
+            "—",
+            "Débogage (wanted gap)",
         ],
         &[
             "Exporter le jeu (HTML/JS)… (grey) [Shift+Meta+KeyE]",
@@ -989,6 +1037,7 @@ mod tests {
             Row::Inert => format!("{indent}{words} (grey)"),
             Row::Switch(true) => format!("{indent}✓ {words} (grey)"),
             Row::Switch(false) => format!("{indent}○ {words} (grey)"),
+            Row::Debug => format!("{indent}{words} (wanted gap)"),
             _ if line
                 .row
                 .ticked(&Editor::new(crate::history::DEPTH))

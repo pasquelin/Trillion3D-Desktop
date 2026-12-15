@@ -59,7 +59,8 @@ Usage: t3dd-editor [options]
 
 Options:
   --seconds <n>      close by itself after n seconds (exit code 0)
-  --snapshot <path>  at the end, write the last image composed to <path> (BMP)
+  --snapshot <path>  at the end, write the last image composed to <path> (BMP); the run ends
+                     by --seconds (or the self-test, or a quit): without, it waits
   --width <points>   width of the window at its opening, in points (without it nor --height, the
                      window opens filling the screen, ",
     t3dd_base::decimal_text!(whole(WindowSizeSettings::WIDTH_DEFAULT)),
@@ -152,7 +153,10 @@ Options:
                      colour opened: when the properties show it whole); welcome (the tab of the
                      scene closed), welcome.recent (the same, its recent documents in front)
                      or document.<place> (that recent document opened from the welcome: 1 a
-                     material, 2 a script…)
+                     material, 2 a script…); calibrator.<views> (the calibrator of the test
+                     scenes, each view opened as its row of Tools › Debug does, apart by
+                     commas: a test scene by its name, a test image by test-image@<backend>,
+                     as calibrator.test-image@reference,test-image@metal)
   --window <name>    open a window of the editor at the opening: modules, new_document or
                      licences
   --panel <name>     open a panel at the opening (again for another): palette, scene_tree,
@@ -456,8 +460,9 @@ impl Options {
         self.given_paths.1.clone()
     }
 
-    /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
-    /// never takes the hand from the application the person works in.
+    /// Whether the run is unattended (the self-test, a snapshot, a run of seconds): it then never
+    /// takes the hand from the application the person works in. Only `--seconds` and the self-test
+    /// end it by themselves; a snapshot is written at that end.
     pub(crate) fn unattended(&self) -> bool {
         self.self_testing() || self.snapshot.is_some() || self.seconds.is_some()
     }
@@ -818,18 +823,27 @@ mod tests {
         // shipped not (docs/design/editeur.md, amendment 21): its length and their hash, so that
         // the text is not written twice. A default changed changes the help, and this test with it.
         #[cfg(not(feature = "self-test"))]
-        const LEN_BEFORE: usize = 9_944;
+        const LEN_BEFORE: usize = 10_347;
         #[cfg(not(feature = "self-test"))]
-        const HASH_BEFORE: u64 = 11_732_445_023_804_694_689;
+        const HASH_BEFORE: u64 = 9_119_983_120_151_241_975;
         #[cfg(feature = "self-test")]
-        const LEN_BEFORE: usize = 10_354;
+        const LEN_BEFORE: usize = 10_757;
         #[cfg(feature = "self-test")]
-        const HASH_BEFORE: u64 = 16_005_694_510_421_413_879;
+        const HASH_BEFORE: u64 = 1_462_360_642_383_408_457;
         let hash = Fnv::start().bytes(usage().as_bytes()).value();
         assert_eq!((usage().len(), hash), (LEN_BEFORE, HASH_BEFORE));
         // The share of `--least-presented`, the one default the help writes, is its default.
         let share = format!("(default {})", MeasureSettings::LEAST_PRESENTED_DEFAULT);
         assert!(usage().contains(&share), "{share}");
+        // Fault caught: `--snapshot` alone, read as a run that ends by itself, waits forever; its
+        // help says what ends the run.
+        let help = usage();
+        let snapshot = help
+            .split("--snapshot <path>")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  --").next())
+            .unwrap_or_default();
+        assert!(snapshot.contains("--seconds"), "{snapshot}");
     }
 
     #[test]

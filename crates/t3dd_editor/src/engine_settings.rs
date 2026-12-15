@@ -45,11 +45,11 @@ use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 
 use crate::engine_host::{Copier, EngineHostLink};
 use crate::settings::{
-    CameraSettings, ChartCompactValues, ChartLightValues, ChartValues, ClickSettings, Density,
-    EditorSettings, EngineHostSettings, FontSettings, FullScreenSettings, HistorySettings,
-    LookSettings, MeasureSettings, NavigationSettings, PresentSettings, ProjectSettings,
-    ReadoutSettings, SettingsWindowSettings, SystemButtonsSettings, TooltipSettings, ViewSettings,
-    WheelSettings, WindowSettings, WindowSizeSettings, WindowTarget,
+    CalibratorSettings, CameraSettings, ChartCompactValues, ChartLightValues, ChartValues,
+    ClickSettings, Density, EditorSettings, EngineHostSettings, FontSettings, FullScreenSettings,
+    HistorySettings, LookSettings, MeasureSettings, NavigationSettings, PresentSettings,
+    ProjectSettings, ReadoutSettings, SettingsWindowSettings, SystemButtonsSettings,
+    TooltipSettings, ViewSettings, WheelSettings, WindowSettings, WindowSizeSettings, WindowTarget,
 };
 use crate::settings_origin::{Declared, Effect, Limit, Live, Origin, StateAct, StateNote};
 use crate::settings_target::{
@@ -552,7 +552,7 @@ macro_rules! followed {
 }
 
 /// Fixed (structure): the count of the sets the editor follows, the editor's own and the controls'.
-const FOLLOWED_SETS: usize = 26;
+const FOLLOWED_SETS: usize = 27;
 
 /// Fixed (structure): every set the editor follows, the editor's own and the controls', in the order
 /// of [`FollowedSets`]: what it passes to the host and what the host follows for it.
@@ -585,6 +585,7 @@ pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS
         followed!(t3dd_controls::variants::CompactValues),
         followed!(TextValues),
         followed!(own::EngineHostSettings),
+        followed!(own::CalibratorSettings),
     ]
 };
 
@@ -3112,6 +3113,7 @@ pub(crate) struct FollowedSets {
     pub(crate) compact: Followed<t3dd_controls::variants::CompactValues>,
     pub(crate) text: Followed<TextValues>,
     pub(crate) engine_host: Followed<EngineHostSettings>,
+    pub(crate) calibrator: Followed<CalibratorSettings>,
 }
 
 impl FollowedSets {
@@ -3151,6 +3153,7 @@ impl FollowedSets {
             &mut self.compact,
             &mut self.text,
             &mut self.engine_host,
+            &mut self.calibrator,
         ]
     }
 

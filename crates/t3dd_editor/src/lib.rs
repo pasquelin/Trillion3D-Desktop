@@ -26,6 +26,12 @@ mod carry;
 // The clipboard of the system, given to every field of text.
 #[cfg(target_os = "macos")]
 mod clipboard;
+// The calibrator of the test scenes: the submenu Tools › Debug, its tab, its panes.
+#[cfg(target_os = "macos")]
+mod calibrator;
+// The program of a test image of the calibrator, launched beside the editor.
+#[cfg(target_os = "macos")]
+mod child;
 #[cfg(target_os = "macos")]
 mod command;
 #[cfg(target_os = "macos")]
