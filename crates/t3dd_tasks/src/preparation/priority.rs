@@ -101,21 +101,16 @@ pub(super) fn pose(shared: &Shared, set: HelperSet, thread_place: usize) {
     let state = &shared.preparation;
     match set {
         HelperSet::LoadingScreen => {
-            let service = shared
-                .tunables
-                .class_of(crate::participant::Family::Service);
-            let _posed = take_class_said(shared, thread_place, state.helper_class(service));
+            let class = state.class_of(set).unwrap_or_else(|| {
+                shared
+                    .tunables
+                    .class_of(crate::participant::Family::Service)
+            });
+            let _posed = take_class_said(shared, thread_place, class);
         }
         HelperSet::InPlay => {
-            let taken = match state.in_play_class() {
-                Some(class) => {
-                    let (_, refused) = take_class_said(shared, thread_place, class);
-                    if refused {
-                        InPlayPriority::Refused
-                    } else {
-                        InPlayPriority::Class
-                    }
-                }
+            let taken = match state.class_of(set) {
+                Some(class) => take_class(shared, thread_place, class, InPlayPriority::Class),
                 None => lowest(shared, thread_place),
             };
             state
@@ -130,9 +125,14 @@ pub(super) fn pose(shared: &Shared, set: HelperSet, thread_place: usize) {
     }
 }
 
-/// The lowest priority by the way of the classes: `idle`.
-fn lowest_class(shared: &Shared, thread_place: usize, taken: InPlayPriority) -> InPlayPriority {
-    let (_, refused) = take_class_said(shared, thread_place, ThreadClass::Idle);
+/// Takes `class` by the way of the classes: `taken` when posed, `Refused` when refused.
+fn take_class(
+    shared: &Shared,
+    thread_place: usize,
+    class: ThreadClass,
+    taken: InPlayPriority,
+) -> InPlayPriority {
+    let (_, refused) = take_class_said(shared, thread_place, class);
     if refused {
         InPlayPriority::Refused
     } else {
@@ -167,7 +167,12 @@ fn lowest(shared: &Shared, thread_place: usize) -> InPlayPriority {
         record_posed(shared, thread_place);
         return InPlayPriority::IdlePolicy;
     }
-    lowest_class(shared, thread_place, InPlayPriority::IdlePolicyRefused)
+    take_class(
+        shared,
+        thread_place,
+        ThreadClass::Idle,
+        InPlayPriority::IdlePolicyRefused,
+    )
 }
 
 /// The lowest priority of this system (the table of amendment 72 point 4 ter).
@@ -190,14 +195,23 @@ fn lowest(shared: &Shared, thread_place: usize) -> InPlayPriority {
 /// The lowest priority of this system (the table of amendment 72 point 4 ter).
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
 fn lowest(shared: &Shared, thread_place: usize) -> InPlayPriority {
-    lowest_class(shared, thread_place, InPlayPriority::LowestClass)
+    take_class(
+        shared,
+        thread_place,
+        ThreadClass::Idle,
+        InPlayPriority::LowestClass,
+    )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod cgroup {
     //! The threaded sub-group of `cpu.idle = 1` (Linux, `docs.kernel.org`, « Control Group v2 »):
     //! where the group of control of the process is delegated to it, the calling thread joins it.
-    //! Each step a write of a file; any refusal is said, `SCHED_IDLE` kept.
+    //! The sub-group is made once per process; each helper then writes its own thread only. Any
+    //! refusal is said, `SCHED_IDLE` kept. Android is read as Linux: a group it does not open to
+    //! the application is found not delegated.
+
+    use std::sync::OnceLock;
 
     use super::CgroupState;
 
@@ -206,6 +220,9 @@ mod cgroup {
     /// Fixed (format): the name of the sub-group of the helpers.
     const SUBGROUP: &str = "t3dd-preparation";
 
+    /// The file of the sub-group its threads are written to, made once; the refusal otherwise.
+    static THREADS_FILE: OnceLock<Result<String, CgroupState>> = OnceLock::new();
+
     /// The group of the process, from `/proc/self/cgroup` (`0::/path`).
     fn own_group() -> Option<String> {
         let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
@@ -213,42 +230,42 @@ mod cgroup {
         Some(format!("{ROOT}{path}"))
     }
 
-    /// Joins the sub-group, made the first time.
-    pub(super) fn join() -> CgroupState {
-        let Some(group) = own_group() else {
-            return CgroupState::NotDelegated;
-        };
+    /// Makes the sub-group: threaded, of `cpu.idle = 1`; its file of threads.
+    fn made() -> Result<String, CgroupState> {
+        let group = own_group().ok_or(CgroupState::NotDelegated)?;
         let sub = format!("{group}/{SUBGROUP}");
         if std::fs::create_dir(&sub).is_err() && !std::path::Path::new(&sub).is_dir() {
-            return CgroupState::NotDelegated;
+            return Err(CgroupState::NotDelegated);
         }
-        let tid = rustix::thread::gettid().as_raw_nonzero().get();
-        let steps = [
-            (format!("{sub}/cgroup.type"), "threaded".to_owned()),
-            (format!("{sub}/cpu.idle"), "1".to_owned()),
-            (format!("{sub}/cgroup.threads"), tid.to_string()),
-        ];
-        for (file, value) in steps {
-            if std::fs::write(&file, value).is_err() {
-                return CgroupState::Failed;
+        for (file, value) in [("cgroup.type", "threaded"), ("cpu.idle", "1")] {
+            if std::fs::write(format!("{sub}/{file}"), value).is_err() {
+                return Err(CgroupState::Failed);
             }
+        }
+        Ok(format!("{sub}/cgroup.threads"))
+    }
+
+    /// Joins the sub-group, made the first time.
+    pub(super) fn join() -> CgroupState {
+        let threads = match THREADS_FILE.get_or_init(made) {
+            Ok(threads) => threads,
+            Err(refused) => return *refused,
+        };
+        let tid = rustix::thread::gettid().as_raw_nonzero().get();
+        if std::fs::write(threads, tid.to_string()).is_err() {
+            return CgroupState::Failed;
         }
         CgroupState::Joined
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod cgroup {
-    //! No group of control the process may use here: blocked and said.
+    //! No group of control on this system: not asked.
 
     use super::CgroupState;
 
     pub(super) fn join() -> CgroupState {
-        // Android opens no group of control to an application: blocked and said.
-        if cfg!(target_os = "android") {
-            CgroupState::NotDelegated
-        } else {
-            CgroupState::NotAsked
-        }
+        CgroupState::NotAsked
     }
 }

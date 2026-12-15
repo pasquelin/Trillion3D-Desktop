@@ -19,7 +19,9 @@ mod helpers;
 mod memory;
 mod priority;
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{
+    AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+};
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::{CacheAligned, MemoryPressure};
@@ -32,7 +34,6 @@ use crate::queue::Shelf;
 use crate::timer::TimerHandle;
 
 pub(crate) use guard::GuardStatus;
-pub(crate) use helpers::spawn_helpers_of;
 pub(crate) use memory::EstimateSource;
 pub(crate) use priority::InPlayPriority;
 
@@ -89,7 +90,7 @@ impl InPlayMode {
 }
 
 /// Fixed (structure): the sets of helpers, one per rule.
-pub(crate) const HELPER_SETS: usize = 2;
+pub(crate) const HELPER_SETS: usize = HelperSet::ALL.len();
 
 /// Fixed (math): the hardware threads from which the screen of loading has a helper at least: one
 /// thread beside the worker of service.
@@ -111,18 +112,13 @@ pub enum HelperSet {
     InPlay,
 }
 
+// Both sets, in the order of their places: its rank is its place in every table kept per set.
+t3dd_base::define_choice_table!(HelperSet {
+    LoadingScreen,
+    InPlay
+});
+
 impl HelperSet {
-    /// Fixed (structure): both sets, in the order of their places.
-    pub const ALL: [Self; HELPER_SETS] = [Self::LoadingScreen, Self::InPlay];
-
-    /// Its place in `ALL`, and in every table kept per set.
-    pub(crate) const fn index(self) -> usize {
-        match self {
-            Self::LoadingScreen => 0,
-            Self::InPlay => 1,
-        }
-    }
-
     /// Its name, as `task.thread.list` and `task.preparation.status` write it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -222,11 +218,11 @@ const CLASS_RULE: u8 = u8::MAX;
 struct Tunables {
     helpers: AtomicU32,
     max_helpers: AtomicU32,
-    helper_class: AtomicU8,
-    stack_bytes: AtomicU64,
+    /// The class of each set, by its rank: `helper_class`, then `in_play_class`.
+    classes: [AtomicU8; HELPER_SETS],
+    stack_bytes: AtomicUsize,
     in_play_mode: AtomicU8,
     in_play_share: AtomicU32,
-    in_play_class: AtomicU8,
     memory_share: AtomicU32,
     warning_share: AtomicU32,
     cgroup_idle: AtomicBool,
@@ -235,11 +231,6 @@ struct Tunables {
 /// A class, as its word holds it.
 fn class_word(class: Option<ThreadClass>) -> u8 {
     class.map_or(CLASS_RULE, ThreadClass::byte)
-}
-
-/// The class a word holds; `None` for the rule.
-fn class_of_word(word: u8) -> Option<ThreadClass> {
-    ThreadClass::from_byte(word)
 }
 
 /// A count, as its word holds it.
@@ -309,11 +300,10 @@ impl PreparationState {
             tunables: Tunables {
                 helpers: AtomicU32::new(RULE),
                 max_helpers: AtomicU32::new(RULE),
-                helper_class: AtomicU8::new(CLASS_RULE),
-                stack_bytes: AtomicU64::new(0),
+                classes: core::array::from_fn(|_| AtomicU8::new(CLASS_RULE)),
+                stack_bytes: AtomicUsize::new(0),
                 in_play_mode: AtomicU8::new(InPlayMode::Off.byte()),
                 in_play_share: AtomicU32::new(0),
-                in_play_class: AtomicU8::new(CLASS_RULE),
                 memory_share: AtomicU32::new(0),
                 warning_share: AtomicU32::new(0),
                 cgroup_idle: AtomicBool::new(false),
@@ -340,12 +330,13 @@ impl PreparationState {
             cgroup: AtomicU8::new(priority::CgroupState::NotAsked.byte()),
             sampler: Mutex::new(None),
         };
-        state.configure(config);
+        let _renewed = state.configure(config);
         state
     }
 
-    /// Writes the values of `config` that move while it runs.
-    pub(crate) fn configure(&self, config: &PreparationConfig) {
+    /// Writes the values of `config` that move while it runs; says, by rank, the sets whose
+    /// class changed, to be born again.
+    pub(crate) fn configure(&self, config: &PreparationConfig) -> [bool; HELPER_SETS] {
         let tunables = &self.tunables;
         tunables
             .helpers
@@ -353,10 +344,9 @@ impl PreparationState {
         tunables
             .max_helpers
             .store(count_word(config.max_helpers), Ordering::Relaxed);
-        tunables.stack_bytes.store(
-            u64::try_from(config.helper_stack_bytes).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
+        tunables
+            .stack_bytes
+            .store(config.helper_stack_bytes, Ordering::Relaxed);
         tunables
             .in_play_mode
             .store(config.in_play_mode.byte(), Ordering::Relaxed);
@@ -374,26 +364,25 @@ impl PreparationState {
             .store(config.linux_cgroup_idle, Ordering::Relaxed);
         // A class changed: the set it rules is born again at its next rule, the old one joined
         // while it sleeps (amendment 72 point 7, `helper_class` and `in_play_class`).
-        for (set, class) in [
-            (HelperSet::LoadingScreen, config.helper_class),
-            (HelperSet::InPlay, config.in_play_class),
-        ] {
+        let mut renewed = [false; HELPER_SETS];
+        for (set, class) in HelperSet::ALL
+            .into_iter()
+            .zip([config.helper_class, config.in_play_class])
+        {
             let word = class_word(class);
-            let held = match set {
-                HelperSet::LoadingScreen => &tunables.helper_class,
-                HelperSet::InPlay => &tunables.in_play_class,
-            };
-            if held.swap(word, Ordering::AcqRel) != word {
-                self.sets[set.index()].renew();
+            if tunables.classes[set.rank()].swap(word, Ordering::AcqRel) != word {
+                self.sets[set.rank()].renew();
+                renewed[set.rank()] = true;
             }
         }
         self.memory.configure(config);
         self.guard.configure(&config.guard);
+        renewed
     }
 
     /// The places of the helpers of `set`.
     pub(crate) fn places_of(&self, set: HelperSet) -> core::ops::Range<usize> {
-        let start = self.first_place + set.index() * self.places_per_set;
+        let start = self.first_place + set.rank() * self.places_per_set;
         start..start + self.places_per_set
     }
 
@@ -421,7 +410,12 @@ impl PreparationState {
     /// `H` of `set`, as the last refresh wrote it: one load.
     #[inline]
     pub(crate) fn allowed(&self, set: HelperSet) -> u32 {
-        self.allowed[set.index()].load(Ordering::Acquire)
+        self.allowed[set.rank()].load(Ordering::Acquire)
+    }
+
+    /// `H` of the set whose rule applies now; none while the window is closed.
+    fn helpers_allowed_now(&self) -> u32 {
+        self.rule().map_or(0, |set| self.allowed(set))
     }
 
     /// `M`: the creations the memory admits at once.
@@ -430,14 +424,10 @@ impl PreparationState {
         self.admitted_most.load(Ordering::Acquire)
     }
 
-    /// The class of the workers of service the helpers of the screen of loading take by default.
-    fn helper_class(&self, service: ThreadClass) -> ThreadClass {
-        class_of_word(self.tunables.helper_class.load(Ordering::Relaxed)).unwrap_or(service)
-    }
-
-    /// The class asked for the helpers of play; `None`: the lowest of the system.
-    fn in_play_class(&self) -> Option<ThreadClass> {
-        class_of_word(self.tunables.in_play_class.load(Ordering::Relaxed))
+    /// The class asked for the helpers of `set`; `None`: its rule — the class of the workers of
+    /// service at the screen of loading, the lowest of the system in play.
+    fn class_of(&self, set: HelperSet) -> Option<ThreadClass> {
+        ThreadClass::from_byte(self.tunables.classes[set.rank()].load(Ordering::Relaxed))
     }
 
     /// The mode of play.
@@ -448,7 +438,7 @@ impl PreparationState {
 
     /// The stack of a helper.
     fn stack_bytes(&self) -> usize {
-        usize::try_from(self.tunables.stack_bytes.load(Ordering::Relaxed)).unwrap_or(usize::MAX)
+        self.tunables.stack_bytes.load(Ordering::Relaxed)
     }
 }
 
@@ -586,15 +576,15 @@ pub(crate) fn refresh(shared: &Shared) {
     let pressure = state.memory.pressure();
     let warning = state.tunables.warning_share.load(Ordering::Relaxed);
     let rule = state.rule();
+    let places = t3dd_base::noise::saturated_u32(state.places_per_set);
     let mut raised = false;
     for set in HelperSet::ALL {
-        let places = t3dd_base::noise::saturated_u32(state.places_per_set);
         let allowed = if rule == Some(set) {
             inputs.allowed(set, pressure, warning).min(places)
         } else {
             0
         };
-        let before = state.allowed[set.index()].swap(allowed, Ordering::AcqRel);
+        let before = state.allowed[set.rank()].swap(allowed, Ordering::AcqRel);
         raised |= allowed > before;
     }
     let share = state.tunables.memory_share.load(Ordering::Relaxed);
@@ -748,7 +738,7 @@ fn born_and_refreshed(shared: &Arc<Shared>) {
     let state = &shared.preparation;
     if let Some(set) = state.rule() {
         let size = shared.preparation_inputs().born_size(set);
-        spawn_helpers_of(shared, set, size);
+        helpers::spawn_helpers_of(shared, set, size);
     }
     refresh(shared);
 }
@@ -815,10 +805,9 @@ impl Drop for PreparationWindow {
 /// whose rule applies; outside a window, `min(s, M)`.
 pub(crate) fn width(shared: &Shared) -> u32 {
     let state = &shared.preparation;
-    let helpers = state.rule().map_or(0, |set| state.allowed(set));
     shared
         .family_size(Family::Service)
-        .saturating_add(helpers)
+        .saturating_add(state.helpers_allowed_now())
         .min(state.admitted_most())
 }
 
@@ -826,7 +815,7 @@ pub(crate) fn width(shared: &Shared) -> u32 {
 /// that occupy a core read again, then the set whose rule applies born and `H` written again.
 pub(crate) fn apply(shared: &Arc<Shared>, config: &PreparationConfig, topology: &CpuTopology) {
     let state = &shared.preparation;
-    state.configure(config);
+    let renewed = state.configure(config);
     state
         .hardware_threads
         .store(hardware_threads_permitted(topology), Ordering::Relaxed);
@@ -834,7 +823,11 @@ pub(crate) fn apply(shared: &Arc<Shared>, config: &PreparationConfig, topology: 
         .occupying
         .store(shared.threads.occupying(), Ordering::Relaxed);
     // A set to be born again: its helpers asleep are woken to leave.
-    helpers::wake_renewed(shared);
+    for set in HelperSet::ALL {
+        if renewed[set.rank()] {
+            helpers::wake_set(shared, set);
+        }
+    }
     if state.window_open() {
         born_and_refreshed(shared);
     } else {
@@ -893,7 +886,7 @@ pub(crate) fn reading(shared: &Shared) -> PreparationReading {
         tracks_playing: state.tracks_playing.load(Ordering::Acquire),
         rule,
         width: width(shared),
-        helpers_allowed: rule.map_or(0, |set| state.allowed(set)),
+        helpers_allowed: state.helpers_allowed_now(),
         admitted_most: state.admitted_most(),
         in_flight: state.in_flight.load(Ordering::Acquire),
         estimate_bytes: state.memory.estimate(),
@@ -1053,9 +1046,9 @@ mod tests {
         window.close();
     }
 
-    /// `P` counts the hardware threads permitted, bounded by the quota rounded down.
+    /// `P` counts the hardware threads permitted, on a machine without a quota.
     #[test]
-    fn hardware_threads_follow_the_quota() {
+    fn hardware_threads_count_the_permitted_units() {
         let topology = t3dd_topology::test_support::one_level_machine(4);
         assert_eq!(hardware_threads_permitted(&topology), 4);
     }
