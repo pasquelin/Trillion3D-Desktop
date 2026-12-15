@@ -2435,9 +2435,10 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
     }
-    // The end of the pass: a birth of helpers asked and not posted is posted now, and a step of
+    // The end of each pass, not only the last — the runs of images that overlap may never bring
+    // the count to zero: a birth of helpers asked and not posted is posted now, and a step of
     // preparation left to helpers below the service is given a worker of service.
-    if before == Ok(1) {
+    if before.is_ok_and(|open| open > 0) {
         crate::preparation::at_run_end(shared);
     }
     // Without a worker of service, the indivisible steps posted during the run are an attached
