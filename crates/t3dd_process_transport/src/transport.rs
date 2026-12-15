@@ -428,6 +428,23 @@ impl ProviderTransport for ChildTransport {
             lanes.ended = Some(generation.transport);
         }
     }
+
+    fn close_and_wait(&self) {
+        let (earlier, live) = {
+            let mut lanes = self.lanes.locked();
+            let live = lanes.live.take().map(|generation| {
+                let _told = generation.stops.send(Stop::Close);
+                generation.transport
+            });
+            (lanes.ended.take(), live)
+        };
+        // Joined out of the lock: each thread of a transport ends once the tree of its call in
+        // flight is stopped and reaped, and its reading and waiting threads joined. A reading
+        // thread left under Windows is not waited for.
+        for transport in [earlier, live].into_iter().flatten() {
+            let _left = transport.join();
+        }
+    }
 }
 
 impl Drop for ChildTransport {

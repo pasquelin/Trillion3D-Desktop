@@ -3,7 +3,7 @@
 //! The calls of the presentation layer need the main thread, and the standard harness runs each
 //! test on a thread of its own: this binary's `main` runs on the main thread of the process, and
 //! the runner the binaries without the harness share
-//! (`t3dd_platform/tests/common/main_thread_runner.rs`) has `libtest-mimic` choose, run and report
+//! (`t3dd_base/tests/common/main_thread_runner.rs`) has `libtest-mimic` choose, run and report
 //! the tests there; each test receives the marker of the main thread. Without an adapter at the
 //! floor, a test of a device is said ignored, with the reason, and passes.
 //!
@@ -27,7 +27,7 @@ mod main_thread_aids;
 
 /// The runner of the test programs without the harness, shared by them, included by path.
 #[cfg(target_os = "macos")]
-#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
+#[path = "../../t3dd_base/tests/common/main_thread_runner.rs"]
 mod main_thread_runner;
 
 #[cfg(target_os = "macos")]

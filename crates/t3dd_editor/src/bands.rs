@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Target};
+use crate::space::{Draw, FAR, FloorGrid, FloorKept, Mark, ScreenPoint, Target};
 use crate::theme;
 use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
@@ -62,6 +62,11 @@ impl Split {
         let bottom = self.view.bottom();
         let top = (self.view.y + (band * self.rows) as i64).min(bottom);
         (top, (top + self.rows as i64).min(bottom))
+    }
+
+    /// The floor a band can show: its rows, and the columns of the view.
+    fn floor_size(&self) -> (usize, usize) {
+        (self.rows, usize::try_from(self.view.w).unwrap_or(0))
     }
 
     /// The pixels the buffers of a band hold: its rows, as wide as the view.
@@ -180,37 +185,64 @@ impl Draw for Sketch {
     }
 }
 
-/// The buffers of a band: the pixels of its rows, and their depths.
+/// The buffers of a band: the pixels of its rows, and their depths; and whether a mark wrote a
+/// depth since they were last cleared (all of them nothing in front, else).
 #[derive(Debug, Default)]
 struct Band {
     pixels: Vec<Pixel>,
     depth: Vec<f32>,
+    depth_written: bool,
+    /// The samples at the edges of the pieces of the floor, read once for its tint and its lines.
+    floor_kept: FloorKept,
 }
 
 impl Band {
-    /// Buffers that hold `pixels` pixels. Off the images: it allocates.
+    /// Buffers that hold `pixels` pixels; none for the samples of the floor, made the first time
+    /// a tinted floor is drawn. Off the images: it allocates.
     fn with_capacity(pixels: usize) -> Self {
         Self {
             pixels: Vec::with_capacity(pixels),
             depth: Vec::with_capacity(pixels),
+            depth_written: false,
+            floor_kept: FloorKept::default(),
         }
     }
 
-    /// Draws the band `band` of `split`: its ground, then each mark of `sketch` that reaches it,
-    /// in their order. Its buffers made to hold it first: they allocate only past their storage.
+    /// Draws the band `band` of `split`: its ground (under the tint of the floor), then each mark
+    /// of `sketch` that reaches it, in their order. Its buffers made to hold it first: they
+    /// allocate only past their storage. Its depths are cleared only when a mark wrote one the
+    /// image before: a band that holds the floor and the sky alone clears none.
     fn draw(&mut self, sketch: &Sketch, split: Split, band: usize) {
         // A zone of the profiler per band, on the thread that draws it (docs/design/editeur.md §5).
         let _zone = t3dd_profiling::cpu_zone!("editor.view.band");
         let pixels = split.pixels();
+        // The depths held are those of this image alone: past them, none is kept (the room is), so
+        // that a clear never reaches past the view of the image.
+        self.depth.truncate(pixels);
+        if self.depth_written {
+            self.depth.fill(FAR);
+            self.depth_written = false;
+        }
         if self.pixels.len() < pixels {
             self.pixels.resize(pixels, Pixel::default());
-            self.depth.resize(pixels, 0.0);
+        }
+        self.depth.resize(pixels, FAR);
+        let (marks, floor) = sketch.of_band(band);
+        // Room for the samples of a tinted floor, made when the view grows, as for its pixels:
+        // never while the floor is drawn; none for a floor that is not tinted, which keeps none.
+        if floor.is_some_and(FloorGrid::tinted) {
+            self.floor_kept.make_room(split.floor_size());
         }
         let rows = split.band(band);
-        let mut target = Target::band((&mut self.pixels, &mut self.depth), split.view, rows, 0);
-        target.ground();
-        let (marks, floor) = sketch.of_band(band);
+        let buffers = (
+            &mut self.pixels[..],
+            &mut self.depth[..],
+            &mut self.floor_kept,
+        );
+        let mut target = Target::band(buffers, split.view, rows, 0);
+        target.ground(floor);
         for mark in marks {
+            self.depth_written |= mark.writes_depth();
             mark.draw(&mut target, floor);
         }
     }

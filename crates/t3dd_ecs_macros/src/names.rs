@@ -36,10 +36,7 @@ pub(crate) fn check_module(text: &str, span: Span) -> syn::Result<()> {
     if is_segment(text) {
         Ok(())
     } else {
-        Err(syn::Error::new(
-            span,
-            "the name of a module is one segment `[a-z][a-z0-9_]*`",
-        ))
+        Err(syn::Error::new(span, t3dd_base::MODULE_NAME_RULE))
     }
 }
 

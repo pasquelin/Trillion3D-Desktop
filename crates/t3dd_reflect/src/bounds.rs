@@ -20,7 +20,7 @@ use crate::error::ReflectError;
 use crate::pattern::TextPattern;
 use crate::provided::{BITS_32, BITS_64};
 use crate::reader::{ReadError, TextSpan};
-use crate::reflect::{Reflect, timecode_format, value_as};
+use crate::reflect::{Reflect, fields_of, timecode_format, value_as};
 use crate::text_form::is_text_key;
 use crate::visit::ValueVisitor;
 
@@ -330,20 +330,6 @@ fn field_bears_bounds(field: &FieldDesc) -> bool {
         || field.pattern.is_some()
         || checked_kind(field.value_kind)
         || checked_kind(field.item_kind)
-}
-
-/// The fields of `value`: those of a structure or a tuple, those of the current variant of an
-/// enumeration; none for an opaque value.
-fn fields_of(value: &dyn Reflect) -> &'static [FieldDesc] {
-    let desc = value.type_desc();
-    match desc.kind {
-        TypeKind::Struct | TypeKind::Tuple => desc.fields,
-        TypeKind::Enum => value
-            .variant_rank()
-            .and_then(|rank| desc.variants.get(rank))
-            .map_or(&[][..], |variant| variant.fields),
-        TypeKind::Opaque => &[],
-    }
 }
 
 /// The steps from the value checked to the value refused, recorded on the way back from the

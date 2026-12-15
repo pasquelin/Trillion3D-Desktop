@@ -7,7 +7,6 @@
 use std::path::PathBuf;
 
 use t3dd_base::{GIB, KIB, MIB};
-use t3dd_command::settings::PATH_SETTING_MAX_BYTES;
 use t3dd_command::{Effect, Grants};
 use t3dd_reflect::{Reflect, Reflected as _, value_as};
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
@@ -15,9 +14,9 @@ use t3dd_settings::{
     CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingValue, Settings,
 };
 
-/// Setting bound (link.socket_dir): the cell of a path of `t3dd_command`, in the width of a
-/// length.
-pub const PATH_BYTES_MOST: u32 = t3dd_base::exact_u32_of_usize(PATH_SETTING_MAX_BYTES);
+// The bound of `link.socket_dir`, the cell of a path of `t3dd_command` in the width of a
+// length, written there once; given here to the tool `t3dd`, which declares its own paths.
+pub use t3dd_command::settings::PATH_BYTES_MOST;
 
 /// Setting bound (link.max_connections): the most connections served at once; the loop of the
 /// endpoint takes its room of events for them once, whatever is set after.

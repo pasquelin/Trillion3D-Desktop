@@ -210,6 +210,14 @@ pub(crate) const fn decimal_digits(value: u64) -> usize {
     }
 }
 
+/// Fixed (format): the digits of a field of a time of day written as text, hours, minutes and
+/// seconds, and of the month and the day of a date: two, padded with a zero. The one place of
+/// that width, for the dates (`wall`) and the time codes (`timecode`).
+pub(crate) const CLOCK_FIELD_DIGITS: usize = 2;
+
+/// Fixed (format): a field of `CLOCK_FIELD_DIGITS` and the separator after it.
+pub(crate) const CLOCK_FIELD_STEP: usize = CLOCK_FIELD_DIGITS + 1;
+
 /// Writes `value` in decimal, padded on the left with zeros to at least `width` digits;
 /// returns the number of bytes written.
 pub(crate) fn write_padded(value: u64, width: usize, out: &mut [u8]) -> usize {

@@ -25,7 +25,7 @@ use crate::desc::{
 use crate::error::ReflectError;
 use crate::provided::{BITS_32, BITS_64};
 use crate::reader::{NameRule, ReadError, ReflectReader, TextSpan, UnknownFields, ValueEvent};
-use crate::reflect::{Reflect, timecode_format};
+use crate::reflect::{Reflect, current_variant, timecode_format};
 use crate::visit::ValueVisitor;
 
 /// The text written in `out`, as a `str`; empty if it were not UTF-8 (never: the forms
@@ -174,10 +174,7 @@ impl Serialize for Node<'_> {
             (TypeKind::Struct, _) => serialize_named(serializer, value, desc.fields),
             (TypeKind::Tuple, _) => serialize_ranked(serializer, value, desc.fields),
             (TypeKind::Enum, _) => {
-                let Some(variant) = value
-                    .variant_rank()
-                    .and_then(|rank| desc.variants.get(rank))
-                else {
+                let Some(variant) = current_variant(value) else {
                     return Err(ser::Error::custom(
                         "an enumeration without a current variant",
                     ));

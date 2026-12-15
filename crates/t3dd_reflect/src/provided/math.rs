@@ -11,7 +11,7 @@ use t3dd_math::{
 use super::{BITS_32, reflect_scalar, resize_fixed};
 use crate::desc::{FieldDesc, TypeDesc, ValueKind};
 use crate::error::ReflectError;
-use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
+use crate::reflect::{Reflect, Reflected, value_as};
 use crate::visit::ValueVisitor;
 
 /// The item of every vector and matrix.
@@ -95,16 +95,12 @@ macro_rules! reflect_float_list {
                 $name,
                 Self::VALUE_KIND,
                 F32_ITEM,
-                Some(boxed_default::<$ty>),
+                crate::reflect_wrapper!(@boxed default $ty),
             );
 
-            fn starting() -> Option<Self> {
-                Some(<$ty>::default())
-            }
+            crate::reflect_wrapper!(@starting default);
 
-            fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-                value_as::<Self>(value).copied()
-            }
+            crate::reflect_wrapper!(@reads itself);
         }
 
         impl Reflect for $ty {

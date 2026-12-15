@@ -124,6 +124,17 @@ gradient, the floor and the box, shaded by the direction of the directional ligh
 position towards the origin: moving it changes the shading). A swarm of boxes that move is a
 command (`+` and `-`, or the menu Acteur).
 
+The grid of the floor shimmers less as the camera moves. Each line is smoothed by a soft kernel, a
+box of a pixel spread by `editor.chart.floor_line_softness` pixels (1 by default: a triangle two
+pixels wide; 0 gives hard lines, up to 3 softer ones), which keeps the ink of a line whole wherever
+it falls between pixels: a line that slides slowly changes smoothly from one image to the next.
+What is left: a far line that moves by more than a pixel from one image to the next, when the
+camera goes fast, still jumps; no kernel can smooth that. `editor.chart.floor_faintest` is taken
+off every line, which fades to nothing without a step. With `editor.chart.floor_average_tint` (off
+by default), the lines of a size that fade leave their average tint on the floor, which then keeps
+its light as the camera comes closer or goes away, darker far away. All three are on the page
+"view" of the window Settings.
+
 **What the engine has not yet** (the other things to place, the lights and the camera as objects
 of a renderer, the background and the sky, the rotation and the scale, the steps of the bar of the
 view, play and stop, the AI bridge) is drawn as the style draws it, dim, and does nothing; in the

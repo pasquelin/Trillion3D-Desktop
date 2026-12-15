@@ -133,3 +133,5 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [102.md](102.md) | 15 | Amendement 102, « Le dossier du moteur chez l'utilisateur et les statuts de sortie du terminal, écrits une fois plus bas » — Validé par la session … |
 | [103.md](103.md) | 14 | Amendement 103, « Le nom de l'outil écrit une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, … |
 | [104.md](104.md) | 12 | Amendement 104, « Le canal du journal des commandes nommé une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du … |
+| [105.md](105.md) | 14 | Amendement 105, « La fermeture des fournisseurs par le programme qui s'arrête, quel que soit le dernier détenteur du registre » — validé par l'agent qui conduit le 2026-12-15 (DEC-233), après trois tours de relecture complète, ses corrections relues par le conducteur, et une lecture de conformité sans autre écart (2026-12-15 ; … |
+| [106.md](106.md) | 12 | Amendement 106, « La borne d'un réglage de chemin, le refus d'un jeton sans octets aléatoires et les listes de systèmes du lien écrits une fois » … |
