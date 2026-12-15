@@ -6,7 +6,9 @@ use core::any::Any;
 
 use t3dd_base::{Timecode, TimecodeFormat};
 
-use crate::desc::{FieldDesc, TimecodeFormatSource, TypeDesc, TypeKind, ValueKind, field_rank};
+use crate::desc::{
+    FieldDesc, TimecodeFormatSource, TypeDesc, TypeKind, ValueKind, VariantDesc, field_rank,
+};
 use crate::error::ReflectError;
 use crate::provided::ChosenVariant;
 use crate::visit::ValueVisitor;
@@ -218,6 +220,26 @@ fn copy_fields(
     Ok(())
 }
 
+/// The current variant of `value`, an enumeration: its descriptor, by `variant_rank`; none for
+/// a value of another kind, or whose rank names no variant. The one reading of that variant,
+/// for the walks, the checks of the bounds and every caller that names a variant.
+pub fn current_variant(value: &dyn Reflect) -> Option<&'static VariantDesc> {
+    value
+        .variant_rank()
+        .and_then(|rank| value.type_desc().variants.get(rank))
+}
+
+/// The fields of `value`: those of a structure or a tuple, those of the current variant of an
+/// enumeration (`current_variant`); none for an opaque value.
+pub fn fields_of(value: &dyn Reflect) -> &'static [FieldDesc] {
+    let desc = value.type_desc();
+    match desc.kind {
+        TypeKind::Struct | TypeKind::Tuple => desc.fields,
+        TypeKind::Enum => current_variant(value).map_or(&[][..], |variant| variant.fields),
+        TypeKind::Opaque => &[],
+    }
+}
+
 /// Walks a structure, a tuple or an enumeration: what their `visit` calls. A field of kind
 /// `text_key` is given as a key of text, and a time code with the format its field names,
 /// the items of a list or an optional value of them included.
@@ -331,4 +353,126 @@ pub(crate) fn timecode_format(
             .and_then(value_as::<TimecodeFormat>)
             .copied(),
     }
+}
+
+/// Implements the reflection of a wrapper written by hand: a tuple structure of one field,
+/// `Copy`, described as a tuple of its one field `"0"`, read and written as that field. For a
+/// type the derivation does not reach (a type of the foundation, which does not see this
+/// crate) or that is made from its field as well (an identity of the world): the one writing
+/// of such a wrapper, for this crate and for the others.
+///
+/// - `name` and `version`: those of its descriptor;
+/// - `starting`: `default`, its `Default`, shown by its descriptor and given unboxed by
+///   `Reflected::starting`; or `none`, no starting value;
+/// - `reads`: `itself`, made only from a value of its type; or `itself_or_field`, from a value
+///   of its type or of the type of its field, which `set_from` takes as well.
+///
+/// The arms that start with `@` are the macro's own: the pieces a hand-written implementation
+/// of this crate shares with it.
+///
+/// ```
+/// #[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// struct Tally(u32);
+///
+/// t3dd_reflect::reflect_wrapper!(
+///     Tally(u32),
+///     name = "example.tally",
+///     version = 1,
+///     starting = default,
+///     reads = itself_or_field,
+/// );
+///
+/// use t3dd_reflect::{Reflect as _, Reflected as _};
+/// let mut tally = Tally::starting().unwrap_or_default();
+/// tally.set_from(&7_u32).ok();
+/// assert_eq!(tally, Tally(7));
+/// assert_eq!(Tally::TYPE_DESC.fields[0].name, "0");
+/// ```
+#[macro_export]
+macro_rules! reflect_wrapper {
+    (
+        $ty:ident($inner:ty),
+        name = $name:literal,
+        version = $version:expr,
+        starting = $starting:ident,
+        reads = $reads:ident $(,)?
+    ) => {
+        impl $crate::Reflected for $ty {
+            const VALUE_KIND: $crate::ValueKind = $crate::ValueKind::Composite;
+            const TYPE_DESC: &'static $crate::TypeDesc = &$crate::TypeDesc::tuple(
+                ::core::any::TypeId::of::<Self>(),
+                $name,
+                $version,
+                &[$crate::FieldDesc::of::<$inner>("0")],
+                $crate::reflect_wrapper!(@boxed $starting $ty),
+            );
+
+            $crate::reflect_wrapper!(@starting $starting);
+
+            $crate::reflect_wrapper!(@reads $reads $inner);
+        }
+
+        impl $crate::Reflect for $ty {
+            fn type_desc(&self) -> &'static $crate::TypeDesc {
+                <Self as $crate::Reflected>::TYPE_DESC
+            }
+
+            fn field(&self, index: usize) -> ::core::option::Option<&dyn $crate::Reflect> {
+                match index {
+                    0 => ::core::option::Option::Some(&self.0),
+                    _ => ::core::option::Option::None,
+                }
+            }
+
+            fn field_mut(
+                &mut self,
+                index: usize,
+            ) -> ::core::option::Option<&mut dyn $crate::Reflect> {
+                match index {
+                    0 => ::core::option::Option::Some(&mut self.0),
+                    _ => ::core::option::Option::None,
+                }
+            }
+
+            fn set_from(
+                &mut self,
+                other: &dyn $crate::Reflect,
+            ) -> ::core::result::Result<(), $crate::ReflectError> {
+                *self = <Self as $crate::Reflected>::from_reflected(other)
+                    .ok_or($crate::ReflectError::TypeMismatch)?;
+                ::core::result::Result::Ok(())
+            }
+
+            fn visit(&self, visitor: &mut dyn $crate::ValueVisitor) {
+                $crate::visit_composite(self, visitor);
+            }
+        }
+    };
+    // The starting value the descriptor shows.
+    (@boxed default $ty:ty) => {
+        ::core::option::Option::Some($crate::boxed_default::<$ty>)
+    };
+    (@boxed none $ty:ty) => {
+        ::core::option::Option::None
+    };
+    // The starting value unboxed: the `Default` of the type, without the box of the descriptor.
+    (@starting default) => {
+        fn starting() -> ::core::option::Option<Self> {
+            ::core::option::Option::Some(<Self as ::core::default::Default>::default())
+        }
+    };
+    (@starting none) => {};
+    // A value made from another: of the type alone, or of the type of its field too.
+    (@reads itself $($inner:ty)?) => {
+        fn from_reflected(value: &dyn $crate::Reflect) -> ::core::option::Option<Self> {
+            $crate::value_as::<Self>(value).copied()
+        }
+    };
+    (@reads itself_or_field $inner:ty) => {
+        fn from_reflected(value: &dyn $crate::Reflect) -> ::core::option::Option<Self> {
+            $crate::value_as::<Self>(value)
+                .copied()
+                .or_else(|| $crate::value_as::<$inner>(value).copied().map(Self))
+        }
+    };
 }

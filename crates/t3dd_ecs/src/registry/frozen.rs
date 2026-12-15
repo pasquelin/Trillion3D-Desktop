@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{NameKey, is_name_segment};
 use t3dd_collections::FastMap;
-use t3dd_reflect::{Reflect, TypeDesc, TypeKind, check_bounds_keeping_infinities};
+use t3dd_reflect::{Reflect, TypeDesc, check_bounds_keeping_infinities, fields_of};
 
 use crate::deferred::reference_table::ReferenceTable;
 use crate::event::FrozenEvents;
@@ -188,7 +188,7 @@ impl TypeRegistry {
             if !is_name_segment(set.module) {
                 return Err(EcsError::DeclarationRefused {
                     ty: set.module,
-                    reason: "the name of a module is one segment `[a-z][a-z0-9_]*`",
+                    reason: t3dd_base::MODULE_NAME_RULE,
                 });
             }
             let names = set
@@ -232,7 +232,7 @@ impl TypeRegistry {
             if !is_name_segment(set.module) {
                 return Err(EcsError::DeclarationRefused {
                     ty: set.module,
-                    reason: "the name of a module is one segment `[a-z][a-z0-9_]*`",
+                    reason: t3dd_base::MODULE_NAME_RULE,
                 });
             }
             if !modules.contains(&set.module) {
@@ -749,16 +749,7 @@ pub(crate) fn match_by_name(
 /// float field holds is kept wherever its ranges hold it: a value read from a scene keeps
 /// its infinities in the world (docs/design/ecs.md, amendment 18, point 5).
 pub(crate) fn check_value_bounds(value: &dyn Reflect) -> Result<(), EcsError> {
-    let desc = value.type_desc();
-    let fields = match desc.kind {
-        TypeKind::Struct | TypeKind::Tuple => desc.fields,
-        TypeKind::Enum => value
-            .variant_rank()
-            .and_then(|rank| desc.variants.get(rank))
-            .map_or(&[][..], |variant| variant.fields),
-        TypeKind::Opaque => &[],
-    };
-    for (rank, field) in fields.iter().enumerate() {
+    for (rank, field) in fields_of(value).iter().enumerate() {
         if let Some(inner) = value.field(rank) {
             check_bounds_keeping_infinities(field, inner)?;
         }
