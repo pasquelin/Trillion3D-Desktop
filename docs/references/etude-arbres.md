@@ -1,0 +1,19 @@
+# Étude de recherche : les arbres et les buissons en temps réel et en cinéma, de la meilleure technique connue au budget par niveau
+
+Date de l'étude : 2026-12-15. Agent : recherche (DEC-140, DEC-313). Chantier : P6c (terrain et végétation), avec P3 (rendu), P3c (ombres, lumière indirecte), P3b (éditeur), P6b, P6e, P10.
+Spec couverte : `docs/specs/terrain-et-vegetation.md` (flux E, feuillage ; TVG-F4, TVG-F5, TVG-F6, TVG-F8) — brouillon, non modifiée ; les ajouts proposés sont dans la section 10 de la partie 3. Design visé : `vegetation.md`. Étude sœur : `etude-herbe.md` (vent du monde, graine par hachage, tri GPU, profils, régulateur, plafond : repris et dits en 3.0 de la partie 2).
+Lues avant : `AGENTS.md`, `docs/agents/recherche.md`, `docs/regles/03-techniques-de-pointe.md`, l'étude de l'herbe, la spec en brouillon, `docs/references/trillion3d-terrain-et-vegetation.md`, et les notes de la session web sur les arbres (2026-12-15).
+
+Chaque affirmation porte une marque : **source** (page, présentation ou papier nommé, avec sa date, ouvert pendant cette étude), **rapporté** (résumé secondaire ou notes de la session web, source d'origine non rouverte), **inférence** (mon raisonnement pour notre moteur) ou **non vérifié** (équivaut à `[à vérifier]`). Aucun chiffre n'est une mesure de notre moteur : les chiffres de budget et de réglage des parties 2 à 3 sont des cibles ou des points de départ à fixer par un banc.
+
+Ce que cette étude ne contient pas, dit d'avance : **aucune source technique primaire** pour RAGE (GTA, Red Dead), Frostbite, Anvil, Snowdrop, Red Engine et CryEngine récent ; aucun arbre de Decima ou de Ghost of Tsushima lu dans les diapositives ; **aucun vent d'arbre de Pixar** ; aucun chiffre complet « arbres dessinés par image, ms, matériel » publié par personne ; les tailles réelles viennent de sources de seconde main et **les buissons n'ont aucune source**. Les noms de démonstrations commerciales ne sont pas écrits dans le texte (seuls des liens de sources peuvent les contenir).
+
+---
+
+## Parties du document
+
+| Partie | Contenu |
+|---|---|
+| [01-etat-de-l-art.md](etude-arbres/01-etat-de-l-art.md) | 1. Décisions et question … 2. L'état de l'art (2.1 à 2.17) : géométrie ou cartes, assemblages, lointain, niveaux de détail, vent, lumière, ombres, génération, interaction, saisons, rayons, chiffres, **taille réaliste (2.15)**, les dix techniques |
+| [02-architecture-budget-profils.md](etude-arbres/02-architecture-budget-profils.md) | 3. Architecture (3.0 partagé avec l'herbe, étages, représentations R0 à R4, replis, **3.6 taille réelle et variation**) … 4. Budget … 5. Profils et réglages |
+| [03-interface-mesures-plan.md](etude-arbres/03-interface-mesures-plan.md) | 6. Interface … 7. Mesures et bancs … 8. Designs … 9. Plan … **10. Proposition pour la spec** … 11. Non vérifié … Sources |
