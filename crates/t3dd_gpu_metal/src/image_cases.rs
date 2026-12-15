@@ -198,9 +198,7 @@ impl ImageCases {
                 what: "a region of image outside the ring",
             });
         }
-        let asked = parts
-            .max(1)
-            .min(t3dd_base::noise::saturated_u32(self.bound));
+        let asked = parts.max(1).min(t3dd_base::saturated_u32(self.bound));
         // `Acquire`: the reserves the service point made and published are in their cases.
         let made = self.made.load(Ordering::Acquire);
         if asked > made {
@@ -214,7 +212,7 @@ impl ImageCases {
                     .reserve_frame_pools(core::slice::from_mut(&mut *held))
                     .map_err(|exhausted| GpuError::PoolExhausted {
                         reservoir: "spare",
-                        size: t3dd_base::noise::saturated_u32(exhausted.size),
+                        size: t3dd_base::saturated_u32(exhausted.size),
                     })?;
             }
         }

@@ -91,7 +91,7 @@ marks of a type are those its option needs, whatever the declaration says. A dec
 the description of another type is refused too, whatever its kind (a component, a resource
 declared with `ResourceDecl::opaque`, an event); the refusal names the module that declares it
 and the stable name of the description it borrows (a hand-written description carries the identity
-of its own type, see [Describing your types](reflection.md)).
+of its own type, see [Describing your types](../engine-core/reflection.md)).
 
 `#[resource(changes_every_step)]` declares a resource that changes at every step (a clock, the
 time of the step): a system that reads it runs at every step. `#[resource(predicted)]` declares

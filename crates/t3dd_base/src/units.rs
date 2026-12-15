@@ -2,6 +2,8 @@
 //! nanoseconds or milliseconds, a share in thousandths or a size in kibibytes reads its unit
 //! here, never from a copy of its own.
 
+use crate::integer::exact_u32_of_u64;
+
 /// Fixed (math): nanoseconds in a microsecond.
 pub const NS_PER_US: u64 = 1_000;
 
@@ -44,8 +46,16 @@ pub fn nanoseconds_from_seconds(seconds: f64) -> u64 {
 /// Fixed (math): thousandths in a whole, the unit of a share written per mille.
 pub const PERMILLE: u64 = 1_000;
 
+/// [`PERMILLE`] in 32 bits, the width of a setting or a progress written per mille: the one
+/// narrowing of it, checked at compile time.
+pub const PERMILLE_U32: u32 = exact_u32_of_u64(PERMILLE);
+
 /// Fixed (math): bytes in a kibibyte, 2¹⁰.
 pub const KIB: u64 = 1 << 10;
+
+/// [`KIB`] in 32 bits, the width of a size a setting holds: the one narrowing of it, checked at
+/// compile time.
+pub const KIB_U32: u32 = exact_u32_of_u64(KIB);
 
 /// Fixed (math): bytes in a mebibyte, 2²⁰.
 pub const MIB: u64 = 1 << 20;

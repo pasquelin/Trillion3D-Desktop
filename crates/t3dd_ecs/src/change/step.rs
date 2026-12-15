@@ -1052,7 +1052,7 @@ impl WorldCells {
         let (count, kept) = self.log.shared()?.removals_after(since);
         let unwritten = self.log_unwritten_until.load(Ordering::Acquire);
         Ok(RemovalsAfter {
-            count: u32::try_from(count).unwrap_or(u32::MAX),
+            count: t3dd_base::saturated_u32(count),
             kept: kept && since.next().0 >= unwritten,
         })
     }

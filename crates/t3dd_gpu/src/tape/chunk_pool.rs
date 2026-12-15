@@ -150,7 +150,7 @@ impl ChunkPool {
 
     /// The chunks free now.
     pub(crate) fn free_chunks(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.free.len())
+        t3dd_base::saturated_u32(self.free.len())
     }
 
     /// The chunks refused for want of one since the opening.

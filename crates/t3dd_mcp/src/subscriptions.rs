@@ -42,11 +42,12 @@
 //!   reading loop and of any lock, as every call of the host; the reads of events stay those of
 //!   `event.read`, and a publication pays nothing more.
 
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use t3dd_base::ErrorCode;
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_command::{EVENT_READ, EVENT_SUBSCRIBE, codes};
 use t3dd_settings::SettingRef;
 
@@ -442,19 +443,13 @@ struct PaceState {
 impl WatchPace {
     /// Wakes a read that waits for its period: the topics watched changed.
     pub(crate) fn wake(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .woken = true;
+        self.state.locked().woken = true;
         self.changed.notify_all();
     }
 
     /// The server stops: a read that waits goes without calling the host, and none starts.
     pub(crate) fn stop(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stopped = true;
+        self.state.locked().stopped = true;
         self.changed.notify_all();
     }
 
@@ -462,7 +457,7 @@ impl WatchPace {
     /// period after the start of the read before, a wake or the stop; then counts it started.
     /// Whether to make it: not once the server stops.
     pub(crate) fn start(&self, read: &WatchRead) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.locked();
         if read.paced
             && let Some(until) = state
                 .started
@@ -473,11 +468,7 @@ impl WatchPace {
                 if state.woken || state.stopped || left.is_zero() {
                     break;
                 }
-                state = self
-                    .changed
-                    .wait_timeout(state, left)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0;
+                state = self.changed.wait_timeout_locked(state, left).0;
             }
         }
         state.woken = false;

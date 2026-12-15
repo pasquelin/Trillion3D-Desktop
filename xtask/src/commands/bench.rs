@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use t3dd_command::{command_args, command_result, command_set};
 
-use crate::bench_projects::Report;
+use crate::bench_projects::{Part, Report};
 use crate::bench_run::{Asked, OUTPUT_ARGUMENT, RUN_COMMAND};
 use crate::error::Result;
 use crate::settings::{self, MachineArgs, Session};
@@ -20,6 +20,20 @@ pub struct BenchCheckArgs {
     /// `bench/` when empty.
     #[reflect(path)]
     pub projects: Vec<String>,
+    /// Read the lock of each project alone, with `--locked`: nothing built, no cargo-deny. The
+    /// default step `bench-locks` of `tools/check.sh` and of the CI.
+    pub locks_only: bool,
+}
+
+impl BenchCheckArgs {
+    /// What the call reads of each project.
+    fn part(&self) -> Part {
+        if self.locks_only {
+            Part::Locks
+        } else {
+            Part::Whole
+        }
+    }
 }
 
 /// A project not verified, or failed, with why.
@@ -177,7 +191,7 @@ pub mod commands {
 
     use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, PersistCtx, Plan};
 
-    use super::{BenchCheckArgs, BenchCheckReport, BenchRunArgs, BenchRunResult, asked_of};
+    use super::{BenchCheckArgs, BenchCheckReport, BenchRunArgs, BenchRunResult, Part, asked_of};
     use crate::bench_projects::{CHECK_TARGET, check as check_projects, chosen_projects};
     use crate::bench_run::{self, RunEvent};
     use crate::commands::events::{self, topics};
@@ -195,14 +209,17 @@ pub mod commands {
 
     /// Check the projects of `bench/`, outside the workspace.
     ///
-    /// For each: its format, the lints its manifest declares, its lints, its tests, its
-    /// licences. A project that lacks its link to the maths library of Trillion3D is not
-    /// verified, and does not fail the check. Each project checked is the event
-    /// `dev.bench.project_done`. Fails with `dev.bench.projects_failed` when a project fails.
-    /// Run on the machine of the maintainer, never by the CI.
+    /// For each: its format, the lints its manifest declares, its lock, its lints, its tests,
+    /// its licences; with `locks_only`, its lock alone, read with `--locked` (offline first),
+    /// a stale lock named with the command that writes it again. A project that lacks its link
+    /// to the maths library of Trillion3D is not verified, and does not fail the check. Each
+    /// project checked is the event `dev.bench.project_done`. Fails with
+    /// `dev.bench.projects_failed` when a project fails. The whole check runs on the machine of
+    /// the maintainer, never by the CI; the locks alone are a default step of both.
     #[command(name = "dev.bench.check", effect = control, phase = immediate, scope = global,
               idempotent, errors(PROJECTS_FAILED),
-              example(args = r#"{"projects": ["bench/prep-maths"]}"#))]
+              example(args = r#"{"projects": ["bench/prep-maths"]}"#),
+              example(args = r#"{"locks_only": true}"#))]
     pub fn check(
         args: &BenchCheckArgs,
         result: &mut BenchCheckReport,
@@ -217,6 +234,7 @@ pub mod commands {
             &root,
             &start,
             &named,
+            args.part(),
             &mut io::stderr(),
             &mut |rank, total, verdict| {
                 events::announce(
@@ -248,11 +266,18 @@ pub mod commands {
             .iter()
             .map(|project| project.display().to_string())
             .collect();
-        Ok(Plan {
-            summary: format!(
-                "checks {} (format, lints, tests, licences); builds under {CHECK_TARGET}",
+        let summary = match args.part() {
+            Part::Whole => format!(
+                "checks {} (format, lints, lock, tests, licences); builds under {CHECK_TARGET}",
                 shown.join(", ")
             ),
+            Part::Locks => format!(
+                "reads the lock of {} with --locked, offline first; builds nothing",
+                shown.join(", ")
+            ),
+        };
+        Ok(Plan {
+            summary,
             ..Plan::default()
         })
     }

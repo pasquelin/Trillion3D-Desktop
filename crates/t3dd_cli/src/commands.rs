@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::{CommandError, Registry, command_args, command_result};
 use t3dd_mcp::{McpSettings, SettingsInbox};
 use t3dd_utcp::{TEMPLATES_MOST, UtcpSettings};
@@ -75,7 +76,7 @@ pub(crate) struct Stops {
 impl ToolContext {
     /// Runs `action` when the tool stops, or now when it stops already.
     pub(crate) fn on_stop(&self, action: crate::stop::OnStop) {
-        let mut stops = locked(&self.stops);
+        let mut stops = self.stops.locked();
         if stops.stopped {
             drop(stops);
             action();
@@ -89,7 +90,7 @@ impl ToolContext {
     /// once the tool stops.
     pub(crate) fn stop(&self) {
         let actions = {
-            let mut stops = locked(&self.stops);
+            let mut stops = self.stops.locked();
             stops.stopped = true;
             std::mem::take(&mut stops.actions)
         };
@@ -97,7 +98,7 @@ impl ToolContext {
         // mark before it keeps a server it started. Let go once the lock is given back: its stop
         // closes its sources, which waits for a call in flight, and such a call (`http.status`)
         // may wait for this lock.
-        let running = locked(&self.http).take();
+        let running = self.http.locked().take();
         drop(running);
         for action in actions {
             action();
@@ -106,13 +107,13 @@ impl ToolContext {
 
     /// Whether the tool stops.
     pub(crate) fn stopped(&self) -> bool {
-        locked(&self.stops).stopped
+        self.stops.locked().stopped
     }
 
     /// How long `host.launch` waits for the announcement of the host it launched, and how often
     /// it looks for it: `cli.call_timeout_ms` and `cli.launch_look_ms`, as they are now.
     pub(crate) fn launch_wait_and_look(&self) -> (Duration, Duration) {
-        let cli = locked(&self.cli);
+        let cli = self.cli.locked();
         (cli.call_timeout(), cli.launch_look())
     }
 }
@@ -417,13 +418,6 @@ pub(crate) struct HttpState {
     pub allowed_origins: Vec<String>,
 }
 
-/// Locks `mutex`, a lock a fallen thread left taken all the same.
-pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// The arguments of `utcp.export_manual`.
 #[command_args]
 #[reflect(name = "utcp.export_manual_args", default)]
@@ -456,6 +450,7 @@ pub(crate) mod tool_commands {
     use std::path::Path;
 
     use t3dd_base::MessageTemplate;
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, ObserveCtx, PersistCtx,
         Plan, StoragePath, codes,
@@ -466,7 +461,6 @@ pub(crate) mod tool_commands {
     use super::{
         CONTEXT, ClientConfig, ClientConfigArgs, ExportManualArgs, ExportedManual, HostList,
         HostRow, HttpEnableArgs, HttpState, LaunchArgs, Launched, Manual, ManualArgs, ToolContext,
-        locked,
     };
     use crate::hosts::{Launching, announced_hosts, reap_when_it_ends, unreadable};
 
@@ -653,7 +647,9 @@ pub(crate) mod tool_commands {
     /// those of `utcp.templates`), the server of HTTP offered while it runs.
     fn manual_of(templates: &[String]) -> Result<Vec<u8>, CommandError> {
         let context = context()?;
-        let host = locked(&context.host)
+        let host = context
+            .host
+            .locked()
             .upgrade()
             .ok_or_else(|| refusal_of(codes::UNAVAILABLE, &NOT_SERVING, Vec::new()))?;
         let mut asked = None;
@@ -667,10 +663,12 @@ pub(crate) mod tool_commands {
             })?;
             asked = Some(asked.unwrap_or(TemplateSet::NONE).with(template));
         }
-        let http = locked(&context.http)
+        let http = context
+            .http
+            .locked()
             .as_ref()
             .and_then(|running| t3dd_utcp::HttpEndpoint::loopback(running.address()).ok());
-        let endpoints = locked(&context.utcp).endpoints(asked, http)?;
+        let endpoints = context.utcp.locked().endpoints(asked, http)?;
         Ok(utcp_manual(&host.catalog(), &endpoints)?.into_bytes())
     }
 
@@ -732,7 +730,13 @@ pub(crate) mod tool_commands {
     static NO_SERVER: MessageTemplate = MessageTemplate::checked(
         "the tool serves no HTTP in a call of the terminal, which ends with its answer",
         &[],
-        Some("run `t3dd serve --http`, or call http.enable through `t3dd mcp`"),
+        Some(t3dd_base::joined_text!(
+            "run `",
+            t3dd_command::grammar::TOOL_NAME,
+            " serve --http`, or call http.enable through `",
+            t3dd_command::grammar::TOOL_NAME,
+            " mcp`"
+        )),
         None,
     );
 
@@ -746,7 +750,7 @@ pub(crate) mod tool_commands {
 
     /// What the server of HTTP is.
     fn http_state(context: &ToolContext) -> HttpState {
-        let (on, address, port, connections) = match locked(&context.http).as_ref() {
+        let (on, address, port, connections) = match context.http.locked().as_ref() {
             Some(running) => (
                 true,
                 running.address().to_string(),
@@ -760,7 +764,9 @@ pub(crate) mod tool_commands {
             address,
             port,
             connections,
-            allowed_origins: locked(&context.http_settings)
+            allowed_origins: context
+                .http_settings
+                .locked()
                 .allowed_origins()
                 .iter()
                 .map(|origin| (*origin).to_owned())
@@ -798,11 +804,11 @@ pub(crate) mod tool_commands {
         if context.stopped() {
             return Err(super::stopping());
         }
-        if locked(&context.http).is_some() {
+        if context.http.locked().is_some() {
             return unchanged(out);
         }
         let port = match u16::try_from(args.port) {
-            Ok(0) | Err(_) => locked(&context.http_settings).port(),
+            Ok(0) | Err(_) => context.http_settings.locked().port(),
             Ok(port) => port,
         };
         // Made and started without the lock of the server held: `http.status` and the stop of the
@@ -814,7 +820,7 @@ pub(crate) mod tool_commands {
                 vec![("why", error.to_string())],
             )
         })?;
-        let mut running = locked(&context.http);
+        let mut running = context.http.locked();
         if context.stopped() {
             // Stopped meanwhile: the server started goes, its files with it.
             drop(running);
@@ -848,8 +854,14 @@ pub(crate) mod tool_commands {
     /// `mcpServers` of the type `stdio`, its command and its arguments (modelcontextprotocol.io,
     /// « Connect to local MCP servers »; code.visualstudio.com, « MCP configuration reference »,
     /// its portable form; read on 2026-12-14), and the default name of the server.
-    const CLIENT_CONFIG: (&str, &str, &str, &str, &str, &str) =
-        ("mcpServers", "type", "stdio", "command", "args", "t3dd");
+    const CLIENT_CONFIG: (&str, &str, &str, &str, &str, &str) = (
+        "mcpServers",
+        "type",
+        "stdio",
+        "command",
+        "args",
+        t3dd_mcp::SERVER_NAME,
+    );
 
     /// Give the configuration a client of MCP takes to reach the engine through the tool.
     ///
@@ -871,13 +883,13 @@ pub(crate) mod tool_commands {
         _ctx: &ObserveCtx<'_>,
     ) -> Result<ClientConfig, CommandError> {
         let context = context()?;
-        let endpoints = locked(&context.utcp).endpoints(None, None)?;
+        let endpoints = context.utcp.locked().endpoints(None, None)?;
         let program = endpoints.program().to_owned();
         let mut words = vec![crate::entry::MCP.to_owned()];
         // The same private folder as this tool's: the client reaches the same hosts.
         words.extend(context.private_folder_words.iter().cloned());
         // The gate upgraded, then let go, once the lock is given back.
-        let host = locked(&context.host).upgrade();
+        let host = context.host.locked().upgrade();
         if !args.launch_program.is_empty() {
             // A path made absolute against the folder of this tool: the client launches the tool
             // from another folder. A bare name stays, found on the search path.
@@ -950,7 +962,7 @@ pub(crate) mod tool_commands {
     ) -> HandlerResult {
         let context = context()?;
         *out = http_state(context);
-        let Some(running) = locked(&context.http).take() else {
+        let Some(running) = context.http.locked().take() else {
             return Ok(Applied::Unchanged);
         };
         drop(running);

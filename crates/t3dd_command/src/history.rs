@@ -404,7 +404,7 @@ impl DocumentHistory {
         }
         self.steps.drain(..steps_out);
         self.applied = self.applied.saturating_sub(steps_out);
-        let removed = t3dd_base::noise::saturated_u32(reserve_out + steps_out);
+        let removed = t3dd_base::saturated_u32(reserve_out + steps_out);
         (removed, before.saturating_sub(self.bytes))
     }
 }
@@ -541,7 +541,7 @@ impl HistoryStore {
             };
             let freed = DocumentHistory::bytes_of(&history.reserve);
             if freed > 0 {
-                let removed = t3dd_base::noise::saturated_u32(history.reserve.len());
+                let removed = t3dd_base::saturated_u32(history.reserve.len());
                 history.reserve.clear();
                 history.bytes = history.bytes.saturating_sub(freed);
                 total = total.saturating_sub(freed);
@@ -578,7 +578,7 @@ impl HistoryStore {
                 out,
                 document,
                 history,
-                t3dd_base::noise::saturated_u32(count),
+                t3dd_base::saturated_u32(count),
                 freed,
             );
         }

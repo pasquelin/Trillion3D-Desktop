@@ -8,6 +8,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroU32;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NS_PER_MS, RawHandle, TickIndex, TrackId};
 use t3dd_collections::BoundedQueue;
 use t3dd_reflect::Reflect;
@@ -931,10 +932,7 @@ impl EndingsOwed {
     /// woken for it (the wait went without the registry at hand).
     fn owe(&self, decl: &'static crate::decl::EndingDecl, ending: crate::decl::Ending, wake: bool) {
         {
-            let mut owed = self
-                .owed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut owed = self.owed.locked();
             owed.push((decl, ending));
             self.count.fetch_add(1, Ordering::Release);
         }
@@ -2881,10 +2879,7 @@ impl Registry {
     /// adopted).
     fn adoption_to_give_back(&self, token: &str, owner: bool) -> Option<persist::StorageLock> {
         // A table poisoned by a panic elsewhere still gives the folder back.
-        let mut folders = self
-            .checkpoint_folders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut folders = self.checkpoint_folders.locked();
         let rank = folders
             .adopted
             .iter()
@@ -2898,10 +2893,7 @@ impl Registry {
     /// The end of a giving back: the lock goes, unless a checkpoint of the folder was
     /// marked meanwhile; then it stays adopted, for that call.
     fn end_adoption(&self, token: &str, lock: persist::StorageLock) {
-        let mut folders = self
-            .checkpoint_folders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut folders = self.checkpoint_folders.locked();
         if folders.holds_any_of(token) {
             folders.adopted.push(Adopted {
                 token: token.to_owned(),
@@ -3075,10 +3067,7 @@ impl Registry {
     /// of other registries, none adopted by this one nor retained; the files made aside at a
     /// freeze.
     fn harvest_visits(&self, names: &[String]) -> Vec<Visit> {
-        let folders = self
-            .checkpoint_folders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let folders = self.checkpoint_folders.locked();
         names
             .iter()
             .filter(|name| match name.strip_suffix(FOLDER_LOCK_SUFFIX) {
@@ -3165,10 +3154,7 @@ impl Registry {
         let Some(number) = token_number(token) else {
             return;
         };
-        let mut folders = self
-            .checkpoint_folders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut folders = self.checkpoint_folders.locked();
         if let Err(rank) = folders.retained.binary_search(&number) {
             folders.retained.insert(rank, number);
         }
@@ -3184,12 +3170,7 @@ impl Registry {
     /// while held; then its lock goes. At once: what the storage cannot do now is left to
     /// a later harvest.
     pub(crate) fn close_checkpoint_folder(&self) {
-        let own = self
-            .checkpoint_folders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .own
-            .take();
+        let own = self.checkpoint_folders.locked().own.take();
         let Some(lock) = own else {
             return;
         };
@@ -3744,10 +3725,7 @@ impl Registry {
             arrive(inbound, place, tick.0);
             return;
         }
-        let births = self
-            .track_births
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let births = self.track_births.locked();
         if let Some(inbound) = self.tracks.get(index) {
             arrive(inbound, place, tick.0);
         }
@@ -4397,31 +4375,18 @@ impl Registry {
         if !owing.owes() {
             return;
         }
-        let lock = |list: &'_ std::sync::Mutex<_>| {
-            core::mem::take(
-                &mut *list
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            )
-        };
         // The kept list, taken out of its lock; exchanged with the owed list under that one;
         // the modules told out of every lock; the list, emptied, kept again with its places.
-        let mut told: Vec<_> = lock(&owing.spare);
+        let mut told: Vec<_> = core::mem::take(&mut *owing.spare.locked());
         {
-            let mut owed = owing
-                .owed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut owed = owing.owed.locked();
             owing.count.fetch_sub(owed.len(), Ordering::AcqRel);
             core::mem::swap(&mut *owed, &mut told);
         }
         for (decl, ending) in told.drain(..) {
             decl.answer.ended(self, &ending);
         }
-        let mut spare = owing
-            .spare
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut spare = owing.spare.locked();
         if spare.capacity() < told.capacity() {
             *spare = told;
         }

@@ -3,9 +3,10 @@
 //! own, named in `tools/hors-livre.tsv`, so that the check of the shipped builds tells it.
 
 use core::cell::Cell;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock};
 
 use t3dd_alloc::counting::{AllocationWindow, CountingAllocator};
+use t3dd_base::sync::MutexThroughPoison;
 
 use super::ProbedTask;
 
@@ -81,7 +82,7 @@ pub(crate) fn outside<T>(body: impl FnOnce() -> T) -> T {
 
 /// Notes that `name` allocated `bytes`.
 fn record(name: &'static str, bytes: u64) {
-    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut seen = SEEN.locked();
     match seen.iter_mut().find(|entry| entry.task == name) {
         Some(entry) => {
             entry.runs = entry.runs.saturating_add(1);
@@ -97,8 +98,5 @@ fn record(name: &'static str, bytes: u64) {
 
 /// Whether the probe counts, and the tasks seen.
 pub(crate) fn seen() -> (bool, Vec<ProbedTask>) {
-    (
-        ALLOCATOR.get().is_some(),
-        SEEN.lock().unwrap_or_else(PoisonError::into_inner).clone(),
-    )
+    (ALLOCATOR.get().is_some(), SEEN.locked().clone())
 }

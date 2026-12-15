@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
@@ -594,7 +595,7 @@ fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
     let texel = TextureFormat::Depth32Float.texel_bytes();
     let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION);
     let depth = card.texture(TextureFormat::Depth32Float, usage);
-    let step = t3dd_base::noise::saturated_u32_of((u64::from(side) + 1) * texel);
+    let step = t3dd_base::saturated_u32_of((u64::from(side) + 1) * texel);
     let bytes = u64::from(step) * u64::from(EXTENT[1]);
     let desc = buffer_desc(bytes, MemoryKind::Device, BufferUsage::COPY_SOURCE);
     let rows = card
@@ -1297,8 +1298,7 @@ fn a_heap_creation_sleeps_while_the_service_point_is_held() {
     // Counted on the time the maker really waited: a machine that runs it late makes it turn
     // fewer times, never more.
     let waited = at.saturating_duration_since(started);
-    let most = u32::try_from(waited.as_micros() / slice.as_micros().max(1))
-        .unwrap_or(u32::MAX)
+    let most = t3dd_base::saturated_u32_of_u128(waited.as_micros() / slice.as_micros().max(1))
         .saturating_add(2);
     assert!(
         turns <= most,
@@ -1404,9 +1404,7 @@ fn a_heap_retire_never_waits_for_a_placement() {
         panic!("the object is a heap");
     };
     // A placement in progress, held in the lock of the placer by this thread.
-    let placing = creator
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let placing = creator.locked();
     let (said, heard) = std::sync::mpsc::channel();
     let released = std::thread::scope(|scope| {
         scope.spawn(|| {

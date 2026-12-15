@@ -11,9 +11,10 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::define_handle;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
 use t3dd_math::PAIR_PARTS;
 
@@ -219,8 +220,7 @@ impl PumpCounts {
     /// What the last read of the displays found: added, removed, changed.
     pub(crate) fn last_read(&self) -> LastRead {
         let word = self.last_read.load(Ordering::Acquire);
-        let field =
-            |shift: u32| u32::try_from((word >> shift) & LAST_READ_MOST).unwrap_or(u32::MAX);
+        let field = |shift: u32| t3dd_base::saturated_u32_of((word >> shift) & LAST_READ_MOST);
         LastRead {
             added: field(LAST_READ_ADDED),
             removed: field(LAST_READ_BITS),
@@ -339,10 +339,7 @@ impl LoopLink {
     /// Takes the wait for a display, the one numbered `number` only when one is given: none when
     /// another waits, or none at all.
     fn take_display_wait(&self, number: Option<u64>) -> Option<DisplayWaiter> {
-        let mut wait = self
-            .display_wait
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut wait = self.display_wait.locked();
         let ours = wait
             .as_ref()
             .is_some_and(|(kept, _)| number.is_none_or(|number| *kept == number));
@@ -369,10 +366,7 @@ impl LoopLink {
     /// the start given at once.
     pub(crate) fn wait_for_display(&self, waiter: DisplayWaiter) -> Option<u64> {
         let (number, replaced) = {
-            let mut wait = self
-                .display_wait
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut wait = self.display_wait.locked();
             // The number drawn under the lock: the wait kept is always the one of the last number.
             let number = self
                 .display_wait_number

@@ -45,7 +45,7 @@ lot ne possède, et disent leur propre règle (amendement 13 point 4) :
   `windows` de `crates/t3dd_win32_bridge/Cargo.toml` (à `win32-pont-L1`) les deux options que lit
   son chargeur (les versions de fichier, `Win32_Storage_FileSystem` ; le dossier du système,
   `Win32_System_SystemInformation`), sans toucher aux autres (amendement 12, point 20) ;
-- la ligne de sommaire d'une page neuve du manuel, dans `docs/manual/README.md`, **écrite par
+- la ligne de sommaire d'une page neuve du manuel, dans `docs/help/en/README.md`, **écrite par
   le lot qui crée la page**, une ligne par lot (comme `entrees-L1` le fait, amendement 8 point 68 ;
   accordé par l'amendement 13 point 4) ;
 - `Cargo.lock`, que Cargo réécrit quand un lot ajoute ou change une dépendance : touché par ce

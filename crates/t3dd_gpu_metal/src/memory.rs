@@ -4,9 +4,10 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Condvar, Mutex};
 
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_gpu::{
     BufferDesc, CreateRequest, EpochHold, Footprint, GpuError, GpuHandleSettings, GpuTableSettings,
     MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeTableReading, NativeWait,
@@ -133,7 +134,7 @@ impl MetalDevice {
                 what: "a placement into an object that is not a heap",
             });
         };
-        let mut placer = creator.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut placer = creator.locked();
         let taken = placer
             .as_mut()
             .ok_or(GpuError::UseAfterDestroy { object: "a heap" })?;
@@ -184,9 +185,9 @@ impl MetalDevice {
             }
             drop(held);
             let slice = Duration::from_micros(self.watch.slice_us());
-            let locked = sleep.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let locked = sleep.lock.locked();
             // Woken, timed out or poisoned alike: the loop reads the point again.
-            drop(sleep.wake.wait_timeout(locked, slice));
+            drop(sleep.wake.wait_timeout_locked(locked, slice));
             sleep.waiters.fetch_sub(1, Ordering::AcqRel);
         }
     }
@@ -439,12 +440,9 @@ impl ObjectBackend for MetalDevice {
         // The service point held by another thread: the release comes again.
         let outcome = self.try_with_service_point(|service| match held.as_deref() {
             // Never waited for: a placement in progress makes the release come again.
-            Some(Native::Heap { creator, .. }) => match creator.try_lock() {
-                Ok(mut placer) => release_heap(self.bridge(), service, &mut placer),
-                Err(TryLockError::Poisoned(poisoned)) => {
-                    release_heap(self.bridge(), service, &mut poisoned.into_inner())
-                }
-                Err(TryLockError::WouldBlock) => Err(NotYet),
+            Some(Native::Heap { creator, .. }) => match creator.try_locked() {
+                Some(mut placer) => release_heap(self.bridge(), service, &mut placer),
+                None => Err(NotYet),
             },
             Some(native) => match native.bridge_slot() {
                 Some(bridge_slot) => match service.release(self.bridge(), bridge_slot) {

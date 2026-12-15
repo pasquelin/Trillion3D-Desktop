@@ -424,8 +424,8 @@ fn records_of_types_in_turn_each_find_their_queue() -> Result<(), EcsError> {
     world.begin_writes(writer, 1)?;
     // The count given to `kept` by a single record of the type of rank `rank`, and by a record
     // in bulk; the count of the creation.
-    let single = |rank: usize| t3dd_base::noise::saturated_u32(rank + 1);
-    let bulk = |rank: usize| t3dd_base::noise::saturated_u32(rank + 100);
+    let single = |rank: usize| t3dd_base::saturated_u32(rank + 1);
+    let bulk = |rank: usize| t3dd_base::saturated_u32(rank + 100);
     let created = 1_000;
     let mut held = Vec::new();
     world
@@ -577,7 +577,7 @@ fn a_full_cache_keeps_its_first_types() -> Result<(), EcsError> {
     // The entry the two last types share.
     let last = CACHED_TYPES - 1;
     // The count of the type of rank `rank` given to the entity of rank `at`.
-    let count_of = |at: usize, rank: usize| t3dd_base::noise::saturated_u32(at * 100 + rank);
+    let count_of = |at: usize, rank: usize| t3dd_base::saturated_u32(at * 100 + rank);
     let (mut world, writer) = world_of(&COUNT_TYPES)?;
     let entities = (0..BLOCKS * ROUNDS)
         .map(|_| world.create_now(&mut ReflectedValues(&[(Count0::DECL, &Count0(0))])))

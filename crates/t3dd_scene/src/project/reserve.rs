@@ -72,7 +72,7 @@ impl HandleReservation {
             }
             done.entities = done
                 .entities
-                .saturating_add(t3dd_base::noise::saturated_u32(end - start));
+                .saturating_add(t3dd_base::saturated_u32(end - start));
             done.slices = done.slices.saturating_add(1);
             if stopwatch.elapsed() >= budget {
                 break;

@@ -32,7 +32,7 @@ pub enum WakeCause {
     t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.wait_method_choice")]
-#[setting_choice(table, read, byte, crate)]
+#[setting_choice(table, read, byte, wide, crate)]
 pub enum WaitMethod {
     /// A park of the thread until the deadline (`ParkWaiter`): what the rule of the setting
     /// gives where the system is not known.
@@ -330,7 +330,7 @@ impl LatenessCounts {
             p99_ns: centile(&classes, P99_PERMILLE),
             p999_ns: centile(&classes, P999_PERMILLE),
             method,
-            samples: t3dd_base::noise::saturated_u32(self.filled.load(Ordering::Relaxed)),
+            samples: t3dd_base::saturated_u32(self.filled.load(Ordering::Relaxed)),
         }
     }
 }

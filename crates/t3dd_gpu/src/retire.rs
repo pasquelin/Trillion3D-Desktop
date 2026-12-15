@@ -41,11 +41,12 @@
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Mutex, PoisonError, TryLockError};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u64};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NS_PER_MS, NanoDuration, RawHandle};
 use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_journal::journal;
@@ -331,7 +332,7 @@ fn count_of(word: u64) -> u64 {
 
 /// A count of dependants as the commands show it.
 fn narrow(count: u64) -> u32 {
-    t3dd_base::noise::saturated_u32_of(count)
+    t3dd_base::saturated_u32_of(count)
 }
 
 /// A count or an index of 32 bits as an index of the arrays.
@@ -381,7 +382,7 @@ impl<I: Copy> ObjectSlots<I> {
 
     /// Its slots.
     pub(crate) fn capacity(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.words.len())
+        t3dd_base::saturated_u32(self.words.len())
     }
 
     /// The slots held, or being made: those taken less those exhausted, which are neither held
@@ -405,7 +406,7 @@ impl<I: Copy> ObjectSlots<I> {
     fn info(&self) -> std::sync::MutexGuard<'_, Vec<Option<I>>> {
         #[cfg(test)]
         INFO_LOCKS.with(|count| count.set(count.get() + 1));
-        self.info.lock().unwrap_or_else(PoisonError::into_inner)
+        self.info.locked()
     }
 
     /// Takes a free slot, or `gpu.table_full`.
@@ -1292,16 +1293,12 @@ impl GpuDevice {
     /// moved a request forward while some wait. No allocation.
     pub fn serve_objects(&self) -> ServiceReport {
         let objects = &self.objects;
-        let mut held = match objects.held.try_lock() {
-            Ok(held) => held,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                // Another service point runs: it says what waits; until then, the last known.
-                return ServiceReport {
-                    waiting: objects.last_waiting.load(Ordering::Relaxed),
-                    ..ServiceReport::default()
-                };
-            }
+        let Some(mut held) = objects.held.try_locked() else {
+            // Another service point runs: it says what waits; until then, the last known.
+            return ServiceReport {
+                waiting: objects.last_waiting.load(Ordering::Relaxed),
+                ..ServiceReport::default()
+            };
         };
         let backend = self.backend_ref();
         let note = backend.service();
@@ -1355,7 +1352,7 @@ impl GpuDevice {
             objects.places.fetch_sub(report.released, Ordering::AcqRel);
         }
         let waiting = objects.retiring.len() + objects.aside.len() + usize::from(held.is_some());
-        report.waiting = t3dd_base::noise::saturated_u32(waiting);
+        report.waiting = t3dd_base::saturated_u32(waiting);
         // Relaxed: a count shown, never a proof of anything.
         objects
             .last_waiting

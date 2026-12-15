@@ -31,7 +31,8 @@ use std::sync::{Arc, Mutex};
 
 use t3dd_command::ProviderReply;
 
-use crate::locked;
+use t3dd_base::sync::MutexThroughPoison;
+
 use crate::transport::Stop;
 
 /// The case the stream and the answer share, made once per transport: the reply of the call in
@@ -132,7 +133,7 @@ impl Drop for GoneOnExit {
 /// `after_call`, once the stream of a call is done.
 #[cfg(test)]
 pub(crate) fn falls(stream: &Mutex<CallStream>, after_call: bool) -> bool {
-    locked(stream).probe.as_ref().is_some_and(|probe| {
+    stream.locked().probe.as_ref().is_some_and(|probe| {
         let lever = if after_call {
             &probe.reader_falls_after_call
         } else {
@@ -147,7 +148,7 @@ pub(crate) fn falls(stream: &Mutex<CallStream>, after_call: bool) -> bool {
 /// reading thread to be heard after the call that meets it dead.
 #[cfg(test)]
 pub(crate) fn hold_before_gone(stream: &Mutex<CallStream>) {
-    let probe = locked(stream).probe.clone();
+    let probe = stream.locked().probe.clone();
     if let Some(probe) = probe {
         probe.hold_until_released();
     }
@@ -292,7 +293,7 @@ impl LineReader {
         let line_bytes = self.line_bytes;
         let from = self.filled;
         self.filled = self.filled.saturating_add(read).min(self.buffer.len());
-        let mut case = locked(stream);
+        let mut case = stream.locked();
         let mut line_start = 0;
         let mut search = from;
         while let Some(end) = self
@@ -337,7 +338,7 @@ impl LineReader {
 
     /// Ends the stream: a line left incomplete goes to the end kept, not passed.
     pub(crate) fn finish(&mut self, stream: &Mutex<CallStream>) {
-        let mut case = locked(stream);
+        let mut case = stream.locked();
         if let Some(rest) = self.buffer.get(..self.filled)
             && !rest.is_empty()
             && !self.skipping

@@ -4,10 +4,11 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, MonotonicClock, TickIndex, TrackId};
 use t3dd_command::test_support::{CommandGate, Heard};
@@ -623,11 +624,13 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             capability: ADAPTER_CAPABILITY
         })
     );
-    let reason = text_of(&GpuError::NoUsableAdapter {
+    let reason = GpuError::NoUsableAdapter {
         listed: 2,
         below_floor: 1,
         software_refused: 1,
-    });
+    }
+    .text()
+    .to_string();
     let said = format!("it misses {ADAPTER_CAPABILITY} ({reason}); asked on");
     assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
     let FloorVerdict::Below { missing, reason } = BELOW else {
@@ -1762,13 +1765,10 @@ static MADE_ON: Mutex<Vec<(Option<String>, ReadBack)>> = Mutex::new(Vec::new());
 /// A card at the floor, the thread that makes it noted with its class.
 fn noted_where(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
     let thread = std::thread::current();
-    MADE_ON
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((
-            thread.name().map(str::to_owned),
-            t3dd_topology::current_thread_class(),
-        ));
+    MADE_ON.locked().push((
+        thread.name().map(str::to_owned),
+        t3dd_topology::current_thread_class(),
+    ));
     card_and_old_card(options)
 }
 
@@ -1830,11 +1830,7 @@ fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
             &scheduler,
             &commands,
         )?;
-        let made: Vec<_> = MADE_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-            .collect();
+        let made: Vec<_> = MADE_ON.locked().drain(..).collect();
         assert_eq!(made.len(), 1, "{made:?}");
         let (name, class) = &made[0];
         assert_eq!(name.as_deref(), Some(OPEN_THREAD), "{expected:?}: {made:?}");
@@ -4477,4 +4473,27 @@ mod objects_served {
         scheduler.stop();
         Ok(())
     }
+}
+
+/// The text a refusal of another layer carries, beside its code, never begins with that code:
+/// its `Display` writes none, so the refusal says its code once.
+fn says_its_text_without_its_code(error: &impl RefusalText) {
+    let text = error.text_of();
+    assert!(!text.is_empty());
+    assert!(!text.starts_with(error.code().as_str()), "{text}");
+}
+
+#[test]
+fn a_refusal_of_the_scheduler_is_told_without_its_code() {
+    says_its_text_without_its_code(&TaskError::Stopping);
+}
+
+#[test]
+fn a_refusal_of_the_foundation_is_told_without_its_code() {
+    says_its_text_without_its_code(&t3dd_base::BaseError::RateZero);
+}
+
+#[test]
+fn a_refusal_of_the_world_is_told_without_its_code() {
+    says_its_text_without_its_code(&t3dd_ecs::EcsError::Stale);
 }

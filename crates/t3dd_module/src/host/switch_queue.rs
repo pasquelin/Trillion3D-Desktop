@@ -197,13 +197,13 @@ t3dd_base::define_choice_table!(pub(crate) PlaceState {
     Taken,
     Answered,
     Refused
-} read);
+} read wide);
 
 impl PlaceState {
     /// The state of `byte`, the low byte of a word (`STATE_MASK`), which a rank holds whole; a
     /// byte no state writes reads free.
     const fn of(byte: u64) -> Self {
-        match Self::from_rank(byte as usize) {
+        match Self::from_wide_word(byte) {
             Some(state) => state,
             None => Self::Free,
         }
@@ -217,7 +217,7 @@ pub(crate) struct PlaceWord(u64);
 impl PlaceWord {
     /// The word of use `count` in `state`, the reader not gone.
     pub(crate) const fn new(count: u64, state: PlaceState) -> Self {
-        Self(((count & COUNT_MASK) << COUNT_SHIFT) | state.rank() as u64)
+        Self(((count & COUNT_MASK) << COUNT_SHIFT) | state.wide_word())
     }
 
     /// The use count.
@@ -238,7 +238,7 @@ impl PlaceWord {
     /// The same word in `state`, the bit « reader gone » kept.
     #[must_use]
     pub(crate) const fn with_state(self, state: PlaceState) -> Self {
-        Self((self.0 & !STATE_MASK) | state.rank() as u64)
+        Self((self.0 & !STATE_MASK) | state.wide_word())
     }
 
     /// The same word with the bit « reader gone » set.

@@ -211,7 +211,7 @@ impl ReadError {
         root: &'static TypeDesc,
         out: &mut dyn fmt::Write,
     ) -> fmt::Result {
-        write!(out, "{}: ", self.error.code())?;
+        t3dd_base::write_code_head(out, self.error.code())?;
         write_path_names(root, &self.path, out)?;
         write!(out, ": {}", self.error.reason())?;
         write_admitted(self.admitted, out)
@@ -220,13 +220,8 @@ impl ReadError {
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}: {}: {}",
-            self.error.code(),
-            self.path,
-            self.error.reason()
-        )?;
+        t3dd_base::write_code_head(f, self.error.code())?;
+        write!(f, "{}: {}", self.path, self.error.reason())?;
         write_admitted(self.admitted, f)
     }
 }

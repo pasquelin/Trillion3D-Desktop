@@ -134,7 +134,7 @@ fn cli_alone_without_http() -> Outcome {
         let call = &manual["tools"][1]["tool_call_template"];
         assert_eq!(
             call["commands"][0]["command"],
-            "t3dd call demo.sum.get --args UTCP_ARG_args_UTCP_END"
+            format!("{PROGRAM} call demo.sum.get --args UTCP_ARG_args_UTCP_END")
         );
         assert_eq!(
             call["inherit_env_vars"],

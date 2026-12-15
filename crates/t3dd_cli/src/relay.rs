@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use t3dd_base::MessageTemplate;
-use t3dd_command::grammar::{domain_of, is_tool_domain};
+use t3dd_command::grammar::{TOOL_NAME, domain_of, is_tool_domain};
 use t3dd_command::{
     CALL_BY_NAME, CatalogCommand, CommandError, Effect, Envelope, InvocationId, RUN_BATCH,
     Registry, Script, ScriptLine, codes, take_catalog_commands,
@@ -31,8 +31,9 @@ use t3dd_mcp::{HostCall, McpHost, McpSettings};
 use t3dd_settings::SettingSetDecl;
 use t3dd_utcp::{UtcpSettings, refusal_of};
 
+use t3dd_base::sync::MutexThroughPoison;
+
 use crate::codes::HOST_UNREACHABLE;
-use crate::commands::locked;
 use crate::local_gate::LiveGrants;
 use crate::remote::RemoteHost;
 use crate::settings::{CliSettings, HttpSettings};
@@ -151,9 +152,11 @@ static NOT_GRANTED: MessageTemplate = MessageTemplate::checked(
 static TO_CONFIRM: MessageTemplate = MessageTemplate::checked(
     "{command} is of the class {effect}, which waits for a person on this connection",
     &["command", "effect"],
-    Some(
-        "a person calls it from a terminal attached to the host (`t3dd --attach <pid> call <command>`), which asks the confirmation there",
-    ),
+    Some(t3dd_base::joined_text!(
+        "a person calls it from a terminal attached to the host (`",
+        TOOL_NAME,
+        " --attach <pid> call <command>`), which asks the confirmation there",
+    )),
     Some("host.list"),
 );
 
@@ -223,7 +226,11 @@ static REFUSED: MessageTemplate = MessageTemplate::checked(
 static LOST: MessageTemplate = MessageTemplate::checked(
     "the host is not reached for {command}: {why}",
     &["command", "why"],
-    Some("`t3dd hosts` says which hosts answer"),
+    Some(t3dd_base::joined_text!(
+        "`",
+        TOOL_NAME,
+        " hosts` says which hosts answer"
+    )),
     Some("host.list"),
 );
 
@@ -449,7 +456,7 @@ impl ToolHost {
             self.local.generation(),
             self.remote.as_ref().map_or(0, RemoteHost::generation),
         );
-        if let Some(today) = locked(&self.merged).as_ref()
+        if let Some(today) = self.merged.locked().as_ref()
             && !today.to_read_again(generations, self.catalog_retry, again)
         {
             return Arc::clone(today);
@@ -474,7 +481,7 @@ impl ToolHost {
             },
         };
         let made = Arc::new(made);
-        *locked(&self.merged) = Some(Arc::clone(&made));
+        *self.merged.locked() = Some(Arc::clone(&made));
         made
     }
 
@@ -906,7 +913,7 @@ mod tests {
             &CliSettings::default(),
             None,
         );
-        *locked(&host.merged) = Some(Arc::new(merge(
+        *host.merged.locked() = Some(Arc::new(merge(
             LOCAL.as_bytes().to_vec(),
             Some(HOST.as_bytes()),
             (1, 0),

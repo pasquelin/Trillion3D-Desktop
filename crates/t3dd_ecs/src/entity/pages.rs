@@ -6,11 +6,7 @@ use t3dd_alloc::MemoryAccount;
 
 /// Fixed (structure): the bytes of an entry, a `u32`; its size fits a `u32`, checked when the
 /// crate compiles.
-const ENTRY_BYTES: u32 = {
-    let bytes = size_of::<u32>();
-    assert!(bytes <= u32::MAX as usize);
-    bytes as u32
-};
+const ENTRY_BYTES: u32 = t3dd_base::exact_u32_of_usize(size_of::<u32>());
 
 /// Fixed (structure): the value of an empty entry, zero, the value a page made on demand
 /// holds in every entry.

@@ -14,6 +14,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_alloc::{TaskScratch, WorkerArena, trim_requested_epoch};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
@@ -21,9 +22,7 @@ use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::notify_shelf;
 use super::rest::{back_from_rest, go_to_rest, leave_place, stop_seen_at_work};
 use super::take::{Found, has_work, take_as_waited, waited_has_work, waited_leaves};
-use super::{
-    Family, Occupant, Shared, TaskContext, WaitedAbsence, lock, put_cell, take_class_said,
-};
+use super::{Family, Occupant, Shared, TaskContext, WaitedAbsence, put_cell, take_class_said};
 use crate::atomics::{Hardware, take_spins_before_yield};
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
@@ -458,7 +457,7 @@ pub(crate) fn spawn_worker(
     waited: bool,
 ) -> Result<(), super::TaskError> {
     let class = class_of_worker(shared, family, waited);
-    let stack = lock(&shared.creation).stack_bytes[family.rank()];
+    let stack = shared.creation.locked().stack_bytes[family.rank()];
     let name = format!("{WORKER_THREAD_PREFIX}{}-{place}", role_of(family, waited));
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.clone(),
@@ -645,7 +644,7 @@ fn pose_its_class(shared: &Shared, start: &WorkerStart) -> Option<u64> {
 fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // Its hold of life, first: a stop that waits for it lends it its class by waiting on it,
     // until it counts as gone (`ParticipantSlot::life`, `rests`, `leave`).
-    let mut life: Life<'_> = Some(super::lock(&shared.slots[start.place].life));
+    let mut life: Life<'_> = Some(shared.slots[start.place].life.locked());
     // Its thread never waits nor is attached (§3.10): marked once, for its life.
     let _worker = super::caller::WorkerThread::mark(start.family, shared, start.place);
     let place = start.place;
@@ -1707,7 +1706,7 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
     if !cfg!(any(target_os = "linux", target_os = "android")) {
         return;
     }
-    let micros = lock(&shared.creation).service_timer_slack_us;
+    let micros = shared.creation.locked().service_timer_slack_us;
     let Some(nanos) = core::num::NonZeroU64::new(NanoDuration::from_micros(u64::from(micros)).0)
     else {
         return;
@@ -1787,9 +1786,9 @@ fn replace_at_rest(
         .unwrap_or(usize::MAX);
     let placement = shared.tunables.placement();
     let units = {
-        let plan = lock(&shared.plan);
+        let plan = shared.plan.locked();
         worker_placement(
-            &lock(&shared.topology),
+            &shared.topology.locked(),
             &plan,
             placement,
             family == Family::Frame,
@@ -1801,7 +1800,7 @@ fn replace_at_rest(
         Some(units) => place_and_record(shared, thread_place, &units, pinned),
         None if pinned => {
             let everywhere = WorkerPlacement {
-                units: lock(&shared.topology).permitted_units().clone(),
+                units: shared.topology.locked().permitted_units().clone(),
                 soft: false,
             };
             let (state, still) = match place_current_thread(&everywhere) {
@@ -1848,6 +1847,7 @@ pub(super) mod tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until, held_while};
 
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
@@ -2400,9 +2400,7 @@ pub(super) mod tests {
     /// counted as one of the engine.
     #[test]
     fn a_panic_of_the_engine_is_not_taken_up_and_gives_the_place_back() -> Result<(), TaskError> {
-        let _alone = FAULTS_ALONE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _alone = FAULTS_ALONE.locked();
         let (scheduler, me) = one_frame_worker()?;
         engine_fault_ends_the_worker(&scheduler)?;
         let shared = &scheduler.shared;
@@ -2429,9 +2427,7 @@ pub(super) mod tests {
     #[test]
     fn a_worker_that_leaves_after_a_panic_not_taken_up_says_its_cache_clean()
     -> Result<(), TaskError> {
-        let _alone = FAULTS_ALONE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _alone = FAULTS_ALONE.locked();
         let (scheduler, me) = one_frame_worker()?;
         let shared = &scheduler.shared;
         let place = (0..shared.worker_places)
@@ -2458,9 +2454,7 @@ pub(super) mod tests {
     /// left holds the number of the panic caught, not of this one.
     #[test]
     fn a_panic_caught_outside_the_crate_leaves_no_application_mark() -> Result<(), TaskError> {
-        let _alone = FAULTS_ALONE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _alone = FAULTS_ALONE.locked();
         let (scheduler, mut me) = one_frame_worker()?;
         let handle = scheduler.spawn_boxed(
             Band::Frame,
@@ -2516,9 +2510,7 @@ pub(super) mod tests {
     /// mark the guard left holds the number of the panic the node caught, not of this one.
     #[test]
     fn a_panic_caught_by_a_node_leaves_no_application_mark() -> Result<(), TaskError> {
-        let _alone = FAULTS_ALONE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _alone = FAULTS_ALONE.locked();
         let (scheduler, mut me) = one_frame_worker()?;
         let compiled = scheduler
             .compile_graph(crate::graph::GraphSpec::new(
@@ -3143,9 +3135,7 @@ pub(super) mod tests {
                 // The worker let go as the guard falls, whatever way the wait ends.
                 let released = Lift::releasing(&let_go);
                 let waiting = until(|| waits.load(Ordering::Acquire));
-                *began
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+                *began.locked() = Some(Instant::now());
                 std::thread::sleep(SERVICE_LATE);
                 drop(released);
                 waiting
@@ -3163,9 +3153,7 @@ pub(super) mod tests {
         drop(held);
         let waited = releaser.join().unwrap_or(false);
         started?.stop();
-        let began = *began
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let began = *began.locked();
         assert!(waited, "the start never waited for its worker of service");
         let long = began.map_or(Duration::MAX, |began| {
             returned.saturating_duration_since(began)
@@ -3599,8 +3587,9 @@ pub(super) mod tests {
 mod waited_tests {
     use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use core::time::Duration;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until, held_while};
     use t3dd_command::{JobPriority, JobStep};
     use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
@@ -3636,8 +3625,7 @@ mod waited_tests {
 
     /// The steps of `name` in `log`, by the role of their thread.
     fn roles(log: &Log, name: &str) -> Vec<&'static str> {
-        log.lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        log.locked()
             .iter()
             .filter(|(job, _)| *job == name)
             .map(|(_, role)| *role)
@@ -3679,10 +3667,7 @@ mod waited_tests {
                 let now = running.0.fetch_add(1, Ordering::AcqRel) + 1;
                 running.1.fetch_max(now, Ordering::AcqRel);
             }
-            self.log
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((self.name, role_of_thread()));
+            self.log.locked().push((self.name, role_of_thread()));
             if let Some(latch) = self.latch.take() {
                 held_until(&latch);
             }
@@ -3770,7 +3755,7 @@ mod waited_tests {
                     && slot.state.parked.load(Ordering::Acquire)
             })
             .count();
-        t3dd_base::noise::saturated_u32(parked)
+        t3dd_base::saturated_u32(parked)
     }
 
     /// Every worker occupied by `occupant` that stays is parked.
@@ -4008,9 +3993,7 @@ mod waited_tests {
     fn noting(name: &'static str, log: &Log) -> Box<dyn FnOnce(&TaskContext<'_>) + Send> {
         let log = Arc::clone(log);
         Box::new(move |_ctx| {
-            log.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((name, role_of_thread()));
+            log.locked().push((name, role_of_thread()));
         })
     }
 
@@ -4663,12 +4646,7 @@ mod waited_tests {
         assert!(until(|| [held, later, waited]
             .iter()
             .all(|job| ended(&scheduler, *job))));
-        let order: Vec<&str> = log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|(name, _)| *name)
-            .collect();
+        let order: Vec<&str> = log.locked().iter().map(|(name, _)| *name).collect();
         assert_eq!(order, ["test.holder", "test.waited", "test.later"]);
         assert_eq!(
             running.1.load(Ordering::Acquire),

@@ -549,7 +549,7 @@ de l'écrire, par le registre des réglages (`setting.user.set`, `reglages.md`),
 service suivant. Le format du fichier et ses erreurs (une commande inconnue, un genre qui ne
 colle pas, une ambiguïté) sont vérifiés au chargement, hors de l'image ; une carte refusée laisse
 l'ancienne en place. Le format complet (champs, version, conversion vers les cartes d'entrées de
-Trillion3D à l'export) s'écrit dans le lot `entrees-L2` et dans `docs/manual/` ; P6b et P7
+Trillion3D à l'export) s'écrit dans le lot `entrees-L2` et dans `docs/help/` ; P6b et P7
 l'étendent sans le changer (`etude-code-de-jeu.md` §8 : « le format de la carte d'entrées (P2 et
 P6b) »).
 

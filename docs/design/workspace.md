@@ -6,7 +6,7 @@
 | **Statut** | VALIDÉ |
 | **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) ; 2026-11-17, amendement 1 : le lot d'outillage LT de P1 (§15 ; 2026-11-18, seconde passe d'amendement de P1 : passe LT7 nommée au §14, T-BUILD-4 au §15.10, puits de la plateforme réservé, compteurs à domaine, compilation du socle pour iOS et Android (§15.17)) ; 2026-11-18, troisième passe d'amendement de P1 : profil `game-release`, une crate par mécanique de jeu (§15.18) ; 2026-11-19, passe de cohérence : le défaut de `dev.bench.load_limit_percent` devient une règle lue sur la machine (§15.12, §15.19) ; 2026-11-19, préparation de la validation (DEC-223) : points à trancher par la mesure, chacun avec son défaut, son banc et sa règle ; questions A1, A2, A6 gardées au mainteneur avec leurs options, les autres closes ou passées à la mesure (§15.20) ; puis, le même jour, A1, A2 et A6 tranchées par DEC-224, toutes trois en (a) |
 | **Specs d'entrée** | `docs/specs/modules-et-build.md` ; pour l'amendement 1, aussi `docs/specs/pilotage-et-automatisation.md` (par `commandes.md` et `reglages.md`) |
-| **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask`, l'exemple `examples/p0-profilage` et, par l'amendement 1, la bibliothèque des bancs `bench-runner` (`bench/shared`) |
+| **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask`, l'exemple `examples/p0-profilage` et, par l'amendement 1, la bibliothèque des bancs `bench-runner` (`bench/shared`) ; par les amendements 33 et 36, `t3dd_macro_support` (couche 1), les aides des crates de macros procédurales |
 | **Designs dont celui-ci dépend** | P0 : aucun. Amendement 1 : `core.md` (§3.6, §3.11.4, §12, §14), `commandes.md` (§3.4, §3.12.1, §3.14, §12, §13), `reglages.md` (§3.15, §9, §12, §14), tous `SOUMIS` |
 
 Ce design est celui de P0. P0 est dispensé de la porte « design validé avant code »
@@ -46,7 +46,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-13-ecarts-risques-questions-ouvertes.md](workspace/13-01-13-ecarts-risques-questions-ouvertes.md) | 244 | 13. Écarts, risques, questions ouvertes … Questions de l'amendement 1 (lot LT de P1) |
 | [amendements-001-001.md](workspace/amendements-001-001.md) | 706 | amendements 1 |
 | [amendements-002-031.md](workspace/amendements-002-031.md) | 690 | amendements 2-31 |
-| [amendements-032-055.md](workspace/amendements-032-055.md) | 542 | amendements 32-53, 55 |
+| [amendements-032-057.md](workspace/amendements-032-057.md) | 596 | amendements 32-53, 55-57 |
 
 ## 1. Objectifs et non-objectifs
 
@@ -229,7 +229,7 @@ profileur ou l'outil de capture ensuite, dans ce délai. Sous macOS, `tracy-capt
 0.14.1 lancé avant le programme abandonne (statut 3) : une observation sur ce système,
 pas le comportement général de l'outil. Avec cette méthode, 19 captures sans fenêtre sur
 19 ont été complètes (`docs/plan/ETAT.md`, contrôles du lot 1 ; les captures ne sont pas
-versionnées). Pas à pas : `docs/manual/profiling.md`.
+versionnées). Pas à pas : `docs/help/en/tools/profiling.md`.
 
 **L'outil `xtask`** est séquentiel : un build à la fois, lancé comme processus enfant.
 
@@ -536,7 +536,7 @@ colonne « créés par la passe » ne liste que des fichiers neufs, que nulle au
 n'ouvre avant elle ; tout fichier déjà existant qu'une passe modifie est dans « fichiers
 existants touchés », même s'il est retouché par une autre passe ensuite. Les fichiers
 touchés par plusieurs passes (`tools/check.sh`, `xtask/Cargo.toml`, `xtask/src/main.rs`,
-`xtask/src/error.rs`, `.github/workflows/ci.yml`, `docs/manual/workspace-tools.md`, la
+`xtask/src/error.rs`, `.github/workflows/ci.yml`, `docs/help/en/tools/workspace-tools.md`, la
 ligne `members` du `Cargo.toml` racine) ne sont jamais ouverts par deux passes à la fois,
 puisque les passes se suivent. Aucun autre lot de P1 n'y touche (`core.md` §14 ; fichiers
 manquants : demande D5).
@@ -564,7 +564,7 @@ Les amendements sont rangés par tranches (texte intact) :
 |---|---|---|
 | [amendements-001-001.md](workspace/amendements-001-001.md) | 1 | 706 |
 | [amendements-002-031.md](workspace/amendements-002-031.md) | 2-31 | 690 |
-| [amendements-032-055.md](workspace/amendements-032-055.md) | 32-53, 55 | 542 |
+| [amendements-032-057.md](workspace/amendements-032-057.md) | 32-53, 55-57 | 596 |
 
 ## 16. Validation
 

@@ -540,7 +540,7 @@ fn the_cases_of_the_images_refused_say_their_own_capacity() {
         }
         held.push(batch);
     };
-    let taken = t3dd_base::noise::saturated_u32(held.len());
+    let taken = t3dd_base::saturated_u32(held.len());
     assert!(taken > 1, "a case per image in flight");
     assert!(
         matches!(
@@ -2096,7 +2096,7 @@ fn the_reference_refuses_what_its_profile_refuses() {
                 offset,
                 bytes: STEPPED_ROWS_BYTES - offset,
             },
-            row_bytes: t3dd_base::noise::saturated_u32_of(row_bytes),
+            row_bytes: t3dd_base::saturated_u32_of(row_bytes),
         };
         let place = TextureRegion::corner(texture);
         let copies = [
@@ -2204,7 +2204,7 @@ fn a_read_back_row_follows_the_row_pitch() {
         pass.copy_texture(&TextureCopy::BufferToTexture {
             from: BufferTexels {
                 range: whole(rows, 2 * PITCH),
-                row_bytes: t3dd_base::noise::saturated_u32_of(PITCH),
+                row_bytes: t3dd_base::saturated_u32_of(PITCH),
             },
             to: TextureRegion::corner(texture),
             extent: [3, 2],

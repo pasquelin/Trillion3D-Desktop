@@ -9,9 +9,10 @@
 
 use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 use t3dd_base::{EngineError, ModuleName, NanoDuration, TrackId};
 use t3dd_module::{
@@ -66,10 +67,7 @@ impl Seen {
     }
 
     fn taken(&self) -> Vec<u64> {
-        self.taken
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.taken.locked().clone()
     }
 }
 
@@ -145,11 +143,7 @@ impl ModuleDefinition for Loader {
             ));
         }
         let opener = context.opener();
-        self.seen
-            .taken
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.seen.taken.locked().clear();
         let hold = if self.part.holds {
             Some(opener.loading_hold()?)
         } else {
@@ -208,24 +202,14 @@ impl RunningModule for LoaderRunning {
             if life != self.life_seen {
                 self.life_seen = life;
                 if life != 0 {
-                    let live = self
-                        .seen
-                        .live
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
+                    let live = self.seen.live.locked();
                     self.back.extend(
                         live.iter()
                             .map(|&value| Box::new(value) as Box<dyn Any + Send>),
                     );
                 }
             }
-            let once = core::mem::take(
-                &mut *self
-                    .seen
-                    .to_post
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner),
-            );
+            let once = core::mem::take(&mut *self.seen.to_post.locked());
             self.back.extend(
                 once.into_iter()
                     .map(|value| Box::new(value) as Box<dyn Any + Send>),
@@ -247,12 +231,7 @@ impl RunningModule for LoaderRunning {
         {
             while let Some(value) = intake.take() {
                 match value.downcast::<u64>() {
-                    Ok(value) => self
-                        .seen
-                        .taken
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(*value),
+                    Ok(value) => self.seen.taken.locked().push(*value),
                     Err(value) => intake.refuse_foreign(value),
                 }
             }
@@ -298,11 +277,7 @@ impl LoadingRelay for Relay {
 
     fn late(&mut self, _epoch: u64, held: &[LoadingHeld]) {
         self.heard.late.fetch_add(1, Ordering::AcqRel);
-        *self
-            .heard
-            .late_held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = held.to_vec();
+        *self.heard.late_held.locked() = held.to_vec();
     }
 
     fn late_after(&self) -> NanoDuration {
@@ -479,10 +454,7 @@ fn window_never_closes_on_a_timer() -> Outcome {
     }
     assert_eq!(heard.late.load(Ordering::Acquire), 1);
     assert_eq!(
-        *heard
-            .late_held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
+        *heard.late_held.locked(),
         vec![LoadingHeld {
             module: ModuleName("load_timer"),
             pending: 2
@@ -663,11 +635,7 @@ fn full_depot_poster_is_woken_when_room_returns() -> Outcome {
     let (_, back) = fill(&depot, 0)?;
     drop(back);
     // The module itself finds the box full and keeps its value.
-    ROOM_POSTER_SEEN
-        .to_post
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(KEPT_VALUE);
+    ROOM_POSTER_SEEN.to_post.locked().push(KEPT_VALUE);
     poster.request_service();
     assert!(rest(&mut bench.host, &mut ctx));
     assert_eq!(
@@ -959,11 +927,7 @@ fn taker_is_woken_when_its_poster_says_done() -> Outcome {
     let poster = WOKEN_POSTER_SEEN.opener.take()?;
     let epoch = poster.open_loading("the test", WindowKind::LoadingScreen)?;
     WOKEN_TAKER_SEEN.ready.store(true, Ordering::Release);
-    WOKEN_POSTER_SEEN
-        .to_post
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(5);
+    WOKEN_POSTER_SEEN.to_post.locked().push(5);
     poster.request_service();
     assert!(rest(&mut bench.host, &mut ctx));
     assert_eq!(WOKEN_TAKER_SEEN.taken(), vec![5]);
@@ -1205,11 +1169,7 @@ fn sorted(mut values: Vec<u64>) -> Vec<u64> {
 /// A host whose poster keeps `LIVE_SHAPES` living, and whose taker is off.
 fn live_bench(ctx: &mut ServiceContext<'_>) -> Outcome<Bench> {
     let mut bench = Bench::of(&[&P_LIVE_POSTER, &P_LIVE_TAKER])?;
-    LIVE_POSTER_SEEN
-        .live
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .extend(LIVE_SHAPES);
+    LIVE_POSTER_SEEN.live.locked().extend(LIVE_SHAPES);
     assert!(rest(&mut bench.host, ctx));
     switch_and_serve(&mut bench.host, ctx, "load_live_taker", false)?;
     drop(LIVE_TAKER_SEEN.opener.take());
@@ -1273,11 +1233,7 @@ fn restarted_taker_receives_them_again() -> Outcome {
         world: &mut world,
         output: None,
     };
-    AGAIN_POSTER_SEEN
-        .live
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .extend(LIVE_SHAPES);
+    AGAIN_POSTER_SEEN.live.locked().extend(LIVE_SHAPES);
     assert!(rest(&mut bench.host, &mut ctx));
     assert!(serve_until_seen(&mut bench.host, &mut ctx, |_| {
         AGAIN_TAKER_SEEN.taken().len() == LIVE_SHAPES.len()
@@ -1465,10 +1421,8 @@ impl LoadingRelay for CountsLate {
     }
 
     fn late(&mut self, _epoch: u64, held: &[LoadingHeld]) {
-        self.late.store(
-            u32::try_from(held.len()).unwrap_or(u32::MAX),
-            Ordering::Release,
-        );
+        self.late
+            .store(t3dd_base::saturated_u32(held.len()), Ordering::Release);
     }
 
     fn late_after(&self) -> NanoDuration {

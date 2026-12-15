@@ -1317,9 +1317,9 @@ impl HierarchyTable {
         let counters = &self.counters;
         HierarchyStatus {
             trees: self.depth_counts.first().copied().unwrap_or(0),
-            nodes: t3dd_base::noise::saturated_u32(self.live_nodes),
+            nodes: t3dd_base::saturated_u32(self.live_nodes),
             depth: self.depth(),
-            pages: t3dd_base::noise::saturated_u32(self.live_pages()),
+            pages: t3dd_base::saturated_u32(self.live_pages()),
             applications: self.applications,
             runs: read(&counters.runs),
             dirty_tree_runs: read(&counters.dirty_tree_runs),

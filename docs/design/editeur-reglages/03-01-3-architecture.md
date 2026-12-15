@@ -71,7 +71,7 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
   (L1).
 - **La fenêtre n'emploie que des commandes.** Elle appelle `Registry::call` avec une source d'appels à
   elle (origine `Local`, auteur `Person` : la personne devant l'éditeur, qui écrit sans confirmation même
-  un réglage marqué `admin`, comme le dit `docs/manual/settings.md`) ; la réponse revient par la file de
+  un réglage marqué `admin`, comme le dit `docs/help/en/settings/settings.md`) ; la réponse revient par la file de
   sortie de cette source, comme pour le serveur du lien, et réveille la boucle de la fenêtre ; elle
   s'abonne aux sujets `setting.changed`, `setting.pending.changed`, `setting.file.changed` pour suivre ce
   qu'un agent, un terminal ou une relecture de fichier change pendant qu'elle est ouverte.

@@ -19,18 +19,12 @@ use std::path::PathBuf;
 use t3dd_base::{KIB, NS_PER_MS, NS_PER_SECOND, PERMILLE};
 
 /// Fixed (math): thousandths in a whole, `t3dd_base::PERMILLE` in the width of the settings
-/// written per mille; the assertion makes the cast exact, at compile time.
-pub(crate) const PERMILLE_WHOLE: u32 = {
-    assert!(PERMILLE <= u32::MAX as u64);
-    PERMILLE as u32
-};
+/// written per mille.
+pub(crate) const PERMILLE_WHOLE: u32 = t3dd_base::PERMILLE_U32;
 
-/// Fixed (math): bytes in a kibibyte, `t3dd_base::KIB` in the width of a length in memory;
-/// the assertion makes the cast exact, at compile time.
-const KIB_BYTES: usize = {
-    assert!(KIB <= usize::MAX as u64);
-    KIB as usize
-};
+/// Fixed (math): bytes in a kibibyte, `t3dd_base::KIB` in the width of a length in memory,
+/// narrowed exactly at compile time.
+const KIB_BYTES: usize = t3dd_base::exact_usize_of_u64(KIB);
 
 /// The defaults of the settings, each written once, with its reason in the table of §9.4: the
 /// declaration of the facade (`CommandCoreSettings`) names these constants, never a copy
@@ -530,10 +524,10 @@ pub mod bounds {
     pub const SEARCH_SYNONYMS_MOST: u32 = 4096;
     /// Setting bound (command.search.synonyms): the longest table, in bytes:
     /// `SEARCH_SYNONYMS_MOST` lines, each of two words as long as a name of the catalogue
-    /// (`grammar::NAME_MAX_BYTES`), their tab and the end of their line.
+    /// (`grammar::NAME_MAX_BYTES`), their tab and the end of their line. A product past 32 bits
+    /// stops the compilation.
     pub const SEARCH_SYNONYMS_BYTES_MOST: u32 = {
-        assert!(crate::grammar::NAME_MAX_BYTES <= u16::MAX as usize);
-        let line = 2 * crate::grammar::NAME_MAX_BYTES as u32 + 2;
+        let line = 2 * t3dd_base::exact_u32_of_usize(crate::grammar::NAME_MAX_BYTES) + 2;
         SEARCH_SYNONYMS_MOST * line
     };
     /// Setting bound (command.search.stop_words): the most words.

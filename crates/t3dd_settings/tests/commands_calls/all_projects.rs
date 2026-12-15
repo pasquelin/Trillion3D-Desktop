@@ -769,7 +769,7 @@ mod with_files {
         // `setting.file.changed` names the source by its rank, one setting changed.
         host.commands.sort_events(&mut sorter);
         let events = host.commands.read_events(&topics, 0, 16).events;
-        let rank = t3dd_settings::Source::AllProjects.rank() as u64;
+        let rank = u64::from(t3dd_settings::Source::AllProjects.byte());
         assert!(
             events
                 .iter()

@@ -145,6 +145,13 @@ pub const ARG_OPTION: &str = "--arg";
 /// A flag, without a value.
 pub const DRY_RUN_OPTION: &str = "--dry-run";
 
+/// Fixed (format): the name of the tool that drives a host from outside, written once: its
+/// program on the search path (`t3dd_cli`, which names its binary so in its manifest), the name
+/// it gives itself when it greets a host, the name its server of MCP gives of itself and the key
+/// of that server in the configuration of a client, the program and the provider a manual of
+/// UTCP names. Each of those surfaces takes it from here.
+pub const TOOL_NAME: &str = "t3dd";
+
 /// Fixed (structure): the pairs of fields an event of the tooling carries to say its progress,
 /// each a rank counted from 1 (a step ended) and the number of them: the ratio of a progress
 /// is the rank over the number.
@@ -389,9 +396,18 @@ const fn segment_count(name: &str) -> usize {
     count
 }
 
-/// The domain of a name: its first segment.
-pub fn domain_of(name: &str) -> &str {
-    name.split_once('.').map_or(name, |(domain, _)| domain)
+/// The domain of a name: its first segment. A constant function: a list of domains written in a
+/// constant takes the domain of a declared name from it, never writes it a second time.
+pub const fn domain_of(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'.' {
+            return name.split_at(at).0;
+        }
+        at += 1;
+    }
+    name
 }
 
 /// The module a reserved domain belongs to.

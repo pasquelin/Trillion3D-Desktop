@@ -472,7 +472,7 @@ impl ChannelRounds {
         let held = self.removals.load(Ordering::Relaxed);
         if held & REMOVALS_READ != 0 {
             return Ok(RemovalsAfter {
-                count: u32::try_from(held & REMOVALS_COUNT).unwrap_or(u32::MAX),
+                count: t3dd_base::saturated_u32_of(held & REMOVALS_COUNT),
                 kept: held & REMOVALS_KEPT != 0,
             });
         }

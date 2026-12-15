@@ -42,7 +42,8 @@ Index : [render-graph.md](../render-graph.md)
 | `coarse_cuts_compile_a_correct_form` | `cuts.mode = coarse` passe le rejeu strict et donne la même image | `graphe-L1` |
 | `shape_unchanged_compiles_nothing` | une image sans contribution neuve ne lance aucune compilation | `graphe-L1` |
 | `extent_change_under_capacity_never_recompiles` | une étendue qui glisse sous la capacité ne recompile rien et ne recrée rien | `graphe-L1` |
-| `compilation_never_stalls_the_image` | une compilation longue (simulée) laisse les images partir avec l'ancienne forme | `graphe-L1` |
+| `compilation_never_stalls_the_image` | une compilation longue (simulée) laisse les images partir avec l'ancienne forme | `graphe-compilation-de-fond` *(amendement 3, brouillon, point 10 ; d'abord `graphe-L1`, preuve partielle, amendement 1 point 42)* |
+| *(amendement 3, brouillon, point 10)* `at_most_one_compilation_in_flight_per_output`, `a_new_demand_cancels_an_idle_compilation_by_its_ticket`, `a_cancelled_compilation_gives_back_its_work_and_keeps_the_form`, `a_cancel_by_command_keeps_the_form_until_a_new_demand`, `an_interrupted_compilation_keeps_the_form_and_waits_for_a_new_demand`, `steady_demands_never_starve_the_form`, `compile_priority_follows_what_the_person_sees`, `a_busy_module_posts_again_at_its_next_service`, `cases_held_by_an_ended_life_are_waited_by_the_retry_delay`, `a_full_job_table_posts_again_after_the_retry_delay`, `a_stopping_scheduler_is_never_asked_again`, `outputs_past_the_cap_take_their_turn_by_priority_then_age`, `a_new_arena_alone_binds_again_without_compiling`, `a_code_deposited_during_the_flight_enters_with_the_form`, `a_compilation_end_downcasts_to_its_work`, `a_cancelled_work_compiles_nothing`, `status_says_the_compilation_in_flight`, `stats_read_counts_posted_cancelled_interrupted_and_refused` | la compilation en travail de fond : une en vol par sortie, la dernière demande, l'annulation d'un travail qui n'a pas commencé, la non-famine, la priorité, les poses refusées, la surface (chaque faute posée à l'amendement 3 point 10) | `graphe-compilation-de-fond` |
 | `module_reload_recompiles_in_place` | un contributeur rechargé : la forme est remplacée en place, la fenêtre gardée | `graphe-sortie` |
 | `still_image_records_nothing_and_allocates_nothing` | empreintes inchangées : aucune bande enregistrée, zéro allocation | `graphe-L1` |
 | `kept_output_skips_its_passes` | une vue `keeps_output` inchangée n'est pas soumise ; son exportation garde son image, que la lecture d'un consommateur d'essai (à la place de la composition du chemin `compose`) retrouve intacte | `graphe-L1` |
@@ -77,7 +78,7 @@ Index : [render-graph.md](../render-graph.md)
 Un essai dit « en attente » d'un lot de `gpu.md` tourne sur le backend de référence dès son lot, et
 sur Metal dès que le lot nommé est fusionné.
 
-*(Amendement 1, brouillon, point 53.)* Toutes les mesures de cette table et du §8 qui citent
+*(Amendement 1, validé, point 53.)* Toutes les mesures de cette table et du §8 qui citent
 `bench/graphe-rendu` (C-5, le pic et la borne basse, l'ordre, le réservoir, la résolution qui glisse)
 sont **transférées au lot `graphe-banc`**, avec le banc, ses fichiers et son critère ; `graphe-L1`
 n'en écrit aucune.

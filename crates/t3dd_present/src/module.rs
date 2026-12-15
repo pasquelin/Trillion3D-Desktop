@@ -16,9 +16,10 @@
 //! thread and the cases of the loans are kept by the host from one life to the next.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use t3dd_alloc::MemoryAccount;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Rate};
 use t3dd_collections::NameId;
 use t3dd_ecs::World;
@@ -219,7 +220,7 @@ impl PresentShared {
     /// format); and once now, so that it reads the outputs there are. The last producer given
     /// wins.
     pub fn follow_outputs(&self, producer: t3dd_module::ServiceRequester) {
-        *self.producer.lock().unwrap_or_else(PoisonError::into_inner) = Some(producer);
+        *self.producer.locked() = Some(producer);
         ask_producer(&self.producer);
     }
 
@@ -232,16 +233,13 @@ impl PresentShared {
     /// Asks the restart of the output of `window`, after a failure (`after_failure`) or from
     /// outside: applied at the next service.
     pub fn ask_restart(&self, window: WindowId, after_failure: bool) {
-        self.restarts_asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((window, after_failure));
+        self.restarts_asked.locked().push((window, after_failure));
         self.service.request();
     }
 
     /// The outputs, locked.
     pub fn outputs(&self) -> std::sync::MutexGuard<'_, Vec<OutputRecord>> {
-        self.outputs.lock().unwrap_or_else(PoisonError::into_inner)
+        self.outputs.locked()
     }
 }
 
@@ -884,13 +882,7 @@ impl Life {
     /// counted against `present.output.max_restarts`, said by `present.output_restarted` and to
     /// the journal; from outside, a base for the count.
     fn take_restarts_asked(&mut self) {
-        let asked = core::mem::take(
-            &mut *self
-                .shared
-                .restarts_asked
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let asked = core::mem::take(&mut *self.shared.restarts_asked.locked());
         for (window, after_failure) in asked {
             let Some(output) = self
                 .outputs
@@ -994,11 +986,7 @@ impl Life {
                 .is_some_and(DedicatedThread::is_finished);
             if ended {
                 output.thread = None;
-                let end = output
-                    .end
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
+                let end = output.end.locked().take();
                 // The next thread of the output starts on a state of its own: the wakes of the
                 // stage and of the line reach it, never the thread that ended (its place of
                 // thread is written once).
@@ -1271,7 +1259,7 @@ impl Life {
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };
-        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        let index = t3dd_base::saturated_u32(index);
         self.opener
             .spawn_dedicated_indexed(
                 spec,
@@ -1283,7 +1271,7 @@ impl Life {
                         })
                     }))
                     .unwrap_or(ThreadEnd::Failed(crate::codes::THREAD_PANICKED));
-                    *end.lock().unwrap_or_else(PoisonError::into_inner) = Some(ended);
+                    *end.locked() = Some(ended);
                 }),
             )
             .ok()

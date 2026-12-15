@@ -5,9 +5,10 @@
 use core::any::Any;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Barrier, Mutex, OnceLock, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration, Nanos, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
 use t3dd_math::integer::steps_multiple;
@@ -125,7 +126,7 @@ pub(crate) fn device_with_uploads_on_texel_steps(
         step_of_limit(profile.limits.upload_align_bytes),
         step_of_limit(profile.limits.buffer_to_texture_align_bytes),
     );
-    profile.limits.upload_align_bytes = t3dd_base::noise::saturated_u32_of(upload);
+    profile.limits.upload_align_bytes = t3dd_base::saturated_u32_of(upload);
     device_on(Box::new(reference_backend_on(profile)), options)
 }
 
@@ -254,7 +255,7 @@ impl EndLog {
 
     /// What dropped since the last call, in its order, with the thread it dropped on.
     pub(crate) fn taken_with_threads(&self) -> Vec<(&'static str, std::thread::ThreadId)> {
-        core::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner))
+        core::mem::take(&mut *self.ended.locked())
     }
 
     /// What dropped since the last call, in its order.
@@ -281,8 +282,7 @@ impl Drop for EndNote {
     fn drop(&mut self) {
         self.log
             .ended
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .push((self.what, std::thread::current().id()));
     }
 }
@@ -418,10 +418,7 @@ enum ViewHook {
 impl Watch {
     /// Sets `hook` for the next creation of a view.
     fn set_view_hook(&self, hook: ViewHook) {
-        *self
-            .view_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+        *self.view_hook.locked() = Some(hook);
     }
 
     /// The device watched, while it lives.
@@ -766,7 +763,7 @@ impl SubmitBackend for ProbeDevice {
     ) -> EncodeReport {
         self.encodes.fetch_add(1, Ordering::SeqCst);
         if let Some(passes) = &self.cut_passes {
-            let mut passes = passes.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut passes = passes.locked();
             for rank in cuts.ranks() {
                 if let Some(tape) = block.get(widen(*rank)) {
                     passes.push(tape.header().pass);
@@ -882,8 +879,7 @@ impl ObjectBackend for ProbeDevice {
         let hooked = match (&self.watch, request) {
             (Some(watch), CreateRequest::View { desc, .. }) => watch
                 .view_hook
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+                .locked()
                 .take()
                 .map(|hook| (watch.device(), hook, object_of(desc.resource))),
             _ => None,
@@ -935,21 +931,13 @@ impl ObjectBackend for ProbeDevice {
         {
             device.serve_objects();
         }
-        watch
-            .announced
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(slot);
+        watch.announced.locked().push(slot);
         self.inner.retire(slot)
     }
 
     fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
         if let Some(watch) = &self.watch {
-            let announced = watch
-                .announced
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&slot);
+            let announced = watch.announced.locked().contains(&slot);
             if !announced {
                 watch.early.fetch_add(1, Ordering::Relaxed);
             }
@@ -2132,11 +2120,7 @@ fn a_service_point_asked_meanwhile_says_what_waits() {
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
     assert_eq!(device.serve_objects().waiting, 1);
     // While another service point runs, the last count known, never a zero.
-    let running = device
-        .objects
-        .held
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let running = device.objects.held.locked();
     let report = device.serve_objects();
     drop(running);
     assert_eq!((report.released, report.waiting), (0, 1));
@@ -2233,7 +2217,7 @@ fn a_full_page_of_resources_builds_no_next_entry() {
     assert_eq!(objects(&out), buffers);
     assert_eq!(
         built() - before,
-        t3dd_base::noise::saturated_u32(PAGE),
+        t3dd_base::saturated_u32(PAGE),
         "the entries of the page, and not the next"
     );
     let next = cursor.unwrap_or_else(|| panic!("a resource is left"));

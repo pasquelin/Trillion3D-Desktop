@@ -70,7 +70,7 @@ structurés dans chaque violation » (§9) est tenu.
 | domaines | `name` et `extra-domains` de chaque module ; domaines du socle (liste de `commandes.md`, lue dans le catalogue des domaines du socle quand il existe, à défaut un réglage, plus bas) | un domaine possédé deux fois | `domain-owned-twice` |
 | `public-deps` (EX-2) | `public-deps` et dépendances Cargo | une dépendance publique déclarée qui n'est pas une dépendance | `public-dep-not-a-dependency` |
 | script de build (DEC-094) | champ `build` de la cible `custom-build` dans `cargo metadata`, clé `build-script = "<design>#<section>"` | une de nos crates (membre) qui a un script de build sans la clé ; une clé dont le fichier ou la section n'existe pas (titre de section lu dans le fichier) | `build-script-unjustified`, `justification-not-found` |
-| hôtes | `kind = "tool"`, `hosts` ; graphe résolu d'un jeu du workspace (`cargo metadata --locked` de `examples/p1-simulation`, **sans** `--no-deps` pour avoir le graphe résolu, `--filter-platform` par système ; il n'exécute aucun script de build, et `--locked` le fait échouer plutôt que de réécrire `Cargo.lock`) | une crate d'outil, ou un module d'hôte « éditeur » seulement, dans le graphe d'un jeu | `tool-in-game`, `editor-module-in-game` |
+| hôtes | `kind = "tool"`, `hosts` ; graphe résolu d'un jeu du workspace (`cargo metadata --locked` de `examples/p1-simulation`, **sans** `--no-deps` pour avoir le graphe résolu, `--filter-platform` par système ; il n'exécute aucun script de build, et `--locked` le fait échouer plutôt que de réécrire `Cargo.lock`) ; le graphe d'un jeu est celui des crates qu'un build du jeu lie : ses dépendances normales, sans celles d'un script de build ni d'une crate de macros procédurales, construites pour la machine qui compile (amendement 57) | une crate d'outil, ou un module d'hôte « éditeur » seulement, dans le graphe d'un jeu ; `t3dd_macro_support` atteinte sans crate de macros (amendements 33 et 36) | `tool-in-game`, `editor-module-in-game`, `macro-support-in-game` |
 | marques `only_in` | marques de `p1-simulation` (clé de son manifeste, `core.md` §3.2), `requires` | un module `development` requis par un module `test` ou `all` ; un module `test` requis par un module `all` | `only-in-widens` |
 | `default-only-in` | la clé | une valeur hors de `all`, `test`, `development` | `default-only-in-invalid` |
 | marques de features (DEC-117) | `[package.metadata.t3dd.platform-features]` | §15.3 | §15.3 |
@@ -559,7 +559,7 @@ sur son paquet ; la commande ne suppose aucun `t3dd` installé. Elle sort en 1 a
 cas refusé, mais finit les autres builds pour tout dire ; l'événement
 `dev.module_presence.build_done` suit chaque build.
 
-**La page `docs/manual/workspace-tools.md`** est réécrite à chaque passe qui change une
+**La page `docs/help/en/tools/workspace-tools.md`** est réécrite à chaque passe qui change une
 commande ou une étape (en anglais, documentation d'utilisation).
 
 **Tests** : le catalogue valide contre le schéma ; `call` sur chaque commande avec des
@@ -639,7 +639,7 @@ le vrai code de P1, pas sur le squelette (la version expérimentale commence à 
 parallèle, d'après l'étude) ; `cargo build --timings` dit si une même dépendance est compilée
 plusieurs fois avec des options différentes (sans cela, pas de crate d'unification) ; `wild`
 (Linux seulement, Apache-2.0 OR MIT) est **documenté comme option** dans
-`docs/manual/workspace-tools.md`, ni dans la CI ni par défaut ; sous Linux, ces séries sont
+`docs/help/en/tools/workspace-tools.md`, ni dans la CI ni par défaut ; sous Linux, ces séries sont
 conçues sans être mesurées tant qu'aucune machine Linux n'existe. Les seuils du froid, du socle et du « sans changement » sont proposés au
 mainteneur par le rapport (DEC-111). Rien de cela n'est écrit dans LT : LT livre les outils,
 l'agent de mesures fait les séries.

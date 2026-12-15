@@ -5,8 +5,9 @@
 //! registry of commands its preparation was lent.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Nanos};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry};
@@ -46,7 +47,7 @@ impl ModuleDefinition for Served {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let commands = context.shared_commands();
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&commands));
+        *LENT.locked() = Some(Arc::clone(&commands));
         context.opener().request_service();
         Ok(Box::new(Running {
             commands,
@@ -126,8 +127,7 @@ pub fn started(
         .start()
         .unwrap_or_else(|error| panic!("the engine starts: {}", error_text(&error)));
     let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .unwrap_or_else(|| panic!("the module of the tests was prepared"));
     (engine, lent)

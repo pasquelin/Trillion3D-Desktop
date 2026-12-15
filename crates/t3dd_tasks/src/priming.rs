@@ -20,6 +20,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use atomic_refcell::AtomicRefCell;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 
 use crate::atomics::{
@@ -30,7 +31,7 @@ use crate::diagnostics::wide;
 use crate::fixed::TaskPayload;
 use crate::participant::{
     LEAVING, Occupant, ParticipantIndex, ParticipantSlot, Scheduler, Shared, TaskError,
-    ask_priming_in, codes, copy_cell, departure_of, lock, priming_asked, put_cell, read_cell,
+    ask_priming_in, codes, copy_cell, departure_of, priming_asked, put_cell, read_cell,
     take_priming_request_in, unpark_participant,
 };
 
@@ -529,7 +530,7 @@ impl PrimingTable {
         let enlisting = Mutex::new(0);
         // The lock of some systems is made at its first take: taken once here, at start, so
         // that no enlistment allocates.
-        drop(lock(&enlisting));
+        drop(enlisting.locked());
         Self {
             cases: (0..max_entries)
                 .map(|_| PrimingCase {
@@ -580,7 +581,7 @@ pub(crate) fn enlist(shared: &Arc<Shared>, spec: PrimingSpec) -> Result<Priming,
         fault: None,
     };
     let (case, number) = {
-        let mut last = lock(&table.enlisting);
+        let mut last = table.enlisting.locked();
         if shared.stopping.load(Ordering::Acquire) {
             return Err(TaskError::Stopping);
         }

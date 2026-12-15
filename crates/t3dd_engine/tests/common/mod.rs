@@ -7,8 +7,9 @@
 use core::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
 use t3dd_base::{HostKind, HostProfile, RawHandle, TickIndex};
 use t3dd_engine::test_support::{launch_arguments, user_folders};
@@ -138,7 +139,7 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The guard of the test that runs.
 pub fn alone() -> MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+    ONE_AT_A_TIME.locked()
 }
 
 /// The loop of a host served on a thread of its own, until it ends: stopped and joined when

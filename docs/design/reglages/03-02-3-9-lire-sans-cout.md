@@ -536,7 +536,7 @@ catalogue des commandes) :
 L'éditeur (P3b) construit tous ses formulaires de réglages depuis ce document, sans
 formulaire écrit à la main, et la validation qu'il fait en direct est un `setting.set` en
 essai à blanc : il ne peut pas annoncer une borne que le registre n'applique pas. La page
-de manuel des réglages (`docs/manual/settings.md`, en anglais) est générée du même
+de manuel des réglages (`docs/help/en/settings/settings.md`, en anglais) est générée du même
 document : l'aide ne peut pas dériver du code (Trillion3D, étude §8, piège 6).
 
 **Reproductible (REG-10).** `setting.export` rend l'ensemble des valeurs effectives avec

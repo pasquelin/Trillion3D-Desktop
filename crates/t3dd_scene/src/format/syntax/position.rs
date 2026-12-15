@@ -66,15 +66,11 @@ impl LineCursor {
                 breaks += 1;
                 self.line_start = self.offset + at + 1;
             }
-            self.line = self
-                .line
-                .saturating_add(t3dd_base::noise::saturated_u32(breaks));
+            self.line = self.line.saturating_add(t3dd_base::saturated_u32(breaks));
         } else {
             let between = bytes.get(offset..self.offset).unwrap_or_default();
             let breaks = memchr::memchr_iter(b'\n', between).count();
-            self.line = self
-                .line
-                .saturating_sub(t3dd_base::noise::saturated_u32(breaks));
+            self.line = self.line.saturating_sub(t3dd_base::saturated_u32(breaks));
             // Without a line break between, the offset lies on the line of the cursor.
             if breaks > 0 {
                 // The start of the line, searched back from the offset: one line long.
@@ -103,7 +99,7 @@ impl LineCursor {
             .map_or(self.offset - self.line_start, |line| line.chars().count());
         SourceSpot {
             line: self.line,
-            column: t3dd_base::noise::saturated_u32(column).saturating_add(1),
+            column: t3dd_base::saturated_u32(column).saturating_add(1),
             object,
         }
     }

@@ -35,7 +35,7 @@ impl StructureObserver for Seen {
             .filter(|record| record.kind() == StructureKind::Create)
             .count();
         self.write()
-            .push((*from, t3dd_base::noise::saturated_u32(created)));
+            .push((*from, t3dd_base::saturated_u32(created)));
     }
 }
 

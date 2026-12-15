@@ -557,7 +557,7 @@ entrent dans ses tables ; le lot `editeur-langues-systeme` entre dans sa file un
 avant L2b d'`editeur-reglages.md`, du lot `composants-note-de-ligne` (ci-dessous), et le passage de
 l'éditeur au service du moteur y entre comme D1 (6) le dit ; quand l'éditeur passe à `t3dd_ui`, `editor.language`
 devient `ui.locale` (un nom, jamais deux, comme ses autres réglages `editor.*` qui deviennent `ui.*`) ; **son
-manuel**, quand la page de sa ligne de commande s'écrit (`docs/manual/`, en anglais) : `--print-languages` (« prints
+manuel**, quand la page de sa ligne de commande s'écrit (`docs/help/`, en anglais) : `--print-languages` (« prints
 the language of the editor's words, the language the system chose for the application and the one the system's own
 texts use, then exits ») et une phrase : `-AppleLanguages` est accepté et laissé au système, qui le lit lui-même ;
 c'est un détail interne du système, que les essais emploient ; la langue se choisit par `editor.language` ou par

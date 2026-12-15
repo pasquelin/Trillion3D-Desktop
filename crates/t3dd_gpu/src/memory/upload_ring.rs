@@ -355,8 +355,8 @@ impl UploadRing {
     /// The native slot of `word`, on the device of the ring.
     fn slot_of(&self, word: u64) -> NativeSlot {
         NativeSlot::new(
-            t3dd_base::noise::saturated_u32_of(word >> GENERATION_BITS),
-            t3dd_base::noise::saturated_u32_of(word & GENERATION_MASK),
+            t3dd_base::saturated_u32_of(word >> GENERATION_BITS),
+            t3dd_base::saturated_u32_of(word & GENERATION_MASK),
             self.device,
         )
     }
@@ -458,7 +458,7 @@ impl UploadRing {
 
     /// Its background regions, after those of the images (`gpu.upload.background_regions`).
     pub fn background_regions(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.regions.len()).saturating_sub(self.images)
+        t3dd_base::saturated_u32(self.regions.len()).saturating_sub(self.images)
     }
 
     /// The bytes of a region of the current buffer.
@@ -540,7 +540,7 @@ impl UploadRing {
     /// The background regions ready to be leased now: `upload.background_ready` of
     /// `gpu.memory.status`.
     pub fn background_ready(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.ready.len())
+        t3dd_base::saturated_u32(self.ready.len())
     }
 
     /// The leases refused since the opening because no background region was ready

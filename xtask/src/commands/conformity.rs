@@ -62,7 +62,7 @@ pub struct FindingEntry {
     /// The section, by name.
     #[reflect(trusted)]
     pub section: String,
-    /// Its stable identifier (`docs/manual/workspace-tools.md`).
+    /// Its stable identifier (`docs/help/en/tools/workspace-tools.md`).
     #[reflect(trusted)]
     pub kind: String,
     /// The file, relative to the root of the repository; empty when about no file.
@@ -106,8 +106,8 @@ impl ConformityReport {
                 .iter()
                 .map(|section| section.name().to_owned())
                 .collect(),
-            files: super::saturated(report.files),
-            threads: super::saturated(report.threads),
+            files: t3dd_base::saturated_u32(report.files),
+            threads: t3dd_base::saturated_u32(report.threads),
             errors: report.errors().map(entry).collect(),
             warnings: report.warnings().map(entry).collect(),
         }

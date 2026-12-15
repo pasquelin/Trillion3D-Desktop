@@ -314,7 +314,7 @@ impl Document {
             &mut self.syntax,
         );
         self.end_keys(at);
-        replaced.removed = t3dd_base::noise::saturated_u32(removed);
+        replaced.removed = t3dd_base::saturated_u32(removed);
         Ok(())
     }
 

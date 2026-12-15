@@ -5,7 +5,8 @@
 //! a pass that holds a due, or serves one, allocates nothing.
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
@@ -79,7 +80,7 @@ impl DueSeen {
 
     /// Whether the clock of the engine has passed its last due.
     fn due_passed(&self) -> bool {
-        let clock = *self.clock.lock().unwrap_or_else(PoisonError::into_inner);
+        let clock = *self.clock.locked();
         match (clock, self.last_due()) {
             (Some(clock), Some(due)) => clock.now() >= due,
             _ => false,
@@ -120,11 +121,7 @@ impl ModuleDefinition for Timed {
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         self.seen.opener.keep(context.opener());
         let clock = context.clock();
-        *self
-            .seen
-            .clock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(clock);
+        *self.seen.clock.locked() = Some(clock);
         Ok(Box::new(TimedRunning {
             seen: self.seen,
             rule: self.rule,

@@ -86,10 +86,11 @@
 use core::any::Any;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::TaskScratch;
 use t3dd_base::Nanos;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
 use t3dd_command::JobStep;
 use t3dd_tasks::{JobHandle, JobTraits, SteppedJob, TaskContext};
@@ -320,17 +321,13 @@ impl<T: Send> KitLock<T> for Mutex<T> {
     }
 
     fn with<R>(&self, with: impl FnOnce(&mut T) -> R) -> R {
-        with(&mut self.lock().unwrap_or_else(PoisonError::into_inner))
+        with(&mut self.locked())
     }
 
     fn try_with<R>(&self, with: impl FnOnce(&mut T) -> R) -> Option<R> {
-        match self.try_lock() {
-            Ok(mut held) => Some(with(&mut held)),
-            // A panic under the lock left a value that stays whole: nothing panics between the
-            // writes of a case.
-            Err(TryLockError::Poisoned(poisoned)) => Some(with(&mut poisoned.into_inner())),
-            Err(TryLockError::WouldBlock) => None,
-        }
+        // A panic under the lock left a value that stays whole: nothing panics between the writes
+        // of a case.
+        self.try_locked().map(|mut held| with(&mut held))
     }
 }
 
@@ -461,7 +458,7 @@ impl<K: ShelfKit> Shelf<K> {
     /// A shelf of `capacity` cases, each free.
     pub(crate) fn new(capacity: NonZeroUsize) -> Self {
         let free = K::Queue::with_capacity(capacity);
-        let count = u32::try_from(capacity.get()).unwrap_or(u32::MAX);
+        let count = t3dd_base::saturated_u32(capacity.get());
         for case in 0..count {
             // Made with the room of every case.
             let _ = free.push(case);
@@ -791,8 +788,8 @@ impl<K: ShelfKit> Shelf<K> {
     pub(crate) fn counts(&self) -> (u32, u32) {
         let taken = self.cases.len().saturating_sub(self.free.len());
         (
-            t3dd_base::noise::saturated_u32(taken),
-            t3dd_base::noise::saturated_u32(self.ended.len()),
+            t3dd_base::saturated_u32(taken),
+            t3dd_base::saturated_u32(self.ended.len()),
         )
     }
 }

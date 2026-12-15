@@ -202,7 +202,7 @@ fn making_refusal(
     match error {
         bridge::BridgeError::PoolExhausted => GpuError::PoolExhausted {
             reservoir: "present_reserves",
-            size: t3dd_base::noise::saturated_u32(device.bridge().present_reserve_places()),
+            size: t3dd_base::saturated_u32(device.bridge().present_reserve_places()),
         },
         bridge::BridgeError::WindowKindUnsupported => {
             GpuError::SurfaceWindowKindUnsupported { kind }
@@ -484,7 +484,7 @@ impl SurfaceBackend for MetalSurface {
         };
         *free = Some(image);
         Ok(Some(ChainImage {
-            case: t3dd_base::noise::saturated_u32(case),
+            case: t3dd_base::saturated_u32(case),
             generation: self.generation,
         }))
     }

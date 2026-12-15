@@ -116,7 +116,7 @@ impl FrameSlot {
     /// The steps it holds.
     #[inline]
     pub fn ticks(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.steps.len())
+        t3dd_base::saturated_u32(self.steps.len())
     }
 
     /// The steps it holds at most: its segment index, reserved once.
@@ -205,7 +205,7 @@ impl FrameSlot {
     /// so that a lot of the shape before grows none; below, it gives back down to that share of
     /// its room, at 0 everything.
     pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
-        let whole = u32::try_from(t3dd_base::PERMILLE).unwrap_or(u32::MAX);
+        let whole = t3dd_base::PERMILLE_U32;
         let share = match self.trimmed_at {
             None if self.steps.is_empty() && keep_permille >= whole => return 0,
             None if self.steps.is_empty() => TrimShare::OfRoom {

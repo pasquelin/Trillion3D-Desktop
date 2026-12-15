@@ -18,6 +18,19 @@ use crate::label::same_text;
 /// what it lacks.
 pub const CODE_SEPARATOR: &str = ": ";
 
+/// Writes the head of an error said as text: its code, then [`CODE_SEPARATOR`]
+/// (`domain.reason: `). The one writing of it, that the text of each error of the engine begins
+/// with, its own words after.
+///
+/// # Errors
+///
+/// What the writer refuses.
+#[inline]
+pub fn write_code_head(out: &mut dyn fmt::Write, code: ErrorCode) -> fmt::Result {
+    out.write_str(code.as_str())?;
+    out.write_str(CODE_SEPARATOR)
+}
+
 /// The template of a message: a `static`, made by `message!`. Its text names each value by
 /// a mark `{name}`; the names are its keys in the details of the envelope. Its hint may use
 /// the same marks. The names and the marks are checked against each other at compile time.
@@ -333,8 +346,7 @@ impl EngineError {
 
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.code.as_str())?;
-        f.write_str(CODE_SEPARATOR)?;
+        write_code_head(f, self.code)?;
         self.message.write_text(&NoNames, f)?;
         if !self.field.is_empty() {
             write!(f, " (field {})", self.field)?;

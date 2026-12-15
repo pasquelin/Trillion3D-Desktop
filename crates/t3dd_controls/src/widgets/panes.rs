@@ -27,7 +27,7 @@ pub const MOST_PANES: usize = 4;
 const GUTTER_PIECES: usize = 3;
 
 /// Fixed (structure): the boundaries a split moves: between its columns, between its rows.
-const EDGES: usize = 2;
+const EDGES: usize = SplitEdge::ALL.len();
 
 /// Fixed (structure): the panes of a layout of two, side by side or one over the other.
 const PAIR: usize = 2;
@@ -106,18 +106,11 @@ pub enum SplitEdge {
     Down,
 }
 
+// Both boundaries in the order of their places (`ALL`), each at its place among the shares and
+// the handles of a split (`rank`).
+t3dd_base::define_choice_table!(pub(crate) SplitEdge { Across, Down });
+
 impl SplitEdge {
-    /// Both boundaries, in the order of their places.
-    const BOTH: [Self; EDGES] = [Self::Across, Self::Down];
-
-    /// Its place among the shares and the handles of a split.
-    const fn index(self) -> usize {
-        match self {
-            Self::Across => 0,
-            Self::Down => 1,
-        }
-    }
-
     /// The direction its handle moves in.
     const fn axis(self) -> SashAxis {
         match self {
@@ -255,7 +248,7 @@ impl PaneSplit {
     /// longer has let go and its focus taken.
     pub fn set_layout(&mut self, layout: PaneLayout) {
         self.layout = layout;
-        for (sash, edge) in self.sashes.iter_mut().zip(SplitEdge::BOTH) {
+        for (sash, edge) in self.sashes.iter_mut().zip(SplitEdge::ALL) {
             if !layout.has(edge) {
                 *sash = Sash::default();
             }
@@ -265,14 +258,14 @@ impl PaneSplit {
     /// Puts the boundary `edge` at `share` of its room (a command, an undo).
     pub fn set_share(&mut self, edge: SplitEdge, share: f64) {
         if share.is_finite() {
-            self.shares[edge.index()] = share.clamp(0.0, 1.0);
+            self.shares[edge.rank()] = share.clamp(0.0, 1.0);
         }
     }
 
     /// Gives the focus of the keyboard to the handle of `edge`, or to none: its arrows then move
     /// it by a step.
     pub fn focus(&mut self, edge: Option<SplitEdge>) {
-        for (sash, of) in self.sashes.iter_mut().zip(SplitEdge::BOTH) {
+        for (sash, of) in self.sashes.iter_mut().zip(SplitEdge::ALL) {
             sash.focused = edge == Some(of) && self.layout.has(of);
         }
     }
@@ -289,7 +282,7 @@ impl PaneSplit {
         let room = Self::room(edge, look, rect);
         // A share lies in [0, 1] (set_share and new keep it so) and the room is a count of pixels:
         // the product, rounded, lies in [0, room], which an i64 holds.
-        let first = (self.shares[edge.index()] * room as f64).round() as i64;
+        let first = (self.shares[edge.rank()] * room as f64).round() as i64;
         let least = look.panes.0.max(0);
         if room >= least.saturating_mul(TWICE) {
             first.clamp(least, room - least)
@@ -366,7 +359,7 @@ impl PaneSplit {
     /// share.
     pub fn event(&mut self, event: Event<'_>, look: &Look, rect: Rect) -> SplitIntent {
         let laid = self.lay(look, rect);
-        for edge in SplitEdge::BOTH {
+        for edge in SplitEdge::ALL {
             if !self.layout.has(edge) {
                 continue;
             }
@@ -377,7 +370,7 @@ impl PaneSplit {
             let spec = Self::spec(edge, look, rect);
             // A place in pixels, far below 2⁵³: exact in an f64.
             let boundary = (edge.along(rect).0 + self.first(edge, look, rect)) as f64;
-            let index = edge.index();
+            let index = edge.rank();
             let held_before = self.sashes[index].holds();
             let intent = self.sashes[index].event(event, look, (hit, &spec), boundary);
             // Each press the handle takes starts with no move, even after a release lost.
@@ -421,7 +414,7 @@ impl PaneSplit {
         if let Some((_, edge)) = self
             .sashes
             .iter()
-            .zip(SplitEdge::BOTH)
+            .zip(SplitEdge::ALL)
             .find(|(sash, _)| sash.holds())
         {
             return Some(Sash::cursor(&Self::spec(edge, look, rect)));
@@ -456,7 +449,7 @@ impl PaneSplit {
         let laid = self.lay(look, rect);
         for (edge, piece) in laid.gutters() {
             canvas.fill(piece.x, piece.y, piece.w, piece.h, look.chassis);
-            self.sashes[edge.index()].draw(canvas, look, *piece);
+            self.sashes[edge.rank()].draw(canvas, look, *piece);
         }
         self.drawn = Some(self.key(look, rect));
     }

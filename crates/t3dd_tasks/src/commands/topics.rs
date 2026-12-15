@@ -535,7 +535,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             let version = scheduler
                 .shared
                 .graphs
-                .slot(t3dd_base::noise::saturated_u32_of(word))
+                .slot(t3dd_base::saturated_u32_of(word))
                 .map_or((0, 0), |state| {
                     (
                         state.reservation.load(Ordering::Acquire),
@@ -570,6 +570,8 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
 mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
+
+    use t3dd_base::sync::MutexThroughPoison;
 
     use super::{
         StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
@@ -767,19 +769,11 @@ mod tests {
                 if let Some(scheduler) = weak.upgrade() {
                     seen_at_wake.store(scheduler.stopping_worker_panic_count(), Ordering::SeqCst);
                 }
-                woken
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(why);
+                woken.locked().push(why);
             }));
             assert!(taken, "the waker of the host is taken");
         }
-        let wakes = || {
-            woken
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        };
+        let wakes = || woken.locked().clone();
         let signals = &scheduler.shared.signals;
         let mut seen = scheduler.stopping_worker_panic_count();
         assert_eq!(
@@ -832,9 +826,7 @@ mod tests {
         );
         assert_eq!(
             words[WORKER_PANIC_ORIGIN],
-            u64::from(t3dd_base::noise::saturated_u32(
-                PanicSource::Application.rank()
-            )),
+            u64::from(t3dd_base::saturated_u32(PanicSource::Application.rank())),
             "the origin of the panic that stops the engine"
         );
         assert_eq!(

@@ -1400,7 +1400,7 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
         path: String::from(&*origin.path),
         format: String::from(format_word(&origin.path, origin.layer)),
         fingerprint: origin.content.to_string(),
-        entries: t3dd_base::noise::saturated_u32(entries),
+        entries: t3dd_base::saturated_u32(entries),
         state: FileState::Read,
         errors: Vec::new(),
     }

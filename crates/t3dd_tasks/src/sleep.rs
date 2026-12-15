@@ -21,6 +21,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::CacheAligned;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{BuildSetting, NanoDuration, Nanos, build_setting};
 use t3dd_collections::BoundedQueue;
 
@@ -512,7 +513,7 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
         return;
     }
     let (stack, class) = {
-        let creation = crate::participant::lock(&shared.creation);
+        let creation = shared.creation.locked();
         (
             creation.stack_bytes[Family::Service.rank()],
             creation.timekeeper_class,
@@ -990,7 +991,7 @@ pub(crate) fn calibrate_as_pinger(
     shared.sleep.wake_cost_ns.store(chosen, Ordering::Relaxed);
     if let Ok(mut report) = shared.sleep.calibration.try_borrow_mut() {
         *report = Some(SpinCalibration {
-            round_trips: t3dd_base::noise::saturated_u32(samples.len()),
+            round_trips: t3dd_base::saturated_u32(samples.len()),
             median: NanoDuration(median),
             p90: NanoDuration(p90),
             chosen: NanoDuration(chosen),
@@ -1024,7 +1025,7 @@ pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) {
         return;
     }
     let class = shared.tunables.class_of(Family::Frame);
-    let stack = crate::participant::lock(&shared.creation).stack_bytes[Family::Frame.rank()];
+    let stack = shared.creation.locked().stack_bytes[Family::Frame.rank()];
     let (ended, joined) = std::sync::mpsc::channel::<()>();
     let pinger_thread = std::sync::Arc::new(std::sync::OnceLock::<std::thread::Thread>::new());
     let (given, ponger_thread) = std::sync::mpsc::channel::<std::thread::Thread>();

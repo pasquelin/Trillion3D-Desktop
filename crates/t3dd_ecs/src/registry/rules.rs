@@ -706,11 +706,7 @@ mod tests {
     use crate::settings::{EcsAuthoritySettings, EcsDeferredSettings};
 
     /// The unit of the foundation in the width of the sizes of a chunk.
-    const KIB: u32 = {
-        let kib = t3dd_base::KIB;
-        assert!(kib <= u32::MAX as u64);
-        kib as u32
-    };
+    use t3dd_base::KIB_U32 as KIB;
 
     /// The rule of the chunks at the declared defaults of its settings.
     fn chunk_rule(fraction: f64, l1d: Option<u32>, page: u32) -> u32 {

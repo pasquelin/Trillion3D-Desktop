@@ -117,7 +117,7 @@ pub(crate) fn pair_column_for<T: Reflected>(
 
 /// A rank of the dense array as a link of a ring.
 fn link_of(rank: usize) -> u32 {
-    t3dd_base::noise::saturated_u32(rank)
+    t3dd_base::saturated_u32(rank)
 }
 
 /// A link of a ring as a rank of the dense array.
