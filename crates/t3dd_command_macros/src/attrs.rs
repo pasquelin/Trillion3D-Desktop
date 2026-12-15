@@ -3,7 +3,8 @@
 //! read twice, a key out of its place and a value of the wrong form are refused here, at the
 //! attribute.
 
-use proc_macro2::Span;
+use proc_macro2::{Span, TokenStream};
+use quote::ToTokens;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{Attribute, Ident, LitInt, LitStr, Path, Token};
@@ -179,12 +180,25 @@ impl NameAttr {
     }
 }
 
+/// The name as the expansion writes it: the text, or the path of its constant.
+impl ToTokens for NameAttr {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        match self {
+            Self::Text(text) => text.to_tokens(tokens),
+            Self::Declared(path) => path.to_tokens(tokens),
+        }
+    }
+}
+
 /// Reads `= "<name>"` or `= <path>`; any other value is refused by `form`.
 fn name_value(meta: &ParseNestedMeta, form: &str) -> syn::Result<NameAttr> {
     let value = meta.value()?;
     if value.peek(LitStr) {
         Ok(NameAttr::Text(value.parse()?))
-    } else if let Ok(path) = value.parse::<Path>() {
+    } else if let Ok(path) = value.parse::<Path>()
+        // A path followed by more than the next entry (a call, an operation) is no path either.
+        && (value.is_empty() || value.peek(Token![,]))
+    {
         Ok(NameAttr::Declared(path))
     } else {
         Err(meta.error(form))

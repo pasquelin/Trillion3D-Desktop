@@ -1177,11 +1177,7 @@ fn check_topic(topic: &Topic, earlier: &[Topic], refusals: &mut Refusals) {
 /// cannot compare them.
 fn same_name_checks(topic: &Topic, earlier: &[Topic]) -> TokenStream {
     let c = command_crate();
-    let value = |topic: &Topic| match &topic.name {
-        NameAttr::Text(name) => quote!(#name),
-        NameAttr::Declared(path) => quote!(#path),
-    };
-    let name = value(topic);
+    let name = &topic.name;
     earlier
         .iter()
         .filter(|other| {
@@ -1189,7 +1185,7 @@ fn same_name_checks(topic: &Topic, earlier: &[Topic]) -> TokenStream {
                 || matches!(other.name, NameAttr::Declared(_))
         })
         .map(|other| {
-            let other_name = value(other);
+            let other_name = &other.name;
             check_at(
                 topic.name.span(),
                 &quote!(!#c::grammar::same_text(#name.as_bytes(), #other_name.as_bytes())),
@@ -1671,10 +1667,6 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
             ..
         } = ending;
         let failed = optional(failed.as_ref().map(|failed| quote!(#failed)));
-        let after_pending = match after_pending {
-            NameAttr::Text(name) => quote!(#name),
-            NameAttr::Declared(path) => quote!(#path),
-        };
         // Named out of the way of the module's names, as all the expansion adds: an answer the
         // module calls `ENDING` is never shadowed by it.
         fields.extend(quote!(ending: ::core::option::Option::Some(&__T3DD_ENDING),));

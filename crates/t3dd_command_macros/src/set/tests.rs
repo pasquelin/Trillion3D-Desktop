@@ -2376,32 +2376,36 @@ fn an_end_names_its_command_after_pending_by_the_path_of_its_name() -> Result<()
         ),
     )?;
     holds(&code, "after_pending : GetOutcomeCommand :: NAME ,")?;
-    let refused = written(
-        module(),
-        one_command(
-            quote!(
-                name = "demo.sim.step",
-                effect = control,
-                phase = immediate,
-                scope = global,
-                switches_module = "name",
-                ending(
-                    done = "demo.sim.stepped",
-                    answer = STEP_ANSWER,
-                    after_pending = 1
+    // Neither a number nor a call is a name or the path of one.
+    for value in [quote!(1), quote!(GetOutcomeCommand::name())] {
+        let refused = written(
+            module(),
+            one_command(
+                quote!(
+                    name = "demo.sim.step",
+                    effect = control,
+                    phase = immediate,
+                    scope = global,
+                    switches_module = "name",
+                    ending(
+                        done = "demo.sim.stepped",
+                        answer = STEP_ANSWER,
+                        after_pending = #value
+                    ),
+                    example(args = "{}")
                 ),
-                example(args = "{}")
+                control_step(),
             ),
-            control_step(),
-        ),
-    );
-    match refused {
-        Err(refusal) => holds(
-            &refusal,
-            "`after_pending` takes the name of the command or the path",
-        ),
-        Ok(code) => Err(format!("a number after pending is written: {code}")),
+        );
+        match refused {
+            Err(refusal) => holds(
+                &refusal,
+                "`after_pending` takes the name of the command or the path",
+            )?,
+            Ok(code) => return Err(format!("`{value}` after pending is written: {code}")),
+        }
     }
+    Ok(())
 }
 
 #[test]
