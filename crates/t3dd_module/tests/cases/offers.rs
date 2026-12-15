@@ -147,7 +147,7 @@ impl ModuleDefinition for Taker {
             panic!("the offer is not the marks");
         };
         self.seen.found.locked().push(marks.marks.clone());
-        let next = t3dd_base::noise::saturated_u32(marks.marks.len());
+        let next = t3dd_base::saturated_u32(marks.marks.len());
         marks.marks.push(next);
         assert!(
             !self.seen.panics.swap(false, Ordering::Relaxed),

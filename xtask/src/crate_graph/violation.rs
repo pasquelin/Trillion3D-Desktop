@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::document;
 use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
 
+use super::games::MACRO_SUPPORT_CRATE;
 use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
 use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LOCK_FILE};
 use super::test_options::TEST_OPTION_LIST;
@@ -199,6 +200,14 @@ pub enum Violation {
         game: String,
         /// The crate of the effects.
         name: String,
+    },
+    /// A game reaches the helpers of the crates of macros by a path that goes through no crate
+    /// of procedural macros: they would be built into its program.
+    MacroSupportInGame {
+        /// The game.
+        game: String,
+        /// The crates from the game to the helpers, both included.
+        path: Vec<String>,
     },
     /// A module requires a module that a game keeps in fewer outputs than itself.
     OnlyInWidens {
@@ -413,6 +422,7 @@ impl Violation {
             Self::EditorModuleInGame { .. } => "editor-module-in-game",
             Self::ModuleNotOnServer { .. } => "module-not-on-server",
             Self::EffectsOnServer { .. } => "effects-on-server",
+            Self::MacroSupportInGame { .. } => "macro-support-in-game",
             Self::OnlyInWidens { .. } => "only-in-widens",
             Self::DefaultOnlyInInvalid { .. } => "default-only-in-invalid",
             Self::NeedsNotAFact { .. } => "needs-not-a-fact",
@@ -551,6 +561,10 @@ impl Violation {
             | Self::EffectsOnServer { game, name } => {
                 vec![("game", text(game)), ("crate", text(name))]
             }
+            Self::MacroSupportInGame { game, path } => vec![
+                ("game", text(game)),
+                ("crates", document::strings(path.iter().map(String::as_str))),
+            ],
             Self::OnlyInWidens {
                 game,
                 module,
@@ -868,6 +882,16 @@ impl fmt::Display for Violation {
                 formatter,
                 "`{name}`, a crate of the visual effects, is in `{game}`, a program built for \
                  the server host"
+            ),
+            Self::MacroSupportInGame { game, path } => write!(
+                formatter,
+                "the game `{game}` reaches `{MACRO_SUPPORT_CRATE}` by {}, a path that goes \
+                 through no crate of procedural macros: only those take it, so that it is built \
+                 for the machine that compiles and never in a program",
+                path.iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(" -> ")
             ),
             Self::OnlyInWidens {
                 game,

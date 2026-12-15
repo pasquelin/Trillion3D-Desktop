@@ -82,6 +82,8 @@ pub use source::{
 };
 #[cfg(feature = "author-files")]
 pub use synthetic::{SyntheticMachine, synthetic_machines};
-pub use t3dd_base::{CHOICE_RANKS, TickIndex, TrackId};
+// The table of a closed choice `#[derive(SettingChoice)]` has written when asked for it: the one
+// writing of a table, whichever crate the derivation runs in.
+pub use t3dd_base::{TickIndex, TrackId, define_choice_table};
 pub use t3dd_settings_macros::{SettingChoice, Settings};
 pub use value::{KindMismatch, PackedKey, SettingType, SettingValue, choice_value};

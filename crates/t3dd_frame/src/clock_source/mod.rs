@@ -72,7 +72,7 @@ t3dd_base::define_choice_table!(pub(crate) ClockSourceKind {
     Ptp,
     XrRuntime,
     Audio
-} read);
+} read wide);
 
 /// A source of beats outside the engine, filled by a module. It runs on a peripheral thread
 /// of the scheduler (`DedicatedRole::Peripheral { clock: true }`), never on the conductor.

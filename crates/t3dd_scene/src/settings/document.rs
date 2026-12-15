@@ -210,14 +210,11 @@ impl HasErrorCode for SettingOutOfRange {
 
 impl core::fmt::Display for SettingOutOfRange {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        t3dd_base::write_code_head(f, self.code())?;
         write!(
             f,
-            "{}: {} is {}, out of its range {} to {}; give a value within the range",
-            self.code(),
-            self.setting,
-            self.value,
-            self.least,
-            self.most
+            "{} is {}, out of its range {} to {}; give a value within the range",
+            self.setting, self.value, self.least, self.most
         )
     }
 }

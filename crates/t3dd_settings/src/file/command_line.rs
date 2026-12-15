@@ -132,7 +132,7 @@ pub fn read_command_line(
     let mut values = ValueReader::new(index);
     let mut at = 0;
     while at < arguments.len() {
-        let rank = t3dd_base::noise::saturated_u32(at);
+        let rank = t3dd_base::saturated_u32(at);
         let argument = arguments[at];
         let Some((flag, inline)) = [SET_FLAG, FACT_FLAG, FILE_FLAG]
             .into_iter()

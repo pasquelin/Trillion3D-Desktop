@@ -119,7 +119,7 @@ impl ScriptInboxes {
 
     /// Publishes how many marks are owed, `marks` held under its lock.
     fn set_owed(&self, marks: &[OwedMark]) {
-        let owed = t3dd_base::noise::saturated_u32(marks.len());
+        let owed = t3dd_base::saturated_u32(marks.len());
         self.owed.store(owed, Ordering::Release);
     }
 

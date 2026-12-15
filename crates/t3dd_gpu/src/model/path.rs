@@ -812,8 +812,7 @@ const _: () = {
 };
 
 /// Fixed (format): the longest name of a capability in the table, in bytes, read off the table
-/// at compile time: the bound of a name of capability given in an argument. The assertion
-/// makes the cast exact.
+/// at compile time: the bound of a name of capability given in an argument, narrowed exactly.
 pub(crate) const CAPABILITY_NAME_MAX_BYTES: u32 = {
     let mut longest = 0;
     let mut row = 0;
@@ -824,8 +823,7 @@ pub(crate) const CAPABILITY_NAME_MAX_BYTES: u32 = {
         }
         row += 1;
     }
-    assert!(longest <= u32::MAX as usize);
-    longest as u32
+    t3dd_base::exact_u32_of_usize(longest)
 };
 
 /// Fixed (format): the three levels of driving by the GPU, in order.

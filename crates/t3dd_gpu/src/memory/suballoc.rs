@@ -175,7 +175,7 @@ impl SubAllocator {
 
     /// The nodes it was made for.
     pub(crate) fn node_capacity(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.nodes.capacity())
+        t3dd_base::saturated_u32(self.nodes.capacity())
     }
 
     /// Whether `count` nodes can be taken now.

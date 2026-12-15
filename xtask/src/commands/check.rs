@@ -226,7 +226,7 @@ pub fn read_steps(
 
 /// A duration in whole milliseconds.
 fn milliseconds(duration: Duration) -> u32 {
-    super::saturated(duration.as_millis())
+    t3dd_base::saturated_u32_of_u128(duration.as_millis())
 }
 
 /// Runs `command` with its two streams into one, read line by line by `read`; gives what

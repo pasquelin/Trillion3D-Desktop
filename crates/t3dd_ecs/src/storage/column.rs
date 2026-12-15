@@ -749,7 +749,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             let bits = marks.word_changed_since(word, since, len);
             for offset in WordOnes::new(bits, word * WORD_ROWS) {
                 if let Some(value) = chunk.rows.get(offset) {
-                    f(t3dd_base::noise::saturated_u32(offset), value);
+                    f(t3dd_base::saturated_u32(offset), value);
                     given += 1;
                 }
             }

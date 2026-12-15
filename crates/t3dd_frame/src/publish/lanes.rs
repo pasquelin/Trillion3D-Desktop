@@ -134,7 +134,7 @@ impl<T> LaneFamily<T> {
     /// The lanes in use, every step together: where the segment of the step under way ends.
     #[inline]
     pub(crate) fn used(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.used)
+        t3dd_base::saturated_u32(self.used)
     }
 
     /// The lanes in use, every step together.
@@ -675,7 +675,7 @@ impl TrimShare {
         match self {
             Self::OfNeed { keep_permille } => Self::OfRoom {
                 keep_permille,
-                kept_permille: u32::try_from(t3dd_base::PERMILLE).unwrap_or(u32::MAX),
+                kept_permille: t3dd_base::PERMILLE_U32,
             },
             room => room,
         }

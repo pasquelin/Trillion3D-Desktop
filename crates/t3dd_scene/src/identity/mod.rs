@@ -69,8 +69,7 @@ impl HasErrorCode for LookupError {
 
 impl core::fmt::Display for LookupError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(self.code().as_str())?;
-        f.write_str(t3dd_base::CODE_SEPARATOR)?;
+        t3dd_base::write_code_head(f, self.code())?;
         match self {
             Self::NotFound => f.write_str("no object of the document answers the reference"),
             Self::Ambiguous { count } => write!(

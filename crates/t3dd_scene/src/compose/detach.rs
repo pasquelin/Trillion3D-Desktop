@@ -270,7 +270,7 @@ impl DetachPlan {
                     .sum();
                 self.kept = self
                     .kept
-                    .saturating_add(t3dd_base::noise::saturated_u32(blocks + fields));
+                    .saturating_add(t3dd_base::saturated_u32(blocks + fields));
             }
         }
         let under = |id: Option<StableId>| {
@@ -370,9 +370,7 @@ impl DetachPlan {
                 ) && under(Some(view.owner))
             })
             .count();
-        self.kept = self
-            .kept
-            .saturating_add(t3dd_base::noise::saturated_u32(unread));
+        self.kept = self.kept.saturating_add(t3dd_base::saturated_u32(unread));
         self.refuse_included_references(resolution, sources)?;
         self.instance = Some(instance);
         self.generation = resolution.generation;

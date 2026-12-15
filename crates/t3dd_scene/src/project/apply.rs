@@ -1262,7 +1262,7 @@ fn install_slices(
             mut finished,
             ..
         } = install;
-        finished.entities = t3dd_base::noise::saturated_u32(made.len());
+        finished.entities = t3dd_base::saturated_u32(made.len());
         let PreparedProjection {
             document,
             sources,

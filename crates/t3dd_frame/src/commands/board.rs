@@ -62,7 +62,7 @@ t3dd_base::define_choice_table!(pub(crate) RoleWord {
     Mirror,
     Predicting,
     View
-} read);
+} read wide);
 
 impl RoleWord {
     /// The text form.
@@ -92,7 +92,7 @@ t3dd_base::define_choice_table!(pub(crate) StateWord {
     Awake,
     Asleep,
     Paused
-} read);
+} read wide);
 
 impl StateWord {
     /// The text form.
@@ -124,7 +124,7 @@ t3dd_base::define_choice_table!(pub(crate) DueWord {
     Now,
     NextImage,
     NextBeat
-} read);
+} read wide);
 
 impl DueWord {
     /// The text form.
@@ -136,11 +136,6 @@ impl DueWord {
             Self::NextBeat => "next_beat",
         }
     }
-}
-
-/// The word of a variant of rank `rank`, in a record of the board or in an event: its rank.
-pub(crate) const fn word_of(rank: usize) -> u64 {
-    rank as u64
 }
 
 /// The tracks and the output stages the conductor changed since the board last read them: a
@@ -1240,8 +1235,8 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
             steps_skipped: conductor.steps_skipped(output).unwrap_or_default(),
             load,
         },
-        redraw: word_of(drawing.redraw.rank()),
-        reason: drawing.reason.map(|reason| word_of(reason.rank())),
+        redraw: drawing.redraw.wide_word(),
+        reason: drawing.reason.map(|reason| reason.wide_word()),
         last_image_ns: drawing.last_image.map(|at| at.0),
         rested_at_ns: drawing.rested_at.map(|at| at.0),
         hidden_after_ns: drawing.hidden_after.map(|at| at.0),

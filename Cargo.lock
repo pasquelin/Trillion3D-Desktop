@@ -3310,6 +3310,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "t3dd_macro_support",
 ]
 
 [[package]]
@@ -3359,6 +3360,7 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "t3dd_base",
+ "t3dd_macro_support",
 ]
 
 [[package]]
@@ -3637,6 +3639,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3dd_macro_support"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "t3dd_material"
 version = "0.0.0"
 
@@ -3855,6 +3865,7 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "t3dd_base",
+ "t3dd_macro_support",
 ]
 
 [[package]]
@@ -3942,6 +3953,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "t3dd_macro_support",
 ]
 
 [[package]]

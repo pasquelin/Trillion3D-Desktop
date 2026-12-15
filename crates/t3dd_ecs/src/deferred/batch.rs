@@ -225,13 +225,13 @@ impl Section {
     /// count it said, or its handles).
     fn rows_not_begun(&self, prepared: bool) -> u32 {
         if prepared {
-            return t3dd_base::noise::saturated_u32(self.origin.len());
+            return t3dd_base::saturated_u32(self.origin.len());
         }
         match self.columns.first() {
             Some(column) => column.len(),
             None => self
                 .declared
-                .unwrap_or_else(|| t3dd_base::noise::saturated_u32(self.handles.len())),
+                .unwrap_or_else(|| t3dd_base::saturated_u32(self.handles.len())),
         }
     }
 
@@ -661,7 +661,7 @@ impl CreationBatch {
 
     /// The groups left to apply.
     pub fn groups_left(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.groups.len().saturating_sub(self.next_group))
+        t3dd_base::saturated_u32(self.groups.len().saturating_sub(self.next_group))
     }
 
     /// The types a world of arrival did not have, removed from the batch by `World::extract`.
@@ -910,7 +910,7 @@ impl World {
                 }
                 None => section
                     .declared
-                    .unwrap_or_else(|| t3dd_base::noise::saturated_u32(section.handles.len())),
+                    .unwrap_or_else(|| t3dd_base::saturated_u32(section.handles.len())),
             };
             if section.reserved && section.handles.len() != usize::try_from(count).unwrap_or(0) {
                 return Err(EcsError::WrongType);

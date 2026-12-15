@@ -4,7 +4,8 @@
 //! (§3.24 point 2), and how the frame workers are placed (§3.4).
 
 use t3dd_base::Placement;
-use t3dd_base::noise::{real, saturated_u32_of, whole_of, whole_rounded_up};
+use t3dd_base::noise::{real, whole_of, whole_rounded_up};
+use t3dd_base::saturated_u32_of;
 
 use crate::topology::CpuTopology;
 use crate::units::UnitSet;
@@ -283,7 +284,7 @@ fn cores_in(topology: &CpuTopology, units: &UnitSet) -> u32 {
         .collect();
     cores.sort_unstable();
     cores.dedup();
-    t3dd_base::noise::saturated_u32(cores.len())
+    t3dd_base::saturated_u32(cores.len())
 }
 
 /// Gives `left` more workers, one at a time, to the domain where `(count + 1) / weight` is

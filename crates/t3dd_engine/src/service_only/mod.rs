@@ -205,17 +205,14 @@ static JOURNAL_DRAIN: TaskKind = TaskKind {
 };
 
 /// Fixed (math): the microseconds in a second, in the width of a rate.
-const US_PER_SECOND_32: u32 = {
-    assert!(US_PER_SECOND <= u32::MAX as u64);
-    US_PER_SECOND as u32
-};
+const US_PER_SECOND_32: u32 = t3dd_base::exact_u32_of_u64(US_PER_SECOND);
 
 /// Fixed (structure): the rate of the longest lot `engine.service_only.lot_budget_us` admits,
 /// its highest bound: the rate of a budget that gives none.
-const SLOWEST_LOT_RATE: Rate = {
-    assert!(LOT_BUDGET_US_HIGHEST <= u32::MAX as u64);
-    Rate::new_const(US_PER_SECOND_32, LOT_BUDGET_US_HIGHEST as u32)
-};
+const SLOWEST_LOT_RATE: Rate = Rate::new_const(
+    US_PER_SECOND_32,
+    t3dd_base::exact_u32_of_u64(LOT_BUDGET_US_HIGHEST),
+);
 
 /// The rate of the steps of a lot of `us` microseconds: the step the budget of the boundary
 /// reads. The rate of the longest lot admitted when the budget gives no rate.

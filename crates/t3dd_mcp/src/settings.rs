@@ -5,7 +5,7 @@
 //! server; code without a registry sets them through the `with_*` methods, which refuse a value
 //! out of the bounds of the declaration, naming them.
 
-use t3dd_base::{KIB, MIB};
+use t3dd_base::{KIB_U32, MIB};
 use t3dd_command::grammar::check_command_name;
 use t3dd_command::{
     CALL_BY_NAME, COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, EVENT_READ, Effect, Grants,
@@ -263,13 +263,6 @@ const DOMAINS_SETTING: &[&str] = &[name_of(McpSettings::DOMAINS)];
 /// catalogue (§3.12.2, amendment 32 point 22).
 pub(crate) const META_TOOLS: &[&str] = &[COMMAND_SEARCH, COMMAND_DESCRIBE, CALL_BY_NAME];
 
-/// Bytes in a kibibyte, the unit of the foundation in the 32 bits of `mcp.pipe_bytes`. It fits
-/// 32 bits: the assertion makes the cast exact, at compile time.
-const KIB_U32: u32 = {
-    assert!(KIB <= u32::MAX as u64);
-    KIB as u32
-};
-
 /// The default of `mcp.pinned`: the reads that orient an agent around the meta-tools of the
 /// mode `search`, in this order.
 fn default_pinned() -> SettingList<String> {
@@ -522,7 +515,7 @@ fn listed(
     form: &'static str,
 ) -> Result<SettingList<String>, OutOfBounds> {
     let (name, field) = declared(setting);
-    let count = t3dd_base::noise::saturated_u32(names.len());
+    let count = t3dd_base::saturated_u32(names.len());
     match field.and_then(|field| field.length) {
         Some(length) if (length.min..=length.max).contains(&count) => {}
         length => {
@@ -1244,7 +1237,7 @@ mod tests {
     fn bounds_are_refused_with_their_range() {
         let settings = McpSettings::default();
         let (least, most) = bounds_of(McpSettings::LIST_PAGE_SIZE);
-        let most_u32 = t3dd_base::noise::saturated_u32_of(most);
+        let most_u32 = t3dd_base::saturated_u32_of(most);
         let least_u32 = u32::try_from(least).unwrap_or_default();
         let refused = settings.clone().with_list_page_size(most_u32 + 1);
         let Err(refused) = refused else {
@@ -1337,7 +1330,7 @@ mod tests {
             let SettingValue::List(items) = every.read(setting.field) else {
                 panic!("a list");
             };
-            let count = t3dd_base::noise::saturated_u32(items.len());
+            let count = t3dd_base::saturated_u32(items.len());
             assert_eq!(count, length_of(setting).max);
         }
     }

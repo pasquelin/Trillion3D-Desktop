@@ -95,7 +95,7 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64], (invocation, ends
                 let called = if invocation == 0 {
                     InvocationId::NONE
                 } else {
-                    let seq = t3dd_base::noise::saturated_u32_of(invocation & u64::from(u32::MAX));
+                    let seq = t3dd_base::saturated_u32_of(invocation & u64::from(u32::MAX));
                     InvocationId { source, seq }
                 };
                 registry.emit_after_outcome(topic, TrackId::MAIN, TickIndex(0), called, words);
@@ -383,12 +383,8 @@ fn background_rows(
     });
 }
 
-/// The progress of a work whose job ended: the whole, in thousandths (checked when this
-/// compiles).
-const ENDED_PERMILLE: u32 = {
-    assert!(t3dd_base::PERMILLE <= u32::MAX as u64);
-    t3dd_base::PERMILLE as u32
-};
+/// The progress of a work whose job ended: the whole, in thousandths.
+const ENDED_PERMILLE: u32 = t3dd_base::PERMILLE_U32;
 
 /// What `module.get_switch_outcome` answers for the request of `invocation` on `board`, the
 /// codes named from `registry`: the places first, then the ring of the outcomes. At a command
@@ -577,7 +573,7 @@ impl t3dd_command::EndingAnswer for SwitchAnswer {
             .switch_outcome(ending.noted, &mut named)
             .and_then(SwitchOutcome::of_held)
             .ok_or_else(engine_defect)?;
-        let module = u32::try_from(ending.subject).unwrap_or(u32::MAX);
+        let module = t3dd_base::saturated_u32_of(ending.subject);
         let (entry, failure) = outcome_entry(board, registry, (module, outcome), &named);
         if let Some(failure) = failure {
             return Err(failure.into());
@@ -657,12 +653,9 @@ mod set {
     use crate::state::ModuleState;
 
     /// Fixed (format): the longest name of a module an argument gives, the longest name of the
-    /// engine (`t3dd_base::NAME_MAX_BYTES`) in the width of a bound of length; the assertion
-    /// makes the cast exact, at compile time.
-    const NAME_ARG_MAX_BYTES: u32 = {
-        assert!(t3dd_base::NAME_MAX_BYTES <= u32::MAX as usize);
-        t3dd_base::NAME_MAX_BYTES as u32
-    };
+    /// engine (`t3dd_base::NAME_MAX_BYTES`) in the width of a bound of length, narrowed exactly
+    /// at compile time.
+    const NAME_ARG_MAX_BYTES: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::NAME_MAX_BYTES);
 
     /// One module of the engine, as `module.list` says it.
     #[t3dd_command::command_result]
@@ -868,7 +861,7 @@ mod set {
             name: entry.name.0.to_owned(),
             state: entry.state().as_str().to_owned(),
             last_cause: entry.last_cause().to_owned(),
-            place: t3dd_base::noise::saturated_u32(place),
+            place: t3dd_base::saturated_u32(place),
             rank: entry.rank,
             domains: domains_of(entry.present.name.0, entry.present.extra_domains),
             requires: names(&entry.requires),

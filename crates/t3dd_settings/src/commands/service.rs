@@ -1088,7 +1088,7 @@ pub fn invocation_of(word: u64) -> InvocationId {
         return InvocationId::NONE;
     }
     InvocationId {
-        source: t3dd_command::SourceId::live(t3dd_base::noise::saturated_u32_of(
+        source: t3dd_command::SourceId::live(t3dd_base::saturated_u32_of(
             word >> CALL_SOURCE_SHIFT,
         )),
         seq: u32::try_from(word & u64::from(u32::MAX)).unwrap_or_default(),

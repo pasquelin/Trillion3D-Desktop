@@ -332,7 +332,7 @@ fn count_of(word: u64) -> u64 {
 
 /// A count of dependants as the commands show it.
 fn narrow(count: u64) -> u32 {
-    t3dd_base::noise::saturated_u32_of(count)
+    t3dd_base::saturated_u32_of(count)
 }
 
 /// A count or an index of 32 bits as an index of the arrays.
@@ -382,7 +382,7 @@ impl<I: Copy> ObjectSlots<I> {
 
     /// Its slots.
     pub(crate) fn capacity(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.words.len())
+        t3dd_base::saturated_u32(self.words.len())
     }
 
     /// The slots held, or being made: those taken less those exhausted, which are neither held
@@ -1352,7 +1352,7 @@ impl GpuDevice {
             objects.places.fetch_sub(report.released, Ordering::AcqRel);
         }
         let waiting = objects.retiring.len() + objects.aside.len() + usize::from(held.is_some());
-        report.waiting = t3dd_base::noise::saturated_u32(waiting);
+        report.waiting = t3dd_base::saturated_u32(waiting);
         // Relaxed: a count shown, never a proof of anything.
         objects
             .last_waiting

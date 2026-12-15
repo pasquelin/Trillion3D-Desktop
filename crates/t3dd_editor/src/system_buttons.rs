@@ -171,7 +171,7 @@ impl FullScreenSettings {
             .as_millis()
             .checked_div(wait)
             .unwrap_or(0);
-        u32::try_from(count).unwrap_or(u32::MAX)
+        t3dd_base::saturated_u32_of_u128(count)
     }
 }
 

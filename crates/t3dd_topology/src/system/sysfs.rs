@@ -384,7 +384,7 @@ pub(crate) fn describe(
     for &unit in &online {
         let key = core_key(cpu(unit), unit);
         threads_told &= !matches!(key, CoreKey::Alone(_));
-        let next = t3dd_base::noise::saturated_u32(core_numbers.len());
+        let next = t3dd_base::saturated_u32(core_numbers.len());
         cores.push(*core_numbers.entry(key).or_insert(next));
     }
     if !threads_told {

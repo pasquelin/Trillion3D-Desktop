@@ -741,7 +741,7 @@ impl PassSetBuilder {
         {
             self.refuse(RenderGraphError::NameTaken { name: entry.name });
         }
-        let rank = t3dd_base::noise::saturated_u32(self.set.resources.len());
+        let rank = t3dd_base::saturated_u32(self.set.resources.len());
         self.set.resources.push(entry);
         rank
     }
@@ -783,7 +783,7 @@ impl PassSetBuilder {
             leave: Some(Use::Sampled(ReadStage::Any)),
         });
         // The two layers share the name of the history: the second is not a second name.
-        let current = t3dd_base::noise::saturated_u32(self.set.resources.len());
+        let current = t3dd_base::saturated_u32(self.set.resources.len());
         self.set.resources.push(DeclaredResourceEntry {
             name,
             origin: ResourceOrigin::HistoryCurrent(*desc, layers),

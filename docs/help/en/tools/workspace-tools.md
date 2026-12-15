@@ -734,6 +734,7 @@ To publish a result, take it from its folder and commit it under `bench/resultat
 ```
 cargo xtask call dev.bench.check
 cargo xtask call dev.bench.check --args '{"projects": ["bench/prep-ecs"]}'
+cargo xtask call dev.bench.check --arg locks_only true
 ```
 
 The projects under `bench/` are outside the workspace: each has its own `[workspace]`, and
@@ -775,12 +776,29 @@ A project that lacks its link to the maths library of Trillion3D (the loops of
 **not verified**. It does not count as verified and does not fail the check. Any other
 failure to read the dependencies fails it.
 
+With `locks_only`, the check reads the lock of each project alone, and builds nothing: Cargo
+resolves the project again with `cargo update --workspace --locked`, which reads the index of
+the registry only, downloads no package and writes nothing; offline first, then once more
+with the network if that fails, since offline Cargo only knows what it already holds. A lock
+that no longer matches its manifests, as when a crate of the engine a bench builds gains a
+dependency, fails its project, with the command that writes it again from the root:
+`cargo update --workspace --offline --manifest-path bench/<project>/Cargo.toml`. Offline,
+Cargo takes the highest compatible version your cache holds, and may change an entry already
+locked whose package the cache lacks: check with `git diff` on that lock that only the
+missing entries changed. If another changed, or if the command fails, run it again without
+`--offline`. When the reading with the network fails for another reason, as without a
+network, while the offline reading finds the lock stale, the lock is said perhaps stale, with
+the command, then the errors of the reading with the network: an incomplete cache can make a
+fresh lock look stale offline. A project without its link to the maths library of Trillion3D
+is reported not verified, as in the whole check. It needs no `cargo-deny`, and it is the
+default step `bench-locks` of `tools/check.sh` and of the CI.
+
 The result: `verified` (the projects), `unverified` and `failed` (each a `project` and a
 `reason`). Each project checked is the event `dev.bench.project_done`. The command fails
-(`dev.bench.projects_failed`, status `1`) when a project failed. The check
-needs `cargo-deny`; `tools/check.sh --cargo-deny-install` prints the command that installs
-it. `bench/shared`, the machine side of the benches, is a member of the workspace: the
-steps of the workspace check it.
+(`dev.bench.projects_failed`, status `1`) when a project failed. The whole check, not
+`locks_only`, needs `cargo-deny`; `tools/check.sh --cargo-deny-install` prints the command
+that installs it. `bench/shared`, the machine side of the benches, is a member of the
+workspace: the steps of the workspace check it.
 
 ## Run a bench: `dev.bench.run`
 
@@ -1059,10 +1077,11 @@ list for the engine and for this check.
 | `public-dep-not-a-dependency` | `public-deps` names a crate the crate does not depend on | correct the list |
 | `build-script-unjustified` | a crate of the workspace has a build script and no `build-script = "<design>#<section>"` | write the key, pointing at the section of the design that justifies the script |
 | `justification-not-found` | a `build-script` key, or the `design` of a feature tied to a platform, names a file or a section that does not exist | point at an existing design and heading |
-| `tool-in-game` | a crate of `kind = "tool"` is in the graph of a game | remove the dependency from the game |
-| `editor-module-in-game` | a module whose only host is `editor` is in the graph of a game | remove it from the game, or mark it for development |
+| `tool-in-game` | a crate of `kind = "tool"` is in the graph of a game (the crates a build of it links, below) | remove the dependency from the game |
+| `editor-module-in-game` | a module whose only host is `editor` is in the graph of a game (the crates a build of it links, below) | remove it from the game, or mark it for development |
 | `module-not-on-server` | a module whose `hosts` do not name `server` is in a program built for the server: a program whose graph holds the module `server` | remove it from that program |
 | `effects-on-server` | a crate of the visual effects is in a program built for the server | remove it from that program |
+| `macro-support-in-game` | a game reaches `t3dd_macro_support`, the helpers of the crates of procedural macros, by a path that goes through no such crate; the message names the path | take the helpers only from a crate of procedural macros: built for the machine that compiles, they never enter the program |
 | `only-in-widens` | a game keeps a module in more outputs than a module it requires: `all` requiring `test` or `development`, `test` requiring `development` | give both modules the same mark, or widen the one required |
 | `default-only-in-invalid` | `default-only-in` is not `all`, `test` or `development` | write one of the three |
 | `needs-not-a-fact` | `needs` holds a name that is not the name of a fact: at least two segments joined by `.`, a domain then a name, of lowercase letters, digits and `_`, 64 characters at most | correct the name |
@@ -1092,7 +1111,10 @@ cannot be read, or if no design has the section where dependencies are cited, th
 fails with an error instead of reporting a pass.
 
 The graph of a game is the one Cargo resolves for it on each of the three systems, with
-`cargo metadata --locked`: the lock file must be up to date. Cargo resolves the features of
+`cargo metadata --locked`: the lock file must be up to date. It holds the crates a build of
+the game links: its normal dependencies, without those of a build script or of a crate of
+procedural macros, built for the machine that compiles. A crate of procedural macros the
+game takes is in it; what that crate takes is not. Cargo resolves the features of
 the whole workspace at once, so a dependency another member turns on counts too.
 
 A value given by `--config` on the command line of a build is not seen by the check of the
@@ -2185,6 +2207,7 @@ Without an argument, the script runs these steps in this order:
 | `conformity` | rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code | `cargo run --quiet --package conformity-check` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
+| `bench-locks` | the lock of each project under `bench/`, outside the workspace, read with `--locked`, offline first: a lock left stale by a crate of the engine that gained a dependency fails, named with the command that writes it again; nothing is built | `cargo xtask call dev.bench.check --arg locks_only true` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
 | `sealed-draw` | the sealed tests of drawing of the boundary of Metal and of its realization, each in a module `sealed_tests`, which read the package of the test shaders: for each crate, their count N, listed, then their run one at a time, under the profile `test`, which must say "N passed" and no line `skipped:`; N is never written in the script, so a lot that adds a sealed test does not touch it. Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple where the seal found no `slangc`, nothing runs: the step says "sealed-draw: not run, slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)" and passes; it never claims the tests ran. A crate the script lists in `sealed_required_crates` must have sealed tests: on a host of Apple where the seal compiled, one with none fails the step. The list is empty until the first sealed tests are written (`metal-pont-dessin` adds `t3dd_metal_bridge`, `metal-dessin` adds `t3dd_gpu_metal`); until then, N = 0 passes on such a host too | for `t3dd_metal_bridge` and `t3dd_gpu_metal`: `cargo test -p <crate> --lib -- --ignored --list sealed_tests::`, then `cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::` |
@@ -2215,7 +2238,7 @@ Nine steps are left out of a plain run:
 |------|----------------|--------------------|
 | `advisories` | security advisories and yanked releases: `cargo deny check advisories` | it reads live data through the network, so it can fail without any change in your tree |
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
-| `bench` | the projects under bench/, outside the workspace: `cargo xtask call dev.bench.check` (format, lints of their manifests, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
+| `bench` | the projects under bench/, outside the workspace: `cargo xtask call dev.bench.check` (format, lints of their manifests, lock, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
 | `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which the tooling does not install: the CI installs it; on another machine, only where its installation is agreed, by `rustup target add`; a target that is missing is refused by its name |
 | `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded; then `dev.target.check` with the selection `apple_mobile`, then the test that shows it refuses such a call, in a library as in its tests, and a warning of the analysis, and goes on past a crate that fails (`dev.ignored_test.run`); the four run, each whatever the others give (the tests compile witnesses of their own, so they run even when their selection fails on the workspace), and the step fails if one does, naming each part that failed (`socle`, `socle-test`, `apple_mobile`, `apple_mobile-test`) | it needs the phone targets, which the tooling does not install (the CI installs them; on another machine, only those whose installation is agreed, by `rustup target add`; a target that is missing is refused by its name), and, for the foundation, the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the part of the foundation says so and names both, and the part of iOS runs all the same |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |

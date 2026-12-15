@@ -8,24 +8,18 @@ use t3dd_base::{NAME_MAX_BYTES, RAW_HANDLE_TEXT_BYTES, STABLE_ID_TEXT_BYTES};
 use t3dd_command::settings::bounds::LIST_LIMIT_MAX_MOST;
 
 /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES` and `STABLE_ID_TEXT_BYTES`: the longest text of
-/// an entity in an argument, its handle or its stable identity; the assertion makes the cast
-/// exact, at compile time.
-pub(crate) const ENTITY_TEXT_MAX: u32 = {
-    let most = if RAW_HANDLE_TEXT_BYTES > STABLE_ID_TEXT_BYTES {
+/// an entity in an argument, its handle or its stable identity; narrowed exactly, at compile
+/// time.
+pub(crate) const ENTITY_TEXT_MAX: u32 =
+    t3dd_base::exact_u32_of_usize(if RAW_HANDLE_TEXT_BYTES > STABLE_ID_TEXT_BYTES {
         RAW_HANDLE_TEXT_BYTES
     } else {
         STABLE_ID_TEXT_BYTES
-    };
-    assert!(most <= u32::MAX as usize);
-    most as u32
-};
+    });
 
 /// Read from `t3dd_base::NAME_MAX_BYTES`: the longest stable name of a type or of a module in
 /// an argument.
-pub(crate) const TYPE_TEXT_MAX: u32 = {
-    assert!(NAME_MAX_BYTES <= u32::MAX as usize);
-    NAME_MAX_BYTES as u32
-};
+pub(crate) const TYPE_TEXT_MAX: u32 = t3dd_base::exact_u32_of_usize(NAME_MAX_BYTES);
 
 /// Read from `t3dd_command::settings::bounds::LIST_LIMIT_MAX_MOST`: the longest page a list of
 /// the world gives, the bound of the pages of every command.
