@@ -40,6 +40,7 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::test_support::OnDemandStage;
 use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
+use t3dd_gpu::test_support::TEST_DEVICE_WAIT;
 use t3dd_gpu::{
     GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, ResourceState, TextureDesc, TextureFormat,
     TextureId, TextureUsage, module_device,
@@ -52,7 +53,7 @@ use t3dd_module::{
 };
 use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler};
-use t3dd_topology::test_support::one_level_machine;
+use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 /// The module `gpu` on the realization of Metal alone.
 static MODULE: GpuModule = GpuModule::new(&[t3dd_gpu_metal::REALIZATION], None);
@@ -72,8 +73,6 @@ const WINDOW: NonZeroUsize = NonZeroUsize::MIN;
 const REST_POINTS: u32 = 4;
 /// Fixed (test): the cycles of the conductor after each service point at rest.
 const CYCLES_PER_REST_POINT: u32 = 4;
-/// Fixed (test): the bound of the wait of the tool for a service point.
-const WAIT_SERVICE: NanoDuration = NanoDuration(5_000_000_000);
 /// Fixed (test): one image period at rest between two cycles.
 const PERIOD: NanoDuration = NanoDuration(8_333_333);
 
@@ -119,7 +118,7 @@ fn service_point(
     let served = std::thread::spawn(move || {
         asker
             .upgrade()
-            .is_some_and(|device| device.wait_service_point(WAIT_SERVICE) == Ok(true))
+            .is_some_and(|device| device.wait_service_point(TEST_DEVICE_WAIT) == Ok(true))
     });
     let _finished =
         t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
@@ -137,7 +136,7 @@ fn service_point(
 
 #[test]
 fn readiness_requests_the_next_image() {
-    let topology = one_level_machine(t3dd_topology::test_support::TEST_CORES);
+    let topology = one_level_machine(TEST_CORES);
     let scheduler = Scheduler::start(&t3dd_tasks::test_support::test_config(), &topology)
         .unwrap_or_else(|error| panic!("the scheduler: {error}"));
     let attached = scheduler
