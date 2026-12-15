@@ -561,10 +561,10 @@ impl OutputImage {
         let image = self.image.load(Ordering::Acquire);
         ImageFacts {
             image,
-            extent: crate::output::unpack(self.real_extent.load(Ordering::Acquire)),
+            extent: t3dd_base::pair_of_word(self.real_extent.load(Ordering::Acquire)),
             region: self.region.load(Ordering::Acquire),
             case: u32::try_from(image % u64::from(self.images_in_flight)).unwrap_or(0),
-            layer: u32::try_from(image & u64::from(u32::MAX)).unwrap_or(0),
+            layer: t3dd_base::low_half(image),
         }
     }
 
@@ -660,7 +660,7 @@ impl OutputImage {
         self.image.store(number, Ordering::Release);
         self.region.store(region, Ordering::Release);
         self.real_extent
-            .store(crate::output::pack(extent), Ordering::Release);
+            .store(t3dd_base::word_of_pair(extent), Ordering::Release);
         let facts = self.facts();
         let switches = PlanSwitches {
             skip_unchanged: self.skip_unchanged.load(Ordering::Relaxed),

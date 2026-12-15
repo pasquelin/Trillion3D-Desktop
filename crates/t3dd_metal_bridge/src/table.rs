@@ -105,10 +105,6 @@ const READY_BIT: u64 = 0b1_0000;
 /// with the word a retirement reads already.
 const OWNED_BIT: u64 = 0b10_0000;
 
-/// Fixed (format): where the generation starts in the slot word, and where the high half of a
-/// word of two halves starts: the high 32 bits.
-const HIGH_HALF: u32 = u32::BITS;
-
 /// Fixed (format): the rank that says "none": the end of the stack of the published slots, or no
 /// slot named. The capacity of a table stays below it.
 const NO_RANK: u32 = u32::MAX;
@@ -171,11 +167,11 @@ impl Status {
     }
 }
 
-/// The word of a slot: its generation held less one, so that a word at zero is a free slot of
-/// generation 1; its status and its mark of two steps.
+/// The word of a slot: its generation held less one in the high half, so that a word at zero is
+/// a free slot of generation 1; its status and its mark of two steps in the low half.
 #[inline]
 fn word(generation: u32, status: Status, two_steps: bool) -> u64 {
-    (u64::from(generation.wrapping_sub(1)) << HIGH_HALF)
+    t3dd_base::word_of_halves(0, generation.wrapping_sub(1))
         | status as u64
         | if two_steps { TWO_STEPS_BIT } else { 0 }
 }
@@ -183,8 +179,7 @@ fn word(generation: u32, status: Status, two_steps: bool) -> u64 {
 /// The generation in a word: its high half plus one, an addition and no load.
 #[inline]
 fn generation_of(word: u64) -> u32 {
-    // The generation is the high half: the shift leaves 32 bits.
-    ((word >> HIGH_HALF) as u32).wrapping_add(1)
+    t3dd_base::high_half(word).wrapping_add(1)
 }
 
 #[inline]
@@ -203,20 +198,6 @@ fn check_live(word: u64, generation: u32) -> Result<(), BridgeError> {
         return Err(BridgeError::NotLive);
     }
     Ok(())
-}
-
-/// One word of two halves of 32 bits, `high` in the high half: a packed slot (its generation and
-/// its rank), a link of a chain of readback slots (its ring and its slot).
-#[inline]
-pub(crate) fn two_halves(high: u32, low: u32) -> u64 {
-    (u64::from(high) << HIGH_HALF) | u64::from(low)
-}
-
-/// The two halves of a word made by [`two_halves`]: the high, then the low.
-#[inline]
-pub(crate) fn halves_of(word: u64) -> (u32, u32) {
-    // Two halves of 32 bits each.
-    ((word >> HIGH_HALF) as u32, word as u32)
 }
 
 /// A rank of 32 bits as an index of the arrays: never truncated on the targets of Metal, whose
@@ -258,7 +239,7 @@ impl NativeSlot {
     /// The rank and the generation in one word, the generation in the high half.
     #[inline]
     pub(crate) fn packed(self) -> u64 {
-        two_halves(self.generation, self.rank)
+        t3dd_base::word_of_pair([self.generation, self.rank])
     }
 }
 
@@ -642,7 +623,7 @@ impl<T> NativeTable<T> {
 
     /// The slot of this table packed by [`NativeSlot::packed`], if its rank is inside the table.
     pub(crate) fn slot_of_packed(&self, packed: u64) -> Option<NativeSlot> {
-        let (generation, rank) = halves_of(packed);
+        let [generation, rank] = t3dd_base::pair_of_word(packed);
         self.index(rank).map(|_| NativeSlot {
             rank,
             generation,
@@ -655,7 +636,7 @@ impl<T> NativeTable<T> {
     /// Two atomic reads, three for a live view; `SeqCst` on the word, which orders after the
     /// `Release` of the publication (and so of the slot it names) and of `mark_ready`.
     pub(crate) fn view_wait(&self, view: u64) -> ViewWait {
-        let (generation, rank) = halves_of(view);
+        let [generation, rank] = t3dd_base::pair_of_word(view);
         let Some(target) = self.index(rank) else {
             return ViewWait::Gone;
         };
@@ -1985,7 +1966,7 @@ mod tests {
                     let rank = reservation.rank();
                     let generation =
                         generation_of(table.places[rank].state.load(Ordering::Relaxed));
-                    let packed = two_halves(generation, rank_of(rank));
+                    let packed = t3dd_base::word_of_pair([generation, rank_of(rank)]);
                     let slot = reservation.publish(probe(packed), false, false);
                     assert_eq!(slot.packed(), packed);
                     live[rank].store(packed, Ordering::Release);

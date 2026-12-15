@@ -159,7 +159,7 @@ impl InjectionCall<'_> {
         };
         // The order in the queue, and the number an injected axis keeps: the low bits of the
         // number of the injection.
-        let seq = low_word(number);
+        let seq = t3dd_base::low_half(number);
         let mut record = checked.record;
         record.seq = seq;
         shared.injection.push(record).map_err(|_| QueueFull)?;
@@ -370,11 +370,6 @@ fn pressed(event: &InjectedEvent<'_>) -> bool {
 fn axis_value(event: &InjectedEvent<'_>) -> f32 {
     // `as` between floats rounds to the nearest: the conversion named here.
     event.value[0] as f32
-}
-
-/// The low 32 bits of a number.
-fn low_word(number: u64) -> u32 {
-    u32::try_from(number & u64::from(u32::MAX)).unwrap_or(0)
 }
 
 #[cfg(test)]

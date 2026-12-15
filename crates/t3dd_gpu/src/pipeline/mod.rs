@@ -812,7 +812,7 @@ impl PipelineShared {
     fn enter(&self) -> bool {
         // The creations waiting read first, then the calls: a creation taken between the two
         // reads counts in a call already (`calling_guard`), never twice as waiting and free.
-        let waiting = u32::try_from(self.queue.len()).unwrap_or(u32::MAX);
+        let waiting = t3dd_base::saturated_u32(self.queue.len());
         let calling = self.calling.load(Ordering::SeqCst);
         self.running
             .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {

@@ -24,11 +24,11 @@ use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin, UseKind};
 use crate::record::{ImageFacts, Stamp};
 use crate::version::LOST;
 
-/// Fixed (structure): the bits of a unit and of the count of units in the word of a unit of the
-/// plan, below the position of its pass.
+/// Fixed (structure): the bits of a unit and of the count of units in the low half of the word
+/// of a unit of the plan, below the position of its pass in the high half.
 const UNIT_BITS: u32 = u16::BITS;
-/// Fixed (structure): the mask of a unit or of a count in that word.
-const UNIT_MASK: u64 = u16::MAX as u64;
+/// Fixed (structure): the mask of a unit or of a count in that half.
+const UNIT_MASK: u32 = u16::MAX as u32;
 
 /// What the image does with one pass.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -222,18 +222,19 @@ impl ImagePlan {
 
     /// The word of the unit `unit` of `units` of the pass at `position`.
     pub(crate) const fn unit_word(position: u32, unit: u32, units: u32) -> u64 {
-        ((position as u64) << u32::BITS)
-            | ((unit as u64 & UNIT_MASK) << UNIT_BITS)
-            | (units as u64 & UNIT_MASK)
+        t3dd_base::word_of_halves(
+            ((unit & UNIT_MASK) << UNIT_BITS) | (units & UNIT_MASK),
+            position,
+        )
     }
 
     /// The position, the unit and the units of a word of `unit_word`.
     pub(crate) const fn unit_of(word: u64) -> (u32, u32, u32) {
-        // Each part masked to its width: they fit.
+        let low = t3dd_base::low_half(word);
         (
-            (word >> u32::BITS) as u32,
-            ((word >> UNIT_BITS) & UNIT_MASK) as u32,
-            (word & UNIT_MASK) as u32,
+            t3dd_base::high_half(word),
+            (low >> UNIT_BITS) & UNIT_MASK,
+            low & UNIT_MASK,
         )
     }
 

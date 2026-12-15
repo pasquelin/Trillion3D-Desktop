@@ -1166,7 +1166,7 @@ impl RenderGraphs {
         let settings = &self.settings;
         [
             output.content,
-            crate::output::pack(capacity),
+            t3dd_base::word_of_pair(capacity),
             u64::from(output.desc.images_in_flight),
             u64::from(settings.order == OrderMode::Declared),
             u64::from(settings.alias),

@@ -634,7 +634,7 @@ impl PumpCore {
                     let minimized = minimized.unwrap_or(size_px == [0, 0]);
                     set_flag(&mut described.flags, flag::MINIMIZED, minimized);
                 }) {
-                    self.tell(facts::Topic::Resized, id, facts::pair(size_px));
+                    self.tell(facts::Topic::Resized, id, t3dd_base::word_of_pair(size_px));
                     self.note_place(slot);
                     let scale = self.table.scale_of(slot);
                     self.notify_lines(WindowNotice::Resized { id, size_px, scale });
@@ -659,7 +659,7 @@ impl PumpCore {
                     self.tell(
                         facts::Topic::Moved,
                         id,
-                        facts::pair(position_px.map(i32::cast_unsigned)),
+                        t3dd_base::word_of_pair(position_px.map(i32::cast_unsigned)),
                     );
                     self.note_place(slot);
                     self.notify_lines(WindowNotice::Moved { id });

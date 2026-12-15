@@ -45,6 +45,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crossbeam_queue::ArrayQueue;
+use t3dd_base::{high_half, low_half, pair_of_word, word_of_pair};
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -344,27 +345,6 @@ pub struct PresentReserves {
     pub count: NonZeroU32,
 }
 
-/// Fixed (structure): the shift of the half of the word of a family of [`ReserveBook`] that holds
-/// the reserves alive; the low half holds those left to withdraw.
-const ALIVE_SHIFT: u32 = u32::BITS;
-
-/// Fixed (structure): the low half of the word of a family of [`ReserveBook`], the reserves left to
-/// withdraw.
-const WITHDRAW_MASK: u64 = u32::MAX as u64;
-
-/// The two halves of the word of a family: the reserves alive, and those left to withdraw.
-#[inline]
-fn split(word: u64) -> (u32, u32) {
-    // The shift keeps the high half alone, the mask the low half: neither cast drops a bit.
-    ((word >> ALIVE_SHIFT) as u32, (word & WITHDRAW_MASK) as u32)
-}
-
-/// The word of a family from its two halves.
-#[inline]
-fn join(alive: u32, to_withdraw: u32) -> u64 {
-    (u64::from(alive) << ALIVE_SHIFT) | u64::from(to_withdraw)
-}
-
 /// The count of the reserves of presentation of a device, per family, at the rank of its queue:
 /// one atomic word each, its high half the reserves made and not yet withdrawn (`alive`, those
 /// waiting to be withdrawn included), its low half those that ended surfaces leave to withdraw
@@ -394,9 +374,9 @@ impl ReserveBook {
         let mut taken = 0;
         // `Relaxed`: the pair says counts only; the pools are published by their queue.
         let _ = word.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-            let (alive, to_withdraw) = split(current);
+            let [alive, to_withdraw] = pair_of_word(current);
             taken = to_withdraw.min(count);
-            (taken > 0).then(|| join(alive, to_withdraw - taken))
+            (taken > 0).then(|| word_of_pair([alive, to_withdraw - taken]))
         });
         taken
     }
@@ -407,11 +387,11 @@ impl ReserveBook {
             return false;
         };
         word.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-            let (alive, to_withdraw) = split(current);
+            let [alive, to_withdraw] = pair_of_word(current);
             let within = alive
                 .checked_add(made)
                 .filter(|&alive| alive <= self.places)?;
-            Some(join(within, to_withdraw))
+            Some(word_of_pair([within, to_withdraw]))
         })
         .is_ok()
     }
@@ -424,11 +404,11 @@ impl ReserveBook {
         }
         if let Some(word) = self.word(queue) {
             let _ = word.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                let (alive, to_withdraw) = split(current);
-                Some(join(
+                let [alive, to_withdraw] = pair_of_word(current);
+                Some(word_of_pair([
                     alive.saturating_sub(made),
                     to_withdraw.saturating_add(taken),
-                ))
+                ]))
             });
         }
     }
@@ -445,7 +425,7 @@ impl ReserveBook {
     /// Whether reserves are left to withdraw on `queue`: one atomic read.
     fn pending(&self, queue: usize) -> bool {
         self.word(queue)
-            .is_some_and(|word| split(word.load(Ordering::Relaxed)).1 > 0)
+            .is_some_and(|word| low_half(word.load(Ordering::Relaxed)) > 0)
     }
 
     /// Withdraws one reserve of `queue`, if one is left to withdraw: one unit taken from
@@ -453,8 +433,8 @@ impl ReserveBook {
     fn withdraw_one(&self, queue: usize) -> bool {
         self.word(queue).is_some_and(|word| {
             word.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                let (alive, to_withdraw) = split(current);
-                (to_withdraw > 0).then(|| join(alive.saturating_sub(1), to_withdraw - 1))
+                let [alive, to_withdraw] = pair_of_word(current);
+                (to_withdraw > 0).then(|| word_of_pair([alive.saturating_sub(1), to_withdraw - 1]))
             })
             .is_ok()
         })
@@ -462,9 +442,9 @@ impl ReserveBook {
 
     /// The reserves alive and left to withdraw of `queue`, for the tests.
     #[cfg(test)]
-    fn pair(&self, queue: usize) -> (u32, u32) {
+    fn pair(&self, queue: usize) -> [u32; 2] {
         self.word(queue)
-            .map_or((0, 0), |word| split(word.load(Ordering::Relaxed)))
+            .map_or([0, 0], |word| pair_of_word(word.load(Ordering::Relaxed)))
     }
 }
 
@@ -769,7 +749,7 @@ impl PoolHome {
         let alive = self
             .reserves
             .word(queue.index())
-            .map_or(0, |word| split(word.load(Ordering::Relaxed)).0);
+            .map_or(0, |word| high_half(word.load(Ordering::Relaxed)));
         BackgroundPools {
             free: t3dd_base::saturated_u32(family.background.len()),
             places: t3dd_base::saturated_u32(made).saturating_add(alive),
@@ -1801,28 +1781,28 @@ mod tests {
         assert!(!book.claim(0, 1), "one past the places");
         assert_eq!(
             book.pair(0),
-            (BOOK_PLACES, 0),
+            [BOOK_PLACES, 0],
             "nothing counted by a refusal"
         );
         book.leave(0, 2);
         assert!(book.pending(0));
         assert_eq!(book.take_back(0, 1), 1, "one taken back");
-        assert_eq!(book.pair(0), (BOOK_PLACES, 1));
+        assert_eq!(book.pair(0), [BOOK_PLACES, 1]);
         book.undo(0, 0, 1);
         assert_eq!(
             book.pair(0),
-            (BOOK_PLACES, 2),
+            [BOOK_PLACES, 2],
             "the one taken back left again"
         );
         assert!(book.withdraw_one(0));
-        assert_eq!(book.pair(0), (BOOK_PLACES - 1, 1), "both halves, together");
+        assert_eq!(book.pair(0), [BOOK_PLACES - 1, 1], "both halves, together");
         assert!(book.withdraw_one(0));
         assert!(!book.withdraw_one(0), "nothing left to withdraw");
         assert!(!book.pending(0));
-        assert_eq!(book.pair(0), (1, 0));
+        assert_eq!(book.pair(0), [1, 0]);
         assert!(book.claim(0, 2), "the places withdrawn are free again");
         book.undo(0, 2, 0);
-        assert_eq!(book.pair(0), (1, 0), "a making undone");
+        assert_eq!(book.pair(0), [1, 0], "a making undone");
     }
 
     /// `a_lease_does_not_hold_the_reservoirs` (F21, P194): a weak reference to the reservoirs of a

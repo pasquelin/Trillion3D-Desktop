@@ -27,14 +27,12 @@ const UNREAD: u64 = u64::MAX;
 /// The two thresholds of `settings` in one word: the warning in its low 32 bits, the critical
 /// one in its high 32 bits, so that they are written and read as one.
 fn thresholds_of(settings: &GpuMemorySettings) -> u64 {
-    u64::from(settings.warning_permille) | u64::from(settings.critical_permille) << u32::BITS
+    t3dd_base::word_of_halves(settings.warning_permille, settings.critical_permille)
 }
 
 /// The warning and the critical thresholds of a word of `thresholds_of`.
 fn thresholds_in(word: u64) -> (u32, u32) {
-    let low = u64::from(u32::MAX);
-    let part = |bits: u64| t3dd_base::saturated_u32_of(bits & low);
-    (part(word), part(word >> u32::BITS))
+    (t3dd_base::low_half(word), t3dd_base::high_half(word))
 }
 
 /// How close the memory in use is to the budget: the pressure of the base layer, one type for
