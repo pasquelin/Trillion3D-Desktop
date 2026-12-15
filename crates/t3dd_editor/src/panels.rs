@@ -4645,7 +4645,12 @@ impl Project {
 
     /// The file of a scene at `path` written: listed at its place when it lies in the project
     /// and is not listed yet. Whether it was added.
-    pub(crate) fn note_scene(&mut self, path: &std::path::Path) -> bool {
+    /// The list holds `most_listed` scenes at most (`editor.scene_file.most_listed`), as the walk
+    /// does: a scene past it is not added.
+    pub(crate) fn note_scene(&mut self, path: &std::path::Path, most_listed: usize) -> bool {
+        if self.scenes.len() >= most_listed {
+            return false;
+        }
         let Ok(inside) = path.strip_prefix(&self.root) else {
             return false;
         };
@@ -4678,8 +4683,8 @@ fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
     // Each folder to walk by its path in the project, `/` after each of its folders; the next to
     // walk last.
     let mut folders = vec![String::new()];
-    // The folders and the files of scenes of a folder, by their names, and whether each is a
-    // folder: the other files, counted as visited, are never kept.
+    // The entries of a folder, by their names, and whether each is a folder: sorted before any is
+    // counted, so that the cut at the most visited falls at the same place on every machine.
     let mut entries: Vec<(String, bool)> = Vec::new();
     'walk: while let Some(folder) = folders.pop() {
         let Ok(listed) = std::fs::read_dir(root.join(&folder)) else {
@@ -4687,23 +4692,21 @@ fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
         };
         entries.clear();
         for entry in listed.flatten() {
-            if visited == walk.most_walked {
-                break;
-            }
-            visited += 1;
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if name.starts_with('.') {
-                continue;
-            }
             let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            if is_folder || crate::scene_file::is_scene(std::path::Path::new(name)) {
-                entries.push((name.to_owned(), is_folder));
-            }
+            entries.push((name.to_owned(), is_folder));
         }
         entries.sort();
+        let left = walk.most_walked.saturating_sub(visited);
+        entries.truncate(left);
+        visited += entries.len();
+        entries.retain(|(name, is_folder)| {
+            !name.starts_with('.')
+                && (*is_folder || crate::scene_file::is_scene(std::path::Path::new(name)))
+        });
         for (name, _) in entries.iter().filter(|(_, is_folder)| !is_folder) {
             if found.len() == walk.most_listed {
                 break 'walk;

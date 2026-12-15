@@ -1073,6 +1073,18 @@ impl EditorWindow {
         }
     }
 
+    /// The scene open is now named `scene`: the answer of the question of a new document that
+    /// links to it says so. Off the images.
+    pub(crate) fn scene_named(&mut self, scene: &str) {
+        if let Content::NewDocument {
+            scene: question, ..
+        } = &mut self.content
+        {
+            question.words = linked_words(self.language, scene);
+            self.pane.stale = true;
+        }
+    }
+
     /// The words of the window in `language`, the scene open named `scene`: its title and its
     /// captions. Off the images.
     pub(crate) fn set_language(&mut self, language: Language, scene: &str) {

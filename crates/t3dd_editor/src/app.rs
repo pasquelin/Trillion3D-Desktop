@@ -1182,9 +1182,10 @@ struct Running {
     /// What closes the scene once the saving of this number is written: the person asked to save
     /// before.
     after_save: Option<(u64, Leaving)>,
-    /// What closes the scene once the saving the window just asked by its command is written:
-    /// tied to that saving at the boundary that applies the call, dropped if the call is refused.
-    leave_pending: Option<Leaving>,
+    /// What closes the scene once the saving the window asked by its call of this invocation is
+    /// written: tied to the number of that saving when the call answers it, kept while the call
+    /// waits (put off by its boundary), dropped if the call is refused.
+    save_call: Option<(t3dd_command::InvocationId, Leaving)>,
     /// The question to ask before a scene with changes not saved closes, and what closes it,
     /// until it is shown; then the question shown.
     scene_asked: Option<(asks::SaveQuestion, Leaving)>,
@@ -2618,6 +2619,7 @@ impl Running {
         let mut answered = 0_u32;
         while let Some(envelope) = self.host.answer() {
             answered = answered.saturating_add(1);
+            self.follow_save_call(&envelope);
             let name = read_answer(
                 (&mut self.host, &mut self.log, &mut self.events),
                 envelope,
@@ -3541,6 +3543,7 @@ impl Running {
                     Source::Window,
                 );
             }
+            Err(why) if launch => self.log_project_refused(&why),
             Err(why) => {
                 self.log_project_refused(&why);
                 let recent = &self.session.editor.kept().recent_projects;
@@ -3762,11 +3765,10 @@ impl Running {
             self.ask_save_box(after);
             return;
         }
-        self.leave_pending = after;
-        self.send(
+        self.send_save(
             command::commands::SceneSaveCommand::REF.name,
             &t3dd_command::NoArgs::default(),
-            Source::Menu,
+            after,
         );
     }
 
@@ -3812,15 +3814,65 @@ impl Running {
         let Some(path) = answer else {
             return;
         };
-        self.leave_pending = after;
         let args = command::ScenePathArgs {
             path: path.display().to_string(),
         };
-        self.send(
+        self.send_save(
             command::commands::SceneSaveAsCommand::REF.name,
             &args,
-            Source::Menu,
+            after,
         );
+    }
+
+    /// Calls the command of a saving `name` with `args`, and keeps `after`, what closes the scene
+    /// once that saving is written, by the invocation of the call: tied to its saving when the
+    /// call answers ([`Self::follow_save_call`]).
+    fn send_save(&mut self, name: &str, args: &dyn t3dd_reflect::Reflect, after: Option<Leaving>) {
+        let sent = self.host.lend_queued(name, args);
+        let refused = sent.as_ref().err().is_some();
+        let envelope = match sent {
+            Ok(invocation) => {
+                if let Some(leaving) = after {
+                    self.save_call = Some((invocation, leaving));
+                }
+                None
+            }
+            Err(envelope) => Some(envelope),
+        };
+        note_sent(
+            (&mut self.host, &mut self.log),
+            (name, Source::Menu, false),
+            envelope,
+            self.language,
+        );
+        if refused {
+            self.woken = true;
+        }
+    }
+
+    /// The answer `envelope` of a call applied: when it answers the call of a saving the window
+    /// made to close the scene once written, what closes is tied to the number of that saving;
+    /// the call refused, nothing closes.
+    fn follow_save_call(&mut self, envelope: &t3dd_command::Envelope) {
+        if !self
+            .save_call
+            .as_ref()
+            .is_some_and(|(invocation, _)| *invocation == envelope.invocation)
+        {
+            return;
+        }
+        let Some((_, leaving)) = self.save_call.take() else {
+            return;
+        };
+        let saving = envelope
+            .result
+            .as_deref()
+            .and_then(t3dd_reflect::value_as::<command::SceneSaving>);
+        if envelope.error.is_none()
+            && let Some(saving) = saving
+        {
+            self.after_save = Some((saving.save, leaving));
+        }
     }
 
     /// Gives the thread of the files of the scenes what the commands asked: the savings first,
@@ -3828,38 +3880,12 @@ impl Running {
     /// its edits are refused, as while a world is made. What closes the scene once saved waits
     /// for the last saving its call asked; that call refused (no saving asked), nothing closes.
     fn follow_scene(&mut self) {
-        if let Some(leaving) = self.leave_pending.take()
-            && let Some(last) = self.session.editor.scene.save_asked.last()
-        {
-            self.after_save = Some((last.id, leaving));
-        }
         let scene = &self.session.editor.scene;
         if scene.open_asked.is_none() && scene.save_asked.is_empty() {
             return;
         }
-        if self.scene_files.is_none() {
-            let proxy = self.proxy.clone();
-            match crate::scene_file::SceneFiles::start(move || {
-                let _ = proxy.send_event(Wake::SceneFile);
-            }) {
-                Ok(files) => self.scene_files = Some(files),
-                Err(error) => {
-                    let scene = &mut self.session.editor.scene;
-                    let heading = if scene.save_asked.is_empty() {
-                        Label::SceneOpenLog
-                    } else {
-                        Label::Save
-                    };
-                    scene.open_asked = None;
-                    scene.save_asked.clear();
-                    scene.last_save = None;
-                    self.after_save = None;
-                    self.log_scene_refused(heading, &error.to_string());
-                    return;
-                }
-            }
-        }
         let durable = self.session.settings.followed().scene_file.now().durable;
+        let most_bytes = self.session.settings.followed().scene_file.now().most_bytes;
         let saves = std::mem::take(&mut self.session.editor.scene.save_asked);
         for ask in saves {
             let id = ask.id;
@@ -3871,6 +3897,13 @@ impl Running {
                 point: ask.point,
                 durable,
                 key: self.session.ids.next(),
+                opened_from: self
+                    .session
+                    .editor
+                    .scene
+                    .file
+                    .clone()
+                    .map(|file| (file, most_bytes)),
             };
             if self.give_scene_job(job, Label::Save) {
                 self.session.editor.scene.saving += 1;
@@ -3880,13 +3913,19 @@ impl Running {
         }
         if let Some(path) = self.session.editor.scene.open_asked.take() {
             let forgetting = std::mem::take(&mut self.session.editor.scene.forgetting);
-            self.open_scene(path, forgetting);
+            let reading = path.is_some();
+            // A forgetting that cannot read the file again comes back to the scene of example,
+            // as a reading that fails does ([`Self::scene_opened`]): no change asked to be
+            // forgotten stays.
+            if !self.open_scene(path, forgetting) && forgetting && reading {
+                self.open_scene(None, false);
+            }
         }
     }
 
     /// Gives the thread of the files the opening of `path` (none: the scene of example); the
     /// edits of the world refused until it is read.
-    fn open_scene(&mut self, path: Option<std::path::PathBuf>, forgetting: bool) {
+    fn open_scene(&mut self, path: Option<std::path::PathBuf>, forgetting: bool) -> bool {
         let boxes = self.session.swarm.swarm();
         let job = crate::scene_file::Job::Open {
             path,
@@ -3896,23 +3935,44 @@ impl Running {
             rate_hz: self.host.rate_hz(),
             forgetting,
         };
-        if self.give_scene_job(job, Label::SceneOpenLog) {
+        let given = self.give_scene_job(job, Label::SceneOpenLog);
+        if given {
             // The gestures under way given up: the world they edit goes.
             let _ = self.give_up_edits();
             self.session.editor.making = Some(boxes);
             self.moved_outside = true;
         }
+        given
     }
 
     /// Gives `job` to the thread of the files of the scenes; whether it took it (a thread gone is
     /// said in the log, under `heading`, what the job does).
     fn give_scene_job(&mut self, job: crate::scene_file::Job, heading: Label) -> bool {
+        if self.scene_files.is_none() {
+            let proxy = self.proxy.clone();
+            match crate::scene_file::SceneFiles::start(move || {
+                let _ = proxy.send_event(Wake::SceneFile);
+            }) {
+                Ok(files) => self.scene_files = Some(files),
+                Err(error) => {
+                    self.log_scene_refused(heading, &error.to_string());
+                    return false;
+                }
+            }
+        }
         let given = self
             .scene_files
             .as_ref()
             .is_some_and(|files| files.give(job));
         if !given {
+            // The thread gone, with what it was given: nothing it held is waited for any more.
             self.scene_files = None;
+            let scene = &mut self.session.editor.scene;
+            scene.saving = 0;
+            scene.last_save = None;
+            self.after_save = None;
+            self.session.editor.making = None;
+            self.moved_outside = true;
             eprintln!("t3dd-editor: the thread of the files of the scenes stopped");
             self.log_scene_refused(heading, "");
         }
@@ -3996,6 +4056,7 @@ impl Running {
         editor.carry_chosen(|_| None);
         editor.scene.shows(path);
         editor.made = opened.made;
+        self.scene_named();
         self.session.names = opened.names;
         let before = std::mem::replace(&mut self.session.swarm, made);
         self.view_kept.forget();
@@ -4040,9 +4101,13 @@ impl Running {
             if self.session.editor.scene.file.as_deref() != Some(path.as_path()) {
                 self.session.editor.scene.shows(Some(path.clone()));
                 self.texts.scene_tip.clear();
+                self.scene_named();
             }
         }
-        if self.project.note_scene(&path) {
+        if self
+            .project
+            .note_scene(&path, scene_walk(&self.session).most_listed)
+        {
             self.stale_panel(PanelId::Files);
         }
         let language = self.language;
@@ -4053,6 +4118,14 @@ impl Running {
         );
         if let Some(leaving) = of_saving(&mut self.after_save, id) {
             self.leave_now(leaving, false, Source::Window);
+        }
+    }
+
+    /// The scene is named otherwise: the windows that say its name say the new one.
+    fn scene_named(&mut self) {
+        let name = &self.session.editor.scene.name;
+        for window in &mut self.windows {
+            window.scene_named(name);
         }
     }
 
@@ -9054,7 +9127,7 @@ impl App {
         // of the project, by its command: applied at the first boundary, refused as a call is.
         let project = std::path::absolute(&self.options.project)
             .unwrap_or_else(|_| self.options.project.clone());
-        session.editor.scene.in_project(project);
+        session.editor.scene.in_project(project.clone());
         let start = &session.settings.followed().scene_file.now().open_at_start;
         if !start.is_empty() {
             let args = command::SceneOpenArgs {
@@ -9173,12 +9246,12 @@ impl App {
             project_reading: None,
             scene_files: None,
             after_save: None,
-            leave_pending: None,
+            save_call: None,
             scene_asked: None,
             scene_ask: None,
             save_box_due: None,
             save_box: None,
-            launch_project: Some(self.options.project.display().to_string()),
+            launch_project: Some(project.display().to_string()),
             edited_said: false,
             #[cfg(feature = "self-test")]
             kept_before: None,
@@ -9254,7 +9327,7 @@ impl App {
                 items: text_bytes(),
                 scene_tip: text_bytes(),
             },
-            project: Project::named(&self.options.project),
+            project: Project::named(&project),
             log,
             language,
             opening_language: language,

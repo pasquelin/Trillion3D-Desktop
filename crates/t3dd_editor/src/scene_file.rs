@@ -50,6 +50,11 @@ const SCENE_FILES_THREAD: &str = "scene-files";
 /// engine's saving (docs/design/scene.md, lot L6).
 const BACKUPS_KEPT: u32 = 1;
 
+/// Fixed (name): the code of the refusal of a saving into another file whose copy could not be
+/// given an identity of its own (the head of its text holds none the editor can replace); the
+/// engine's documents will set it (docs/design/editeur.md, amendment 27).
+pub(crate) const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
+
 /// Fixed (structure): the components of an entity a file of a scene holds, [`SCENE_TYPES`].
 const SAVED_COMPONENTS: usize = 5;
 
@@ -441,17 +446,20 @@ impl SceneKeeper {
     ) -> Result<(), String> {
         self.text()?;
         let copy = self.file.as_deref().is_some_and(|file| file != path);
-        if copy {
-            self.rekey(key)?;
-        }
+        let rekeyed = if copy { Some(self.rekey(key)?) } else { None };
         write_whole(path, self.text.as_bytes(), durable, None)?;
+        // Written: only now is the copy the document of the scene, and `path` its file.
+        if let Some(document) = rekeyed {
+            self.document = Some(document);
+        }
         self.file = Some(path.to_path_buf());
         Ok(())
     }
 
-    /// Gives the text written the identity `key` in its head, and makes the document the one it
-    /// reads: a copy of its own.
-    fn rekey(&mut self, key: StableId) -> Result<(), String> {
+    /// Gives the text written the identity `key` in its head, and reads it back: the document of
+    /// the copy, which becomes the keeper's once written. Refused ([`IDENTITY_NOT_SET`]) when the
+    /// copy read back does not hold `key`: its head was not written as the editor writes it.
+    fn rekey(&mut self, key: StableId) -> Result<Document, String> {
         let old = self
             .document
             .as_ref()
@@ -465,8 +473,18 @@ impl SceneKeeper {
                 .replace_range(at..at + old.len(), &format!("id = \"{key}\""));
         }
         let (document, _) = parse(&self.types, &self.migrations, &mut self.reader, &self.text)?;
-        self.document = Some(document);
-        Ok(())
+        if document.key() != Some(DocumentKey(key)) {
+            return Err(format!(
+                "{IDENTITY_NOT_SET}: the copy could not be given an identity of its own"
+            ));
+        }
+        Ok(document)
+    }
+
+    /// Whether a document is the keeper's: none before a first opening, or after the thread of
+    /// the files was started again.
+    pub(crate) fn holds_document(&self) -> bool {
+        self.document.is_some()
     }
 }
 
@@ -563,6 +581,10 @@ pub(crate) enum Job {
         point: Point,
         durable: bool,
         key: StableId,
+        /// The file the scene was opened from, and the most bytes it is read with: read first by
+        /// a keeper that holds no document (its thread started again), so that what the editor
+        /// does not show is never lost.
+        opened_from: Option<(PathBuf, u64)>,
     },
 }
 
@@ -693,13 +715,14 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
             point,
             durable,
             key,
+            opened_from,
         } => {
             let objects: Vec<SceneObject> = values
                 .into_iter()
                 .map(|values| SceneObject::named(values, &given))
                 .collect();
-            let written = keeper
-                .apply(&objects, key)
+            let written = recover(keeper, opened_from.as_ref())
+                .and_then(|()| keeper.apply(&objects, key))
                 .and_then(|()| keeper.write(&path, durable, key));
             Answer::Saved {
                 id,
@@ -709,6 +732,20 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
             }
         }
     }
+}
+
+/// A keeper with no document reads first the file the scene was opened from (`opened_from`),
+/// when it has one: a saving never writes a scene from what the editor shows alone, its blocks
+/// unknown lost. Refused when that file cannot be read.
+fn recover(keeper: &mut SceneKeeper, opened_from: Option<&(PathBuf, u64)>) -> Result<(), String> {
+    if keeper.holds_document() {
+        return Ok(());
+    }
+    if let Some((file, most_bytes)) = opened_from {
+        let read = keeper.read_file(file, *most_bytes)?;
+        keeper.adopt(read, file);
+    }
+    Ok(())
 }
 
 /// The answer to `job` when the thread could not make its keeper: `why`.

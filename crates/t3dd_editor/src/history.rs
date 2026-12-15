@@ -301,6 +301,16 @@ impl History {
         }
     }
 
+    /// The edit taken off its pile by undo or redo could never be played back (its entity is
+    /// gone): it is forgotten. The states after it can no longer be reached as they were.
+    pub(crate) fn forget_in_hand(&mut self) {
+        if self.in_hand.take().is_some() {
+            self.trimmed = true;
+            self.forget_empty();
+            self.saved = Saved::Lost;
+        }
+    }
+
     /// The stamp of the edit taken off its pile; a new one if none was taken.
     fn take_in_hand(&mut self) -> u64 {
         self.in_hand.take().unwrap_or_else(|| {
@@ -562,6 +572,26 @@ mod tests {
         history.put_back(taken, false);
         assert_eq!(history.depths(), (1, 1));
         assert_eq!(history.redo(), Some(edit(2)));
+    }
+
+    /// An edit that can never be played back (its entity gone) is forgotten, not put back: the
+    /// pile goes on with the edit under it, and the scene is no longer said saved.
+    #[test]
+    fn an_edit_that_never_plays_back_is_forgotten() {
+        let mut history = History::new(DEPTH);
+        history.record(edit(1));
+        history.record(edit(2));
+        let point = history.point();
+        history.mark_saved(point);
+        assert!(history.undo().is_some());
+        history.forget_in_hand();
+        assert_eq!(history.depths(), (1, 0), "forgotten, not put back");
+        assert!(history.unsaved());
+        assert_eq!(
+            history.undo(),
+            Some(edit(1)),
+            "the next one undone in its turn"
+        );
     }
 
     #[test]

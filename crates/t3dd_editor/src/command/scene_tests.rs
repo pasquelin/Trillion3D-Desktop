@@ -415,3 +415,22 @@ fn the_image_of_a_saving_with_a_large_swarm_measured() {
         times[times.len() - 1]
     );
 }
+
+/// A last element `.` or `..` names a folder, never a file: refused (`editor.no_name`).
+#[test]
+fn a_saving_into_a_point_names_no_file() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let (mut host, mut session) = opened_in(&folder.project());
+    for path in [
+        r#"{"path": "Scenes/."}"#,
+        r#"{"path": "Scenes/.."}"#,
+        r#"{"path": ".."}"#,
+    ] {
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.scene.save_as", path),
+            Some(codes::NO_NAME),
+            "{path}"
+        );
+    }
+    assert!(session.editor.scene.save_asked.is_empty());
+}

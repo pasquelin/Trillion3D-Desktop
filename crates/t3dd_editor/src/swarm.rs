@@ -594,7 +594,7 @@ impl Swarm {
                     half: Vec3::splat(CUBE_HALF),
                 },
                 naming: Naming {
-                    name: 1,
+                    name: BOX_NAME,
                     number: t3dd_base::saturated_u32_of(rank + FIRST_NUMBER),
                 },
                 visibility: Visibility { shown: true },

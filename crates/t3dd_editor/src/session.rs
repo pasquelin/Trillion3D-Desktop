@@ -1276,6 +1276,22 @@ impl Host {
             .is_ok()
     }
 
+    /// Calls the command `name`, its arguments `args` lent: the invocation of the call that waits
+    /// for the boundary, whose answer bears it; or its envelope if it is refused at once.
+    pub(crate) fn lend_queued(
+        &mut self,
+        name: &str,
+        args: &dyn Reflect,
+    ) -> Result<t3dd_command::InvocationId, Box<Envelope>> {
+        match self
+            .registry
+            .call(&mut self.source, CallRequest::lent(name, args))
+        {
+            CallTicket::Ready(envelope) => Err(envelope),
+            CallTicket::Queued(invocation) => Ok(invocation),
+        }
+    }
+
     /// Sends `request`: its envelope if it is refused at once, none for a call that waits for the
     /// boundary.
     fn request(&mut self, request: CallRequest<'_>) -> Option<Box<Envelope>> {

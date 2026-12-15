@@ -475,6 +475,15 @@ pub struct ScenePathArgs {
     pub path: String,
 }
 
+/// What `editor.scene.save` and `editor.scene.save_as` answer: the number of the saving asked,
+/// which its writing, off the images, is known by.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.scene_saving", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneSaving {
+    pub save: u64,
+}
+
 /// What `editor.scene.get` answers: the file of the scene (empty for the scene of example), its
 /// name, whether it has changes not saved, its entities written by a saving, and the savings not
 /// yet written.
@@ -882,7 +891,7 @@ pub mod commands {
         TestSceneOpenArgs, ViewArgs, ViewCloseArgs, ViewMoveArgs, ViewResult, ViewSettingsArgs,
         ViewStatus,
     };
-    use super::{CloseArgs, SceneOpenArgs, ScenePathArgs, SceneState, TabCloseArgs};
+    use super::{CloseArgs, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState, TabCloseArgs};
     use super::{
         FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
         ViewToolArgs,
@@ -1426,9 +1435,13 @@ pub mod commands {
         text: &str,
     ) -> Result<std::path::PathBuf, CommandError> {
         let path = scene_path(scene, text)?;
-        let folder = text
+        // The last element as written: empty (`Scenes/`), `.` or `..` names a folder.
+        let last = text
             .trim()
-            .ends_with(|end: char| end == '/' || std::path::is_separator(end));
+            .rsplit(|end: char| end == '/' || std::path::is_separator(end))
+            .next()
+            .unwrap_or_default();
+        let folder = matches!(last, "" | "." | "..");
         if folder || path.file_name().is_none() {
             return Err(refuse(
                 &codes::NO_NAME,
@@ -1496,7 +1509,10 @@ pub mod commands {
     /// entities that stay still (the boxes of the swarm, which move, are never written), read in
     /// one walk of the world, and the names given; their names are written in words by the thread
     /// of the files, off the images.
-    fn save_into(session: &mut Session, path: std::path::PathBuf) -> Result<(), CommandError> {
+    fn save_into(
+        session: &mut Session,
+        path: std::path::PathBuf,
+    ) -> Result<SceneSaving, CommandError> {
         let mut values = Vec::new();
         session.swarm.still_values(&mut values).map_err(|why| {
             refuse(
@@ -1517,7 +1533,7 @@ pub mod commands {
             given,
             point,
         });
-        Ok(())
+        Ok(SceneSaving { save: id })
     }
 
     /// Save the scene into its file.
@@ -1530,12 +1546,11 @@ pub mod commands {
     pub(crate) fn scene_save(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
-    ) -> Result<NoResult, CommandError> {
+    ) -> Result<SceneSaving, CommandError> {
         let session = session(ctx)?;
         not_making(&session.editor)?;
         let path = file_of(&session.editor.scene)?;
-        save_into(session, path)?;
-        Ok(NoResult::default())
+        save_into(session, path)
     }
     #[plan]
     fn scene_save_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -1575,11 +1590,10 @@ pub mod commands {
     pub(crate) fn scene_save_as(
         args: &ScenePathArgs,
         ctx: &mut ControlCtx<'_>,
-    ) -> Result<NoResult, CommandError> {
+    ) -> Result<SceneSaving, CommandError> {
         let session = session(ctx)?;
         let path = save_as_target(&session.editor, args)?;
-        save_into(session, path)?;
-        Ok(NoResult::default())
+        save_into(session, path)
     }
     #[plan]
     fn scene_save_as_plan(
@@ -1653,8 +1667,13 @@ pub mod commands {
         let played = match play_back(session, edit, undo) {
             Ok(played) => played,
             Err(refused) => {
-                // Not played: the edit goes back on its pile, the history as it stood.
-                session.editor.history.put_back(edit, undo);
+                // Not played: an edit of an entity gone never will be, and is forgotten; any other
+                // goes back on its pile, the history as it stood, to be played later.
+                if refused.code() == codes::GONE {
+                    session.editor.history.forget_in_hand();
+                } else {
+                    session.editor.history.put_back(edit, undo);
+                }
                 return Err(refused);
             }
         };
