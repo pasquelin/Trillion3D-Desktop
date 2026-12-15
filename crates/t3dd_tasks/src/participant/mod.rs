@@ -170,6 +170,14 @@ impl Occupant {
         }
     }
 
+    /// Whether it lives as a worker: one of a family, or a helper of preparation, which the
+    /// stop waits for and the inscription of a priming wakes as a worker (`ordonnanceur.md`
+    /// amendment 72 point 4 (a)).
+    #[inline]
+    pub(crate) fn lives_as_worker(self) -> bool {
+        self.family().is_some() || self == Self::PreparationHelper
+    }
+
     /// The worker the rule of the numbers counts in `family` (§3.3): never a waited worker,
     /// which `task.waited_workers` counts apart.
     #[inline]

@@ -1069,10 +1069,7 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
             && !held.demoted.load(Ordering::Relaxed)
             && !shared.preparation.window_open()
             && shared.family_size(Family::Service) > 0;
-        if !waited {
-            return Shelf::Preparation;
-        }
-        if let Some(shelf) = waited_shelf(shared, false) {
+        if waited && let Some(shelf) = waited_shelf(shared, false) {
             return shelf;
         }
         return Shelf::Preparation;

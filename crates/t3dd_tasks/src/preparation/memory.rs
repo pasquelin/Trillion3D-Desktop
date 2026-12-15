@@ -88,7 +88,7 @@ pub(crate) struct MemoryBound {
 impl MemoryBound {
     pub(super) fn new(config: &PreparationConfig) -> Self {
         Self {
-            pressure: AtomicU8::new(rank_of(MemoryPressure::Normal)),
+            pressure: AtomicU8::new(MemoryPressure::Normal.code()),
             allowed: AtomicU64::new(0),
             resident: AtomicU64::new(0),
             given: AtomicBool::new(false),
@@ -129,7 +129,7 @@ impl MemoryBound {
     }
 
     pub(super) fn set_given(&self, pressure: MemoryPressure, allowed: u64, resident: u64) {
-        self.pressure.store(rank_of(pressure), Ordering::Relaxed);
+        self.pressure.store(pressure.code(), Ordering::Relaxed);
         self.allowed.store(allowed, Ordering::Relaxed);
         self.resident.store(resident, Ordering::Relaxed);
         self.given.store(true, Ordering::Release);
@@ -137,12 +137,7 @@ impl MemoryBound {
 
     /// The pressure the facade gave last; `normal` before it gave any.
     pub(super) fn pressure(&self) -> MemoryPressure {
-        // A word past the last reads as the most pressing.
-        let word = usize::from(self.pressure.load(Ordering::Relaxed));
-        PRESSURES
-            .get(word)
-            .copied()
-            .unwrap_or(MemoryPressure::Critical)
+        MemoryPressure::from_code(self.pressure.load(Ordering::Relaxed))
     }
 
     /// The estimate of one creation now.
@@ -174,22 +169,6 @@ impl MemoryBound {
         let estimate = self.estimate().max(1);
         t3dd_base::noise::saturated_u32_of(margin / estimate).max(1)
     }
-}
-
-/// Fixed (structure): every pressure, in the order of their words.
-const PRESSURES: &[MemoryPressure] = &[
-    MemoryPressure::Normal,
-    MemoryPressure::Warning,
-    MemoryPressure::Critical,
-];
-
-/// The word of a pressure: its place in `PRESSURES`.
-fn rank_of(pressure: MemoryPressure) -> u8 {
-    let at = PRESSURES
-        .iter()
-        .position(|each| *each == pressure)
-        .unwrap_or(PRESSURES.len() - 1);
-    u8::try_from(at).unwrap_or(u8::MAX)
 }
 
 /// The task of the timer of the samples.

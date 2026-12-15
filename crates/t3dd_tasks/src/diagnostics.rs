@@ -1636,7 +1636,7 @@ fn kind_name(kind: ThreadKind) -> String {
             "dedicated:peripheral_clock".to_owned()
         }
         ThreadKind::Timekeeper => "timekeeper".to_owned(),
-        ThreadKind::Preparation(set) => format!("preparation:{}", set.name()),
+        ThreadKind::Preparation(set) => format!("{PREPARATION_ROLE}:{}", set.name()),
     }
 }
 
@@ -1827,7 +1827,8 @@ pub struct WorkerList {
     pub waited_entered: u32,
 }
 
-/// Fixed (structure): the role of a helper of preparation in `task.worker.list`.
+/// Fixed (structure): the role of a helper of preparation in `task.worker.list`, and the head of
+/// its role in `task.thread.list`.
 const PREPARATION_ROLE: &str = "preparation";
 
 /// The role of an occupant.

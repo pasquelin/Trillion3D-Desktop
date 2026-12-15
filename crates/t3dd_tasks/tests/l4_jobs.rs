@@ -1245,7 +1245,6 @@ fn a_panicking_command_job_answers_its_caller() {
 fn indivisible(priority: JobPriority) -> JobTraits {
     JobTraits {
         indivisible: true,
-        preparation: false,
         ..traits(priority)
     }
 }

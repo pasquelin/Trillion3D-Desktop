@@ -2390,11 +2390,9 @@ fn workers_in_place(shared: &Shared) -> u32 {
     t3dd_base::noise::saturated_u32(held)
 }
 
-/// Whether `slot` holds a worker, or a helper of preparation, which the stop waits for as a
-/// worker (`ordonnanceur.md` amendment 72 point 4 (a)).
+/// Whether `slot` holds a worker, or a helper of preparation (`Occupant::lives_as_worker`).
 fn holds_worker(slot: &ParticipantSlot) -> bool {
-    let occupant = slot.occupant();
-    occupant.family().is_some() || occupant == Occupant::PreparationHelper
+    slot.occupant().lives_as_worker()
 }
 
 impl Drop for Scheduler {

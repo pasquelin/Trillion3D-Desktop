@@ -134,7 +134,7 @@ impl GlobalQueues {
     ) -> Self {
         Self {
             shelves: core::array::from_fn(|at| {
-                BoundedQueue::new(if at >= INDIVISIBLE_AT {
+                BoundedQueue::new(if at == INDIVISIBLE_AT || at == PREPARATION_AT {
                     indivisible_slots
                 } else if at >= WAITED_AT {
                     waited_slots

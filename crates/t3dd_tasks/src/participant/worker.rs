@@ -196,12 +196,22 @@ impl Drop for RunningMark<'_> {
 
 /// Gives back the blocking place (`task.service.max_blocking`) the task the participant of
 /// `place` ran held, if it held one, by the order of the release (amendment 42 point 5 (h),
-/// (R)): the occupant is read then only, never for a task that held none.
+/// (R)): the occupant is read then only, never for a task that held none. Then the place of a
+/// step of preparation under the bound of memory, if it held one (`ordonnanceur.md` amendment 72
+/// point 6 (c)).
 #[inline]
-fn give_blocking_place_back(shared: &Shared, place: usize, held: bool) {
+fn give_places_back(
+    shared: &Shared,
+    place: usize,
+    held: bool,
+    preparation: Option<crate::preparation::Taker>,
+) {
     if held {
         let by = super::take::Releaser::of(shared.slots[place].occupant());
         super::release_blocking_place(shared, by);
+    }
+    if let Some(taker) = preparation {
+        crate::preparation::creation_ended(shared, taker);
     }
 }
 
@@ -235,10 +245,7 @@ fn blocking_task_unwound(
     held: bool,
     preparation: Option<crate::preparation::Taker>,
 ) {
-    give_blocking_place_back(shared, place, held);
-    if let Some(taker) = preparation {
-        crate::preparation::creation_ended(shared, taker);
-    }
+    give_places_back(shared, place, held, preparation);
 }
 
 impl Drop for BlockingPlace<'_> {
@@ -397,10 +404,7 @@ pub(crate) fn run_found(
     }
     drop(running);
     blocking.returned = true;
-    give_blocking_place_back(shared, place, found.blocking);
-    if let Some(taker) = found.preparation {
-        crate::preparation::creation_ended(shared, taker);
-    }
+    give_places_back(shared, place, found.blocking, found.preparation);
     if shared.counting() {
         slot.counters.add(Counter::tasks_of(found.band), 1);
     }

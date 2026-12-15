@@ -146,32 +146,16 @@ impl Seeker {
                     self.band(shared, Band::Service, false)
                         .or_else(|| self.band(shared, Band::Deferred, false))
                         .or_else(|| {
-                            // The shelf looked at first: almost always empty, it costs one load,
-                            // never the read of the runs nor the barrier of a pop. A thread that
-                            // waits on the service (`capped` off) takes every band of the
-                            // service, workers of service or not, out of a run only.
-                            if shared.globals.is_empty(Shelf::Indivisible) {
-                                return None;
-                            }
-                            let open = if capped {
-                                indivisible_open(shared)
-                            } else {
-                                no_run_open(shared)
-                            };
-                            open.then(|| self.shelf(shared, Shelf::Indivisible)).flatten()
+                            shelf_open_to_participant(shared, Shelf::Indivisible, capped)
+                                .then(|| self.shelf(shared, Shelf::Indivisible))
+                                .flatten()
                         })
+                        // The steps of preparation, by the same rule, within the bound of memory
+                        // (amendment 72).
                         .or_else(|| {
-                            // The steps of preparation, by the same rule, within the bound of
-                            // memory (amendment 72).
-                            if shared.globals.is_empty(Shelf::Preparation) {
-                                return None;
-                            }
-                            let open = if capped {
-                                indivisible_open(shared)
-                            } else {
-                                no_run_open(shared)
-                            };
-                            open.then(|| preparation_step(shared)).flatten()
+                            shelf_open_to_participant(shared, Shelf::Preparation, capped)
+                                .then(|| preparation_step(shared))
+                                .flatten()
                         })
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                         // What was posted for the workers of service before they went
@@ -629,6 +613,20 @@ pub(crate) fn waited_leaves(shared: &Shared, counted_free: bool) {
     if waited_has_work(shared) {
         wake_for_waited_token(shared, 0);
     }
+}
+
+/// Whether an attached participant takes `shelf` — the indivisible steps, or the steps of
+/// preparation — now. The shelf looked at first: almost always empty, it costs one load, never
+/// the read of the runs nor the barrier of a pop. A thread that waits on the service (`capped`
+/// off) takes every band of the service, workers of service or not, out of a run only.
+#[inline]
+fn shelf_open_to_participant(shared: &Shared, shelf: Shelf, capped: bool) -> bool {
+    !shared.globals.is_empty(shelf)
+        && if capped {
+            indivisible_open(shared)
+        } else {
+            no_run_open(shared)
+        }
 }
 
 /// A step of preparation for a worker of service or an attached thread, within the bound of
