@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use crate::space::{Draw, FAR, FloorGrid, Mark, ScreenPoint, Target};
+use crate::space::{Draw, FAR, FloorGrid, FloorSample, Mark, ScreenPoint, Target};
 use crate::theme;
 use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
@@ -187,6 +187,8 @@ struct Band {
     pixels: Vec<Pixel>,
     depth: Vec<f32>,
     depth_written: bool,
+    /// The samples at the edges of the pieces of the floor, read once for its tint and its lines.
+    floor_ends: Vec<FloorSample>,
 }
 
 impl Band {
@@ -196,6 +198,7 @@ impl Band {
             pixels: Vec::with_capacity(pixels),
             depth: Vec::with_capacity(pixels),
             depth_written: false,
+            floor_ends: Vec::new(),
         }
     }
 
@@ -207,16 +210,24 @@ impl Band {
         // A zone of the profiler per band, on the thread that draws it (docs/design/editeur.md §5).
         let _zone = t3dd_profiling::cpu_zone!("editor.view.band");
         let pixels = split.pixels();
-        if self.pixels.len() < pixels {
-            self.pixels.resize(pixels, Pixel::default());
-            self.depth.resize(pixels, FAR);
-        }
+        // The depths held are those of this image alone: past them, none is kept (the room is), so
+        // that a clear never reaches past the view of the image.
+        self.depth.truncate(pixels);
         if self.depth_written {
             self.depth.fill(FAR);
             self.depth_written = false;
         }
+        if self.pixels.len() < pixels {
+            self.pixels.resize(pixels, Pixel::default());
+        }
+        self.depth.resize(pixels, FAR);
         let rows = split.band(band);
-        let mut target = Target::band((&mut self.pixels, &mut self.depth), split.view, rows, 0);
+        let buffers = (
+            &mut self.pixels[..],
+            &mut self.depth[..],
+            &mut self.floor_ends,
+        );
+        let mut target = Target::band(buffers, split.view, rows, 0);
         let (marks, floor) = sketch.of_band(band);
         target.ground(floor);
         for mark in marks {

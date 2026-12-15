@@ -33,8 +33,11 @@ const FINER: i64 = 4;
 /// The positions of the walk, and the share of a pixel the floor slides by between two.
 const STEPS: usize = 32;
 const STEP_SHARE: f32 = 0.125;
-/// The walk, in metres, that tells how fast the floor slides on the screen as the camera walks.
+/// The walk, in metres, that tells how fast the floor slides on the screen as the camera walks,
+/// and the least it must slide the floor by, in pixels, for a walk to be measured: under it, the
+/// walk that slides it by a share of a pixel would be too long to be sub-pixel anywhere else.
 const TRIAL_WALK: f32 = 0.01;
+const TRIAL_SLIDE_LEAST: f64 = 1.0e-4;
 /// The pixels of the edges of the view left out of a measure: a filter reads past them.
 const EDGE: i64 = 2;
 /// The bands of distance: near (closer than a quarter of where the floor starts to fade), middle
@@ -44,12 +47,12 @@ const BAND_NAMES: [&str; BANDS] = ["near", "middle", "far"];
 const NEAR_SHARE: f32 = 0.25;
 
 /// The most noise in space of a band, its mean over the cameras that see it: near and middle,
-/// where the box of a pixel measured 8.2 and 2.2 (the kernel, 3.9 and 1.7); far, a ceiling (the
-/// box 0.19, the kernel 0.27: what is left is the gap between the kernel across a line and the
+/// where the box of a pixel measured 8.2 and 2.2 (the kernel, 4.0 and 1.8); far, a ceiling (the
+/// box 0.19, the kernel 0.31: what is left is the gap between the kernel across a line and the
 /// kernel of the reference, square to the pixels, on a few slanted lines).
 const SPACE_MOST: [f64; BANDS] = [5.0, 2.0, 0.4];
 /// The most flicker of a band as the camera walks, its mean over the cameras that see it: the box
-/// of a pixel measured 0.252, 0.213 and 4.11 (the kernel, 0.216, 0.145 and 3.02).
+/// of a pixel measured 0.252, 0.213 and 4.11 (the kernel, 0.216, 0.147 and 3.10).
 const TIME_MOST: [f64; BANDS] = [0.235, 0.17, 3.5];
 
 /// The ink drawn over a pixel, channel by channel (blue, green, red).
@@ -71,25 +74,29 @@ fn kernel(softness: f32, u: f32) -> f32 {
     ((u + HALF).min(reach) - (u - HALF).max(-reach)).max(0.0) / softness
 }
 
-/// The ink the lines of the floor lay over the sky on `view` seen by `camera` at `scale`, pixel
-/// by pixel, row after row: what the floor makes of each pixel, the sky taken off.
-fn ink(camera: &Camera, view: Rect, scale: f64) -> Vec<Ink> {
+/// The sky of `view` alone: the ground under no floor, whatever the camera, drawn once a view.
+fn sky(view: Rect) -> Canvas {
+    let mut image = test_canvas(view.w as u32, view.h as u32);
+    let mut depth = vec![FAR; (view.w * view.h) as usize];
+    let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
+        panic!("the view is within the image");
+    };
+    target.ground(None);
+    image
+}
+
+/// The ink the lines of the floor lay over the sky `sky` of `view` seen by `camera` at `scale`,
+/// pixel by pixel, row after row: what the floor makes of each pixel, the sky taken off.
+fn ink(camera: &Camera, (view, sky): (Rect, &Canvas), scale: f64) -> Vec<Ink> {
     let mut grid = Scene::new(camera, view, None).floor_grid(scale, theme::chart().grid_step);
     grid.shares.1 = 0.0;
-    let pixels = (view.w * view.h) as usize;
-    let draw = |floor: bool| {
-        let mut image = test_canvas(view.w as u32, view.h as u32);
-        let mut depth = vec![FAR; pixels];
-        let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
-            panic!("the view is within the image");
-        };
-        target.ground(floor.then_some(&grid));
-        if floor {
-            target.floor(&grid);
-        }
-        image
+    let mut floor = test_canvas(view.w as u32, view.h as u32);
+    let mut depth = vec![FAR; (view.w * view.h) as usize];
+    let Some(mut target) = Target::new(&mut floor, &mut depth, view) else {
+        panic!("the view is within the image");
     };
-    let (floor, sky) = (draw(true), draw(false));
+    target.ground(Some(&grid));
+    target.floor(&grid);
     floor
         .pixels()
         .iter()
@@ -108,7 +115,7 @@ fn reference(camera: &Camera) -> Vec<Ink> {
         w: VIEW.w * FINER,
         h: VIEW.h * FINER,
     };
-    let fine = ink(camera, fine_view, SCALE * FINER as f64);
+    let fine = ink(camera, (fine_view, &sky(fine_view)), SCALE * FINER as f64);
     // The weight of each fine pixel from the first of a pixel, past it on both sides.
     let reach = ((1.0 + softness) * HALF * FINER as f32).ceil() as i64;
     let weights = (-reach..FINER + reach)
@@ -191,7 +198,7 @@ fn at(x: i64, y: i64) -> usize {
 /// energy of the high frequencies of the gap between the floor and its reference (a Laplace
 /// filter over the gap, squared, summed over the channels); none for a band with no pixel.
 fn noise_in_space(camera: &Camera) -> [Option<f64>; BANDS] {
-    let drawn = ink(camera, VIEW, SCALE);
+    let drawn = ink(camera, (VIEW, &sky(VIEW)), SCALE);
     let gap = drawn
         .iter()
         .zip(reference(camera))
@@ -218,7 +225,8 @@ fn noise_in_space(camera: &Camera) -> [Option<f64>; BANDS] {
 /// The flicker of the band `band` as `camera` walks ahead, sliding the floor at the middle of the
 /// nearest row of the band by [`STEP_SHARE`] of a pixel at each of [`STEPS`] steps: the mean over
 /// its pixels of the energy of the second difference of each from one position to the next,
-/// summed over the channels; none for a band with no pixel.
+/// summed over the channels; none for a band with no pixel, or where the floor slides too little
+/// for a walk to be measured ([`TRIAL_SLIDE_LEAST`]).
 fn flicker(camera: &Camera, band: usize) -> Option<f64> {
     let grid = grid_of(camera);
     let bands = bands_of_rows(&grid);
@@ -236,11 +244,15 @@ fn flicker(camera: &Camera, band: usize) -> Option<f64> {
         Scene::new(&trial, VIEW, None).screen_of(point)?,
     );
     let slide = (to.0 - from.0).hypot(to.1 - from.1);
-    let stride = TRIAL_WALK * STEP_SHARE / slide.max(f64::EPSILON) as f32;
+    if slide < TRIAL_SLIDE_LEAST {
+        return None;
+    }
+    let stride = TRIAL_WALK * STEP_SHARE / slide as f32;
+    let sky = sky(VIEW);
     let mut walking = *camera;
     let frames = (0..=STEPS)
         .map(|_| {
-            let frame = ink(&walking, VIEW, SCALE);
+            let frame = ink(&walking, (VIEW, &sky), SCALE);
             walking.look(0.0, 0.0, stride);
             frame
         })
@@ -260,8 +272,8 @@ fn flicker(camera: &Camera, band: usize) -> Option<f64> {
     (count > 0).then(|| sum / (f64::from(count) * (STEPS - 1) as f64))
 }
 
-/// Asserts that the mean of the measures of each band over the cameras that see it is no more
-/// than its bound in `most`.
+/// Asserts that each band is measured from one camera at least, and that the mean of its measures
+/// over the cameras that see it is no more than its bound in `most`.
 fn assert_means_within(measures: &[[Option<f64>; BANDS]], most: [f64; BANDS]) {
     for band in 0..BANDS {
         let (sum, count) = measures
@@ -270,7 +282,8 @@ fn assert_means_within(measures: &[[Option<f64>; BANDS]], most: [f64; BANDS]) {
             .fold((0.0, 0_u32), |(sum, count), measure| {
                 (sum + measure, count + 1)
             });
-        let mean = sum / f64::from(count.max(1));
+        assert!(count > 0, "{}: no camera measures it", BAND_NAMES[band]);
+        let mean = sum / f64::from(count);
         assert!(
             mean <= most[band],
             "{}: {mean} over {} ({measures:?})",
@@ -299,3 +312,126 @@ fn the_lines_of_the_floor_flicker_little_as_the_camera_walks() {
     });
     assert_means_within(&measures, TIME_MOST);
 }
+
+/// The tint of the faded lines, turned on: drawn over the sky, it stays within the sky and the
+/// ink of the lines (no channel past either), the view drawn band by band is the view drawn whole,
+/// and the floor keeps its light while a size of lines fades as the camera comes closer.
+#[test]
+fn the_tint_of_the_faded_lines_stays_within_its_inks_and_keeps_the_light_of_the_floor() {
+    let tinted = |camera: &Camera, view: Rect| {
+        let mut grid = Scene::new(camera, view, None).floor_grid(SCALE, theme::chart().grid_step);
+        grid.tinted = true;
+        grid.shares.1 = 0.0;
+        grid
+    };
+    let view = Rect {
+        x: 0,
+        y: 0,
+        w: 480,
+        h: 270,
+    };
+    let sky = sky(view);
+    for (camera, name) in cameras() {
+        let grid = tinted(&camera, view);
+        // Each tint read along the rows is a share from 0 to 1, its ink within that of the lines.
+        for y in view.y..view.bottom() {
+            let Some((line, span)) = grid.seen_row(y, (view.x, view.right())) else {
+                continue;
+            };
+            grid.pieces(&line, span, view.x, Kept::None, |_, ends| {
+                for end in &ends {
+                    let tint = grid.tint(end);
+                    assert!((0.0..=1.0).contains(&tint.opacity), "{name}: {tint:?}");
+                    for laid in tint.laid {
+                        assert!(
+                            laid >= 0.0 && laid <= tint.opacity * 255.0 + 1.0e-3,
+                            "{tint:?}"
+                        );
+                    }
+                }
+            });
+        }
+        // Drawn whole, then band by band through kept samples, the same pixels.
+        let pixels = (view.w * view.h) as usize;
+        let mut whole = test_canvas(view.w as u32, view.h as u32);
+        let mut depth = vec![FAR; pixels];
+        let Some(mut target) = Target::new(&mut whole, &mut depth, view) else {
+            panic!("the view is within the image");
+        };
+        target.ground(Some(&grid));
+        target.floor(&grid);
+        let (mut banded, mut depth, mut ends) = (
+            vec![Pixel::default(); pixels],
+            vec![FAR; pixels],
+            Vec::new(),
+        );
+        for band in [(0, 70), (70, 133), (133, 270)] {
+            let first = (band.0 * view.w) as usize;
+            let buffers = (&mut banded[first..], &mut depth[first..], &mut ends);
+            let mut target = Target::band(buffers, view, band, 0);
+            target.ground(Some(&grid));
+            target.floor(&grid);
+        }
+        assert!(banded.as_slice() == whole.pixels(), "{name}: banded");
+        // The floor, its lines and its tint over the sky (the axes left out), never darker than
+        // the darkest of the sky and the inks of the lines, nor brighter than the brightest.
+        let inks = [grid_ink(), grid_major_ink()];
+        for (drawn, under) in banded.iter().zip(sky.pixels()) {
+            for k in 0..RGB_CHANNELS {
+                let bounds = [under[k], inks[0][k], inks[1][k]];
+                let (low, high) = (bounds.iter().min(), bounds.iter().max());
+                let (Some(low), Some(high)) = (low, high) else {
+                    continue;
+                };
+                assert!(
+                    drawn[k].saturating_add(1) >= *low && drawn[k] <= high.saturating_add(1),
+                    "{name}: {drawn:?} over {under:?}"
+                );
+            }
+        }
+    }
+    // As the camera comes closer, step by step, the ink the floor lays over the sky changes by
+    // little: a size of lines that fades leaves its tint.
+    let mut camera = Camera {
+        yaw: 0.82,
+        pitch: 0.5,
+        distance: max_distance(),
+        ..Camera::start()
+    };
+    let laid = |camera: &Camera| {
+        let grid = tinted(camera, view);
+        let mut image = test_canvas(view.w as u32, view.h as u32);
+        let mut depth = vec![FAR; (view.w * view.h) as usize];
+        let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
+            panic!("the view is within the image");
+        };
+        target.ground(Some(&grid));
+        target.floor(&grid);
+        image
+            .pixels()
+            .iter()
+            .zip(sky.pixels())
+            .map(|(a, b)| {
+                (0..RGB_CHANNELS)
+                    .map(|k| f64::from(a[k].abs_diff(b[k])))
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+    };
+    let mut before = laid(&camera);
+    let mut most = 0.0_f64;
+    while camera.distance > min_distance() * TINT_CLOSEST {
+        camera.distance /= TINT_STEP;
+        let after = laid(&camera);
+        most = most.max((after / before.max(1.0) - 1.0).abs());
+        before = after;
+    }
+    assert!(most < TINT_CHANGE_MOST, "{most}");
+}
+
+/// The walk of the camera of the test of the tint: down to so many times its least distance, by so
+/// much a step; and the most the ink of the floor may change from one step to the next (without
+/// the tint, it changes by up to 5 %; with it, measured 2.5 %).
+const TINT_CLOSEST: f32 = 1.5;
+const TINT_STEP: f32 = 1.04;
+const TINT_CHANGE_MOST: f64 = 0.035;
