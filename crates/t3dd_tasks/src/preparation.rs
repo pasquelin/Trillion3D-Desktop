@@ -88,6 +88,19 @@ impl InPlayMode {
     }
 }
 
+/// Fixed (structure): the sets of helpers, one per rule.
+pub(crate) const HELPER_SETS: usize = 2;
+
+/// Fixed (math): the hardware threads from which the screen of loading has a helper at least: one
+/// thread beside the worker of service.
+const LEAST_THREADS_FOR_A_HELPER: u32 = 2;
+
+/// The least helpers of the screen of loading on `hardware_threads`: one from two (amendment 72
+/// point 4 (c)), none on one.
+pub(crate) fn least_helpers(hardware_threads: u32) -> u32 {
+    u32::from(hardware_threads >= LEAST_THREADS_FOR_A_HELPER)
+}
+
 /// The set of helpers a rule takes from: one for the screen of loading, one for play — a thread
 /// never raises its priority (amendment 72 point 4 (a)), so the two never share a thread.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -100,7 +113,7 @@ pub enum HelperSet {
 
 impl HelperSet {
     /// Fixed (structure): both sets, in the order of their places.
-    pub const ALL: [Self; 2] = [Self::LoadingScreen, Self::InPlay];
+    pub const ALL: [Self; HELPER_SETS] = [Self::LoadingScreen, Self::InPlay];
 
     /// Its place in `ALL`, and in every table kept per set.
     pub(crate) const fn index(self) -> usize {
@@ -253,7 +266,7 @@ pub(crate) struct PreparationState {
     /// The threads that occupy a core during the frame, read at the last application.
     occupying: AtomicU32,
     /// `H` of each set, as the last refresh wrote it.
-    allowed: [CacheAligned<AtomicU32>; 2],
+    allowed: [CacheAligned<AtomicU32>; HELPER_SETS],
     /// `M`: the creations the memory admits at once.
     admitted_most: CacheAligned<AtomicU32>,
     /// The creations in flight: admitted, their step not ended.
@@ -271,7 +284,7 @@ pub(crate) struct PreparationState {
     /// The guard of the image.
     pub(crate) guard: guard::Guard,
     /// The helpers of the two sets.
-    pub(crate) sets: [helpers::HelperSetState; 2],
+    pub(crate) sets: [helpers::HelperSetState; HELPER_SETS],
     /// The first place of the helpers among the participants: the loading set, then the set of
     /// play, `places_per_set` each.
     first_place: usize,
@@ -340,9 +353,10 @@ impl PreparationState {
         tunables
             .max_helpers
             .store(count_word(config.max_helpers), Ordering::Relaxed);
-        tunables
-            .stack_bytes
-            .store(u64::try_from(config.helper_stack_bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
+        tunables.stack_bytes.store(
+            u64::try_from(config.helper_stack_bytes).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         tunables
             .in_play_mode
             .store(config.in_play_mode.byte(), Ordering::Relaxed);
@@ -443,10 +457,9 @@ impl PreparationState {
 /// its group of control rounded down (a process slowed past its quota stops every thread, the
 /// frame's included) and by a count of units the system bounds it to; at least one.
 pub(crate) fn hardware_threads_permitted(topology: &CpuTopology) -> u32 {
-    let mut threads = topology
-        .levels()
-        .iter()
-        .fold(0_u32, |sum, level| sum.saturating_add(u32::from(level.units_permitted)));
+    let mut threads = topology.levels().iter().fold(0_u32, |sum, level| {
+        sum.saturating_add(u32::from(level.units_permitted))
+    });
     if let Some(quota) = topology.quota() {
         let whole = t3dd_base::noise::saturated_u32_of(t3dd_base::noise::whole_of(
             quota.processors().floor(),
@@ -506,8 +519,10 @@ impl RuleInputs {
             HelperSet::LoadingScreen => {
                 if self.helpers == RULE {
                     // `H = P − s`, at least one from two hardware threads permitted.
-                    let least = u32::from(self.hardware_threads >= 2);
-                    self.hardware_threads.saturating_sub(self.service).max(least)
+                    let least = least_helpers(self.hardware_threads);
+                    self.hardware_threads
+                        .saturating_sub(self.service)
+                        .max(least)
                 } else {
                     self.helpers
                 }
@@ -521,8 +536,9 @@ impl RuleInputs {
                         .saturating_add(self.service)
                         .saturating_add(self.occupying),
                 ),
-                InPlayMode::GuardedAll => share_up(self.hardware_threads, self.in_play_share)
-                    .saturating_sub(self.service),
+                InPlayMode::GuardedAll => {
+                    share_up(self.hardware_threads, self.in_play_share).saturating_sub(self.service)
+                }
             },
         };
         wanted.min(self.ceiling())
@@ -850,7 +866,7 @@ pub(crate) struct PreparationReading {
     pub(crate) in_play_priority: InPlayPriority,
     pub(crate) cgroup: &'static str,
     pub(crate) guard: GuardStatus,
-    pub(crate) sets: [helpers::SetReading; 2],
+    pub(crate) sets: [helpers::SetReading; HELPER_SETS],
     pub(crate) taken_by_helpers: u64,
     pub(crate) taken_by_others: u64,
     pub(crate) hardware_threads: u32,
@@ -891,12 +907,6 @@ pub(crate) fn reading(shared: &Shared) -> PreparationReading {
         taken_by_others: state.taken_by_others.load(Ordering::Relaxed),
         hardware_threads: state.hardware_threads.load(Ordering::Relaxed),
     }
-}
-
-/// Tests only: the creations in flight now.
-#[cfg(test)]
-pub(crate) fn in_flight(shared: &Shared) -> u32 {
-    shared.preparation.in_flight.load(Ordering::SeqCst)
 }
 
 #[cfg(test)]
@@ -989,7 +999,11 @@ mod tests {
         shared.preparation.in_flight.store(1, Ordering::SeqCst);
         memory::sample(shared);
         memory::sample(shared);
-        assert_eq!(memory::RESETS.load(Ordering::Acquire), before, "a reset in play");
+        assert_eq!(
+            memory::RESETS.load(Ordering::Acquire),
+            before,
+            "a reset in play"
+        );
         shared.preparation.in_flight.store(0, Ordering::SeqCst);
         memory::sample(shared);
         window.close();
@@ -1009,9 +1023,19 @@ mod tests {
     fn in_play_helpers_say_the_priority_they_took() {
         let scheduler = started(InPlayMode::FreeThreads);
         let shared = &scheduler.shared;
+        // The answer of the classes given by the test, every class taken: a thread really posed
+        // at `idle` may not run for a long while on a loaded machine (amendment 63), and the test
+        // would wait for it. The policies outside the classes (`SCHED_IDLE`) are posed for real.
+        shared.class_test.refuse_above.store(
+            u8::try_from(ThreadClass::ALL.len()).unwrap_or(u8::MAX),
+            Ordering::Release,
+        );
         let window = scheduler.open_preparation_window(WindowKind::InPlay);
-        let said = || InPlayPriority::of(shared.preparation.in_play_priority.load(Ordering::Acquire));
-        assert!(crate::participant::until(|| said() != InPlayPriority::NotYet));
+        let said =
+            || InPlayPriority::of(shared.preparation.in_play_priority.load(Ordering::Acquire));
+        assert!(crate::participant::until(
+            || said() != InPlayPriority::NotYet
+        ));
         let taken = said();
         if cfg!(any(target_os = "linux", target_os = "android")) {
             assert!(
@@ -1024,10 +1048,7 @@ mod tests {
         } else if cfg!(target_os = "ios") {
             assert_eq!(taken, InPlayPriority::NormalPolicyLowest);
         } else {
-            assert!(
-                matches!(taken, InPlayPriority::LowestClass | InPlayPriority::Refused),
-                "{taken:?}"
-            );
+            assert_eq!(taken, InPlayPriority::LowestClass);
         }
         window.close();
     }

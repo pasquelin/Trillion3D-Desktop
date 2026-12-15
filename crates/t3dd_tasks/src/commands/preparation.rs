@@ -99,7 +99,11 @@ pub(crate) fn preparation_of(scheduler: &Scheduler) -> PreparationStatus {
         kind: read.kind.name().to_owned(),
         open_ms: read.opened_for.0 / t3dd_base::NS_PER_MS,
         tracks_playing: read.tracks_playing,
-        rule: read.rule.map(HelperSet::name).unwrap_or_default().to_owned(),
+        rule: read
+            .rule
+            .map(HelperSet::name)
+            .unwrap_or_default()
+            .to_owned(),
         width: u64::from(read.width),
         helpers_allowed: u64::from(read.helpers_allowed),
         memory_admits: (read.admitted_most != u32::MAX).then(|| u64::from(read.admitted_most)),

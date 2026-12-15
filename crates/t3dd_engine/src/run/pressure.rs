@@ -118,7 +118,10 @@ impl PressureOut {
     /// Keeps `window`, opened with a window of loading, and gives it the memory read now.
     pub(crate) fn open_preparation(&self, window: PreparationWindow) {
         self.give_memory(&window);
-        *self.preparation.lock().unwrap_or_else(PoisonError::into_inner) = Some(window);
+        *self
+            .preparation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(window);
     }
 
     /// Closes the window of preparation kept, with its window of loading.

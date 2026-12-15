@@ -1499,12 +1499,13 @@ mod class_tests {
             (Occupant::AttachedParticipant, 3),
             (Occupant::AttachedMain, 4),
             (Occupant::WaitedWorker, 5),
+            (Occupant::PreparationHelper, 6),
         ];
         for (occupant, byte) in occupants {
             assert_eq!(occupant.byte(), byte);
             assert_eq!(Occupant::from_u8(byte), occupant);
         }
-        assert_eq!(Occupant::from_u8(6), Occupant::Free);
+        assert_eq!(Occupant::from_u8(7), Occupant::Free);
     }
 
     #[test]

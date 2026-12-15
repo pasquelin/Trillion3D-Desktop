@@ -33,11 +33,11 @@ use super::{
 };
 use crate::atomics::Hardware;
 use crate::counters::Counter;
-use crate::preparation::{PreparationWindow, WindowKind};
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::job::{JobRunner, JobSpawner, JobStatus};
 use crate::lane::{Lane, LaneReading, LaneSpec};
 use crate::opener::TaskOpener;
+use crate::preparation::{PreparationWindow, WindowKind};
 use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf};
 use crate::sleep::{
     Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one_after_write,
@@ -1442,7 +1442,7 @@ impl Scheduler {
             }
             .min(crate::commands::PREPARATION_HELPERS_MOST) as usize
         };
-        let workers = families + 2 * helpers_per_set;
+        let workers = families + crate::preparation::HELPER_SETS * helpers_per_set;
         // The workers, the attached threads, then the places kept for the conductor's player and
         // the timekeeper.
         let places = workers

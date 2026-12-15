@@ -33,11 +33,11 @@ use t3dd_topology::{
 use crate::graph::{GraphConfig, MOST_GRAPHS, PanicPolicy};
 use crate::job::JobConfig;
 use crate::lane::LaneConfig;
-use crate::preparation::{GuardConfig, InPlayMode, PreparationConfig};
 use crate::participant::{
     Choice, Count, FrameHelpsBackground, ProbeValue, ReserveRule, SchedulerConfig, ThrottleConfig,
     WakePolicy, probe_age_rule_ms,
 };
+use crate::preparation::{GuardConfig, InPlayMode, PreparationConfig};
 use crate::sleep::{
     SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST, SPIN_CLOCK_READ_EVERY_MOST,
 };
@@ -2065,8 +2065,8 @@ pub struct TaskThreadsSettings {
 
 // ----- the window of preparation ---------------------------------------------------------
 
-/// Setting bound (`task.preparation.helpers`, `task.preparation.max_helpers`): the most helpers of
-/// preparation of a set.
+/// Setting bound (task.preparation.max_helpers): the most helpers of preparation of a set, the
+/// bound of `task.preparation.helpers` too.
 pub const PREPARATION_HELPERS_MOST: u32 = 4096;
 
 /// `P` on the facts (`ordonnanceur.md` amendment 72 point 4 (a)): the hardware threads permitted,
@@ -2085,7 +2085,7 @@ fn preparation_helpers_rule(view: &FactView<'_>) -> SettingValue {
     let hardware = hardware_threads_of_facts(view);
     let plan = plan_of_facts(view);
     let service = service_retained(view, || &plan);
-    let least = u32::from(hardware >= 2);
+    let least = crate::preparation::least_helpers(hardware);
     SettingValue::Unsigned(u64::from(
         hardware
             .saturating_sub(service)
@@ -2153,17 +2153,19 @@ impl InPlayClass {
     }
 }
 
-/// Setting default (`task.preparation.helper_stack_bytes`): 8 MiB, the stack of the main thread by
+/// Setting default (task.preparation.helper_stack_bytes): 8 MiB, the stack of the main thread by
 /// default under Linux and macOS.
 pub const PREPARATION_STACK_DECLARED: u64 = 8 * MIB;
-/// Setting default (`task.preparation.creation_bytes`): 2 GiB, what a thread of compilation may use
+/// Setting default (task.preparation.creation_bytes): 2 GiB, what a thread of compilation may use
 /// by the documentation of the studied engine (amendment 72 point 6 (a)).
 pub const CREATION_BYTES_DECLARED: u64 = 2 * GIB;
-/// Setting default (`task.preparation.creation_floor_bytes`): 256 MiB.
+/// Setting default (task.preparation.creation_floor_bytes): 256 MiB.
 pub const CREATION_FLOOR_DECLARED: u64 = 256 * MIB;
-/// Setting bound (`task.preparation.creation_bytes`, `creation_floor_bytes`): 16 MiB at least.
+/// Setting bound (task.preparation.creation_bytes): 16 MiB at least, the bound of
+/// `task.preparation.creation_floor_bytes` too.
 pub const CREATION_BYTES_LEAST: u64 = 16 * MIB;
-/// Setting bound (`task.preparation.creation_bytes`, `creation_floor_bytes`): 16 GiB at most.
+/// Setting bound (task.preparation.creation_bytes): 16 GiB at most, the bound of
+/// `task.preparation.creation_floor_bytes` too.
 pub const CREATION_BYTES_MOST: u64 = 16 * GIB;
 
 /// The settings of the domain `task.preparation`: the window of preparation, its helpers, the
@@ -2355,8 +2357,9 @@ pub(crate) fn in_play_class_valid(
 
 /// The set `task.preparation`: the class of play not above that of the screen of loading.
 fn preparation_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let loading = PreparationClass::from_value(&set.read(TaskPreparationSettings::HELPER_CLASS.field))
-        .unwrap_or_default();
+    let loading =
+        PreparationClass::from_value(&set.read(TaskPreparationSettings::HELPER_CLASS.field))
+            .unwrap_or_default();
     let in_play = InPlayClass::from_value(&set.read(TaskPreparationSettings::IN_PLAY_CLASS.field))
         .unwrap_or_default();
     in_play_class_valid(loading.class(), in_play.class())

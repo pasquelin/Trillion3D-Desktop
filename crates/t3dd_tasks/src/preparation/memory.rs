@@ -114,8 +114,7 @@ impl MemoryBound {
             .store(config.creation_bytes, Ordering::Relaxed);
         self.floor_bytes
             .store(config.creation_floor_bytes, Ordering::Relaxed);
-        self.window
-            .store(config.measure_window, Ordering::Relaxed);
+        self.window.store(config.measure_window, Ordering::Relaxed);
         self.margin
             .store(config.measure_margin_permille, Ordering::Relaxed);
         self.sample_ns
@@ -138,11 +137,12 @@ impl MemoryBound {
 
     /// The pressure the facade gave last; `normal` before it gave any.
     pub(super) fn pressure(&self) -> MemoryPressure {
-        match self.pressure.load(Ordering::Relaxed) {
-            0 => MemoryPressure::Normal,
-            1 => MemoryPressure::Warning,
-            _ => MemoryPressure::Critical,
-        }
+        // A word past the last reads as the most pressing.
+        let word = usize::from(self.pressure.load(Ordering::Relaxed));
+        PRESSURES
+            .get(word)
+            .copied()
+            .unwrap_or(MemoryPressure::Critical)
     }
 
     /// The estimate of one creation now.
@@ -152,7 +152,8 @@ impl MemoryBound {
 
     /// Its source.
     pub(crate) fn source(&self) -> EstimateSource {
-        EstimateSource::from_byte(self.source.load(Ordering::Acquire)).unwrap_or(EstimateSource::Default)
+        EstimateSource::from_byte(self.source.load(Ordering::Acquire))
+            .unwrap_or(EstimateSource::Default)
     }
 
     /// `M` (amendment 72 point 6 (c)): the creations the margin `allowed × share / 1000 −
@@ -166,21 +167,29 @@ impl MemoryBound {
             return 1;
         }
         let allowed = self.allowed.load(Ordering::Relaxed);
-        let budget = u64::try_from(u128::from(allowed) * u128::from(share_permille) / u128::from(PERMILLE))
-            .unwrap_or(u64::MAX);
+        let budget =
+            u64::try_from(u128::from(allowed) * u128::from(share_permille) / u128::from(PERMILLE))
+                .unwrap_or(u64::MAX);
         let margin = budget.saturating_sub(self.resident.load(Ordering::Relaxed));
         let estimate = self.estimate().max(1);
         t3dd_base::noise::saturated_u32_of(margin / estimate).max(1)
     }
 }
 
-/// The rank of a pressure in its word.
+/// Fixed (structure): every pressure, in the order of their words.
+const PRESSURES: &[MemoryPressure] = &[
+    MemoryPressure::Normal,
+    MemoryPressure::Warning,
+    MemoryPressure::Critical,
+];
+
+/// The word of a pressure: its place in `PRESSURES`.
 fn rank_of(pressure: MemoryPressure) -> u8 {
-    match pressure {
-        MemoryPressure::Normal => 0,
-        MemoryPressure::Warning => 1,
-        MemoryPressure::Critical => 2,
-    }
+    let at = PRESSURES
+        .iter()
+        .position(|each| *each == pressure)
+        .unwrap_or(PRESSURES.len() - 1);
+    u8::try_from(at).unwrap_or(u8::MAX)
 }
 
 /// The task of the timer of the samples.
@@ -315,11 +324,9 @@ fn p95_of(values: &mut [u64]) -> u64 {
     let Some(last) = values.len().checked_sub(1) else {
         return 0;
     };
-    let at = usize::try_from(
-        u64::try_from(last).unwrap_or(u64::MAX) * P95_PERMILLE / PERMILLE,
-    )
-    .unwrap_or(last)
-    .min(last);
+    let at = usize::try_from(u64::try_from(last).unwrap_or(u64::MAX) * P95_PERMILLE / PERMILLE)
+        .unwrap_or(last)
+        .min(last);
     *values.select_nth_unstable(at).1
 }
 
@@ -330,8 +337,9 @@ pub(super) const P95_PERMILLE: u64 = 950;
 /// default — the measure only lowers the bound (amendment 72 point 6 (b)).
 fn lower_the_estimate(bound: &MemoryBound, p95: u64) {
     let margin = u64::from(bound.margin.load(Ordering::Relaxed));
-    let with_margin = u64::try_from(u128::from(p95) * u128::from(PERMILLE + margin) / u128::from(PERMILLE))
-        .unwrap_or(u64::MAX);
+    let with_margin =
+        u64::try_from(u128::from(p95) * u128::from(PERMILLE + margin) / u128::from(PERMILLE))
+            .unwrap_or(u64::MAX);
     let floor = bound.floor_bytes.load(Ordering::Relaxed);
     let default = bound.default_bytes.load(Ordering::Relaxed);
     let estimate = with_margin.max(floor).min(default);
@@ -384,11 +392,7 @@ const RESET_PEAK: &[u8] = b"5";
 fn status_field(name: &str) -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = text.lines().find(|line| line.starts_with(name))?;
-    let kib: u64 = line[name.len()..]
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
+    let kib: u64 = line[name.len()..].split_whitespace().next()?.parse().ok()?;
     Some(kib * STATUS_UNIT_BYTES)
 }
 

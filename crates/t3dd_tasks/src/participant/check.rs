@@ -19,12 +19,11 @@ use super::{
 use crate::commands::{
     GraphTableSettings, TaskDedicatedStackSettings, TaskFixedTaskSlotsSettings,
     TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPerfHintSettings,
-    TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings, TaskSettings,
-    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskThreadsSettings,
-    TaskPreparationSettings, TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings,
-    calibration_runs_valid,
-    factors_valid, frame_workers_valid, interrupt_valid, local_queue_valid, reread_interval_valid,
-    wake_fill_valid,
+    TaskPortsSettings, TaskPreparationSettings, TaskPrimingSettings, TaskRuleSettings,
+    TaskServiceSettings, TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings,
+    TaskStackSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
+    TaskTopologySettings, calibration_runs_valid, factors_valid, frame_workers_valid,
+    interrupt_valid, local_queue_valid, reread_interval_valid, wake_fill_valid,
 };
 use crate::graph::GraphConfig;
 use crate::job::JobConfig;
@@ -798,19 +797,31 @@ fn check_preparation(config: &SchedulerConfig) -> Result<(), TaskError> {
     type P = TaskPreparationSettings;
     let preparation = &config.preparation;
     count(P::HELPERS, preparation.helpers, P::HELPERS_RANGE)?;
-    count(P::MAX_HELPERS, preparation.max_helpers, P::MAX_HELPERS_RANGE)?;
+    count(
+        P::MAX_HELPERS,
+        preparation.max_helpers,
+        P::MAX_HELPERS_RANGE,
+    )?;
     within(
         P::HELPER_STACK_BYTES,
         u64::try_from(preparation.helper_stack_bytes).unwrap_or(u64::MAX),
         P::HELPER_STACK_BYTES_RANGE,
     )?;
-    within(P::CREATION_BYTES, preparation.creation_bytes, P::CREATION_BYTES_RANGE)?;
+    within(
+        P::CREATION_BYTES,
+        preparation.creation_bytes,
+        P::CREATION_BYTES_RANGE,
+    )?;
     within(
         P::CREATION_FLOOR_BYTES,
         preparation.creation_floor_bytes,
         P::CREATION_FLOOR_BYTES_RANGE,
     )?;
-    within(P::MEASURE_WINDOW, preparation.measure_window, P::MEASURE_WINDOW_RANGE)?;
+    within(
+        P::MEASURE_WINDOW,
+        preparation.measure_window,
+        P::MEASURE_WINDOW_RANGE,
+    )?;
     within(
         P::MEASURE_MARGIN_PERMILLE,
         preparation.measure_margin_permille,

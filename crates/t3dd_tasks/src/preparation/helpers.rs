@@ -20,9 +20,7 @@ use t3dd_alloc::WorkerArena;
 
 use super::{HelperSet, Taker};
 use crate::atomics::Hardware;
-use crate::participant::{
-    Occupant, ParticipantIndex, Shared, put_cell, unpark_participant,
-};
+use crate::participant::{Occupant, ParticipantIndex, Shared, put_cell, unpark_participant};
 use crate::queue::{Band, Shelf};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
@@ -302,7 +300,9 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
         }
         asleep.store(false, Ordering::SeqCst);
     }
-    shared.graphs.at_rest(shared, place, &mut stage.graphs, true);
+    shared
+        .graphs
+        .at_rest(shared, place, &mut stage.graphs, true);
     drop(arena);
     held.alive.fetch_sub(1, Ordering::AcqRel);
     crate::participant::leave(shared, place, start.thread_place, &mut life);

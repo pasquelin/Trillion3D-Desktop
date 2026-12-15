@@ -9,7 +9,6 @@
 mod bound;
 mod held;
 mod l4_common;
-mod l4_holds;
 mod poll;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,7 +16,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use l4_common::{one_level, until, within};
-use l4_holds::hold;
 use t3dd_alloc::MemoryPressure;
 use t3dd_base::test_support::Lift;
 use t3dd_command::{JobPriority, JobStep};
@@ -87,6 +85,21 @@ impl Notes {
     }
 }
 
+/// Posts a task of `band` that holds its worker until `release`, and waits until it runs.
+fn hold(
+    scheduler: &Scheduler,
+    band: Band,
+    release: &Arc<AtomicBool>,
+) -> Result<t3dd_tasks::TaskHandle, TaskError> {
+    held::hold_with(
+        scheduler,
+        band,
+        t3dd_tasks::TaskTraits::default(),
+        release,
+        |done| until(done),
+    )
+}
+
 /// The traits of a step of preparation: indivisible, not blocking, marked.
 fn preparation() -> JobTraits {
     JobTraits {
@@ -99,7 +112,10 @@ fn preparation() -> JobTraits {
 
 /// A scheduler of `frame` workers of frame and `service` of service on a machine of `cores`.
 fn started(frame: u32, service: u32, cores: u16) -> Result<Scheduler, TaskError> {
-    Scheduler::start(&SchedulerConfig::for_tests(frame, service), &one_level(cores))
+    Scheduler::start(
+        &SchedulerConfig::for_tests(frame, service),
+        &one_level(cores),
+    )
 }
 
 /// The helpers listed of `set`.
@@ -140,7 +156,11 @@ fn helpers_take_only_preparation_steps_in_a_window() {
             "a step of preparation ran outside the helpers while the service was held: {:?}",
             marked.threads()
         );
-        assert_eq!(plain.ran(), 0, "a helper took an indivisible step not marked");
+        assert_eq!(
+            plain.ran(),
+            0,
+            "a helper took an indivisible step not marked"
+        );
         drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         assert!(until(
@@ -179,7 +199,12 @@ fn helpers_never_take_a_frame_node_nor_a_blocking_step() {
         assert!(until(
             || spawner.job_state(handle) == SteppedJobState::Finished
         ));
-        assert!(blocking.threads().iter().all(|name| !name.starts_with(HELPER)));
+        assert!(
+            blocking
+                .threads()
+                .iter()
+                .all(|name| !name.starts_with(HELPER))
+        );
         window.close();
         Ok::<(), TaskError>(())
     })
@@ -197,7 +222,9 @@ fn helpers_are_listed_and_not_counted_as_dedicated_threads() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         // `P − s`: three helpers on four cores with one worker of service.
-        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen).len() == 3));
+        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
+            .len()
+            == 3));
         let listed = helpers_of(&scheduler, HelperSet::LoadingScreen);
         assert!(listed.iter().all(|record| record.name.starts_with(HELPER)));
         assert!(
@@ -231,7 +258,11 @@ fn helpers_sleep_outside_windows() {
             "a helper took a step out of a window: {:?}",
             notes.threads()
         );
-        assert_eq!(scheduler.preparation_width(), 1, "`s` alone out of a window");
+        assert_eq!(
+            scheduler.preparation_width(),
+            1,
+            "`s` alone out of a window"
+        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -247,7 +278,11 @@ fn last_window_value_closes_the_window() {
         let second = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         assert_eq!(scheduler.preparation_width(), 4, "`s + H`: 1 + 3");
         first.close();
-        assert_eq!(scheduler.preparation_width(), 4, "a value left keeps it open");
+        assert_eq!(
+            scheduler.preparation_width(),
+            4,
+            "a value left keeps it open"
+        );
         drop(second);
         assert_eq!(scheduler.preparation_width(), 1, "the last value closed it");
         Ok::<(), TaskError>(())
@@ -301,7 +336,9 @@ fn free_threads_takes_only_free_threads_at_the_lowest() {
         let window = scheduler.open_preparation_window(WindowKind::InPlay);
         // `P − (f + s + occ)`: 6 − 3.
         assert_eq!(scheduler.preparation_width(), 1 + 3);
-        assert!(until(|| helpers_of(&scheduler, HelperSet::InPlay).len() == 3));
+        assert!(until(
+            || helpers_of(&scheduler, HelperSet::InPlay).len() == 3
+        ));
         let in_play = helpers_of(&scheduler, HelperSet::InPlay);
         assert!(
             in_play
@@ -413,10 +450,7 @@ fn frame_workers_never_take_indivisible_steps_in_a_window() {
         }
         assert!(until(|| notes.ran() == 16));
         assert!(
-            notes
-                .threads()
-                .iter()
-                .all(|name| !name.contains("-frame-")),
+            notes.threads().iter().all(|name| !name.contains("-frame-")),
             "{:?}",
             notes.threads()
         );

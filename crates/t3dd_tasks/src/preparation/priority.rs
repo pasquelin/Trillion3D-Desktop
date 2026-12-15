@@ -101,7 +101,9 @@ pub(super) fn pose(shared: &Shared, set: HelperSet, thread_place: usize) {
     let state = &shared.preparation;
     match set {
         HelperSet::LoadingScreen => {
-            let service = shared.tunables.class_of(crate::participant::Family::Service);
+            let service = shared
+                .tunables
+                .class_of(crate::participant::Family::Service);
             let _posed = take_class_said(shared, thread_place, state.helper_class(service));
         }
         HelperSet::InPlay => {
@@ -116,9 +118,10 @@ pub(super) fn pose(shared: &Shared, set: HelperSet, thread_place: usize) {
                 }
                 None => lowest(shared, thread_place),
             };
-            state.in_play_priority.store(taken.byte(), Ordering::Release);
-            if taken != InPlayPriority::Class
-                && state.tunables.cgroup_idle.load(Ordering::Relaxed)
+            state
+                .in_play_priority
+                .store(taken.byte(), Ordering::Release);
+            if taken != InPlayPriority::Class && state.tunables.cgroup_idle.load(Ordering::Relaxed)
             {
                 let joined = cgroup::join();
                 state.cgroup.store(joined.byte(), Ordering::Release);
@@ -130,7 +133,11 @@ pub(super) fn pose(shared: &Shared, set: HelperSet, thread_place: usize) {
 /// The lowest priority by the way of the classes: `idle`.
 fn lowest_class(shared: &Shared, thread_place: usize, taken: InPlayPriority) -> InPlayPriority {
     let (_, refused) = take_class_said(shared, thread_place, ThreadClass::Idle);
-    if refused { InPlayPriority::Refused } else { taken }
+    if refused {
+        InPlayPriority::Refused
+    } else {
+        taken
+    }
 }
 
 /// Writes the record of a thread whose priority was posed out of the way of the classes.

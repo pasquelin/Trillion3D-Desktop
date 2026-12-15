@@ -109,15 +109,13 @@ impl Guard {
 
     pub(super) fn configure(&self, config: &GuardConfig) {
         self.slack_ns.store(config.slack.0, Ordering::Relaxed);
-        self.blame
-            .store(config.blame_permille, Ordering::Relaxed);
+        self.blame.store(config.blame_permille, Ordering::Relaxed);
         self.memory_ns.store(config.memory.0, Ordering::Relaxed);
         self.fail_factor
             .store(config.fail_factor_permille, Ordering::Relaxed);
         self.climb_images
             .store(config.climb_images.max(1), Ordering::Relaxed);
-        self.climb
-            .store(config.climb_permille, Ordering::Relaxed);
+        self.climb.store(config.climb_permille, Ordering::Relaxed);
         let baseline = config.baseline_images.max(1);
         if self.baseline.swap(baseline, Ordering::AcqRel) != baseline
             && let Ok(mut inner) = self.inner.try_borrow_mut()
@@ -153,7 +151,13 @@ impl Guard {
             status.output_trend_us = inner.trends[GuardStage::Output.index()]
                 .as_ref()
                 .filter(|trend| trend.filled > 0)
-                .map(|trend| trend.samples[..trend.filled].iter().copied().max().unwrap_or(0));
+                .map(|trend| {
+                    trend.samples[..trend.filled]
+                        .iter()
+                        .copied()
+                        .max()
+                        .unwrap_or(0)
+                });
         }
         status
     }
@@ -163,6 +167,9 @@ impl Guard {
 fn micros(duration: NanoDuration) -> u32 {
     t3dd_base::noise::saturated_u32_of(duration.0 / NS_PER_US)
 }
+
+/// Fixed (math): the climb between `H_safe` and `H_fail − 1` goes by halves of the gap.
+const HALVES: u32 = 2;
 
 /// What one report gives the guard.
 #[derive(Clone, Copy, Debug)]
@@ -244,10 +251,9 @@ fn judge(guard: &Guard, report: Report) -> bool {
             let factor = u64::from(guard.fail_factor.load(Ordering::Relaxed));
             inner.fail = Some(match inner.fail {
                 // A failure repeated at the level that failed or above lowers it.
-                Some(fail) if held >= fail => t3dd_base::noise::saturated_u32_of(
-                    u64::from(fail) * factor / PERMILLE,
-                )
-                .max(1),
+                Some(fail) if held >= fail => {
+                    t3dd_base::noise::saturated_u32_of(u64::from(fail) * factor / PERMILLE).max(1)
+                }
                 _ => held,
             });
             let below = inner.fail.map_or(0, |fail| fail.saturating_sub(1));
@@ -265,9 +271,7 @@ fn judge(guard: &Guard, report: Report) -> bool {
         return false;
     }
     inner.calm = inner.calm.saturating_add(1);
-    let since_blame = inner
-        .last_blame
-        .map(|at| report.now.saturating_since(at));
+    let since_blame = inner.last_blame.map(|at| report.now.saturating_since(at));
     if inner.fail.is_some() && since_blame.is_some_and(|since| since >= memory) {
         // `H_fail` returns towards the ceiling after `guard_memory_ms` without a blame.
         inner.fail = None;
@@ -293,7 +297,7 @@ fn judge(guard: &Guard, report: Report) -> bool {
         // Converged at `H_safe`: above it only after `guard_memory_ms` of calm.
         Some(_) if converged => held,
         // Between `H_safe` and `H_fail − 1`: by halves, at least one thread.
-        Some(_) => held + (limit.saturating_sub(held) / 2).max(1),
+        Some(_) => held + (limit.saturating_sub(held) / HALVES).max(1),
     };
     let target = target.min(limit);
     if target == held {
@@ -314,8 +318,9 @@ fn trend_p95(inner: &mut Inner, stage: GuardStage) -> Option<u32> {
     scratch.clear();
     scratch.extend_from_slice(&trend.samples[..trend.filled]);
     let last = scratch.len() - 1;
-    let at = usize::try_from(u64::try_from(last).unwrap_or(0) * super::memory::P95_PERMILLE / PERMILLE)
-        .unwrap_or(last);
+    let at =
+        usize::try_from(u64::try_from(last).unwrap_or(0) * super::memory::P95_PERMILLE / PERMILLE)
+            .unwrap_or(last);
     Some(*scratch.select_nth_unstable(at.min(last)).1)
 }
 
@@ -382,7 +387,11 @@ mod tests {
         faulty.configure(&config());
         // The gap of the presentations: one period and a little more, late each time.
         calm(&faulty, images, 17, 0);
-        assert_eq!(faulty.allows(), 0, "the gap of the presentations never lets it climb");
+        assert_eq!(
+            faulty.allows(),
+            0,
+            "the gap of the presentations never lets it climb"
+        );
     }
 
     /// Each stage is read against its own period: a step of 10 ms in a track of 16 ms is calm,
