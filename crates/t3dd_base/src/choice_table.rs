@@ -21,15 +21,16 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// words of an event, a board). The widths come after `read`, in any order (`read byte word
 /// wide`). What is stored of a choice is its rank,
 /// written by `rank` (or `byte`, `word`, `wide_word`) and read back by `from_rank` (or
-/// `from_byte`, `from_word`, `from_wide_word`): one numbering, never the number of a variant on one side and its place in a
-/// table on the other. `pub(crate)` before the type keeps the table inside its crate, for a type
+/// `from_byte`, `from_word`, `from_wide_word`): one numbering, never the number of a variant on
+/// one side and its place in a table on the other. `pub(crate)` before the type keeps the table inside its crate, for a type
 /// nothing outside it reads by its rank; with `read word pub` after its variants, all but
 /// `from_word`, public, for a choice another crate reads from a word without ever naming it by
 /// its rank. `#[derive(SettingChoice)]` gives a choice of
 /// a crate that sees the settings the same table when it is asked for it, by
 /// `#[setting_choice(table)]` or `#[setting_choice(table, read)]`, with its byte by the word
-/// `byte`, kept inside its crate by the word `crate` (`#[setting_choice(table, read, byte,
-/// crate)]`).
+/// `byte` and its word of 64 bits by the word `wide` (`wide_word`, and `from_wide_word` with
+/// `read`), kept inside its crate by the word `crate` (`#[setting_choice(table, read, byte, wide,
+/// crate)]`): the derivation has this macro write the table.
 ///
 /// For a choice whose texts another crate gives (the reflection of a choice of a crate that does
 /// not see it), the enumeration itself is written inside the macro, followed by `read docs` (or
