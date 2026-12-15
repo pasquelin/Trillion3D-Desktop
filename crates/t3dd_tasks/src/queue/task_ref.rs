@@ -116,7 +116,7 @@ impl TaskRef {
     #[inline]
     pub(crate) fn pool_slot(self) -> Option<u32> {
         if self.0 >> HALF_WORD == 0 {
-            u32::try_from(self.0 & u64::from(u32::MAX)).ok()
+            Some(t3dd_base::low_half(self.0))
         } else {
             None
         }
@@ -209,8 +209,7 @@ impl TaskRef {
             FORM_CHILD => Some(GraphWork::Child {
                 slot,
                 node,
-                // Masked to the low half first: the cast keeps every bit.
-                pooled: (self.0 & u64::from(u32::MAX)) as u32,
+                pooled: t3dd_base::low_half(self.0),
             }),
             _ => None,
         }

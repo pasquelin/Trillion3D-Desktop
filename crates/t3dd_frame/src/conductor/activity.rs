@@ -120,7 +120,7 @@ const PLACE_LEAVING: u64 = PLACE_HELD << 1;
 /// The generation of the word of a place: its low half.
 #[inline]
 pub(crate) fn place_generation(word: u64) -> u32 {
-    u32::try_from(word & (PLACE_HELD - 1)).unwrap_or(u32::MAX)
+    t3dd_base::low_half(word)
 }
 
 /// Whether the word of a place says the stage of `generation` holds it.

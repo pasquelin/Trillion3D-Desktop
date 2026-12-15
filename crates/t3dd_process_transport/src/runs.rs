@@ -277,8 +277,7 @@ impl Table {
     /// A place reserved for a launch, its handle: refused past `max_in_flight`.
     fn reserve(&mut self, max_in_flight: u32) -> Result<ToolRunId, ToolRunRefused> {
         // Every place out of the free list is reserved or held by a launch.
-        let in_flight =
-            u32::try_from(self.places.len().saturating_sub(self.free.len())).unwrap_or(u32::MAX);
+        let in_flight = t3dd_base::saturated_u32(self.places.len().saturating_sub(self.free.len()));
         if in_flight >= max_in_flight {
             return Err(ToolRunRefused::Busy { in_flight });
         }
@@ -344,7 +343,7 @@ impl Table {
             .filter_map(|(index, place)| match &mut place.state {
                 PlaceState::Live(live) => Some((
                     ToolRunId::from_raw(RawHandle::new(
-                        u32::try_from(index).unwrap_or(u32::MAX),
+                        t3dd_base::saturated_u32(index),
                         place.generation,
                     )),
                     live,

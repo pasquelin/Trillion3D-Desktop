@@ -14,6 +14,8 @@
 //! The words of the key and of the counter are taken from the lowest up: word `i` of the
 //! counter is bits `32·i` to `32·i + 31`; word 0 of the key is its low half.
 
+use t3dd_base::{high_half, low_half, word_of_halves};
+
 /// Fixed (standard): the four 32-bit words of a block of Philox 4×32, its counter and its
 /// output.
 pub const BLOCK_WORDS: usize = 4;
@@ -37,18 +39,6 @@ const F32_UNIT: f32 = 1.0 / 16_777_216.0;
 /// Fixed (math): the scale of the 53 bits of an `f64` in [0, 1): 2⁻⁵³.
 const F64_UNIT: f64 = 1.0 / 9_007_199_254_740_992.0;
 
-/// The low 32 bits of `v`, the high ones dropped on purpose.
-#[inline(always)]
-const fn low_word(v: u64) -> u32 {
-    v as u32
-}
-
-/// The high 32 bits of `v`.
-#[inline(always)]
-const fn high_word(v: u64) -> u32 {
-    (v >> 32) as u32
-}
-
 /// The low 64 bits of `v`, the high ones dropped on purpose.
 #[inline(always)]
 const fn low_word_64(v: u128) -> u64 {
@@ -58,13 +48,13 @@ const fn low_word_64(v: u128) -> u64 {
 /// Word `i` of a 128-bit counter, from the lowest up.
 #[inline(always)]
 const fn counter_word(counter: u128, i: u32) -> u32 {
-    low_word(low_word_64(counter >> (u32::BITS * i)))
+    low_half(low_word_64(counter >> (u32::BITS * i)))
 }
 
 /// The first two words of a block as one 64-bit value: word 0 low, word 1 high.
 #[inline(always)]
 fn first_two(words: [u32; BLOCK_WORDS]) -> u64 {
-    u64::from(words[0]) | (u64::from(words[1]) << 32)
+    word_of_halves(words[0], words[1])
 }
 
 /// Four 32-bit words drawn for `key` and `counter`: Philox 4×32, ten rounds.
@@ -78,7 +68,7 @@ pub fn block(key: u64, counter: u128) -> [u32; BLOCK_WORDS] {
     for (i, word) in (0..).zip(&mut c) {
         *word = counter_word(counter, i);
     }
-    let mut k = [low_word(key), high_word(key)];
+    let mut k = [low_half(key), high_half(key)];
     for round in 0..ROUNDS {
         if round > 0 {
             k = [k[0].wrapping_add(KEY_STEP_0), k[1].wrapping_add(KEY_STEP_1)];
@@ -86,10 +76,10 @@ pub fn block(key: u64, counter: u128) -> [u32; BLOCK_WORDS] {
         let p0 = u64::from(MULTIPLIER_0) * u64::from(c[0]);
         let p1 = u64::from(MULTIPLIER_1) * u64::from(c[2]);
         c = [
-            high_word(p1) ^ c[1] ^ k[0],
-            low_word(p1),
-            high_word(p0) ^ c[3] ^ k[1],
-            low_word(p0),
+            high_half(p1) ^ c[1] ^ k[0],
+            low_half(p1),
+            high_half(p0) ^ c[3] ^ k[1],
+            low_half(p0),
         ];
     }
     c

@@ -188,7 +188,7 @@ impl SettingChangedEvent {
         };
         let byte = |shift: u32| u8::try_from((head >> shift) & BYTE).unwrap_or_default();
         Some(Self {
-            key: SettingKey(u32::try_from(head & u64::from(u32::MAX)).ok()?),
+            key: SettingKey(t3dd_base::low_half(head)),
             target: EventTarget::of_word(target),
             cause: Cause::from_byte(byte(CAUSE_SHIFT))?,
             source: Source::from_byte(byte(SOURCE_SHIFT))?,

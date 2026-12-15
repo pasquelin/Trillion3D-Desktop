@@ -689,7 +689,7 @@ impl SchedulerControl {
         if applied != before {
             shared.signals.raise(
                 crate::diagnostics::Signal::WorkersChanged,
-                crate::diagnostics::pair_word(applied.frame, applied.service),
+                t3dd_base::word_of_pair([applied.frame, applied.service]),
             );
         }
         if topology_changed {
@@ -1179,14 +1179,13 @@ pub(crate) fn worker_ready(shared: &Shared, family: Family) {
     }
 }
 
-/// The two halves of the roles of the calibration: the pinger in the high half of the word.
-const ROLE_SHIFT: u32 = crate::queue::HALF_WORD;
-
 /// The pinger and the ponger of the calibration, while one is asked.
 fn calibration_pair(shared: &Shared) -> Option<(usize, usize)> {
-    let roles = shared.calibration_roles.load(Ordering::Acquire);
-    let pinger = usize::try_from((roles >> ROLE_SHIFT).checked_sub(1)?).ok()?;
-    let ponger = usize::try_from((roles & u64::from(u32::MAX)).checked_sub(1)?).ok()?;
+    // The pinger in the high half of the word, the ponger in the low, each plus one: 0, none.
+    let [pinger, ponger] =
+        t3dd_base::pair_of_word(shared.calibration_roles.load(Ordering::Acquire));
+    let pinger = usize::try_from(pinger.checked_sub(1)?).ok()?;
+    let ponger = usize::try_from(ponger.checked_sub(1)?).ok()?;
     Some((pinger, ponger))
 }
 
@@ -1723,7 +1722,10 @@ impl Scheduler {
         if let [pinger, ponger, ..] = frame[..]
             && calibrating
         {
-            let roles = ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1);
+            let roles = t3dd_base::word_of_pair([
+                t3dd_base::saturated_u32(pinger + 1),
+                t3dd_base::saturated_u32(ponger + 1),
+            ]);
             shared.calibration_roles.store(roles, Ordering::Release);
         }
         shared.gate_open.store(true, Ordering::Release);

@@ -375,14 +375,6 @@ mod set {
         )
     }
 
-    /// The handle a word of 64 bits names: its index in the low half, its generation in the high
-    /// half; `None` for a generation of zero, which no handle has.
-    fn handle_of_word(bits: u64) -> Option<RawHandle> {
-        let half = |word: u64| u32::try_from(word & u64::from(u32::MAX)).ok();
-        let generation = core::num::NonZeroU32::new(half(bits >> u32::BITS)?)?;
-        Some(RawHandle::new(half(bits)?, generation))
-    }
-
     /// Read the history of the journal: records formatted, their numbers, the gaps.
     ///
     /// Reads after `after`, or from the mark of reading; keeps the level, the channel, the
@@ -409,7 +401,7 @@ mod set {
         let subject = match (args.subject, args.tick) {
             (Some(_), Some(_)) => return Err(invalid("a subject or a step, not both")),
             (Some(bits), None) => Some(SubjectFilter::Handle(
-                handle_of_word(bits)
+                RawHandle::from_word(bits)
                     .ok_or_else(|| invalid("a handle has a generation above zero"))?,
             )),
             (None, Some(tick)) => Some(SubjectFilter::Tick(TickIndex(tick))),

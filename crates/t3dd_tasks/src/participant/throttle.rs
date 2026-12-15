@@ -241,7 +241,7 @@ fn tagged(epoch: u64, count: u32) -> u64 {
 #[inline]
 fn count_of(word: u64, epoch: u64) -> u32 {
     if (word ^ (epoch << 32)) >> 32 == 0 {
-        t3dd_base::saturated_u32_of(word & u64::from(u32::MAX))
+        t3dd_base::low_half(word)
     } else {
         0
     }

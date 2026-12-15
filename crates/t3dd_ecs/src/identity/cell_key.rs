@@ -279,7 +279,7 @@ impl CellKey128 {
     pub fn folded(self) -> u64 {
         let block: [u32; draw::BLOCK_WORDS] = draw::block(FOLD_KEY, self.0);
         let [low, high, ..] = block;
-        u64::from(low) | (u64::from(high) << 32)
+        t3dd_base::word_of_halves(low, high)
     }
 }
 

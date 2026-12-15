@@ -321,7 +321,7 @@ mod tests {
         let mut zmij_buffer = zmij::Buffer::new();
         for _ in 0..200_000 {
             let bits = draws.number();
-            let single = f32::from_bits(u32::try_from(bits >> 32).unwrap_or_default());
+            let single = f32::from_bits(t3dd_base::high_half(bits));
             if single.is_finite() {
                 let by_ryu = shaped(ryu_buffer.format_finite(single));
                 let by_zmij = shaped(zmij_buffer.format_finite(single));

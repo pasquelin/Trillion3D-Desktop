@@ -2610,7 +2610,7 @@ pub(super) mod tests {
             .signals
             .read(crate::diagnostics::Signal::WorkerPanicked);
         assert_eq!(told, 1, "the topic has the panic to tell");
-        let (at, kind) = crate::diagnostics::word_pair(word);
+        let [at, kind] = t3dd_base::pair_of_word(word);
         assert_eq!(usize::try_from(at).ok(), Some(place));
         let (_, origin) = crate::diagnostics::panic_kind_parts(kind);
         assert_eq!(origin, 0, "the origin: the application");
