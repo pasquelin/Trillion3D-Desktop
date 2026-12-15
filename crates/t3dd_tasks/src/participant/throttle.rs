@@ -231,16 +231,22 @@ pub(crate) fn epoch_to_close<A: Atomics>(
     epoch_running::<A>(running_epoch).filter(|_| !start_reads.load(Ordering::Acquire))
 }
 
-/// The count of a measure, with its number in the high half.
+/// The count of a measure, with its number in the high half (its low 32 bits).
 #[inline]
 fn tagged(epoch: u64, count: u32) -> u64 {
-    (epoch << 32) | u64::from(count)
+    t3dd_base::word_of_halves(count, t3dd_base::low_half(epoch))
+}
+
+/// Whether `word` holds a count of the measure `epoch`: its high half is the epoch's low 32 bits.
+#[inline]
+fn is_of(word: u64, epoch: u64) -> bool {
+    t3dd_base::high_half(word) == t3dd_base::low_half(epoch)
 }
 
 /// The count of `word` for the measure `epoch`: 0 when the word belongs to another.
 #[inline]
 fn count_of(word: u64, epoch: u64) -> u32 {
-    if (word ^ (epoch << 32)) >> 32 == 0 {
+    if is_of(word, epoch) {
         t3dd_base::low_half(word)
     } else {
         0
@@ -251,7 +257,7 @@ fn count_of(word: u64, epoch: u64) -> u32 {
 /// measure's: the count before, or `None` for a measure gone.
 fn add_to(word: &AtomicU64, epoch: u64) -> Option<u32> {
     word.try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
-        ((now ^ (epoch << 32)) >> 32 == 0).then_some(now + 1)
+        is_of(now, epoch).then_some(now + 1)
     })
     .ok()
     .map(|before| count_of(before, epoch))

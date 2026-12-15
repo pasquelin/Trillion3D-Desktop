@@ -115,7 +115,7 @@ impl TaskRef {
     /// The slot of the reserve, when the task is one of the reserve (never a token).
     #[inline]
     pub(crate) fn pool_slot(self) -> Option<u32> {
-        if self.0 >> HALF_WORD == 0 {
+        if t3dd_base::high_half(self.0) == 0 {
             Some(t3dd_base::low_half(self.0))
         } else {
             None
