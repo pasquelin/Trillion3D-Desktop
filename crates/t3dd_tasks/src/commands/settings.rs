@@ -2117,7 +2117,7 @@ pub enum PreparationClass {
 
 impl PreparationClass {
     /// The class asked; `None`: the class of the workers of service.
-    pub fn class(self) -> Option<ThreadClass> {
+    pub(crate) fn class(self) -> Option<ThreadClass> {
         match self {
             Self::Service => None,
             Self::Economy => Some(ThreadClass::Economy),
@@ -2144,7 +2144,7 @@ pub enum InPlayClass {
 
 impl InPlayClass {
     /// The class asked; `None`: the lowest of the system.
-    pub fn class(self) -> Option<ThreadClass> {
+    pub(crate) fn class(self) -> Option<ThreadClass> {
         match self {
             Self::Lowest => None,
             Self::Idle => Some(ThreadClass::Idle),

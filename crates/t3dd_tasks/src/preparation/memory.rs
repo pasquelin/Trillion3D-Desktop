@@ -299,18 +299,16 @@ pub(crate) fn sample(shared: &Shared) {
             if room == 0 {
                 return;
             }
+            let held = &mut *measure;
             for _ in 0..ended.min(u64::try_from(room).unwrap_or(u64::MAX)) {
-                let at = measure.next;
-                measure.samples[at] = per;
-                measure.next = (at + 1) % room;
-                measure.filled = (measure.filled + 1).min(room);
+                push_sliding(&mut held.samples, &mut held.next, &mut held.filled, per);
             }
-            if measure.filled == room {
-                let held = &mut *measure;
+            if held.filled == room {
                 held.scratch.clear();
                 held.scratch.extend_from_slice(&held.samples);
-                let p95 = p95_of(&mut held.scratch);
-                lower_the_estimate(bound, p95);
+                if let Some(p95) = p95_of(&mut held.scratch) {
+                    lower_the_estimate(bound, p95);
+                }
                 drop(measure);
                 // `M` read again on the new estimate.
                 super::refresh(shared);
@@ -319,19 +317,25 @@ pub(crate) fn sample(shared: &Shared) {
     }
 }
 
-/// The p95 of `values`, sorted in place by a selection.
-fn p95_of(values: &mut [u64]) -> u64 {
-    let Some(last) = values.len().checked_sub(1) else {
-        return 0;
-    };
+/// Puts `value` in the sliding window `samples` (not empty), over its oldest once full.
+pub(super) fn push_sliding<T>(samples: &mut [T], next: &mut usize, filled: &mut usize, value: T) {
+    let room = samples.len();
+    samples[*next] = value;
+    *next = (*next + 1) % room;
+    *filled = (*filled + 1).min(room);
+}
+
+/// The p95 of `values`, sorted in place by a selection; `None` when empty.
+pub(super) fn p95_of<T: Copy + Ord>(values: &mut [T]) -> Option<T> {
+    let last = values.len().checked_sub(1)?;
     let at = usize::try_from(u64::try_from(last).unwrap_or(u64::MAX) * P95_PERMILLE / PERMILLE)
         .unwrap_or(last)
         .min(last);
-    *values.select_nth_unstable(at).1
+    Some(*values.select_nth_unstable(at).1)
 }
 
 /// Fixed (math): the 95th percentile, in thousandths.
-pub(super) const P95_PERMILLE: u64 = 950;
+const P95_PERMILLE: u64 = 950;
 
 /// The estimate from the p95 `p95` measured: with its margin, at least its floor, never past the
 /// default — the measure only lowers the bound (amendment 72 point 6 (b)).
@@ -456,7 +460,7 @@ mod tests {
     #[test]
     fn p95_reads_the_high_tail() {
         let mut values: Vec<u64> = (1..=100).collect();
-        assert_eq!(p95_of(&mut values), 95);
-        assert_eq!(p95_of(&mut []), 0);
+        assert_eq!(p95_of(&mut values), Some(95));
+        assert_eq!(p95_of::<u64>(&mut []), None);
     }
 }

@@ -16,15 +16,10 @@
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::{NanoDuration, Nanos};
-
-use t3dd_base::PERMILLE;
+use t3dd_base::{NS_PER_US, NanoDuration, Nanos, PERMILLE};
 
 use super::{GuardConfig, GuardStage, HelperSet, InPlayMode};
 use crate::participant::Shared;
-
-/// Fixed (format): a duration in the word of a stage, in microseconds over 32 bits.
-const NS_PER_US: u64 = t3dd_base::NS_PER_US;
 
 /// Whether a stage is late: its work past its period and the slack (the margin of C-6). The rule
 /// `late_stage`, written once.
@@ -229,15 +224,22 @@ fn judge(guard: &Guard, report: Report) -> bool {
     // The reference « helpers off »: the measures where `H = 0` and no creation of a helper is in
     // flight — the tail of a drop never enters it.
     if held == 0 && !report.helpers_in_flight {
-        let trend = inner.trends[report.stage.index()].get_or_insert_with(|| Trend {
-            samples: vec![0; baseline].into_boxed_slice(),
-            next: 0,
-            filled: 0,
+        let scratch = &mut inner.scratch;
+        let trend = inner.trends[report.stage.index()].get_or_insert_with(|| {
+            // The scratch of the p95 takes its room with the first trend, never at a late stage.
+            scratch.reserve(baseline);
+            Trend {
+                samples: vec![0; baseline].into_boxed_slice(),
+                next: 0,
+                filled: 0,
+            }
         });
-        let room = trend.samples.len();
-        trend.samples[trend.next] = work_us;
-        trend.next = (trend.next + 1) % room;
-        trend.filled = (trend.filled + 1).min(room);
+        super::memory::push_sliding(
+            &mut trend.samples,
+            &mut trend.next,
+            &mut trend.filled,
+            work_us,
+        );
     }
     let memory = NanoDuration(guard.memory_ns.load(Ordering::Relaxed));
     if late && held > 0 {
@@ -308,20 +310,13 @@ fn judge(guard: &Guard, report: Report) -> bool {
 }
 
 /// The p95 of the trend of `stage`, when it has one: read only for a late stage, in the scratch
-/// made at the first late stage.
+/// made with the first trend.
 fn trend_p95(inner: &mut Inner, stage: GuardStage) -> Option<u32> {
     let trend = inner.trends[stage.index()].as_ref()?;
-    if trend.filled == 0 {
-        return None;
-    }
     let scratch = &mut inner.scratch;
     scratch.clear();
     scratch.extend_from_slice(&trend.samples[..trend.filled]);
-    let last = scratch.len() - 1;
-    let at =
-        usize::try_from(u64::try_from(last).unwrap_or(0) * super::memory::P95_PERMILLE / PERMILLE)
-            .unwrap_or(last);
-    Some(*scratch.select_nth_unstable(at.min(last)).1)
+    super::memory::p95_of(scratch)
 }
 
 #[cfg(test)]
