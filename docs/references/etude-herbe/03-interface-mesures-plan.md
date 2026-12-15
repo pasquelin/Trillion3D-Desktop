@@ -27,7 +27,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 5. **Profils jeu et cinéma** : un sélecteur (`fast`, `game`, `high`, `cinema_live`, `cinema_frame`, `custom`) **par plateforme** ; la comparaison **avant/après** (deux profils côte à côte, curseur de séparation), avec le coût de chacun ; un résumé « ce que ce profil change » (portée, densité, segments, ombres, indirect).
 6. **Panneau de mesure du coût en direct** : temps GPU **par étage** (tri, semis, compaction, dessin, ombres, éclairage), brins générés / gardés / dessinés par niveau, appels de dessin, mémoire, pages d'ombre invalidées, **barre de budget** (vert, orange, rouge) face au budget du profil, historique sur quelques secondes, export JSON. Il se lit par commande (C-8) et s'exporte avec les bancs.
 7. **Régulation** : l'interrupteur « tenir le budget » (densité qui baisse en douceur) avec un témoin visible quand il agit ; avertissement quand le plafond de brins est atteint.
-8. **Interaction et coupe à l'essai** : un « pousseur » de test qu'on promène dans la vue pour voir couchage, relevé, coupe et repousse ; réglage du relevé en secondes ; indication du coût.
+8. **Interaction et coupe à l'essai** : un « pousseur » de test qu'on promène dans la vue pour voir couchage, relevé, coupe et repousse ; réglage du relevé en secondes ; indication du coût ; choix du champ de déformation : plan 2D (défaut) ou **volume** (créatures hautes, effets ; piste de la conférence ARK de 2024, 2.20).
 9. **Simuler une autre machine** : bascule « comme sur un GPU intégré / une console portable » (chemin C) pour voir le résultat sur le bas de gamme sans le posséder (DEC-148).
 10. **Photo et cinéma** : bouton « image de référence » (accumulation d'images, flou de mouvement), utilisé aussi par les bancs C-11.
 11. **Aide intégrée** : chaque réglage porte sa description et son unité (schéma) ; pas de formulaire écrit à la main.
@@ -59,9 +59,9 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 | B-herbe-5 | ombres : deux couches contre ombre complète ; coût et invalidations quand le vent bouge ; auto-ombrage décalé | le vent coûte-t-il des images ? |
 | B-herbe-6 | transmission : coût du lobe et de l'ombre de transmission ; contre-jour de référence | gain de réalisme par ms |
 | B-herbe-7 | interaction : coût du champ à 30 et 120 images/s, relevé identique en secondes | indépendance de la cadence |
-| B-herbe-8 | petits triangles sur GPU à tuiles (Apple) : 1, 2, 4 pixels de large ; rastérisation compute des brins sous-pixel | le chemin de base tient-il sur la machine de mesure ? |
+| B-herbe-8 | petits triangles sur GPU à tuiles (Apple) : 1, 2, 4 pixels de large ; rastérisation compute des brins sous-pixel avec **minimum atomique 64 bits** (profondeur et identifiant empaquetés ; **disponible en Apple8 sous macOS**, vérifié) | le chemin de base tient-il sur la machine de mesure ? |
 | B-herbe-9 | scène immobile (C-5) : herbe active, caméra, vent, pousseurs immobiles | coût ≈ 0 en CPU et GPU |
-| B-herbe-10 | cinéma : temps par image, convergence selon le nombre d'images, flou de mouvement | quel nombre d'images donne une image de référence |
+| B-herbe-10 | cinéma : temps par image, convergence selon le nombre d'images, flou de mouvement ; lancer de rayons sur courbes, BVH partitionné + micromaps, cages de vent (si le matériel existe) | quel nombre d'images donne une image de référence ; quelle structure tient l'herbe animée |
 | B-herbe-11 | `cmp-herbe` : face à Unreal 5.8, trois configurations | C-10 et C-11 |
 
 ## 8. Ce que les designs déjà écrits ou à écrire doivent prévoir dès maintenant
@@ -70,7 +70,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 - `docs/design/terrain.md` (P6c) : hauteurs et normales **lisibles par le GPU en 16 bits ou plus** ; poids de couche **par espèce** lisibles par le GPU ; mipmap du poids maximal par bloc (tri par tuile) ; couleur et normale du sol lisibles pour la racine (équivalent d'une texture virtuelle) ; **retouche sans relecture bloquante**.
 - Design du **vent de monde** (EX-14) et de la **liste de pousseurs** lisible par le GPU (personnage, corps physiques, véhicules).
 - `ombres-virtuelles` (P3c) : les deux couches d'ombre d'herbe, l'invalidation par page, la décision « vent dans l'ombre » quantifiée, l'ombre de transmission (T-RND-38, T-RND-39).
-- `renderer-shading-et-eclairage` (P3, P3c) : le drapeau « feuille mince », la couleur de transmission en racine carrée, la lumière indirecte prise au sol, les vecteurs de mouvement par brin ; **lecture directe d'Apple** sur les arguments de dessin de maillage et les atomiques 64 bits avant de promettre le chemin A ou le rastériseur logiciel.
+- `renderer-shading-et-eclairage` (P3, P3c) : le drapeau « feuille mince », la couleur de transmission en racine carrée, la lumière indirecte prise au sol, les vecteurs de mouvement par brin ; Apple **vérifié** (tableau du 2026-10-23) : pas de dessin de maillage indirect en Apple8 ; atomiques 64 bits min/max en Apple8 sous macOS seulement, jeu complet dès Apple9 : le design doit déclarer les familles exigées pour le chemin A et le rastériseur logiciel.
 - `upscaling-temporel` : le masque de géométrie fine et ses entrées par API.
 - `editeur.md` : la partie 6.2.
 - `niveaux-de-rendu.md` (P3) : le groupe `foliage` reçoit les profils (partie 5) ; ce que l'export web réduit.
@@ -92,10 +92,10 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 - **Zelda Tears of the Kingdom, Frostbite, RE Engine, Call of Duty (IW)** : rien de sérieux trouvé ou cherché ; **Far Cry 5** : seulement le terrain et le vent d'orientation (rapporté). **Snowdrop (Avatar)** : placement automatique et tests de visibilité sur GPU, pas de détail d'herbe (articles de presse et de Massive).
 - **Ghost of Tsushima** : les diapositives et la vidéo n'ont pas été lues ; les chiffres (83 000 brins, 2,5 ms, 15 et 7 sommets, 3 brins sur 4) viennent d'un blog tiers qui cite la conférence et **n'indique pas le matériel**.
 - **Horizon Forbidden West** : le deferred texturing est lu (page de Guerrilla), mais sans chiffre ; l'année de la conférence n'a pas été lue.
-- **Graphes de travail** : le gain « 1,64× sur le dessin indirect » est un résumé de recherche non retrouvé dans la page ; l'état en Vulkan NVIDIA et Intel non établi.
-- **Apple Metal** : « arguments de dessin de maillage indirects : famille Apple9 » vient d'un résultat de recherche citant la page Apple ; **à revérifier par lecture directe** ; atomiques 64 bits sur Metal non lus.
+- **Graphes de travail** : le gain « 1,64× sur le dessin indirect » est un résumé de recherche non retrouvé dans la page ; l'état en Vulkan NVIDIA et Intel non établi. HPG 2025 (3,13 ms, RX 7900 XTX) : chiffre rapporté, papier non lu.
+- **Apple Metal** : **vérifié** par lecture du tableau d'Apple du 2026-10-23 (famille exigée pour le dessin de maillage indirect, atomiques 64 bits). **Restent non lus** : les atomiques 64 bits sur Vulkan et D3D12 ; le comportement réel du dessin par maillage sur Apple8 (un banc).
 - **Vulkan sur mobile** : couverture des extensions de maillage sur Adreno et Mali non trouvée.
-- **Lecture du source d'Unreal 5.8** (chemins:lignes et valeurs) : rapportée par la session de l'audit, **non relue ici** ; les valeurs par défaut et les formules sont à revérifier avant tout usage ; aucune n'entre dans nos réglages.
+- **Lecture du source d'Unreal 5.8** : **revérifiée** le 2026-12-15 dans le source local (tableau en 2.20) : les valeurs et formules citées sont confirmées, trois points sont **corrigés** (niveaux de qualité d'herbe, détection de géométrie fine du TSR, types de texture virtuelle) ; **non revérifiés** : la force d'occlusion du feuillage de Lumen, la dépréciation de certains modèles d'ombrage en 5.7, `SimpleGrassWind` (fichier binaire, formule déduite), les chemins:lignes exacts (les valeurs, elles, sont retrouvées). Aucune n'entre dans nos réglages.
 - **Documentation d'Unreal** : la page « Nanite Foliage » est titrée pour la 5.9 ; la page de PCG GPU aussi ; les notes de version 5.8 de dev.epicgames.com n'ont rendu que leur titre : le contenu de 5.8 vient du message d'annonce des forums.
 - **NVIDIA GDC 2026** : démo à 80 images par seconde sur RTX 5090 rapportée par la presse, non confirmée par NVIDIA ; l'ouverture du code annoncée par la presse n'est pas dans le billet de NVIDIA.
 - **DLSS, FSR, XeSS** : le guide de programmation de DLSS n'a pas été lu ; rien trouvé sur les vecteurs de mouvement d'un vent animé ; les comparatifs sont des tests de jeux, pas des bancs.
@@ -103,7 +103,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 - **Assassin's Creed Shadows** : vent par simulation de fluide dit par un extrait de recherche, page non rouverte.
 - **Plan web de l'audit** : toutes ses estimations (0,15 à 0,25 ms, 0,8 à 1,1 ms, 1,5 ms et 0,7 ms de cibles) sont des estimations, **aucune mesure**.
 - **Licences** : aucun code de référence n'est repris ; aucune bibliothèque n'est recommandée ; les brevets sur la transmission, l'ombrage ou l'invalidation des ombres n'ont pas été cherchés (à confier au conseil, comme `etude-brevets-rendu.md`).
-- **Budget de recherche** : environ 40 recherches et 35 ouvertures de pages ; les publications de 2024 à 2026 sur l'herbe seule (hors arbres, cheveux, géométrie) sont **rares dans les résultats** : à compléter par une seconde passe (HPG, I3D, EGSR 2025–2026).
+- **Budget de recherche** : première passe ≈ 40 recherches et 35 pages ; seconde passe ≈ 17 recherches et pages. Les publications de 2023 à 2026 sur l'herbe **seule** n'existent presque pas (2.20) ; **non lus** : les textes des papiers HPG 2025 et HPG 2026 (chiffres rapportés par la presse et GPUOpen/Jon Peddie), le papier NVIDIA sur le feuillage tracé (résumé seulement, venue et année non lues), les diapositives REAC 2024 de Remedy, les programmes complets de SIGGRAPH Advances 2024-2025, I3D, EGSR et JCGT 2023-2026 (recherche par moteur seulement).
 
 ## Sources
 
@@ -136,6 +136,14 @@ Ouvertes et lues pendant cette étude (le 2026-12-15) sauf mention.
 - Codrops, « False Earth » (2026-04-21) : https://tympanus.net/codrops/2026/04/21/false-earth-from-webgl-limits-to-a-webgpu-driven-world/
 - Disney, Zootopia vegetation (2016) : https://www.disneyanimation.com/publications/art-directable-procedural-vegetation-in-disneys-zootopia/ ; Pixar, canopées (2014) : https://history.siggraph.org/?p=159708 ; SideFX, scatter et biomes : https://www.sidefx.com/docs/houdini/solaris/support/scatter_instances.html ; OpenUSD PointInstancer : https://docs.nvidia.com/learn-openusd/latest/asset-modularity-instancing/authoring-point-instancing/point-instancing-intro.html
 - Diapositives « Game development: the example of grass » (D. Elahee, 2025) : lien Google Slides trouvé par recherche (auteur secondaire).
+
+**Seconde passe (2026-12-15)**
+- Apple, « Metal Feature Set Tables » (daté du 2026-10-23, lu en entier) : https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
+- AMD, HPG 2026, cages tétraédriques, et NVIDIA, feuillage tracé (articles de presse) : https://www.jonpeddie.com/news/amd-nvidia-rework-foliage-rendering/ ; NVIDIA, « Real-time Path Tracing of Massive Dynamic Foliage » (résumé) : https://www.citedrive.com/en/discovery/real-time-path-tracing-of-massive-dynamic-foliage-51/
+- HPG 2025, arbres par graphes de travail (presse) : https://www.pcgamer.com/hardware/graphics-cards/graphics-researchers-have-created-a-gpu-run-procedural-algorithm-for-creating-an-equivalent-35-6-gb-worth-of-trees-leaves-and-brushes-from-just-52-kb-of-data
+- GDC 2024, ARK : https://gdcvault.com/play/1034799/Technical-Artist-Summit-GPU-Based ; Remedy, squelettes de végétation : https://gdcvault.com/play/1034310/Large-Scale-GPU-Based-Skinning et https://remedygames.com/article/how-northlight-makes-alan-wake-2-shine
+- Unity 6.6, détails : https://docs.unity.com/en-us/engine/6000.6/manual/creating-environments/script-terrain/terrain-grass ; Godotfest 2025 : https://media.ccc.de/v/godotfest2025-plants-polygons-and-pixels-large-scale-vegetation-rendering-in-godot ; CWD-Sim : https://mdpi.com/2076-3417/14/2/548 ; DiffWind : https://arxiv.org/abs/2603.09668
+- Source local d'Unreal 5.8 (valeurs et formules relues, rien de copié) : chemin dans `.ue-ref/chemins.md`.
 
 **Hors de l'étude, déjà dans le dépôt** : la lecture d'Unreal 5.8 par la session de l'audit (rapportée), l'audit d'une démo commerciale d'herbe WebGPU étudiée le 2026-12-15 (rapporté), le plan web de la même session (estimations seulement).
 

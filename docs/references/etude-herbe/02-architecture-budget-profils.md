@@ -26,14 +26,14 @@ Tout ce qui suit est une **recommandation** (inférence appuyée sur les sources
 | Chemin | Condition lue au démarrage | Principe | Statut |
 |---|---|---|---|
 | **B. Compute + dessin indirect** (base) | calcul + dessin indirect (toutes les cibles) | étages 1 à 3 en compute, un dessin indirect par niveau (ou un « multi-dessin » là où l'API le porte) | **chemin de référence**, le seul qui doit tourner sur la machine de mesure (M2 Max, Metal) |
-| **A. Mesh shaders** | maillage + dessin de maillage indirect (D3D12, Vulkan avec l'extension de maillage ; Metal : famille Apple9 pour le dessin de maillage indirect, **à revérifier**) | un groupe fabrique un patch de brins (AMD : jusqu'à 32), sans liste intermédiaire | **option de banc** : adoptée sur un matériel seulement si un banc la montre plus rapide que B |
+| **A. Mesh shaders** | maillage (D3D12, Vulkan avec l'extension de maillage ; Metal : dessin par maillage dès Apple7) ; **dessin de maillage indirect** (le GPU décide le nombre de groupes) : D3D12, Vulkan, Metal **Apple9 et plus seulement** (**vérifié** : le M2 est Apple8) ; sans lui, nombre de groupes fixé par le processeur (grille bornée, au plus 1 024 groupes en Apple7 et Apple8, sortie anticipée) | un groupe fabrique un patch de brins (AMD : jusqu'à 32), sans liste intermédiaire ; sur Metal, incompatible avec le lancer de rayons dans le pipeline de rendu | **option de banc** : adoptée sur un matériel seulement si un banc la montre plus rapide que B |
 | **A'. Graphes de travail** | D3D12, niveau 1.1 avec nœuds de maillage (AMD Radeon RX 7000 et plus avec pilote ; Vulkan : expérimental) | tuile → brins → dessin sans retour au processeur | **suivi, jamais base** ; mesuré seulement si un matériel existe |
 | **C. Réduit** | GPU intégrés, mobiles, consoles portables | moins de brins et de segments, touffes élargies, sol coloré, pas d'ombre de brin | niveau de qualité, pas un autre code (mêmes étages, autres réglages) |
 | **D. Export web** | cible du moteur web | chemin B limité par WebGPU (ni maillage, ni graphes de travail) | l'export garde B ; on ne bride qu'à l'export (DEC-060) |
 
 Tout est lu au démarrage, aucun trait supposé : taille de groupe, mémoire partagée, atomiques, mémoire unifiée ou non, nombre de cœurs (DEC-148).
 
-**Pourquoi B est la base** (**inférence**) : (1) elle tourne partout ; (2) aucun banc publié ne prouve qu'un mesh shader bat compute + indirect sur de l'herbe, et NVIDIA dit « pas toujours » (2.4) ; (3) sur la machine de mesure actuelle, un dessin de maillage décidé par le GPU n'existe pas (à revérifier). Le chemin A reste écrit : sur un matériel qui le porte, il évite l'écriture et la relecture de la liste (**pari à mesurer**).
+**Pourquoi B est la base** (**inférence**) : (1) elle tourne partout ; (2) aucun banc publié ne prouve qu'un mesh shader bat compute + indirect sur de l'herbe, et NVIDIA dit « pas toujours » (2.4) ; (3) sur la machine de mesure actuelle (Apple8), un dessin de maillage décidé par le GPU n'existe pas (**vérifié** dans le tableau Apple du 2026-10-23). Le chemin A reste écrit : sur un matériel qui le porte, il évite l'écriture et la relecture de la liste (**pari à mesurer**).
 
 ### 3.3 La combinaison qui bat l'existant (inférence)
 
@@ -59,7 +59,7 @@ Raisons : Book of the Dead coupe la projection de la petite végétation vers 15
 
 ### 3.5 Le mode cinéma (inférence)
 
-Mêmes étages 0 à 8, avec : LOD verrouillé sur le plus fin (ou fondu continu à seuil de pixel très bas), amincissement coupé, tous les brins en courbes explicites ; ombres de brins sur toute la portée ; lumière indirecte par rayons (courbes ou bandes de triangles, structures par clusters là où elles existent, 2.13) ; **flou de mouvement** par évaluation du brin à plusieurs instants de l'obturateur ; accumulation de N images avec jitter ; aucun upscaler ; export optionnel des instances en `PointInstancer` USD pour un moteur hors ligne (pari). Le séquenceur et le rendu image par image sont ceux de `etude-usages-hors-jeu.md`.
+Mêmes étages 0 à 8, avec : LOD verrouillé sur le plus fin (ou fondu continu à seuil de pixel très bas), amincissement coupé, tous les brins en courbes explicites ; ombres de brins sur toute la portée ; lumière indirecte par rayons (courbes ou bandes de triangles, structures par clusters là où elles existent, 2.13 ; pistes de 2.20 : BVH partitionné, LOD par clusters avec micromaps d'opacité, ou **touffes en maillage fixe déformées par une cage de vent** pour ne pas reconstruire de BVH ; aucune n'est testée sur de l'herbe) ; **flou de mouvement** par évaluation du brin à plusieurs instants de l'obturateur ; accumulation de N images avec jitter ; aucun upscaler ; export optionnel des instances en `PointInstancer` USD pour un moteur hors ligne (pari). Le séquenceur et le rendu image par image sont ceux de `etude-usages-hors-jeu.md`.
 
 ## 4. Budget de frame chiffré par niveau
 

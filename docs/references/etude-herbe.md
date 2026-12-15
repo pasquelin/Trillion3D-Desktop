@@ -1,6 +1,6 @@
 # Étude de recherche : l'herbe en temps réel et en cinéma, de la meilleure technique connue au budget par niveau
 
-Date de l'étude : 2026-12-15. Agent : recherche (DEC-140). Chantier : P6c (terrain et végétation), avec P3 (rendu), P3c (ombres, lumière indirecte), P6b (particules), P10.
+Date de l'étude : 2026-12-15 (seconde passe le même jour : section 2.20). Agent : recherche (DEC-140). Chantier : P6c (terrain et végétation), avec P3 (rendu), P3c (ombres, lumière indirecte), P6b (particules), P10.
 Spec couverte : `docs/specs/terrain-et-vegetation.md` (flux D, herbe). Design visé : `vegetation.md`.
 Lues avant : `AGENTS.md`, `docs/agents/recherche.md`, `docs/regles/02` (D1 à D16), `03`, `05` (C-10, C-11), `10` (tout réglable), `docs/plan/P6c-terrain-vegetation.md`, la spec ci-dessus, les notes d'un audit d'une démo commerciale d'herbe WebGPU étudiée le 2026-12-15 (son nom et son code n'entrent jamais ici), et la lecture d'Unreal 5.8 faite par la session de l'audit (idées et valeurs seulement, aucun code).
 
@@ -16,6 +16,6 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 
 | Partie | Contenu |
 |---|---|
-| [01-etat-de-l-art.md](etude-herbe/01-etat-de-l-art.md) | 1. Décisions et question … 2. L'état de l'art, technique par technique (2.1 à 2.19), les dix techniques qui comptent |
+| [01-etat-de-l-art.md](etude-herbe/01-etat-de-l-art.md) | 1. Décisions et question … 2. L'état de l'art, technique par technique (2.1 à 2.19), les dix techniques qui comptent ; 2.20 seconde passe : publications 2023–2026 et vérifications d'Apple et d'Unreal |
 | [02-architecture-budget-profils.md](etude-herbe/02-architecture-budget-profils.md) | 3. Ce qui fera de nous les meilleurs : architecture et replis par matériel … 4. Budget de frame par niveau … 5. Profils et réglages |
 | [03-interface-mesures-plan.md](etude-herbe/03-interface-mesures-plan.md) | 6. L'interface de l'éditeur … 7. Mesures … 8. Ce que les designs doivent prévoir … 9. Plan … 10. Non vérifié … Sources |
