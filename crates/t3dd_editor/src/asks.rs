@@ -61,6 +61,13 @@ impl<T> Pending<T> {
     }
 }
 
+/// An answer given at once, without the system: what the self-test answers for the person, who
+/// cannot press a box of the system.
+#[cfg(feature = "self-test")]
+pub(crate) fn answered_now<T: Send + 'static>(answer: T) -> Pending<T> {
+    Pending(Box::pin(std::future::ready(answer)))
+}
+
 /// Shows `question` as an alert of the system attached to `parent`: its first button, the one
 /// Enter plays, keeps; its second acts. Answers `true` when the second was pressed.
 pub(crate) fn alert(question: &Question, parent: &Window) -> Pending<bool> {
@@ -81,6 +88,77 @@ pub(crate) fn alert(question: &Question, parent: &Window) -> Pending<bool> {
 /// Whether `answer` is the button of `confirm`, the one that acts.
 fn acts(answer: &MessageDialogResult, confirm: &str) -> bool {
     matches!(answer, MessageDialogResult::Custom(pressed) if pressed == confirm)
+}
+
+/// What the person answers to the question asked before a scene with changes not saved closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keep {
+    /// Save it, then close.
+    Save,
+    /// Close it, its changes forgotten.
+    Discard,
+    /// Leave it open, nothing done.
+    Stay,
+}
+
+/// The question asked before a scene with changes not saved closes: its title and its message
+/// (names in them), the words of its three buttons.
+#[derive(Debug)]
+pub(crate) struct SaveQuestion {
+    pub(crate) title: String,
+    pub(crate) message: &'static str,
+    pub(crate) save: &'static str,
+    pub(crate) discard: &'static str,
+    pub(crate) stay: &'static str,
+}
+
+/// Shows `question` as an alert of the system attached to `parent`, its three buttons in the
+/// order the systems give them (Save, Don't Save, Cancel): the first, the one Enter plays, saves
+/// and loses nothing; closed by other means, it stays.
+pub(crate) fn save_alert(question: &SaveQuestion, parent: &Window) -> Pending<Keep> {
+    let (save, discard) = (question.save, question.discard);
+    let shown = AsyncMessageDialog::new()
+        .set_level(MessageLevel::Warning)
+        .set_title(question.title.as_str())
+        .set_description(question.message)
+        .set_buttons(MessageButtons::YesNoCancelCustom(
+            save.to_owned(),
+            discard.to_owned(),
+            question.stay.to_owned(),
+        ))
+        .set_parent(parent)
+        .show();
+    Pending(Box::pin(
+        async move { kept_by(&shown.await, (save, discard)) },
+    ))
+}
+
+/// What `answer` asks, `save` and `discard` the words of the buttons that save and that forget.
+fn kept_by(answer: &MessageDialogResult, (save, discard): (&str, &str)) -> Keep {
+    match answer {
+        MessageDialogResult::Custom(pressed) if pressed == save => Keep::Save,
+        MessageDialogResult::Custom(pressed) if pressed == discard => Keep::Discard,
+        _ => Keep::Stay,
+    }
+}
+
+/// Shows the system's box to name the file a scene is saved to, attached to `parent`, titled
+/// `title`, open on `folder` with `name` written. Answers the path chosen, or `None` when it was
+/// cancelled.
+pub(crate) fn save_file(
+    parent: &Window,
+    title: &str,
+    (folder, name): (&std::path::Path, &str),
+) -> Pending<Option<PathBuf>> {
+    let shown = AsyncFileDialog::new()
+        .set_title(title)
+        .set_directory(folder)
+        .set_file_name(name)
+        .set_parent(parent)
+        .save_file();
+    Pending(Box::pin(async move {
+        shown.await.map(|chosen| chosen.path().to_path_buf())
+    }))
 }
 
 /// Shows the system's box to open files, one or several, attached to `parent`, titled `title`:
@@ -147,6 +225,18 @@ mod tests {
         );
         let _ = given.send(true);
         assert_eq!(pending.answer(), Some(true), "read at the next turn");
+    }
+
+    /// The question before a scene closes: the button that saves saves, the one that forgets
+    /// forgets, and anything else (Cancel, the box closed by other means) leaves it open.
+    #[test]
+    fn only_the_button_that_forgets_forgets() {
+        let words = ("Enregistrer", "Ne pas enregistrer");
+        let pressed = |text: &str| MessageDialogResult::Custom(text.to_owned());
+        assert_eq!(kept_by(&pressed(words.0), words), Keep::Save);
+        assert_eq!(kept_by(&pressed(words.1), words), Keep::Discard);
+        assert_eq!(kept_by(&pressed("Annuler"), words), Keep::Stay);
+        assert_eq!(kept_by(&MessageDialogResult::Cancel, words), Keep::Stay);
     }
 
     #[test]

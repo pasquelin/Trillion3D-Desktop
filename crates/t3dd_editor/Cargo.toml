@@ -79,6 +79,10 @@ t3dd_ecs = { path = "../t3dd_ecs" }
 # With the texts of the declarations (the editor reads them: the help of a setting).
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 t3dd_base = { path = "../t3dd_base" }
+# The bits the seed of the identities of the objects of a scene is drawn from, at the launch
+# (docs/design/editeur.md, amendment 27 point 2): the function of the base the facade draws its own
+# with.
+t3dd_collections = { path = "../t3dd_collections" }
 t3dd_alloc = { path = "../t3dd_alloc" }
 # The maths of the view in space: vectors, quaternions, the perspective projection, the plane of the
 # cut, the ray of a pick.

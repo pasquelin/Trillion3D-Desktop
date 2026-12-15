@@ -1,0 +1,825 @@
+//! The file of a scene (docs/design/editeur.md, amendment 27): read into a document of the engine
+//! (`t3dd_scene`), its objects made the entities of the world of the view, and written back with
+//! what the person changed, by the engine's one safe writing of a file
+//! (`t3dd_command::persist::replace_files`: a file beside it, synced, renamed over it, its folder
+//! synced). All of it off the images, on a thread of its own ([`SceneFiles`]), which keeps the
+//! document read: what the editor does not show (blocks it does not know, comments, objects with
+//! none of its components) is written back as it was read.
+//!
+//! An entity is an object of the document by its identity (`editor.identity`); its name is the
+//! name of the object (« Box 3 »), its components `editor.position`, `editor.tint`,
+//! `editor.kind`, `editor.extent` and `editor.visibility`. What moves (the boxes of the swarm, a
+//! tool of measure) is never written. The hierarchy of the objects is kept by the document; the
+//! view of the editor shows them all at the root, each where its file places it.
+//!
+//! This goes when the engine saves and reloads its scenes by its own commands (`scene.save`,
+//! `scene.reload`, docs/design/scene.md, lots L6 and L7): the editor then calls them.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+
+use t3dd_base::StableId;
+use t3dd_command::persist::{PersistOptions, replace_files};
+use t3dd_command::{FileWrite, NativeFiles, PersistSync, StorageCalls, StoragePath, StorageRoot};
+use t3dd_ecs::{ComponentKey, ComponentSet, FrozenTypes, TypeRegistry, component_set};
+use t3dd_reflect::{Reflect, Reflected, value_as};
+use t3dd_scene::document::{
+    Document, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, ObjectSlot, Removed,
+    Replaced,
+};
+use t3dd_scene::format::{ReadReport, RecordReader};
+use t3dd_scene::migrate::MigrationRegistry;
+
+use crate::history::Point;
+use crate::swarm::{
+    BOX_NAME, EntityValues, Extent, GivenNames, Kind, NUMBER_SPACE, Naming, Position, Swarm, Tint,
+    Visibility,
+};
+
+/// Fixed (format): the end of the name of a file of a scene (docs/design/scene.md §3.4).
+pub(crate) const SCENE_EXTENSION: &str = ".scene.toml";
+
+/// Fixed (name): the thread that reads and writes the files of the scenes, as a profiler lists
+/// it.
+const SCENE_FILES_THREAD: &str = "scene-files";
+
+/// Fixed (structure): the least count of copies `PersistOptions` holds, unread here: a saving keeps
+/// no copy of the version it replaces (`PersistOptions::keeps_copies` off), the rename alone never
+/// leaving a file half written; the kept copies and the restoring after a crash are those of the
+/// engine's saving (docs/design/scene.md, lot L6).
+const BACKUPS_KEPT: u32 = 1;
+
+/// Fixed (name): the code of the refusal of a saving into another file whose copy could not be
+/// given an identity of its own (the head of its text holds none the editor can replace); the
+/// engine's documents will set it (docs/design/editeur.md, amendment 27).
+const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
+
+/// `path` lies in the folder `project` once every link is followed (none: no project, any path):
+/// the file itself when it exists, else its folder; refused (the command's `editor.outside_project`) otherwise, or
+/// when the folder of the project cannot be read.
+pub(crate) fn within_project(path: &Path, project: Option<&Path>) -> Result<(), String> {
+    let Some(project) = project else {
+        return Ok(());
+    };
+    let outside = || {
+        format!(
+            "{}: {} lies out of the project",
+            crate::command::codes::OUTSIDE_PROJECT.as_str(),
+            path.display()
+        )
+    };
+    let root = std::fs::canonicalize(project).map_err(|_| outside())?;
+    let resolved = match std::fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(_) => {
+            let folder = path.parent().ok_or_else(outside)?;
+            let name = path.file_name().ok_or_else(outside)?;
+            std::fs::canonicalize(folder)
+                .map_err(|_| outside())?
+                .join(name)
+        }
+    };
+    if resolved.starts_with(&root) {
+        Ok(())
+    } else {
+        Err(outside())
+    }
+}
+
+/// Fixed (structure): the components of an entity a file of a scene holds, [`SCENE_TYPES`].
+const SAVED_COMPONENTS: usize = 5;
+
+/// The components of the editor a file of a scene holds, as the engine's format reads them.
+static SCENE_TYPES: ComponentSet = component_set!(
+    editor: Position,
+    Tint,
+    Kind,
+    Extent,
+    Visibility
+);
+
+/// Whether `path` names a file of a scene, by the end of its name.
+pub(crate) fn is_scene(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.len() > SCENE_EXTENSION.len() && name.ends_with(SCENE_EXTENSION))
+}
+
+/// The name of a file of a scene without the end of a scene.
+pub(crate) fn scene_stem(name: &str) -> &str {
+    name.strip_suffix(SCENE_EXTENSION).unwrap_or(name)
+}
+
+/// The name a scene shows for its file at `path`: its file's name without the end of a scene.
+pub(crate) fn scene_name(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    scene_stem(&name).to_owned()
+}
+
+/// An entity of the scene as its file holds it: its values and its name in words.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SceneObject {
+    pub(crate) values: EntityValues,
+    pub(crate) name: String,
+}
+
+impl SceneObject {
+    /// The entity `values`, named as the editor names it, `given` the names given by a rename.
+    pub(crate) fn named(values: EntityValues, given: &[String]) -> Self {
+        let mut name = String::new();
+        crate::panels::write_name(&mut name, values.naming, given);
+        Self { values, name }
+    }
+}
+
+/// The naming of the words `words` ([`crate::panels::write_name`] read back): a stem and the number after its last space when
+/// it is a number and the stem has no number of its own, else the words whole.
+fn naming_of(words: &str, names: &mut GivenNames) -> Option<Naming> {
+    if let Some((stem, digits)) = words.rsplit_once(NUMBER_SPACE)
+        && !stem.is_empty()
+        && let Ok(number) = digits.parse::<u32>()
+        && number > 0
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return names.naming(stem).map(|naming| Naming { number, ..naming });
+    }
+    names.naming(words)
+}
+
+/// What a scene read gives: the world made of its entities and the boxes of the swarm, the names
+/// given in it, how many remarks its reading made (blocks kept, fields unknown…), and the highest
+/// number of a box read, less one: what the boxes made by a command count from (« Box 3 » read,
+/// the next is « Box 4 »).
+pub(crate) struct Opened {
+    pub(crate) swarm: Swarm,
+    pub(crate) names: GivenNames,
+    pub(crate) remarks: usize,
+    pub(crate) made: u32,
+}
+
+/// A file of a scene read, not yet the keeper's: its document, the objects it shows, those read
+/// without a name and the words the world names them by, its entities, the names given in them,
+/// the remarks of the reading and the boxes it counts ([`Opened::made`]).
+pub(crate) struct ReadScene {
+    document: Document,
+    shown: Vec<StableId>,
+    unnamed: Vec<(StableId, String)>,
+    entities: Vec<EntityValues>,
+    names: GivenNames,
+    remarks: usize,
+    made: u32,
+}
+
+/// The document of the scene shown, as read, and what reads and writes it: its buffers kept from
+/// one reading to the next. Lives on the thread of the files of the scenes.
+pub(crate) struct SceneKeeper {
+    types: FrozenTypes,
+    migrations: MigrationRegistry,
+    reader: RecordReader,
+    writer: DocumentWriter,
+    /// The document of the scene shown; none before the first opening.
+    document: Option<Document>,
+    /// The file the document was read from or last written to; none for the scene of example.
+    file: Option<PathBuf>,
+    /// The objects of the document the world shows: the only ones a saving may take away.
+    shown: Vec<StableId>,
+    /// The objects read without a name, and the words the world names them by, sorted by object:
+    /// written without a name while the world names them so.
+    unnamed: Vec<(StableId, String)>,
+    /// The objects a saving keeps, sorted: its room kept from one saving to the next.
+    kept: Vec<StableId>,
+    /// The objects of a subtree taken away that a saving keeps, taken out of it first.
+    kept_under: Vec<ObjectSlot>,
+    /// The objects of a subtree walked.
+    walked: Vec<ObjectSlot>,
+    replaced: Replaced,
+    removed: Removed,
+    order: String,
+    text: String,
+    keys: [ComponentKey; SAVED_COMPONENTS],
+}
+
+impl SceneKeeper {
+    /// A keeper of no document yet. At the start of its thread: it allocates.
+    pub(crate) fn new() -> Result<Self, String> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&SCENE_TYPES);
+        let types = registry
+            .freeze()
+            .map_err(|error| format!("the types of a scene: {error:?}"))?;
+        let key = |name: &str| {
+            types
+                .type_by_name(name)
+                .map_err(|error| format!("the type {name}: {error:?}"))
+        };
+        let keys = [
+            key(<Position as Reflected>::TYPE_DESC.stable_name)?,
+            key(<Tint as Reflected>::TYPE_DESC.stable_name)?,
+            key(<Kind as Reflected>::TYPE_DESC.stable_name)?,
+            key(<Extent as Reflected>::TYPE_DESC.stable_name)?,
+            key(<Visibility as Reflected>::TYPE_DESC.stable_name)?,
+        ];
+        Ok(Self {
+            types,
+            migrations: MigrationRegistry::new(),
+            reader: RecordReader::new(),
+            writer: DocumentWriter::new(),
+            document: None,
+            file: None,
+            shown: Vec::new(),
+            unnamed: Vec::new(),
+            kept: Vec::new(),
+            kept_under: Vec::new(),
+            walked: Vec::new(),
+            replaced: Replaced::default(),
+            removed: Removed::default(),
+            order: String::new(),
+            text: String::new(),
+            keys,
+        })
+    }
+
+    /// A new document of identity `key`, no object in it, no file: the scene of example.
+    pub(crate) fn begin(&mut self, key: StableId) {
+        self.document = Some(Document::create(DocumentKey(key)));
+        self.file = None;
+        self.shown.clear();
+        self.unnamed.clear();
+    }
+
+    /// Reads the file at `path`, `most_bytes` at most, into a document of its own, the keeper's
+    /// left as it is ([`Self::adopt`] makes it the keeper's): its objects that hold a place
+    /// (`editor.position`), as entities, the names given in them, and the remarks of the reading.
+    /// Refused for a file that cannot be read, too large, or of a format the engine cannot read.
+    pub(crate) fn read_file(&mut self, path: &Path, most_bytes: u64) -> Result<ReadScene, String> {
+        let (backend, file) = local_file(path)?;
+        let most = usize::try_from(most_bytes).unwrap_or(usize::MAX);
+        let bytes = StorageCalls::immediate(&backend)
+            .read_at_most(&file, most)
+            .map_err(|error| format!("{}: {}", path.display(), error.cause))?;
+        if bytes.len() > most {
+            return Err(format!(
+                "{}: more than editor.scene_file.most_bytes ({most_bytes}) bytes",
+                path.display()
+            ));
+        }
+        let text =
+            String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        let (document, remarks) = parse(&self.types, &self.migrations, &mut self.reader, &text)
+            .map_err(|why| format!("{}: {why}", path.display()))?;
+        let mut read = ReadScene {
+            shown: Vec::new(),
+            unnamed: Vec::new(),
+            entities: Vec::new(),
+            names: GivenNames::default(),
+            remarks,
+            made: 0,
+            document,
+        };
+        for slot in read.document.slots() {
+            let Some(values) = self.entity_of(&read.document, slot, &mut read.names) else {
+                continue;
+            };
+            let id = values.identity.id();
+            if read.document.name(slot).is_none() {
+                let mut words = String::new();
+                crate::panels::write_name(&mut words, values.naming, read.names.all());
+                read.unnamed.push((id, words));
+            }
+            if values.naming.name == BOX_NAME {
+                read.made = read.made.max(values.naming.number.saturating_sub(1));
+            }
+            read.shown.push(id);
+            read.entities.push(values);
+        }
+        read.unnamed.sort_unstable_by_key(|(id, _)| *id);
+        Ok(read)
+    }
+
+    /// Makes `read`, read from `file`, the keeper's document (its entities taken already, to make
+    /// its world): the names given in them, the remarks of the reading and the boxes it counts.
+    pub(crate) fn adopt(&mut self, read: ReadScene, file: &Path) -> (GivenNames, usize, u32) {
+        self.document = Some(read.document);
+        self.file = Some(file.to_path_buf());
+        self.shown = read.shown;
+        self.unnamed = read.unnamed;
+        (read.names, read.remarks, read.made)
+    }
+
+    /// Reads the file at `path` and makes it the keeper's document, at once.
+    #[cfg(test)]
+    pub(crate) fn read(
+        &mut self,
+        path: &Path,
+        most_bytes: u64,
+    ) -> Result<(Vec<EntityValues>, GivenNames, usize), String> {
+        let mut read = self.read_file(path, most_bytes)?;
+        let entities = std::mem::take(&mut read.entities);
+        let (names, remarks, _) = self.adopt(read, path);
+        Ok((entities, names, remarks))
+    }
+
+    /// The entity of the object `slot` of `document`, if it holds a place: what it lacks is taken
+    /// from a box made by a command; its name read back into `names` (none: a box's).
+    fn entity_of(
+        &self,
+        document: &Document,
+        slot: ObjectSlot,
+        names: &mut GivenNames,
+    ) -> Option<EntityValues> {
+        let id = document.id(slot)?;
+        let read = |key: ComponentKey| document.component(slot, key);
+        let position = *value_as::<Position>(read(self.keys[0])?)?;
+        let mut values = EntityValues::newborn(0, id);
+        values.position = position;
+        if let Some(tint) = read(self.keys[1]).and_then(value_as::<Tint>) {
+            values.tint = *tint;
+        }
+        if let Some(kind) = read(self.keys[2]).and_then(value_as::<Kind>) {
+            values.kind = *kind;
+        }
+        if let Some(extent) = read(self.keys[3]).and_then(value_as::<Extent>) {
+            values.extent = *extent;
+        }
+        if let Some(visibility) = read(self.keys[4]).and_then(value_as::<Visibility>) {
+            values.visibility = *visibility;
+        }
+        if let Some(words) = document.name(slot)
+            && let Some(naming) = naming_of(words, names)
+        {
+            values.naming = naming;
+        }
+        Some(values)
+    }
+
+    /// Puts `objects`, the entities of the scene as they stand, into the document (a new one of
+    /// identity `key` when none was opened): an object the world showed and no longer holds taken
+    /// away, with what lies under it but the objects the world still shows, taken out of it first
+    /// to the end of the roots; an entity of no object added at the end of the roots; every one
+    /// given its name (an object read without one keeps none while the world names it as read)
+    /// and its components. What the world does not show is left as it was read.
+    pub(crate) fn apply(&mut self, objects: &[SceneObject], key: StableId) -> Result<(), String> {
+        let failed = |error: t3dd_scene::document::DocumentError| format!("{error}");
+        let document = self
+            .document
+            .get_or_insert_with(|| Document::create(DocumentKey(key)));
+        self.kept.clear();
+        self.kept
+            .extend(objects.iter().map(|object| object.values.identity.id()));
+        self.kept.sort_unstable();
+        let mut last = document.children(None).last();
+        for &id in &self.shown {
+            if self.kept.binary_search(&id).is_ok() {
+                continue;
+            }
+            let Some(slot) = document.find(id) else {
+                continue;
+            };
+            // What lies under it that the world still shows is taken out of it first.
+            self.kept_under.clear();
+            self.walked.clear();
+            self.walked.extend(document.children(Some(slot)));
+            while let Some(under) = self.walked.pop() {
+                let still = document
+                    .id(under)
+                    .is_some_and(|known| self.kept.binary_search(&known).is_ok());
+                if still {
+                    self.kept_under.push(under);
+                } else {
+                    self.walked.extend(document.children(Some(under)));
+                }
+            }
+            for &under in &self.kept_under {
+                self.order.clear();
+                document
+                    .order_key_for(None, last, &mut self.order)
+                    .map_err(failed)?;
+                document
+                    .move_object(under, None, last, &self.order)
+                    .map_err(failed)?;
+                last = Some(under);
+            }
+            if last == Some(slot) {
+                last = document.children(None).filter(|root| *root != slot).last();
+            }
+            document
+                .remove_subtree(slot, &self.types, &mut self.removed)
+                .map_err(failed)?;
+        }
+        for object in objects {
+            let id = object.values.identity.id();
+            let slot = match document.find(id) {
+                Some(slot) => slot,
+                None => {
+                    self.order.clear();
+                    document
+                        .order_key_for(None, last, &mut self.order)
+                        .map_err(failed)?;
+                    let slot = document
+                        .insert_object(id, None, last, Some(&object.name), &self.order)
+                        .map_err(failed)?;
+                    last = Some(slot);
+                    slot
+                }
+            };
+            let named_as_read = document.name(slot).is_none()
+                && self
+                    .unnamed
+                    .binary_search_by_key(&id, |(known, _)| *known)
+                    .is_ok_and(|at| self.unnamed[at].1 == object.name);
+            if !named_as_read && document.name(slot) != Some(object.name.as_str()) {
+                document
+                    .set_name(slot, Some(&object.name))
+                    .map_err(failed)?;
+            }
+            let values = &object.values;
+            let components: [&dyn Reflect; SAVED_COMPONENTS] = [
+                &values.position,
+                &values.tint,
+                &values.kind,
+                &values.extent,
+                &values.visibility,
+            ];
+            for component in components {
+                document
+                    .set_component(slot, &self.types, component, &mut self.replaced)
+                    .map_err(failed)?;
+            }
+        }
+        std::mem::swap(&mut self.shown, &mut self.kept);
+        Ok(())
+    }
+
+    /// The canonical text of the document, as a saving writes it.
+    fn text(&mut self) -> Result<&str, String> {
+        self.text.clear();
+        let Some(document) = self.document.as_ref() else {
+            return Err("no scene opened".to_owned());
+        };
+        self.writer
+            .write_text(document, &mut self.text)
+            .map_err(|error| format!("{error}"))?;
+        Ok(&self.text)
+    }
+
+    /// Writes the document at `path`, whole or not at all ([`write_whole`]), synced when
+    /// `durable`; `path` is its file from then on. Written into another file than the one it
+    /// came from, it is a copy: given the identity `key` (the file it came from keeps its own),
+    /// and read back as such.
+    pub(crate) fn write(
+        &mut self,
+        path: &Path,
+        durable: bool,
+        key: StableId,
+    ) -> Result<(), String> {
+        self.text()?;
+        let copy = self.file.as_deref().is_some_and(|file| file != path);
+        let rekeyed = if copy { Some(self.rekey(key)?) } else { None };
+        write_whole(path, self.text.as_bytes(), durable)?;
+        // Written: only now is the copy the document of the scene, and `path` its file.
+        if let Some(document) = rekeyed {
+            self.document = Some(document);
+        }
+        self.file = Some(path.to_path_buf());
+        Ok(())
+    }
+
+    /// Gives the text written the identity `key` in its head, and reads it back: the document of
+    /// the copy, which becomes the keeper's once written. Refused ([`IDENTITY_NOT_SET`]) when the
+    /// copy read back does not hold `key`: its head was not written as the editor writes it.
+    fn rekey(&mut self, key: StableId) -> Result<Document, String> {
+        let old = self
+            .document
+            .as_ref()
+            .and_then(Document::key)
+            .map(|known| format!("id = \"{}\"", known.0));
+        let head_end = self.text.find("\n[").unwrap_or(self.text.len());
+        let line = format!("id = \"{key}\"");
+        match old {
+            Some(old) => {
+                if let Some(at) = self.text[..head_end].find(&old) {
+                    self.text.replace_range(at..at + old.len(), &line);
+                }
+            }
+            // A head without an identity (a file another tool wrote): it is given one, after the
+            // line of its format when it has one, else first.
+            None => {
+                let at = self.text[..head_end]
+                    .match_indices("format")
+                    .find(|(at, _)| *at == 0 || self.text.as_bytes()[at - 1] == b'\n')
+                    .and_then(|(at, _)| self.text[at..].find('\n').map(|end| at + end + 1))
+                    .unwrap_or(0);
+                self.text.insert_str(at, &format!("{line}\n"));
+            }
+        }
+        let (document, _) = parse(&self.types, &self.migrations, &mut self.reader, &self.text)?;
+        if document.key() != Some(DocumentKey(key)) {
+            return Err(format!(
+                "{IDENTITY_NOT_SET}: the copy could not be given an identity of its own"
+            ));
+        }
+        Ok(document)
+    }
+
+    /// A keeper with no document (none before a first opening, or after the thread of the files
+    /// was started again) reads first the file the scene was opened from (`opened_from`), when
+    /// it has one: a saving never writes a scene from what the editor shows alone, its blocks
+    /// unknown lost. Refused when that file cannot be read.
+    fn recover(&mut self, opened_from: Option<&(PathBuf, u64)>) -> Result<(), String> {
+        if self.document.is_some() {
+            return Ok(());
+        }
+        if let Some((file, most_bytes)) = opened_from {
+            let read = self.read_file(file, *most_bytes)?;
+            self.adopt(read, file);
+        }
+        Ok(())
+    }
+}
+
+/// The document `text` holds, read with the types `types` and the migrations `migrations`, and
+/// how many remarks its reading made; refused with what the reader of the format says.
+fn parse(
+    types: &FrozenTypes,
+    migrations: &MigrationRegistry,
+    reader: &mut RecordReader,
+    text: &str,
+) -> Result<(Document, usize), String> {
+    let mut document = Document::new();
+    let mut report = ReadReport::new();
+    let context = DocumentRead {
+        types,
+        migrations,
+        limits: DocumentLimits::default(),
+    };
+    document
+        .read(text, &context, reader, &mut report)
+        .map_err(|error| format!("{error}"))?;
+    Ok((document, report.remarks.list().len()))
+}
+
+/// Writes `bytes` in the file at `path` by the engine's one safe writing of a file
+/// (`replace_files`, docs/design/commandes.md §3.4.1): into a file beside it, locked and synced,
+/// renamed over it, its folder synced (when `durable`); a temporary a writing cut short left
+/// beside it is taken away first. Never a file half written: cut anywhere, the file holds what it
+/// held, or what is written.
+fn write_whole(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
+    write_with(path, bytes, &persist_options(durable))
+}
+
+/// How a saving writes its file: synced when `durable`, no copy of the version it replaces.
+fn persist_options(durable: bool) -> PersistOptions {
+    PersistOptions {
+        sync: if durable {
+            PersistSync::Full
+        } else {
+            PersistSync::None
+        },
+        backups_kept: BACKUPS_KEPT,
+        keeps_copies: false,
+        cut: None,
+    }
+}
+
+/// Writes `bytes` in the file at `path` by `replace_files`, as `options` say.
+fn write_with(path: &Path, bytes: &[u8], options: &PersistOptions) -> Result<(), String> {
+    let (backend, file) = local_file(path)?;
+    replace_files(
+        &mut StorageCalls::immediate(&backend),
+        &[FileWrite { path: &file, bytes }],
+        options,
+    )
+    .map(drop)
+    .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The engine's files rooted at the folder of `path`, and the name of its file in them: the one
+/// way the scenes are read and written.
+fn local_file(path: &Path) -> Result<(NativeFiles, StoragePath), String> {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .ok_or_else(|| format!("{}: no folder", path.display()))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("{}: no name", path.display()))?;
+    let file = StoragePath::new(StorageRoot::Local, name)
+        .ok_or_else(|| format!("{}: not a name of a file", path.display()))?;
+    let backend = NativeFiles::new(vec![(StorageRoot::Local, folder.to_path_buf())]);
+    Ok((backend, file))
+}
+
+/// What the thread of the files of the scenes is asked.
+pub(crate) enum Job {
+    /// Open the file at `path` (none: the scene of example again, a new document of identity
+    /// `key`), `most_bytes` at most, and make its world with `boxes` boxes in its swarm, its steps
+    /// numbered at `rate_hz`; `forgetting`, an opening that forgets the changes of the scene.
+    Open {
+        path: Option<PathBuf>,
+        key: StableId,
+        most_bytes: u64,
+        boxes: u64,
+        rate_hz: u32,
+        forgetting: bool,
+        /// The folder of the project the file must lie in, its links followed; none: any path.
+        project: Option<PathBuf>,
+    },
+    /// Write the saving `id`: the entities `values` named with the names `given`, as they stood at
+    /// the point `point` of the history, into the file at `path`, synced when `durable`; `key`, the
+    /// identity of a document made for it, or of a copy into another file.
+    Save {
+        id: u64,
+        path: PathBuf,
+        values: Vec<EntityValues>,
+        given: Vec<String>,
+        point: Point,
+        durable: bool,
+        key: StableId,
+        /// The file the scene was opened from, and the most bytes it is read with: read first by
+        /// a keeper that holds no document (its thread started again), so that what the editor
+        /// does not show is never lost.
+        opened_from: Option<(PathBuf, u64)>,
+        /// The folder of the project the file must lie in, its links followed; none: any path.
+        project: Option<PathBuf>,
+    },
+}
+
+/// What the thread of the files of the scenes answers.
+pub(crate) enum Answer {
+    /// The scene of `path` opened, or why not; whether the opening forgot the changes.
+    Opened {
+        path: Option<PathBuf>,
+        forgetting: bool,
+        opened: Result<Box<Opened>, String>,
+    },
+    /// The saving `id` written at `path`, as the scene stood at `point`, or why not.
+    Saved {
+        id: u64,
+        path: PathBuf,
+        point: Point,
+        written: Result<(), String>,
+    },
+}
+
+/// The thread that reads and writes the files of the scenes, off the images, one job after the
+/// other in the order asked; `wake` wakes the loop of the window at each answer. It ends once
+/// what it was given is done, when this is let go: a saving asked is never cut.
+pub(crate) struct SceneFiles {
+    jobs: Option<Sender<Job>>,
+    answers: Receiver<Answer>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl SceneFiles {
+    /// Starts the thread.
+    pub(crate) fn start(wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+        let (jobs, taken) = channel::<Job>();
+        let (answer, answers) = channel::<Answer>();
+        let thread = std::thread::Builder::new()
+            .name(SCENE_FILES_THREAD.to_owned())
+            .spawn(move || {
+                let mut keeper = SceneKeeper::new();
+                while let Ok(job) = taken.recv() {
+                    let answered = match keeper.as_mut() {
+                        Ok(keeper) => run(keeper, job),
+                        Err(why) => refused(job, why.clone()),
+                    };
+                    if answer.send(answered).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+            })?;
+        Ok(Self {
+            jobs: Some(jobs),
+            answers,
+            thread: Some(thread),
+        })
+    }
+
+    /// Gives `job` to the thread; whether it took it.
+    pub(crate) fn give(&self, job: Job) -> bool {
+        self.jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(job).is_ok())
+    }
+
+    /// An answer of the thread, if one came.
+    pub(crate) fn take(&self) -> Option<Answer> {
+        self.answers.try_recv().ok()
+    }
+}
+
+impl Drop for SceneFiles {
+    /// The thread finishes what it was given, then ends; it is joined: a saving under way when
+    /// the editor closes reaches the disk.
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Plays `job` with `keeper`. A scene opened becomes the keeper's only once its world is made:
+/// an opening that fails leaves the document of the scene shown as it was.
+fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
+    match job {
+        Job::Open {
+            path,
+            key,
+            most_bytes,
+            boxes,
+            rate_hz,
+            forgetting,
+            project,
+        } => {
+            let opened = match &path {
+                Some(file) => within_project(file, project.as_deref())
+                    .and_then(|()| keeper.read_file(file, most_bytes))
+                    .and_then(|mut read| {
+                        let entities = std::mem::take(&mut read.entities);
+                        let (swarm, _) = Swarm::carrying(&entities, boxes, Some(rate_hz))?;
+                        let (names, remarks, made) = keeper.adopt(read, file);
+                        Ok(Box::new(Opened {
+                            swarm,
+                            names,
+                            remarks,
+                            made,
+                        }))
+                    }),
+                None => Swarm::carrying(&EntityValues::example(), boxes, Some(rate_hz)).map(
+                    |(swarm, _)| {
+                        keeper.begin(key);
+                        Box::new(Opened {
+                            swarm,
+                            names: GivenNames::default(),
+                            remarks: 0,
+                            made: 0,
+                        })
+                    },
+                ),
+            };
+            Answer::Opened {
+                path,
+                forgetting,
+                opened,
+            }
+        }
+        Job::Save {
+            id,
+            path,
+            values,
+            given,
+            point,
+            durable,
+            key,
+            opened_from,
+            project,
+        } => {
+            let objects: Vec<SceneObject> = values
+                .into_iter()
+                .map(|values| SceneObject::named(values, &given))
+                .collect();
+            let written = within_project(&path, project.as_deref())
+                .and_then(|()| keeper.recover(opened_from.as_ref()))
+                .and_then(|()| keeper.apply(&objects, key))
+                .and_then(|()| keeper.write(&path, durable, key));
+            Answer::Saved {
+                id,
+                path,
+                point,
+                written,
+            }
+        }
+    }
+}
+
+/// The answer to `job` when the thread could not make its keeper: `why`.
+fn refused(job: Job, why: String) -> Answer {
+    match job {
+        Job::Open {
+            path, forgetting, ..
+        } => Answer::Opened {
+            path,
+            forgetting,
+            opened: Err(why),
+        },
+        Job::Save {
+            id, path, point, ..
+        } => Answer::Saved {
+            id,
+            path,
+            point,
+            written: Err(why),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -105,6 +105,9 @@ mod presenter;
 mod readout;
 #[cfg(target_os = "macos")]
 mod sample_data;
+// The file of a scene, read and written off the images.
+#[cfg(target_os = "macos")]
+mod scene_file;
 // The menu of a right click on a row of the tree of the scene.
 #[cfg(target_os = "macos")]
 mod scene_menu;

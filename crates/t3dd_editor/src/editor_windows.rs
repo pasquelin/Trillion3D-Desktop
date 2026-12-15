@@ -430,12 +430,12 @@ struct SceneQuestion {
 }
 
 impl SceneQuestion {
-    /// The question in `language`, linked to the scene open. Off the images.
-    fn new(language: Language) -> Self {
+    /// The question in `language`, linked to the scene open, named `scene`. Off the images.
+    fn new(language: Language, scene: &str) -> Self {
         Self {
             list: RadioList::default(),
             linked: 0,
-            words: linked_words(language),
+            words: linked_words(language, scene),
         }
     }
 
@@ -560,10 +560,23 @@ impl Content {
         }
     }
 
+    /// The answer of the question of a new document says the scene open named `scene`, in
+    /// `language`: whether it holds that question.
+    fn scene_named(&mut self, language: Language, scene: &str) -> bool {
+        let Self::NewDocument {
+            scene: question, ..
+        } = self
+        else {
+            return false;
+        };
+        question.words = linked_words(language, scene);
+        true
+    }
+
     /// Its words in `language`: its captions, the answers of its question, its version, and the
     /// modules its search finds in the words of that language, their list back at its top. Off
     /// the images.
-    fn set_language(&mut self, language: Language) {
+    fn set_language(&mut self, language: Language, scene: &str) {
         match self {
             Self::Modules {
                 captions: kept,
@@ -577,7 +590,9 @@ impl Content {
                 find_modules(shown, search.text(), language);
                 *offset = 0;
             }
-            Self::NewDocument { scene, .. } => scene.words = linked_words(language),
+            Self::NewDocument { .. } => {
+                self.scene_named(language, scene);
+            }
             Self::About { version, .. } => *version = version_line(language),
             Self::Licences { .. } => {}
         }
@@ -883,14 +898,14 @@ fn page_of_window(content: &Content) -> &'static NewKind {
     }
 }
 
-/// The words of the answer of a new sequence linked to the scene open, in `language`. Off the
-/// images.
-fn linked_words(language: Language) -> String {
+/// The words of the answer of a new sequence linked to the scene open, named `scene`, in
+/// `language`. Off the images.
+fn linked_words(language: Language, scene: &str) -> String {
     let mut words = String::new();
     labels::fill(
         &mut words,
         Label::SequenceSceneLinked.text(language),
-        &[crate::panels::SCENE_NAME],
+        &[scene],
     );
     words
 }
@@ -950,7 +965,7 @@ impl EditorWindow {
         (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
         (over, main): (&Window, MainThreadMarker),
         (kind, language, zoom): (WindowKind, Language, f64),
-        (project, wake, under): (&crate::panels::Project, &EventLoopProxy<Wake>, bool),
+        (project, scene, wake, under): (&crate::panels::Project, &str, &EventLoopProxy<Wake>, bool),
     ) -> Result<Self, String> {
         let (size, least) = sizes(kind, zoom);
         let pane_kind = PaneKind::Window {
@@ -989,7 +1004,7 @@ impl EditorWindow {
                     folders: FolderColumns::default(),
                     places: Box::new(Places::new(project, page_of(kind).folder, wake)),
                     walking: false,
-                    scene: Box::new(SceneQuestion::new(language)),
+                    scene: Box::new(SceneQuestion::new(language, scene)),
                     project: ButtonState::default(),
                     buttons: foot_states(),
                 }
@@ -1071,14 +1086,23 @@ impl EditorWindow {
         }
     }
 
-    /// The words of the window in `language`: its title and its captions. Off the images.
-    pub(crate) fn set_language(&mut self, language: Language) {
+    /// The scene open is now named `scene`: the answer of the question of a new document that
+    /// links to it says so. Off the images.
+    pub(crate) fn scene_named(&mut self, scene: &str) {
+        if self.content.scene_named(self.language, scene) {
+            self.pane.stale = true;
+        }
+    }
+
+    /// The words of the window in `language`, the scene open named `scene`: its title and its
+    /// captions. Off the images.
+    pub(crate) fn set_language(&mut self, language: Language, scene: &str) {
         if language == self.language {
             return;
         }
         self.language = language;
         self.pane.window.set_title(title(self.kind).text(language));
-        self.content.set_language(language);
+        self.content.set_language(language, scene);
         self.pane.stale = true;
     }
 
@@ -2089,7 +2113,7 @@ mod tests {
             let Some(language) = Language::from_rank(rank) else {
                 panic!("15 languages");
             };
-            let linked = linked_words(language);
+            let linked = linked_words(language, crate::panels::SCENE_NAME);
             assert!(
                 linked.contains(crate::panels::SCENE_NAME) && !linked.contains("{}"),
                 "{linked}"
@@ -2100,7 +2124,10 @@ mod tests {
             assert_eq!(none.0, Label::SequenceSceneNone.text(language));
             assert_eq!(none.1, Label::SequenceSceneNoneHelp.text(language));
         }
-        assert_eq!(linked_words(Language::French), "Liée à Main");
+        assert_eq!(
+            linked_words(Language::French, crate::panels::SCENE_NAME),
+            "Liée à Main"
+        );
     }
 
     /// The folders of a project of example, by the path of their folder: read only on the thread
@@ -2124,6 +2151,8 @@ mod tests {
             name: "sample-project".to_owned(),
             root: std::path::PathBuf::from("/sample-project"),
             folders: vec!["Audio".to_owned(), "Materials".to_owned()],
+            scenes: Vec::new(),
+            revision: 0,
         };
         let reader = super::Reader {
             read: inside,
@@ -2203,6 +2232,8 @@ mod tests {
             name: "logged-project".to_owned(),
             root: std::path::PathBuf::from("/logged-project"),
             folders: ["Slow", "B", "C", "D"].map(str::to_owned).to_vec(),
+            scenes: Vec::new(),
+            revision: 0,
         };
         let reader = super::Reader {
             read: logged,
@@ -2295,6 +2326,8 @@ mod tests {
             name: "held-project".to_owned(),
             root: std::path::PathBuf::from("/held-project"),
             folders: vec!["Held".to_owned()],
+            scenes: Vec::new(),
+            revision: 0,
         };
         let reader = super::Reader {
             read: held,
@@ -2559,7 +2592,7 @@ mod tests {
             offset: 120,
             bar: ScrollBar::default(),
         };
-        content.set_language(Language::English);
+        content.set_language(Language::English, crate::panels::SCENE_NAME);
         let Content::Modules { shown, offset, .. } = &content else {
             panic!("the modules")
         };
