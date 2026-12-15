@@ -23,9 +23,8 @@ use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_base::{HostKind, HostProfile, exit_status};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallSource, CommandError, EVENT_SUBSCRIBE, Grants, JobState,
-    ProviderCall, ProviderCallId, ProviderDecl, ProviderRead, ProviderReply, ProviderTransport,
-    Registry, ServiceWaker, Status, WrittenEnvelope,
+    AuthorKind, CallOrigin, CallSource, CommandError, EVENT_SUBSCRIBE, Grants, JobState, Registry,
+    ServiceWaker, Status, WrittenEnvelope,
 };
 use t3dd_engine::{
     HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
@@ -404,7 +403,8 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     // may end its stop before the server (a stop signal heard by both).
     let told = Arc::new((Mutex::new(None::<u8>), Condvar::new()));
     let telling = Arc::clone(&told);
-    // The end of the transports of the providers, told by their destruction (`EndTold`).
+    // The end of the transport of the provider `dev`, told by the destruction of its launch
+    // (`DevLaunch`).
     let (transports_told, transports_ended) = mpsc::channel::<()>();
     match start(launch) {
         Ok(host) => {
@@ -495,6 +495,10 @@ impl ServiceWaker for WakeTheService {
 struct DevLaunch {
     cargo: String,
     provider: Arc<Mutex<ProviderSettings>>,
+    /// Dropped with the launch, which its transport drops only once the tree of each of its calls
+    /// is stopped and reaped and its threads joined: the receiver hears the end, whatever thread
+    /// lets the registry go last (`core.md` amendment 74 point 19 (a)). Nothing is ever sent.
+    _told: mpsc::Sender<()>,
 }
 
 impl LaunchSource for DevLaunch {
@@ -523,45 +527,6 @@ impl LaunchSource for DevLaunch {
 
     fn call_settings(&self) -> CallSettings {
         self.provider.locked().call_settings()
-    }
-}
-
-/// A transport of a provider whose destruction is told: the tool ends only once the tree of each
-/// of its calls is stopped and reaped (`core.md` amendment 74 point 19 (a)), whatever thread lets
-/// the registry go last.
-struct EndTold {
-    /// The transport, dropped first: the fields of a structure are dropped in their order.
-    transport: Box<dyn ProviderTransport>,
-    /// Dropped once `transport` is: the receiver hears the end. Nothing is ever sent.
-    _told: mpsc::Sender<()>,
-}
-
-impl ProviderTransport for EndTold {
-    fn read_catalog(&self, read: ProviderRead, reply: ProviderReply) {
-        self.transport.read_catalog(read, reply);
-    }
-
-    fn call(&self, call: ProviderCall, reply: ProviderReply) {
-        self.transport.call(call, reply);
-    }
-
-    fn cancel(&self, call: ProviderCallId) {
-        self.transport.cancel(call);
-    }
-
-    fn close(&self) {
-        self.transport.close();
-    }
-}
-
-/// `declaration`, its transport telling `told` of its end.
-fn end_told(declaration: ProviderDecl, told: mpsc::Sender<()>) -> ProviderDecl {
-    ProviderDecl {
-        transport: Box::new(EndTold {
-            transport: declaration.transport,
-            _told: told,
-        }),
-        ..declaration
     }
 }
 
@@ -657,17 +622,15 @@ fn serve(
     // A stop signal, heard beside the facade, ends what the server waits for.
     let _watch = crate::stop::on_stop_signal(Box::new(|| context.stop()));
     let registry = served.commands();
-    let declared = registry.declare_provider(end_told(
-        provider_declaration(
-            DEV_PROVIDER,
-            DEV_DOMAINS,
-            Box::new(DevLaunch {
-                cargo: cargo.program,
-                provider: Arc::clone(&context.provider),
-            }),
-            Box::new(WakeTheService(Arc::downgrade(&registry))),
-        ),
-        transport_told,
+    let declared = registry.declare_provider(provider_declaration(
+        DEV_PROVIDER,
+        DEV_DOMAINS,
+        Box::new(DevLaunch {
+            cargo: cargo.program,
+            provider: Arc::clone(&context.provider),
+            _told: transport_told,
+        }),
+        Box::new(WakeTheService(Arc::downgrade(&registry))),
     ));
     if let Err(refused) = declared {
         t3dd_journal::journal!(
