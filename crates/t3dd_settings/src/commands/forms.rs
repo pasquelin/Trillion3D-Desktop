@@ -29,7 +29,8 @@ pub(crate) const SETTING_NAME_CHARS: u32 = 256;
 pub(crate) const PLATFORM_SOURCE: &str = "platform:";
 
 /// The characters of a source of the registry at most: a word, or `platform:<name>`.
-pub(crate) const SOURCE_CHARS: u32 = PLATFORM_SOURCE.len() as u32 + NAME_CHARS;
+pub(crate) const SOURCE_CHARS: u32 =
+    t3dd_base::exact_u32_of_usize(PLATFORM_SOURCE.len()) + NAME_CHARS;
 
 /// Fixed (format): the characters of a name of fact at most (`cpu.allowed_units`), a limit of
 /// the protocol of the commands: a fact is named by the engine, in a few tens of characters.
@@ -47,7 +48,7 @@ pub(crate) const PATH_BYTES: usize = 4096;
 
 /// The same bound in characters, as `length` and the schema count them: never stricter than
 /// the bytes, a character being one byte at least.
-pub(crate) const PATH_CHARS: u32 = PATH_BYTES as u32;
+pub(crate) const PATH_CHARS: u32 = t3dd_base::exact_u32_of_usize(PATH_BYTES);
 
 /// The greatest number of a world: that of its identity (`TrackId`, on 16 bits).
 pub(crate) const TRACK_MAX: u32 = u16::MAX as u32;

@@ -233,9 +233,9 @@ const BEGIN_RENDER_WORDS: u32 = 2;
 /// Fixed (format): the words of a draw: its four counts.
 const DRAW_WORDS: u32 = 4;
 /// Fixed (format): the words of a count of groups.
-const GROUP_WORDS: u32 = GROUP_AXES as u32;
+const GROUP_WORDS: u32 = t3dd_base::exact_u32_of_usize(GROUP_AXES);
 /// Fixed (format): the words of an extent copied.
-const EXTENT_WORDS: u32 = EXTENT_AXES as u32;
+const EXTENT_WORDS: u32 = t3dd_base::exact_u32_of_usize(EXTENT_AXES);
 /// Fixed (format): the words of a build of an acceleration structure: its handle, its two
 /// ranges, whether it updates.
 const BUILD_ACCEL_WORDS: u32 = HandleWord::WORDS + 2 * RANGE_WORDS + 1;

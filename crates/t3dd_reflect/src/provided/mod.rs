@@ -19,15 +19,15 @@ use crate::error::ReflectError;
 // place of these widths in the crate, each read from its type.
 
 /// Fixed (math): the width of an integer of 8 bits.
-const BITS_8: u8 = u8::BITS as u8;
+const BITS_8: u8 = t3dd_base::exact_u8_of_u32(u8::BITS);
 /// Fixed (math): the width of an integer of 16 bits.
-const BITS_16: u8 = u16::BITS as u8;
+const BITS_16: u8 = t3dd_base::exact_u8_of_u32(u16::BITS);
 /// Fixed (math): the width of an integer of 32 bits; also of a float of 32 bits, which a
 /// field keeps narrowed.
-pub(crate) const BITS_32: u8 = u32::BITS as u8;
+pub(crate) const BITS_32: u8 = t3dd_base::exact_u8_of_u32(u32::BITS);
 /// Fixed (math): the width of an integer of 64 bits; also of a float of 64 bits, and of an
 /// integer the commands may carry as a decimal text.
-pub(crate) const BITS_64: u8 = u64::BITS as u8;
+pub(crate) const BITS_64: u8 = t3dd_base::exact_u8_of_u32(u64::BITS);
 
 /// Implements the reflection of a scalar type: read and written whole, its `set_from`
 /// taking a value of its own type, its walk calling one method of the visitor. Its starting

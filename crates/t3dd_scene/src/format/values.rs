@@ -26,7 +26,7 @@ use crate::format::translate::EntityIds;
 pub(crate) const WORLD_AXES: usize = t3dd_math::AXES;
 
 /// The width in bits of a float of 32 bits, as the walk of the reflection says it.
-const F32_BITS: u32 = u8::BITS * size_of::<f32>() as u32;
+const F32_BITS: u32 = u8::BITS * t3dd_base::exact_u32_of_usize(size_of::<f32>());
 
 /// What a writing reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
