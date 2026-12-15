@@ -20,90 +20,42 @@ use crate::identity::{
 /// has not changed since it was first given.
 const SOCLE_TYPE_VERSION: u32 = 1;
 
-/// Implements the reflection of a tuple of one field, read and written as that field (a
-/// wrapper): `set_from` takes the wrapper or the type of its field.
-macro_rules! reflect_wrapper {
-    ($ty:ident, $inner:ty, $name:literal, $fields:ident, $default:expr) => {
-        /// The one field, by rank.
-        const $fields: &[FieldDesc] = &[FieldDesc::of::<$inner>("0")];
-
-        impl Reflected for $ty {
-            const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc = &TypeDesc::tuple(
-                core::any::TypeId::of::<Self>(),
-                $name,
-                SOCLE_TYPE_VERSION,
-                $fields,
-                $default,
-            );
-
-            fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-                value_as::<Self>(value)
-                    .copied()
-                    .or_else(|| value_as::<$inner>(value).copied().map($ty))
-            }
-        }
-
-        impl Reflect for $ty {
-            fn type_desc(&self) -> &'static TypeDesc {
-                Self::TYPE_DESC
-            }
-
-            fn field(&self, index: usize) -> Option<&dyn Reflect> {
-                match index {
-                    0 => Some(&self.0),
-                    _ => None,
-                }
-            }
-
-            fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-                match index {
-                    0 => Some(&mut self.0),
-                    _ => None,
-                }
-            }
-
-            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-                *self =
-                    <Self as Reflected>::from_reflected(other).ok_or(ReflectError::TypeMismatch)?;
-                Ok(())
-            }
-
-            fn visit(&self, visitor: &mut dyn ValueVisitor) {
-                visit_composite(self, visitor);
-            }
-        }
-    };
-}
-
-reflect_wrapper!(
-    StableIdentity,
-    StableId,
-    "identity.stable_identity",
-    STABLE_IDENTITY_FIELDS,
-    None
+// The wrappers of one field, read and written as that field: `set_from` takes the wrapper or
+// the type of its field.
+t3dd_reflect::reflect_wrapper!(
+    StableIdentity(StableId),
+    name = "identity.stable_identity",
+    version = SOCLE_TYPE_VERSION,
+    starting = none,
+    reads = itself_or_field,
 );
-reflect_wrapper!(Name, NameId, "identity.name", NAME_FIELDS, None);
-reflect_wrapper!(
-    MachineId,
-    u32,
-    "identity.machine_id",
-    MACHINE_ID_FIELDS,
-    Some(boxed_default::<MachineId>)
+t3dd_reflect::reflect_wrapper!(
+    Name(NameId),
+    name = "identity.name",
+    version = SOCLE_TYPE_VERSION,
+    starting = none,
+    reads = itself_or_field,
 );
-reflect_wrapper!(
-    ReplicationGroup,
-    u32,
-    "identity.replication_group",
-    REPLICATION_GROUP_FIELDS,
-    Some(boxed_default::<ReplicationGroup>)
+t3dd_reflect::reflect_wrapper!(
+    MachineId(u32),
+    name = "identity.machine_id",
+    version = SOCLE_TYPE_VERSION,
+    starting = default,
+    reads = itself_or_field,
 );
-reflect_wrapper!(
-    AssetRef,
-    AssetId,
-    "identity.asset_ref",
-    ASSET_REF_FIELDS,
-    None
+t3dd_reflect::reflect_wrapper!(
+    ReplicationGroup(u32),
+    name = "identity.replication_group",
+    version = SOCLE_TYPE_VERSION,
+    starting = default,
+    reads = itself_or_field,
+);
+t3dd_reflect::reflect_wrapper!(
+    AssetRef(AssetId),
+    name = "identity.asset_ref",
+    version = SOCLE_TYPE_VERSION,
+    starting = none,
+    reads = itself_or_field,
 );
 
 /// The one field of `Authority`.

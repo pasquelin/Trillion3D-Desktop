@@ -187,7 +187,7 @@ fn the_digits_of_a_readout_share_one_advance() {
     assert!(text.has_mono());
     for style in [Style::Value, Style::Readout, Style::Mini, Style::Figures] {
         let widths: Vec<i64> = ('0'..='9')
-            .map(|digit| text.width(style, digit.encode_utf8(&mut [0; 4])))
+            .map(|digit| text.width(style, digit.encode_utf8(&mut [0; char::MAX_LEN_UTF8])))
             .collect();
         assert!(
             widths.iter().all(|width| *width == widths[0]),
@@ -735,7 +735,14 @@ fn every_script_of_the_fifteen_languages_finds_its_letters() {
     assert!(right_to_left, "Arabic runs right to left");
     let alone: Vec<u32> = arabic
         .chars()
-        .flat_map(|letter| glyphs_of(&text, Style::Row, letter.encode_utf8(&mut [0; 4])).0)
+        .flat_map(|letter| {
+            glyphs_of(
+                &text,
+                Style::Row,
+                letter.encode_utf8(&mut [0; char::MAX_LEN_UTF8]),
+            )
+            .0
+        })
         .collect();
     assert_ne!(
         joined, alone,

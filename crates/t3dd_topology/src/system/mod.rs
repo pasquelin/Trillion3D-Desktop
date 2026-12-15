@@ -246,19 +246,6 @@ pub(crate) fn describe_now(
     }
 }
 
-/// Why the levels are not read elsewhere.
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos",
-    target_os = "linux",
-    target_os = "android",
-    target_os = "windows"
-)))]
-const LEVELS_UNREAD: &str =
-    "this system gives no levels of cores to a program: one level of every unit it may use";
-
 /// The topology elsewhere (watchOS, the browser, the consoles before their kit): one level.
 #[cfg(not(any(
     target_os = "macos",
@@ -274,6 +261,9 @@ pub(crate) fn describe_now(
     page_bytes: u32,
     _same_level_ratio: f64,
 ) -> TopologyDescription {
+    /// Why the levels are not read elsewhere.
+    const LEVELS_UNREAD: &str =
+        "this system gives no levels of cores to a program: one level of every unit it may use";
     one_level(line_bytes, page_bytes, LEVELS_UNREAD)
 }
 

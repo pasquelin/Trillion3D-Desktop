@@ -1,26 +1,31 @@
-//! The runner every test program without the standard harness shares, written once
-//! (`docs/design/gpu.md` amendment 55, `docs/design/presentation.md` amendment 32): included by
-//! path, as the module `main_thread_runner`, by the two programs of the bridge to Metal and by
-//! `one_test_on_main.rs`, which every program of one test of a window includes. It declares how a
-//! test ends, the module `outcome` (`src/test_support/outcome.rs`, included by path), once for all.
+//! The runner every test program without the standard harness shares, written once in the
+//! foundation (`docs/design/gpu.md` amendment 55, `docs/design/presentation.md` amendment 32,
+//! `docs/design/ordonnanceur.md` amendment 77): included by path, as the module
+//! `main_thread_runner`, by the two programs of the bridge to Metal (`t3dd_metal_bridge`:
+//! `tests/surface.rs`, `tests/window_buttons.rs`), by the two programs of the windows of allocation
+//! of the scheduler (`t3dd_tasks`: `tests/l3_no_allocation.rs`, `tests/switch_no_allocation.rs`),
+//! and by `one_test_on_main.rs` (`t3dd_platform`), which every program of one test of a window
+//! includes. It declares how a test ends, the module `outcome` (`outcome.rs`, beside it, included
+//! by path), once for all.
 //!
-//! The calls these programs test need the main thread, and the standard harness runs each test on
-//! a thread of its own. Their arguments are read by `libtest-mimic`, after what it does not take as
-//! the standard harness does (`main_thread_arguments.rs`); it chooses, runs and reports their
-//! tests, on the thread that calls it, the main thread: the reading sets one thread of tests,
-//! whatever `--test-threads` says. The tests of allocation are marked ignored, so run under
-//! `--ignored` only; and a run ends at its first failure, a panic included: the tests after it are
-//! not run, and say so.
+//! The calls of the programs of a window need the main thread; the windows of allocation must see
+//! no other test, nor a warning of the standard harness, while they are open. The standard harness
+//! runs each test on a thread of its own, several at once. Their arguments are read by
+//! `libtest-mimic`, after what it does not take as the standard harness does
+//! (`main_thread_arguments.rs`); it chooses, runs and reports their tests, on the thread that calls
+//! it, the main thread: the reading sets one thread of tests, whatever `--test-threads` says. A test
+//! declared with `allocation` (`Test::allocation`) is said ignored unless `--ignored` is given; a
+//! run ends at its first failure, a panic included: the tests after it are not run, and say so.
 
 use std::cell::Cell;
 use std::process::ExitCode;
 
 use libtest_mimic::{Completion, Failed, Trial};
 
-/// How a test ends (`src/test_support/outcome.rs`), declared here once for every program that
+/// How a test ends (`outcome.rs`, beside this file), declared here once for every program that
 /// includes the runner: the step `bridge-alloc` builds the programs of the bridge without the debug
-/// assertions, where the aids of the tests of this crate do not exist.
-#[path = "../../src/test_support/outcome.rs"]
+/// assertions, where the aids of the tests of `t3dd_platform` do not exist.
+#[path = "outcome.rs"]
 pub(crate) mod outcome;
 
 use outcome::Ran;

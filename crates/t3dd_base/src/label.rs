@@ -87,6 +87,11 @@ pub const fn is_name_segment(text: &str) -> bool {
     is_name_segment_bytes(text.as_bytes())
 }
 
+/// Fixed (format): why the name of a module is refused, the rule `is_name_segment` holds it to:
+/// the one text of that refusal, for the registry of the world and the macros that declare a
+/// module.
+pub const MODULE_NAME_RULE: &str = "the name of a module is one segment `[a-z][a-z0-9_]*`";
+
 /// Whether two texts are the same, byte for byte, in a constant: the one constant comparison
 /// of texts of the engine (the labels here, the units of the reflection).
 pub const fn same_text(a: &[u8], b: &[u8]) -> bool {

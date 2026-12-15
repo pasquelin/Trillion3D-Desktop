@@ -2,7 +2,10 @@
 
 use crate::error::BaseError;
 use crate::rate::{Rate, VIDEO_RATE_DENOMINATOR, VIDEO_RATE_FACTOR};
-use crate::text::{DECIMAL_BASE, LeadingZeros, decimal_digits, read_number, write_padded};
+use crate::text::{
+    CLOCK_FIELD_DIGITS, CLOCK_FIELD_STEP, DECIMAL_BASE, LeadingZeros, decimal_digits, read_number,
+    write_padded,
+};
 use crate::time::{
     HOURS_PER_DAY, MINUTES_PER_HOUR, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };
@@ -28,16 +31,13 @@ const DROP_FRAME_RATES: [(u32, u32, u64); 2] = [
     (60 * VIDEO_RATE_FACTOR, VIDEO_RATE_DENOMINATOR, 4),
 ];
 
-/// Fixed (format): the digits of the hours, minutes and seconds fields.
-const FIELD_DIGITS: usize = 2;
-
 /// Fixed (format): the first value of the hours, minutes and seconds fields that takes more
-/// digits than `FIELD_DIGITS`: the base of the decimals to that power, 100, in the type of
+/// digits than `CLOCK_FIELD_DIGITS`: the base of the decimals to that power, 100, in the type of
 /// the fields.
 const FIELD_PAST: u8 = {
     let mut past = 1;
     let mut digits = 0;
-    while digits < FIELD_DIGITS {
+    while digits < CLOCK_FIELD_DIGITS {
         past *= DECIMAL_BASE;
         digits += 1;
     }
@@ -50,21 +50,18 @@ const FRAME_FIELD_MIN_DIGITS: usize = 2;
 /// Fixed (format): the most digits of the image field read, enough for `u16::MAX`: 5.
 const FRAME_FIELD_MAX_DIGITS: usize = decimal_digits(u16::MAX as u64);
 
-/// Fixed (format): a field of the text and the separator after it.
-const FIELD_STEP: usize = FIELD_DIGITS + 1;
-
 /// Fixed (format): where the hours start in the text.
 const HOURS_AT: usize = 0;
 
 /// Fixed (format): where the minutes start, past the hours and their separator.
-const MINUTES_AT: usize = HOURS_AT + FIELD_STEP;
+const MINUTES_AT: usize = HOURS_AT + CLOCK_FIELD_STEP;
 
 /// Fixed (format): where the seconds start, past the minutes and their separator.
-const SECONDS_AT: usize = MINUTES_AT + FIELD_STEP;
+const SECONDS_AT: usize = MINUTES_AT + CLOCK_FIELD_STEP;
 
 /// Fixed (format): where the images start, past the seconds and their separator, `:` or
 /// `;`.
-const FRAMES_AT: usize = SECONDS_AT + FIELD_STEP;
+const FRAMES_AT: usize = SECONDS_AT + CLOCK_FIELD_STEP;
 
 /// How a time code counts at a format: images per time code second, and frame numbers
 /// skipped per dropping minute (0 without the rule).
@@ -242,13 +239,13 @@ impl Timecode {
     /// Writes the text form, with a semicolon before the images when `drop_frame`;
     /// returns its length in bytes.
     pub fn write_text(self, drop_frame: bool, out: &mut [u8; TIMECODE_TEXT_BYTES]) -> usize {
-        let mut len = write_padded(u64::from(self.hours), FIELD_DIGITS, out);
+        let mut len = write_padded(u64::from(self.hours), CLOCK_FIELD_DIGITS, out);
         out[len] = b':';
         len += 1;
-        len += write_padded(u64::from(self.minutes), FIELD_DIGITS, &mut out[len..]);
+        len += write_padded(u64::from(self.minutes), CLOCK_FIELD_DIGITS, &mut out[len..]);
         out[len] = b':';
         len += 1;
-        len += write_padded(u64::from(self.seconds), FIELD_DIGITS, &mut out[len..]);
+        len += write_padded(u64::from(self.seconds), CLOCK_FIELD_DIGITS, &mut out[len..]);
         out[len] = if drop_frame { b';' } else { b':' };
         len += 1;
         len + write_padded(
@@ -285,7 +282,7 @@ impl Timecode {
         // `hh:mm:ss`, then the separator of the images and the images.
         let field = |at: usize| {
             bytes
-                .get(at..at + FIELD_DIGITS)
+                .get(at..at + CLOCK_FIELD_DIGITS)
                 .and_then(|digits| read_number::<u8>(digits, LeadingZeros::Allowed))
                 .ok_or(invalid)
         };

@@ -223,7 +223,9 @@ fn writable(field: &FieldDesc) -> bool {
 /// The fields of `desc`, then those of each of its variants: what the table of the references
 /// and a judgment go down to.
 #[inline]
-pub(super) fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc> {
+pub(super) fn fields_of_every_variant(
+    desc: &'static TypeDesc,
+) -> impl Iterator<Item = &'static FieldDesc> {
     desc.fields.iter().chain(
         desc.variants
             .iter()
@@ -987,7 +989,7 @@ fn judge(
     if is_reference(end) {
         return Verdict::Yes;
     }
-    if fields_of(end).next().is_none() {
+    if fields_of_every_variant(end).next().is_none() {
         return Verdict::No;
     }
     let identity = end.identity;
@@ -1009,7 +1011,7 @@ fn judge(
     };
     // A field whose chain is too long cuts the judgment of this composite, whose own chain was
     // followed to its end.
-    let verdict = fields_of(end)
+    let verdict = fields_of_every_variant(end)
         .map(
             |field| match judge(field.type_desc(), Some(&here), composites_left, judged) {
                 Verdict::Long => Verdict::Cut,

@@ -23,9 +23,9 @@ mod set {
 
     use super::display::{DisplayEntry, DisplayList};
     use super::window::{
-        DisplayReread, SetAsked, SetValues, WindowCreated, WindowDestroyed, WindowEntry,
-        WindowList, WindowSetResult, WindowState, WindowStatus, id_text, mode_arg, refused,
-        spec_of, unknown_display, window_of,
+        DisplayReread, SetArgs, SetValues, WindowCreated, WindowDestroyed, WindowEntry, WindowList,
+        WindowSetResult, WindowState, WindowStatus, id_text, mode_arg, refused, spec_of,
+        unknown_display, window_of,
     };
     use crate::client::{WindowChange, WindowSpec};
     use crate::codes::{
@@ -182,76 +182,6 @@ mod set {
             summary: "a window would be asked of the loop".to_owned(),
             ..Plan::default()
         })
-    }
-
-    /// The arguments of `window.set`.
-    #[t3dd_command::command_args]
-    #[reflect(name = "window.set_args", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct SetArgs {
-        /// The window, as `window.list` writes it.
-        #[reflect(length(1..=super::window::ID_ARG_MAX_BYTES))]
-        pub id: String,
-        /// Its title, at most `window.title_max_bytes` bytes.
-        #[reflect(length(0..=TITLE_MAX_BYTES_MOST))]
-        pub title: Option<String>,
-        /// The size of its inner area, width then height, in pixels.
-        pub size_px: Option<Vec<u32>>,
-        /// The position of its outer frame, x then y, in pixels.
-        pub position_px: Option<Vec<i32>>,
-        /// `windowed`, `borderless` or `exclusive`.
-        #[reflect(pattern = "^(windowed|borderless|exclusive)$")]
-        pub mode: Option<String>,
-        /// The display of a mode that takes a whole display.
-        pub display: Option<u64>,
-        /// `visible`, `hidden`, `confined` or `locked`.
-        #[reflect(pattern = "^(visible|hidden|confined|locked)$")]
-        pub cursor: Option<String>,
-        /// The shape of the cursor: `default`, `pointer`, `text`, `crosshair`, `move`, `grab`,
-        /// `grabbing`, `wait`, `progress`, `not-allowed`, `help`, `ew-resize`, `ns-resize`,
-        /// `nesw-resize` or `nwse-resize`.
-        #[reflect(
-            pattern = "^(default|pointer|text|crosshair|move|grab|grabbing|wait|progress|not-allowed|help|ew-resize|ns-resize|nesw-resize|nwse-resize)$"
-        )]
-        pub cursor_icon: Option<String>,
-        /// Whether the method of input is open.
-        pub ime: Option<bool>,
-        /// Whether the system draws its frame.
-        pub decorations: Option<bool>,
-        /// Shown, or hidden.
-        pub visible: Option<bool>,
-        /// Minimised, or given back.
-        pub minimized: Option<bool>,
-        /// Maximised, or given back.
-        pub maximized: Option<bool>,
-        /// Asks the system to bring it to the front with the focus; the system may refuse.
-        pub focus: Option<bool>,
-        /// Asks the attention of the player: `informational` or `critical`.
-        #[reflect(pattern = "^(informational|critical)$")]
-        pub attention: Option<String>,
-    }
-
-    impl SetArgs {
-        /// Every change these arguments ask, checked before any is sent, the title against
-        /// `state`.
-        fn changes(&self, state: &WindowState) -> Result<Vec<WindowChange>, CommandError> {
-            SetAsked {
-                title: self.title.as_deref(),
-                size_px: self.size_px.as_deref(),
-                position_px: self.position_px.as_deref(),
-                mode: mode_arg(self.mode.as_deref(), self.display)?,
-                cursor: self.cursor.as_deref(),
-                cursor_icon: self.cursor_icon.as_deref(),
-                ime: self.ime,
-                decorations: self.decorations,
-                visible: self.visible,
-                minimized: self.minimized,
-                maximized: self.maximized,
-                focus: self.focus.unwrap_or(false),
-                attention: self.attention.as_deref(),
-            }
-            .changes(state)
-        }
     }
 
     /// Change a window: applied by the main thread at its next turn.
