@@ -2093,18 +2093,15 @@ pub(crate) mod tests {
 
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_tasks::SchedulerConfig;
-    use t3dd_topology::test_support::one_level_machine;
+    use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
     use crate::test_images::TestImages;
-
-    /// Fixed (structure): the cores of the machine the images of the tests run on.
-    const IMAGE_CORES: u16 = 4;
 
     /// The graph of the images of `device` on `frame` workers of frame and one of service, which
     /// never helps the frame: its encoding, then its submission when `submits`.
     pub(crate) fn images(device: &Arc<GpuDevice>, frame: u32, submits: bool) -> TestImages {
         let config = SchedulerConfig::for_tests(frame, 1);
-        TestImages::new(device, &one_level_machine(IMAGE_CORES), &config, submits)
+        TestImages::new(device, &one_level_machine(TEST_CORES), &config, submits)
     }
 
     /// A buffer of `words` words of four bytes on `device`, a source and a target of copies.

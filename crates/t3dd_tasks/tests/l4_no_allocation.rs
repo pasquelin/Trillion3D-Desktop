@@ -24,7 +24,7 @@ use core::time::Duration;
 
 use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
-use t3dd_base::{ModuleName, NanoDuration, Nanos};
+use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::test_support::spawn_command_steps;
 use t3dd_tasks::{
@@ -304,7 +304,7 @@ fn waited_steps() -> Result<usize, TaskError> {
 fn ticking(scheduler: &Scheduler) -> TimerSpec {
     TimerSpec {
         name: "test.tick",
-        module: ModuleName("test"),
+        module: t3dd_base::test_support::TEST_MODULE,
         kind: &TICK,
         payload: TaskPayload::default(),
         first_due: scheduler
@@ -391,7 +391,7 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
         }
         let timer = scheduler.arm_timer(TimerSpec {
             name: "test.timer",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &FIRED_KIND,
             payload: TaskPayload::default(),
             first_due: Nanos(scheduler.clock().now().0),
@@ -400,7 +400,7 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
         })?;
         let far = scheduler.arm_timer(TimerSpec {
             name: "test.far",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &FIRED_KIND,
             payload: TaskPayload::default(),
             first_due: scheduler

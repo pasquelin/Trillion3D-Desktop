@@ -429,7 +429,7 @@ mod tests {
             "test",
             vec![NodeSpec::new(
                 "binds",
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 NodeKind::Parallel(Box::new(BindPanics)),
             )],
         )) else {

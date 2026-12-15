@@ -1737,9 +1737,10 @@ mod panic_tests {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use t3dd_base::NanoDuration;
     use t3dd_base::sync::MutexThroughPoison;
-    use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::TEST_CORES;
 
     use super::{
         CLOSING, FREE, Lane, LaneCase, LaneSpec, case_unwound, free_case, places_word, word,
@@ -1751,8 +1752,6 @@ mod panic_tests {
         Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, VersionBase,
     };
 
-    /// The cores of the machine the tests give.
-    const CORES: u16 = 4;
     /// The elements the queue of a lane of the tests holds.
     const CAPACITY: u32 = 8;
 
@@ -1813,7 +1812,7 @@ mod panic_tests {
     /// worker, and nothing is lost.
     #[test]
     fn a_panic_of_the_drain_is_not_taken_up_and_lets_the_flag_go() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(CORES)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(0, 2), &topology)?;
         assert!(until(|| scheduler.status().live_workers == 2));
         let lane = scheduler.open_lane(sequencer("test.drain_fault"))?;
@@ -1860,7 +1859,7 @@ mod panic_tests {
     /// check (amendment 48 point 3 (d)).
     #[test]
     fn a_head_a_drain_cannot_keep_is_counted_lost() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(CORES)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = start_without_workers(&topology, Box::new(NoThreads))?;
         let inside = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
@@ -1870,11 +1869,15 @@ mod panic_tests {
         let node = {
             let inside = Arc::clone(&inside);
             let release = Arc::clone(&release);
-            exclusive_node("test.held_open", ModuleName("test"), move |_, _| {
-                inside.store(true, Ordering::Release);
-                t3dd_base::test_support::held_until(&release);
-                Ok(ExclusiveOutcome::Continue)
-            })
+            exclusive_node(
+                "test.held_open",
+                t3dd_base::test_support::TEST_MODULE,
+                move |_, _| {
+                    inside.store(true, Ordering::Release);
+                    t3dd_base::test_support::held_until(&release);
+                    Ok(ExclusiveOutcome::Continue)
+                },
+            )
         };
         installed(
             &scheduler,
@@ -1988,7 +1991,7 @@ mod panic_tests {
     /// out that borrow, and the element of the lane opened again waits in it.
     #[test]
     fn a_close_never_drops_an_element_of_the_lane_opened_again() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(CORES)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(0, 0);
         config.lanes.max_lanes = 1;
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;

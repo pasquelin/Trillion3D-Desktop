@@ -2203,12 +2203,13 @@ mod answers_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_topology::test_support::TEST_CORES;
 
     /// Two panics of the application taken up on the one worker of frame: `task.worker.list`
     /// counts them on that worker, and `task.status` sums them, the counters off or not.
     #[test]
     fn worker_panics_are_listed() -> Result<(), crate::participant::TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(1, 0);
         config.counters = false;
         let scheduler = Scheduler::start(&config, &topology)?;

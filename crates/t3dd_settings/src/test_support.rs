@@ -7,7 +7,8 @@
 //! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, the
 //! rows of `setting.pending.list`, a list of notes long enough to meet a cap of lists, a path
 //! of the project, the settings service of a registry of the tests (reglages.md amendment
-//! 43), a chain of derived defaults under a check, and the entry that swaps in a project file.
+//! 43), a chain of derived defaults under a check, the entry that swaps in a project file, and
+//! the frees a measure of the allocations counted (`frees_counted`, reglages.md amendment 67).
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -372,4 +373,14 @@ fn low_of_half(view: &FactView<'_>) -> SettingValue {
             .and_then(SettingValue::as_unsigned)
             .unwrap_or_default(),
     )
+}
+
+/// The frees a measure of the allocations counted: the `count_total` allocations it made, less
+/// the `count_current` it still holds (a count past what `i64` holds saturates). The one writing
+/// of the frees the tests of the settings prove absent (reglages.md amendment 67).
+#[must_use]
+pub fn frees_counted(count_total: u64, count_current: i64) -> i64 {
+    i64::try_from(count_total)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(count_current)
 }

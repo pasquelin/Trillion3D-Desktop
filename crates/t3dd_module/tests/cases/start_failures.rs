@@ -8,8 +8,8 @@ use super::common::{
 };
 use super::facts::{GIVEN, P_SILENT};
 use super::settings::TunedSettings;
+use t3dd_base::EngineError;
 use t3dd_base::test_support::{Lift, Outcome};
-use t3dd_base::{EngineError, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServiceContext,
@@ -67,11 +67,7 @@ fn an_installation_whose_first_notice_panics_is_a_failure() -> Outcome {
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
     let mut host = prepared_host(&[&P_TOUCHY], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let report = serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!((report.installed, report.failed), (0, 1), "{report:?}");
     assert_eq!(host.board().state_of("tuned"), Some(ModuleState::Off));
@@ -89,11 +85,7 @@ fn a_refused_preparation_keeps_the_absences_of_the_life_before() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_SILENT], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     serve(&mut host, &mut ctx);
     assert_eq!(host.board().state_of("facade"), Some(ModuleState::On));
     let mut before = FactSet::new();

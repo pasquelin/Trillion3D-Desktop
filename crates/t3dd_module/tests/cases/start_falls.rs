@@ -9,14 +9,15 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use t3dd_base::test_support::Outcome;
 
 use super::blocked::Kept;
+
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, DIRECTORY, Fault, Heard, Inert, Latch, Latched, Log, UNCHANGED,
-    Witness, ask, behind, board_registry, closed, head_of, history, place, prepare_on, present,
-    rest, said_host, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until,
-    until, values, witness, world,
+    CAUSE_COMMAND, CAUSE_FAILURE, Fault, Heard, Inert, Latch, Latched, Log, UNCHANGED, Witness,
+    ask, behind, board_registry, closed, head_of, history, place, prepare_on, present, rest,
+    said_host, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until, until,
+    values, witness, world,
 };
 use std::sync::Arc;
-use t3dd_base::{EngineError, MonotonicClock, TrackId};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_module::{
     ChangeCause, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
     PresentModule, ServiceContext, codes,
@@ -74,11 +75,11 @@ fn a_failed_launch_says_every_start_it_cancels() -> Outcome {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&P_PREPARED, &P_BLOCKED, &P_LATER],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         clock,
     )?;
-    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    let commands = Arc::new(board_registry(&host, NO_MODULES)?);
     host.attach_commands(Arc::clone(&commands));
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let launched = prepare_on(&mut host, true, &scheduler, &commands, clock);
@@ -170,11 +171,7 @@ fn enable_while_a_failed_start_ends_is_played_at_its_outcome() -> Outcome {
     let again_latch = AGAIN_LATCH.held();
     let (mut host, commands) = said_host(&[&P_AGAIN], false, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let place = u32::try_from(host.board().place_of("fallen_again").ok_or("the module")?)?;
     ask(&host, "fallen_again", true, 31)?;
     // A lot with no graphs said in force: the switch-on waits for those the test refuses.
@@ -260,11 +257,7 @@ fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
     let rebound_second = REBOUND_SECOND.held();
     let (mut host, commands) = said_host(&[&P_REBOUND], false, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let place = u32::try_from(host.board().place_of("rebound").ok_or("the module")?)?;
     ask(&host, "rebound", true, 33)?;
     serve_only(&mut host, &mut ctx);
@@ -336,11 +329,7 @@ fn disable_while_a_failed_start_ends_says_its_stop() -> Outcome {
     let off_latch = OFF_LATCH.held();
     let (mut host, commands) = said_host(&[&P_OFF], false, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let place = u32::try_from(host.board().place_of("fallen_off").ok_or("the module")?)?;
     ask(&host, "fallen_off", true, 41)?;
     serve_only(&mut host, &mut ctx);
@@ -386,11 +375,7 @@ fn a_module_whose_start_fell_is_listed_stopping() -> Outcome {
     let latch = LISTED_LATCH.held();
     let (mut host, commands) = said_host(&[&P_LISTED], false, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut started = Heard::of(&commands, &["module.started"])?;
     ask(&host, "fallen_listed", true, 51)?;
     serve_only(&mut host, &mut ctx);
@@ -439,11 +424,7 @@ fn enable_then_disable_while_a_failed_start_ends_says_the_start_cancelled() -> O
     let latch = AGAIN_OFF_LATCH.held();
     let (mut host, commands) = said_host(&[&P_AGAIN_OFF], false, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let place = u32::try_from(
         host.board()
             .place_of("fallen_on_then_off")
@@ -501,11 +482,7 @@ fn the_stop_of_the_host_says_a_start_asked_after_a_fall_cancelled() -> Outcome {
     let latch = STOPPED_FALLEN_LATCH.held();
     let (mut host, commands) = said_host(&[&P_FALLEN_ON, &P_FALLEN_ON_OFF], false, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let (on, on_off) = (
         place(&host, "fallen_asked_on")?,
         place(&host, "fallen_asked_on_off")?,
@@ -573,11 +550,7 @@ fn a_job_refused_in_play_drops_its_outcome_in_one_quiet_lot() -> Outcome {
     let (mut host, commands) = said_host(&[&P_REFUSED], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "refused_in_play", true, 51)?;
     assert!(host.board().pending());
     assert_eq!(serve_only(&mut host, &mut ctx).failed, 1);

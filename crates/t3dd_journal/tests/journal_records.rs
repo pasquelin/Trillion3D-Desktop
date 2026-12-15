@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
-use t3dd_base::{ArgValue, HasErrorCode, ModuleName, RawHandle, TickIndex};
+use t3dd_base::{ArgValue, HasErrorCode, RawHandle, TickIndex};
 use t3dd_journal::test_support::settle;
 use t3dd_journal::{
     ChannelDeclaration, JOURNAL_CHANNEL, JournalEntry, JournalError, JournalFilter, JournalGap,
@@ -201,7 +201,7 @@ fn channel_levels_follow_the_freeze_and_their_changes() -> Result<(), JournalErr
     // The only test of this process that freezes the channels.
     freeze_channels(&[ChannelDeclaration {
         name: "test.records.levels",
-        module: ModuleName("test"),
+        module: t3dd_base::test_support::TEST_MODULE,
         level: JournalLevel::Warning,
         origin: Some("TEST_LEVEL"),
     }])?;
@@ -217,7 +217,7 @@ fn channel_levels_follow_the_freeze_and_their_changes() -> Result<(), JournalErr
         listed,
         [(
             "test.records.levels",
-            ModuleName("test"),
+            t3dd_base::test_support::TEST_MODULE,
             JournalLevel::Warning
         )]
     );
@@ -231,7 +231,7 @@ fn channel_levels_follow_the_freeze_and_their_changes() -> Result<(), JournalErr
         channels()[0].declaration(),
         ChannelDeclaration {
             name: "test.records.levels",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             level: JournalLevel::Warning,
             origin: Some("TEST_LEVEL"),
         }

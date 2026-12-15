@@ -7,15 +7,14 @@ use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Fault, Heard, Log, Step, WITNESS_SYSTEM, Witness, ask, behind, closed,
-    command_settings, commands, head_of, history, host_facts, install_launch, prepared_host,
-    present, present_now, said_host, scheduler, scheduler_of_two_services,
-    scheduler_refusing_preparations, serve, serve_with, settings_service, switch_and_serve,
-    switch_of, until, values, witness, world,
+    Fault, Heard, Log, Step, WITNESS_SYSTEM, Witness, ask, behind, closed, command_settings,
+    commands, head_of, history, host_facts, install_launch, prepared_host, present, present_now,
+    said_host, scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve,
+    serve_with, settings_service, switch_and_serve, switch_of, until, values, witness, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock, TrackId};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::{Capabilities, JobPriority, JobStep, RegistryBuilder};
 use t3dd_ecs::World;
 use t3dd_module::{
@@ -47,11 +46,7 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
         ORDER_LOG.restart(launch);
         let mut host = prepared_host(&ORDER_SET, true, &scheduler, &commands)?;
         let mut world = world()?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         install_launch(&mut host, &mut ctx)?;
         assert_eq!(
             ORDER_LOG.of(Step::Install),
@@ -114,11 +109,7 @@ fn installation_follows_the_order_not_the_end_of_the_preparations() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_LEADING, &P_TRAILING], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(TRAIL_LOG.of(Step::Prepare), ["b_leading", "a_trailing"]);
     assert_eq!(TRAIL_LOG.of(Step::Install), ["a_trailing", "b_leading"]);
@@ -159,11 +150,7 @@ fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     let (mut host, commands) = said_host(&FAIL_SET, true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.installed, report.failed), (2, 1));
     assert_eq!(FAIL_LOG.of(Step::Install), ["first", "second", "third"]);
@@ -308,11 +295,7 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
         "the holding job never ran"
     );
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "queued", true, 9)?;
     serve(&mut host, &mut ctx);
     assert_eq!(host.board().state_of("queued"), Some(ModuleState::Starting));
@@ -349,7 +332,7 @@ fn requirements_unknown_or_looping_refused() {
     static P_ALONE: PresentModule = present("alone", &["missing"], &AUDIO);
     let looping = ModuleHost::declare(
         &[&P_LOOP_A, &P_LOOP_B],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );
@@ -357,7 +340,7 @@ fn requirements_unknown_or_looping_refused() {
         looping.err().map(|error| error.code),
         Some(codes::REQUIRES_CYCLE)
     );
-    let unknown = ModuleHost::declare(&[&P_ALONE], DIRECTORY, values(), MonotonicClock::start());
+    let unknown = ModuleHost::declare(&[&P_ALONE], NO_MODULES, values(), MonotonicClock::start());
     let text = unknown
         .err()
         .map(|error| error.to_string())
@@ -371,7 +354,7 @@ fn requirements_unknown_or_looping_refused() {
 fn a_module_given_twice_is_refused() {
     let refused = ModuleHost::declare(
         &[&P_BASE, &P_AUDIO, &P_BASE],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );
@@ -392,7 +375,12 @@ fn a_module_given_twice_is_refused() {
 #[test]
 fn an_empty_module_name_is_refused() {
     static P_NAMELESS: PresentModule = present("", &[], &BASE);
-    let refused = ModuleHost::declare(&[&P_NAMELESS], DIRECTORY, values(), MonotonicClock::start());
+    let refused = ModuleHost::declare(
+        &[&P_NAMELESS],
+        NO_MODULES,
+        values(),
+        MonotonicClock::start(),
+    );
     let Err(error) = refused else {
         panic!("a module with an empty name was declared");
     };
@@ -438,11 +426,7 @@ fn module_restart_leaves_nothing() -> Outcome {
     RESTART_LOG.restart(3);
     let mut host = prepared_host(&[&P_PULSE, &P_LEAKY], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     for _ in 0..100 {
         let left = switch_and_serve(&mut host, &mut ctx, "pulse", false)?;
@@ -487,11 +471,7 @@ fn switches_follow_requirements() -> Outcome {
     SWITCH_LOG.restart(4);
     let mut host = prepared_host(&[&P_ROOT, &P_LEAF], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.board().state_of("leaf"), Some(ModuleState::Off));
     assert!(!present_now(&host, "root") && !present_now(&host, "leaf"));
@@ -568,11 +548,7 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(
         REST_SEEN.found().len(),
@@ -621,11 +597,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     BRITTLE_LOG.restart(6);
     let mut host = prepared_host(&[&P_BRITTLE, &P_CHILD], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "child", true, 11)?;
     let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
     let both_off = until(|| {
@@ -707,11 +679,7 @@ fn a_withheld_capability_is_absent() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_WITHHOLDING], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let mut given = Vec::new();
     host.capabilities(&mut given);
@@ -744,14 +712,10 @@ fn capabilities_follow_the_installed_modules() -> Outcome {
         capabilities: Capabilities::WINDOW,
         ..host_facts()
     };
-    let commands = Arc::new(RegistryBuilder::new(DIRECTORY, &settings, host_kind).freeze()?);
+    let commands = Arc::new(RegistryBuilder::new(NO_MODULES, &settings, host_kind).freeze()?);
     let mut host = prepared_host(&[&P_WITHHOLDING], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert_eq!(commands.capabilities(), Capabilities::WINDOW);
     switch_and_serve(&mut host, &mut ctx, "withholding", true)?;
     // `gpu` withheld by its installation: `audio_device` alone joins the kind of host.
@@ -780,9 +744,14 @@ static P_MISTYPED: PresentModule = present("mistyped", &[], &MISTYPED);
 /// module and the name.
 #[test]
 fn an_unknown_capability_is_refused_at_launch() {
-    let refused = ModuleHost::declare(&[&P_MISTYPED], DIRECTORY, values(), MonotonicClock::start())
-        .err()
-        .map(|error| (error.code, error.to_string()));
+    let refused = ModuleHost::declare(
+        &[&P_MISTYPED],
+        NO_MODULES,
+        values(),
+        MonotonicClock::start(),
+    )
+    .err()
+    .map(|error| (error.code, error.to_string()));
     let Some((code, text)) = refused else {
         panic!("a capability no host has was accepted");
     };
@@ -805,11 +774,7 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
     let (mut host, commands) = said_host(&[&P_REFUSED_JOB], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let refused = head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str());
     let mut asked_by = Vec::new();
     for (asked, invocation) in [(1, 41), (2, 42)] {
@@ -897,7 +862,7 @@ fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
     };
     let refused = ModuleHost::declare(
         &[&P_RESERVE],
-        DIRECTORY,
+        NO_MODULES,
         at(largest + 1)?,
         MonotonicClock::start(),
     )
@@ -917,7 +882,7 @@ fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
     );
     let born = ModuleHost::declare(
         &[&P_RESERVE],
-        DIRECTORY,
+        NO_MODULES,
         at(largest)?,
         MonotonicClock::start(),
     )?;
@@ -938,7 +903,12 @@ static P_KEPT_APART: PresentModule = present("kept_apart", &[], &KEPT_APART);
 fn a_command_never_takes_a_place_kept_for_the_reopening() -> Outcome {
     let values = values();
     let for_commands = 2 * usize::try_from(values.switch_requests_per_module)?;
-    let host = ModuleHost::declare(&[&P_KEPT_APART], DIRECTORY, values, MonotonicClock::start())?;
+    let host = ModuleHost::declare(
+        &[&P_KEPT_APART],
+        NO_MODULES,
+        values,
+        MonotonicClock::start(),
+    )?;
     let board = host.board();
     let mut held = Vec::new();
     for at in 0..for_commands {

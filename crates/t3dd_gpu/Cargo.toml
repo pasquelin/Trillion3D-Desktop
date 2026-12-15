@@ -39,8 +39,9 @@ conformance = ["reference-backend"]
 # The aids of the tests of the crate and of its backends: the graph of the images they run
 # (`test_images`, under `cfg(any(test, feature = "test-support"))`, exception (4) of
 # docs/regles/07-conventions-rust.md, for the profile `bridge-alloc`), the levers of the
-# tests of the reference backend and the device and the surface of a test of a window
-# (`test_support`), both under the two barriers of the rule. Asked only by a `[dev-dependencies]`.
+# tests of the reference backend, the device and the surface of a test of a window, and the bound
+# of a wait a test hands to the card (`test_support::TEST_DEVICE_WAIT_LIMIT`, gpu.md amendment 73),
+# under the two barriers of the rule. Asked only by a `[dev-dependencies]`.
 test-support = []
 
 [dependencies]
@@ -99,6 +100,8 @@ raw-window-handle = { workspace = true }
 # module switched off costs nothing; the allocator that counts every allocation of the process,
 # for the test that proves the objects allocate nothing in their steady state.
 [dev-dependencies]
+# The context of the main track without a board (`ServiceContext::main`, frame.md amendment 60).
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 # Its own aids of the tests, for its programs of tests (`test_images::TestImages`), and the
 # levers of the tests of the reference (`refuse_next_retire`, `serve_from_inside_service`).
 t3dd_gpu = { path = ".", features = ["test-support"] }

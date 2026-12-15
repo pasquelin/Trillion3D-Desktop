@@ -7,7 +7,7 @@
 //! every participant, a thread with nodes bound to it included.
 
 use t3dd_base::test_support::{
-    Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_until, held_while,
+    Lift, TEST_INNER_WAIT_LIMIT, TEST_MODULE, TEST_WAIT_LIMIT, held_until, held_while,
 };
 use t3dd_topology::CpuTopology;
 mod bound;
@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use atomic_refcell::AtomicRefCell;
 use l3_common::{
-    Back, FILL, FILLED, Harness, MODULE, Par, Track, Versions, back_track, config, counter_at,
+    Back, FILL, FILLED, Harness, Par, Track, Versions, back_track, config, counter_at,
     drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
 };
 use t3dd_base::{HasErrorCode, NanoDuration};
@@ -490,7 +490,7 @@ fn counted(
     let runs = Arc::clone(runs);
     NodeSpec::new(
         name,
-        MODULE,
+        TEST_MODULE,
         NodeKind::Parallel(Box::new(Par {
             plan: Box::new(move |_| {
                 plans.fetch_add(1, Ordering::AcqRel);
@@ -596,7 +596,11 @@ fn refused_bind_keeps_absent_nodes_idle() {
             "test",
             vec![
                 excl("frontier", |_, _| ExclusiveOutcome::Continue),
-                NodeSpec::new("refuses", MODULE, NodeKind::Parallel(Box::new(Refuses))),
+                NodeSpec::new(
+                    "refuses",
+                    TEST_MODULE,
+                    NodeKind::Parallel(Box::new(Refuses)),
+                ),
                 step_end("end"),
             ],
         )) {
@@ -665,7 +669,7 @@ fn bind_refused_returns_graph() {
             vec![
                 NodeSpec::new(
                     "needs_share",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(NeedsShare {
                         share: None,
                         seen: Arc::clone(&seen),
@@ -752,7 +756,7 @@ fn milestone_ends_when_signalled() {
         let slot = harness.install(GraphSpec::new(
             "test",
             vec![
-                NodeSpec::new("loaded", MODULE, NodeKind::Milestone),
+                NodeSpec::new("loaded", TEST_MODULE, NodeKind::Milestone),
                 excl("after", |_, _| ExclusiveOutcome::Finish),
             ],
         ));
@@ -987,7 +991,7 @@ fn graph_reinstall_under_load() {
                 vec![
                     NodeSpec::new(
                         "counted",
-                        MODULE,
+                        TEST_MODULE,
                         NodeKind::Parallel(Box::new(counted_on_frame())),
                     ),
                     step_end("end"),
@@ -1206,7 +1210,7 @@ fn panicking_system_is_suspended_others_run() {
                 system("first", &first),
                 NodeSpec::new(
                     "failing",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(Panics {
                         at_step: 5,
                         held: Arc::clone(&held),
@@ -1299,7 +1303,7 @@ fn a_system_panic_under_stop_fails_the_run() {
             vec![
                 NodeSpec::new(
                     "failing",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(Panics {
                         at_step: 2,
                         held: Arc::new(AtomicRefCell::new(0)),
@@ -1344,7 +1348,7 @@ fn a_failed_run_says_the_origin_of_its_node() {
         for origin in [NodeOrigin::System, NodeOrigin::Template] {
             let mut failing = NodeSpec::new(
                 "failing",
-                MODULE,
+                TEST_MODULE,
                 NodeKind::Parallel(Box::new(Panics {
                     at_step: 1,
                     held: Arc::new(AtomicRefCell::new(0)),
@@ -1386,7 +1390,7 @@ fn rows(
 ) -> NodeSpec {
     NodeSpec::new(
         name,
-        MODULE,
+        TEST_MODULE,
         NodeKind::Parallel(Box::new(Par {
             plan: Box::new(move |_| WorkPlan {
                 blocks,
@@ -1512,7 +1516,7 @@ fn a_child_sees_its_run_fail() {
                 }),
                 NodeSpec::new(
                     "fails",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(FailsAfterPost)),
                 ),
                 step_end("end"),
@@ -1589,8 +1593,11 @@ impl FrameTask for PlanPanics {
 fn a_panicking_plan_is_a_panic_of_its_node() {
     within(|| {
         let mut harness = Harness::with_provider(&config(0), &one_level(1), Box::new(NoThreads));
-        let mut planless =
-            NodeSpec::new("planless", MODULE, NodeKind::Parallel(Box::new(PlanPanics)));
+        let mut planless = NodeSpec::new(
+            "planless",
+            TEST_MODULE,
+            NodeKind::Parallel(Box::new(PlanPanics)),
+        );
         planless.origin = NodeOrigin::Template;
         let slot = harness.install(GraphSpec::new("test", vec![planless, step_end("end")]));
         let mut back = harness.lot(slot, Band::Frame, VersionBase(0), steps(3));
@@ -1790,7 +1797,7 @@ fn a_participant_that_only_launches_lets_replaced_graphs_go() {
         let spec = move || {
             let mut counted = NodeSpec::new(
                 "counted",
-                MODULE,
+                TEST_MODULE,
                 NodeKind::Parallel(Box::new(counted_unpumped())),
             );
             // Bound to the test thread: its cache holds the body.
@@ -2020,7 +2027,7 @@ fn a_milestone_takes_one_signal_per_step() {
             Arc::clone(&before_done),
             Arc::clone(&too_early),
         );
-        let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
+        let mut loaded = NodeSpec::new("loaded", TEST_MODULE, NodeKind::Milestone);
         loaded.order = vec![OrderConstraint::After(0)];
         let mut after = excl("after", move |_, _| {
             if !seen.load(Ordering::Acquire) {
@@ -2214,7 +2221,7 @@ fn a_panicking_step_mark_gives_the_input_back() {
             vec![
                 NodeSpec::new(
                     "failing",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(AlwaysPanics)),
                 ),
                 excl("end", |_, _| ExclusiveOutcome::Finish),
@@ -2237,7 +2244,7 @@ fn a_panicking_binding_gives_the_graph_back() {
             "test",
             vec![NodeSpec::new(
                 "binds",
-                MODULE,
+                TEST_MODULE,
                 NodeKind::Parallel(Box::new(BindPanics)),
             )],
         )) {
@@ -2298,7 +2305,7 @@ fn a_code_of_its_own_is_found_in_the_outcome() {
             "test",
             vec![NodeSpec::new(
                 "own",
-                MODULE,
+                TEST_MODULE,
                 NodeKind::Parallel(Box::new(FailsWhile(Arc::new(AtomicBool::new(true))))),
             )],
         ));
@@ -2575,7 +2582,7 @@ fn heavy_nodes_spread() {
             // A node of a store of 10^5 moves, in one block.
             NodeSpec::new(
                 "moves",
-                MODULE,
+                TEST_MODULE,
                 NodeKind::Parallel(Box::new(Par {
                     plan: Box::new(|_| WorkPlan {
                         blocks: 1,
@@ -2650,7 +2657,7 @@ fn service_graph_replaced_between_lots() {
             move |with_module: bool| {
                 let mut nodes = vec![NodeSpec::new(
                     "serve",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(Serves(Arc::clone(&served)))),
                 )];
                 if with_module {
@@ -2759,7 +2766,7 @@ fn a_signal_refused_by_full_queues_does_not_count() {
         let slot = harness.install(GraphSpec::new(
             "test",
             vec![
-                NodeSpec::new("loaded", MODULE, NodeKind::Milestone),
+                NodeSpec::new("loaded", TEST_MODULE, NodeKind::Milestone),
                 excl("after", |_, _| ExclusiveOutcome::Finish),
             ],
         ));
@@ -2800,7 +2807,7 @@ fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
         let go = Arc::new(AtomicBool::new(false));
         let told = Arc::clone(&go);
         let fails = Arc::new(AtomicBool::new(true));
-        let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
+        let mut loaded = NodeSpec::new("loaded", TEST_MODULE, NodeKind::Milestone);
         loaded.order = vec![OrderConstraint::After(1)];
         let slot = harness.install(GraphSpec::new(
             "test",
@@ -2810,7 +2817,7 @@ fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
                 }),
                 NodeSpec::new(
                     "failing",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(FailsWhile(Arc::clone(&fails)))),
                 ),
                 loaded,
@@ -2853,7 +2860,7 @@ fn a_milestone_signalled_before_an_early_end_waits_again() {
         let signalled = Arc::new(AtomicBool::new(false));
         let runs = counter();
         let (told, played) = (Arc::clone(&signalled), Arc::clone(&runs));
-        let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
+        let mut loaded = NodeSpec::new("loaded", TEST_MODULE, NodeKind::Milestone);
         loaded.order = vec![OrderConstraint::After(0)];
         let slot = harness.install(GraphSpec::new(
             "test",
@@ -3124,7 +3131,7 @@ fn ports_registered_meanwhile_never_take_an_input() {
 fn a_signal_still_to_play_keeps_a_new_graph_out() {
     within(|| {
         let mut harness = Harness::with_provider(&config(0), &one_level(1), Box::new(NoThreads));
-        let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
+        let mut loaded = NodeSpec::new("loaded", TEST_MODULE, NodeKind::Milestone);
         loaded.order = vec![OrderConstraint::After(0)];
         let slot = harness.install(GraphSpec::new(
             "test",

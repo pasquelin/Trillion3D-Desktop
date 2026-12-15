@@ -11,7 +11,6 @@ use super::common::{
     commands, head_of, history, launch_target, place, prepared_host, present, rest, said_host,
     scheduler, serve, serve_only, serve_until, until, witness, world,
 };
-use t3dd_base::{ModuleName, TrackId};
 use t3dd_ecs::World;
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::{StepTarget, StepTemplate};
@@ -36,11 +35,7 @@ fn start_failure_is_said_with_its_invocation() -> Outcome {
     let (mut host, commands) = said_host(&[&P_FAILING], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "failing", true, FAILING_INVOCATION)?;
     let mut failed = 0;
     assert!(until(|| {
@@ -90,11 +85,7 @@ fn disable_during_preparation_says_both() -> Outcome {
     let (mut host, commands) = said_host(&[&P_CROSSED], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "crossed", true, CROSSED_ON)?;
     serve(&mut host, &mut ctx);
     assert!(until(|| CROSSED_LATCH.prepared() == 1));
@@ -145,11 +136,7 @@ fn preparation_is_posted_at_the_next_service() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_NEXT], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "next_service", true, 37)?;
     assert!(behind(&scheduler)?);
     assert_eq!(NEXT_LATCH.prepared(), 0, "prepared before node S3");
@@ -186,11 +173,7 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_TWICE], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "twice", true, 34)?;
     serve(&mut host, &mut ctx);
     assert!(until(|| TWICE_LATCH.prepared() == 1));
@@ -244,11 +227,7 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
     let (mut host, commands) = said_host(&[&P_PARENT, &P_KID], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "kid", true, KID_INVOCATION)?;
     let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
     assert!(until(|| {
@@ -308,11 +287,7 @@ fn the_launch_recipe_is_generation_one() -> Outcome {
     let launch = host.launch_recipe(target.clone(), 0)?;
     assert_eq!(launch.generation(), 1);
     assert_eq!(host.board().wanted_generation(), 1);
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     // Prepared, its graphs not in force yet: not installed.
     let early = serve_only(&mut host, &mut ctx);
     assert_eq!(early.installed, 0, "{early:?}");
@@ -392,11 +367,7 @@ fn an_undone_request_ends_its_waits() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_UNDONE_ON, &P_UNDONE_OFF], false, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "undone_on", true, 71)?;
     assert!(serve_until(
         &mut host,
@@ -488,7 +459,7 @@ fn main_with_later(commands: &Arc<t3dd_command::Registry>) -> ServiceTemplate {
     ServiceTemplate::main(Arc::clone(commands)).with_node(
         ServicePlace::BeforeTrim(LATER_RANK),
         LATER_NODE,
-        ModuleName("test"),
+        t3dd_base::test_support::TEST_MODULE,
         Box::new(Later),
     )
 }

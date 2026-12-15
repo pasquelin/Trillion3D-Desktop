@@ -6,7 +6,8 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock};
+use t3dd_base::NO_MODULES;
+use t3dd_base::{HostKind, HostSet, MonotonicClock};
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 use t3dd_gpu::{BackendChoice, GpuSettings};
@@ -17,9 +18,6 @@ use t3dd_settings::{FactSet, FactValue, SettingSetValue};
 use t3dd_tasks::test_support::test_scheduler;
 use t3dd_topology::test_support::one_level_machine;
 
-/// The directory of the test: no module beyond the one present.
-static DIRECTORY: &[KnownModule] = &[];
-
 /// The module `gpu` of the platform, written by hand (`PresentModule::new`).
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_gpu::MODULE_NAME,
@@ -28,24 +26,21 @@ static PRESENT: PresentModule = PresentModule::new(
     &t3dd_gpu_module::MODULE,
 );
 
-/// Fixed (test): the cores of the machine given to the scheduler.
-const CORES: u16 = 4;
-
 /// What the preparation of the module under `backend` published as `gpu.api`; `None` when it
 /// blocked the module on the capability of the card, no adapter of the machine at the floor.
 fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
-    let scheduler =
-        test_scheduler(&one_level_machine(CORES)).unwrap_or_else(|error| panic!("{error}"));
+    let scheduler = test_scheduler(&one_level_machine(t3dd_topology::test_support::TEST_CORES))
+        .unwrap_or_else(|error| panic!("{error}"));
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&PRESENT],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )
     .unwrap_or_else(|error| panic!("the module is declared: {error}"));
     let mut builder = t3dd_command::test_support::test_registry_builder(
-        DIRECTORY,
+        NO_MODULES,
         HostFacts {
             capabilities: Capabilities::GPU,
             ..HostFacts::for_tests()

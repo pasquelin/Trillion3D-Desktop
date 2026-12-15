@@ -3,11 +3,11 @@
 //! comes from.
 
 use super::common::{
-    DIRECTORY, Log, Witness, board_registry, closed, commands, prepared_host, present, result,
-    scheduler, witness,
+    Log, Witness, board_registry, closed, commands, prepared_host, present, result, scheduler,
+    witness,
 };
-use t3dd_base::ErrorCode;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::{ErrorCode, NO_MODULES};
 use t3dd_module::PresentModule;
 use t3dd_module::commands::HostStatus;
 
@@ -22,7 +22,7 @@ fn a_refusal_by_the_scheduler_is_said_in_full() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_REFUSED], false, &scheduler, &commands)?;
-    let registry = board_registry(&host, DIRECTORY)?;
+    let registry = board_registry(&host, NO_MODULES)?;
     let refusals: [(u64, ErrorCode); 2] = [
         (2, t3dd_tasks::graph_codes::GRAPH_CYCLE),
         (3, t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER),

@@ -11,7 +11,6 @@ mod l5_graphs;
 use core::ops::Range;
 use std::sync::Arc;
 
-use t3dd_base::ModuleName;
 use t3dd_tasks::{
     Band, Count, FrameTask, GraphSpec, NodeKind, NodeSpec, OrderConstraint, PlanInput, ProbeStatus,
     Scheduler, SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, TaskSettings,
@@ -22,12 +21,10 @@ use l5_calls::result;
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_graphs::{install, participant, run_once, slot};
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_tasks::test_support::test_config;
 
 t3dd_alloc::install_counting_allocator!();
-
-/// The module of the systems of the test.
-const MODULE: ModuleName = ModuleName("test");
 
 /// The bytes a task that allocates asks at each run.
 const ASKED: usize = 4_096;
@@ -139,13 +136,13 @@ fn a_task_that_allocates_is_named() {
     let scheduler = alone(test_config());
     let mut allocating = NodeSpec::new(
         "test.allocates",
-        MODULE,
+        TEST_MODULE,
         NodeKind::Parallel(Box::new(System { allocates: true })),
     );
     allocating.order = vec![OrderConstraint::After(1)];
     let quiet_node = NodeSpec::new(
         "test.quiet",
-        MODULE,
+        TEST_MODULE,
         NodeKind::Parallel(Box::new(System { allocates: false })),
     );
     play(
@@ -183,7 +180,7 @@ fn a_task_run_inside_another_is_counted_for_itself() {
             "test.nested",
             vec![NodeSpec::new(
                 "test.parent",
-                MODULE,
+                TEST_MODULE,
                 NodeKind::Parallel(Box::new(Parent)),
             )],
         ),

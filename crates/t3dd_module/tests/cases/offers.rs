@@ -11,12 +11,12 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
 use super::common::{
-    DIRECTORY, Heard, Inert, ask, behind, closed, commands, grace_service, head_of, install_launch,
+    Heard, Inert, ask, behind, closed, commands, grace_service, head_of, install_launch,
     long_grace_ms, open_thread, past, place, points_with_work, prepared_host, present, said_host,
     scheduler, serve, serve_until, serve_until_with, serve_with, short_grace_ms, switch_and_serve,
     switch_and_serve_with, switch_of, until, values, world,
 };
-use t3dd_base::{EngineError, MonotonicClock, TrackId};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServiceContext, codes,
@@ -214,11 +214,7 @@ fn an_offer_reaches_the_module_that_requires_it() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(REACH_SEEN.found(), [Vec::<u32>::new()]);
     scheduler.stop();
@@ -249,11 +245,7 @@ fn an_offer_comes_back_when_its_taker_stops() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     switch_and_serve(&mut host, &mut ctx, "back_window", false)?;
     switch_and_serve(&mut host, &mut ctx, "back_window", true)?;
@@ -289,11 +281,7 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
     )?;
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = "thread_window";
     assert!(serve_until_with(
         &mut host,
@@ -337,11 +325,7 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
     )?;
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until_with(
         &mut host,
         &mut ctx,
@@ -400,11 +384,7 @@ fn a_panicking_taker_gives_its_offer_back() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     switch_and_serve(&mut host, &mut ctx, "panic_ring", true)?;
     PANIC_SEEN.panics.store(true, Ordering::Relaxed);
     ask(&host, "panic_window", true, 8)?;
@@ -443,11 +423,7 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 0);
     drop(
@@ -482,7 +458,7 @@ static P_UNREQUIRED: PresentModule = present("unrequired", &[], &UNREQUIRED);
 fn an_offer_from_an_unrequired_module_is_refused() {
     let declared = ModuleHost::declare(
         &[&P_LONELY_OFFERER, &P_UNREQUIRED],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );
@@ -506,7 +482,7 @@ static P_SECOND_TAKER: PresentModule = present("second_window", &["shared_ring"]
 fn an_offer_taken_twice_is_refused() {
     let declared = ModuleHost::declare(
         &[&P_SHARED_OFFERER, &P_FIRST_TAKER, &P_SECOND_TAKER],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );
@@ -565,11 +541,7 @@ fn a_taker_waiting_for_a_blocked_supplier_lets_the_node_rest() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "stuck_window", true, 7)?;
     assert!(until(|| {
         serve(&mut host, &mut ctx);
@@ -626,11 +598,7 @@ fn a_taker_waits_for_a_lease_held_outside_its_threads() -> Outcome {
     )?;
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = "outside_window";
     assert!(serve_until_with(
         &mut host,
@@ -695,11 +663,7 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     let grace_ms = short_grace_ms()?;
     let mut service = grace_service(grace_ms, &[])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = "past_window";
     assert!(serve_until_with(
         &mut host,
@@ -806,11 +770,7 @@ fn an_offer_knows_whether_it_is_taken() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     for (present, name, answers, expected) in [
         (
             [&P_ASKED, &P_ASKED_TAKER].as_slice(),
@@ -884,11 +844,7 @@ fn an_offer_of_a_module_that_offers_nothing_is_refused() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut host = prepared_host(&[&P_SILENT], false, &scheduler, &commands)?;
     switch_and_serve(&mut host, &mut ctx, "silent_ring", true)?;
     let read = SILENT_ANSWERS
@@ -953,15 +909,11 @@ fn a_host_offer_reaches_its_module() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host =
-        ModuleHost::declare(&[&P_REACHED], DIRECTORY, values(), MonotonicClock::start())?;
+        ModuleHost::declare(&[&P_REACHED], NO_MODULES, values(), MonotonicClock::start())?;
     host.host_offer(HOST_VALUE, Box::new(HOST_NUMBER));
     super::common::prepare_and_attach(&mut host, true, &scheduler, &commands, commands.clock())?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     switch_and_serve(&mut host, &mut ctx, "host_taker", false)?;
     switch_and_serve(&mut host, &mut ctx, "host_taker", true)?;
@@ -986,11 +938,7 @@ fn a_missing_host_offer_is_absent_not_a_failure() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_MISSING], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(*MISSING_SEEN.locked(), [Err(codes::OFFER_ABSENT)]);
     assert_eq!(host.board().state_of("host_taker"), Some(ModuleState::On));
@@ -1011,7 +959,7 @@ static P_TAKER_TWO: PresentModule = present("host_taker_two", &[], &TWICE);
 fn a_host_offer_taken_twice_is_refused_at_the_launch() {
     let refused = ModuleHost::declare(
         &[&P_TAKER_ONE, &P_TAKER_TWO],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );

@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::test_support::{Lift, Outcome, held_until};
-use t3dd_base::{EngineError, MonotonicClock, TrackId};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::{CallRequest, Registry, Status};
 use t3dd_module::commands::{BackgroundCancelled, BackgroundList, HostStatus};
 use t3dd_module::{
@@ -25,9 +25,9 @@ use t3dd_tasks::Scheduler;
 use t3dd_topology::{EnergyState, ThermalLevel};
 
 use super::common::{
-    DIRECTORY, HeldPlaces, KeptOpener, SPENT_LOT, ask, board_registry, call, closed,
-    prepare_and_attach, present, rest, result, said_host, scheduler, scheduler_of_two_services,
-    serve, serve_in, serve_until, switch_of, until, values, world,
+    HeldPlaces, KeptOpener, SPENT_LOT, ask, board_registry, call, closed, prepare_and_attach,
+    present, rest, result, said_host, scheduler, scheduler_of_two_services, serve, serve_in,
+    serve_until, switch_of, until, values, world,
 };
 
 /// What a module of the tests that posts works of the background sees: the opener of its last
@@ -262,8 +262,8 @@ fn host_with(
     values: ModuleHostValues,
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(present, DIRECTORY, values, clock)?;
-    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
+    let commands = Arc::new(board_registry(&host, NO_MODULES)?);
     prepare_and_attach(&mut host, true, scheduler, &commands, clock)?;
     Ok((host, commands))
 }
@@ -327,11 +327,7 @@ fn a_finished_work_is_handed_at_the_next_service() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_HANDED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = HANDED_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(4)), indivisible())?;
@@ -365,11 +361,7 @@ fn a_finished_work_wakes_a_resting_conductor() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_RESTING], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = RESTING_SEEN.opener.take()?;
     let (entered, open) = (Arc::new(AtomicBool::new(false)), gate());
@@ -425,11 +417,7 @@ fn a_work_ended_during_installation_is_handed_once_running() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_INSTALLED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(
         until(|| ended(&commands, "bg_installed") == 1),
         "the work never ended"
@@ -466,11 +454,7 @@ fn a_work_ended_while_blocked_is_handed_once_running() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_BLOCKED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let blocked = Some(ModuleState::Blocked { capability: CARD });
     assert!(serve_until(
         &mut host,
@@ -530,11 +514,7 @@ fn a_work_ended_while_stopping_is_handed_once_on_again() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_STOPPING_BASE, &P_STOPPING_TOP], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -619,11 +599,7 @@ fn a_work_cancelled_before_any_step_after_its_life_ended_gives_back_its_case() -
     let scheduler = scheduler()?;
     let (mut host, commands) = host_with(&[&P_UNPLAYED], &scheduler, holding(1))?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let places = HeldPlaces::default();
     let let_go = Lift::releasing(places.let_go());
@@ -686,11 +662,7 @@ fn a_work_of_an_ended_life_is_never_handed() -> Outcome {
     let scheduler = scheduler_of_two_services()?;
     let (mut host, commands) = said_host(&[&P_ENDED_LIFE], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = ENDED_LIFE_SEEN.opener.take()?;
     let (entered, open) = (Arc::new(AtomicBool::new(false)), gate());
@@ -765,11 +737,7 @@ fn stopping_cancels_the_works_of_the_life() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = host_with(&[&P_PAUSED], &scheduler, holding(1))?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     scheduler.set_energy_state(&energy(ThermalLevel::Hot));
     let opener = PAUSED_SEEN.opener.take()?;
@@ -838,11 +806,7 @@ fn a_cancelled_ticket_never_gives_finished() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_NEVER_FINISHED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = NEVER_FINISHED_SEEN.opener.take()?;
     let (entered, open) = (Arc::new(AtomicBool::new(false)), gate());
@@ -891,11 +855,7 @@ fn a_cancelled_work_gives_back_what_it_holds() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_GIVES_BACK], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let places = HeldPlaces::default();
     let let_go = Lift::releasing(places.let_go());
@@ -932,11 +892,7 @@ fn a_cancelled_work_that_panics_ends_cancelled() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_FALLS_CANCELLED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = FALLS_CANCELLED_SEEN.opener.take()?;
     let ticket = opener.spawn_background(
@@ -975,11 +931,7 @@ fn a_panicking_work_gives_interrupted() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = host_with(&[&P_FALLS], &scheduler, holding(1))?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = FALLS_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Falls), indivisible())?;
@@ -1018,11 +970,7 @@ fn the_cap_per_module_refuses_with_busy() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = host_with(&[&P_CAPPED], &scheduler, holding(CAP))?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = CAPPED_SEEN.opener.take()?;
     for round in 1..=2_u32 {
@@ -1083,11 +1031,7 @@ fn a_finished_work_downcasts_to_its_type() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_DOWNCAST], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = DOWNCAST_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(50)), indivisible())?;
@@ -1118,11 +1062,7 @@ fn taking_a_finished_work_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_UNALLOCATED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = UNALLOCATED_SEEN.opener.take()?;
     // The first post makes the shelf: its room is made once, before the measure.
@@ -1162,11 +1102,7 @@ fn background_list_names_each_work() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_LISTED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let places = HeldPlaces::default();
     let let_go = Lift::releasing(places.let_go());
@@ -1203,7 +1139,19 @@ fn background_list_names_each_work() -> Outcome {
         "module.background.list",
         r#"{"module":"bg_listed"}"#,
     )?;
-    assert_eq!(named, list);
+    // The two lists are read one after the other: the age of a work may have grown between.
+    let aged_alike = |list: &BackgroundList| {
+        let mut list = list.clone();
+        for work in &mut list.works {
+            work.age_ms = 0;
+        }
+        list
+    };
+    assert_eq!(aged_alike(&named), aged_alike(&list));
+    // Read second, the list of the module never says a work younger than the first list did.
+    for (first, second) in list.works.iter().zip(&named.works) {
+        assert!(second.age_ms >= first.age_ms, "{first:?} then {second:?}");
+    }
     let unknown = call(
         &commands,
         CallRequest::json("module.background.list", r#"{"module":"bg_nobody"}"#),
@@ -1235,11 +1183,7 @@ fn background_cancel_by_command_gives_cancelled() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_CANCELLED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = CANCELLED_SEEN.opener.take()?;
     let ticket: BackgroundTicket = opener.spawn_background(
@@ -1296,11 +1240,7 @@ fn a_serve_after_an_end_handed_survives_a_spent_share() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_SPENT], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = SPENT_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(3)), indivisible())?;
@@ -1336,11 +1276,7 @@ fn a_host_dropped_cancels_its_works_running() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_DROPPED_HOST], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let opener = DROPPED_HOST_SEEN.opener.take()?;
     opener.spawn_background(

@@ -3307,7 +3307,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU32, Ordering};
 
-        use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
+        use t3dd_base::{HostKind, HostProfile, ModuleName};
         use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 
         use crate::host::test_kit::{empty_commands, host_values, test_world};
@@ -3350,11 +3350,7 @@ mod tests {
         let mut serve =
             |host: &mut crate::host::ModuleHost,
              service: &mut t3dd_settings::commands::SettingsService| {
-                let mut ctx = crate::contract::ServiceContext {
-                    track: TrackId::MAIN,
-                    world: &mut world,
-                    output: None,
-                };
+                let mut ctx = crate::contract::ServiceContext::main(&mut world);
                 host.serve(
                     &mut ctx,
                     crate::host::ServeLent {

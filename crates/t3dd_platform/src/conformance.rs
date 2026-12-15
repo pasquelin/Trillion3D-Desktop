@@ -2122,7 +2122,7 @@ mod tests {
         // The loop attaches its thread in the role `Main`, at its class, listed while it runs and
         // gone when it leaves; tasks posted while it runs all run, none on its thread.
         let scheduler = t3dd_tasks::test_support::test_scheduler(
-            &t3dd_topology::CpuTopology::given_one_level(4)?,
+            &t3dd_topology::CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
         )?;
         let opener = scheduler.task_opener();
         let client = client();

@@ -13,8 +13,8 @@ use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::compile::{Footprint, FootprintSource, OrderMode, ResourceShape};
 use crate::declare::{
-    ContributionId, DeclaredResource, DeclaredTextureDesc, Extent, ImportedTexture, PassSet,
-    PassSetBuilder, ReadStage, Use,
+    ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, Extent,
+    ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::graphs::{GraphSettings, RenderGraphs, RenderOutputId};
 use crate::image::PlanSwitches;
@@ -54,6 +54,18 @@ impl FootprintSource for Generous {
             align: ALIGN,
         }
     }
+}
+
+/// A builder of a contribution and its window, `imported`, drawn into then sampled.
+pub(crate) fn into_window(imported: ImportedTexture) -> (PassSetBuilder, DeclaredTexture) {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        imported,
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    (builder, out)
 }
 
 /// The settings of the tests.
@@ -96,16 +108,10 @@ pub(crate) fn graphs(places: usize) -> RenderGraphs {
 /// A scene drawn into a transient of the output's extent, copied into the window: two passes.
 pub(crate) fn contribution(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
     let (texture, _) = target(device);
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: VersionCell::new(),
+    });
     let scene = builder.texture(
         name_key("scene"),
         &DeclaredTextureDesc {
@@ -829,16 +835,10 @@ fn a_setting_compiles_again_only_what_it_changes() {
 /// A clear of the window, then an optional glow drawn over it, both stamped `stamp`.
 pub(crate) fn with_glow(device: &GpuDevice, log: &Log, stamp: u64) -> PassSet {
     let (texture, _) = target(device);
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: VersionCell::new(),
+    });
     let mut pass = builder.pass(name_key("clear"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
     pass.record(Box::new(Clear {
@@ -1391,16 +1391,10 @@ fn undeclared_resource_cannot_be_bound() {
     let mut graphs = graphs(4);
     let id = open(&mut graphs, &device, "window", [8, 8], &log);
     let (texture, _) = target(&device);
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: VersionCell::new(),
+    });
     let block = builder.image_block(name_key("block"), 16);
     let mut pass = builder.pass(name_key("first"));
     let foreign = pass
@@ -1461,16 +1455,10 @@ fn declared_unused_is_reported_not_removed() {
     let mut graphs = graphs(4);
     let id = open(&mut graphs, &device, "window", [8, 8], &log);
     let (texture, _) = target(&device);
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: VersionCell::new(),
+    });
     let data = builder.buffer(
         name_key("data"),
         &crate::declare::DeclaredBufferDesc { bytes: 256 },
@@ -1556,16 +1544,10 @@ impl crate::record::PassRecord for Sees {
 /// scene it drew into.
 fn seen_scene(device: &GpuDevice, log: &Log, seen: &Sightings) -> PassSet {
     let (texture, _) = target(device);
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: VersionCell::new(),
+    });
     let scene = builder.texture(
         name_key("scene"),
         &DeclaredTextureDesc {
@@ -1816,13 +1798,10 @@ fn the_shape_key_is_hashed_only_when_its_words_change() {
 /// A scene drawn into a transient with a clear of a window of two images in flight, imported one
 /// texture per image, then copied into it: both passes have a cycle of two.
 fn varying_scene(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Varying(vec![target(device).0, target(device).0]),
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Varying(vec![
+        target(device).0,
+        target(device).0,
+    ]));
     let scene = builder.texture(
         name_key("scene"),
         &DeclaredTextureDesc {
@@ -1934,16 +1913,10 @@ fn same_clear(
     log: &Log,
     word: &'static str,
 ) -> PassSet {
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: version.clone(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: version.clone(),
+    });
     let mut pass = builder.pass(name_key("clear"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
     pass.record(Box::new(Says(Arc::clone(log), word)));
@@ -2047,16 +2020,10 @@ fn refused_clear(
     log: &Log,
     word: &'static str,
 ) -> PassSet {
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: version.clone(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: version.clone(),
+    });
     let ghost = builder.texture(
         name_key("ghost"),
         &DeclaredTextureDesc {

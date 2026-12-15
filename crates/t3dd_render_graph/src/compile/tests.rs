@@ -68,23 +68,15 @@ impl FootprintSource for Texels {
     }
 }
 
-/// The input of the tests on `api`.
+/// The input of the tests on `api`: the small input, ordered by memory, on a larger capacity
+/// and under larger caps.
 fn input(api: ApiFamily) -> CompileInput {
     CompileInput {
-        api,
         order: OrderMode::Memory,
-        cuts: CutsMode::Precise,
-        alias: true,
-        arena: crate::policy::ArenaScope::Device,
         capacity: CAPACITY,
-        images_in_flight: 2,
-        regions: 2,
-        budget_bytes: u64::MAX,
-        warn_permille: 250,
         limit_passes: 4_096,
         limit_resources: 16_384,
-        max_units: 4,
-        block_align: 256,
+        ..crate::image_tests::small_input(api)
     }
 }
 

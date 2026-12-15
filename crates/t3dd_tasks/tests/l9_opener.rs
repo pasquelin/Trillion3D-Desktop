@@ -473,7 +473,7 @@ fn two_nodes(broken: bool) -> GraphSpec {
     let node = |name| {
         NodeSpec::new(
             name,
-            ModuleName("test"),
+            t3dd_base::test_support::TEST_MODULE,
             NodeKind::Exclusive(exclusive_task(|_, _| Ok(ExclusiveOutcome::Continue))),
         )
     };

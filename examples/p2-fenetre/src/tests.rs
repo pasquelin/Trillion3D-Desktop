@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use p2_image_d_essai::{PATTERN_ACCOUNT, TestPatternSettings};
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, Nanos};
@@ -33,7 +34,7 @@ use t3dd_module::{
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowBackend, WindowError, WindowModule};
 
-use super::{DIRECTORY, GPU, HEADLESS_FORMAT, INPUT, MARK, PRESENT, TEST_PATTERN_ENTRY, WINDOW};
+use super::{GPU, HEADLESS_FORMAT, INPUT, MARK, PRESENT, TEST_PATTERN_ENTRY, WINDOW};
 
 /// The bound of a whole run: a machine loaded by other builds may be slow to prepare the modules.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -411,7 +412,7 @@ fn run(
     *STARTED.locked() = Some(Instant::now());
     let mut engine = EngineBuilder::new(HostKind::Game, profile)
         .arguments(folder.arguments(more))
-        .modules(modules, DIRECTORY, MARK)
+        .modules(modules, NO_MODULES, MARK)
         .start()
         .unwrap_or_else(|error| panic!("the engine starts: {}", error_text(&error)));
     let run = engine

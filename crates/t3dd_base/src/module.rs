@@ -227,6 +227,10 @@ pub struct KnownModule {
     pub hosts: HostSet,
 }
 
+/// The directory that knows no module beyond those present: an example, a host of the tests, or
+/// a registry built for a check, which declare their modules themselves (core.md amendment 104).
+pub const NO_MODULES: &[KnownModule] = &[];
+
 #[cfg(test)]
 mod tests {
     use super::*;

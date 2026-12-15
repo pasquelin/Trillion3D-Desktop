@@ -456,13 +456,12 @@ mod tests {
     use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat};
 
     use super::*;
-    use crate::compile::{
-        CompileInput, CutsMode, Footprint, FootprintSource, OrderMode, ResourceShape, compile,
-    };
+    use crate::compile::{CompileInput, Footprint, FootprintSource, ResourceShape, compile};
     use crate::declare::{
         ContributionId, DeclaredTextureDesc, Extent, ImportedTexture, PassSetBuilder, ReadStage,
         Use,
     };
+    use crate::image_tests::small_input;
     use crate::record::{PassContext, PassRecord, RecordFault};
 
     /// A pass that records nothing.
@@ -530,26 +529,7 @@ mod tests {
         let mut pass = builder.pass(name_key("show"));
         pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
         pass.record(Box::new(Nothing));
-        let form = compile(
-            &[builder.finish()?],
-            &CompileInput {
-                api: ApiFamily::Vulkan,
-                order: OrderMode::Declared,
-                cuts: CutsMode::Precise,
-                alias: true,
-                arena: crate::policy::ArenaScope::Device,
-                capacity: [8, 8],
-                images_in_flight: 2,
-                regions: 2,
-                budget_bytes: u64::MAX,
-                warn_permille: 250,
-                limit_passes: 64,
-                limit_resources: 64,
-                max_units: 4,
-                block_align: 256,
-            },
-            &Flat,
-        )?;
+        let form = compile(&[builder.finish()?], &small_input(ApiFamily::Vulkan), &Flat)?;
         let layers = vec![texture(1), texture(2)];
         let objects = vec![layers.clone(), layers, vec![texture(10), texture(11)]];
         let bound = bind(&form, &objects)?;
@@ -609,20 +589,8 @@ mod tests {
         let form = compile(
             &[builder.finish()?],
             &CompileInput {
-                api: ApiFamily::Vulkan,
-                order: OrderMode::Declared,
-                cuts: CutsMode::Precise,
-                alias: true,
-                arena: crate::policy::ArenaScope::Device,
-                capacity: [8, 8],
                 images_in_flight: 3,
-                regions: 2,
-                budget_bytes: u64::MAX,
-                warn_permille: 250,
-                limit_passes: 64,
-                limit_resources: 64,
-                max_units: 4,
-                block_align: 256,
+                ..small_input(ApiFamily::Vulkan)
             },
             &Flat,
         )?;
@@ -687,27 +655,11 @@ mod tests {
         pass.current(history);
         pass.record(Box::new(Nothing));
         let set = builder.finish()?;
-        let input = |api| CompileInput {
-            api,
-            order: OrderMode::Declared,
-            cuts: CutsMode::Precise,
-            alias: true,
-            arena: crate::policy::ArenaScope::Device,
-            capacity: [8, 8],
-            images_in_flight: 2,
-            regions: 2,
-            budget_bytes: u64::MAX,
-            warn_permille: 250,
-            limit_passes: 64,
-            limit_resources: 64,
-            max_units: 4,
-            block_align: 256,
-        };
         let layers = vec![texture(1), texture(2)];
         let objects = vec![layers.clone(), layers];
         let form = compile(
             core::slice::from_ref(&set),
-            &input(ApiFamily::Vulkan),
+            &small_input(ApiFamily::Vulkan),
             &Flat,
         )?;
         let (cuts, accesses) = first_layouts(&form, &objects);
@@ -727,7 +679,7 @@ mod tests {
         let mut pass = builder.pass(name_key("draw"));
         pass.color(view, LoadAction::Clear([0.0; 4]), StoreAction::Store);
         pass.record(Box::new(Nothing));
-        let kept = compile(&[builder.finish()?], &input(ApiFamily::Vulkan), &Flat)?;
+        let kept = compile(&[builder.finish()?], &small_input(ApiFamily::Vulkan), &Flat)?;
         let (cuts, _) = first_layouts(&kept, &[vec![texture(3)]]);
         assert_eq!(
             cuts,
@@ -739,7 +691,7 @@ mod tests {
             }],
             "an export, made with its form, laid out once"
         );
-        let metal = compile(&[set], &input(ApiFamily::Metal), &Flat)?;
+        let metal = compile(&[set], &small_input(ApiFamily::Metal), &Flat)?;
         assert!(first_layouts(&metal, &objects).0.is_empty());
         Ok(())
     }

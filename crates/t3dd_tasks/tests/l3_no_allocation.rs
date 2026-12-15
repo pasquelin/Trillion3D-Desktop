@@ -21,13 +21,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use l3_common::{
-    Harness, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues, one_level,
-    par, small_queues, step_end, track, within,
+    Harness, Par, Track, back_track, config, drain_fillers, excl, fill_queues, one_level, par,
+    small_queues, step_end, track, within,
 };
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::ErrorCode;
 use t3dd_base::test_support::{
-    Draws, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, half_below, until_within,
+    Draws, TEST_INNER_WAIT_LIMIT, TEST_MODULE, TEST_WAIT_LIMIT, half_below, until_within,
 };
 use t3dd_tasks::{
     Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,
@@ -142,7 +142,7 @@ fn a_graph_in_steady_state_allocates_nothing() {
                 }),
                 NodeSpec::new(
                     "empty",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(Par {
                         plan: Box::new(|_| WorkPlan::default()),
                         run: Box::new(|_, _| {}),
@@ -505,10 +505,14 @@ fn faults_after_the_first_of_a_code_allocate_nothing() {
         let slot = harness.install(GraphSpec::new(
             "test",
             vec![
-                NodeSpec::new("whole", MODULE, NodeKind::Exclusive(Box::new(FailingWhole))),
+                NodeSpec::new(
+                    "whole",
+                    TEST_MODULE,
+                    NodeKind::Exclusive(Box::new(FailingWhole)),
+                ),
                 NodeSpec::new(
                     "blocks",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(FailingBlocks)),
                 ),
                 step_end("end"),

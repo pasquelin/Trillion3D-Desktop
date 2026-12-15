@@ -11,11 +11,11 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome};
 
 use super::common::{
-    DIRECTORY, Fault, HeldPlaces, Inert, Latch, Log, Witness, ask, board_registry, closed,
-    commands, install_launch, journal_lines_after, prepare_on, prepared_host, present, result,
-    said_host, scheduler, serve, serve_only, serve_until, until, values, witness, world,
+    Fault, HeldPlaces, Inert, Latch, Log, Witness, ask, board_registry, closed, commands,
+    install_launch, journal_lines_after, prepare_on, prepared_host, present, result, said_host,
+    scheduler, serve, serve_only, serve_until, until, values, witness, world,
 };
-use t3dd_base::{EngineError, MonotonicClock, TrackId};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
@@ -106,11 +106,7 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     let after = t3dd_journal::newest_sequence();
     let (mut host, commands) = said_host(&[&P_LATE], false, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "fused_late", true, 51)?;
     serve(&mut host, &mut ctx);
     assert!(until(|| LATE_BEGAN.load(Ordering::Acquire)));
@@ -147,11 +143,7 @@ fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
     let after = t3dd_journal::newest_sequence();
     let (mut host, commands) = said_host(&[&P_CANCELLED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "fused_cancelled", false, 53)?;
     // A lot with no graphs said in force: the module stays prepared until its switch-off.
     serve_only(&mut host, &mut ctx);
@@ -187,8 +179,8 @@ fn a_drop_that_panics_at_a_failed_launch_is_caught() -> Outcome {
     let scheduler = scheduler()?;
     let after = t3dd_journal::newest_sequence();
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_FIRST, &P_FAILING], DIRECTORY, values(), clock)?;
-    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    let mut host = ModuleHost::declare(&[&P_FIRST, &P_FAILING], NO_MODULES, values(), clock)?;
+    let commands = Arc::new(board_registry(&host, NO_MODULES)?);
     host.attach_commands(Arc::clone(&commands));
     let launched = prepare_on(&mut host, true, &scheduler, &commands, clock);
     assert_eq!(
@@ -245,11 +237,7 @@ fn an_offer_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let after = t3dd_journal::newest_sequence();
     let (mut host, commands) = said_host(&[&P_OFFERING, &P_STEADY], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     ask(&host, "bomb_offering", false, 81)?;
     assert!(serve_until(
@@ -323,11 +311,7 @@ fn a_withheld_value_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let after = t3dd_journal::newest_sequence();
     let (mut host, commands) = said_host(&[&P_WITHHOLDING, &P_BESIDE], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.installed, report.failed), (1, 1), "{report:?}");
     assert_eq!(WITHHOLDING_DROPS.load(Ordering::Relaxed), 1);
@@ -386,11 +370,7 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
     let after = t3dd_journal::newest_sequence();
     let (mut host, commands) = said_host(&[&P_KEEPS, &P_NEAR], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert!(matches!(
         host.board().state_of("bomb_keeper"),
@@ -435,11 +415,7 @@ fn a_host_dropped_without_its_stop_catches_a_drop_that_panics() -> Outcome {
     let after = t3dd_journal::newest_sequence();
     let (mut host, commands) = said_host(&[&P_RUNNING], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.board().state_of("bomb_running"), Some(ModuleState::On));
     scheduler.stop();
@@ -517,11 +493,7 @@ fn a_host_dropped_without_its_stop_drops_dependents_first() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -544,7 +516,7 @@ fn a_host_value_that_panics_at_its_drop_leaves_the_host_dropped_in_peace() -> Ou
     let scheduler = super::common::scheduler()?;
     let mut host = ModuleHost::declare(
         &[&P_PLAIN_FOR_VALUE],
-        DIRECTORY,
+        NO_MODULES,
         super::common::values(),
         MonotonicClock::start(),
     )?;

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use t3dd_base::test_support::Outcome;
 
-use t3dd_base::{HostSet, KnownModule, MonotonicClock};
+use t3dd_base::{HostSet, MonotonicClock, NO_MODULES};
 use t3dd_command::test_support::OneResource;
 use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
 use t3dd_module::{
@@ -23,6 +23,7 @@ use t3dd_settings::{
 use t3dd_tasks::test_support::test_scheduler;
 use t3dd_tasks::{DedicatedRole, Scheduler, ThreadKind};
 use t3dd_topology::CpuTopology;
+use t3dd_topology::test_support::TEST_CORES;
 
 use super::*;
 use crate::{LinkScope, MODULE, THREAD_NAME};
@@ -30,9 +31,6 @@ use crate::{LinkScope, MODULE, THREAD_NAME};
 /// Fixed (structure): the invocation of the writes of settings of the tests, which no command
 /// makes.
 const WRITE_INVOCATION: u64 = 1;
-
-/// The directory of the tests: no module beyond the one present.
-static DIRECTORY: &[KnownModule] = &[];
 
 /// Fixed (structure): the invocation that asks the switches of the tests.
 const SWITCH_INVOCATION: u64 = 7;
@@ -57,7 +55,7 @@ static P_LINK: PresentModule = PresentModule {
 /// and a world of the main track that reads them.
 pub(super) fn world_reading_link(run: &Path) -> Outcome<(World, SettingsService)> {
     let mut world = world()?;
-    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+    let mut builder = SettingsBuilder::new(NO_MODULES, HostKind::Game, HostProfile::Development);
     builder.add_set(crate::MODULE_NAME, LinkSettings::DECL)?;
     let run = run.to_str().ok_or("the temporary folder is not text")?;
     builder.add_facts(FactSet::new().with(USER_RUNTIME_DIR, FactValue::Text(run.into())));
@@ -101,11 +99,11 @@ impl Hosted {
         world: World,
         settings: SettingsService,
     ) -> Outcome<Self> {
-        let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+        let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
             &[&P_LINK],
-            DIRECTORY,
+            NO_MODULES,
             host_values(TEST_DEDICATED_THREADS),
             clock,
         )?;
@@ -242,11 +240,7 @@ impl Hosted {
     fn serve_lent(&mut self, settings: bool) -> ServeReport {
         let wanted = self.host.board().wanted_generation();
         self.host.graphs_in_force(wanted);
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut self.world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut self.world);
         self.host.serve(
             &mut ctx,
             ServeLent {
@@ -334,11 +328,7 @@ impl Hosted {
 
     /// Stops the host, then the scheduler.
     pub(super) fn end(mut self) -> Outcome {
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut self.world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut self.world);
         self.host.stop_all(&mut ctx, ChangeCause::HostStop);
         wait_while(
             || !self.link_threads().is_empty(),

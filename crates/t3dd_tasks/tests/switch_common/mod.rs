@@ -7,19 +7,16 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::ModuleName;
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
     AttachedThread, ExclusiveOutcome, FrameTask, GraphSlot, GraphSpec, NodeId, NodeKind,
     NodeOrigin, NodeReading, NodeSpec, PlanInput, Scheduler, SchedulerConfig, TaskContext,
     TaskFault, WorkPlan,
 };
-use t3dd_topology::test_support::one_level_machine;
+use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 use crate::l5_graphs;
-
-/// The module of the nodes of the tests.
-pub const MODULE: ModuleName = ModuleName("test");
 
 /// The blocks a parallel node plans when it plans something.
 pub const BLOCKS: u32 = 8;
@@ -67,19 +64,23 @@ impl FrameTask for System {
 
 /// The node of `system`, named `name`.
 pub fn system_node(name: &'static str, system: &System) -> NodeSpec {
-    NodeSpec::new(name, MODULE, NodeKind::Parallel(Box::new(system.clone())))
+    NodeSpec::new(
+        name,
+        TEST_MODULE,
+        NodeKind::Parallel(Box::new(system.clone())),
+    )
 }
 
 /// An exclusive system that always runs.
 pub fn always(name: &'static str) -> NodeSpec {
-    exclusive_node(name, MODULE, |_, _| Ok(ExclusiveOutcome::Continue))
+    exclusive_node(name, TEST_MODULE, |_, _| Ok(ExclusiveOutcome::Continue))
 }
 
 /// The final node, of the template of the step: it plays the step again until the run has
 /// played `STEPS`, then finishes. Exclusive and declared last, it follows every node.
 fn final_node() -> NodeSpec {
     let played = AtomicU32::new(0);
-    let mut node = exclusive_node("end", MODULE, move |_, _| {
+    let mut node = exclusive_node("end", TEST_MODULE, move |_, _| {
         if played.fetch_add(1, Ordering::AcqRel) + 1 < STEPS {
             Ok(ExclusiveOutcome::RepeatStep)
         } else {
@@ -96,7 +97,7 @@ fn final_node() -> NodeSpec {
 pub fn start(timed: bool) -> (Scheduler, AttachedThread) {
     let mut config = SchedulerConfig::for_tests(3, 1);
     config.graph.node_timing = timed;
-    let scheduler = Scheduler::start(&config, &one_level_machine(4))
+    let scheduler = Scheduler::start(&config, &one_level_machine(TEST_CORES))
         .unwrap_or_else(|error| panic!("the scheduler did not start: {error}"));
     let me = l5_graphs::participant(&scheduler);
     (scheduler, me)

@@ -123,3 +123,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [070.md](070.md) | 22 | Amendement 70, « Les ensembles de ressources déclarées demandés à zéro, et l'essai du coût d'ouverture mesuré par tour » — validé par l'agent qui … |
 | [071.md](071.md) | 12 | Amendement 71, « Le canal du journal du module `gpu` cité par sa constante hors de sa crate » — Validé par la session des doublons le 2026-12-15, … |
 | [072.md](072.md) | 17 | Amendement 72, « Le sceau des shaders, le mot des attaches d'une passe et les comparaisons d'un pipeline écrits une fois » — à valider par le mainteneur (questionnaire) … |
+| [073.md](073.md) | 12 | Amendement 73, « La borne d'une attente qu'un essai passe à la carte, écrite une fois » — à valider par le mainteneur … |

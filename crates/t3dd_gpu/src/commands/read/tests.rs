@@ -64,7 +64,7 @@ pub(crate) fn texture_sent(
 /// watcher, which the reference reaches at the end of each submission, and which stays under
 /// `gpu.wait.max_ms`.
 fn later() -> Instant {
-    Instant::now() + crate::watch::tests::BOUND
+    Instant::now() + crate::test_support::TEST_DEVICE_WAIT_LIMIT
 }
 
 #[test]

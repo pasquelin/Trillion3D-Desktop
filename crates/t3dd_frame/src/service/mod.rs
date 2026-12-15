@@ -38,6 +38,9 @@
 //!   of the tracks and stages when the lot comes back.
 
 mod birth;
+// The context of the main track without a board, for the tests (frame.md amendment 60).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+mod context;
 mod nodes;
 mod swap;
 mod template;

@@ -1124,6 +1124,19 @@ mod tests {
             self.opened.device.create_buffer(&BUFFER).must()
         }
 
+        /// A check on `api` of `adapter` with one buffer, its creation serviced: what the
+        /// buffer's accesses are checked against.
+        fn with_buffer(adapter: u64, api: ApiPath) -> (Self, NativeSlot) {
+            let mut checked = Self::new(adapter, api);
+            let buffer = checked.buffer();
+            checked
+                .opened
+                .service
+                .service(&checked.opened.device)
+                .must();
+            (checked, buffer)
+        }
+
         /// The value the native queue `index` is at, once submitted: what a wait towards it names.
         fn wait(&self, index: usize, value: u64) -> NativeWait {
             NativeWait {
@@ -1234,13 +1247,7 @@ mod tests {
     #[test]
     fn missing_cut_is_refused_in_production() {
         for (adapter, api) in paths() {
-            let mut checked = Checked::new(adapter, api);
-            let buffer = checked.buffer();
-            checked
-                .opened
-                .service
-                .service(&checked.opened.device)
-                .must();
+            let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let (writes, reads) = ([write(buffer)], [read(buffer)]);
             let other_stages = CutEntry {
                 after: WRITES,
@@ -1279,13 +1286,7 @@ mod tests {
     #[test]
     fn cross_queue_access_without_wait_is_refused() {
         for (adapter, api) in paths() {
-            let mut checked = Checked::new(adapter, api);
-            let buffer = checked.buffer();
-            checked
-                .opened
-                .service
-                .service(&checked.opened.device)
-                .must();
+            let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let (writes, reads) = ([write(buffer)], [read(buffer)]);
             let wrote = [pass(0, &writes, &[])];
             let wrote = SubmitEntry {
@@ -1330,13 +1331,7 @@ mod tests {
     #[test]
     fn write_after_reads_on_two_queues_waits_both() {
         for (adapter, api) in paths() {
-            let mut checked = Checked::new(adapter, api);
-            let buffer = checked.buffer();
-            checked
-                .opened
-                .service
-                .service(&checked.opened.device)
-                .must();
+            let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let (writes, reads) = ([write(buffer)], [read(buffer)]);
             let first = [pass(0, &writes, &[]), pass(0, &reads, &[WRITE_TO_READ])];
             let first = SubmitEntry {
@@ -1515,13 +1510,7 @@ mod tests {
     #[test]
     fn declared_waits_and_queues_follow_the_native_submission() {
         for (adapter, api) in paths() {
-            let mut checked = Checked::new(adapter, api);
-            let buffer = checked.buffer();
-            checked
-                .opened
-                .service
-                .service(&checked.opened.device)
-                .must();
+            let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let (writes, reads) = ([write(buffer)], [read(buffer)]);
             let wrote = [pass(0, &writes, &[])];
             let wrote = SubmitEntry {
@@ -1668,13 +1657,7 @@ mod tests {
     #[test]
     fn two_accesses_of_one_resource_in_a_pass_are_judged_before_it() {
         for (adapter, api) in paths() {
-            let mut checked = Checked::new(adapter, api);
-            let buffer = checked.buffer();
-            checked
-                .opened
-                .service
-                .service(&checked.opened.device)
-                .must();
+            let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let both = CutEntry {
                 before: WRITES,
                 after: StageMask(WRITES.0 | READS.0),
@@ -1698,13 +1681,7 @@ mod tests {
     #[test]
     fn empty_masks_are_refused() {
         for (adapter, api) in paths() {
-            let mut checked = Checked::new(adapter, api);
-            let buffer = checked.buffer();
-            checked
-                .opened
-                .service
-                .service(&checked.opened.device)
-                .must();
+            let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let no_stage = AccessEntry {
                 stages: StageMask(0),
                 ..read(buffer)
@@ -1754,13 +1731,7 @@ mod tests {
         const FIRST: StageMask = StageMask(1 << 2);
         const SECOND: StageMask = StageMask(1 << 3);
         for (adapter, api) in paths() {
-            let mut checked = Checked::new(adapter, api);
-            let buffer = checked.buffer();
-            checked
-                .opened
-                .service
-                .service(&checked.opened.device)
-                .must();
+            let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let by = |stages| AccessEntry {
                 stages,
                 ..write(buffer)
@@ -1819,13 +1790,7 @@ mod tests {
     #[test]
     fn wait_on_a_queue_not_yet_submitted_is_accepted() {
         for (adapter, api) in paths() {
-            let mut checked = Checked::new(adapter, api);
-            let buffer = checked.buffer();
-            checked
-                .opened
-                .service
-                .service(&checked.opened.device)
-                .must();
+            let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let writes = [write(buffer)];
             let passes = [pass(0, &writes, &[])];
             let waits = [WaitEntry {
@@ -1894,13 +1859,7 @@ mod tests {
         /// The stage the second pass reads by.
         const LATER: StageMask = StageMask(1 << 4);
         for (adapter, api) in paths() {
-            let mut checked = Checked::new(adapter, api);
-            let buffer = checked.buffer();
-            checked
-                .opened
-                .service
-                .service(&checked.opened.device)
-                .must();
+            let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let read_write = [read(buffer), write(buffer)];
             let later_read = [AccessEntry {
                 stages: LATER,

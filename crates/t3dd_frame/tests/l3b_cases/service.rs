@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -36,8 +37,8 @@ use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{
-    MODULE, Rig, STEP_120, ServiceScript, lot, main_graph, main_service, service_lots, wait_for,
-    within, within_alone,
+    Rig, STEP_120, ServiceScript, lot, main_graph, main_service, service_lots, wait_for, within,
+    within_alone,
 };
 
 /// What the fan-out of the tests was told: the track, the version, the step.
@@ -370,7 +371,7 @@ pub(crate) fn service_with_node(
     + 'static,
 ) -> ServiceGraph {
     let mut spec = template.assemble();
-    let node = t3dd_tasks::test_support::exclusive_node("test.inserted", MODULE, run);
+    let node = t3dd_tasks::test_support::exclusive_node("test.inserted", TEST_MODULE, run);
     spec.nodes.insert(at, node);
     ServiceGraph {
         graph: t3dd_tasks::test_support::bound(&rig.scheduler, spec),

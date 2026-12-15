@@ -74,11 +74,7 @@ impl Told {
 
     /// Tells the module that `link.*` holds `settings`, every field marked.
     fn tell(&mut self, settings: &LinkSettings) {
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut self.world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut self.world);
         self.running
             .settings_changed(LinkSettings::DECL, &self.every, settings, &mut ctx);
     }

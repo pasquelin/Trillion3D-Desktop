@@ -14,6 +14,7 @@ mod l2_common;
 
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
@@ -35,7 +36,7 @@ use l2_common::facts::test_rules;
 use l2_common::journal::journal_lines_after;
 use l2_common::trim::{TRIM_TYPES, Weight, lanes_account, leave_room, still_given_back};
 use l2_common::{
-    MODULE, Probe, Rig, STEP_120, TrimOnce, lot, spec, step_graph, within, within_alone, world_of,
+    Probe, Rig, STEP_120, TrimOnce, lot, spec, step_graph, within, within_alone, world_of,
 };
 
 /// The entities made then destroyed, so that the world keeps emptied chunks well past its spare
@@ -127,7 +128,7 @@ fn trimmed_service(rig: &Rig, world: &mut World, seen: &Arc<Seen>) -> ServiceGra
         .with_node(
             ServicePlace::BeforeTrim(0),
             "trim_test.before_trim",
-            MODULE,
+            TEST_MODULE,
             exclusive_task(move |_, input| {
                 let lot = lot(input);
                 before.lent.locked().push(lot.service.trim_slots.len());
@@ -139,7 +140,7 @@ fn trimmed_service(rig: &Rig, world: &mut World, seen: &Arc<Seen>) -> ServiceGra
         .with_node(
             ServicePlace::AfterTrim,
             "trim_test.after_trim",
-            MODULE,
+            TEST_MODULE,
             exclusive_task(move |_, input| {
                 let lot = lot(input);
                 after.threads.locked().push(std::thread::current().id());
