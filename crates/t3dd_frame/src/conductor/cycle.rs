@@ -7518,6 +7518,7 @@ mod tests {
     use crate::conductor::{NoServices, ParkWaiter, StageState};
     use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
+    use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
     /// An open view that owes nothing and reads on computes nothing again for its track; a run
     /// that changes state, or comes to owe, or pays, does (`run_moved`, `frame.md` amendment 38
@@ -7731,8 +7732,7 @@ mod tests {
     fn scheduler_alone() -> Outcome<(Scheduler, AttachedThread, Box<ParkWaiter>)> {
         let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
         config.attached_participants_max = 0;
-        let topology =
-            t3dd_topology::test_support::one_level_machine(t3dd_topology::test_support::TEST_CORES);
+        let topology = one_level_machine(TEST_CORES);
         let scheduler = Scheduler::start(&config, &topology)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
