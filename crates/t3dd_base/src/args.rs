@@ -4,7 +4,6 @@
 //! reads alone, without its template. Formatting happens only when read.
 
 use core::fmt;
-use core::num::NonZeroU32;
 
 use crate::error::ErrorCode;
 use crate::handle::RawHandle;
@@ -131,15 +130,6 @@ fn slot_word(slot: &[u8]) -> u64 {
     let mut bytes = [0u8; SLOT_BYTES];
     bytes.copy_from_slice(slot);
     u64::from_le_bytes(bytes)
-}
-
-/// The low and high 32 bits of a word.
-fn word_halves(word: u64) -> (u32, u32) {
-    let [b0, b1, b2, b3, b4, b5, b6, b7] = word.to_le_bytes();
-    (
-        u32::from_le_bytes([b0, b1, b2, b3]),
-        u32::from_le_bytes([b4, b5, b6, b7]),
-    )
 }
 
 /// The arguments of a record of the journal: 104 bytes, a word of 12 kinds of 4 bits and
@@ -643,19 +633,16 @@ impl<'a> Iterator for ArgValues<'a> {
                 Some(ArgKind::Signed) => ArgValue::Signed(i64::from_le_bytes(word.to_le_bytes())),
                 Some(ArgKind::Float) => ArgValue::Float(f64::from_bits(word)),
                 Some(ArgKind::Bool) => ArgValue::Bool(word != 0),
-                Some(ArgKind::Handle) => {
-                    let (index, generation) = word_halves(word);
-                    match NonZeroU32::new(generation) {
-                        Some(generation) => ArgValue::Handle(RawHandle::new(index, generation)),
-                        None => continue,
-                    }
-                }
-                Some(ArgKind::Name) => ArgValue::Name(word_halves(word).0),
+                Some(ArgKind::Handle) => match RawHandle::from_word(word) {
+                    Some(handle) => ArgValue::Handle(handle),
+                    None => continue,
+                },
+                Some(ArgKind::Name) => ArgValue::Name(crate::low_half(word)),
                 Some(ArgKind::Wide) => ArgValue::Wide(self.second_half(word)),
                 Some(ArgKind::StableId) => {
                     ArgValue::StableId(StableId::from_bits(self.second_half(word)))
                 }
-                Some(ArgKind::Float32) => ArgValue::Float32(f32::from_bits(word_halves(word).0)),
+                Some(ArgKind::Float32) => ArgValue::Float32(f32::from_bits(crate::low_half(word))),
                 Some(ArgKind::Duration) => ArgValue::Duration(NanoDuration(word)),
                 Some(ArgKind::Instant) => ArgValue::Instant(Nanos(word)),
                 Some(ArgKind::Tick) => ArgValue::Tick(TickIndex(word)),
@@ -976,6 +963,8 @@ pub fn write_formatted(
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU32;
+
     use super::*;
     use crate::test_support::Outcome;
 

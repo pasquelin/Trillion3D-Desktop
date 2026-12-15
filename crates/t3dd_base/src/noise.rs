@@ -99,8 +99,7 @@ fn gap_by(rule: &NoiseRule, first: (f64, f64), second: (f64, f64), clock_gap: Op
 /// holds 53 bits of a number); no conversion that truncates in silence.
 #[must_use]
 pub fn real(count: u64) -> f64 {
-    let high = saturated_u32_of(count >> 32);
-    let low = saturated_u32_of(count & u64::from(u32::MAX));
+    let (low, high) = (crate::low_half(count), crate::high_half(count));
     f64::from(high) * f64::from(1_u32 << 16) * f64::from(1_u32 << 16) + f64::from(low)
 }
 

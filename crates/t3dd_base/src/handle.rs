@@ -73,18 +73,16 @@ impl RawHandle {
     /// high half, its index in the low half. Never zero in the high half.
     #[inline]
     pub const fn to_word(self) -> u64 {
-        // Widening casts: exact.
-        ((self.generation.get() as u64) << u32::BITS) | self.index as u64
+        crate::word_of_halves(self.index, self.generation.get())
     }
 
     /// The handle a word written by `to_word` holds; `None` when its high half, the
     /// generation, is zero.
     #[inline]
     pub const fn from_word(word: u64) -> Option<RawHandle> {
-        let [i0, i1, i2, i3, g0, g1, g2, g3] = word.to_le_bytes();
-        match NonZeroU32::new(u32::from_le_bytes([g0, g1, g2, g3])) {
+        match NonZeroU32::new(crate::high_half(word)) {
             Some(generation) => Some(Self {
-                index: u32::from_le_bytes([i0, i1, i2, i3]),
+                index: crate::low_half(word),
                 generation,
             }),
             None => None,

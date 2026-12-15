@@ -136,15 +136,15 @@ impl Rate {
     /// `NO_RATE_BITS`, since neither term is zero. What `AtomicRate` keeps of a rate.
     #[inline]
     fn to_bits(self) -> u64 {
-        (u64::from(self.num) << u32::BITS) | u64::from(self.den.get())
+        crate::word_of_halves(self.den.get(), self.num)
     }
 
     /// The rate of a word `to_bits` gave, read back as it is: neither reduced nor checked again,
     /// since the rate that gave it was. `None` for a word with a zero term, which no rate gives.
     #[inline]
     fn from_bits(bits: u64) -> Option<Self> {
-        let num = u32::try_from(bits >> u32::BITS).ok()?;
-        let den = NonZeroU32::new(u32::try_from(bits & u64::from(u32::MAX)).ok()?)?;
+        let num = crate::high_half(bits);
+        let den = NonZeroU32::new(crate::low_half(bits))?;
         (num != 0).then_some(Self { num, den })
     }
 
