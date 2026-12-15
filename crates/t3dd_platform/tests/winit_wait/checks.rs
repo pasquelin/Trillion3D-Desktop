@@ -3,10 +3,10 @@
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
 use t3dd_base::MonotonicClock;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_module::EngineEnd;
 use t3dd_platform::conformance::{
@@ -93,24 +93,14 @@ fn wait_follows_the_turn_asked(
         return Some(id);
     }
     let span = Duration::from_nanos(TURN_GAP.0.saturating_mul(NEXT_TURNS + 3));
-    let count = || {
-        writer
-            .came
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    };
+    let count = || writer.came.locked().len();
     let all = usize::try_from(NEXT_TURNS + 1).unwrap_or(usize::MAX);
     check(
         failures,
         until_within(span, TEST_PAUSE, &mut || count() >= all),
         || format!("{all} passages due, {} came", count()),
     );
-    let times = writer
-        .came
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let times = writer.came.locked().clone();
     let mut asked_at = first;
     for at in &times {
         check(failures, *at >= asked_at, || {

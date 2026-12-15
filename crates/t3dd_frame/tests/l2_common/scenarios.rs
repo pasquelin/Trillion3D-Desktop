@@ -4,11 +4,12 @@
 
 use std::sync::Arc;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputId, TrackClockSettings};
 
-use super::{ImageProbe, Probe, Rig, TestStage, idle_service, image_graph, locked};
+use super::{ImageProbe, Probe, Rig, TestStage, idle_service, image_graph};
 
 /// The stages of a try with long images, under a track at 120 Hz: for the tests in simulated
 /// time and their real-time twins, which give the images their length.
@@ -174,7 +175,9 @@ pub fn recorded(settings: &FrameSettings) -> Recorded {
 
 /// The steps the images of `images` showed, all told.
 pub fn shown_steps(images: &ImageProbe) -> u64 {
-    locked(&images.images)
+    images
+        .images
+        .locked()
         .iter()
         .map(|image| u64::from(image.ticks()))
         .sum()

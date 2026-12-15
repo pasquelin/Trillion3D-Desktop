@@ -47,8 +47,9 @@
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, ModuleName};
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_settings::{FactSet, FactValue};
@@ -84,7 +85,7 @@ impl FactBox {
         // Locked once here, at the declaration of the host: where the system makes a lock at
         // its first use, it is made now, so that the first end of a life — at node S3, which
         // empties this box — allocates nothing.
-        drop(facts.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(facts.locked());
         Self {
             declared,
             pending: AtomicBool::new(false),
@@ -95,7 +96,7 @@ impl FactBox {
     /// Empties the box under its lock: the facts published by a life that ended and not taken
     /// are dropped; the names it published are kept, for their absence.
     pub(crate) fn empty(&self) {
-        let mut held = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.facts.locked();
         held.waiting.clear();
         self.pending.store(false, Ordering::Release);
     }
@@ -156,13 +157,9 @@ impl ModuleBoard {
             if !fact_box.pending.load(Ordering::Acquire) {
                 continue;
             }
-            let mut held = match fact_box.facts.try_lock() {
-                Ok(held) => held,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => {
-                    left = true;
-                    continue;
-                }
+            let Some(mut held) = fact_box.facts.try_locked() else {
+                left = true;
+                continue;
             };
             fact_box.pending.store(false, Ordering::Release);
             if into.is_empty() {
@@ -203,10 +200,7 @@ impl ModuleBoard {
             return;
         }
         {
-            let mut held = fact_box
-                .facts
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut held = fact_box.facts.locked();
             let Boxed { waiting, given } = &mut *held;
             for name in given.drain(..) {
                 waiting.set(name, FactValue::Absent);
@@ -277,10 +271,7 @@ impl FactOutbox {
             return Err(self.not_declared(name));
         }
         {
-            let mut held = fact_box
-                .facts
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut held = fact_box.facts.locked();
             if !entry.lives(self.instance) {
                 return Err(revoked(self.module, "publishes the fact", name));
             }

@@ -22,6 +22,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
@@ -31,8 +32,7 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;
 use l2_common::{
-    LetGo, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image, locked, within,
-    within_alone,
+    LetGo, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image, within, within_alone,
 };
 use rest::{Relay, seen_rig};
 
@@ -60,11 +60,11 @@ struct Drawings {
 
 impl Drawings {
     fn count(&self) -> usize {
-        locked(&self.images).len()
+        self.images.locked().len()
     }
 
     fn all(&self) -> Vec<Drawn> {
-        locked(&self.images).clone()
+        self.images.locked().clone()
     }
 }
 
@@ -73,7 +73,7 @@ fn drawing_graph(scheduler: &Scheduler, drawings: &Arc<Drawings>) -> BoundGraph 
     let drawings = Arc::clone(drawings);
     graph_of(scheduler, "test.drawn", move |_, input| {
         let image = image(input);
-        locked(&drawings.images).push(Drawn {
+        drawings.images.locked().push(Drawn {
             redraw: image.request.redraw,
             slots: image.taken.len(),
             newest: image

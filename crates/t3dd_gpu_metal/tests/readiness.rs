@@ -25,8 +25,9 @@
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{
     HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, TrackId,
@@ -231,17 +232,12 @@ fn readiness_requests_the_next_image() {
                 "readiness.draw",
                 t3dd_base::ModuleName("test"),
                 move |_, _| {
-                    let texture = drawn
-                        .texture
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone();
+                    let texture = drawn.texture.locked().clone();
                     // A task of the image: the device through its gate alone.
                     if let Some((access, texture)) = texture
                         && let Some(device) = access.enter()
                     {
-                        *drawn.state.lock().unwrap_or_else(PoisonError::into_inner) =
-                            Some(device.texture_state(texture));
+                        *drawn.state.locked() = Some(device.texture_state(texture));
                     }
                     drawn.images.fetch_add(1, Ordering::AcqRel);
                     Ok(ExclusiveOutcome::Finish)
@@ -297,7 +293,7 @@ fn readiness_requests_the_next_image() {
         .unwrap_or_else(|| panic!("the device"))
         .image_access()
         .unwrap_or_else(|error| panic!("the gate of the image: {error}"));
-    *seen.texture.lock().unwrap_or_else(PoisonError::into_inner) = Some((access, texture));
+    *seen.texture.locked() = Some((access, texture));
     // One service point of the module, then the conductor: one image, the texture in it ready.
     service_point(&weak, &mut host, &mut world, &board);
     let _drawn =
@@ -310,7 +306,7 @@ fn readiness_requests_the_next_image() {
         });
     assert_eq!(seen.images.load(Ordering::Acquire), 1, "one image asked");
     assert_eq!(
-        *seen.state.lock().unwrap_or_else(PoisonError::into_inner),
+        *seen.state.locked(),
         Some(ResourceState::Ready),
         "the texture appears ready in it"
     );

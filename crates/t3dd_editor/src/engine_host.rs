@@ -568,8 +568,9 @@ pub(crate) fn forget_kept_answers() {
 /// reads otherwise.
 #[cfg(test)]
 mod test_mail {
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::Mutex;
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_command::{Envelope, SourceId};
 
     #[expect(
@@ -580,19 +581,17 @@ mod test_mail {
 
     /// Keeps `envelope` for its source.
     pub(super) fn keep(envelope: Box<Envelope>) {
-        KEPT.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(envelope);
+        KEPT.locked().push(envelope);
     }
 
     /// Forgets every answer kept.
     pub(super) fn forget() {
-        KEPT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        KEPT.locked().clear();
     }
 
     /// The first answer kept for `source`.
     pub(super) fn take(source: SourceId) -> Option<Box<Envelope>> {
-        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = KEPT.locked();
         let at = kept
             .iter()
             .position(|envelope| envelope.invocation.source == source)?;

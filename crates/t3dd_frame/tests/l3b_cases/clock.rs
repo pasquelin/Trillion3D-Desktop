@@ -12,6 +12,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{HasErrorCode, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
@@ -46,8 +47,8 @@ use crate::l2_common::facts::named_session_write;
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{
-    ImageProbe, ImageSeen, Rig, STEP_120, TestStage, cycle_with, first_step_time, image_graph,
-    locked, lot, service_lots, settle_but_held, wait_for, within, within_alone,
+    ImageProbe, ImageSeen, Rig, STEP_120, TestStage, cycle_with, first_step_time, image_graph, lot,
+    service_lots, settle_but_held, wait_for, within, within_alone,
 };
 use t3dd_base::test_support::Lift;
 use t3dd_settings::test_support::project_swap;
@@ -871,7 +872,9 @@ fn stage_added_while_a_ring_reload_is_out() {
     );
     rings_alike(&rig, track, main);
     let taken = |probe: &ImageProbe| {
-        locked(&probe.images)
+        probe
+            .images
+            .locked()
             .iter()
             .map(ImageSeen::ticks)
             .sum::<u32>()
