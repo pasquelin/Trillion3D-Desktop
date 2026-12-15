@@ -192,7 +192,7 @@ impl fmt::Display for LinkError {
                 "the socket of the Unix domain asked by {setting} is not available: {why}; set it to unix_then_tcp or tcp",
                 setting = LinkSettings::LOCAL_TRANSPORT_NAME,
             ),
-            Self::NoRandom => f.write_str("the system gave no random bytes for the token"),
+            Self::NoRandom => write!(f, "{} for the token", t3dd_collections::NoEntropy),
             Self::WakerTaken => f.write_str(
                 "the registry of the commands holds the waker of another entry point: one host serves its answers through one entry point",
             ),

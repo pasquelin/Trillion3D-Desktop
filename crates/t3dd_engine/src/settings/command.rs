@@ -11,7 +11,7 @@ use t3dd_command::settings::bounds as b;
 use t3dd_command::settings::defaults as d;
 use t3dd_command::settings::names as n;
 use t3dd_command::settings::{
-    PATH_SETTING_MAX_BYTES, PersistSync, SearchSettings, Stemming, field_weights_refusal,
+    PATH_BYTES_MOST, PersistSync, SearchSettings, Stemming, field_weights_refusal,
     history_total_bytes_rule, source_subscriptions_rule,
 };
 use t3dd_command::{
@@ -30,10 +30,6 @@ use crate::settings::memory::{MEMORY_BYTES_HIGHEST, allowed_of, whole, whole_32}
 /// of `session.calls_file`, `persist.backup_dir`, `command.search.synonyms` and
 /// `command.search.stop_words` too.
 pub const EMPTY_TEXT_BYTES: u32 = 0;
-
-/// Setting bound (job.checkpoint_dir, persist.backup_dir, session.calls_file): the cell of a
-/// path of `t3dd_command`, `PATH_SETTING_MAX_BYTES`, in the width of a length.
-pub const PATH_BYTES_MOST: u32 = t3dd_base::exact_u32_of_usize(PATH_SETTING_MAX_BYTES);
 
 /// Fixed (structure): the fields the search weighs, `t3dd_command::FIELDS`, in the width of a
 /// length of a list.
