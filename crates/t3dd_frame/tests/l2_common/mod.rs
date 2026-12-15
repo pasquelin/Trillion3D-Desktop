@@ -162,6 +162,17 @@ pub fn config(frame: u32, probe_ms: Option<u64>) -> SchedulerConfig {
     config
 }
 
+/// A scheduler of one frame worker on a machine of two cores.
+pub fn one_worker() -> Scheduler {
+    match Scheduler::start(
+        &config(1, None),
+        &t3dd_topology::test_support::one_level_machine(2),
+    ) {
+        Ok(scheduler) => scheduler,
+        Err(error) => panic!("{error}"),
+    }
+}
+
 /// An empty world.
 pub fn world() -> World {
     world_of(&TypeRegistry::new(), &facts::test_rules())

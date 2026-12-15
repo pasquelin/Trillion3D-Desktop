@@ -12,20 +12,13 @@ mod l2_common;
 
 use t3dd_frame::conductor::{FrameSettings, HelperSleepWaiter};
 use t3dd_frame::settings::FrameWaitHelperSettings;
-use t3dd_tasks::Scheduler;
 
-use l2_common::{config, wakes, within};
+use l2_common::{one_worker, wakes, within};
 
 #[test]
 fn helper_count_outside_its_bounds_is_refused() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let slice = FrameSettings::default().helper_slice();
         let counts = FrameWaitHelperSettings::HELPER_THREADS_RANGE;
         let under = counts.start().checked_sub(1);

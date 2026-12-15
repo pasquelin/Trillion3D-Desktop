@@ -7731,7 +7731,8 @@ mod tests {
     fn scheduler_alone() -> Outcome<(Scheduler, AttachedThread, Box<ParkWaiter>)> {
         let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
         config.attached_participants_max = 0;
-        let topology = t3dd_topology::test_support::one_level_machine(4);
+        let topology =
+            t3dd_topology::test_support::one_level_machine(t3dd_topology::test_support::TEST_CORES);
         let scheduler = Scheduler::start(&config, &topology)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;

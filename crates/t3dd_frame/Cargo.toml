@@ -41,7 +41,8 @@ rollback = ["t3dd_ecs/rollback", "t3dd_command/rollback"]
 # services of a host; `FrameConductor::play_slice_in_force`: the slice of the play in force;
 # `step::panic_a_template_node_once`: a node of the template of a step that panics, for the tests
 # of the stop of a host on a panic; `test_support::declare_test_family`: a family of the tests;
-# `test_support::OnDemandStage`: a stage drawn only when the system asks it, frame.md amendment 47).
+# `test_support::OnDemandStage`: a stage drawn only when the system asks it, frame.md amendment 47;
+# `ServiceContext::main`: the context of the main track without a board, frame.md amendment 60).
 # Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md).

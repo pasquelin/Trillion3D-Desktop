@@ -12,18 +12,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::settings::FrameWaitSettings;
 use t3dd_tasks::Scheduler;
 
-use crate::l2_common::{MS, config, wait_for, wakes, within};
-
-/// A scheduler of one worker on a machine of two cores.
-fn one_worker() -> Scheduler {
-    match Scheduler::start(
-        &config(1, None),
-        &t3dd_topology::test_support::one_level_machine(2),
-    ) {
-        Ok(scheduler) => scheduler,
-        Err(error) => panic!("{error}"),
-    }
-}
+use crate::l2_common::{MS, one_worker, wait_for, wakes, within};
 
 /// A waiter of `helpers` helpers on `scheduler`, at the slice of the defaults.
 fn helpers(scheduler: &Scheduler, helpers: u32, window: usize) -> HelperSleepWaiter {
