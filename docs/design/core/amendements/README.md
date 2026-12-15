@@ -134,3 +134,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [101.md](101.md) | 18 | Amendement 101, « Les deux moitiés d'un mot de 64 bits, écrites une fois au socle » — Validé par la session des doublons le 2026-12-15, pendant … |
 | [102.md](102.md) | 16 | Amendement 102, « Le canal du journal de la façade et celui de l'hôte des modules nommés une fois » — Validé par la session des doublons le … |
 | [103.md](103.md) | 11 | Amendement 103, « Les saturations vers 16 et 8 bits, écrites une fois au socle » — Validé par la session des doublons le 2026-12-15, pendant … |
+| [105.md](105.md) | 14 | Amendement 105, « La date d'un temps universel, la règle d'un nom de module et la largeur d'un champ d'horloge écrites une fois au socle » — à valider par le … |

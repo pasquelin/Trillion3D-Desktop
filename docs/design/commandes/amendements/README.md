@@ -133,3 +133,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [102.md](102.md) | 15 | Amendement 102, « Le dossier du moteur chez l'utilisateur et les statuts de sortie du terminal, écrits une fois plus bas » — Validé par la session … |
 | [103.md](103.md) | 14 | Amendement 103, « Le nom de l'outil écrit une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, … |
 | [104.md](104.md) | 12 | Amendement 104, « Le canal du journal des commandes nommé une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du … |
+| [106.md](106.md) | 12 | Amendement 106, « La borne d'un réglage de chemin, le refus d'un jeton sans octets aléatoires et les listes de systèmes du lien écrits une fois » … |
