@@ -147,7 +147,7 @@ const HALVES: usize = 2;
 
 /// The low 32 bits of a word of 64 bits: the half a packed word keeps in its low bits.
 #[must_use]
-#[inline]
+#[inline(always)]
 pub const fn low_half(word: u64) -> u32 {
     // The low half, kept on purpose: the high half is read by `high_half`.
     word as u32
@@ -155,7 +155,7 @@ pub const fn low_half(word: u64) -> u32 {
 
 /// The high 32 bits of a word of 64 bits: the half a packed word keeps in its high bits.
 #[must_use]
-#[inline]
+#[inline(always)]
 pub const fn high_half(word: u64) -> u32 {
     // Shifted down first: the cast keeps all of it.
     (word >> u32::BITS) as u32
@@ -164,7 +164,7 @@ pub const fn high_half(word: u64) -> u32 {
 /// The word of 64 bits whose low 32 bits are `low` and high 32 bits `high`: the inverse of
 /// [`low_half`] and [`high_half`].
 #[must_use]
-#[inline]
+#[inline(always)]
 pub const fn word_of_halves(low: u32, high: u32) -> u64 {
     // Widening casts: exact.
     (high as u64) << u32::BITS | low as u64
@@ -174,14 +174,14 @@ pub const fn word_of_halves(low: u32, high: u32) -> u64 {
 /// compare as their pairs do, the first value before the second. What an atomic word keeps of
 /// a size or an extent (the width first) or of any two values read and written as one.
 #[must_use]
-#[inline]
+#[inline(always)]
 pub const fn word_of_pair(pair: [u32; HALVES]) -> u64 {
     word_of_halves(pair[1], pair[0])
 }
 
 /// The pair a word of [`word_of_pair`] holds: the high half first.
 #[must_use]
-#[inline]
+#[inline(always)]
 pub const fn pair_of_word(word: u64) -> [u32; HALVES] {
     [high_half(word), low_half(word)]
 }
