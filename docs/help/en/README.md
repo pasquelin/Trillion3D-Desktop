@@ -50,15 +50,20 @@ with the paths of the code it describes, for the developers of the engine.
 | Page | What it covers |
 |------|----------------|
 | [Systems](world/systems.md) | write a system and its parameters, the derivations of components, resources and events, when a system runs, running on every core, trying a system alone |
+| [Placing things: the placement and the hierarchy](world/placement.md) | the local placement, the place in the world the engine works out, the parent, how they are kept up to date |
+| [Driving the world from a terminal](world/world-commands.md) | list and search the entities, read their links, the archetypes, the structure log and the fingerprints; destroy, give a parent at a place, link, switch, set the seed, reload the types; the world a game action writes |
 | [Queries and changes](world/queries.md) | read and write the world by queries, write without marking what did not change, the rows changed since a version, the structure log |
 | [Deferred changes, batches, resources and events](world/deferred-changes.md) | change the structure of the world from a system, load entities in bulk under a budget, move entities between worlds, resources, random draws, events, commands sent by systems |
+| [Loading a scene into a world](world/scene-loading.md) | what an object becomes, how a scene arrives without stopping a frame, what you see meanwhile, errors, memory, objects loaded on demand, unloading, a server without a window, the settings `scene.load.*` and `scene.play.*` |
 
 ### Commands and automation (terminal, MCP, UTCP)
 
 | Page | What it covers |
 |------|----------------|
+| [Driving the engine from a terminal](commands-and-automation/commands.md) | the tool `t3dd`: find a running host, call its commands, the same names and answers as MCP and UTCP |
 | [The entry point of a host](commands-and-automation/link.md) | the module `link`: switch it on and off, what it costs, where it listens and who may connect |
 | [Following the engine from an AI agent](commands-and-automation/mcp.md) | the topics of events as MCP resources: list, read, subscribe, be told when they change |
+| [Recording a session and replaying it](commands-and-automation/session-scripts.md) | what the record of a session keeps, jobs and their ends included, export it as a script, replay it, the lines of a provider, the settings `session.*` |
 | [The settings host](commands-and-automation/settings-host.md) | serve every setting of the engine to an MCP client from a program without a window |
 
 ### Settings
@@ -71,10 +76,20 @@ with the paths of the code it describes, for the developers of the engine.
 
 | Page | What it covers |
 |------|----------------|
+| [The graphics card and the gate of the image](gpu-and-display/gpu.md) | reach the device of the module to build the graph of an image, the nodes of the card in their order, after a fault of a node, one image at a time per device, the end of a device, what `gpu.status` says of the gate |
 | [Reading the graphics card back](gpu-and-display/gpu-readback.md) | wait for a point of the card's work, read the bytes of a buffer or a texture, write a texture into a PNG file |
 | [The tapes of an image and their waits](gpu-and-display/gpu-tapes.md) | the two ways a queue waits for another, the order of folded queues, the cycles refused |
 | [Surfaces of presentation](gpu-and-display/gpu-surfaces.md) | what a surface does from its making to its drop, list the surfaces, write the last image into a PNG file |
 | [Input](gpu-and-display/input.md) | choose the module, read the devices from a terminal, the events of the devices, inject keys, touches and texts |
+| [Windows](gpu-and-display/window.md) | choose the module, open and change windows from a terminal, the focus and the keys, closing, the displays, the settings that matter |
+| [Presentation](gpu-and-display/present.md) | the module present, what happens to the surface of a window, its commands, events and settings, the test of a real window |
+
+### Rendering
+
+| Page | What it covers |
+|------|----------------|
+| [The render graph](rendering/render-graph.md) | how each pass says what it reads and writes, the order, synchronizations and working images the graph deduces, compiled once and kept |
+| [Building meshes into meshlets](rendering/geometry.md) | the crate `t3dd_geometry`: turn an indexed mesh into meshlets with their bounds, the parameters its caller gives |
 
 ### Editor
 
@@ -84,7 +99,7 @@ with the paths of the code it describes, for the developers of the engine.
 
 ### Sections still to come
 
-Getting started, scenes and the project, rendering, physics, audio, networking. Each section
+Getting started, scenes and the project, the rest of rendering, physics, audio, networking. Each section
 appears here when the work behind it is finished.
 
 ## What belongs here

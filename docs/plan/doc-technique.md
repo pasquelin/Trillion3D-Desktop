@@ -77,10 +77,13 @@ docs/help/
     memory/                 allocator.md, arenas-and-pools.md*, collections.md*
     scheduler/              scheduler.md
     frame/                  frame.md
-    world/                  systems.md, queries.md, deferred-changes.md
-    commands-and-automation/ link.md, mcp.md, settings-host.md
+    world/                  systems.md, placement.md, world-commands.md, queries.md,
+                            deferred-changes.md, scene-loading.md
+    commands-and-automation/ commands.md, link.md, mcp.md, session-scripts.md, settings-host.md
     settings/               settings.md
-    gpu-and-display/        gpu-readback.md, gpu-tapes.md, gpu-surfaces.md, input.md
+    gpu-and-display/        gpu.md, gpu-readback.md, gpu-tapes.md, gpu-surfaces.md, input.md,
+                            window.md, present.md
+    rendering/              render-graph.md, geometry.md
     editor/                 editor.md
   <code de langue>/         réservé : fr/, de/, ja/… mêmes sections et mêmes noms de fichiers
 ```
@@ -88,8 +91,8 @@ docs/help/
 `*` : page écrite pour DEC-309 (les autres sont les pages de l'ancien `docs/manual/`, déplacées
 avec `git mv`, leurs liens relatifs corrigés).
 
-Sections annoncées dans l'index, sans page : démarrer, scènes et projet, rendu, physique, son,
-réseau. Elles viendront quand le travail sera fini.
+Sections annoncées dans l'index, sans page : démarrer, scènes et projet, le reste du rendu,
+physique, son, réseau. Elles viendront quand le travail sera fini.
 
 Ce qui lisait `docs/manual/` et a été suivi :
 
@@ -106,8 +109,13 @@ Ce qui lisait `docs/manual/` et a été suivi :
 
 Les renvois des designs, du plan et de l'état à une page **déjà déplacée** ont été suivis. Restent
 tels quels, parce qu'ils nomment une page qui n'existe pas encore (ils ne sont donc pas cassés) :
-`docs/manual/rewind.md`, `placement.md`, `commands.md`, `gpu.md`, `presentation.md`
-(`docs/design/ecs.md`, `frame.md`, `commandes.md`, `ordonnanceur.md`, `gpu.md`, `presentation.md`).
+`docs/manual/rewind.md`, `presentation.md`, `gamepads.md`, `render.md`, `scene-format.md`,
+`shader.md`, `test-scenes.md` (designs et plan des lots).
+
+À la fusion de `develop` du 2026-12-15, les pages que `develop` avait ajoutées sous `docs/manual/`
+(`commands.md`, `geometry.md`, `gpu.md`, `placement.md`, `present.md`, `render-graph.md`,
+`scene-loading.md`, `session-scripts.md`, `window.md`, `world-commands.md`) sont passées à leur
+section, inscrites dans l'index, et les renvois des designs, du plan et des exemples les suivent.
 Quand ces pages s'écriront, elles iront dans `docs/help/en/<section>/`.
 
 Vérifié : `tools/check.sh conformity` passe ; l'essai de la crate `conformity-check` passe. Non
