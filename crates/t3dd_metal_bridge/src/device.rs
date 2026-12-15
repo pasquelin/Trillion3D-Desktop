@@ -2639,13 +2639,7 @@ pub(crate) mod tests {
     #[test]
     fn cut_at_batch_start_orders_the_previous_batch() {
         for (_, api) in paths() {
-            let mut opened = open_on(api);
-            let device = &opened.device;
-            let x = target(
-                device,
-                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
-            );
-            opened.service.service(&opened.device).must();
+            let (mut opened, x) = read_back_target(api);
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut clearing = device.create_pool(queue).must();
@@ -2751,13 +2745,7 @@ pub(crate) mod tests {
                 eprintln!("skipped on Metal3: a pass of copy of Metal 3 has no barrier inside");
                 continue;
             }
-            let mut opened = open_on(api);
-            let device = &opened.device;
-            let x = target(
-                device,
-                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
-            );
-            opened.service.service(&opened.device).must();
+            let (mut opened, x) = read_back_target(api);
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
