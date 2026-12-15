@@ -2181,7 +2181,7 @@ mod tests {
 
     /// The commands of a page of `command.list`, called by a person granted every class.
     fn page_length(commands: &t3dd_command::Registry) -> Option<usize> {
-        answer(commands, "command.list", "{}")?["result"]["commands"]
+        answer(commands, t3dd_command::COMMAND_LIST, "{}")?["result"]["commands"]
             .as_array()
             .map(Vec::len)
     }
@@ -3677,7 +3677,7 @@ mod tests {
                 let waits = commands
                     .call(
                         &mut reader,
-                        t3dd_command::CallRequest::json("event.read", &read),
+                        t3dd_command::CallRequest::json(t3dd_command::EVENT_READ, &read),
                     )
                     .ready()
                     .is_some_and(|envelope| envelope.status == t3dd_command::Status::Pending);

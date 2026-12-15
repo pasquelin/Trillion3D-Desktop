@@ -267,7 +267,7 @@ pub(crate) fn launch_words(
     grant: &str,
     caller: t3dd_command::Grants,
 ) -> Result<Vec<std::ffi::OsString>, CommandError> {
-    use t3dd_command::{Effect, codes};
+    use t3dd_command::codes;
     let refused = |code, scope: &str, why: &str| {
         t3dd_utcp::refusal_of(
             code,
@@ -281,9 +281,8 @@ pub(crate) fn launch_words(
         .filter(|scope| !scope.is_empty())
         .collect();
     for scope in &scopes {
-        let held = match Effect::parse(scope) {
-            Some(effect) => caller.grants(effect),
-            None if *scope == t3dd_command::Grants::ADMIN_SCOPE => caller.admin(),
+        let held = match t3dd_command::Grants::launch_scope(scope) {
+            Some(granted) => caller.holds(granted),
             None => {
                 return Err(refused(
                     codes::INVALID_ARGUMENTS,

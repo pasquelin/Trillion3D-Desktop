@@ -471,7 +471,10 @@ fn a_read_waits(test: &TestHost, topic: &str, after: u64) -> CallSource {
     let waiting = test
         .host
         .commands()
-        .call(&mut reader, CallRequest::json("event.read", &read))
+        .call(
+            &mut reader,
+            CallRequest::json(t3dd_command::EVENT_READ, &read),
+        )
         .ready();
     assert!(
         waiting.is_some_and(|envelope| envelope.status == Status::Pending),

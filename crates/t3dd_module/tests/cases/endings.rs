@@ -12,6 +12,9 @@ use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, EventSorter, Grants,
     Registry, SourceId, Status,
 };
+use t3dd_module::commands::{
+    ModuleDisableCommand, ModuleEnableCommand, ModuleGetSwitchOutcomeCommand,
+};
 use t3dd_module::commands::{SwitchOutcomeEntry, Switched};
 use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
 
@@ -120,7 +123,7 @@ fn answers_when_installed(mut source: CallSource) -> Outcome {
         world: &mut world,
         output: None,
     };
-    let args = ("module.enable", r#"{"name":"end_root"}"#);
+    let args = (ModuleEnableCommand::NAME, r#"{"name":"end_root"}"#);
     let waiting = switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
     assert!(waiting.answer_follows, "{waiting:?}");
@@ -164,7 +167,7 @@ fn enable_says_pending_past_its_wait() -> Outcome {
         output: None,
     };
     let mut source = agent();
-    let args = ("module.enable", r#"{"name":"end_root"}"#);
+    let args = (ModuleEnableCommand::NAME, r#"{"name":"end_root"}"#);
     let waiting = switch_call(&commands, &mut source, args, SHORT_WAIT_MS)?;
     // The first answer gives the number of its invocation already.
     let first = waiting
@@ -181,7 +184,10 @@ fn enable_says_pending_past_its_wait() -> Outcome {
     }));
     let answer = answers.first().ok_or("an answer")?;
     assert_eq!(answer.status, Status::Pending, "{answer:?}");
-    assert_eq!(answer.after_pending, Some("module.get_switch_outcome"));
+    assert_eq!(
+        answer.after_pending,
+        Some(ModuleGetSwitchOutcomeCommand::NAME)
+    );
     assert!(until(|| {
         serve(&mut host, &mut ctx);
         host.board().state_of("end_root") == Some(ModuleState::On)
@@ -189,7 +195,7 @@ fn enable_says_pending_past_its_wait() -> Outcome {
     let invocation = first.invocation;
     let outcome: SwitchOutcomeEntry = result(
         &commands,
-        "module.get_switch_outcome",
+        ModuleGetSwitchOutcomeCommand::NAME,
         &format!(r#"{{"invocation":"{invocation}"}}"#),
     )?;
     assert_eq!(outcome.status, "done", "{outcome:?}");
@@ -214,7 +220,7 @@ fn enable_fails_on_its_event() -> Outcome {
         output: None,
     };
     let mut source = agent();
-    let args = ("module.enable", r#"{"name":"end_falling"}"#);
+    let args = (ModuleEnableCommand::NAME, r#"{"name":"end_falling"}"#);
     switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
     let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
     assert_eq!(
@@ -248,9 +254,12 @@ fn an_undone_disable_ends_its_wait() -> Outcome {
         host.board().state_of("end_root") == Some(ModuleState::On)
     }));
     let mut source = agent();
-    let off = ("module.disable", r#"{"name":"end_root","cascade":false}"#);
+    let off = (
+        ModuleDisableCommand::NAME,
+        r#"{"name":"end_root","cascade":false}"#,
+    );
     let disabling = switch_call(&commands, &mut source, off, LONG_WAIT_MS)?;
-    let on = ("module.enable", r#"{"name":"end_root"}"#);
+    let on = (ModuleEnableCommand::NAME, r#"{"name":"end_root"}"#);
     let enabling = switch_call(&commands, &mut source, on, LONG_WAIT_MS)?;
     let mut answers = Vec::new();
     assert!(until(|| {
@@ -295,7 +304,7 @@ fn enable_waits_for_the_named_module() -> Outcome {
         output: None,
     };
     let mut source = agent();
-    let args = ("module.enable", r#"{"name":"end_leaf"}"#);
+    let args = (ModuleEnableCommand::NAME, r#"{"name":"end_leaf"}"#);
     switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
     let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
@@ -333,7 +342,10 @@ fn disable_cascade_waits_for_the_named_module() -> Outcome {
         host.board().state_of("end_leaf") == Some(ModuleState::On)
     }));
     let mut source = agent();
-    let args = ("module.disable", r#"{"name":"end_root","cascade":true}"#);
+    let args = (
+        ModuleDisableCommand::NAME,
+        r#"{"name":"end_root","cascade":true}"#,
+    );
     switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
     let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
@@ -396,7 +408,7 @@ fn a_switch_failed_with_a_code_of_its_module_answers_that_code() -> Outcome {
         output: None,
     };
     let mut source = agent();
-    let args = ("module.enable", r#"{"name":"end_coded"}"#);
+    let args = (ModuleEnableCommand::NAME, r#"{"name":"end_coded"}"#);
     switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
     let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
     assert_eq!(

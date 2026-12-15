@@ -17,6 +17,9 @@ use super::common::{
 use t3dd_base::{EngineError, TrackId};
 use t3dd_command::{CallRequest, EVENT_PAYLOAD_WORDS, Registry};
 use t3dd_module::commands::{HostStatus, ModuleList, SwitchOutcomeEntry};
+use t3dd_module::commands::{
+    ModuleEnableCommand, ModuleGetSwitchOutcomeCommand, ModuleListCommand, ModuleStatusCommand,
+};
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
     PreparedModule, PresentModule, ServiceContext, codes,
@@ -249,14 +252,14 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         "saying_watch",
         ModuleState::Blocked { capability: CARD }
     ));
-    let list: ModuleList = result(&commands, "module.list", "{}")?;
+    let list: ModuleList = result(&commands, ModuleListCommand::NAME, "{}")?;
     let listed: Vec<(&str, &str)> = list
         .modules
         .iter()
         .map(|entry| (entry.state.as_str(), entry.capability.as_str()))
         .collect();
     assert_eq!(listed, [("off", ""), ("blocked", CARD)]);
-    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
     let blocked: Vec<(&str, &str, u64)> = status
         .blocked
         .iter()
@@ -276,7 +279,7 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         "saying_watch",
         ModuleState::On
     ));
-    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
     assert!(status.blocked.is_empty(), "unblocked");
     let said = heard.said(&commands);
     let mut blocked_words = [0; EVENT_PAYLOAD_WORDS];
@@ -411,7 +414,7 @@ fn blocked_module_says_why() -> Outcome {
     };
     let (mut host, commands, mut service) = needy_blocked(&P_NEEDY, &scheduler, &mut ctx)?;
     assert!(NEEDY_LOG.of(Step::Prepare).is_empty(), "its code ran");
-    let list: ModuleList = result(&commands, "module.list", "{}")?;
+    let list: ModuleList = result(&commands, ModuleListCommand::NAME, "{}")?;
     let entry = list
         .modules
         .iter()
@@ -424,14 +427,14 @@ fn blocked_module_says_why() -> Outcome {
     // Its switch-on waits on it: it starts by itself once the fact comes.
     let outcome: SwitchOutcomeEntry = result(
         &commands,
-        "module.get_switch_outcome",
+        ModuleGetSwitchOutcomeCommand::NAME,
         &format!(r#"{{"invocation":"{NEEDY_INVOCATION}"}}"#),
     )?;
     assert_eq!(
         (outcome.status.as_str(), outcome.module.as_str()),
         ("waiting", "needy")
     );
-    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
     let blocked = status.blocked.first().ok_or("a module blocked")?;
     assert_eq!(
         (blocked.module.as_str(), blocked.capability.as_str()),
@@ -440,12 +443,12 @@ fn blocked_module_says_why() -> Outcome {
     // A second switch-on is refused with the fact it misses and why, at the next pass.
     let second = call(
         &commands,
-        CallRequest::json("module.enable", r#"{"name":"needy"}"#),
+        CallRequest::json(ModuleEnableCommand::NAME, r#"{"name":"needy"}"#),
     )?;
     serve_with(&mut host, &mut ctx, &mut service);
     let refused: SwitchOutcomeEntry = result(
         &commands,
-        "module.get_switch_outcome",
+        ModuleGetSwitchOutcomeCommand::NAME,
         &format!(r#"{{"invocation":"{}"}}"#, second.invocation.number()),
     )?;
     assert_eq!(
@@ -456,7 +459,7 @@ fn blocked_module_says_why() -> Outcome {
     assert!(refused.reason.contains(NEEDED_FACT), "{refused:?}");
     let again = call(
         &commands,
-        CallRequest::json("module.enable", r#"{"name":"needy"}"#).dry_run(),
+        CallRequest::json(ModuleEnableCommand::NAME, r#"{"name":"needy"}"#).dry_run(),
     )?;
     assert_eq!(again.error_code(), Some(codes::BLOCKED), "{again:?}");
     host.stop_all(&mut ctx, ChangeCause::HostStop);

@@ -21,12 +21,7 @@ use t3dd_frame::conductor::ConductorStop;
 use crate::service_only::LoopWaker;
 use crate::settings::foundation::RoleChoice;
 
-pub use set::{
-    EngineInfoCommand, EngineLoadingOpenCommand, EngineLoadingStatusCommand, EngineStopCommand,
-    ErrorListCommand, JournalChannelListCommand, JournalClearCommand, JournalReadCommand,
-    MemoryInfoCommand, MemoryPressureGetCommand, MemoryStatusCommand, MemoryTagListCommand,
-    NameGetCommand, NameStatusCommand, ProfilingStatusCommand,
-};
+pub use set::markers;
 pub(crate) use set::{LOADING_DONE, LOADING_OPENED, SET as FOUNDATION_SET};
 
 // The names of the commands of the foundation that crates below it cite, held once by
@@ -316,7 +311,7 @@ pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u6
     }
 }
 
-#[t3dd_command::command_set]
+#[t3dd_command::command_set(markers)]
 mod set {
     use core::fmt::Write as _;
 
@@ -404,7 +399,7 @@ mod set {
         errors(t3dd_command::codes::INVALID_ARGUMENTS),
         example(args = r#"{"level": "warn", "limit": 20}"#),
     )]
-    pub fn journal_read(
+    fn journal_read(
         args: &JournalReadArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<JournalReadResult, CommandError> {
@@ -452,7 +447,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn journal_channel_list(
+    fn journal_channel_list(
         _args: &NoArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<JournalChannelList, CommandError> {
@@ -480,7 +475,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn journal_clear(
+    fn journal_clear(
         _args: &NoArgs,
         _ctx: &mut ControlCtx<'_>,
     ) -> Result<JournalClearResult, CommandError> {
@@ -514,7 +509,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = r#"{"domain": "memory"}"#),
     )]
-    pub fn error_list(
+    fn error_list(
         args: &ErrorListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ErrorListResult, CommandError> {
@@ -547,7 +542,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn name_status(
+    fn name_status(
         _args: &NoArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<NameStatusResult, CommandError> {
@@ -571,10 +566,7 @@ mod set {
         errors(t3dd_command::codes::INVALID_ARGUMENTS),
         example(args = r#"{"texts": ["main"]}"#),
     )]
-    pub fn name_get(
-        args: &NameGetArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<NameGetResult, CommandError> {
+    fn name_get(args: &NameGetArgs, _ctx: &ObserveCtx<'_>) -> Result<NameGetResult, CommandError> {
         if args.ids.is_empty() == args.texts.is_empty() {
             return Err(invalid("identifiers or texts, one of the two"));
         }
@@ -608,7 +600,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn profiling_status(
+    fn profiling_status(
         _args: &NoArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<ProfilingStatusResult, CommandError> {
@@ -649,7 +641,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    pub fn memory_status(
+    fn memory_status(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<MemoryStatusResult, CommandError> {
@@ -704,10 +696,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    pub fn memory_info(
-        _args: &NoArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<MemoryInfoResult, CommandError> {
+    fn memory_info(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<MemoryInfoResult, CommandError> {
         let facts = state::<FoundationFacts>(ctx.registry(), "facts of the machine")?;
         let installed = facts.allocator.ok_or_else(|| {
             CommandError::new(
@@ -741,7 +730,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn memory_tag_list(
+    fn memory_tag_list(
         args: &MemoryTagListArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<MemoryTagList, CommandError> {
@@ -774,7 +763,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn memory_pressure_get(
+    fn memory_pressure_get(
         _args: &NoArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<MemoryPressureResult, CommandError> {
@@ -803,10 +792,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    pub fn engine_info(
-        _args: &NoArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<EngineInfoResult, CommandError> {
+    fn engine_info(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<EngineInfoResult, CommandError> {
         let registry = ctx.registry();
         let facts = state::<FoundationFacts>(registry, "facts of the machine")?;
         let host = registry.host();
@@ -850,7 +836,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    pub fn engine_stop(
+    pub(super) fn engine_stop(
         _args: &EngineStopArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EngineStopResult, CommandError> {
@@ -905,7 +891,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    pub fn engine_loading_status(
+    fn engine_loading_status(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<LoadingStatusResult, CommandError> {
@@ -930,7 +916,7 @@ mod set {
         ),
         example(args = "{\"reason\":\"the level loads\",\"kind\":\"loading_screen\"}"),
     )]
-    pub fn engine_loading_open(
+    fn engine_loading_open(
         args: &LoadingOpenArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<LoadingOpenResult, CommandError> {

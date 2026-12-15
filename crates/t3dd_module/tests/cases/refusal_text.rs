@@ -10,6 +10,7 @@ use t3dd_base::ErrorCode;
 use t3dd_base::test_support::Outcome;
 use t3dd_module::PresentModule;
 use t3dd_module::commands::HostStatus;
+use t3dd_module::commands::ModuleStatusCommand;
 
 static REFUSED_LOG: Log = Log::new();
 static REFUSED: Witness = witness("refused_graphs", &REFUSED_LOG);
@@ -29,7 +30,7 @@ fn a_refusal_by_the_scheduler_is_said_in_full() -> Outcome {
     ];
     for (generation, code) in refusals {
         host.graphs_refused(generation, code);
-        let status: HostStatus = result(&registry, "module.status", "{}")?;
+        let status: HostStatus = result(&registry, ModuleStatusCommand::NAME, "{}")?;
         assert_eq!(
             (status.refused_generation, status.refused_code.as_str()),
             (generation, code.as_str())

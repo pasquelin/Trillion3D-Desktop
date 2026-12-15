@@ -181,9 +181,8 @@ impl LaunchGrants {
             .map(str::trim)
             .filter(|scope| !scope.is_empty())
         {
-            grants = match Effect::parse(scope) {
-                Some(effect) => grants.grant(effect),
-                None if scope == Grants::ADMIN_SCOPE => grants.grant_admin(),
+            grants = match Grants::launch_scope(scope) {
+                Some(granted) => grants.with(granted),
                 None => {
                     return Err(format!(
                         "`{scope}` is no scope a launch grants: the classes of effect and `{}`, never `approve`",

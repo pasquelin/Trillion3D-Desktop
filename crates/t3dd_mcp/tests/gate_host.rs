@@ -86,7 +86,7 @@ pub mod relay {
     /// Give back a text of `value` bytes, at once.
     #[command(name = "relay.text.get", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    fn text(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Text, CommandError> {
+    pub fn text(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Text, CommandError> {
         super::TEXT_RUNS.fetch_add(1, Ordering::Relaxed);
         let bytes = usize::try_from(args.value).unwrap_or(usize::MAX);
         Ok(Text {
@@ -97,7 +97,7 @@ pub mod relay {
     /// Give back a number that is not finite, at once: an answer without JSON.
     #[command(name = "relay.number.get", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    fn number(_args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Number, CommandError> {
+    pub fn number(_args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Number, CommandError> {
         super::NUMBER_RUNS.fetch_add(1, Ordering::Relaxed);
         Ok(Number { number: f64::NAN })
     }
@@ -105,7 +105,7 @@ pub mod relay {
     /// Give the value back at once.
     #[command(name = "relay.value.get", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    fn now(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
+    pub fn now(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
         Ok(Relayed { value: args.value })
     }
 
@@ -115,7 +115,7 @@ pub mod relay {
     /// (`HELD_IN_THE_GATE`).
     #[command(name = "relay.gate.wait", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    fn held(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
+    pub fn held(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
         super::hold_in_the_gate(&super::HELD_IN_THE_GATE);
         Ok(Relayed { value: args.value })
     }
@@ -126,14 +126,17 @@ pub mod relay {
     /// (`HELD_FOR_A_KEY`).
     #[command(name = "relay.source.wait", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    fn held_for_a_key(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
+    pub fn held_for_a_key(
+        args: &ValueArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Relayed, CommandError> {
         super::hold_in_the_gate(&super::HELD_FOR_A_KEY);
         Ok(Relayed { value: args.value })
     }
 
     /// Give the value back at the boundary of the main track.
     #[command(name = "relay.value.set", effect = control, example(args = r#"{"value": 1}"#))]
-    fn later(args: &ValueArgs, _ctx: &mut ControlCtx<'_>) -> Result<Relayed, CommandError> {
+    pub fn later(args: &ValueArgs, _ctx: &mut ControlCtx<'_>) -> Result<Relayed, CommandError> {
         Ok(Relayed { value: args.value })
     }
 
@@ -146,7 +149,7 @@ pub mod relay {
     /// Give the value back in a job, stepped by the test.
     #[command(name = "relay.value.run", effect = observe, phase = background,
               example(args = r#"{"value": 1}"#))]
-    fn work(
+    pub fn work(
         args: &ValueArgs,
         result: &mut Relayed,
         _ctx: &mut JobCtx<'_>,
@@ -192,7 +195,12 @@ fn registry() -> Outcome<(Arc<Registry>, Boundary)> {
     registry_with(&command_settings())
 }
 
+use relay::{
+    HeldCommand, HeldForAKeyCommand, LaterCommand, NowCommand, NumberCommand, TextCommand,
+    WorkCommand,
+};
 use t3dd_command::test_support::test_command_settings as command_settings;
+use t3dd_command::{EVENT_READ, EVENT_SUBSCRIBE, JOB_CANCEL, JOB_WAIT, SESSION_INFO};
 
 /// [`registry`] under the settings of the commands `settings`.
 fn registry_with(settings: &CommandSettingsValues) -> Outcome<(Arc<Registry>, Boundary)> {
@@ -299,7 +307,7 @@ fn gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
 /// thread of its own: what the gate answers it, once the thread ends.
 fn set_on_a_thread(gate: &GateHost, value: u32) -> std::thread::JoinHandle<Vec<u8>> {
     let gate = gate.clone();
-    std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(value))))
+    std::thread::spawn(move || gate.call(&HostCall::new(LaterCommand::NAME, &value_args(value))))
 }
 
 #[test]
@@ -315,9 +323,9 @@ fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
         let gate = gate.clone();
         callers.push(std::thread::spawn(move || {
             let name = if value < queued {
-                "relay.value.set"
+                LaterCommand::NAME
             } else {
-                "relay.value.get"
+                NowCommand::NAME
             };
             (value, gate.call(&HostCall::new(name, &value_args(value))))
         }));
@@ -404,7 +412,7 @@ fn gate_host_router_sleeps_at_rest() -> Outcome {
     // Calls answered at once, a job launched, and a boundary with nothing to apply: nothing
     // wakes the router.
     for value in 0..64 {
-        gate.call(&HostCall::new("relay.value.get", &value_args(value)));
+        gate.call(&HostCall::new(NowCommand::NAME, &value_args(value)));
     }
     launched(&gate)?;
     assert_eq!(boundary.step(&registry), 0);
@@ -424,7 +432,7 @@ fn gate_host_router_sleeps_at_rest() -> Outcome {
     let (woken, asleep) = (gate.router_rounds(), gate.router_sleeps());
     // Asleep again: the same calls at once and an empty boundary leave it asleep.
     for value in 0..64 {
-        gate.call(&HostCall::new("relay.value.get", &value_args(value)));
+        gate.call(&HostCall::new(NowCommand::NAME, &value_args(value)));
     }
     assert_eq!(boundary.step(&registry), 0);
     assert_eq!(gate.router_rounds(), woken);
@@ -507,7 +515,7 @@ fn gate_host_close_answers_waiting_calls() -> Outcome {
     }
     // A call after the close hears it at once.
     assert!(interrupted(
-        &gate.call(&HostCall::new("relay.value.get", "{}"))
+        &gate.call(&HostCall::new(NowCommand::NAME, "{}"))
     )?);
     // The router starts, finds no call waiting for the envelopes, leaves them, and ends: the
     // close returns, and again at once.
@@ -527,7 +535,7 @@ fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
     *HELD_IN_THE_GATE.locked() = Some((inside, word_heard));
     let held = {
         let gate = gate.clone();
-        std::thread::spawn(move || gate.call(&HostCall::new("relay.gate.wait", &value_args(5))))
+        std::thread::spawn(move || gate.call(&HostCall::new(HeldCommand::NAME, &value_args(5))))
     };
     // The call is in the gate, the source under its lock: the close neither waits for it nor
     // panics, and a call after it hears `link.interrupted` at once.
@@ -537,7 +545,7 @@ fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
     gate.close();
     gate.close();
     assert!(interrupted(
-        &gate.call(&HostCall::new("relay.value.get", &value_args(6)))
+        &gate.call(&HostCall::new(NowCommand::NAME, &value_args(6)))
     )?);
     // The call deposited gets its one answer: the gate answered it.
     word.send(())?;
@@ -648,11 +656,11 @@ fn a_call_in_the_process_is_answered_as_a_value() -> Outcome {
     let gate = gate(&registry)?;
     let calls = [
         // A result.
-        ("relay.value.get", "done"),
+        (NowCommand::NAME, "done"),
         // A refusal.
         ("relay.nothing.get", "failed"),
         // A job launched.
-        ("relay.value.run", "pending"),
+        (WorkCommand::NAME, "pending"),
     ];
     let args = value_args(4);
     let mut answers = Vec::new();
@@ -664,7 +672,7 @@ fn a_call_in_the_process_is_answered_as_a_value() -> Outcome {
     }
     // The gate closed: `link.interrupted`.
     gate.close();
-    let call = HostCall::new("relay.value.get", &args);
+    let call = HostCall::new(NowCommand::NAME, &args);
     let value = gate.call_value(&call);
     assert_eq!(value["error"]["code"], "link.interrupted", "{value}");
     answers.push((value, json_of(&gate.call(&call))?));
@@ -682,7 +690,7 @@ fn link_interrupted_reads_as_an_envelope() -> Outcome {
     gate.close();
     // A call after the close hears `link.interrupted`, the envelope `t3dd_command` makes (its
     // form is checked there).
-    let answer = gate.call(&HostCall::new("relay.value.get", &value_args(1)));
+    let answer = gate.call(&HostCall::new(NowCommand::NAME, &value_args(1)));
     assert!(
         interrupted(&answer)?,
         "{}",
@@ -691,7 +699,7 @@ fn link_interrupted_reads_as_an_envelope() -> Outcome {
     // Read by the server as any envelope: the result of a tool that failed.
     let mut server = McpServer::new(Box::new(gate.clone()), McpSettings::default());
     let mut written = Vec::new();
-    let line = format!("{}\n", call(1, "relay.value.get", json!({"value": 1})));
+    let line = format!("{}\n", call(1, NowCommand::NAME, json!({"value": 1})));
     serve_lines_on(
         &mut server,
         Box::new(io::Cursor::new(line.into_bytes())),
@@ -718,7 +726,7 @@ fn link_interrupted_reads_as_an_envelope() -> Outcome {
 
 /// The job a call of `relay.value.run` through `gate` launched.
 fn launched(gate: &GateHost) -> Outcome<String> {
-    let answer = json_of(&gate.call(&HostCall::new("relay.value.run", &value_args(1))))?;
+    let answer = json_of(&gate.call(&HostCall::new(WorkCommand::NAME, &value_args(1))))?;
     Ok(answer["job"]
         .as_str()
         .ok_or_else(|| format!("a job: {answer}"))?
@@ -738,14 +746,14 @@ fn wait_args(job: &str, wait_ms: u64) -> String {
 
 /// What a `job.wait` of `job`, `wait_ms` long, through `gate` answers.
 fn waited(gate: &GateHost, job: &str, wait_ms: u64) -> Result<Value, serde_json::Error> {
-    json_of(&gate.call(&HostCall::new("job.wait", &wait_args(job, wait_ms))))
+    json_of(&gate.call(&HostCall::new(JOB_WAIT, &wait_args(job, wait_ms))))
 }
 
 /// A `job.wait` of `job`, `wait_ms` long, through `gate`, on a thread of its own: what the gate
 /// answers it, once the thread ends.
 fn wait_on_a_thread(gate: &GateHost, job: &str, wait_ms: u64) -> std::thread::JoinHandle<Vec<u8>> {
     let (gate, args) = (gate.clone(), wait_args(job, wait_ms));
-    std::thread::spawn(move || gate.call(&HostCall::new("job.wait", &args)))
+    std::thread::spawn(move || gate.call(&HostCall::new(JOB_WAIT, &args)))
 }
 
 /// A call of `name` with `args` through `gate`, on a thread of its own, as a server makes it:
@@ -771,7 +779,7 @@ fn cancellable_wait(
     job: &str,
     cancelled: &Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<Vec<u8>> {
-    cancellable_call(gate, "job.wait", wait_args(job, LONG_WAIT_MS), cancelled)
+    cancellable_call(gate, JOB_WAIT, wait_args(job, LONG_WAIT_MS), cancelled)
 }
 
 /// Cancels the call whose flag is `cancelled`, as a server does: the flag set, then the host
@@ -867,7 +875,7 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     let args = json!({"topics": ["job.finished"], "after": 0, "wait_ms": LONG_WAIT_MS});
     let reading = {
         let (gate, args) = (gate.clone(), args.to_string());
-        std::thread::spawn(move || gate.call(&HostCall::new("event.read", &args)))
+        std::thread::spawn(move || gate.call(&HostCall::new(EVENT_READ, &args)))
     };
     until("the router asleep again, the read held", || {
         gate.router_sleeps() > asleep
@@ -952,7 +960,7 @@ fn a_call_cancelled_before_its_place_never_passes_the_gate() -> Outcome {
     ];
     let cancelled = [
         cancellable_wait(&gate, &job, &flags[0]),
-        cancellable_call(&gate, "relay.value.set", value_args(places + 1), &flags[1]),
+        cancellable_call(&gate, LaterCommand::NAME, value_args(places + 1), &flags[1]),
     ];
     until("the two calls waiting for a place", || {
         gate.calls_waiting_for_a_place() == 3
@@ -1093,7 +1101,7 @@ impl Crossing {
             let (gate, stop, made) = (gate.clone(), Arc::clone(&stop), Arc::clone(&made));
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Acquire) {
-                    gate.call(&HostCall::new("relay.value.get", &value_args(0)));
+                    gate.call(&HostCall::new(NowCommand::NAME, &value_args(0)));
                     made.fetch_add(1, Ordering::Relaxed);
                 }
             })
@@ -1233,7 +1241,7 @@ fn gate_host_router_takes_an_approved_call() -> Outcome {
         &StdThreads,
     )?;
     asleep_at_rest(&gate)?;
-    let asked = json_of(&gate.call(&HostCall::new("relay.value.set", &value_args(3))))?;
+    let asked = json_of(&gate.call(&HostCall::new(LaterCommand::NAME, &value_args(3))))?;
     assert_eq!(
         asked["error"]["code"], "command.needs_confirmation",
         "{asked}"
@@ -1322,7 +1330,7 @@ fn the_end_of_the_gate_gives_its_subscriptions_back() -> Outcome {
     let server = gate(&registry)?;
     let host = server.clone();
     let args = json!({"topics": ["job.finished"]}).to_string();
-    let subscribed = json_of(&server.call(&HostCall::new("event.subscribe", &args)))?;
+    let subscribed = json_of(&server.call(&HostCall::new(EVENT_SUBSCRIBE, &args)))?;
     assert_eq!(subscribed["status"], "done", "{subscribed}");
     assert_eq!(registry.subscribers(finished), 1);
     // The server's handle goes: the host still holds the connection, and its subscription.
@@ -1521,7 +1529,7 @@ impl McpHost for Recorded {
         1
     }
     fn catalog(&self) -> Vec<u8> {
-        catalogue_of(&["session.info"])
+        catalogue_of(&[SESSION_INFO])
     }
     fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
         self.callers.locked().insert(std::thread::current().id());
@@ -1553,7 +1561,7 @@ fn lines_served_on_given_threads() -> Outcome {
     let mut serving = Serving::open(server, given, None);
     // Calls sent at once: the group grows to serve them.
     for id in 1..=4 {
-        serving.send(&call(id, "session.info", json!({})))?;
+        serving.send(&call(id, SESSION_INFO, json!({})))?;
     }
     // Answered in the order the calls end, whatever the order they came in.
     let mut answered = HashSet::new();
@@ -1596,7 +1604,7 @@ fn server_waits_for_its_threads_before_returning() -> Outcome {
     let (dropping, dropping_told) = mpsc::channel();
     let (word, word_heard) = mpsc::channel();
     let mut serving = Serving::open(server, Arc::new(StdThreads), Some((dropping, word_heard)));
-    serving.send(&call(1, "session.info", json!({})))?;
+    serving.send(&call(1, SESSION_INFO, json!({})))?;
     serving.until_answer(1)?;
     serving.end();
     // The reader read the end and drops its input: its drop waits for the word of the test.
@@ -1677,10 +1685,10 @@ fn no_line_written_is_a_request() -> Outcome {
     lines.extend(serving.until_answer(2)?);
     serving.send(&request(3, "tools/list", json!({"_meta": meta()})))?;
     lines.extend(serving.until_answer(3)?);
-    serving.send(&call(4, "relay.value.get", json!({"value": 4})))?;
+    serving.send(&call(4, NowCommand::NAME, json!({"value": 4})))?;
     lines.extend(serving.until_answer(4)?);
     // A change that waits for a person: asked by a result, never by a request of the server.
-    serving.send(&call(5, "relay.value.set", json!({"value": 5})))?;
+    serving.send(&call(5, LaterCommand::NAME, json!({"value": 5})))?;
     lines.extend(serving.until_answer(5)?);
     serving.send(&request(6, "prompts/list", json!({})))?;
     lines.extend(serving.until_answer(6)?);
@@ -1735,7 +1743,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
         )?)?)?;
     let (go, router) = HeldRouter::held();
     let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
-    serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
+    serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
     // The call deposited and applied: its envelope waits for the router, not started, and the
     // call waits for its envelope.
     boundary.apply(&registry, 1)?;
@@ -1748,7 +1756,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
     // point 11 (c)).
     go.send(())?;
     // The place given back: the next call is served, and answered.
-    serving.send(&call(3, "relay.value.set", json!({"value": 3})))?;
+    serving.send(&call(3, LaterCommand::NAME, json!({"value": 3})))?;
     boundary.apply(&registry, 1)?;
     let after = serving.until_answer(3)?;
     serving.end();
@@ -1774,7 +1782,7 @@ fn the_end_of_the_input_during_a_call_returns_after_its_answer() -> Outcome {
     let settings =
         McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
     let (mut serving, gate) = served_gate(&registry, settings)?;
-    serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
+    serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
     serving.end();
     // The call waits for the boundary while the input has ended: the server waits for it.
     boundary.apply(&registry, 1)?;
@@ -1831,13 +1839,13 @@ fn a_thread_that_does_not_start_leaves_no_request_unanswered() -> Outcome {
     let (server, _callers, _alive) = recorded_server();
     // The reader starts; the thread the first call needs does not.
     let serving = Serving::open(server, Arc::new(ThreadsUpTo::new(1)), None);
-    serving.send(&call(1, "session.info", json!({})))?;
+    serving.send(&call(1, SESSION_INFO, json!({})))?;
     let refused = serving.until_answer(1)?;
     // The call that needed the thread hears that the server takes no call more, and so does
     // every call read after: never a silence. Any other request is answered as before.
     serving.send(&request(2, "ping", json!({})))?;
     let pinged = serving.until_answer(2)?;
-    serving.send(&call(3, "session.info", json!({})))?;
+    serving.send(&call(3, SESSION_INFO, json!({})))?;
     let after = serving.until_answer(3)?;
     assert!(no_call_more(refused.last())?, "{refused:?}");
     assert_eq!(
@@ -1878,7 +1886,7 @@ impl McpHost for HeldThenJob {
     }
 
     fn catalog(&self) -> Vec<u8> {
-        catalogue_of(&["bake.hold", "bake.run", "job.cancel", "session.info"])
+        catalogue_of(&["bake.hold", "bake.run", JOB_CANCEL, SESSION_INFO])
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
@@ -1890,7 +1898,7 @@ impl McpHost for HeldThenJob {
                 self.launch()
             }
             "bake.run" => self.launch(),
-            "job.cancel" => {
+            JOB_CANCEL => {
                 let _told = self.cancels.send(call.args.to_owned());
                 done(json!({}))
             }
@@ -1934,7 +1942,7 @@ fn a_server_that_takes_no_call_more_serves_every_other_message() -> Outcome {
     serving.send(&call(1, "bake.hold", json!({})))?;
     inside_told.recv_timeout(FACT_WAIT)?;
     // A second call needs a thread more: it hears that the server takes no call more.
-    serving.send(&call(2, "session.info", json!({})))?;
+    serving.send(&call(2, SESSION_INFO, json!({})))?;
     let refused = serving.until_answer(2)?;
     assert!(no_call_more(refused.last())?, "{refused:?}");
     // Then the client cancels the call in flight, and writes a line that is not JSON, a
@@ -1978,7 +1986,7 @@ fn a_cancellation_that_needs_a_thread_more_waits_for_the_thread_there_is() -> Ou
     // The client cancels the job of the first call: a thread more would cancel it, which does
     // not start. The server takes no call more.
     serving.send(&cancel(1))?;
-    serving.send(&call(4, "session.info", json!({})))?;
+    serving.send(&call(4, SESSION_INFO, json!({})))?;
     let after = serving.until_answer(4)?;
     assert!(no_call_more(after.last())?, "{after:?}");
     // The one thread of calls is held: nothing cancelled yet.
@@ -2059,7 +2067,7 @@ fn gate_host_refused_by_a_registry_that_wakes_another_endpoint_takes_nothing() -
     let mut person = t3dd_command::test_support::ordinary_interface_person();
     let queued = registry.call(
         &mut person,
-        CallRequest::json("relay.value.set", &value_args(4)),
+        CallRequest::json(LaterCommand::NAME, &value_args(4)),
     );
     assert!(
         matches!(queued, CallTicket::Queued(_)),
@@ -2108,7 +2116,7 @@ fn gate_host_whose_router_does_not_start_is_an_error() -> Outcome {
     assert!(refused.is_err());
     // Nothing left behind: no waker installed, a gate made after it serves the registry.
     let gate = gate(&registry)?;
-    let answer = json_of(&gate.call(&HostCall::new("relay.value.get", &value_args(6))))?;
+    let answer = json_of(&gate.call(&HostCall::new(NowCommand::NAME, &value_args(6))))?;
     assert_eq!(answer["result"]["value"], 6, "{answer}");
     Ok(())
 }
@@ -2163,7 +2171,7 @@ fn a_cancelled_call_whose_envelope_comes_only_at_the_close_gets_nothing() -> Out
         )?)?)?;
     let (go, router) = HeldRouter::held();
     let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
-    serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
+    serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
     // Deposited and applied: its envelope waits for a router that never hands it.
     boundary.apply(&registry, 1)?;
     serving.send(&cancel(1))?;
@@ -2175,7 +2183,7 @@ fn a_cancelled_call_whose_envelope_comes_only_at_the_close_gets_nothing() -> Out
         std::thread::spawn(move || gate.close())
     };
     // The one place given back: the next call is served (and hears the gate closed).
-    serving.send(&call(3, "relay.value.get", json!({"value": 3})))?;
+    serving.send(&call(3, NowCommand::NAME, json!({"value": 3})))?;
     let after = serving.until_answer(3)?;
     go.send(())?;
     joined(closing, "the end of the close")?;
@@ -2223,12 +2231,12 @@ fn a_copy_posted_while_a_call_is_in_flight_leaves_that_call_as_it_started() -> O
         McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
     let (go, router) = HeldRouter::held();
     let (mut serving, _gate, inbox) = served_gate_on(&registry, settings.clone(), &router)?;
-    serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
+    serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
     // In flight: deposited and applied, its envelope not handed yet.
     boundary.apply(&registry, 1)?;
     // A copy posted by the host while the server serves: taken by the next request.
     inbox.post(&settings.clone().with_text_mirror(TextMirror::Summary));
-    serving.send(&call(2, "relay.value.get", json!({"value": 2})))?;
+    serving.send(&call(2, NowCommand::NAME, json!({"value": 2})))?;
     let next = serving.until_answer(2)?;
     let text = |lines: &[Value]| -> Result<Value, String> {
         let answer = lines.last().ok_or("an answer")?;
@@ -2268,7 +2276,7 @@ fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
         &McpSettings::default(),
         &threads,
     )?;
-    let args = keyed_args("relay.value.set", 5, "set-five");
+    let args = keyed_args(LaterCommand::NAME, 5, "set-five");
     let first = {
         let (gate, args) = (gate.clone(), args.clone());
         std::thread::spawn(move || called_by_name(&gate, &args))
@@ -2306,14 +2314,14 @@ fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
 fn gate_host_keeps_an_answer_given_at_once_under_its_key() -> Outcome {
     let (registry, _boundary) = registry()?;
     let gate = gate(&registry)?;
-    let first = called_by_name(&gate, &keyed_args("relay.value.get", 3, "get-three"))?;
+    let first = called_by_name(&gate, &keyed_args(NowCommand::NAME, 3, "get-three"))?;
     assert_eq!(first["result"]["value"], 3, "{first}");
     // The same key, other arguments: the answer kept, the command not run again.
-    let kept = called_by_name(&gate, &keyed_args("relay.value.get", 4, "get-three"))?;
+    let kept = called_by_name(&gate, &keyed_args(NowCommand::NAME, 4, "get-three"))?;
     assert_eq!(kept["invocation"], first["invocation"], "{kept}");
     assert_eq!(kept["result"]["value"], 3, "{kept}");
     // Another key runs.
-    let other = called_by_name(&gate, &keyed_args("relay.value.get", 4, "get-four"))?;
+    let other = called_by_name(&gate, &keyed_args(NowCommand::NAME, 4, "get-four"))?;
     assert_ne!(other["invocation"], first["invocation"], "{other}");
     assert_eq!(other["result"]["value"], 4, "{other}");
     Ok(())
@@ -2323,7 +2331,7 @@ fn gate_host_keeps_an_answer_given_at_once_under_its_key() -> Outcome {
 fn gate_host_keeps_the_end_of_a_job_the_router_hands_under_its_key() -> Outcome {
     let (registry, boundary) = registry()?;
     let gate = gate(&registry)?;
-    let args = keyed_args("relay.value.run", 6, "run-six");
+    let args = keyed_args(WorkCommand::NAME, 6, "run-six");
     let launched = called_by_name(&gate, &args)?;
     assert_eq!(launched["status"], "pending", "{launched}");
     // The end of the job goes through the router, which no call waits for: given to the source
@@ -2364,7 +2372,7 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     let first = cancellable_call(
         &gate,
         t3dd_command::CALL_BY_NAME,
-        keyed_waiting_args("relay.value.run", 7, key, LONG_WAIT_MS),
+        keyed_waiting_args(WorkCommand::NAME, 7, key, LONG_WAIT_MS),
         &cancelled,
     );
     until("the router asleep again, the first call held", || {
@@ -2377,7 +2385,7 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     // first call runs still, with the delay `busy` advises; no second job.
     let again = called_by_name(
         &gate,
-        &keyed_waiting_args("relay.value.run", 7, key, RUNS_OUT_MS),
+        &keyed_waiting_args(WorkCommand::NAME, 7, key, RUNS_OUT_MS),
     )?;
     assert_eq!(again["error"]["code"], "command.timeout", "{again}");
     assert_eq!(again["error"]["retryable"], true, "{again}");
@@ -2392,12 +2400,12 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     // Called again with a long wait: it waits, which a call again without a wait now finds,
     // refused `busy`. Such a probe is answered at once and never takes a place to wait in, so
     // it never meets the call again in one.
-    let probe = keyed_args("relay.value.run", 7, key);
+    let probe = keyed_args(WorkCommand::NAME, 7, key);
     let cancelled = Arc::new(AtomicBool::new(false));
     let waiting = cancellable_call(
         &gate,
         t3dd_command::CALL_BY_NAME,
-        keyed_waiting_args("relay.value.run", 7, key, LONG_WAIT_MS),
+        keyed_waiting_args(WorkCommand::NAME, 7, key, LONG_WAIT_MS),
         &cancelled,
     );
     until("the call again waiting in its place", || {
@@ -2411,7 +2419,9 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     *HELD_FOR_A_KEY.locked() = Some((inside, word_heard));
     let holding = {
         let gate = gate.clone();
-        std::thread::spawn(move || gate.call(&HostCall::new("relay.source.wait", &value_args(1))))
+        std::thread::spawn(move || {
+            gate.call(&HostCall::new(HeldForAKeyCommand::NAME, &value_args(1)))
+        })
     };
     inside_told
         .recv_timeout(FACT_WAIT)
@@ -2430,7 +2440,7 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     until("the end of the job handed", || {
         gate.unclaimed_envelopes() == 1
     })?;
-    let kept = called_by_name(&gate, &keyed_args("relay.value.run", 7, key))?;
+    let kept = called_by_name(&gate, &keyed_args(WorkCommand::NAME, 7, key))?;
     assert_eq!(kept["status"], "done", "{kept}");
     assert_eq!(kept["result"]["value"], 7, "{kept}");
     assert_eq!(boundary.jobs.held(), 0);
@@ -2451,7 +2461,7 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
         &StdThreads,
     )?;
     let key = "set-eight";
-    let asked = called_by_name(&gate, &keyed_args("relay.value.set", 8, key))?;
+    let asked = called_by_name(&gate, &keyed_args(LaterCommand::NAME, 8, key))?;
     assert_eq!(
         asked["error"]["code"], "command.needs_confirmation",
         "{asked}"
@@ -2464,13 +2474,13 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
     // runs out.
     let again = called_by_name(
         &gate,
-        &keyed_waiting_args("relay.value.set", 8, key, RUNS_OUT_MS),
+        &keyed_waiting_args(LaterCommand::NAME, 8, key, RUNS_OUT_MS),
     )?;
     assert_eq!(again["error"]["code"], "command.timeout", "{again}");
     // Called again with a long wait, then approved: the call again hears the answer.
     let waiting = {
         let gate = gate.clone();
-        let args = keyed_waiting_args("relay.value.set", 8, key, LONG_WAIT_MS);
+        let args = keyed_waiting_args(LaterCommand::NAME, 8, key, LONG_WAIT_MS);
         std::thread::spawn(move || called_by_name(&gate, &args))
     };
     let mut person = CallSource::interface(1);
@@ -2488,7 +2498,7 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
     assert_eq!(answer["status"], "done", "{answer}");
     assert_eq!(answer["result"]["value"], 8, "{answer}");
     // Applied once: called again, the answer kept.
-    let kept = called_by_name(&gate, &keyed_args("relay.value.set", 8, key))?;
+    let kept = called_by_name(&gate, &keyed_args(LaterCommand::NAME, 8, key))?;
     assert_eq!(kept["invocation"], answer["invocation"], "{kept}");
     assert_eq!(boundary.step(&registry), 0);
     Ok(())
@@ -2508,7 +2518,7 @@ fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
         &StdThreads,
     )?;
     let key = "set-nine";
-    let asked = called_by_name(&gate, &keyed_args("relay.value.set", 9, key))?;
+    let asked = called_by_name(&gate, &keyed_args(LaterCommand::NAME, 9, key))?;
     assert_eq!(
         asked["error"]["code"], "command.needs_confirmation",
         "{asked}"
@@ -2528,7 +2538,7 @@ fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
     let started = std::time::Instant::now();
     let again = called_by_name(
         &gate,
-        &keyed_waiting_args("relay.value.set", 9, key, RUNS_OUT_MS),
+        &keyed_waiting_args(LaterCommand::NAME, 9, key, RUNS_OUT_MS),
     )?;
     assert!(started.elapsed() >= Duration::from_millis(RUNS_OUT_MS));
     assert_eq!(again["error"]["code"], "command.timeout", "{again}");
@@ -2562,7 +2572,7 @@ fn an_answer_too_long_for_its_key_is_kept_as_its_refusal() -> Outcome {
     let least = LEAST_KEPT_BYTES;
     let (_registry, _boundary, gate) = gate_keeping_the_least_bytes()?;
     // An answer longer than what a key keeps: written whole, kept as its refusal.
-    let args = keyed_args("relay.text.get", u32::try_from(least)?, "long");
+    let args = keyed_args(TextCommand::NAME, u32::try_from(least)?, "long");
     let first = called_by_name(&gate, &args)?;
     assert_eq!(first["status"], "done", "{first}");
     let length = first["result"]["text"].as_str().map_or(0, str::len);
@@ -2590,7 +2600,7 @@ fn an_answer_too_long_for_its_key_is_kept_as_its_refusal() -> Outcome {
 #[test]
 fn an_answer_without_json_is_kept_as_a_short_refusal() -> Outcome {
     let (_registry, _boundary, gate) = gate_keeping_the_least_bytes()?;
-    let args = keyed_args("relay.number.get", 1, "not-finite");
+    let args = keyed_args(NumberCommand::NAME, 1, "not-finite");
     // Its answer cannot be written: no text for it.
     let _first = gate.call(&HostCall::new(t3dd_command::CALL_BY_NAME, &args));
     let runs = NUMBER_RUNS.load(Ordering::Relaxed);

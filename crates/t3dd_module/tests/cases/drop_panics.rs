@@ -18,6 +18,7 @@ use super::common::{
 use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
+use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput, codes,
@@ -57,7 +58,7 @@ impl RunningModule for Bomb {
 /// What the host says of the drops that panicked: the count `module.status` gives, and the
 /// records of the journal past `after` that say one for `module`.
 fn drops_said(commands: &Registry, module: &str, after: u64) -> Outcome<(u64, usize)> {
-    let status: HostStatus = result(commands, "module.status", "{}")?;
+    let status: HostStatus = result(commands, ModuleStatusCommand::NAME, "{}")?;
     let text = format!(
         "{}: a value the module {module} made",
         codes::DROP_PANICKED.as_str()

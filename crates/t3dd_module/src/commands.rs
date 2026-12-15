@@ -23,6 +23,8 @@ use crate::host::{
 };
 use crate::output::LeftOver;
 
+/// The marker of each command `module.*`: its name (`NAME`) and its reference (`REF`).
+pub use set::markers::*;
 pub use set::{
     AccountEntry, BLOCKED, BackgroundCancelArgs, BackgroundCancelled, BackgroundCountEntry,
     BackgroundEntry, BackgroundList, BackgroundListArgs, BlockedEntry, ChangeEntry, ChangeList,
@@ -30,9 +32,6 @@ pub use set::{
     ModuleList, NameArgs, OutcomeArgs, SET, START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER,
     STOPPED, SwitchOutcomeEntry, Switched, UNBLOCKED,
 };
-/// The marker of each command `module.*` whose name is cited outside it: its name (`NAME`)
-/// and its reference (`REF`).
-pub use set::{ModuleDisableCommand, ModuleEnableCommand, ModuleListCommand, ModuleStatusCommand};
 
 // The name of `module.list` that the crates below this one cite, held once by
 // `t3dd_command::grammar::cited_below`: it is the name declared here.
@@ -644,7 +643,7 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
 /// The commands and topics of the domain `module`.
 ///
 /// The words of its events: the place of the module first; each topic says the rest.
-#[t3dd_command::command_set]
+#[t3dd_command::command_set(markers)]
 mod set {
     use core::fmt::Write as _;
 
@@ -715,7 +714,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn module_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<ModuleList, CommandError> {
+    fn module_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<ModuleList, CommandError> {
         let board = board_of(ctx.registry())?;
         let present = board.entries.iter().map(|entry| {
             // The state and the capability read once, together.
@@ -1096,7 +1095,7 @@ mod set {
         errors(ABSENT, UNKNOWN, PERMISSION_DENIED, MODULE_BLOCKED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\"}"),
     )]
-    pub fn module_enable(
+    fn module_enable(
         args: &NameArgs,
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
@@ -1154,7 +1153,7 @@ mod set {
         errors(ABSENT, UNKNOWN, REQUIRED, PERMISSION_DENIED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\",\"cascade\":false}"),
     )]
-    pub fn module_disable(
+    fn module_disable(
         args: &DisableArgs,
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
@@ -1592,7 +1591,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn module_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<HostStatus, CommandError> {
+    fn module_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<HostStatus, CommandError> {
         let registry = ctx.registry();
         Ok(super::status_of(board_of(registry)?, registry))
     }
