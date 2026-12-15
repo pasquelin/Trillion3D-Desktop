@@ -34,7 +34,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [14-01-14-decoupage-en-lots.md](editeur/14-01-14-decoupage-en-lots.md) | 133 | 14. Découpage en lots … 14.2 Ensuite, un pas à la fois |
 | [amendements-001-014.md](editeur/amendements-001-014.md) | 624 | amendements 1-14 |
 | [amendements-015-019.md](editeur/amendements-015-019.md) | 613 | amendements 15-19 |
-| [amendements-020-025.md](editeur/amendements-020-025.md) | 157 | amendements 20-22, 25 |
+| [amendements-020-025.md](editeur/amendements-020-025.md) | 212 | amendements 20-25 |
 | [amendements-026.md](editeur/amendements-026.md) | 32 | amendement 26 (brouillon) |
 
 ## Résumé pour le mainteneur (une page)
@@ -554,7 +554,7 @@ Les amendements sont rangés par tranches (texte intact) :
 |---|---|---|
 | [amendements-001-014.md](editeur/amendements-001-014.md) | 1-14 | 624 |
 | [amendements-015-019.md](editeur/amendements-015-019.md) | 15-19 | 613 |
-| [amendements-020-025.md](editeur/amendements-020-025.md) | 20-22, 25 | 157 |
+| [amendements-020-025.md](editeur/amendements-020-025.md) | 20-25 | 212 |
 | [amendements-026.md](editeur/amendements-026.md) | 26 (brouillon) | 32 |
 
 ## 16. Validation

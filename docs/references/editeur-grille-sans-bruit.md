@@ -85,11 +85,9 @@ Ce que la lecture rend plus suspect (inférence ; à confirmer par l'essai de l'
 
 ## 3. Comment fait Unreal (partie qui l'étudie)
 
-Lu : `Engine/Source/Editor/UnrealEd/Private/EditorComponents.cpp`, fonction qui dessine la grille
-du niveau (UE 5.8, lecture locale du 2026-12-15) ; les fichiers de matière
-(`Engine/Content/EditorMaterials/LevelGridMaterial*.uasset`, `AntialiasedGridFloor`,
-`TextureGridCascaded1D/2D`, `TilingAAGrid`) sont binaires : **non lus**, leur contenu est une
-inférence d'après leurs noms.
+Lu : le fichier de l'éditeur d'Unreal qui dessine la grille du niveau (UE 5.8, lecture locale du
+2026-12-15 ; son chemin est dans `.ue-ref/lecture/`) ; ses fichiers de matière de la grille sont
+binaires : **non lus**, leur contenu est une inférence d'après leurs noms.
 
 - Il garde **deux voies**, choisies par une variable de console : « 1 : anticrénelage analytique »
   et « 2 : à base de texture (par défaut) » (source : le texte de la variable dans le fichier
