@@ -42,8 +42,6 @@ pub(crate) const HZ: u32 = 60;
 /// Fixed (test): the most textures a test makes to fill the table of a device: past the table of
 /// the default settings.
 const TEXTURES_AT_MOST: u32 = 1 << 20;
-/// Fixed (test): the cores of the machine the scheduler runs on.
-const CORES: u16 = 4;
 /// Fixed (test): the images presented before the allocations are measured.
 const WARMED: u64 = 4;
 /// Fixed (test): the images whose work is measured run up to this one; the card alone is
@@ -264,7 +262,7 @@ impl Rig {
     fn on(surface_thread: crate::handoff::SurfaceThread) -> Self {
         let Some((scheduler, device)) = watched_device(
             &SchedulerConfig::for_tests(1, 1),
-            &one_level_machine(CORES),
+            &one_level_machine(t3dd_module::test_support::TEST_CORES),
             &|| open_reference().map(Some),
         )
         .unwrap_or_else(|error| panic!("the device of the reference: {error}")) else {
@@ -805,9 +803,12 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         service_helps_frame: Choice::Off,
         ..SchedulerConfig::for_tests(0, 1)
     };
-    let scheduler =
-        Scheduler::start_with(&config, &one_level_machine(CORES), Box::new(NativeThreads))
-            .unwrap_or_else(|error| panic!("a scheduler: {error}"));
+    let scheduler = Scheduler::start_with(
+        &config,
+        &one_level_machine(t3dd_module::test_support::TEST_CORES),
+        Box::new(NativeThreads),
+    )
+    .unwrap_or_else(|error| panic!("a scheduler: {error}"));
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
         .unwrap_or_else(|error| panic!("the test attached: {error}"));

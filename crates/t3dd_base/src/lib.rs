@@ -94,7 +94,7 @@ pub use message::{
 };
 pub use module::{
     FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
-    LoadFingerprint, ModuleName, ShippedOutput,
+    LoadFingerprint, ModuleName, NO_MODULES, ShippedOutput,
 };
 pub use panic_text::panic_text;
 pub use placement::Placement;

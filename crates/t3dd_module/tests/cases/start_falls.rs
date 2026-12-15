@@ -6,14 +6,16 @@
 //! code; a job of a preparation refused while the host runs asks one quiet lot.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
 use super::blocked::Kept;
+
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, DIRECTORY, Fault, Heard, Inert, Latch, Latched, Log, UNCHANGED,
-    Witness, ask, behind, board_registry, closed, head_of, history, place, prepare_on, present,
-    rest, said_host, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until,
-    until, values, witness, world,
+    CAUSE_COMMAND, CAUSE_FAILURE, Fault, Heard, Inert, Latch, Latched, Log, UNCHANGED, Witness,
+    ask, behind, board_registry, closed, head_of, history, place, prepare_on, present, rest,
+    said_host, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until, until,
+    values, witness, world,
 };
 use std::sync::Arc;
 use t3dd_base::{EngineError, MonotonicClock};
@@ -74,11 +76,11 @@ fn a_failed_launch_says_every_start_it_cancels() -> Outcome {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&P_PREPARED, &P_BLOCKED, &P_LATER],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         clock,
     )?;
-    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    let commands = Arc::new(board_registry(&host, NO_MODULES)?);
     host.attach_commands(Arc::clone(&commands));
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let launched = prepare_on(&mut host, true, &scheduler, &commands, clock);

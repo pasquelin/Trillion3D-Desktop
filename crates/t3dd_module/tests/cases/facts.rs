@@ -4,12 +4,13 @@
 //! its threads under its name.
 
 use std::sync::Mutex;
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Inert, closed, commands, install_launch, prepared_host, present, scheduler,
-    switch_and_serve, values, world,
+    Inert, closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve,
+    values, world,
 };
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_module::{
@@ -210,7 +211,7 @@ static P_UNKNOWN: PresentModule = present("facade", &[], &UNKNOWN);
 #[test]
 fn a_fact_of_another_provider_is_refused() {
     let declare = |present: &'static PresentModule| {
-        ModuleHost::declare(&[present], DIRECTORY, values(), MonotonicClock::start())
+        ModuleHost::declare(&[present], NO_MODULES, values(), MonotonicClock::start())
             .err()
             .map(|error| (error.code, error.to_string()))
     };
@@ -243,7 +244,7 @@ static P_OVER_NOTHING: PresentModule = present("facade", &[], &OVER_NOTHING);
 #[test]
 fn a_family_declared_over_exact_lines_is_admitted() {
     let declare = |present: &'static PresentModule| {
-        ModuleHost::declare(&[present], DIRECTORY, values(), MonotonicClock::start())
+        ModuleHost::declare(&[present], NO_MODULES, values(), MonotonicClock::start())
             .err()
             .map(|error| error.code)
     };

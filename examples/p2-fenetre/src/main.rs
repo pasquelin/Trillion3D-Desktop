@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::Thread;
 use std::time::Instant;
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 
 use p2_image_d_essai::{
@@ -46,7 +47,7 @@ use p2_image_d_essai::{
 };
 use t3dd_alloc::AccountsFull;
 use t3dd_base::{
-    EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, KnownModule, ModuleName,
+    EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, ModuleName,
     MonotonicClock, NanoDuration, Nanos,
 };
 use t3dd_collections::NameError;
@@ -1299,16 +1300,13 @@ static MODULES: &[&PresentModule] = &[
     &TEST_PATTERN_ENTRY,
 ];
 
-/// The directory of the example: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
-
 /// Fixed (format): the build mark of the example, which names no build: its list is written by
 /// hand.
 const MARK: BuildMark = BuildMark("");
 
 fn main() -> ExitCode {
     EngineBuilder::new(HostKind::Game, LAUNCH_PROFILE)
-        .modules(MODULES, DIRECTORY, MARK)
+        .modules(MODULES, NO_MODULES, MARK)
         .run_to_exit()
 }
 

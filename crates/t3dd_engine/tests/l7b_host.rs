@@ -15,9 +15,10 @@ mod service;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
-use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, TrackId};
+use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, TrackId};
 use t3dd_command::test_support::{
     Heard, KeptAnswers, answer_json, envelope_json, interface_person,
 };
@@ -194,16 +195,13 @@ static WATCHER: PresentModule = PresentModule::new(
 /// The modules of a program of the tests: the watcher alone.
 static WATCHED: [&PresentModule; 1] = [&WATCHER];
 
-/// The directory of the engine of the tests: no module beyond those present.
-static DIRECTORY: [KnownModule; 0] = [];
-
 /// The engine `builder` starts with the modules `present` of the tests, and the registry of
 /// commands lent to the preparation of the last of them.
 fn started_with(
     builder: t3dd_engine::EngineBuilder,
     present: &'static [&'static PresentModule],
 ) -> (t3dd_engine::Engine, Arc<Registry>) {
-    let engine = started(builder.modules(present, &DIRECTORY, BuildMark("")));
+    let engine = started(builder.modules(present, NO_MODULES, BuildMark("")));
     let lent = LENT
         .locked()
         .take()
@@ -452,7 +450,7 @@ fn engine_role_needs_what_it_needs() {
     drop(engine);
     let refused = |role: &str| {
         builder(&project, &[&format!("--set=engine.role={role}")])
-            .modules(&WATCHED, &DIRECTORY, BuildMark(""))
+            .modules(&WATCHED, NO_MODULES, BuildMark(""))
             .start()
             .err()
             .unwrap_or_else(|| panic!("the role {role} is refused at the start"))
@@ -606,7 +604,7 @@ fn a_module_code_taken_by_the_foundation_is_refused() {
     let project = Project::new(None);
     *CODES.locked() = Some(&coded_codes::TAKEN_CODES);
     let refused = builder(&project, &[])
-        .modules(&CODED_LIST, &DIRECTORY, BuildMark(""))
+        .modules(&CODED_LIST, NO_MODULES, BuildMark(""))
         .start()
         .err()
         .unwrap_or_else(|| panic!("a code of the foundation taken by a module is refused"));
@@ -980,7 +978,7 @@ fn a_stop_wait_not_in_milliseconds_is_refused() {
     let _alone = alone();
     let project = Project::new(None);
     let refused = builder(&project, &[])
-        .modules(&WAITER_LIST, &DIRECTORY, BuildMark(""))
+        .modules(&WAITER_LIST, NO_MODULES, BuildMark(""))
         .start()
         .err()
         .unwrap_or_else(|| panic!("a time of the end not in milliseconds is refused"));

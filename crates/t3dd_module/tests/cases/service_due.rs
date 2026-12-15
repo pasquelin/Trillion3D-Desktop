@@ -14,7 +14,7 @@ use super::common::{
     prepared_host, present, result, said_host, scheduler, serve, serve_in, switch_and_serve, until,
     world,
 };
-use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration, Nanos, Rate, TrackId};
+use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, ParkWaiter, ServiceBundle, ServiceDemand,
@@ -494,9 +494,6 @@ fn module_status_says_each_due() -> Outcome {
 /// node.
 const IDLE_STEPS: &str = "test.idle_steps";
 
-/// Fixed (format): the module the node of the graph of steps of the tests belongs to.
-const IDLE_OWNER: ModuleName = ModuleName("test");
-
 /// Fixed (format): the name of the main track of the tests.
 const MAIN_NAME: &str = "test.main";
 
@@ -509,7 +506,7 @@ fn idle_steps(scheduler: &Scheduler) -> BoundGraph {
     t3dd_tasks::test_support::one_node_graph(
         scheduler,
         IDLE_STEPS,
-        IDLE_OWNER,
+        t3dd_base::test_support::TEST_MODULE,
         Box::new(FinishingNode),
     )
 }

@@ -52,6 +52,8 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 
 [dev-dependencies]
+# The cores of the machine of a host of the tests (`test_support::TEST_CORES`).
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 # The gate of the commands of the tests, its world lent.
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }

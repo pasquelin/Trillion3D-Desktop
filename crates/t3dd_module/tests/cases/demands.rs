@@ -11,7 +11,6 @@ use super::common::{
     commands, head_of, history, launch_target, place, prepared_host, present, rest, said_host,
     scheduler, serve, serve_only, serve_until, until, witness, world,
 };
-use t3dd_base::ModuleName;
 use t3dd_ecs::World;
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::{StepTarget, StepTemplate};
@@ -460,7 +459,7 @@ fn main_with_later(commands: &Arc<t3dd_command::Registry>) -> ServiceTemplate {
     ServiceTemplate::main(Arc::clone(commands)).with_node(
         ServicePlace::BeforeTrim(LATER_RANK),
         LATER_NODE,
-        ModuleName("test"),
+        t3dd_base::test_support::TEST_MODULE,
         Box::new(Later),
     )
 }

@@ -24,6 +24,7 @@ use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
 use self::common::{Folder, Served, ask_stop, nothing_at_stop, present, run_to_its_stop, started};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// Fixed (test): what a child writes once the test may send its signal: its conductor plays its
 /// images, or its stop in order hangs.
@@ -32,10 +33,6 @@ const READY: &str = "t3dd-signal-test: ready";
 const STOPPING: &str = "t3dd-signal-test: stop under way";
 /// Fixed (test): what a child writes once its engine stopped in order.
 const STOPPED: &str = "t3dd-signal-test: stopped in order";
-
-/// Fixed (test): the longest a child may take to play its first image, or to end once told,
-/// far above what it takes on a loaded machine; past it, the child is killed and the test fails.
-const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 /// Fixed (test): the delay the child that hangs is given between the signal and its forced exit
 /// (`engine.stop.second_signal_exit_ms`).
 const FORCE_AFTER_MS: &str = "--set=engine.stop.second_signal_exit_ms=300";
@@ -76,7 +73,7 @@ fn ask_the_stop(commands: &Registry) {
 fn say_ready_then_hang() {
     println!("{READY}");
     loop {
-        std::thread::sleep(BOUND);
+        std::thread::sleep(TEST_WAIT_LIMIT);
     }
 }
 
@@ -189,10 +186,10 @@ impl Spawned {
         Self { child, lines }
     }
 
-    /// The lines the child wrote after those already read, until it closes its output, `BOUND`
-    /// at most.
+    /// The lines the child wrote after those already read, until it closes its output,
+    /// `TEST_WAIT_LIMIT` at most.
     fn rest(&self) -> Vec<String> {
-        let due = Instant::now() + BOUND;
+        let due = Instant::now() + TEST_WAIT_LIMIT;
         let mut rest = Vec::new();
         while let Some(left) = due.checked_duration_since(Instant::now()) {
             match self.lines.recv_timeout(left) {
@@ -205,7 +202,7 @@ impl Spawned {
 
     /// Waits until the child says `what`; the lines read meanwhile are kept in `seen`.
     fn wait_for(&mut self, what: &str, seen: &mut Vec<String>) {
-        let due = Instant::now() + BOUND;
+        let due = Instant::now() + TEST_WAIT_LIMIT;
         while let Some(left) = due.checked_duration_since(Instant::now()) {
             match self.lines.recv_timeout(left) {
                 Ok(line) => {
@@ -218,7 +215,7 @@ impl Spawned {
                 Err(_) => break,
             }
         }
-        panic!("the child did not say {what:?} within {BOUND:?}: {seen:?}");
+        panic!("the child did not say {what:?} within {TEST_WAIT_LIMIT:?}: {seen:?}");
     }
 
     /// Sends `SIGTERM` to the child, by its exact process number.
@@ -235,11 +232,11 @@ impl Spawned {
         assert!(sent.success(), "{flag} reaches the child");
     }
 
-    /// How the child ended, within `BOUND`.
+    /// How the child ended, within `TEST_WAIT_LIMIT`.
     fn ended(&mut self) -> ExitStatus {
         let mut status = None;
         let _ended = t3dd_base::test_support::until_within(
-            BOUND,
+            TEST_WAIT_LIMIT,
             t3dd_base::test_support::TEST_PAUSE,
             &mut || {
                 status = self
@@ -249,7 +246,9 @@ impl Spawned {
                 status.is_some()
             },
         );
-        status.unwrap_or_else(|| panic!("the child did not end within {BOUND:?} of the signal"))
+        status.unwrap_or_else(|| {
+            panic!("the child did not end within {TEST_WAIT_LIMIT:?} of the signal")
+        })
     }
 }
 

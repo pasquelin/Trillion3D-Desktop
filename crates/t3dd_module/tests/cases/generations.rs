@@ -5,10 +5,11 @@
 //! a switch undone before node S3 restores the state.
 
 use std::sync::Arc;
+use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Latch, Latched, Log, Step, Witness, ask, behind, board_registry, closed, commands,
+    Latch, Latched, Log, Step, Witness, ask, behind, board_registry, closed, commands,
     journal_lines_after, launch_in_force, launch_target, points_with_work, prepared_host, present,
     result, scheduler, serve_only, until, values, witness, world,
 };
@@ -118,7 +119,7 @@ fn disable_stops_without_waiting_for_graphs() -> Outcome {
 /// Graphs of an older generation said in force after a newer one leave the newer in force.
 #[test]
 fn an_older_compilation_never_lowers_the_generation() -> Outcome {
-    let mut host = ModuleHost::declare(&[], DIRECTORY, values(), MonotonicClock::start())?;
+    let mut host = ModuleHost::declare(&[], NO_MODULES, values(), MonotonicClock::start())?;
     host.graphs_in_force(3);
     host.graphs_in_force(2);
     assert_eq!(host.board().generation_in_force(), 3);
@@ -196,7 +197,7 @@ const FAILED_ALONE: u64 = 77;
 /// wanted and in force stay.
 #[test]
 fn a_recompilation_failing_without_a_module_is_said() -> Outcome {
-    let mut host = ModuleHost::declare(&[], DIRECTORY, values(), MonotonicClock::start())?;
+    let mut host = ModuleHost::declare(&[], NO_MODULES, values(), MonotonicClock::start())?;
     host.graphs_in_force(FAILED_ALONE - 1);
     let (wanted, in_force) = (
         host.board().wanted_generation(),
@@ -216,7 +217,7 @@ fn a_recompilation_failing_without_a_module_is_said() -> Outcome {
 
 /// What `module.status` says of the refusal without a module: its generation and its code.
 fn refusal_status(host: &ModuleHost) -> Outcome {
-    let registry = board_registry(host, DIRECTORY)?;
+    let registry = board_registry(host, NO_MODULES)?;
     let status: t3dd_module::commands::HostStatus = result(&registry, "module.status", "{}")?;
     assert_eq!(
         (status.refused_generation, status.refused_code.as_str()),
@@ -549,7 +550,7 @@ fn the_awaited_authority_clears_once_in_force() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_AWAITED], true, &scheduler, &commands)?;
-    let registry = board_registry(&host, DIRECTORY)?;
+    let registry = board_registry(&host, NO_MODULES)?;
     let mut world = world()?;
     let target = launch_target(&world)?;
     let launch = host.launch_recipe(target.clone(), 0)?;

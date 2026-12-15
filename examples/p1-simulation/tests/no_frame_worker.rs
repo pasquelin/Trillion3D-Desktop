@@ -7,19 +7,15 @@ mod common;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
 use self::common::{Folder, Served, ask_stop, nothing_at_stop, present, run_to_its_stop, started};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// Fixed (test): the services of the main track played before the stop is asked, one per image.
 const SERVICES: u32 = 8;
-
-/// Fixed (test): the longest the run may take, far above what eight images take on a loaded
-/// machine; past it, the loop is held and the test fails.
-const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// The services the module of the test was given.
 static SERVED_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -52,9 +48,9 @@ fn the_calling_thread_alone_plays_the_images_and_stops() {
         let _sent = done.send(());
     });
     // Ended or gone (a panic, said by the join): only the bound past fails here.
-    if ended.recv_timeout(BOUND) == Err(mpsc::RecvTimeoutError::Timeout) {
+    if ended.recv_timeout(TEST_WAIT_LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
         panic!(
-            "the loop on the calling thread alone did not stop within {BOUND:?}: {} services played",
+            "the loop on the calling thread alone did not stop within {TEST_WAIT_LIMIT:?}: {} services played",
             SERVED_COUNT.load(Ordering::Relaxed)
         );
     }

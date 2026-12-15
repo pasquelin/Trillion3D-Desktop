@@ -1737,8 +1737,8 @@ mod panic_tests {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use t3dd_base::NanoDuration;
     use t3dd_base::sync::MutexThroughPoison;
-    use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::CpuTopology;
 
     use super::{
@@ -1870,11 +1870,15 @@ mod panic_tests {
         let node = {
             let inside = Arc::clone(&inside);
             let release = Arc::clone(&release);
-            exclusive_node("test.held_open", ModuleName("test"), move |_, _| {
-                inside.store(true, Ordering::Release);
-                t3dd_base::test_support::held_until(&release);
-                Ok(ExclusiveOutcome::Continue)
-            })
+            exclusive_node(
+                "test.held_open",
+                t3dd_base::test_support::TEST_MODULE,
+                move |_, _| {
+                    inside.store(true, Ordering::Release);
+                    t3dd_base::test_support::held_until(&release);
+                    Ok(ExclusiveOutcome::Continue)
+                },
+            )
         };
         installed(
             &scheduler,

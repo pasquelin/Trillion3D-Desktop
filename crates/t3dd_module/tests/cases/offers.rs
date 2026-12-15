@@ -7,11 +7,12 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Instant;
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
 use super::common::{
-    DIRECTORY, Heard, Inert, ask, behind, closed, commands, grace_service, head_of, install_launch,
+    Heard, Inert, ask, behind, closed, commands, grace_service, head_of, install_launch,
     long_grace_ms, open_thread, past, place, points_with_work, prepared_host, present, said_host,
     scheduler, serve, serve_until, serve_until_with, serve_with, short_grace_ms, switch_and_serve,
     switch_and_serve_with, switch_of, until, values, world,
@@ -458,7 +459,7 @@ static P_UNREQUIRED: PresentModule = present("unrequired", &[], &UNREQUIRED);
 fn an_offer_from_an_unrequired_module_is_refused() {
     let declared = ModuleHost::declare(
         &[&P_LONELY_OFFERER, &P_UNREQUIRED],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );
@@ -482,7 +483,7 @@ static P_SECOND_TAKER: PresentModule = present("second_window", &["shared_ring"]
 fn an_offer_taken_twice_is_refused() {
     let declared = ModuleHost::declare(
         &[&P_SHARED_OFFERER, &P_FIRST_TAKER, &P_SECOND_TAKER],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );
@@ -909,7 +910,7 @@ fn a_host_offer_reaches_its_module() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host =
-        ModuleHost::declare(&[&P_REACHED], DIRECTORY, values(), MonotonicClock::start())?;
+        ModuleHost::declare(&[&P_REACHED], NO_MODULES, values(), MonotonicClock::start())?;
     host.host_offer(HOST_VALUE, Box::new(HOST_NUMBER));
     super::common::prepare_and_attach(&mut host, true, &scheduler, &commands, commands.clock())?;
     let mut world = world()?;
@@ -959,7 +960,7 @@ static P_TAKER_TWO: PresentModule = present("host_taker_two", &[], &TWICE);
 fn a_host_offer_taken_twice_is_refused_at_the_launch() {
     let refused = ModuleHost::declare(
         &[&P_TAKER_ONE, &P_TAKER_TWO],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );

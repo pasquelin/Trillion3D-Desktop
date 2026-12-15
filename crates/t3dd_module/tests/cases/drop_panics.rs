@@ -7,13 +7,14 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome};
 
 use super::common::{
-    DIRECTORY, Fault, HeldPlaces, Inert, Latch, Log, Witness, ask, board_registry, closed,
-    commands, install_launch, journal_lines_after, prepare_on, prepared_host, present, result,
-    said_host, scheduler, serve, serve_only, serve_until, until, values, witness, world,
+    Fault, HeldPlaces, Inert, Latch, Log, Witness, ask, board_registry, closed, commands,
+    install_launch, journal_lines_after, prepare_on, prepared_host, present, result, said_host,
+    scheduler, serve, serve_only, serve_until, until, values, witness, world,
 };
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_command::Registry;
@@ -179,8 +180,8 @@ fn a_drop_that_panics_at_a_failed_launch_is_caught() -> Outcome {
     let scheduler = scheduler()?;
     let after = t3dd_journal::newest_sequence();
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_FIRST, &P_FAILING], DIRECTORY, values(), clock)?;
-    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    let mut host = ModuleHost::declare(&[&P_FIRST, &P_FAILING], NO_MODULES, values(), clock)?;
+    let commands = Arc::new(board_registry(&host, NO_MODULES)?);
     host.attach_commands(Arc::clone(&commands));
     let launched = prepare_on(&mut host, true, &scheduler, &commands, clock);
     assert_eq!(
@@ -516,7 +517,7 @@ fn a_host_value_that_panics_at_its_drop_leaves_the_host_dropped_in_peace() -> Ou
     let scheduler = super::common::scheduler()?;
     let mut host = ModuleHost::declare(
         &[&P_PLAIN_FOR_VALUE],
-        DIRECTORY,
+        NO_MODULES,
         super::common::values(),
         MonotonicClock::start(),
     )?;

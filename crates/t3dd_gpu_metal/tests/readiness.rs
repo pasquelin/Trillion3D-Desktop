@@ -27,11 +27,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
-use t3dd_base::{
-    HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, TrackId,
-};
+use t3dd_base::{HostKind, HostSet, ModuleName, MonotonicClock, NanoDuration, TrackId};
 use t3dd_command::test_support::test_registry_builder;
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_ecs::World;
@@ -63,12 +62,6 @@ static PRESENT: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Editor]),
     &MODULE,
 );
-
-/// The directory of the test: no module beyond the one present.
-static DIRECTORY: &[KnownModule] = &[];
-
-/// Fixed (test): the cores of the machine of the scheduler.
-const CORES: u16 = 8;
 /// Fixed (test): the side of a texture past the threshold of an allocation of its own.
 const SIDE: u32 = 256;
 /// Fixed (test): the bytes past which a texture takes an allocation of its own.
@@ -144,7 +137,7 @@ fn service_point(
 
 #[test]
 fn readiness_requests_the_next_image() {
-    let topology = one_level_machine(CORES);
+    let topology = one_level_machine(t3dd_module::test_support::TEST_CORES);
     let scheduler = Scheduler::start(&t3dd_tasks::test_support::test_config(), &topology)
         .unwrap_or_else(|error| panic!("the scheduler: {error}"));
     let attached = scheduler
@@ -168,7 +161,7 @@ fn readiness_requests_the_next_image() {
     };
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(heap)];
     let mut builder = test_registry_builder(
-        DIRECTORY,
+        NO_MODULES,
         HostFacts {
             capabilities: Capabilities::GPU,
             ..HostFacts::for_tests()
@@ -177,7 +170,7 @@ fn readiness_requests_the_next_image() {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&PRESENT],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )
@@ -230,7 +223,7 @@ fn readiness_requests_the_next_image() {
             "readiness.image",
             vec![t3dd_tasks::test_support::exclusive_node(
                 "readiness.draw",
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 move |_, _| {
                     let texture = drawn.texture.locked().clone();
                     // A task of the image: the device through its gate alone.

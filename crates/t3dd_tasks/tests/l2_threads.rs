@@ -1717,7 +1717,7 @@ fn wait_inside_priming_task_refused() {
         let _enlisted = scheduler.enlist_priming(t3dd_tasks::PrimingSpec {
             kind: &WAIT_FROM_PRIMING,
             payload: TaskPayload::default(),
-            module: t3dd_base::ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
         })?;
         // Attached first, it plays the priming task with no second attachment: nothing waits.
         let second = scheduler

@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, MonotonicClock, TickIndex, TrackId};
+use t3dd_base::{HostKind, HostProfile, HostSet, MonotonicClock, TickIndex, TrackId};
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
 use t3dd_ecs::test_support::test_world;
@@ -99,16 +100,12 @@ pub(crate) const fn realization(
     }
 }
 
-/// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
-pub(crate) const CORES: u16 = 4;
-
-/// The scheduler of the tests, on a machine of `CORES` cores given rather than read.
+/// The scheduler of the tests, on a machine of `TEST_CORES` cores given rather than read.
 pub(crate) fn scheduler() -> Outcome<Scheduler> {
-    Ok(test_scheduler(&CpuTopology::given_one_level(CORES)?)?)
+    Ok(test_scheduler(&CpuTopology::given_one_level(
+        t3dd_module::test_support::TEST_CORES,
+    )?)?)
 }
-
-/// The directory of the tests: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
 
 /// The entry of the generated list for `module`, under the name `gpu`.
 pub(crate) const fn present(module: &'static GpuModule) -> PresentModule {
@@ -163,7 +160,7 @@ const STEPS_PER_SECOND: u32 = 120;
 /// declares, whose topics its preparation takes.
 pub(crate) fn commands() -> Outcome<Arc<Registry>> {
     let mut builder = test_registry_builder(
-        DIRECTORY,
+        NO_MODULES,
         HostFacts {
             capabilities: Capabilities::GPU,
             ..HostFacts::for_tests()
@@ -218,7 +215,7 @@ pub(crate) fn host_of(
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[present],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -1275,12 +1272,12 @@ fn host_with_commands(
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[present],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
     let mut builder = test_registry_builder(
-        DIRECTORY,
+        NO_MODULES,
         HostFacts {
             capabilities,
             ..HostFacts::for_tests()
@@ -1800,7 +1797,7 @@ fn scheduler_with(
     };
     Ok(Scheduler::start(
         &config,
-        &CpuTopology::given_one_level(CORES)?,
+        &CpuTopology::given_one_level(t3dd_module::test_support::TEST_CORES)?,
     )?)
 }
 
@@ -2035,7 +2032,8 @@ mod objects_served {
     /// declares, frozen.
     fn gpu_settings() -> Outcome<SettingsService> {
         let declared = OPENS.declare()?;
-        let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+        let mut builder =
+            SettingsBuilder::new(NO_MODULES, HostKind::Game, HostProfile::Development);
         for keyed in declared.keyed_sets() {
             builder.declare_keys(keyed.name, &keyed.keys);
         }
@@ -3797,7 +3795,7 @@ mod objects_served {
         let scheduler = scheduler()?;
         // The registry frozen with the set of the adapters alone.
         let mut builder = test_registry_builder(
-            DIRECTORY,
+            NO_MODULES,
             HostFacts {
                 capabilities: Capabilities::GPU,
                 ..HostFacts::for_tests()
@@ -3825,12 +3823,12 @@ mod objects_served {
     fn the_topics_of_the_module_enter_the_registry() -> Outcome {
         let host = ModuleHost::declare(
             &[&P_OPENS],
-            DIRECTORY,
+            NO_MODULES,
             host_values(TEST_DEDICATED_THREADS),
             MonotonicClock::start(),
         )?;
         let mut builder = test_registry_builder(
-            DIRECTORY,
+            NO_MODULES,
             HostFacts {
                 capabilities: Capabilities::GPU,
                 ..HostFacts::for_tests()

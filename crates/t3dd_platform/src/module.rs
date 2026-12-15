@@ -489,9 +489,10 @@ mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use t3dd_base::NO_MODULES;
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
-    use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
+    use t3dd_base::{HostKind, HostProfile, HostSet, ModuleName, MonotonicClock};
     use t3dd_command::{HostFacts, Registry};
     use t3dd_ecs::test_support::test_world;
     use t3dd_module::test_support::{
@@ -512,8 +513,6 @@ mod tests {
     use crate::commands::WindowState;
     use crate::conformance::{NativeLog, ReferenceBackend};
 
-    /// The directory of the tests: no module beyond those present.
-    static DIRECTORY: &[KnownModule] = &[];
     /// The name of the module of the windows, as the board and the switches give it.
     const WINDOW: &str = super::MODULE_NAME.0;
 
@@ -590,7 +589,7 @@ mod tests {
         door: bool,
     ) -> Outcome<(Arc<Registry>, Given, Option<LeaveAsker>)> {
         let mut builder = t3dd_command::test_support::test_registry_builder(
-            DIRECTORY,
+            NO_MODULES,
             HostFacts {
                 kind: HostKind::Game,
                 profile: HostProfile::Development,
@@ -656,7 +655,7 @@ mod tests {
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
             &[&P_INPUT, window],
-            DIRECTORY,
+            NO_MODULES,
             host_values(TEST_DEDICATED_THREADS),
             clock,
         )?;

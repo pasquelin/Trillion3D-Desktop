@@ -15,7 +15,9 @@ use t3dd_settings::fact_names;
 use t3dd_settings::synthetic_machines;
 use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 
-use crate::host::{Host, NS_PER_MS, Start, queued, value};
+use t3dd_base::NS_PER_MS;
+
+use crate::host::{Host, Start, queued, value};
 
 #[test]
 fn export_import_and_diff_go_round() -> Outcome {

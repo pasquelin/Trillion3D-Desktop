@@ -31,9 +31,6 @@ use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{OutputExtent, OutputHooks};
 use crate::record::{ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp};
 use crate::version::VersionCell;
-
-/// Fixed (test): the cores of the machine of the scheduler.
-const CORES: u16 = 4;
 /// Fixed (test): the neutral objects of the output images of the tests, apart from every
 /// object and every view the tests make.
 const NEUTRAL: NeutralObjects = NeutralObjects {
@@ -173,7 +170,7 @@ pub(crate) fn target(device: &GpuDevice) -> (TextureId, BindIndex) {
 pub(crate) fn reference() -> (Scheduler, Arc<GpuDevice>) {
     let Ok(Some(pair)) = watched_device(
         &SchedulerConfig::for_tests(1, 1),
-        &one_level_machine(CORES),
+        &one_level_machine(t3dd_module::test_support::TEST_CORES),
         &|| open_reference().map(Some),
     ) else {
         panic!("the device of the reference");

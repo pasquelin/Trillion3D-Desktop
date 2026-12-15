@@ -2478,9 +2478,9 @@ mod tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_alloc::settings::ArenaRetention;
+    use t3dd_base::NanoDuration;
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until};
-    use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::ThreadClass;
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
@@ -3455,7 +3455,7 @@ mod tests {
         // wherever it was, and is held as it wakes, before it takes what is due.
         let armed = scheduler.arm_timer(TimerSpec {
             name: "test.due_at_the_stop",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &COUNT_FIRED,
             payload: TaskPayload::default(),
             first_due: shared.clock.now(),
@@ -3519,7 +3519,7 @@ mod tests {
             let hold_after_sleep_raised = Lift::holding(&slot.state.hold_after_sleep);
             let armed = scheduler.arm_timer(TimerSpec {
                 name: "test.due_at_the_stop_kept",
-                module: ModuleName("test"),
+                module: t3dd_base::test_support::TEST_MODULE,
                 kind: &COUNT_FIRED_ON_THE_TIMEKEEPER,
                 payload: TaskPayload::default(),
                 first_due: shared.clock.now(),

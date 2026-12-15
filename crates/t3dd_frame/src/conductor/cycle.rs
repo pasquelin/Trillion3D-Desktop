@@ -7511,6 +7511,7 @@ impl Drop for FrameConductor {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
     use t3dd_base::test_support::{Lift, Outcome};
 
     use super::*;
@@ -7678,9 +7679,6 @@ mod tests {
     /// Fixed (test): how long a play of one slice may last on a machine other checks load, far
     /// above the slice of `frame.wait.play_slice_us` and far below `FAR`.
     const ONE_SLICE_AT_MOST: core::time::Duration = core::time::Duration::from_millis(500);
-    /// The longest the test may take: the bound of a wait of a test; past it, the play is held
-    /// and the test fails, it never hangs.
-    const BOUND: core::time::Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Raised to end the endless flow of service of `a_flow_of_service_tasks_delays_no_return`.
     static FLOW_ENDS: AtomicBool = AtomicBool::new(false);
@@ -8036,12 +8034,12 @@ mod tests {
             let played = plays_under_a_flow().map_err(|error| error.to_string());
             let _sent = sent.send(played);
         });
-        let played = got.recv_timeout(BOUND);
+        let played = got.recv_timeout(TEST_WAIT_LIMIT);
         drop(flow_ends);
         let (alone, to_the_return, back) = match played {
             Ok(Ok(plays)) => plays,
             Ok(Err(error)) => panic!("the play: {error}"),
-            Err(_) => panic!("the play under a flow did not end within {BOUND:?}"),
+            Err(_) => panic!("the play under a flow did not end within {TEST_WAIT_LIMIT:?}"),
         };
         assert!(back, "the lot came back");
         assert!(
@@ -8108,10 +8106,10 @@ mod tests {
             let played = plays_past_the_deadline().map_err(|error| error.to_string());
             let _sent = sent.send(played);
         });
-        let played = match got.recv_timeout(BOUND) {
+        let played = match got.recv_timeout(TEST_WAIT_LIMIT) {
             Ok(Ok(played)) => played,
             Ok(Err(error)) => panic!("the play: {error}"),
-            Err(_) => panic!("the play past the deadline did not end within {BOUND:?}"),
+            Err(_) => panic!("the play past the deadline did not end within {TEST_WAIT_LIMIT:?}"),
         };
         assert_eq!(played, 1, "tasks played before the play gave back");
     }
@@ -8162,12 +8160,12 @@ mod tests {
             let played = plays_the_service_left_on_a_stop().map_err(|error| error.to_string());
             let _sent = sent.send(played);
         });
-        let played = got.recv_timeout(BOUND);
+        let played = got.recv_timeout(TEST_WAIT_LIMIT);
         drop(endless_ends);
         match played {
             Ok(Ok(none_left)) => assert!(!none_left, "a play the stop ended said none was left"),
             Ok(Err(error)) => panic!("the play: {error}"),
-            Err(_) => panic!("the play of the service left did not end within {BOUND:?}"),
+            Err(_) => panic!("the play of the service left did not end within {TEST_WAIT_LIMIT:?}"),
         }
     }
 

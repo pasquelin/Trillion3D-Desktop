@@ -15,7 +15,8 @@ mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
+use t3dd_base::NO_MODULES;
+use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
 use t3dd_command::command_set;
 use t3dd_engine::{BootStep, HostLaunch, RunningHost, start, start_declaring};
 use t3dd_journal::JournalLevel;
@@ -157,9 +158,6 @@ static HASTY: PresentModule = PresentModule::new(
 /// so that the channels of the journal are frozen with its own whichever test starts first.
 static WITH_A_FAULT: [&PresentModule; 2] = [&LANES, &HASTY];
 
-/// The directory of the engine of the tests: no module beyond those present.
-static DIRECTORY: [KnownModule; 0] = [];
-
 /// What launches an editor without a track on `project`.
 fn launching(project: &Project) -> HostLaunch {
     HostLaunch {
@@ -202,7 +200,7 @@ fn dedicated_threads(host: &RunningHost) -> usize {
 fn a_host_without_a_track_inscribes_a_keyed_set_of_a_module() {
     let _alone = alone();
     let project = Project::named("declaring", None);
-    let mut host = started(start_declaring(launching(&project), &LINKED, &DIRECTORY));
+    let mut host = started(start_declaring(launching(&project), &LINKED, NO_MODULES));
     let steps = host.boot_steps().to_vec();
     let at = |step| steps.iter().position(|marked| *marked == step);
     assert_eq!(
@@ -247,7 +245,7 @@ fn a_host_without_a_track_inscribes_a_keyed_set_of_a_module() {
 fn a_declared_module_has_no_thread_and_no_command() {
     let _alone = alone();
     let project = Project::named("declared-only", None);
-    let mut declaring = started(start_declaring(launching(&project), &LINKED, &DIRECTORY));
+    let mut declaring = started(start_declaring(launching(&project), &LINKED, NO_MODULES));
     let with_modules = dedicated_threads(&declaring);
     assert!(
         !PREPARED.load(Ordering::Relaxed),
@@ -272,7 +270,7 @@ fn a_declared_module_has_no_thread_and_no_command() {
 fn a_declaring_host_refuses_a_stop_wait_not_in_milliseconds() {
     let _alone = alone();
     let project = Project::named("hasty", None);
-    let refused = start_declaring(launching(&project), &WITH_A_FAULT, &DIRECTORY)
+    let refused = start_declaring(launching(&project), &WITH_A_FAULT, NO_MODULES)
         .err()
         .unwrap_or_else(|| panic!("a time of the end not in milliseconds is refused"));
     assert_eq!(refused.code, t3dd_module::codes::STOP_WAIT_UNKNOWN);

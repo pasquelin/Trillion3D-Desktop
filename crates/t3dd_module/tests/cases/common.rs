@@ -8,6 +8,7 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_PAUSE, TEST_WAIT_LIMIT, held_until, until_within};
 use t3dd_base::{
@@ -530,9 +531,6 @@ pub const fn present(
     )
 }
 
-/// The directory of the tests: no module beyond those present.
-pub static DIRECTORY: &[KnownModule] = &[];
-
 /// The values of the host of the tests.
 pub fn values() -> ModuleHostValues {
     host_values(TEST_DEDICATED_THREADS)
@@ -644,7 +642,7 @@ pub fn host_facts() -> HostFacts {
 pub fn commands() -> Outcome<Arc<Registry>> {
     let settings = command_settings();
     Ok(Arc::new(
-        RegistryBuilder::new(DIRECTORY, &settings, host_facts()).freeze()?,
+        RegistryBuilder::new(NO_MODULES, &settings, host_facts()).freeze()?,
     ))
 }
 
@@ -705,7 +703,7 @@ fn host_of(
     values: ModuleHostValues,
     clock: MonotonicClock,
 ) -> Result<ModuleHost, EngineError> {
-    let mut host = ModuleHost::declare(present, DIRECTORY, values, clock)?;
+    let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
     prepare_and_attach(&mut host, all_on, scheduler, commands, clock)?;
     Ok(host)
 }
@@ -775,9 +773,9 @@ pub fn said_host(
     scheduler: &Scheduler,
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(present, NO_MODULES, values(), clock)?;
     // The registry on the clock of the host, as in the facade.
-    let commands = Arc::new(registry_of_board(&host, DIRECTORY, Some(clock))?);
+    let commands = Arc::new(registry_of_board(&host, NO_MODULES, Some(clock))?);
     prepare_and_attach(&mut host, all_on, scheduler, &commands, clock)?;
     Ok((host, commands))
 }
@@ -1116,7 +1114,7 @@ pub fn settings_service(
     facts: FactSet,
     given: &[CommandLineSetting],
 ) -> Outcome<SettingsService> {
-    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+    let mut builder = SettingsBuilder::new(NO_MODULES, HostKind::Game, HostProfile::Development);
     // The keys first: a keyed set is refused before its keys.
     for &(name, declared) in keys {
         builder.declare_keys(name, declared);

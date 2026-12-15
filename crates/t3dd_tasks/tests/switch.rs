@@ -9,11 +9,12 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, mpsc};
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::counting::AllocationWindow;
+use t3dd_base::HasErrorCode;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_tasks::test_support::{KeptRuns, exclusive_node};
 use t3dd_tasks::{
     AttachedId, AttachedThread, Band, ExclusiveOutcome, FrameTask, GraphError, GraphSlot,
@@ -29,9 +30,6 @@ t3dd_alloc::install_counting_allocator!();
 
 /// One test at a time in this program.
 static TURN: Mutex<()> = Mutex::new(());
-
-/// The module of the nodes of the tests.
-const MODULE: ModuleName = ModuleName("test");
 
 /// The blocks a parallel node plans when it plans something.
 const BLOCKS: u32 = 8;
@@ -87,19 +85,23 @@ impl FrameTask for System {
 
 /// The node of `system`, named `name`.
 fn system_node(name: &'static str, system: &System) -> NodeSpec {
-    NodeSpec::new(name, MODULE, NodeKind::Parallel(Box::new(system.clone())))
+    NodeSpec::new(
+        name,
+        TEST_MODULE,
+        NodeKind::Parallel(Box::new(system.clone())),
+    )
 }
 
 /// An exclusive system that always runs.
 fn always(name: &'static str) -> NodeSpec {
-    exclusive_node(name, MODULE, |_, _| Ok(ExclusiveOutcome::Continue))
+    exclusive_node(name, TEST_MODULE, |_, _| Ok(ExclusiveOutcome::Continue))
 }
 
 /// The final node, of the template of the step: it plays the step again until the run has
 /// played `STEPS`, then finishes. Exclusive and declared last, it follows every node.
 fn final_node() -> NodeSpec {
     let played = AtomicU32::new(0);
-    let mut node = exclusive_node("end", MODULE, move |_, _| {
+    let mut node = exclusive_node("end", TEST_MODULE, move |_, _| {
         if played.fetch_add(1, Ordering::AcqRel) + 1 < STEPS {
             Ok(ExclusiveOutcome::RepeatStep)
         } else {
@@ -293,7 +295,7 @@ fn a_switch_of_a_milestone_is_refused() {
         let (scheduler, _me) = start(false);
         let slot = install(
             &scheduler,
-            vec![NodeSpec::new("milestone", MODULE, NodeKind::Milestone)],
+            vec![NodeSpec::new("milestone", TEST_MODULE, NodeKind::Milestone)],
         );
         let milestone = reading(&scheduler, slot, "milestone");
         assert_eq!(milestone.origin, NodeOrigin::System);
@@ -438,7 +440,7 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
 fn a_milestone_with_a_presence_is_refused() {
     in_turn(|| {
         let (scheduler, _me) = start(false);
-        let mut milestone = NodeSpec::new("milestone", MODULE, NodeKind::Milestone);
+        let mut milestone = NodeSpec::new("milestone", TEST_MODULE, NodeKind::Milestone);
         milestone.presence = Some(ModulePresence::new_absent());
         let refused = scheduler
             .compile_graph(GraphSpec::new("test", vec![milestone]))
@@ -468,7 +470,11 @@ fn runs_and_skips_sum_to_the_steps() {
         };
         let nodes = vec![
             always("always"),
-            NodeSpec::new("sometimes", MODULE, NodeKind::Parallel(Box::new(alternate))),
+            NodeSpec::new(
+                "sometimes",
+                TEST_MODULE,
+                NodeKind::Parallel(Box::new(alternate)),
+            ),
             system_node("switched", &switched),
         ];
         let slot = install(&scheduler, nodes);

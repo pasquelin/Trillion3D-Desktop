@@ -4,9 +4,10 @@
 //! of the user of the test's own, which goes with the test.
 
 use std::path::{Path, PathBuf};
+use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
-use t3dd_base::{HostSet, KnownModule, MonotonicClock};
+use t3dd_base::{HostSet, MonotonicClock};
 use t3dd_command::test_support::OneResource;
 use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
 use t3dd_module::{
@@ -31,9 +32,6 @@ use crate::{LinkScope, MODULE, THREAD_NAME};
 /// makes.
 const WRITE_INVOCATION: u64 = 1;
 
-/// The directory of the tests: no module beyond the one present.
-static DIRECTORY: &[KnownModule] = &[];
-
 /// Fixed (structure): the invocation that asks the switches of the tests.
 const SWITCH_INVOCATION: u64 = 7;
 
@@ -57,7 +55,7 @@ static P_LINK: PresentModule = PresentModule {
 /// and a world of the main track that reads them.
 pub(super) fn world_reading_link(run: &Path) -> Outcome<(World, SettingsService)> {
     let mut world = world()?;
-    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+    let mut builder = SettingsBuilder::new(NO_MODULES, HostKind::Game, HostProfile::Development);
     builder.add_set(crate::MODULE_NAME, LinkSettings::DECL)?;
     let run = run.to_str().ok_or("the temporary folder is not text")?;
     builder.add_facts(FactSet::new().with(USER_RUNTIME_DIR, FactValue::Text(run.into())));
@@ -105,7 +103,7 @@ impl Hosted {
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
             &[&P_LINK],
-            DIRECTORY,
+            NO_MODULES,
             host_values(TEST_DEDICATED_THREADS),
             clock,
         )?;

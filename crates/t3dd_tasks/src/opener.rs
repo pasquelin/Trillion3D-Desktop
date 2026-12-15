@@ -342,7 +342,7 @@ mod tests {
     fn timer(name: &'static str, now: Nanos, period: Option<NanoDuration>) -> TimerSpec {
         TimerSpec {
             name,
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &NEVER,
             payload: TaskPayload([0; 4]),
             first_due: now.saturating_add(NanoDuration(FAR_AHEAD_NS)),
@@ -409,7 +409,7 @@ mod tests {
 
         let _ = scheduler.stop();
         let owner = crate::TaskOwner {
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             instance: 1,
         };
         // The handles above, of the lane and of the thread, still hold the shared state: only

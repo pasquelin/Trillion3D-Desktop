@@ -7,12 +7,13 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, ask, closed, commands, installed, prepared_host, present, put_facts, scheduler,
-    serve_with, settings_service, until, values, world, write_setting,
+    ask, closed, commands, installed, prepared_host, present, put_facts, scheduler, serve_with,
+    settings_service, until, values, world, write_setting,
 };
 use super::settings::TunedSettings;
 use super::threads::LingerSettings;
@@ -735,7 +736,7 @@ fn a_later_rank_sees_facts_of_an_earlier_one() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_NEXT_RANK, &P_PUBLISHER], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(&[&P_NEXT_RANK, &P_PUBLISHER], NO_MODULES, values(), clock)?;
     let gathered = RefCell::new(FactSet::new());
     host.prepare_all(
         &scheduler.job_spawner(),

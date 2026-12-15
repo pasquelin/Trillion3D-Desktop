@@ -12,6 +12,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 use t3dd_base::{EngineError, ModuleName, NanoDuration};
@@ -24,7 +25,7 @@ use t3dd_settings::SettingsRegistry;
 use t3dd_tasks::{Scheduler, WindowKind};
 
 use super::common::{
-    DIRECTORY, KeptOpener, closed, journal_lines_after, present, rest, said_host, scheduler, serve,
+    KeptOpener, closed, journal_lines_after, present, rest, said_host, scheduler, serve,
     switch_and_serve, until, values, world,
 };
 
@@ -1310,7 +1311,7 @@ static P_LOOP_C: PresentModule = present("load_loop_c", &[], &LOOP_C);
 fn refused(present: &[&'static PresentModule], values: ModuleHostValues) -> Option<String> {
     ModuleHost::declare(
         present,
-        DIRECTORY,
+        NO_MODULES,
         values,
         t3dd_base::MonotonicClock::start(),
     )

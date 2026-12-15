@@ -1324,7 +1324,7 @@ mod tests {
             "test",
             vec![NodeSpec::new(
                 "finishes",
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 NodeKind::Exclusive(Box::new(FinishingNode)),
             )],
         )) else {
@@ -1488,7 +1488,7 @@ mod tests {
             "test",
             vec![NodeSpec::new(
                 "sentinel",
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 NodeKind::Exclusive(Box::new(Sentinel(std::sync::Arc::clone(&dropped)))),
             )],
         )) else {
@@ -1751,7 +1751,7 @@ mod tests {
                 "test",
                 vec![NodeSpec::new(
                     "blocks",
-                    t3dd_base::ModuleName("test"),
+                    t3dd_base::test_support::TEST_MODULE,
                     NodeKind::Parallel(Box::new(IdleBlocks::new(8))),
                 )],
             ))

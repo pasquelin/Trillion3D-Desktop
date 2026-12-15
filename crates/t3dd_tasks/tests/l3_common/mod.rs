@@ -9,7 +9,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::ModuleName;
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_tasks::test_support::{exclusive_node, played_lot, pumped_until};
 use t3dd_tasks::{
@@ -167,9 +167,6 @@ impl FrameTask for Par {
     }
 }
 
-/// The module of the nodes of the tests.
-pub const MODULE: ModuleName = ModuleName("test");
-
 /// A parallel node of `blocks` blocks running `run`.
 pub fn par(
     name: &'static str,
@@ -178,7 +175,7 @@ pub fn par(
 ) -> NodeSpec {
     NodeSpec::new(
         name,
-        MODULE,
+        TEST_MODULE,
         NodeKind::Parallel(Box::new(Par {
             plan: Box::new(move |_| WorkPlan { blocks, rows: None }),
             run: Box::new(run),
@@ -191,7 +188,7 @@ pub fn excl(
     name: &'static str,
     run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> ExclusiveOutcome + Send + Sync + 'static,
 ) -> NodeSpec {
-    exclusive_node(name, MODULE, move |ctx, input| Ok(run(ctx, input)))
+    exclusive_node(name, TEST_MODULE, move |ctx, input| Ok(run(ctx, input)))
 }
 
 /// The final node of a lot of steps: it counts the step, then arms the next one until the

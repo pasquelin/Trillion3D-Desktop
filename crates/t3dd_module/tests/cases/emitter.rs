@@ -5,12 +5,13 @@
 //! topic.
 
 use std::sync::{Arc, Mutex};
+use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Heard, Inert, closed, command_settings, commands, host_facts, install_launch,
-    prepared_host, present, scheduler, switch_and_serve, world,
+    Heard, Inert, closed, command_settings, commands, host_facts, install_launch, prepared_host,
+    present, scheduler, switch_and_serve, world,
 };
 use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_command::{
@@ -56,7 +57,7 @@ fn payload(number: u64) -> EventPayload {
 /// The frozen registry of the commands of the tests, with the sets of both modules.
 fn registry() -> Outcome<Arc<Registry>> {
     let settings = command_settings();
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+    let mut builder = RegistryBuilder::new(NO_MODULES, &settings, host_facts());
     builder.add_set(&EMITS_SET)?;
     builder.add_set(&ELSEWHERE_SET)?;
     Ok(Arc::new(builder.freeze()?))

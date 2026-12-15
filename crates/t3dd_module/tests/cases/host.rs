@@ -4,14 +4,14 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Fault, Heard, Log, Step, WITNESS_SYSTEM, Witness, ask, behind, closed,
-    command_settings, commands, head_of, history, host_facts, install_launch, prepared_host,
-    present, present_now, said_host, scheduler, scheduler_of_two_services,
-    scheduler_refusing_preparations, serve, serve_with, settings_service, switch_and_serve,
-    switch_of, until, values, witness, world,
+    Fault, Heard, Log, Step, WITNESS_SYSTEM, Witness, ask, behind, closed, command_settings,
+    commands, head_of, history, host_facts, install_launch, prepared_host, present, present_now,
+    said_host, scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve,
+    serve_with, settings_service, switch_and_serve, switch_of, until, values, witness, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -333,7 +333,7 @@ fn requirements_unknown_or_looping_refused() {
     static P_ALONE: PresentModule = present("alone", &["missing"], &AUDIO);
     let looping = ModuleHost::declare(
         &[&P_LOOP_A, &P_LOOP_B],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );
@@ -341,7 +341,7 @@ fn requirements_unknown_or_looping_refused() {
         looping.err().map(|error| error.code),
         Some(codes::REQUIRES_CYCLE)
     );
-    let unknown = ModuleHost::declare(&[&P_ALONE], DIRECTORY, values(), MonotonicClock::start());
+    let unknown = ModuleHost::declare(&[&P_ALONE], NO_MODULES, values(), MonotonicClock::start());
     let text = unknown
         .err()
         .map(|error| error.to_string())
@@ -355,7 +355,7 @@ fn requirements_unknown_or_looping_refused() {
 fn a_module_given_twice_is_refused() {
     let refused = ModuleHost::declare(
         &[&P_BASE, &P_AUDIO, &P_BASE],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     );
@@ -376,7 +376,12 @@ fn a_module_given_twice_is_refused() {
 #[test]
 fn an_empty_module_name_is_refused() {
     static P_NAMELESS: PresentModule = present("", &[], &BASE);
-    let refused = ModuleHost::declare(&[&P_NAMELESS], DIRECTORY, values(), MonotonicClock::start());
+    let refused = ModuleHost::declare(
+        &[&P_NAMELESS],
+        NO_MODULES,
+        values(),
+        MonotonicClock::start(),
+    );
     let Err(error) = refused else {
         panic!("a module with an empty name was declared");
     };
@@ -708,7 +713,7 @@ fn capabilities_follow_the_installed_modules() -> Outcome {
         capabilities: Capabilities::WINDOW,
         ..host_facts()
     };
-    let commands = Arc::new(RegistryBuilder::new(DIRECTORY, &settings, host_kind).freeze()?);
+    let commands = Arc::new(RegistryBuilder::new(NO_MODULES, &settings, host_kind).freeze()?);
     let mut host = prepared_host(&[&P_WITHHOLDING], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
@@ -740,9 +745,14 @@ static P_MISTYPED: PresentModule = present("mistyped", &[], &MISTYPED);
 /// module and the name.
 #[test]
 fn an_unknown_capability_is_refused_at_launch() {
-    let refused = ModuleHost::declare(&[&P_MISTYPED], DIRECTORY, values(), MonotonicClock::start())
-        .err()
-        .map(|error| (error.code, error.to_string()));
+    let refused = ModuleHost::declare(
+        &[&P_MISTYPED],
+        NO_MODULES,
+        values(),
+        MonotonicClock::start(),
+    )
+    .err()
+    .map(|error| (error.code, error.to_string()));
     let Some((code, text)) = refused else {
         panic!("a capability no host has was accepted");
     };
@@ -853,7 +863,7 @@ fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
     };
     let refused = ModuleHost::declare(
         &[&P_RESERVE],
-        DIRECTORY,
+        NO_MODULES,
         at(largest + 1)?,
         MonotonicClock::start(),
     )
@@ -873,7 +883,7 @@ fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
     );
     let born = ModuleHost::declare(
         &[&P_RESERVE],
-        DIRECTORY,
+        NO_MODULES,
         at(largest)?,
         MonotonicClock::start(),
     )?;
@@ -894,7 +904,12 @@ static P_KEPT_APART: PresentModule = present("kept_apart", &[], &KEPT_APART);
 fn a_command_never_takes_a_place_kept_for_the_reopening() -> Outcome {
     let values = values();
     let for_commands = 2 * usize::try_from(values.switch_requests_per_module)?;
-    let host = ModuleHost::declare(&[&P_KEPT_APART], DIRECTORY, values, MonotonicClock::start())?;
+    let host = ModuleHost::declare(
+        &[&P_KEPT_APART],
+        NO_MODULES,
+        values,
+        MonotonicClock::start(),
+    )?;
     let board = host.board();
     let mut held = Vec::new();
     for at in 0..for_commands {

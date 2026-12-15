@@ -28,7 +28,7 @@ use t3dd_tasks::{
 use t3dd_topology::test_support::one_level_machine;
 
 use super::tests::{
-    CORES, Start, commands, host_of, new_world, present, realization, scheduler, serve_point,
+    Start, commands, host_of, new_world, present, realization, scheduler, serve_point,
 };
 use super::*;
 use crate::BufferId;
@@ -131,8 +131,11 @@ impl Images {
             service_helps_frame: Choice::Off,
             ..SchedulerConfig::for_tests(frame, 1)
         };
-        let scheduler =
-            Scheduler::start_with(&config, &one_level_machine(CORES), Box::new(NativeThreads))?;
+        let scheduler = Scheduler::start_with(
+            &config,
+            &one_level_machine(t3dd_module::test_support::TEST_CORES),
+            Box::new(NativeThreads),
+        )?;
         let me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         Ok(Self { me, scheduler })

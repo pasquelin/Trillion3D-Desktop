@@ -2540,7 +2540,7 @@ pub(super) mod tests {
                 "test",
                 vec![crate::graph::NodeSpec::new(
                     "panics",
-                    t3dd_base::ModuleName("test"),
+                    t3dd_base::test_support::TEST_MODULE,
                     crate::graph::NodeKind::Exclusive(Box::new(PanicsThroughAGuard)),
                 )],
             ))
@@ -2644,7 +2644,7 @@ pub(super) mod tests {
         assert!(until(|| shared.sleep.timekeeper_place().is_some()));
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.place_noted_due",
-            module: t3dd_base::ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &PLACE_NOTED_DUE,
             payload: TaskPayload::default(),
             first_due: shared.clock.now(),
@@ -2723,7 +2723,7 @@ pub(super) mod tests {
         assert!(until(|| shared.sleep.timekeeper_place().is_some()));
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.far_due",
-            module: t3dd_base::ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &NOTHING_DUE,
             payload: TaskPayload::default(),
             first_due: t3dd_base::Nanos(
@@ -2754,7 +2754,7 @@ pub(super) mod tests {
         let due = shared.clock.now().0 + NanoDuration::from_duration(NEAR_DUE).0;
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.near_due",
-            module: t3dd_base::ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &NEAR_NOTED,
             payload: TaskPayload::default(),
             first_due: t3dd_base::Nanos(due),
@@ -2798,7 +2798,7 @@ pub(super) mod tests {
         );
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.panicking_on_the_timekeeper",
-            module: t3dd_base::ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &PANICKING_ON_THE_TIMEKEEPER,
             payload: TaskPayload::default(),
             first_due: shared.clock.now(),
@@ -3315,7 +3315,7 @@ pub(super) mod tests {
         // A deadline posed wakes it too: its class is taken at that wake, never later.
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.far_due",
-            module: t3dd_base::ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &NOTHING_DUE,
             payload: TaskPayload::default(),
             first_due: t3dd_base::Nanos(
@@ -3461,7 +3461,7 @@ pub(super) mod tests {
         assert!(until(|| service.count() == 2));
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.panicking_due",
-            module: t3dd_base::ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &PANICKING_DUE,
             payload: TaskPayload::default(),
             first_due: shared.clock.now(),

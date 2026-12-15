@@ -52,10 +52,6 @@ mod apple {
     /// The format of the images of the layer and of the output, as the thread of presentation
     /// makes them.
     const FORMAT: TextureFormat = SDR_FORMAT;
-    /// How long an acquisition may wait (Metal bounds it by its layer).
-    const WAIT: NanoDuration = NanoDuration(2_000_000_000);
-    /// The cores of the machine of the scheduler of the watcher.
-    const CORES: u16 = 4;
     /// The images of the layer a turn lets go at most: the first, and its one replacement.
     const LET_GO_IN_A_TURN: u64 = 2;
 
@@ -86,7 +82,13 @@ mod apple {
         output: TextureId,
         counters: &OutputPresenter,
     ) -> Option<u64> {
-        let presented = counters.present(surface, device, FrameIndex(frame), output, WAIT);
+        let presented = counters.present(
+            surface,
+            device,
+            FrameIndex(frame),
+            output,
+            NanoDuration::from_duration(t3dd_base::test_support::TEST_WAIT_LIMIT),
+        );
         let _ = t3dd_gpu::conformance::service_point(device);
         presented
     }
@@ -95,7 +97,7 @@ mod apple {
     fn run_on_main(event_loop: &ActiveEventLoop) -> Ran {
         let Some((scheduler, device)) = watched_device(
             &SchedulerConfig::for_tests(1, 1),
-            &one_level_machine(CORES),
+            &one_level_machine(t3dd_module::test_support::TEST_CORES),
             &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
         )
         .map_err(|error| error.to_string())?

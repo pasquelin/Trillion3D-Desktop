@@ -40,9 +40,8 @@ use p2_image_d_essai::{
     Extent, GPU, Outcome, TestPatternSettings, size_fits_device, submit_test_pattern,
     test_pattern_in,
 };
-use t3dd_base::{
-    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration,
-};
+use t3dd_base::NO_MODULES;
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, NanoDuration};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry, Status};
 use t3dd_engine::settings::foundation::{
     DEFAULT_PREPARE_WARN_MS, EngineSettings, PREPARE_WARN_MS_HIGHEST, PREPARE_WARN_MS_LOWEST,
@@ -780,9 +779,6 @@ static DRAWING_ENTRY: PresentModule = PresentModule::new(
 /// The modules of the example, in start order.
 static MODULES: &[&PresentModule] = &[&GPU, &DRAWING_ENTRY];
 
-/// The directory of the example: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
-
 /// Fixed (format): the build mark of the example, which names no build: its list is written by
 /// hand.
 const MARK: BuildMark = BuildMark("");
@@ -800,7 +796,7 @@ fn run_engine(
 ) -> Result<(), String> {
     let mut engine = EngineBuilder::new(HostKind::Game, HostProfile::Headless)
         .arguments(arguments)
-        .modules(modules, DIRECTORY, MARK)
+        .modules(modules, NO_MODULES, MARK)
         .host_offer(ORDER, Box::new(Some(order)))
         .start()
         .map_err(|refused| error_text(&refused))?;

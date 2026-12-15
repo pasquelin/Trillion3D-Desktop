@@ -7,12 +7,11 @@ use crate::settings::{
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
+use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{
-    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
-};
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, EventPayload, HostFacts, Registry, Status};
 use t3dd_ecs::World;
@@ -49,9 +48,6 @@ const INPUT: &str = MODULE_NAME.0;
 /// The name of the module of the windows, the lender of the ring of the window.
 const WINDOW: &str = t3dd_module::MAIN_THREAD_MODULE.0;
 
-/// The directory of the tests: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
-
 /// A refusal of a module of the tests, about `what`, with `code`.
 fn refusal(code: t3dd_base::ErrorCode, what: &'static str) -> EngineError {
     EngineError::new(
@@ -81,7 +77,7 @@ static P_INPUT: PresentModule = present(INPUT, &[], &MODULE);
 /// published with it, as the facade builds it.
 fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
     let mut builder = t3dd_command::test_support::test_registry_builder(
-        DIRECTORY,
+        NO_MODULES,
         HostFacts {
             kind: HostKind::Tool,
             profile: HostProfile::Headless,
@@ -213,7 +209,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&P_INPUT, &P_WINDOW],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -255,7 +251,7 @@ fn host_with_commands(
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[present],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -629,7 +625,7 @@ fn running_with_window_of(
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[input, lender],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -659,7 +655,7 @@ fn running_with_window_of(
 
 /// The settings service of a tool, its registry holding the sets of the module, frozen.
 fn input_settings() -> Outcome<SettingsService> {
-    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Tool, HostProfile::Headless);
+    let mut builder = SettingsBuilder::new(NO_MODULES, HostKind::Tool, HostProfile::Headless);
     for set in SETTING_SETS {
         builder.add_set(MODULE_NAME, set)?;
     }
@@ -921,7 +917,7 @@ fn input_off_costs_nothing() -> Outcome {
     let clock = MonotonicClock::start();
     let mut absent = ModuleHost::declare(
         &[&P_WINDOW_ALONE],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -932,7 +928,7 @@ fn input_off_costs_nothing() -> Outcome {
     // Chosen and switched off: its commands are declared all the same.
     let mut host = ModuleHost::declare(
         &[&P_STAYS_OFF],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -1045,7 +1041,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&P_WITH_TOO_MANY],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -2182,7 +2178,7 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
             present,
-            DIRECTORY,
+            NO_MODULES,
             host_values(TEST_DEDICATED_THREADS),
             clock,
         )?;

@@ -9,7 +9,8 @@
 //! of the moment); the job reads the files and answers. A call that reads no file answers at
 //! S2, from its preparation, without a job.
 
-use t3dd_base::{HostProfile, KnownModule, NameKey};
+use t3dd_base::NO_MODULES;
+use t3dd_base::{HostProfile, NameKey};
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, JobCtx, JobStep, Prepared, StoragePath,
     published,
@@ -1494,10 +1495,6 @@ impl FreezeForm {
     }
 }
 
-/// The directory a registry of a check is built with: none, every domain admitted, the sets
-/// those of the registry checked.
-static NO_DIRECTORY: &[KnownModule] = &[];
-
 /// A registry frozen for one machine, from the declarations of `index`, the files read and the
 /// facts of the machine.
 fn freeze_for(
@@ -1510,7 +1507,7 @@ fn freeze_for(
     let host = index
         .host()
         .map_or(t3dd_base::HostKind::Game, |host| host.host);
-    let mut builder = crate::registry::SettingsBuilder::new(NO_DIRECTORY, host, work.profile);
+    let mut builder = crate::registry::SettingsBuilder::new(NO_MODULES, host, work.profile);
     for (name, keys) in index.key_sets() {
         builder.declare_keys(name, keys);
     }

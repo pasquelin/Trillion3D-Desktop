@@ -11,6 +11,7 @@ use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::{Lift, Outcome, held_until};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_command::{CallRequest, Registry, Status};
@@ -25,9 +26,9 @@ use t3dd_tasks::Scheduler;
 use t3dd_topology::{EnergyState, ThermalLevel};
 
 use super::common::{
-    DIRECTORY, HeldPlaces, KeptOpener, SPENT_LOT, ask, board_registry, call, closed,
-    prepare_and_attach, present, rest, result, said_host, scheduler, scheduler_of_two_services,
-    serve, serve_in, serve_until, switch_of, until, values, world,
+    HeldPlaces, KeptOpener, SPENT_LOT, ask, board_registry, call, closed, prepare_and_attach,
+    present, rest, result, said_host, scheduler, scheduler_of_two_services, serve, serve_in,
+    serve_until, switch_of, until, values, world,
 };
 
 /// What a module of the tests that posts works of the background sees: the opener of its last
@@ -262,8 +263,8 @@ fn host_with(
     values: ModuleHostValues,
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(present, DIRECTORY, values, clock)?;
-    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
+    let commands = Arc::new(board_registry(&host, NO_MODULES)?);
     prepare_and_attach(&mut host, true, scheduler, &commands, clock)?;
     Ok((host, commands))
 }
