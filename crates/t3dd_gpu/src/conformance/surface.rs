@@ -252,15 +252,12 @@ pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
 
 #[cfg(test)]
 mod tests {
-    use core::time::Duration;
-
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::conformance::tests::PATIENCE;
     use crate::conformance::{ConformanceCase, play};
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces};
 
-    /// Fixed (test): the patience of a case on the reference.
-    const PATIENCE: Duration = Duration::from_secs(5);
     /// Fixed (test): what an outcome writes for a step that held, `u8::from(true)`.
     const HELD: u8 = 1;
 

@@ -1799,13 +1799,6 @@ pub(crate) mod tests {
 
     use crate::test_support::{TEST_DEVICE_WAIT, TEST_DEVICE_WAIT_LIMIT};
 
-    /// The deadline the tests hand to the device stays under the default of `gpu.wait.max_ms`:
-    /// above it, their waits are refused (`gpu.out_of_bounds`), never waited.
-    #[test]
-    fn the_bound_of_the_tests_stays_under_the_longest_wait() {
-        assert!(TEST_DEVICE_WAIT_LIMIT.as_millis() < u128::from(GpuWaitSettings::default().max_ms));
-    }
-
     /// Fixed (structure): a short wait, which a test lets pass.
     const SHORT: Duration = Duration::from_millis(50);
 

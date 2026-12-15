@@ -25,6 +25,13 @@ pub use window::{LendableWindow, WatchRefusal, watched_device, window_surface};
 /// reaches it.
 pub const TEST_DEVICE_WAIT_LIMIT: core::time::Duration = core::time::Duration::from_secs(5);
 
+// The bound stays under the default of `gpu.wait.max_ms`, checked as the crate builds: above it,
+// the waits of the tests are refused (`gpu.out_of_bounds`), never waited.
+const _: () = assert!(
+    TEST_DEVICE_WAIT_LIMIT.as_millis() < crate::GpuWaitSettings::MAX_MS_DEFAULT as u128,
+    "the bound of a wait of the tests on a device is under the default of gpu.wait.max_ms"
+);
+
 /// [`TEST_DEVICE_WAIT_LIMIT`] in the nanoseconds a device takes.
 pub const TEST_DEVICE_WAIT: t3dd_base::NanoDuration =
     t3dd_base::NanoDuration::from_duration(TEST_DEVICE_WAIT_LIMIT);
