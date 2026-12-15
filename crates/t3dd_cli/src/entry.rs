@@ -23,8 +23,9 @@ use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_base::{HostKind, HostProfile, exit_status};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallSource, CommandError, EVENT_SUBSCRIBE, Grants, JobState, Registry,
-    ServiceWaker, Status, WrittenEnvelope,
+    AuthorKind, CallOrigin, CallSource, CommandError, EVENT_SUBSCRIBE, Grants, JobState,
+    ProviderCall, ProviderCallId, ProviderDecl, ProviderRead, ProviderReply, ProviderTransport,
+    Registry, ServiceWaker, Status, WrittenEnvelope,
 };
 use t3dd_engine::{
     HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
@@ -403,13 +404,12 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     // may end its stop before the server (a stop signal heard by both).
     let told = Arc::new((Mutex::new(None::<u8>), Condvar::new()));
     let telling = Arc::clone(&told);
+    // The end of the transports of the providers, told by their destruction (`EndTold`).
+    let (transports_told, transports_ended) = mpsc::channel::<()>();
     match start(launch) {
         Ok(host) => {
             let stopped = host.serve_without_track(Box::new(move |served| {
-                let outcome = serve(&served, &arguments, &folder_words, mode);
-                // The registry let go before the status is told: the last hold of it closes the
-                // transports of the providers and waits for the end of the tree of each call
-                // (`Federation`, `ChildTransport`), before the process may end.
+                let outcome = serve(&served, &arguments, &folder_words, mode, transports_told);
                 // The thread that takes jobs again stopped and joined first: the last hold of the
                 // registry is never on it.
                 crate::step_waker::process_wakers().stop_and_join();
@@ -421,6 +421,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             // The host stopped, by a signal or by `engine.stop`: what the server waits for ends —
             // its gates closed, its relayed calls cut —, and its status is awaited within
             // `cli.call_timeout_ms`; past it, the stop of the host says the status.
+            let began = Instant::now();
             let wait = CONTEXT.get().map_or_else(Default::default, |context| {
                 context.stop();
                 context.cli.locked().call_timeout()
@@ -428,6 +429,13 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             let (status, _waited) =
                 told.1
                     .wait_timeout_while_locked(told.0.locked(), wait, |status| status.is_none());
+            // Then the end of the trees of the federated calls, within what is left of the same
+            // wait: the last hold of the registry closes the transports of the providers, and
+            // the destruction of each stops and reaps the tree of its calls (`Federation`,
+            // `ChildTransport`); that hold may be let go on another thread than the server's —
+            // a thread of the server of HTTP that ends late on a loaded machine —, after the
+            // status is told. Nothing is ever sent: the wait ends when the last transport is gone.
+            let _ended = transports_ended.recv_timeout(wait.saturating_sub(began.elapsed()));
             status.map_or(stopped, ExitCode::from)
         }
         Err(refused) => {
@@ -518,6 +526,45 @@ impl LaunchSource for DevLaunch {
     }
 }
 
+/// A transport of a provider whose destruction is told: the tool ends only once the tree of each
+/// of its calls is stopped and reaped (`core.md` amendment 74 point 19 (a)), whatever thread lets
+/// the registry go last.
+struct EndTold {
+    /// The transport, dropped first: the fields of a structure are dropped in their order.
+    transport: Box<dyn ProviderTransport>,
+    /// Dropped once `transport` is: the receiver hears the end. Nothing is ever sent.
+    _told: mpsc::Sender<()>,
+}
+
+impl ProviderTransport for EndTold {
+    fn read_catalog(&self, read: ProviderRead, reply: ProviderReply) {
+        self.transport.read_catalog(read, reply);
+    }
+
+    fn call(&self, call: ProviderCall, reply: ProviderReply) {
+        self.transport.call(call, reply);
+    }
+
+    fn cancel(&self, call: ProviderCallId) {
+        self.transport.cancel(call);
+    }
+
+    fn close(&self) {
+        self.transport.close();
+    }
+}
+
+/// `declaration`, its transport telling `told` of its end.
+fn end_told(declaration: ProviderDecl, told: mpsc::Sender<()>) -> ProviderDecl {
+    ProviderDecl {
+        transport: Box::new(EndTold {
+            transport: declaration.transport,
+            _told: told,
+        }),
+        ..declaration
+    }
+}
+
 /// Copies the values `values` of a set into `cell`, when they are of its type.
 fn copy_into<T: Reflect + Clone>(cell: &Mutex<T>, values: &dyn Reflect) {
     if let Some(copy) = value_as::<T>(values) {
@@ -578,7 +625,13 @@ fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
 /// Serves the command line `words` as `mode` asks: the bridge of MCP, the server, or one call of
 /// the terminal, `folder_words` its words that choose the private folder
 /// ([`private_folder_words`]). Gives the exit status.
-fn serve(served: &ServedBy, words: &[OsString], folder_words: &[String], mode: Mode) -> u8 {
+fn serve(
+    served: &ServedBy,
+    words: &[OsString],
+    folder_words: &[String],
+    mode: Mode,
+    transport_told: mpsc::Sender<()>,
+) -> u8 {
     let cli: CliSettings = resolved(served, CliSettings::DECL);
     let link: LinkSettings = resolved(served, LinkSettings::DECL);
     let cargo: t3dd_project_settings::CargoSettings =
@@ -604,14 +657,17 @@ fn serve(served: &ServedBy, words: &[OsString], folder_words: &[String], mode: M
     // A stop signal, heard beside the facade, ends what the server waits for.
     let _watch = crate::stop::on_stop_signal(Box::new(|| context.stop()));
     let registry = served.commands();
-    let declared = registry.declare_provider(provider_declaration(
-        DEV_PROVIDER,
-        DEV_DOMAINS,
-        Box::new(DevLaunch {
-            cargo: cargo.program,
-            provider: Arc::clone(&context.provider),
-        }),
-        Box::new(WakeTheService(Arc::downgrade(&registry))),
+    let declared = registry.declare_provider(end_told(
+        provider_declaration(
+            DEV_PROVIDER,
+            DEV_DOMAINS,
+            Box::new(DevLaunch {
+                cargo: cargo.program,
+                provider: Arc::clone(&context.provider),
+            }),
+            Box::new(WakeTheService(Arc::downgrade(&registry))),
+        ),
+        transport_told,
     ));
     if let Err(refused) = declared {
         t3dd_journal::journal!(
