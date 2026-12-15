@@ -771,10 +771,8 @@ impl PoolHome {
             .word(queue.index())
             .map_or(0, |word| split(word.load(Ordering::Relaxed)).0);
         BackgroundPools {
-            free: u32::try_from(family.background.len()).unwrap_or(u32::MAX),
-            places: u32::try_from(made)
-                .unwrap_or(u32::MAX)
-                .saturating_add(alive),
+            free: t3dd_base::noise::saturated_u32(family.background.len()),
+            places: t3dd_base::noise::saturated_u32(made).saturating_add(alive),
         }
     }
 

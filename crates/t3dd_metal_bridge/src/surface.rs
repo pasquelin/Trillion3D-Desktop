@@ -498,8 +498,8 @@ pub(crate) fn layer_texture_object(
 ) -> NativeObject {
     NativeObject::LayerTexture(TextureObject {
         native: SharedTexture(Retained::clone(texture)),
-        width: u32::try_from(texture.width()).unwrap_or(u32::MAX),
-        height: u32::try_from(texture.height()).unwrap_or(u32::MAX),
+        width: t3dd_base::noise::saturated_u32(texture.width()),
+        height: t3dd_base::noise::saturated_u32(texture.height()),
         format,
         kind: MemoryKind::Device,
         usage: TextureUsage::RENDER_TARGET,

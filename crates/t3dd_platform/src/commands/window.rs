@@ -456,9 +456,9 @@ impl WindowState {
             .saturating_sub(shared.requests.len());
         let count = |counter: &core::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
         WindowStatus {
-            windows: u32::try_from(windows.len() + skipped).unwrap_or(u32::MAX),
-            slots: u32::try_from(shared.board.len()).unwrap_or(u32::MAX),
-            displays: u32::try_from(displays.len()).unwrap_or(u32::MAX),
+            windows: t3dd_base::noise::saturated_u32(windows.len() + skipped),
+            slots: t3dd_base::noise::saturated_u32(shared.board.len()),
+            displays: t3dd_base::noise::saturated_u32(displays.len()),
             displays_past_capacity: shared.displays.past_capacity(),
             display_watch: if view.notified() { "notice" } else { "events" }.to_owned(),
             display_reads: count(&shared.counts.display_reads),

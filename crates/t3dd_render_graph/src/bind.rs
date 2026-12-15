@@ -178,7 +178,7 @@ fn object_at(
         .filter(|list| !list.is_empty())
         .ok_or(RenderGraphError::UnknownResource)?;
     // Never empty, by the filter above.
-    let count = u32::try_from(list.len()).unwrap_or(u32::MAX);
+    let count = t3dd_base::noise::saturated_u32(list.len());
     let cycle = cycle.max(1);
     let (within, turn) = (case % cycle, case / cycle);
     let pick = match form
