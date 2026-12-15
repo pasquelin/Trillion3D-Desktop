@@ -115,8 +115,12 @@ pub(crate) const GREYED_LINES: [(&str, Label); 1] =
     [("appearance.reduce_motion", Label::NoMotionToReduce)];
 
 /// Fixed (structure): the domains of the settings the editor declares itself, filed by their
-/// category.
-const OWN_DOMAINS: [&str; 2] = ["editor", "system_ui"];
+/// category: its module's, and the one of the full screen of the system it serves, taken from the
+/// declaration of that set.
+const OWN_DOMAINS: [&str; 2] = [
+    t3dd_command::grammar::EDITOR_MODULE.0,
+    t3dd_command::grammar::domain_of(crate::settings::FullScreenSettings::DECL.domain),
+];
 
 /// The page that names a setting of `domain`: for the editor's own settings, the page its
 /// `category` names; for the engine's, the page whose domains hold it. None when no page names

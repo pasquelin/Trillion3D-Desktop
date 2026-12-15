@@ -1024,7 +1024,10 @@ fn elicitation_shows_plan_and_token_without_confirming() -> Outcome {
         );
         let message = question["params"]["message"].as_str().ok_or("a message")?;
         assert!(message.contains(token), "{message}");
-        assert!(message.contains("t3dd confirm"), "{message}");
+        assert!(
+            message.contains(&format!("{} confirm", t3dd_command::grammar::TOOL_NAME)),
+            "{message}"
+        );
         // The plan, between bounds.
         assert!(
             message.contains(&format!(

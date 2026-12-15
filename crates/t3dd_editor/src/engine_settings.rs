@@ -144,7 +144,7 @@ const APPLIED_MODULES: &[&str] = &[
     t3dd_engine::settings::FACADE_MODULE.0,
     t3dd_command::grammar::EDITOR_MODULE.0,
     t3dd_controls::MODULE_NAME.0,
-    "system_ui",
+    t3dd_command::grammar::domain_of(crate::settings::FullScreenSettings::DECL.domain),
 ];
 
 /// The source of a value at its default, as the host writes it in a list or a state.

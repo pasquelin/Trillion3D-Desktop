@@ -867,7 +867,7 @@ pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Er
         "openapi": "3.1.0",
         "jsonSchemaDialect": crate::schema::SCHEMA_DIALECT,
         "info": {
-            "title": "t3dd commands",
+            "title": format!("{} commands", crate::grammar::TOOL_NAME),
             "version": catalog[FINGERPRINT_KEY].as_str().unwrap_or_default(),
         },
         "servers": [{"url": "http://127.0.0.1"}],
