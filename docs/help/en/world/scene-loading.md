@@ -140,4 +140,4 @@ of them has: a client and a server agree on every object without exchanging anyt
 | `scene.play.stable_ids` | `keep` | whether the entities of a scene loaded to be played carry their identity |
 
 The reference of every setting, with its bounds and where it may be set, is generated from
-the engine's registry: see [Settings](settings.md).
+the engine's registry: see [Settings](../settings/settings.md).

@@ -106,7 +106,7 @@ pub struct LiteralEntry {
     pub literal: String,
     /// Why it is refused: `literal-in-expression`, `literal-array-length`,
     /// `fixed-constant-without-kind`, `setting-constant-not-public` or
-    /// `constant-without-phrase` (`docs/manual/workspace-tools.md`).
+    /// `constant-without-phrase` (`docs/help/en/tools/workspace-tools.md`).
     #[reflect(trusted)]
     pub reason: String,
 }

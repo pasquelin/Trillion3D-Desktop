@@ -25,9 +25,10 @@
 //! Under the option `federation` only: a shipped game holds nothing of it.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 
 use serde_json::Value;
+use t3dd_base::sync::{MutexThroughPoison, RwLockThroughPoison};
 use t3dd_base::{BuiltDetail, RawHandle, TrackId};
 use t3dd_collections::{BoundedQueue, ContentHash, NameId, SeededMap, SeededSet, intern};
 use t3dd_reflect::Reflect;
@@ -324,7 +325,7 @@ impl Shared {
     /// under the lock, where every writer of the job writes it.
     fn held_for(&self, job: JobId) -> Option<(&Case, MutexGuard<'_, Option<ProviderOutcome>>)> {
         let case = self.case_of(job)?;
-        let held = case.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = case.outcome.locked();
         (case.job.load(Ordering::SeqCst) == job.raw().to_word()).then_some((case, held))
     }
 
@@ -411,7 +412,7 @@ impl Provider {
 
     /// The lock of the hand over to its transport.
     fn hand(&self) -> MutexGuard<'_, ()> {
-        self.hand.lock().unwrap_or_else(PoisonError::into_inner)
+        self.hand.locked()
     }
 }
 
@@ -700,34 +701,23 @@ impl Federation {
     fn today(&self) -> Option<Arc<Today>> {
         #[cfg(test)]
         self.today_reads.fetch_add(1, Ordering::Relaxed);
-        self.today
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.today.read_locked().clone()
     }
 
     /// The providers declared.
     fn providers(&self) -> Vec<Arc<Provider>> {
-        self.providers
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.providers.read_locked().clone()
     }
 
     /// The provider of rank `rank`.
     fn provider(&self, rank: usize) -> Option<Arc<Provider>> {
-        self.providers
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(rank)
-            .cloned()
+        self.providers.read_locked().get(rank).cloned()
     }
 
     /// The provider whose domains hold `domain`, and its rank.
     fn provider_of_domain(&self, domain: &str) -> Option<(usize, Arc<Provider>)> {
         self.providers
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .read_locked()
             .iter()
             .enumerate()
             .find(|(_, provider)| provider.domains.contains(&domain))
@@ -737,8 +727,7 @@ impl Federation {
     /// The rank of the provider named `name`.
     fn provider_rank(&self, name: &str) -> Option<usize> {
         self.providers
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .read_locked()
             .iter()
             .position(|provider| provider.name == name)
     }
@@ -751,12 +740,12 @@ impl Federation {
 
     /// The book of the inscriptions.
     fn book(&self) -> std::sync::MutexGuard<'_, Book> {
-        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+        self.book.locked()
     }
 
     /// Publishes `today`: the readers that hold the catalogue before keep it while they hold it.
     fn publish(&self, today: Option<Arc<Today>>) {
-        *self.today.write().unwrap_or_else(PoisonError::into_inner) = today;
+        *self.today.write_locked() = today;
     }
 
     /// Makes the case of the place of `job` wait for its answer, and the reply that answers it.
@@ -768,7 +757,7 @@ impl Federation {
         wake: Arc<dyn ServiceWaker>,
     ) -> Option<ProviderReply> {
         let case = self.shared.place_of(job)?;
-        let mut held = case.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = case.outcome.locked();
         let stale = held.take();
         case.provider
             .store(u32::try_from(provider).ok()?, Ordering::Relaxed);
@@ -993,10 +982,7 @@ impl Registry {
                 crate::settings::LiveSettings::get(&self.live.provider_commands_max),
             ))
         });
-        let mut providers = federation
-            .providers
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut providers = federation.providers.write_locked();
         if providers.iter().any(|known| known.name == provider.name) {
             return Err(refused(
                 codes::ID_CONFLICT,
@@ -1848,7 +1834,7 @@ impl Registry {
         else {
             return (false, false);
         };
-        let held = case.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = case.outcome.locked();
         (
             case.job.load(Ordering::SeqCst) == job.raw().to_word(),
             held.is_some(),
@@ -1868,11 +1854,7 @@ struct Inscribed {
 
 /// Notes that the commands of `provider` changed in `generation`.
 fn set_provider_generation(provider: &Provider, generation: u64) {
-    provider
-        .state
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .generation = generation;
+    provider.state.locked().generation = generation;
 }
 
 /// The entries of the catalogue `bytes` a provider wrote: refused `command.provider_failed`, the
@@ -2036,7 +2018,7 @@ pub use declared::SET as FEDERATION_SET;
 
 #[crate::command_set]
 mod declared {
-    use std::sync::PoisonError;
+    use t3dd_base::sync::MutexThroughPoison;
 
     use crate::codes;
     use crate::context::{ControlCtx, JobCtx, ObserveCtx};
@@ -2248,10 +2230,7 @@ mod declared {
             super::ProviderOutcome::Written(bytes) => registry.inscribe(rank, epoch, &bytes),
             outcome => Err(registry.outcome_error(provider.name, outcome, ctx.control.track)),
         };
-        let mut state = provider
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = provider.state.locked();
         state.reading = None;
         let inscribed = match inscribed {
             Ok(inscribed) => {
@@ -2417,10 +2396,7 @@ mod declared {
         for (rank, provider) in federation.providers().iter().enumerate() {
             let commands = inscribed_count(registry, rank);
             let reading = reading_job(registry, &provider.state).is_some();
-            let state = provider
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let state = provider.state.locked();
             let (last_error, last_error_message) = state.last_error.clone().unwrap_or_default();
             out.providers.push(ProviderEntry {
                 name: provider.name.to_owned(),
@@ -2472,10 +2448,7 @@ mod declared {
         registry: &Registry,
         state: &std::sync::Mutex<ProviderState>,
     ) -> Option<crate::ids::JobId> {
-        let job = state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reading?;
+        let job = state.locked().reading?;
         registry
             .job_info(job)
             .is_some_and(|info| !info.state.is_over())
@@ -2489,7 +2462,7 @@ mod declared {
         state: &std::sync::Mutex<ProviderState>,
         job: crate::ids::JobId,
     ) -> Result<(), CommandError> {
-        let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = state.locked();
         if let Some(other) = held.reading.filter(|other| {
             *other != job
                 && registry

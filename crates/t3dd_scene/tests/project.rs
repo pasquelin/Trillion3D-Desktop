@@ -12,8 +12,9 @@
 mod documents;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TrackId};
 use t3dd_command::JobPriority;
 use t3dd_ecs::spatial::{
@@ -340,10 +341,6 @@ fn prepared(
     }))
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// What the host of the tests heard of the node, besides its ends.
 #[derive(Default)]
 struct Heard {
@@ -385,12 +382,12 @@ impl Inline {
     }
 
     fn finished(&self) -> Vec<ProjectionFinished> {
-        lock(&self.done).clone()
+        self.done.locked().clone()
     }
 
     /// The works the fillings of the tests and the jobs gave back, taken.
     fn take_back(&self) -> Vec<TrackWork> {
-        lock(&self.kept.back).drain(..).collect()
+        self.kept.back.locked().drain(..).collect()
     }
 }
 
@@ -408,21 +405,21 @@ impl SceneService for Inline {
     }
 
     fn cancelled(&self, _track: TrackId, finished: &ProjectionFinished) {
-        lock(&self.heard).cancelled.push(*finished);
+        self.heard.locked().cancelled.push(*finished);
     }
 
     fn failed(&self, _track: TrackId, document: DocumentKey, error: ProjectionError) {
-        lock(&self.heard).failed.push((document, error));
+        self.heard.locked().failed.push((document, error));
     }
 
     fn removed(&self, _track: TrackId, document: DocumentKey, entities: u32) {
-        lock(&self.heard).removed.push((document, entities));
+        self.heard.locked().removed.push((document, entities));
     }
 
     fn fill(&self, _track: TrackId, order: FillOrder) {
         let FillOrder { prepared, handles } = order;
         if self.fail_fill.load(Ordering::Acquire) {
-            lock(&self.kept.back).push(TrackWork::FillFailed {
+            self.kept.back.locked().push(TrackWork::FillFailed {
                 document: prepared.document,
                 handles,
                 slice: prepared.options.reserve_chunk,
@@ -457,11 +454,11 @@ impl SceneService for Inline {
                 handles,
             },
         };
-        lock(&self.kept.back).push(work);
+        self.kept.back.locked().push(work);
     }
 
     fn finished(&self, _track: TrackId, finished: &ProjectionFinished, _report: &LoadReport) {
-        lock(&self.done).push(*finished);
+        self.done.locked().push(*finished);
     }
 }
 
@@ -940,7 +937,9 @@ fn a_document_already_projected_is_refused_whole() -> Outcome {
     project(&mut world, ROOM, options(ProjectionMode::Edit), &service)?;
     let before = world.fingerprint(FingerprintForm::Layout)?;
     project(&mut world, ROOM, options(ProjectionMode::Play), &service)?;
-    let codes: Vec<_> = lock(&service.heard)
+    let codes: Vec<_> = service
+        .heard
+        .locked()
         .failed
         .iter()
         .map(|(document, error)| (*document, error.code()))
@@ -1016,7 +1015,7 @@ fn every_end_is_said() -> Outcome {
     apply_pending(TRACK, &mut world, NONE, &service)?;
     deposit(&mut world, TrackWork::Cancel(number))?;
     settle(&mut world, &service, AMPLE)?;
-    let heard = lock(&service.heard);
+    let heard = service.heard.locked();
     let failed: Vec<_> = heard.failed.iter().map(|(_, error)| error.code()).collect();
     assert_eq!(
         failed,
@@ -1071,7 +1070,7 @@ fn add_then_cancel_leaves_nothing() -> Outcome {
         assert_eq!(world.status()?.reserved, 0);
         assert_eq!(world.fingerprint(FingerprintForm::Layout)?, before);
     }
-    assert_eq!(lock(&service.heard).cancelled.len(), 2);
+    assert_eq!(service.heard.locked().cancelled.len(), 2);
     // Asked again, the objects come.
     deposit(
         &mut world,
@@ -1111,7 +1110,7 @@ fn a_removal_walks_only_what_it_removes() -> Outcome {
         3
     );
     assert_eq!(projected_len(&world, KEY), total - 2);
-    assert_eq!(lock(&service.heard).removed.last(), Some(&(KEY, 2)));
+    assert_eq!(service.heard.locked().removed.last(), Some(&(KEY, 2)));
     Ok(())
 }
 
@@ -1163,7 +1162,7 @@ fn a_fault_of_the_world_while_reserving_is_said_and_leaves_nothing() -> Outcome 
         options(ProjectionMode::Play),
         &service,
     )?;
-    let heard = lock(&service.heard);
+    let heard = service.heard.locked();
     assert_eq!(heard.failed.len(), 1);
     assert!(service.finished().is_empty());
     drop(heard);
@@ -1199,7 +1198,9 @@ fn a_fault_of_the_world_while_applying_is_said_and_leaves_nothing() -> Outcome {
     registry.declare_resources(&SCENE_RESOURCES);
     world.rekey(&registry.freeze()?)?;
     settle(&mut world, &service, AMPLE)?;
-    let codes: Vec<_> = lock(&service.heard)
+    let codes: Vec<_> = service
+        .heard
+        .locked()
         .failed
         .iter()
         .map(|(_, error)| error.code())
@@ -1230,7 +1231,9 @@ fn a_failed_preparation_frees_the_track() -> Outcome {
     )?;
     settle(&mut world, &service, AMPLE)?;
     service.stop_prepare.store(false, Ordering::Release);
-    let codes: Vec<_> = lock(&service.heard)
+    let codes: Vec<_> = service
+        .heard
+        .locked()
         .failed
         .iter()
         .map(|(document, error)| (*document, error.code()))
@@ -1239,7 +1242,7 @@ fn a_failed_preparation_frees_the_track() -> Outcome {
     assert!(world.find_stable(id(0x11)).is_none());
     deposit(&mut world, TrackWork::Unload(KEY))?;
     settle(&mut world, &service, AMPLE)?;
-    assert_eq!(lock(&service.heard).removed.as_slice(), [(KEY, 2)]);
+    assert_eq!(service.heard.locked().removed.as_slice(), [(KEY, 2)]);
     Ok(())
 }
 
@@ -1268,7 +1271,9 @@ fn a_whole_projection_never_answers_an_addition() -> Outcome {
         2,
         "the projection and the addition"
     );
-    let codes: Vec<_> = lock(&service.heard)
+    let codes: Vec<_> = service
+        .heard
+        .locked()
         .failed
         .iter()
         .map(|(_, error)| error.code())
@@ -1547,7 +1552,7 @@ fn a_work_cancelled_before_it_begins_launches_nothing() -> Outcome {
     apply_pending(TRACK, &mut world, AMPLE, &service)?;
     assert!(!service.kept.running(), "no job launched");
     assert!(!has_work(&world));
-    assert_eq!(lock(&service.heard).cancelled.len(), 1);
+    assert_eq!(service.heard.locked().cancelled.len(), 1);
     assert!(world.find_stable(id(0x11)).is_none());
     assert_eq!(world.status()?.reserved, 0);
     Ok(())
@@ -1601,7 +1606,7 @@ fn a_cancellation_names_its_work() -> Outcome {
     );
     // The work cancelled is the whole projection, in play, before it began: never the
     // addition, in edit.
-    let heard = lock(&service.heard);
+    let heard = service.heard.locked();
     let modes: Vec<_> = heard.cancelled.iter().map(|done| done.mode).collect();
     assert_eq!(modes, [ProjectionMode::Play]);
     assert!(heard.failed.is_empty());
@@ -1640,7 +1645,7 @@ fn a_part_added_goes_with_its_parent() -> Outcome {
     assert!(!world.contains(crate_box));
     assert!(!world.contains(lid));
     assert_eq!(projected_len(&world, KEY), 1, "the lamp stays");
-    assert_eq!(lock(&service.heard).removed.last(), Some(&(KEY, 3)));
+    assert_eq!(service.heard.locked().removed.last(), Some(&(KEY, 3)));
     Ok(())
 }
 
@@ -1656,7 +1661,9 @@ fn an_addition_of_nothing_is_refused() -> Outcome {
     )?;
     deposit(&mut world, TrackWork::Add(Box::new(add_request(&[]))))?;
     settle(&mut world, &service, AMPLE)?;
-    let codes: Vec<_> = lock(&service.heard)
+    let codes: Vec<_> = service
+        .heard
+        .locked()
         .failed
         .iter()
         .map(|(_, error)| error.code())
@@ -1678,7 +1685,9 @@ fn unloading_an_absent_document_is_said() -> Outcome {
     let service = Inline::new()?;
     deposit(&mut world, TrackWork::Unload(KEY))?;
     settle(&mut world, &service, AMPLE)?;
-    let codes: Vec<_> = lock(&service.heard)
+    let codes: Vec<_> = service
+        .heard
+        .locked()
         .failed
         .iter()
         .map(|(document, error)| (*document, error.code()))
@@ -1827,11 +1836,11 @@ fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
     drop(release);
     assert!(wait_until(|| !kept.running()), "its end said");
     assert!(
-        matches!(lock(&kept.failed).as_slice(), [None]),
+        matches!(kept.failed.locked().as_slice(), [None]),
         "{:?}",
-        lock(&kept.failed)
+        kept.failed.locked()
     );
-    assert!(lock(&kept.back).is_empty(), "nothing given to the track");
+    assert!(kept.back.locked().is_empty(), "nothing given to the track");
     drop(scheduler);
     Ok(())
 }
@@ -2003,16 +2012,16 @@ impl Kept {
 
 impl WorkReturn for Kept {
     fn give(&mut self, _track: TrackId, work: TrackWork) {
-        lock(&self.back).push(work);
+        self.back.locked().push(work);
         self.ended();
     }
 
     fn failed(&mut self, _track: TrackId, refusal: Option<(ProjectionError, LoadReport)>) {
         let error = refusal.map(|(error, report)| {
-            lock(&self.reports).push(report);
+            self.reports.locked().push(report);
             error
         });
-        lock(&self.failed).push(error);
+        self.failed.locked().push(error);
         self.ended();
     }
 }
@@ -2038,7 +2047,7 @@ impl SceneService for Scheduled {
     }
 
     fn finished(&self, _track: TrackId, finished: &ProjectionFinished, _report: &LoadReport) {
-        lock(&self.done).push(*finished);
+        self.done.locked().push(*finished);
     }
 
     fn prepare(&self, _track: TrackId, request: LoadRequest) {
@@ -2047,11 +2056,11 @@ impl SceneService for Scheduled {
     }
 
     fn cancelled(&self, _track: TrackId, _finished: &ProjectionFinished) {
-        lock(&self.kept.failed).push(None);
+        self.kept.failed.locked().push(None);
     }
 
     fn failed(&self, _track: TrackId, _document: DocumentKey, error: ProjectionError) {
-        lock(&self.kept.failed).push(Some(error));
+        self.kept.failed.locked().push(Some(error));
     }
 
     fn removed(&self, _track: TrackId, _document: DocumentKey, _entities: u32) {}
@@ -2110,16 +2119,16 @@ fn load_admitted(
         Box::new(LoadJob::new(request, Box::new(kept.clone()))),
     )?;
     for _ in 0..PASSAGES_MOST {
-        let back: Vec<TrackWork> = lock(&kept.back).drain(..).collect();
+        let back: Vec<TrackWork> = kept.back.locked().drain(..).collect();
         for work in back {
             deposit(&mut world, work)?;
         }
         if has_work(&world) {
             apply_pending(TRACK, &mut world, AMPLE, &service)?;
         }
-        if !lock(&service.done).is_empty() || !lock(&kept.failed).is_empty() {
-            let failed = lock(&kept.failed).clone();
-            let reports = lock(&kept.reports).clone();
+        if !service.done.locked().is_empty() || !kept.failed.locked().is_empty() {
+            let failed = kept.failed.locked().clone();
+            let reports = kept.reports.locked().clone();
             drop(scheduler);
             return Ok((world, failed, reports));
         }

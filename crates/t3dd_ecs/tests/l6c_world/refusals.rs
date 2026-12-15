@@ -2,10 +2,11 @@
 //! the world as it was, whatever the check that refuses.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::Outcome;
 
 use t3dd_base::ErrorCode;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{ApplyPoint, SystemId, apply_nodes, trim_nodes};
 use t3dd_ecs::query::QueryState;
@@ -175,10 +176,7 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
     // anchor replayed at once by an application (one record of its replacement), a birth given
     // its companion, the reader held by hand reading through its identifier.
     let anchor_key = type_key::<Anchor>(&world)?;
-    assert_eq!(
-        *anchor.lock().unwrap_or_else(PoisonError::into_inner),
-        Some(anchor_key)
-    );
+    assert_eq!(*anchor.locked(), Some(anchor_key));
     let marks = rows_of::<Mark>(&mut world)?;
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
     world.begin_writes(writer, 1)?;
@@ -190,12 +188,9 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
             ..Bundle::default()
         });
     })?;
-    records
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    records.locked().clear();
     world.write_queued_now()?;
-    let seen = core::mem::take(&mut *records.lock().unwrap_or_else(PoisonError::into_inner));
+    let seen = core::mem::take(&mut *records.locked());
     let replaced = seen
         .iter()
         .filter(|&&seen| seen == (StructureKind::Replace, Some(anchor_key)))

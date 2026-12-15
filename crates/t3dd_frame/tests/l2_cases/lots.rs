@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::conductor::{
@@ -23,7 +24,7 @@ use crate::l2_common::journal::{journal_holds, journal_holds_after};
 use crate::l2_common::source::lockstep;
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
-    image_graph, images_made, locked, main_service, overlap, settle_but_held, wait_for, within,
+    image_graph, images_made, main_service, overlap, settle_but_held, wait_for, within,
 };
 
 #[test]
@@ -43,8 +44,8 @@ fn tracks_run_concurrently() {
         for step in 0..20 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        let lots_a = locked(&first.lots).clone();
-        let lots_b = locked(&second.lots).clone();
+        let lots_a = first.lots.locked().clone();
+        let lots_b = second.lots.locked().clone();
         assert_eq!(first.steps_of(a), (0..20).collect::<Vec<_>>());
         assert_eq!(second.steps_of(b), (0..20).collect::<Vec<_>>());
         let overlapped = lots_a.iter().any(|lot_a| {
@@ -128,7 +129,7 @@ fn output_stall_bounded() {
             "no step played twice"
         );
         // No slot ever held more steps than its index was reserved for.
-        assert!(locked(&images.images).iter().all(|seen| seen.ticks() <= 4));
+        assert!(images.images.locked().iter().all(|seen| seen.ticks() <= 4));
     });
 }
 
@@ -242,7 +243,7 @@ fn lockstep_alternates_steps_and_images() {
         wait_for("the lots back", || {
             rig.conductor.lots_back() >= rig.conductor.in_flight()
         });
-        let seen = locked(&images.images).clone();
+        let seen = images.images.locked().clone();
         assert!(seen.iter().all(|image| image.ticks() == 2), "{seen:?}");
         assert!(
             seen.windows(2)
@@ -487,7 +488,7 @@ fn refused_image_keeps_its_slots_in_order() {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         // The next image took them in their order.
-        let seen = locked(&images.images).clone();
+        let seen = images.images.locked().clone();
         let Some(first) = seen.first() else {
             panic!("an image after the refusal");
         };
@@ -508,7 +509,7 @@ fn service_lot_moves_the_version_base_on() {
         let probe = Arc::new(Probe::default());
         let seen = Arc::clone(&probe);
         let service = graph_of(&rig.scheduler, "test.versioned_service", move |ctx, _| {
-            locked(&seen.versions).push(ctx.version());
+            seen.versions.locked().push(ctx.version());
             Ok(ExclusiveOutcome::Finish)
         });
         let track = rig.add_track("l2.versions", Rate::whole(120), false, &probe, service);
@@ -519,7 +520,7 @@ fn service_lot_moves_the_version_base_on() {
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // A step, a lot of service, a step: each later lot starts from the base the lot
         // before reached (§3.6).
-        let versions = locked(&probe.versions).clone();
+        let versions = probe.versions.locked().clone();
         assert_eq!(versions.len(), 3, "{versions:?}");
         assert!(
             versions.windows(2).all(|pair| pair[0] < pair[1]),
@@ -589,7 +590,9 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         }
         assert!(pending(&rig) >= 1);
         let ticks = |probe: &ImageProbe| -> u64 {
-            locked(&probe.images)
+            probe
+                .images
+                .locked()
                 .iter()
                 .map(|image| u64::from(image.ticks()))
                 .sum()
@@ -693,7 +696,7 @@ fn refused_lot_of_no_step_is_tried_again() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
-        let _ = locked(&script.settings).track_born(main, "main");
+        let _ = script.settings.locked().track_born(main, "main");
         for value in 1..=3 {
             script.write("trial.track.weight@main", value);
         }
@@ -722,7 +725,7 @@ fn refused_lot_of_no_step_is_tried_again() {
         drop(lift);
         wait_for("the service again", || {
             rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-            locked(&script.lots).len() >= 4
+            script.lots.locked().len() >= 4
         });
     });
 }
@@ -755,7 +758,9 @@ fn the_master_sees_each_step_at_its_next_image() {
                 .is_some_and(|skipped| skipped > 0)
         );
         // Past the first images, each shows the one step played since the one before.
-        let seen: Vec<u32> = locked(&images.images)
+        let seen: Vec<u32> = images
+            .images
+            .locked()
             .iter()
             .skip(2)
             .map(crate::l2_common::ImageSeen::ticks)
@@ -837,7 +842,9 @@ fn a_slow_skipping_stage_never_starves_the_master() {
             assert!(slow.images_count() >= 4, "{steps_out}: the slow stage drew");
             assert!(probe.count_of(track) >= 240);
             // Past the warm-up, never an image of the master without a new step.
-            let seen: Vec<u32> = locked(&master_images.images)
+            let seen: Vec<u32> = master_images
+                .images
+                .locked()
                 .iter()
                 .skip(8)
                 .map(crate::l2_common::ImageSeen::ticks)
@@ -896,7 +903,9 @@ fn in_lockstep_each_image_shows_its_own_turn() {
         drop(recorded_held);
         rig.settle(Nanos(now));
         assert!(probe.count_of(track) >= 40, "the track went on");
-        let seen: Vec<u32> = locked(&images.images)
+        let seen: Vec<u32> = images
+            .images
+            .locked()
             .iter()
             .map(crate::l2_common::ImageSeen::ticks)
             .collect();
@@ -958,7 +967,9 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
                 rig.conductor.lots_back() >= rig.conductor.in_flight()
             });
         }
-        let seen: Vec<u32> = locked(&images.images)
+        let seen: Vec<u32> = images
+            .images
+            .locked()
             .iter()
             .map(crate::l2_common::ImageSeen::ticks)
             .collect();
@@ -1068,7 +1079,9 @@ fn a_paused_lockstep_track_does_not_pace_its_master() {
         while images.images_count() < woken + 6 {
             cycle(&mut rig, next);
         }
-        let seen: Vec<u32> = locked(&images.images)
+        let seen: Vec<u32> = images
+            .images
+            .locked()
             .iter()
             .map(crate::l2_common::ImageSeen::ticks)
             .collect();
@@ -1192,7 +1205,7 @@ fn a_refused_lot_of_steps_tries_no_service_behind_it() {
         // A lot of service, back: the next steps go first.
         rig.ask_service(main);
         rig.settle(start);
-        assert_eq!(locked(&script.lots).len(), 1);
+        assert_eq!(script.lots.locked().len(), 1);
         rig.ask_service(main);
         // Every worker held, every queue full: the lot of steps due is refused.
         let played = probe.count_of(main);
@@ -1207,7 +1220,7 @@ fn a_refused_lot_of_steps_tries_no_service_behind_it() {
         drop(lift);
         wait_for("the steps, then the service", || {
             rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-            probe.count_of(main) > played && locked(&script.lots).len() >= 2
+            probe.count_of(main) > played && script.lots.locked().len() >= 2
         });
     });
 }
@@ -1227,10 +1240,13 @@ fn a_service_due_never_spins_the_loop_on_a_full_queue() {
         let start = rig.conductor.time();
         rig.settle(start);
         // A lot of service, back, whose deadline is past by the time the loop runs.
-        locked(&script.dues).push_back(Some(start.saturating_add(NanoDuration(MS))));
+        script
+            .dues
+            .locked()
+            .push_back(Some(start.saturating_add(NanoDuration(MS))));
         rig.ask_service(main);
         rig.settle(start);
-        assert_eq!(locked(&script.lots).len(), 1);
+        assert_eq!(script.lots.locked().len(), 1);
         // Every worker held, every queue full, for a while: each lot is refused.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::releasing(&release);
@@ -1254,7 +1270,7 @@ fn a_service_due_never_spins_the_loop_on_a_full_queue() {
             cycles <= 2 * steps + 8,
             "{cycles} cycles in {elapsed:?}: {after:?}"
         );
-        assert_eq!(locked(&script.lots).len(), 1, "no lot of service left");
+        assert_eq!(script.lots.locked().len(), 1, "no lot of service left");
     });
 }
 
@@ -1335,10 +1351,10 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
         );
         // A lot of service, back, whose deadline is the next instant: the steps go first after
         // it, and find no slot.
-        locked(&script.dues).push_back(Some(Nanos(now + 1)));
+        script.dues.locked().push_back(Some(Nanos(now + 1)));
         rig.ask_service(main);
         rig.settle(Nanos(now));
-        assert_eq!(locked(&script.lots).len(), 1);
+        assert_eq!(script.lots.locked().len(), 1);
         let played = probe.count_of(main);
         // Every worker held, every queue full: the service due is refused.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));

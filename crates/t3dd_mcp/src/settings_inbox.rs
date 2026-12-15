@@ -7,7 +7,9 @@
 //! changed; two copies posted between two requests, the last one wins.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use crate::settings::McpSettings;
 
@@ -28,10 +30,7 @@ impl Posted {
 
     /// The last copy posted, taken: `None` when it was taken already.
     pub(crate) fn take(&self) -> Option<McpSettings> {
-        self.copy
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        self.copy.locked().take()
     }
 }
 
@@ -45,7 +44,7 @@ pub struct SettingsInbox(pub(crate) Arc<Posted>);
 impl SettingsInbox {
     /// Posts `settings`, the new copy of `mcp.*`: it replaces a copy posted and not yet taken.
     pub fn post(&self, settings: &McpSettings) {
-        *self.0.copy.lock().unwrap_or_else(PoisonError::into_inner) = Some(settings.clone());
+        *self.0.copy.locked() = Some(settings.clone());
         // Counted once the copy is in place: a request that sees the word finds it.
         self.0.posts.fetch_add(1, Ordering::AcqRel);
     }

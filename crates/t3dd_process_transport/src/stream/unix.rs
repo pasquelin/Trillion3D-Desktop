@@ -12,8 +12,9 @@ use std::time::Instant;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::net::{SendFlags, send};
 
+use t3dd_base::sync::MutexThroughPoison;
+
 use super::{GoneOnExit, LineReader, SharedStream, read_again_on_interrupt};
-use crate::locked;
 use crate::transport::Stop;
 
 /// Fixed (structure): the word that says a pipe is in the case, to take.
@@ -123,7 +124,7 @@ struct Reading<'a> {
 /// The loop of the reading thread, until the word `CLOSE`, or the end of the pair (the thread of
 /// the transport gone).
 fn read_until_closed(pair: UnixStream, stream: &SharedStream, stops: &Sender<Stop>) {
-    let line_bytes = locked(stream).line_bytes;
+    let line_bytes = stream.locked().line_bytes;
     let mut reading = Reading {
         stream,
         stops,
@@ -167,7 +168,7 @@ impl Reading<'_> {
             }
         };
         #[cfg(test)]
-        if let Some(probe) = &locked(self.stream).probe {
+        if let Some(probe) = &self.stream.locked().probe {
             probe.reader_round();
         }
         Ok(ready)
@@ -214,7 +215,7 @@ impl Reading<'_> {
                     if super::falls(self.stream, false) {
                         return false;
                     }
-                    let mut case = locked(self.stream);
+                    let mut case = self.stream.locked();
                     self.lines.fit(case.line_bytes);
                     self.pipe = case.pipe.take();
                 }

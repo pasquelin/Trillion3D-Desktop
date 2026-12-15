@@ -4,10 +4,11 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, MonotonicClock, TickIndex, TrackId};
 use t3dd_command::test_support::{CommandGate, Heard};
@@ -1762,13 +1763,10 @@ static MADE_ON: Mutex<Vec<(Option<String>, ReadBack)>> = Mutex::new(Vec::new());
 /// A card at the floor, the thread that makes it noted with its class.
 fn noted_where(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
     let thread = std::thread::current();
-    MADE_ON
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((
-            thread.name().map(str::to_owned),
-            t3dd_topology::current_thread_class(),
-        ));
+    MADE_ON.locked().push((
+        thread.name().map(str::to_owned),
+        t3dd_topology::current_thread_class(),
+    ));
     card_and_old_card(options)
 }
 
@@ -1830,11 +1828,7 @@ fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
             &scheduler,
             &commands,
         )?;
-        let made: Vec<_> = MADE_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-            .collect();
+        let made: Vec<_> = MADE_ON.locked().drain(..).collect();
         assert_eq!(made.len(), 1, "{made:?}");
         let (name, class) = &made[0];
         assert_eq!(name.as_deref(), Some(OPEN_THREAD), "{expected:?}: {made:?}");

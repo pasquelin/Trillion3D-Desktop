@@ -6,11 +6,12 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, Read};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::ThreadId;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex, TrackId};
 use t3dd_command::test_support::{HeldJobs, TestServiceLot, listen};
 use t3dd_command::{
@@ -172,7 +173,7 @@ static HELD_FOR_A_KEY: Mutex<Option<(Sender<()>, Receiver<()>)>> = Mutex::new(No
 /// Holds the call in the gate when `held` holds the words of a test: it says it is inside, then
 /// waits for the word of the test.
 fn hold_in_the_gate(held: &Mutex<Option<(Sender<()>, Receiver<()>)>>) {
-    let held = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let held = held.locked().take();
     if let Some((inside, word)) = held {
         let _told = inside.send(());
         let _heard = word.recv();
@@ -454,8 +455,7 @@ impl ServeThreads for HeldRouter {
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         let go = self
             .go
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .take()
             .ok_or_else(|| io::Error::other("one thread only"))?;
         std::thread::Builder::new()
@@ -524,9 +524,7 @@ fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
     let gate = gate(&registry)?;
     let (inside, inside_told) = mpsc::channel();
     let (word, word_heard) = mpsc::channel();
-    *HELD_IN_THE_GATE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some((inside, word_heard));
+    *HELD_IN_THE_GATE.locked() = Some((inside, word_heard));
     let held = {
         let gate = gate.clone();
         std::thread::spawn(move || gate.call(&HostCall::new("relay.gate.wait", &value_args(5))))
@@ -1354,10 +1352,7 @@ impl Read for FedInput {
 
 impl BufRead for FedInput {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        self.readers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(std::thread::current().id());
+        self.readers.locked().insert(std::thread::current().id());
         self.lines.fill_buf()
     }
 
@@ -1500,12 +1495,7 @@ struct RecordedThreads {
 
 impl RecordedThreads {
     fn ids(&self) -> HashSet<ThreadId> {
-        self.started
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|(_, id)| *id)
-            .collect()
+        self.started.locked().iter().map(|(_, id)| *id).collect()
     }
 }
 
@@ -1514,10 +1504,7 @@ impl ServeThreads for RecordedThreads {
         let thread = std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(body)?;
-        self.started
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((name, thread.thread().id()));
+        self.started.locked().push((name, thread.thread().id()));
         Ok(())
     }
 }
@@ -1537,10 +1524,7 @@ impl McpHost for Recorded {
         catalogue_of(&["session.info"])
     }
     fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
-        self.callers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(std::thread::current().id());
+        self.callers.locked().insert(std::thread::current().id());
         done(json!({}))
     }
 }
@@ -1587,14 +1571,8 @@ fn lines_served_on_given_threads() -> Outcome {
     let readers = Arc::clone(&serving.readers);
     serving.returned()?;
     let given = threads.ids();
-    let readers = readers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let callers = callers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let readers = readers.locked().clone();
+    let callers = callers.locked().clone();
     // The input is read, and the host called, only on threads the host gave: none other.
     assert!(
         !readers.is_empty() && readers.is_subset(&given),
@@ -1908,11 +1886,7 @@ impl McpHost for HeldThenJob {
             "bake.hold" => {
                 let _told = self.inside.send(());
                 // The word of the test, or its bound when the test failed on the way.
-                let _heard = self
-                    .word
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .recv_timeout(FACT_WAIT);
+                let _heard = self.word.locked().recv_timeout(FACT_WAIT);
                 self.launch()
             }
             "bake.run" => self.launch(),
@@ -2434,9 +2408,7 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     // never the wait nor the key of the first call.
     let (inside, inside_told) = mpsc::channel();
     let (word, word_heard) = mpsc::channel();
-    *HELD_FOR_A_KEY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some((inside, word_heard));
+    *HELD_FOR_A_KEY.locked() = Some((inside, word_heard));
     let holding = {
         let gate = gate.clone();
         std::thread::spawn(move || gate.call(&HostCall::new("relay.source.wait", &value_args(1))))

@@ -1,9 +1,10 @@
 //! A reload whose types keep their shapes: the same types under new keys, nothing lost,
 //! nothing copied, nothing that reads at the old keys.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::Outcome;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_ecs::RekeyRefusal;
 use t3dd_ecs::change::LogReaderId;
 use t3dd_ecs::deferred::{AuthorityCheck, SystemId};
@@ -176,9 +177,7 @@ fn rekey_keeps_replace_and_companions() -> Outcome {
     let held = world.create_now(&mut member(1))?;
     world.insert_now(held, Anchor(1))?;
     world.rekey(&types(&REVERSED)?)?;
-    let taken = |records: &Arc<Mutex<Vec<_>>>| {
-        core::mem::take(&mut *records.lock().unwrap_or_else(PoisonError::into_inner))
-    };
+    let taken = |records: &Arc<Mutex<Vec<_>>>| core::mem::take(&mut *records.locked());
     taken(&records);
     // A replacement of other bits records `Replace` for the anchor, at its new key; one of the
     // same bits records nothing.
@@ -248,7 +247,7 @@ fn an_observer_that_keeps_a_key_reads_its_new_one() -> Outcome {
     }));
     let before = type_key::<Anchor>(&world)?;
     world.rekey(&types(&REVERSED)?)?;
-    let told = *anchor.lock().unwrap_or_else(PoisonError::into_inner);
+    let told = *anchor.locked();
     assert_ne!(told, Some(before));
     assert_eq!(told, Some(type_key::<Anchor>(&world)?));
     Ok(())
@@ -495,9 +494,9 @@ impl t3dd_ecs::StructureObserver for KeysKept {
     }
 
     fn rekeyed(&mut self, map: &t3dd_ecs::KeyMap) {
-        let mut score = self.score.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut score = self.score.locked();
         *score = score.and_then(|key| map.resource(key));
-        let mut ping = self.ping.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ping = self.ping.locked();
         *ping = ping.and_then(|key| map.event(key));
     }
 }
@@ -580,13 +579,7 @@ fn rekey_turns_three_keys_of_each_kind() -> Outcome {
         Some(3)
     );
     // The observer read the new key of each.
-    assert_eq!(
-        *told_score.lock().unwrap_or_else(PoisonError::into_inner),
-        new_score
-    );
-    assert_eq!(
-        *told_ping.lock().unwrap_or_else(PoisonError::into_inner),
-        Some(new_ping)
-    );
+    assert_eq!(*told_score.locked(), new_score);
+    assert_eq!(*told_ping.locked(), Some(new_ping));
     Ok(())
 }

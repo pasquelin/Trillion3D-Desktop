@@ -11,7 +11,9 @@
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::{SignalOutcome, SignalRoute, lock};
+use t3dd_base::sync::MutexThroughPoison;
+
+use super::{SignalOutcome, SignalRoute};
 
 /// Fixed (format): what the journal says the host listens to.
 pub(super) const LISTENED: &str = "Ctrl+C, Ctrl+Break and the close of the console";
@@ -40,13 +42,13 @@ pub(super) fn listen(route: Arc<SignalRoute>) -> io::Result<Listener> {
         })
         .clone()
         .map_err(io::Error::other)?;
-    lock(&ROUTES).push(Arc::clone(&route));
+    ROUTES.locked().push(Arc::clone(&route));
     Ok(Listener(route))
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        lock(&ROUTES).retain(|route| !Arc::ptr_eq(route, &self.0));
+        ROUTES.locked().retain(|route| !Arc::ptr_eq(route, &self.0));
     }
 }
 
@@ -55,7 +57,7 @@ impl Drop for Listener {
 /// end, and the first whose delay passes ends the process. When no host listens, the system's
 /// default: the process ends.
 fn on_console_event() {
-    let routes = lock(&ROUTES).clone();
+    let routes = ROUTES.locked().clone();
     if routes.is_empty() {
         std::process::exit(CONSOLE_INTERRUPT_EXIT);
     }

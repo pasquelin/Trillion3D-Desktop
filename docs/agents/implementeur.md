@@ -76,7 +76,7 @@ uns sur le code en cours des autres.
   « Dans l'éditeur » du design), dont chaque action est une commande.
 - Si le lot le prévoit : l'exemple dans `examples/`.
 - La page de documentation d'utilisation de ce que le lot livre, en anglais, dans
-  `docs/manual/`. Les références des commandes et des réglages sont générées depuis les
+  `docs/help/`. Les références des commandes et des réglages sont générées depuis les
   registres : tu n'écris que le mode d'emploi.
 
 ## Comment coder

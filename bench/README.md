@@ -66,7 +66,7 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   workspace depuis le lot `core-LT2`, que les étapes du workspace contrôlent) : aucune étape
   par défaut de `tools/check.sh` ne les voit. L'étape nommée `tools/check.sh bench` les
   contrôle (format, lints déclarés et appliqués, tests, licences) ; depuis `core-LT2`, elle
-  appelle un outil écrit en Rust, la commande `dev.bench.check` depuis `core-LT3` (`docs/manual/workspace-tools.md`,
+  appelle un outil écrit en Rust, la commande `dev.bench.check` depuis `core-LT3` (`docs/help/en/tools/workspace-tools.md`,
   « Check the benches »), qui a remplacé la fonction bash d'avant. Un membre d'un workspace
   de `bench/` (les 17 feuilles de `prep-commandes-compilation/leaves`) est contrôlé avec son
   workspace, pas une seconde fois seul. L'étape ne tourne jamais en CI : seule la machine

@@ -12,10 +12,11 @@
 //!   by `present` and shows the test pattern on it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use p2_image_d_essai::{PATTERN_ACCOUNT, TestPatternSettings};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, Nanos};
 use t3dd_command::{
@@ -135,7 +136,7 @@ impl ModuleDefinition for Driver {
             opener: context.opener().clone(),
             commands: context.shared_commands(),
             source,
-            script: *SCRIPT.lock().unwrap_or_else(PoisonError::into_inner),
+            script: *SCRIPT.locked(),
             at: 0,
             counting: None,
             waiting: Vec::new(),
@@ -311,13 +312,11 @@ impl RunningModule for Driving {
         self.read_answers();
         let ended = self.play(ctx.world);
         let late = STARTED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .is_some_and(|started| started.elapsed() > PATIENCE);
         if ended || late {
             self.seen.timed_out = !ended;
-            *SEEN.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(core::mem::take(&mut self.seen));
+            *SEEN.locked() = Some(core::mem::take(&mut self.seen));
             self.done = true;
             self.post("engine.stop", "{}");
         } else {
@@ -405,11 +404,11 @@ fn run(
     more: &[&str],
     script: &'static [Step],
 ) -> Seen {
-    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let _alone = ONE_AT_A_TIME.locked();
     let folder = Folder::new();
-    *SCRIPT.lock().unwrap_or_else(PoisonError::into_inner) = script;
-    *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    *STARTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    *SCRIPT.locked() = script;
+    *SEEN.locked() = None;
+    *STARTED.locked() = Some(Instant::now());
     let mut engine = EngineBuilder::new(HostKind::Game, profile)
         .arguments(folder.arguments(more))
         .modules(modules, DIRECTORY, MARK)
@@ -422,8 +421,7 @@ fn run(
     assert_eq!(run.cause, ExitCause::Asked);
     assert_eq!(stopped.cause, ExitCause::Asked);
     let seen = SEEN
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .unwrap_or_else(|| panic!("the module of the test saw the run"));
     assert!(

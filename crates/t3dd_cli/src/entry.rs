@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
 use std::time::Instant;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_base::{HostKind, HostProfile, exit_status};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
@@ -36,7 +37,7 @@ use t3dd_settings::SettingSetDecl;
 use t3dd_settings::file::{FACT_FLAG, FILE_FLAG, SET_FLAG};
 use t3dd_utcp::UtcpSettings;
 
-use crate::commands::{CONTEXT, HttpMaker, ToolContext, locked, tool_commands};
+use crate::commands::{CONTEXT, HttpMaker, ToolContext, tool_commands};
 use crate::hosts::{LaunchedHost, announced_hosts_where, choose_host, launch_host, unreadable};
 use crate::http::HttpGate;
 use crate::local_gate::{LiveGrants, LocalGate, SharedGate};
@@ -413,7 +414,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
                 // registry is never on it.
                 crate::step_waker::process_wakers().stop_and_join();
                 drop(served);
-                *locked(&telling.0) = Some(outcome);
+                *telling.0.locked() = Some(outcome);
                 telling.1.notify_all();
                 Ok(())
             }));
@@ -422,12 +423,11 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             // `cli.call_timeout_ms`; past it, the stop of the host says the status.
             let wait = CONTEXT.get().map_or_else(Default::default, |context| {
                 context.stop();
-                locked(&context.cli).call_timeout()
+                context.cli.locked().call_timeout()
             });
-            let (status, _waited) = told
-                .1
-                .wait_timeout_while(locked(&told.0), wait, |status| status.is_none())
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (status, _waited) =
+                told.1
+                    .wait_timeout_while_locked(told.0.locked(), wait, |status| status.is_none());
             status.map_or(stopped, ExitCode::from)
         }
         Err(refused) => {
@@ -501,7 +501,7 @@ impl LaunchSource for DevLaunch {
                     here.display()
                 )
             })?;
-        let provider = locked(&self.provider);
+        let provider = self.provider.locked();
         Ok(LaunchDescription {
             program: self.cargo.clone().into(),
             folder: folder.to_path_buf(),
@@ -514,14 +514,14 @@ impl LaunchSource for DevLaunch {
     }
 
     fn call_settings(&self) -> CallSettings {
-        locked(&self.provider).call_settings()
+        self.provider.locked().call_settings()
     }
 }
 
 /// Copies the values `values` of a set into `cell`, when they are of its type.
 fn copy_into<T: Reflect + Clone>(cell: &Mutex<T>, values: &dyn Reflect) {
     if let Some(copy) = value_as::<T>(values) {
-        copy.clone_into(&mut locked(cell));
+        copy.clone_into(&mut cell.locked());
     }
 }
 
@@ -542,8 +542,8 @@ fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
             HttpSettings::DECL,
             Box::new(|values| {
                 copy_into(&context.http_settings, values);
-                let grants = locked(&context.http_settings).grants();
-                *locked(&context.http_grants) = grants;
+                let grants = context.http_settings.locked().grants();
+                *context.http_grants.locked() = grants;
             }),
         ),
         served.follow(
@@ -556,11 +556,11 @@ fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
                 let Some(settings) = value_as::<McpSettings>(values) else {
                     return;
                 };
-                settings.clone_into(&mut locked(&context.mcp));
+                settings.clone_into(&mut context.mcp.locked());
                 if let Some(inbox) = context.mcp_inbox.get() {
                     inbox.post(settings);
                 }
-                if let Some(running) = locked(&context.http).as_ref() {
+                if let Some(running) = context.http.locked().as_ref() {
                     running.gate().post(settings);
                 }
             }),
@@ -630,7 +630,7 @@ fn serve(served: &ServedBy, words: &[OsString], folder_words: &[String], mode: M
     };
     // The server of HTTP, if a call switched it on, stops with the tool, waiting for nothing;
     // let go once the lock is given back, as `ToolContext::stop` does.
-    let running = locked(&context.http).take();
+    let running = context.http.locked().take();
     drop(running);
     status
 }
@@ -648,7 +648,7 @@ fn identity_of(cli: &CliSettings, terminal: bool) -> ClientIdentity {
 /// Gives `host` to the commands of the tool (`utcp.get_manual` reads its catalogue), unless one
 /// they read lives already.
 fn serve_with(context: &ToolContext, host: &Arc<ToolHost>) {
-    let mut given = locked(&context.host);
+    let mut given = context.host.locked();
     if given.upgrade().is_none() {
         *given = Arc::downgrade(host);
     }
@@ -672,10 +672,10 @@ fn make_http_gate_at_enable(
     let weak = context.registry.clone();
     let make: HttpMaker = Box::new(move || {
         let registry = weak.upgrade().ok_or_else(crate::commands::stopping)?;
-        let cli = locked(&context.cli).clone();
-        let sources = locked(&context.http_settings).local_sources();
+        let cli = context.cli.locked().clone();
+        let sources = context.http_settings.locked().local_sources();
         // Read at each call: `http.grants` and `http.confirm_classes` take effect at the next one.
-        let grants: LiveGrants = Arc::new(move || launch.over(*locked(&context.http_grants)));
+        let grants: LiveGrants = Arc::new(move || launch.over(*context.http_grants.locked()));
         let local = LocalGate::open(
             Arc::clone(&registry),
             CallOrigin::Link,
@@ -710,7 +710,7 @@ fn make_http_gate_at_enable(
             no_host,
         ));
         serve_with(context, &host);
-        let mcp = locked(&context.mcp).clone();
+        let mcp = context.mcp.locked().clone();
         let blocking_threads = mcp.blocking_threads();
         let max_message_bytes = AtomicU64::new(mcp.max_message_bytes());
         let server = McpServer::new(Box::new(SharedGate(Arc::clone(&host))), mcp);
@@ -738,7 +738,7 @@ fn serve_server(
     http: bool,
     json: bool,
 ) -> u8 {
-    let cli = locked(&context.cli).clone();
+    let cli = context.cli.locked().clone();
     let output = Output::of(&cli, json);
     // Known first: a stop that comes while the server starts ends it all the same.
     let (stopped, stop) = std::sync::mpsc::channel::<()>();
@@ -1093,7 +1093,7 @@ fn confirmation_advice(route: Route, envelope: &[u8], attached: Option<u32>) -> 
 
 /// One call of the terminal.
 fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolContext) -> u8 {
-    let cli = locked(&context.cli).clone();
+    let cli = context.cli.locked().clone();
     // The source of a person, of the origin of the program: the registry judges each call by it,
     // `destroy` and `external` under confirmation, which the person answers here.
     let gate = match person_gate(served) {
@@ -1477,8 +1477,8 @@ fn serve_mcp(
     asked: Option<&str>,
     launch: Option<(String, Vec<OsString>)>,
 ) -> u8 {
-    let cli = locked(&context.cli).clone();
-    let settings = locked(&context.mcp).clone();
+    let cli = context.cli.locked().clone();
+    let settings = context.mcp.locked().clone();
     let identity = identity_of(&cli, false);
     let mut launched: Option<HeldHost> = None;
     let (remote, no_host) = match launch {
@@ -1595,6 +1595,7 @@ fn serve_mcp(
 mod tests {
     use std::time::Duration;
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::Outcome;
     use t3dd_base::{TickIndex, TrackId};
     use t3dd_command::InvocationId;
@@ -1806,10 +1807,10 @@ mod tests {
     fn a_new_copy_of_a_set_replaces_the_running_one() {
         let cell = Mutex::new(McpSettings::default());
         copy_into(&cell, &HttpSettings::default());
-        assert_eq!(*locked(&cell), McpSettings::default());
+        assert_eq!(*cell.locked(), McpSettings::default());
         let all = McpSettings::default().with_exposure(t3dd_mcp::Exposure::All);
         copy_into(&cell, &all);
-        assert_eq!(*locked(&cell), all);
+        assert_eq!(*cell.locked(), all);
     }
 
     /// The words that choose the private folder are kept, inline or not, in their order; the
@@ -1926,7 +1927,9 @@ mod tests {
         }
         fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
             if call.name == FOLLOW.2 {
-                locked(&self.seen).push(self.registry.subscribers(self.topic));
+                self.seen
+                    .locked()
+                    .push(self.registry.subscribers(self.topic));
             }
             self.gate.call(call)
         }
@@ -2006,7 +2009,7 @@ mod tests {
         let (subscribed, line, status) = status;
         assert!(subscribed, "the topic is never followed");
         // Followed from the first read on: an event between a read and the subscription is kept.
-        let followers = locked(&followers_at_each_read).clone();
+        let followers = followers_at_each_read.locked().clone();
         assert!(
             !followers.is_empty() && followers.iter().all(|&count| count > 0),
             "{followers:?}"

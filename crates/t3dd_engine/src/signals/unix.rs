@@ -10,11 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
+use t3dd_base::sync::MutexThroughPoison;
+
 use signal_hook::SigId;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::{Handle, Signals};
 
-use super::{SignalOutcome, SignalRoute, lock};
+use super::{SignalOutcome, SignalRoute};
 
 /// The stop signals the engine always listens to, even ignored by the launcher, so that a
 /// supervisor stops the engine in order (`docs/design/core.md` amendment 53 point 4).
@@ -109,7 +111,7 @@ pub(super) fn listened() -> Vec<i32> {
 
 /// A host listens: counted, and the system's default put down.
 fn host_listens(process: &ProcessSignals) {
-    let mut hosts = lock(&LISTENING_HOSTS);
+    let mut hosts = LISTENING_HOSTS.locked();
     *hosts = hosts.saturating_add(1);
     if let Some(no_host) = &process.no_host {
         no_host.store(false, Ordering::SeqCst);
@@ -118,7 +120,7 @@ fn host_listens(process: &ProcessSignals) {
 
 /// A host no longer listens: counted out, and the system's default given back once none does.
 fn host_leaves() {
-    let mut hosts = lock(&LISTENING_HOSTS);
+    let mut hosts = LISTENING_HOSTS.locked();
     *hosts = hosts.saturating_sub(1);
     if *hosts == 0
         && let Some(no_host) = PROCESS.get().and_then(|process| process.no_host.as_ref())

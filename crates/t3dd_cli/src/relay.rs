@@ -31,8 +31,9 @@ use t3dd_mcp::{HostCall, McpHost, McpSettings};
 use t3dd_settings::SettingSetDecl;
 use t3dd_utcp::{UtcpSettings, refusal_of};
 
+use t3dd_base::sync::MutexThroughPoison;
+
 use crate::codes::HOST_UNREACHABLE;
-use crate::commands::locked;
 use crate::local_gate::LiveGrants;
 use crate::remote::RemoteHost;
 use crate::settings::{CliSettings, HttpSettings};
@@ -455,7 +456,7 @@ impl ToolHost {
             self.local.generation(),
             self.remote.as_ref().map_or(0, RemoteHost::generation),
         );
-        if let Some(today) = locked(&self.merged).as_ref()
+        if let Some(today) = self.merged.locked().as_ref()
             && !today.to_read_again(generations, self.catalog_retry, again)
         {
             return Arc::clone(today);
@@ -480,7 +481,7 @@ impl ToolHost {
             },
         };
         let made = Arc::new(made);
-        *locked(&self.merged) = Some(Arc::clone(&made));
+        *self.merged.locked() = Some(Arc::clone(&made));
         made
     }
 
@@ -912,7 +913,7 @@ mod tests {
             &CliSettings::default(),
             None,
         );
-        *locked(&host.merged) = Some(Arc::new(merge(
+        *host.merged.locked() = Some(Arc::new(merge(
             LOCAL.as_bytes().to_vec(),
             Some(HOST.as_bytes()),
             (1, 0),

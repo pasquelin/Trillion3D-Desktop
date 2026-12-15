@@ -14,8 +14,10 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::Poll;
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
@@ -148,18 +150,6 @@ impl Drop for InService {
     }
 }
 
-impl Adapter {
-    /// Our server.
-    fn lock(&self) -> MutexGuard<'_, McpServer> {
-        lock(&self.server)
-    }
-}
-
-/// Our server; a poisoned lock is taken as it is (a panic of another call left it whole).
-fn lock(server: &Mutex<McpServer>) -> MutexGuard<'_, McpServer> {
-    server.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// The error of a call whose thread failed.
 fn lost() -> ErrorData {
     error_of(call_failed())
@@ -179,7 +169,7 @@ async fn refreshed(server: &Arc<Mutex<McpServer>>, reading: &Arc<Reading>) -> Re
     // The turn goes with the reading itself, whatever becomes of the request that waits for it.
     let turn = Arc::clone(reading).lock_owned().await;
     let (host, to_read, settings) = {
-        let server = lock(server);
+        let server = server.locked();
         let Some(to_read) = server.to_read() else {
             return Ok(());
         };
@@ -188,7 +178,7 @@ async fn refreshed(server: &Arc<Mutex<McpServer>>, reading: &Arc<Reading>) -> Re
     let server = Arc::clone(server);
     tokio::task::spawn_blocking(move || {
         let fetched = fetch(host.as_ref(), to_read, &settings);
-        let installed = lock(&server).install(fetched);
+        let installed = server.locked().install(fetched);
         drop(turn);
         installed
     })
@@ -253,7 +243,7 @@ async fn given(giving: Option<JoinHandle<()>>) {
 async fn cancel_request(server: &Mutex<McpServer>, serving: &Arc<Serving>, id: &Value) {
     let _serving = serving.enter();
     let (job, host, due) = {
-        let mut server = lock(server);
+        let mut server = server.locked();
         (server.cancel(id), server.host(), server.due_gives())
     };
     // Given back first, before the cancellation of a job is waited for.
@@ -279,7 +269,7 @@ async fn serve_ours(
 ) {
     // A read its client cancels while it waits for its place leaves the line.
     let place = places.take_unless(|| call.is_cancelled()).await;
-    let host = lock(&server).host();
+    let host = server.locked().host();
     let ending = Arc::clone(&server);
     // Ended on the thread of blocking that called the host: what an opening took in the engine
     // is kept, or given back, even when the connection is gone and this task with it.
@@ -288,7 +278,7 @@ async fn serve_ours(
         let mut out = Vec::new();
         // A read of events launches no job: nothing to cancel.
         let due = {
-            let mut server = lock(&ending);
+            let mut server = ending.locked();
             let _no_job = ended(&mut server, &call, answered, &mut out);
             server.due_gives()
         };
@@ -305,7 +295,7 @@ async fn serve_ours(
         }
     }
     // A subscription opened, or a resource read, changes what is watched.
-    let mut server = lock(&server);
+    let mut server = server.locked();
     if let Some(number) = call.opened() {
         server.answered(number);
     }
@@ -356,7 +346,7 @@ impl Drop for ServiceEnd {
         // what a call still out takes is given back by the thread that made it. At the own end
         // of the service, nothing is held any more.
         let due = {
-            let mut server = lock(&self.server);
+            let mut server = self.server.locked();
             server.cancel_every_call();
             server.close_subscriptions(&mut Vec::new());
             server.due_gives()
@@ -403,7 +393,7 @@ async fn watch_events(
     let mut out = Vec::new();
     loop {
         let read = {
-            let mut server = lock(&server);
+            let mut server = server.locked();
             server.take_notices(&mut out);
             if stop.load(Ordering::Acquire) {
                 None
@@ -421,7 +411,7 @@ async fn watch_events(
             kick.woken.notified().await;
             continue;
         };
-        let host = lock(&server).host();
+        let host = server.locked().host();
         let paced = Arc::clone(&kick);
         let settling = Arc::clone(&server);
         let mut watching = tokio::task::spawn_blocking(move || {
@@ -431,7 +421,7 @@ async fn watch_events(
             // with its connection; given back at once when nothing follows its topic any more.
             if read.took() {
                 let due = {
-                    let mut server = lock(&settling);
+                    let mut server = settling.locked();
                     server.settle(&mut read);
                     server.due_gives()
                 };
@@ -443,13 +433,13 @@ async fn watch_events(
             if let Some(watched) = first_of(&mut watching, kick.woken.notified()).await {
                 break watched;
             }
-            lock(&server).take_notices(&mut out);
+            server.locked().take_notices(&mut out);
             if !tell(&lines, &mut out).await {
                 return;
             }
         };
         let stale = {
-            let mut server = lock(&server);
+            let mut server = server.locked();
             match &mut watched {
                 Ok((read, answered)) => server.watched(read, answered.as_ref(), &mut out),
                 Err(_) => server.watch_lost(),
@@ -526,7 +516,7 @@ impl ServerHandler for Adapter {
         // A copy of the settings the host posted, applied first (amendment 33 point 12 (e)): the
         // freshness the discovery says is `mcp.list_ttl_ms`, as on the plan B.
         let ttl_ms = {
-            let mut server = self.lock();
+            let mut server = self.server.locked();
             server.take_posted();
             server.settings().list_ttl_ms()
         };
@@ -554,7 +544,7 @@ impl ServerHandler for Adapter {
         // One look under the lock: the freshness of the catalogue, what changed that the
         // connection did not learn yet, and the call prepared.
         let (stale, mut changed, prepared, host) = {
-            let mut server = self.lock();
+            let mut server = self.server.locked();
             // A copy of the settings the host posted since the last request, applied first.
             server.take_posted();
             let stale = !server.fresh();
@@ -568,7 +558,7 @@ impl ServerHandler for Adapter {
         // A catalogue the host gives unreadable does not stop a call.
         if stale {
             let _unreadable = refreshed(&self.server, &self.reading).await;
-            let mut server = self.lock();
+            let mut server = self.server.locked();
             let newer = server.take_unlearned();
             changed.tools |= newer.tools;
             changed.resources |= newer.resources;
@@ -620,7 +610,7 @@ impl ServerHandler for Adapter {
         })
         .await
         .map_err(|_| lost())?;
-        let completion = self.lock().complete(&call, answered);
+        let completion = self.server.locked().complete(&call, answered);
         match completion {
             Completion::Answer(outcome) => response_of(outcome.map_err(error_of)?, &context).await,
             // `rmcp` sends nothing for a request its client cancelled.
@@ -786,7 +776,7 @@ struct BeforeOpening {
 
 impl BeforeOpening {
     fn ids(&self) -> MutexGuard<'_, Vec<Value>> {
-        self.ids.lock().unwrap_or_else(PoisonError::into_inner)
+        self.ids.locked()
     }
 
     /// One more request handed, not yet answered.
@@ -1097,7 +1087,7 @@ pub async fn serve_rmcp(
                     if let Some((id, params)) = request_of(&message) {
                         // One look under the lock when the catalogue is fresh.
                         let served_now = {
-                            let mut server = lock(&server);
+                            let mut server = server.locked();
                             // A copy of the settings the host posted, applied first.
                             server.take_posted();
                             let fresh = server.fresh();
@@ -1109,7 +1099,7 @@ pub async fn serve_rmcp(
                         };
                         if !served_now {
                             let refreshed = refreshed(&server, &reading).await;
-                            let mut server = lock(&server);
+                            let mut server = server.locked();
                             let changed = refreshed.map(|()| server.take_unlearned());
                             tools_list(&server, &id, &params, changed, &mut answered);
                         }
@@ -1123,7 +1113,7 @@ pub async fn serve_rmcp(
                     served_here = true;
                     if let Ok(request) = serde_json::from_slice::<Value>(&message) {
                         let stale = {
-                            let mut server = lock(&server);
+                            let mut server = server.locked();
                             // A copy of the settings the host posted, applied first.
                             server.take_posted();
                             !server.fresh()
@@ -1134,7 +1124,7 @@ pub async fn serve_rmcp(
                             Ok(())
                         };
                         let (work, opens, giving) = {
-                            let mut server = lock(&server);
+                            let mut server = server.locked();
                             let changed = refreshed.map(|()| server.take_unlearned());
                             let work = resources(
                                 &mut server,
@@ -1260,7 +1250,7 @@ pub async fn serve_rmcp(
         // is open before the watcher starts, and only a message served here opens one or puts
         // a catalogue in place: any other message never takes the lock here.
         if served_here && watcher.is_some() {
-            let mut server = lock(&server);
+            let mut server = server.locked();
             server.handed_now();
             kick.wake(&mut server);
         }
@@ -1309,7 +1299,7 @@ pub async fn serve_rmcp(
     }
     let mut ends = Vec::new();
     let due = {
-        let mut server = lock(&server);
+        let mut server = server.locked();
         server.close_subscriptions(&mut ends);
         server.due_gives()
     };
