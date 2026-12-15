@@ -294,6 +294,22 @@ Constats de lecture, pas mesures.
 - **EX-38. Le brin lui-même.** Une courbe dont la longueur se conserve quand elle se plie, une largeur qui s'effile, des normales qui donnent un brin rond avec peu de sommets, puis fondues vers la normale de la touffe avec la distance (anti-scintillement), des touffes qui partagent orientation et hauteur, une base plus sombre. Source : AMD GPUOpen (vérifié) ; présentation de 2021 (rapportée par l'audit).
 - **EX-39. Rien n'est recalculé quand rien ne change.** Caméra, vent, pousseurs et terrain immobiles : la liste des brins visibles et leurs ombres ne se recalculent pas (D16). Précise EX-3 pour l'herbe générée sur GPU. Source : règle D16 ; inférence.
 - **EX-40. Chemin portable d'abord, chemins matériels ensuite.** Le chemin de base (calcul, liste compacte, dessin indirect) fonctionne sur tout matériel ciblé ; les mesh shaders (Metal, Vulkan, Direct3D 12) et les nœuds de maillage des graphes de travail (expérimentaux, Direct3D 12) peuvent s'y ajouter là où le matériel les porte, adoptés seulement si un banc les montre plus rapides sur ce matériel (DEC-142, DEC-148). Un réglage dit lequel est actif. Ce qui est écarté pour l'export web (mesh shaders, tessellation) ne l'est pas pour le natif. Source : étude herbe ; pages d'Apple, de Khronos et d'AMD ouvertes le 2026-12-15 (Direct3D 12 non vérifié).
+- **EX-41. Cinq profils et un profil personnalisé, points de départ à fixer par banc.** Un profil est un jeu nommé de valeurs que le projet choisit par plateforme, que l'export web plafonne et que tout réglage surcharge. Cibles de cadence et de budget d'herbe proposées (jamais des mesures, à fixer par banc sur une machine de la classe cible du profil, DEC-148) : `rapide` (jeu, 120 images/s, environ 0,8 ms d'herbe) ; `jeu` (60 images/s, environ 1,5 ms, profil par défaut) ; `haut` (jeu haut de gamme, 60 images/s, environ 2,5 ms) ; `cinéma temps réel` (30 à 60 images/s, très haut de gamme, environ 6 ms) ; `cinéma image par image` (aucune limite de temps ; le temps par image est publié) ; et `personnalisé`. Quand on change de profil, tout ce qui règle l'herbe suit : densité, portée, segments, couches d'ombre, mode de lumière indirecte, qualité du vent, finesse de l'interaction, flou de mouvement, accumulation. Source : `etude-herbe.md` (parties 3 à 6) (partie 5, valeurs « points de départ » ; noms de profils proposés par l'étude).
+- **EX-42. Plafond dur de brins par image.** Un nombre maximal de brins générés par image dimensionne les listes (D4) et borne le coût quel que soit le réglage ; atteindre le plafond se voit (EX-52). Départs proposés, à fixer par banc : 150 000 (`rapide`), 300 000 (`jeu`), 600 000 (`haut`), 2 000 000 (`cinéma temps réel`), 20 000 000 (`cinéma image par image`). Source : `etude-herbe.md` (parties 3 à 6) (4, 5).
+- **EX-43. Régulateur de budget sans lecture bloquante.** Un régulateur facultatif compare le temps GPU de l'herbe, lu par des requêtes de temps de l'image précédente, au budget du profil et baisse la densité de départ en douceur (amincissement continu, pas de saut ; réaction de 2 à 3 images) ; il n'attend jamais le GPU et ne lit rien de façon bloquante (D13). Éteint par défaut. Source : `etude-herbe.md` (parties 3 à 6) (4).
+- **EX-44. Un profil change aussi l'éclairage et les ombres.** Le passage de `jeu` à `cinéma` ne change pas que la densité : ombres de brins sur toute la portée, lumière indirecte par rayons, flou de mouvement, accumulation, aucun amincissement, aucun upscaler. La transmission, l'ombre de transmission, les ombres de contact et le vent de monde restent actifs dans tous les profils. Même générateur pour le jeu et le cinéma. Mieux qu'Unreal : en lecture de cette spec, sa qualité d'herbe ne change que la densité et la distance de coupe. Source : `etude-herbe.md` (parties 3 à 6) (3.5, 5).
+- **EX-45. Espèces mêlées, réglables une à une (éditeur).** Une liste d'espèces (herbe haute, herbe courte, fleurs, trèfle, mousse, buissons bas) ; par espèce : hauteur, largeur, courbure, raideur, couleurs de racine et de pointe, variation, force de touffe, poids par couche de terrain (une espèce sur plusieurs couches), pente et altitude permises, résistance au vent, sensibilité aux pas, réponse à la coupe ; l'ordre de préséance est un réglage visible ; une palette d'espèces par biome. Mieux qu'Unreal : une variété liée à une couche, sans préséance visible (spec, section 3) ; mieux qu'Unity : un pinceau de détail par maillage ou texture, sans biome (étude herbe, 6.1). Source : étude herbe, 6.2 (1).
+- **EX-46. Peinture de densité non destructive, aperçu GPU immédiat (éditeur).** Pinceau (taille, dureté, force), effacer, lisser, remplir par règle, boîtes et volumes d'exclusion, couches annulables par différences de tuiles ; une retouche ne recalcule que la tuile touchée (D10, EX-6, EX-7). Mieux qu'Unreal : l'herbe y suit les couches peintes, avec une carte relue par le processeur (TVG-F3, TVG-F10) ; mieux qu'Unity : lots de 1 023 sans budget affiché (étude, 6.1). Source : étude herbe, 6.2 (2) ; étude de l'éditeur (T-EDI-4, T-EDI-23).
+- **EX-47. Aperçu des niveaux de détail (éditeur).** Vue colorée des bandes (brins pleins, fins, touffes, sol coloré), brins par m², carte des brins écartés (hors champ, occlusion, orientation), surdessin, couches d'ombre (dynamique, figée, contact), et une caméra virtuelle pour voir une autre distance sans bouger. Mieux qu'Unreal et Unity : leurs aperçus montrent le niveau de détail du maillage, pas ce que le tri écarte (inférence de l'étude). Source : étude herbe, 6.2 (3).
+- **EX-48. Vent visible dans la vue 3D (éditeur).** Direction, force, rafales (fréquence, durée), échelle, sources locales (tourbillon, souffle) posées dans la scène, flèches du champ de vent dessinées dans la vue, bouton « figer le vent » ; c'est le vent du monde (EX-14, EX-37). Mieux qu'Unreal : sa source de vent n'agit que sur un format d'arbres (TVG-F7) et rien ne le montre dans la vue. Source : étude herbe, 6.2 (4).
+- **EX-49. Profil par plateforme, avec avant/après (éditeur).** Un sélecteur de profil par plateforme et une comparaison de deux profils côte à côte (curseur de séparation) avec le coût de chacun, et un résumé « ce que ce profil change ». Mieux qu'Unreal et Unity : aucun des deux ne propose un profil jeu ou cinéma d'un clic ni ne montre le coût de chacun. Source : étude herbe, 6.2 (5).
+- **EX-50. Panneau de coût en direct, par étage, avec barre de budget (éditeur).** Temps GPU par étage (tri, semis, compaction, dessin, ombres, éclairage), brins générés, gardés et dessinés par niveau, appels de dessin, mémoire, pages d'ombre invalidées, barre verte, orange, rouge face au budget du profil, historique de quelques secondes, export JSON ; placé à côté de l'endroit où l'on peint. Mieux qu'Unreal et Unity : aucun n'affiche le coût de l'herbe à côté du pinceau (étude, 6.1). Source : étude herbe, 6.2 (6) ; critère C-8.
+- **EX-51. Témoin du régulateur (éditeur).** L'interrupteur « tenir le budget » montre quand il agit (densité réduite en cours). Mieux qu'Unreal et Unity : la qualité y est un réglage fixe, sans budget qui s'applique. Source : étude herbe, 6.2 (7).
+- **EX-52. Avertissement de plafond (éditeur).** Quand le plafond de brins (EX-42) est atteint, l'éditeur l'indique et dit ce qui est écarté. Source : étude herbe, 6.2 (7).
+- **EX-53. Pousseur d'essai (éditeur).** Un pousseur que l'on promène dans la vue pour voir le couchage, le relevé (en secondes), la coupe et la repousse, avec son coût. Mieux qu'Unreal : l'interaction n'y a pas été lue (TVG-F20) ; mieux qu'Unity : à vérifier [à vérifier]. Source : étude herbe, 6.2 (8).
+- **EX-54. Simulation d'un GPU plus modeste (éditeur).** Une bascule fait voir le chemin réduit (GPU intégré, console portable) sans posséder le matériel, avec le même code que sur la cible (DEC-148). Mieux qu'Unreal et Unity : leurs prévisualisations de plateforme changent le rendu général, pas un budget d'herbe (inférence). Source : étude herbe, 6.2 (9).
+- **EX-55. Image de référence cinéma (éditeur).** Un bouton rend l'image par accumulation d'images avec flou de mouvement ; elle sert aussi aux bancs de qualité (C-11). Source : étude herbe, 6.2 (10).
+- **EX-56. Composants, pilotable, fidèle, à jour.** Tous les panneaux d'herbe n'emploient que les composants communs de l'interface (DEC-265) ; chaque action est une commande du terminal, de MCP et d'UTCP (règle 9) ; l'aperçu de l'éditeur est le chemin du jeu, pas une approximation ; chaque nouveau réglage du moteur apparaît dans l'éditeur par son schéma, et un essai le garde (règle 10). Source : étude herbe, 6.2 (11) et « comment faire mieux ».
 
 ### Questions
 
@@ -316,6 +332,15 @@ Constats de lecture, pas mesures.
 - **Q-17. (herbe, 2026-12-15)** Quelle part des brins l'occlusion écarte-t-elle réellement dans un monde ouvert, et le tri par brin coûte-t-il moins que ce qu'il économise sur un matériel intégré ?
 - **Q-18. (herbe, 2026-12-15)** Quel plafond de brins par vue et par niveau de rendu, et quelles portées et densités par préréglage (la démo étudiée : de 100 m et 9 brins par m² à 220 m et 30) ? Les réglages et préréglages sont repris dans une seconde passe.
 
+### Bancs proposés pour l'herbe
+
+Un seul banc à la fois sur la machine, en plein écran, machine, commande et commit publiés, trois régimes (caméra fixe, en marche environ 2 m/s, très vite environ 30 m/s avec rotation brusque), dix tours chacun, jamais pendant qu'Unreal tourne (DEC-068). Les noms sont des propositions de l'étude. Source : `etude-herbe.md`, partie 7.
+
+- **Mire dédiée « herbe »** : prairie à graine fixée, nombre de brins connu, trois zones (proche, moyenne, lointaine), champ de contre-jour, zone à pousseur, vent réglable.
+- **B-herbe-1** compute et dessin indirect : temps par étage, brins gardés, trois régimes, avec et sans occlusion. **B-herbe-2** mesh shaders face à B-herbe-1, là où le matériel les porte. **B-herbe-3** semis emboîté contre niveau par tuile : stabilité d'image à image, coût. **B-herbe-4** élargissement sous le pixel sous anticrénelage temporel et upscaler. **B-herbe-5** ombres : deux couches contre ombre complète, coût et invalidations quand le vent bouge. **B-herbe-6** transmission : coût et gain de réalisme. **B-herbe-7** interaction à 30 et 120 images/s, relevé identique en secondes. **B-herbe-8** petits triangles sur GPU à tuiles (1, 2, 4 pixels). **B-herbe-9** scène immobile : coût proche de zéro (EX-39). **B-herbe-10** cinéma : temps par image et convergence.
+- **cmp-herbe** (B-herbe-11) : la même scène (même terrain, même couche, même densité visuelle) face à Unreal 5.8 dans trois configurations (herbe de paysage par défaut, génération procédurale sur GPU, et, à part, le feuillage de Nanite pour les arbres seulement), dans les trois régimes, en plein écran. Plancher : strictement plus d'images par seconde, en moyenne et sur le 1 % le plus lent (C-10) ; cible : le double ; lu avec l'écart à la référence et la stabilité (C-11). Aucun chiffre publié n'est utilisable comme cible dure : les chiffres à battre se mesurent d'abord sur Unreal, sur la même machine.
+- Mesures de chaque banc : temps GPU par étage (requêtes de temps), temps d'image moyen et 1 % le plus lent, brins générés, gardés et dessinés, taux de rejet de chaque test, surdessin, mémoire, écart d'image à image, écart à une image accumulée de 64 images ou plus.
+
 ## 15. Limites de cette spec
 
 - Lancer Unreal n'a pas été employé : tout vient de la lecture. Aucun constat d'observation.
@@ -323,7 +348,7 @@ Constats de lecture, pas mesures.
 - **Non lu.** Les shaders de matière du terrain et le mélange de couches ; la matière physique rendue sur GPU ; les splines de terrain ; l'éclairage précalculé du terrain ; l'eau (rivières, lacs, océan) ; les éléments PCG au-delà de leurs en-têtes ; le placement de feuillage par volumes ; les greffons expérimentaux (terrain à maillage, mode d'édition de maillage, hauteur virtuelle en maillage, végétation procédurale) lus seulement dans leur description et leurs en-têtes principaux.
 - **Dépend d'autres specs.** Culling d'instances, ombres virtuelles, textures virtuelles, géométrie virtualisée, monde, physique.
 - **Constat croisé avec l'étude de Trillion3D.** Cette lecture établit que plusieurs éléments que l'étude de Trillion3D classe « d'origine à établir » viennent d'Unreal : les bandes de garde de l'herbe (1,3 et 1,4), les valeurs par défaut du feuillage (densité 100, pente 0–45 degrés, poids minimal 0,5, échelle de collision 0,9, dix tirs de moyenne), la tuile de 100 m et la graine 42 du placement procédural, le fondu dithéré. À corriger dans l'étude à sa remise à jour (T3D-11).
-- **Herbe, matière ajoutée le 2026-12-15.** EX-27 à EX-40, TVG-F19 et TVG-F20, les compléments de Q-6, Q-7, Q-8, Q-15 et les questions Q-16 à Q-18 ne viennent pas d'une lecture d'Unreal en plus : ils viennent de l'étude herbe (sources en ligne, vérifiées ou non, voir ses limites) et de l'audit d'une démo, lue sans être exécutée, dont aucune valeur n'a été mesurée. TVG-F19 et TVG-F20 portent `[à vérifier]` : l'occlusion des composants d'herbe et l'interaction d'Unreal n'ont pas été relues pour cette mise à jour. La section 16 n'est pas complétée pour les réglages d'herbe (densité, portée, préréglages, interaction) : seconde passe prévue.
+- **Herbe, matière ajoutée le 2026-12-15.** EX-27 à EX-40, TVG-F19 et TVG-F20, les compléments de Q-6, Q-7, Q-8, Q-15 et les questions Q-16 à Q-18 ne viennent pas d'une lecture d'Unreal en plus : ils viennent de l'étude herbe (sources en ligne, vérifiées ou non, voir ses limites) et de l'audit d'une démo, lue sans être exécutée, dont aucune valeur n'a été mesurée. TVG-F19 et TVG-F20 portent `[à vérifier]` : l'occlusion des composants d'herbe et l'interaction d'Unreal n'ont pas été relues pour cette mise à jour. La section 16 n'est pas complétée pour les réglages d'herbe (densité, portée, préréglages, interaction) : seconde passe prévue. Seconde passe du même jour (étude herbe écrite) : EX-41 à EX-56, les bancs proposés et la section 16.1 ; les valeurs de profils sont des points de départ à fixer par banc, jamais des mesures ; les noms de réglages et le module « sward » sont des propositions.
 
 ## 16. Actions et états pilotables
 
@@ -360,3 +385,66 @@ Règle : `docs/regles/09-tout-pilotable.md`.
 | Événements « terrain modifié », « cellule chargée » | événement | code | non | |
 
 Valeurs figées dans le code d'Unreal qui gênent : taille de tuile de culling du terrain (4×4 mailles), nombre de lots par niveau de détail, 16 bits de hauteur, quatre couches par texture, branchement de l'arbre de feuillage (réglable en console mais pas par type), taille de tuile de simulation (réglable sur l'asset mais pas par volume), maximum de 32 couches d'édition.
+
+### 16.1 Herbe : actions, états et réglages à rendre pilotables (exigences de spec, seconde passe du 2026-12-15)
+
+Ce ne sont pas des constats d'Unreal : ce sont les actions, les états et les réglages que l'herbe du moteur natif devra offrir (règles 3, 4 et 9), tirés de `etude-herbe.md` (parties 5 et 6). Tout se joue depuis un terminal, par MCP et par UTCP ; les panneaux de l'éditeur ne sont qu'une façon de les appeler. Les noms de réglages (préfixe `sward.`, module « sward ») sont des **propositions** de l'étude : le design les fixera. Valeurs : points de départ à fixer par banc (profil `jeu`), non des mesures.
+
+**Actions (commandes).**
+
+| Action | Canal exigé | Remarque |
+|---|---|---|
+| Choisir un profil (par plateforme), en charger un, le surcharger | terminal, MCP, UTCP, éditeur | EX-41 ; le changement est annulable |
+| Comparer deux profils (avant/après) et lire le coût de chacun | terminal, MCP, UTCP, éditeur | EX-49 |
+| Peindre, effacer, lisser, remplir la densité d'une espèce ; poser ou retirer une boîte d'exclusion | terminal, MCP, UTCP, éditeur | EX-46 ; annulable par tuile |
+| Ajouter, retirer, ordonner, régler une espèce ; charger une palette de biome | terminal, MCP, UTCP, éditeur | EX-45 |
+| Régler le vent (direction, force, rafales, échelle), poser ou retirer une source locale, figer le vent | terminal, MCP, UTCP, éditeur | EX-37, EX-48 |
+| Poser, déplacer et retirer un pousseur d'essai ; couper l'herbe d'une zone ; lancer la repousse | terminal, MCP, UTCP, éditeur | EX-53 |
+| Forcer un chemin de dessin (automatique, indirect, maillage, graphes de travail, réduit) ; refus motivé si le matériel ne le porte pas | terminal, MCP, UTCP | EX-40 |
+| Simuler un GPU plus modeste | terminal, MCP, UTCP, éditeur | EX-54 |
+| Choisir une vue de diagnostic (niveaux, densité, brins écartés, nombre de brins, surdessin, couche d'ombre) ; déplacer la caméra virtuelle | terminal, MCP, UTCP, éditeur | EX-47 |
+| Lire le coût par étage ; exporter la mesure en JSON | terminal, MCP, UTCP, éditeur | EX-50 ; le même export que les bancs |
+| Rendre l'image de référence cinéma | terminal, MCP, UTCP, éditeur | EX-55 |
+| Lancer la mire d'herbe et les bancs d'herbe | terminal, MCP, UTCP | un seul banc à la fois |
+
+**États lisibles.** Profil actif et valeurs effectives (profil plus surcharges, avec l'origine de chaque valeur) ; chemin de dessin actif et raison d'un repli ; temps GPU de chaque étage et total d'herbe face au budget ; brins générés, gardés, dessinés, par niveau ; taux de rejet de chaque test (champ, distance, orientation, occlusion, amincissement) ; appels de dessin ; mémoire des listes ; pages d'ombre invalidées par image ; état du régulateur (agit ou non, densité courante) ; plafond de brins atteint ou non ; direction et force effectives du vent en un point ; état et relevé de la déformation d'un point ; module éteint, module choisi mais au repos (aucun étage lancé).
+
+**Réglages** (nom proposé, unité, défaut, bornes ; les cinq profils en donnent des valeurs de départ à fixer par banc).
+
+| Réglage proposé | Unité | Défaut | Bornes | Effet |
+|---|---|---|---|---|
+| module d'herbe actif | bool | oui si le module est choisi | | éteint : aucun étage, coût nul (DEC-101) |
+| profil | choix | `jeu` | les six profils | charge un jeu de valeurs |
+| chemin de dessin | choix | automatique | automatique, indirect, maillage, graphes de travail, réduit | `auto` lit le matériel |
+| densité au plus près | brins/m² | 80 | 1 à 5 000 | densité de départ |
+| rayon de densité pleine | m | 12 | 1 à 100 | |
+| portée des brins | m | 100 | 10 à 1 000 | au-delà, la couleur du sol |
+| largeur du fondu vers le sol | m | 20 | 0 à 200 | |
+| segments au plus près / au loin | entier | 5 / 1 | 1 à 16 | |
+| force de touffe | ratio | 0,3 | 0 à 1 | |
+| niveaux de détail | entier | 3 | 1 à 6 | niveaux emboîtés |
+| bruit de bascule | ratio | 0,15 | 0 à 0,5 | stable par brin |
+| plancher sous le pixel | bool | oui | | brin élargi et gardé avec une probabilité égale à sa largeur |
+| largeur minimale à l'écran | px | 1,0 | 0,25 à 2 | |
+| occlusion par la profondeur | bool | oui | | |
+| écart d'orientation | ratio | 0,1 | 0 à 1 | écarte un brin vu par la tranche |
+| marge de tri au bord de l'écran | ratio | 0,05 | 0 à 0,3 | |
+| plafond de brins par image | entier | 300 000 | 10 000 à 100 000 000 | EX-42 |
+| budget d'herbe | ms | 1,5 | 0 à 100 (0 : aucun) | EX-41, EX-43 |
+| régulateur de budget | bool | non | | EX-43 |
+| force de la transmission | ratio | 0,5 | 0 à 1 | contre-jour |
+| ombre de transmission | bool | oui | | |
+| assombrissement à la racine | ratio | 0,35 | 0 à 1 | réduit quand les ombres de contact existent |
+| couleur du sol à la racine | ratio | 0,6 | 0 à 1 | |
+| distance où la normale rejoint celle de la touffe | m | 30 | 5 à 200 | |
+| mode de lumière indirecte | choix | sol | aucune, sol, rayons sur courbes | |
+| ombre dynamique / ombre figée | m | 10 / 30 | 0 à la portée | couches d'ombre, EX-33 |
+| quantification du vent dans l'ombre | choix | puissances de 2 | aucune, puissances de 2 | évite le vacillement |
+| pages d'ombre invalidées par image | entier | 64 | 1 à 4 096 | étale l'invalidation |
+| lire le vent de monde ; échelle locale | bool ; ratio | oui ; 1,0 | ; 0 à 4 | EX-37 |
+| interaction active ; constante de relevé ; traces conservées | bool ; s ; bool | oui ; 1,5 ; non | ; 0,05 à 30 ; | relevé en secondes réelles (EX-34) |
+| coupe active ; temps de repousse | bool ; s | oui ; 120 | ; 0 à 3 600 | |
+| échantillons de flou de mouvement ; images accumulées | entier | 0 ; 1 | 0 à 64 ; 1 à 4 096 | cinéma |
+| vue de diagnostic | choix | aucune | niveaux, densité, écartés, nombre de brins, surdessin, couche d'ombre | EX-47 |
+
+Valeurs de départ des autres profils, à fixer par banc : densité au plus près 40 (`rapide`), 150 (`haut`), 400 (`cinéma temps réel`), 1 500 (`cinéma image par image`) ; portée 60, 150, 250, 400 m ; segments au plus près 3, 7, 9, 12 ; ombre dynamique 0, 15, 40 m et portée entière ; résolution de la déformation 0,30, 0,10, 0,05 et 0,02 m par texel. Source : `etude-herbe.md`, 5.1.
