@@ -240,12 +240,7 @@ pub(crate) fn read_value(
         .into_iter()
         .next()
         .map(|setting| setting.value)
-        .ok_or_else(|| {
-            failure(
-                codes::WRONG_TYPE,
-                format!("{target}: {}", codes::WRONG_TYPE_TEXT),
-            )
-        })
+        .ok_or_else(|| failure(codes::WRONG_TYPE, codes::wrong_type_text(target)))
 }
 
 /// Writes values as the player's file writes them: the text a command, a file and the command
@@ -365,7 +360,14 @@ pub(crate) const BUILD_TEXT: &str = "build";
 /// The words of a value that takes effect when `what` reloads, in the answers and the manual:
 /// `what` is the scene, the module, or the name of a resource, its underscores said as spaces.
 pub(crate) fn reload_effect_text(what: &str) -> String {
-    format!("reload of the {}", what.replace('_', " "))
+    const RELOAD_OF_THE: &str = "reload of the ";
+    let mut text = String::with_capacity(RELOAD_OF_THE.len() + what.len());
+    text.push_str(RELOAD_OF_THE);
+    text.extend(
+        what.chars()
+            .map(|letter| if letter == '_' { ' ' } else { letter }),
+    );
+    text
 }
 
 /// When a new value takes effect, in the words of the manual of the settings.

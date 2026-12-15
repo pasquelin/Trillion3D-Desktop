@@ -298,10 +298,7 @@ fn read_set(
             let first = errors.into_iter().next();
             Err(match first {
                 Some(error) => refused(error.code, format!("{target}: {}", error.message)),
-                None => refused(
-                    codes::WRONG_TYPE,
-                    format!("{target}: {}", codes::WRONG_TYPE_TEXT),
-                ),
+                None => refused(codes::WRONG_TYPE, codes::wrong_type_text(target)),
             })
         }
     }

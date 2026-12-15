@@ -8,7 +8,7 @@
 use t3dd_base::{ErrorCode, NameKey, TrackId};
 use t3dd_command::CommandError;
 
-use crate::address::{Address, split_address};
+use crate::address::{Address, TrackName, split_address};
 use crate::codes;
 use crate::commands::answer::{
     ValueTexts, effect_text, failure, kind_text, position_text, refusal_error, reload_text,
@@ -29,7 +29,6 @@ use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::ProfileCompiler;
 use crate::registry::profiles::{CompiledProfile, file_path, profile_sources, written_rank};
-use crate::registry::publish::PublishTarget;
 use crate::registry::types::{
     Candidate, Outweighing, Position, Provenance, ProvenanceRow, Refusal,
 };
@@ -1491,7 +1490,7 @@ pub(crate) fn fingerprint(
     let fingerprint = registry.simulation_fingerprint(track).ok_or_else(|| {
         refusal_error(
             registry,
-            &target_text(Some(PublishTarget::Track(track))),
+            &Address::Track(TrackName::Id(track)).to_string(),
             &Refusal::UnknownTrack,
         )
     })?;

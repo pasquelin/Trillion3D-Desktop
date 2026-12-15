@@ -142,9 +142,11 @@ pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = t3dd_base::joined_text!(
     " = false); the player file is the only settings file"
 );
 
-/// What a refusal [`WRONG_TYPE`] says after the name of its setting, wherever a value of
+/// What a refusal [`WRONG_TYPE`] says of `target`, the name of its setting, wherever a value of
 /// another kind is refused: a command, an argument of the command line.
-pub(crate) const WRONG_TYPE_TEXT: &str = "a value it does not hold";
+pub(crate) fn wrong_type_text(target: &str) -> String {
+    format!("{target}: a value it does not hold")
+}
 
 /// The hint of [`OUT_OF_RANGE`] when a module refuses settings whose values give it no size:
 /// only a host that gives values the registry did not check reaches it, and each of the

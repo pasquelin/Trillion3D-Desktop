@@ -614,7 +614,7 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
 
 /// Says on `errors` that the call does not end well, `error: <message>`: the one form of every
 /// such line. Nothing more can be done if the error stream itself is closed.
-fn say_error(errors: &mut dyn Write, message: std::fmt::Arguments<'_>) {
+fn say_error(errors: &mut dyn Write, message: impl std::fmt::Display) {
     let _written = writeln!(errors, "error: {message}").is_ok();
 }
 
@@ -625,7 +625,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
     let entry = match entry(arguments) {
         Ok(entry) => entry,
         Err(message) => {
-            say_error(&mut *errors, format_args!("{message}"));
+            say_error(&mut *errors, message);
             return exit_status::USAGE;
         }
     };
@@ -672,7 +672,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                     match json_of_values(described.as_ref(), &values) {
                         Ok(json) => json,
                         Err(message) => {
-                            say_error(&mut *errors, format_args!("{message}"));
+                            say_error(&mut *errors, message);
                             return exit_status::USAGE;
                         }
                     }
@@ -683,7 +683,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
             let envelope = match answer {
                 Ok(envelope) => envelope,
                 Err(message) => {
-                    say_error(&mut *errors, format_args!("{message}"));
+                    say_error(&mut *errors, message);
                     return exit_status::FAILED;
                 }
             };
