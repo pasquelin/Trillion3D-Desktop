@@ -3,11 +3,12 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use t3dd_base::{Nanos, Rate};
-use t3dd_tasks::GraphSlot;
+use t3dd_base::{NanoDuration, Nanos, Rate};
 
-/// The identifier of an output stage: its place among the stages, in the order they were
-/// added.
+/// The identifier of an output stage: its place among the stages. A place given back when its
+/// stage leaves is taken again by a stage added later, with a generation one higher
+/// (`frame.md` amendment 39 point 5): an `OutputId` kept past the removal of its stage may name
+/// the stage that took its place again.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct OutputId(pub(crate) u16);
 
@@ -69,7 +70,12 @@ pub struct ImageReport {
 
 /// An output stage: the test stage of P1, the preparation of the render in P3, a window of
 /// the editor. It decides when its images are due; the conductor decides whether one leaves
-/// (only with news or a request of the system, and never two of a stage at once).
+/// (only with news or a request of the system, and never two of a stage at once). The conductor
+/// holds the graph of its image, given with the stage when it is added (`frame.md` amendment 39
+/// point 6).
+///
+/// Its `Drop` waits for nothing and joins no thread: a stage removed falls on the thread of the
+/// conductor, between two cycles (amendment 39 point 4).
 pub trait OutputStage: Send {
     /// The image due at `now`, if one is: the stage moves its own schedule on.
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest>;
@@ -78,8 +84,6 @@ pub trait OutputStage: Send {
     /// Its cadence (`frame.output.rate_hz` of its scope); `None`: no cadence of its own. It
     /// changes only in `image_done`, where the conductor reads it again.
     fn rate(&self) -> Option<Rate>;
-    /// The graph of its image.
-    fn graph(&self) -> GraphSlot;
     /// An image came back: what it reports, and the copies of its settings, which the
     /// image's root node may have changed (its cadence, its redraw).
     fn image_done(&mut self, report: &ImageReport, copies: &t3dd_settings::PublishedCopies);
@@ -106,7 +110,153 @@ pub trait OutputStage: Send {
     /// called all the same: were it not, a request served while it is led would be lost when
     /// the lead ends before the led image leaves.
     fn system_image_requested(&mut self) {}
+
+    /// The system asked an image of this stage for the time of display `display_at`
+    /// (`ImageRequestHandle::request_at`): the image of a video. The stage serves it at its first
+    /// due image whose time of display aimed at is not earlier than `display_at` by more than half
+    /// its period, and once; at rest too, which it does not leave for it. Called by the conductor
+    /// at most once per cycle, with the nearest time asked. Whether the stage keeps the time to
+    /// serve it; `false` by default, for a stage that knows nothing of the time: the conductor then
+    /// takes the request as one for an image at once (`system_image_requested`, out of the rest),
+    /// and holds no time for it.
+    ///
+    /// A stage that keeps the time serves it by the conductor's rule, which binds it: the image
+    /// that serves the time is the first due image it asks whose time of display (its start when
+    /// it says none) is not earlier than the time by more than half its period (`rate`); the
+    /// conductor lets the time go at the departure of that image, or when it refuses such an
+    /// image for want of news.
+    ///
+    /// A stage that follows `next_due` and holds a dated time while at rest gives in `next_due`
+    /// the deadline of the first due image that serves it: the conductor counts it again until
+    /// that image leaves, or until a due image that serves it is refused for want of news.
+    fn system_image_requested_at(&mut self, display_at: Nanos) -> bool {
+        let _ = display_at;
+        false
+    }
+
+    /// How the stage draws (`frame.output.redraw`): read when it is added and again after each of
+    /// its images. `WhileAwake` by default, the rule of transition that keeps the rule of the
+    /// conductor before the drawing on demand, until the presentation gives each stage its
+    /// setting and replaces it (`frame.md` amendment 36 point 1).
+    fn redraw(&self) -> OutputRedraw {
+        OutputRedraw::WhileAwake
+    }
+
+    /// What the stage shows of the time of the simulation lags behind the start of its image: the
+    /// delay of display of its interpolation, read with `redraw`. A stage that draws on demand
+    /// draws, after the last step that changed something, until its image shows the end of that
+    /// step. None by default: a stage that shows the newest step it takes.
+    fn shown_delay(&self) -> NanoDuration {
+        NanoDuration(0)
+    }
+
+    /// Told by the conductor alone, for a stage that draws on demand: `true` once, at a due image
+    /// refused for want of news; `false` at the first news. At rest, the stage lowers what would
+    /// make it due without a new signal (a window pauses its signal and lowers its flag of
+    /// departure), never a dated time it holds. Nothing by default.
+    fn rest(&mut self, resting: bool) {
+        let _ = resting;
+    }
+
+    /// The group of its images, read when it is added: never two images of one group out at
+    /// once, and the stages of a group take turns (`frame.md` amendment 39 point 7): the outputs
+    /// of one graphics card, which encodes and submits one image at a time. None by default: a
+    /// stage of no group, whose images wait for no other stage.
+    fn image_group(&self) -> Option<ImageGroup> {
+        None
+    }
 }
+
+/// A group of output stages whose images never are out together (`OutputStage::image_group`): the
+/// stages of one graphics card. The conductor launches the image of one of them at a time, the
+/// stage after the last that left asked first, so that each one draws.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ImageGroup(pub u32);
+
+/// How an output stage draws (`frame.output.redraw`, `docs/design/frame.md` amendment 22
+/// points 1 and 2).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum OutputRedraw {
+    /// An image only with news: a step published that changed something and is not shown yet,
+    /// an instant shown that has not reached the last such step, an input for the image, an
+    /// activity held, a request of the system or of the stage. Otherwise the stage rests.
+    OnDemand,
+    /// An image at each due image of the stage, at each refresh, at rest too: the choice a
+    /// project makes for a bench or for effects of output it does not declare (§9).
+    Continuous,
+    /// The rule of transition, the conductor's before the drawing on demand: an image when a
+    /// track is awake or a slot waits for the stage, as well as with an input or a request. The
+    /// presentation replaces it when it gives each stage `frame.output.redraw` (`frame.md`
+    /// amendment 36 point 1).
+    WhileAwake,
+}
+
+// Every rule at its rank, as the board of the state keeps it.
+t3dd_base::define_choice_table!(pub(crate) OutputRedraw {
+    OnDemand,
+    Continuous,
+    WhileAwake
+} read);
+
+impl OutputRedraw {
+    /// The name of the rule, as `frame.status` says it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OnDemand => "on_demand",
+            Self::Continuous => "continuous",
+            Self::WhileAwake => "while_awake",
+        }
+    }
+}
+
+/// Why an image of a stage left, as `frame.status` says it (`frame.md` amendment 22 point 2).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ImageReason {
+    /// A step published that changed something, not yet shown.
+    ChangedStep,
+    /// The instant shown had not reached the last step that changed something.
+    Interpolating,
+    /// An input arrived for the image.
+    Input,
+    /// An activity of the stage was held.
+    Activity,
+    /// The system or the stage asked an image.
+    Request,
+    /// An image asked for its time of display.
+    DatedRequest,
+    /// The stage draws continuously.
+    Continuous,
+    /// A track was awake or a slot waited for the stage (the rule of transition).
+    Awake,
+}
+
+impl ImageReason {
+    /// The name of the reason, as `frame.status` says it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ChangedStep => "changed_step",
+            Self::Interpolating => "interpolating",
+            Self::Input => "input",
+            Self::Activity => "activity",
+            Self::Request => "request",
+            Self::DatedRequest => "dated_request",
+            Self::Continuous => "continuous",
+            Self::Awake => "awake",
+        }
+    }
+}
+
+// Every reason at its rank, as the board of the state keeps it.
+t3dd_base::define_choice_table!(pub(crate) ImageReason {
+    ChangedStep,
+    Interpolating,
+    Input,
+    Activity,
+    Request,
+    DatedRequest,
+    Continuous,
+    Awake
+} read);
 
 /// Which side limits a stage's images.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -117,16 +267,26 @@ pub enum LoadLimit {
     Gpu,
 }
 
-/// The load of a stage at its last image (DEC-173): the processor's time, the graphics card's
-/// when known, and the period of the stage. Read without a lock by the dispatcher of P2.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct FrameLoad {
-    /// The time of the image lot on the processor, from launch to return.
-    pub cpu_ns: u64,
-    /// The time on the graphics card, when the stage reported it.
-    pub gpu_ns: Option<u64>,
-    /// The time from the start of the previous image to the start of this one.
-    pub period_ns: u64,
+crate::commands::in_words! {
+    /// The load of a stage at its last image (DEC-173): the processor's time, the graphics
+    /// card's when known, and the period of the stage. Read without a lock by the dispatcher of
+    /// P2; kept in the record of the stage on the board, and flattened into the outputs of
+    /// `frame.status`.
+    ///
+    /// The processor's time (`cpu_ns`) runs from the launch of the image lot to its return, not
+    /// the time it computed; the period (`period_ns`) runs from the start of the previous image
+    /// to the start of this one.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.frame_load", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct FrameLoad {
+        /// The time of its last image on the processor, in nanoseconds.
+        pub cpu_ns: u64,
+        /// The time of its last image on the graphics card, when the stage reported it.
+        pub gpu_ns: Option<u64>,
+        /// The time between the starts of its last two images, in nanoseconds.
+        pub period_ns: u64,
+    }
 }
 
 impl FrameLoad {

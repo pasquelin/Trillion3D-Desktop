@@ -7,19 +7,18 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, ask, closed, commands, installed, prepared_host, present, put_facts,
-    scheduler, serve_with, settings_service, until, values, world, write_setting,
+    DIRECTORY, ask, closed, commands, installed, prepared_host, present, put_facts, scheduler,
+    serve_with, settings_service, until, values, world, write_setting,
 };
 use super::settings::TunedSettings;
 use super::threads::LingerSettings;
-use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
-    StopContext,
+    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -27,9 +26,9 @@ use t3dd_settings::{
 };
 
 /// The fact the tellers read: one that changes while the program runs.
-const READ_FACT: &str = "power.thermal_state";
+const READ_FACT: &str = t3dd_settings::fact_names::POWER_THERMAL_STATE;
 /// A fact that changes and that no teller reads.
-const UNREAD_FACT: &str = "cpu.allowed_units";
+const UNREAD_FACT: &str = t3dd_settings::fact_names::CPU_ALLOWED_UNITS;
 /// The family the tellers read, and a member of it.
 const FAMILY: &str = "platform.a11y.*";
 const MEMBER: &str = "platform.a11y.reduce_motion";
@@ -112,17 +111,11 @@ struct Telling {
 }
 
 impl PreparedModule for Telling {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Telling {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -148,7 +141,7 @@ impl RunningModule for Telling {
             .push((changed.to_vec(), facts.get(READ_FACT).clone()));
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// What the core of the tests was told: the ranks of each call, the width it read, and the
@@ -219,8 +212,9 @@ fn a_host_without_modules_applies_a_core_setting() -> Outcome {
     let (mut host, mut world) = installed(&[], &mut service, &scheduler, &commands)?;
     host.set_core_settings(Box::new(CoreSink { seen: &ALONE_CORE }));
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     write_setting(
         &mut service,
@@ -266,8 +260,9 @@ fn core_settings_told_before_the_modules() -> Outcome {
     let (mut host, mut world) = installed(&[&P_FIRST_TELLER], &mut service, &scheduler, &commands)?;
     host.set_core_settings(Box::new(CoreSink { seen: &FIRST_CORE }));
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     FIRST_ORDER
         .lock()
@@ -320,8 +315,9 @@ fn a_set_change_tells_only_its_module() -> Outcome {
         &commands,
     )?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let (tuned, linger) = (OWN_TUNED_TOLD.settings(), OWN_LINGER_TOLD.settings());
     write_setting(
@@ -381,8 +377,9 @@ fn a_module_is_told_the_facts_it_reads() -> Outcome {
     // The launch handed the preparation no facts: the installation told the facts read.
     drop(READER_TOLD.facts());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let warm = FactValue::Text(Box::from("warm"));
     put_facts(&mut service, &commands, one_fact(READ_FACT, warm.clone()));
@@ -413,8 +410,9 @@ fn a_fact_it_does_not_read_tells_it_nothing() -> Outcome {
     // The launch handed the preparation no facts: the installation told the facts read.
     drop(DEAF_TOLD.facts());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     put_facts(
         &mut service,
@@ -450,8 +448,9 @@ fn a_family_member_change_tells_its_pattern() -> Outcome {
     // The launch handed the preparation no facts: the installation told the facts read.
     drop(FAMILY_TOLD.facts());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     put_facts(
         &mut service,
@@ -494,17 +493,11 @@ impl ModuleDefinition for QuietReader {
 }
 
 impl PreparedModule for QuietReader {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for QuietReader {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn facts_changed(
         &mut self,
@@ -515,7 +508,7 @@ impl RunningModule for QuietReader {
         self.told.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static QUIET_TOLD: AtomicUsize = AtomicUsize::new(0);
@@ -531,8 +524,9 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
     let mut service = facts_service()?;
     let (mut host, mut world) = installed(&[&P_QUIET_READER], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let changes = [
         (
@@ -576,8 +570,9 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
     let mut host = prepared_host(&[&P_LATE_READER], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     ask(&host, "late_reader", true, 15)?;
     // The preparation is posted, handed the facts of the launch.
@@ -602,7 +597,7 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
 }
 
 /// The fact the giver of the tests gives and its family: both its own.
-const GIVEN: &str = "os";
+const GIVEN: &str = t3dd_settings::fact_names::OS;
 
 /// A module that gives the fact `os` and the family `platform.a11y.*`, and publishes nothing.
 struct Giver;
@@ -639,8 +634,9 @@ fn facts_of_a_stopped_module_go_absent() -> Outcome {
     let mut service = facts_service()?;
     let (mut host, mut world) = installed(&[&P_GIVER], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     ask(&host, "facade", false, 16)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
@@ -694,8 +690,9 @@ fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
     let (mut host, mut world) =
         installed(&[&P_PUBLISHING_GIVER], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let mut published = FactSet::new();
     host.board().take_facts(&mut published);
@@ -804,6 +801,7 @@ fn a_later_rank_sees_facts_of_an_earlier_one() -> Outcome {
         &|_| true,
         &mut |_| PrepareInputs::new(Arc::clone(&commands), gathered.borrow().clone(), clock),
         &mut |board| board.take_facts(&mut gathered.borrow_mut()),
+        &mut || false,
     )?;
     let saw = NEXT_RANK_SAW
         .lock()

@@ -18,17 +18,18 @@ use t3dd_base::HasErrorCode;
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::rules::{EcsRules, RulesApplied};
-use crate::settings::EcsSettings;
+use crate::settings::{EcsSettings, EcsSpatialSettings};
 
 /// What a module of the socle takes from its set of settings when a version changes it: its
 /// rules, copied out of the published copy, at the boundary (step 1c, no node running).
 type SocleRules = fn(&mut World) -> Result<(), EcsError>;
 
 /// The sets of settings of the modules of the socle a world reads besides its own (`ecs.*`),
-/// each with what takes its rules (docs/design/ecs.md amendment 27 point 8). Compared by the
-/// address of the declaration of the set (`SettingSetDecl::address`), once per set applied:
-/// nothing when the list is empty, as in this build.
-const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 0] = [];
+/// each with what takes its rules (docs/design/ecs.md amendment 27 point 8): the placement and
+/// the hierarchy (`ecs.spatial.*`). Compared by the address of the declaration of the set
+/// (`SettingSetDecl::address`), once per set applied.
+const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 1] =
+    [(EcsSpatialSettings::DECL, crate::spatial::take_spatial_rules)];
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
 /// fields the last version applied changed (`PublishedCopies`, written once in
@@ -83,7 +84,7 @@ impl SettingsPublisher for World {
         if let Err(refused) = self.apply_settings_delta(delta) {
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "{}: the rules of the world drawn from its settings were refused: {}",
                 refused.code().as_str(),
                 refused.to_string()
@@ -152,7 +153,7 @@ impl World {
                 Some(Err(_)) => {
                     t3dd_journal::journal!(
                         warn,
-                        "ecs",
+                        crate::CHANNEL,
                         "world.settings_refused: a set of settings could not be applied to the world"
                     );
                 }
@@ -172,17 +173,23 @@ impl World {
 
 impl World {
     /// Places the copies of the settings the world reads, ranged by the rank of their set:
-    /// when the modules of the world are installed, out of a step.
+    /// when the modules of the world are installed, out of a step. The rules of `ecs.spatial.*`
+    /// are taken from its copy, or are its defaults when the copies do not hold it, as at a
+    /// version that changes it.
     pub fn install_settings(&mut self, copies: PublishedCopies) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        *self
-            .cells
+        let cells = &self.cells;
+        // The copies borrowed first: a refusal leaves the world as it was.
+        let mut held = cells
             .settings
             .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)? = SettingsCopies::from_published(copies, self.version);
-        self.cells
+            .map_err(|_| EcsError::Busy)?;
+        let rules = EcsSpatialSettings::of_copy(copies.get(EcsSpatialSettings::DECL));
+        crate::spatial::set_spatial_rules(cells, rules)?;
+        *held = SettingsCopies::from_published(copies, self.version);
+        cells
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);
         Ok(())
@@ -241,19 +248,20 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
+    use t3dd_base::{HostKind, TrackId};
     use t3dd_reflect::Reflect;
-    use t3dd_settings::test_support::{file_origin, file_with_values};
+    use t3dd_settings::test_support::{
+        file_origin, file_with_values, registry_of_sets, session_write,
+    };
     use t3dd_settings::{
-        Address, CombinationError, EntryValue, FieldIndex, FileLayer, PublishTarget, SettingRef,
-        SettingSetValue, SettingTarget, SettingValue, Settings, SettingsBatch, SettingsBuilder,
-        SettingsEntry, SettingsRegistry, Source, SourceSnapshot, TrackName, VersionOut,
-        WriteRequest, prepare_source,
+        Address, CombinationError, FactSet, FieldIndex, FileLayer, PublishTarget, SettingRef,
+        SettingSetValue, SettingValue, Settings, SettingsBatch, SettingsRegistry, SourceSnapshot,
+        TrackName, VersionOut, prepare_source,
     };
 
     use super::*;
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// A first set of one field a version changes.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -302,24 +310,20 @@ mod tests {
         track: TrackId,
         sets: &[&'static SettingSetDecl],
         value: u64,
-    ) -> Result<TrackDelta, Box<dyn std::error::Error>> {
+    ) -> Outcome<TrackDelta> {
         let mut batch = SettingsBatch::new();
         let mut out = VersionOut::new();
         for &set in sets {
             batch.push(
                 1,
-                SettingsEntry::Write(WriteRequest {
-                    target: SettingTarget::Ref(
-                        SettingRef {
-                            set,
-                            field: FieldIndex(0),
-                        },
-                        Address::Track(TrackName::Id(track)),
-                    ),
-                    value: EntryValue::Value(SettingValue::Unsigned(value)),
-                    source: Source::Session,
-                    dry_run: false,
-                }),
+                session_write(
+                    SettingRef {
+                        set,
+                        field: FieldIndex(0),
+                    },
+                    Address::Track(TrackName::Id(track)),
+                    SettingValue::Unsigned(value),
+                ),
             );
         }
         let mut version = registry
@@ -334,12 +338,17 @@ mod tests {
     /// gives `scene`.
     fn born_with(
         scene: &[(&str, SettingValue)],
-    ) -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        builder.add_set(ModuleName("probe"), FirstSettings::DECL)?;
-        builder.add_set(ModuleName("probe"), SecondSettings::DECL)?;
-        let (mut registry, _) = builder.freeze()?;
-        let track = TrackId::from_raw(0);
+    ) -> Outcome<(SettingsRegistry, TrackId, PublishedCopies)> {
+        let mut registry = registry_of_sets(
+            HostKind::Game,
+            &[
+                ("probe", FirstSettings::DECL),
+                ("probe", SecondSettings::DECL),
+            ],
+            FactSet::new(),
+            None,
+        )?;
+        let track = TrackId::MAIN;
         let parsed = file_with_values(
             registry.decl_index(),
             file_origin(FileLayer::Scene(track), "scenes/probe.toml"),
@@ -351,7 +360,7 @@ mod tests {
     }
 
     /// A registry of the two sets of the tests, and a track born of it without a scene.
-    fn born() -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
+    fn born() -> Outcome<(SettingsRegistry, TrackId, PublishedCopies)> {
         born_with(&[])
     }
 

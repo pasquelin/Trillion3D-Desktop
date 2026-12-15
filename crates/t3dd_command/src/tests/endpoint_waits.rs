@@ -2,6 +2,7 @@
 //! answer, and the waits of a source, read without its lock.
 
 use core::time::Duration;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 use super::*;
 use crate::envelope::Status;
@@ -15,22 +16,16 @@ const LONG_WAIT_MS: u32 = crate::settings::defaults::EVENT_READ_WAIT_MAX_MS;
 /// fact the test waits for.
 const SHORT_WAIT_MS: u32 = 1;
 
-/// How long a test looks for a fact before it fails: wide, it never decides a success.
-const FACT_WAIT: Duration = Duration::from_secs(30);
-
 /// What `fact` gives, looked for again and again until it gives something; fails, saying `what`
-/// was looked for, past [`FACT_WAIT`].
+/// was looked for, past the bound of a wait of a test.
 pub(super) fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> Result<T, String> {
-    let looked_until = std::time::Instant::now() + FACT_WAIT;
-    loop {
-        if let Some(found) = fact() {
-            return Ok(found);
-        }
-        if std::time::Instant::now() > looked_until {
-            return Err(format!("{what}: not seen within {FACT_WAIT:?}"));
-        }
-        std::thread::yield_now();
-    }
+    let mut found = None;
+    // No pause but a yield of the thread between two looks.
+    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        found = fact();
+        found.is_some()
+    });
+    found.ok_or_else(|| format!("{what}: not seen within {TEST_WAIT_LIMIT:?}"))
 }
 
 /// A read of the events of `job.finished` after the first, waiting `wait_ms` for one: what the
@@ -39,7 +34,7 @@ fn read_waiting(
     registry: &Registry,
     source: &mut CallSource,
     wait_ms: u32,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{wait_ms}}}");
     match registry.call(source, CallRequest::json("event.read", &args)) {
         CallTicket::Ready(envelope) => Ok(envelope),
@@ -102,7 +97,13 @@ fn the_nearest_deadline_of_the_waits_reads_without_the_source() -> Outcome {
     // An event comes: the long wait answers, and no wait is left, for either ask.
     let finished = registry.topic("job.finished").ok_or("the topic")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.emit(
+        finished,
+        TrackId::MAIN,
+        TickIndex(0),
+        InvocationId::NONE,
+        [0; 6],
+    );
     registry.sort_events(&mut sorter);
     let answered = registry.service_waits(&mut source);
     assert_eq!(answered.len(), 1);
@@ -184,14 +185,20 @@ fn a_dropped_wait_leaves_its_source_and_its_deadline() -> Outcome {
     assert_eq!(nearest.time_left(&registry), None);
     let finished = registry.topic("job.finished").ok_or("the topic")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.emit(
+        finished,
+        TrackId::MAIN,
+        TickIndex(0),
+        InvocationId::NONE,
+        [0; 6],
+    );
     registry.sort_events(&mut sorter);
     assert!(registry.service_waits(&mut source).is_empty());
     Ok(())
 }
 
 /// Counts the wakes of the endpoint of a registry.
-struct CountedWakes(std::sync::Arc<core::sync::atomic::AtomicU32>);
+pub(super) struct CountedWakes(pub(super) std::sync::Arc<core::sync::atomic::AtomicU32>);
 
 impl crate::OutboundWaker for CountedWakes {
     fn wake(&self) {
@@ -204,26 +211,55 @@ fn waits_on(registry: &Registry, topic: crate::events::TopicId) -> u32 {
     registry.events.waited[usize::from(topic.0)].load(core::sync::atomic::Ordering::SeqCst)
 }
 
+/// The sorter wakes the endpoint when a topic it numbered a record of is read: by a live
+/// subscription (docs/design/commandes.md, amendment 71 point 2), or by a wait of events; a pass
+/// that numbers nothing, or numbers a record of a topic no one reads any more, wakes no one.
+/// Fault posed: the wake for the waits alone → a subscription is never woken for.
 #[test]
-fn the_sorter_wakes_the_endpoint_for_a_topic_waited_on_only() -> Outcome {
+fn the_sorter_wakes_the_endpoint_for_a_topic_read_or_waited_on() -> Outcome {
     let registry = registry()?;
     let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
     assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
     let woken = || wakes.load(core::sync::atomic::Ordering::SeqCst);
     let finished = registry.topic("job.finished").ok_or("the topic")?;
     let progress = registry.topic("job.progress").ok_or("the other topic")?;
-    // Both topics kept by another reader.
-    registry
-        .subscribe(crate::ids::SourceId::live(99), &[finished, progress])
-        .ok_or("another reader")?;
+    let reader = crate::ids::SourceId::live(99);
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let publish = |topic, sorter: &mut crate::events::EventSorter| {
-        registry.emit(topic, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
-        registry.sort_events(sorter);
+    let emit = |topic| {
+        registry.emit(
+            topic,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6],
+        )
     };
-    // No one waits: a pass numbers a record and wakes no one.
-    publish(finished, &mut sorter);
-    assert_eq!(woken(), 0);
+    // A record of `topic` emitted while a subscription reads it, that subscription ended before
+    // the pass: the record waits in the queue of a topic no one reads any more.
+    let emitted_then_left = |topic| -> Outcome {
+        let id = registry.subscribe(reader, &[topic]).ok_or("a reader")?;
+        assert!(emit(topic));
+        registry
+            .unsubscribe(reader, id)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    };
+    // A subscription reads `job.finished`, no one waits: a pass that numbers its record wakes
+    // the endpoint, once.
+    let kept = registry.subscribe(reader, &[finished]).ok_or("a reader")?;
+    assert!(emit(finished));
+    registry.sort_events(&mut sorter);
+    assert_eq!(woken(), 1, "a subscription is woken for");
+    // A pass that numbers nothing wakes no one.
+    registry.sort_events(&mut sorter);
+    assert_eq!(woken(), 1, "a pass of nothing woke the endpoint");
+    registry
+        .unsubscribe(reader, kept)
+        .map_err(|error| error.to_string())?;
+    // A record of a topic no one reads any more, no one waits: no wake.
+    emitted_then_left(finished)?;
+    registry.sort_events(&mut sorter);
+    assert_eq!(woken(), 1, "a topic no one reads woke the endpoint");
     // A read waits on `job.finished`, after what is there: counted while it lives.
     let mut source = linked_agent(12);
     let args = format!(
@@ -239,18 +275,22 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_waited_on_only() -> Outcome {
         (waits_on(&registry, finished), waits_on(&registry, progress)),
         (1, 0)
     );
-    assert_eq!(woken(), 0);
-    // An event of another topic wakes no one; one of its topic wakes the endpoint, once.
-    publish(progress, &mut sorter);
-    assert_eq!(woken(), 0);
-    publish(finished, &mut sorter);
     assert_eq!(woken(), 1);
+    // A record of another topic, read by no one, wakes no one; one of its topic, read by no
+    // subscription, wakes the endpoint for the wait, once.
+    emitted_then_left(progress)?;
+    registry.sort_events(&mut sorter);
+    assert_eq!(woken(), 1, "a topic no one waits on woke the endpoint");
+    emitted_then_left(finished)?;
+    registry.sort_events(&mut sorter);
+    assert_eq!(woken(), 2, "a wait is woken for");
     // Answered, it counts itself no more: the next pass wakes no one.
     let answered = registry.service_waits(&mut source);
     assert_eq!(answered.len(), 1);
     assert_eq!(waits_on(&registry, finished), 0);
-    publish(finished, &mut sorter);
-    assert_eq!(woken(), 1);
+    emitted_then_left(finished)?;
+    registry.sort_events(&mut sorter);
+    assert_eq!(woken(), 2, "a wait answered woke the endpoint");
     // Dropped, or gone with its source, a wait counts itself no more either.
     let after = format!(
         "{{\"topics\":[\"job.finished\"],\"after\":{},\"wait_ms\":{LONG_WAIT_MS}}}",
@@ -312,7 +352,13 @@ fn a_held_read_of_events_reads_again_only_past_where_it_looked() -> Outcome {
         .ok_or("another reader")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut publish = |topic| {
-        registry.emit(topic, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.emit(
+            topic,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6],
+        );
         registry.sort_events(&mut sorter);
     };
     // A read of `job.finished` that waits, after what is there.
@@ -361,13 +407,23 @@ fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_end
     let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
     assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
     let finished = registry.topic("job.finished").ok_or("the topic")?;
-    registry
-        .subscribe(crate::ids::SourceId::live(99), &[finished])
+    let reader = crate::ids::SourceId::live(99);
+    let read = registry
+        .subscribe(reader, &[finished])
         .ok_or("another reader")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    // The pass numbers an event while no wait is counted yet: it wakes no one.
+    // The pass numbers an event, its reader gone and no wait counted yet: it wakes no one.
     let after = registry.events_level();
-    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.emit(
+        finished,
+        TrackId::MAIN,
+        TickIndex(0),
+        InvocationId::NONE,
+        [0; 6],
+    );
+    registry
+        .unsubscribe(reader, read)
+        .map_err(|error| error.to_string())?;
     registry.sort_events(&mut sorter);
     assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 0);
     // A wait read before that pass, counted after it: it sees the event, and wakes the
@@ -405,14 +461,24 @@ fn a_wait_of_events_that_registers_keeps_the_level_it_read() -> Outcome {
     assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
     let finished = registry.topic("job.finished").ok_or("the topic")?;
     let progress = registry.topic("job.progress").ok_or("the other topic")?;
-    registry
-        .subscribe(crate::ids::SourceId::live(99), &[finished, progress])
+    let reader = crate::ids::SourceId::live(99);
+    let read = registry
+        .subscribe(reader, &[finished, progress])
         .ok_or("another reader")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    // The read of a wait of `job.finished` stops here; the sorter then numbers another topic
-    // before the wait registers.
+    // The read of a wait of `job.finished` stops here; the sorter then numbers another topic,
+    // its reader gone, before the wait registers.
     let after = registry.events_level();
-    registry.emit(progress, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.emit(
+        progress,
+        TrackId::MAIN,
+        TickIndex(0),
+        InvocationId::NONE,
+        [0; 6],
+    );
+    registry
+        .unsubscribe(reader, read)
+        .map_err(|error| error.to_string())?;
     registry.sort_events(&mut sorter);
     let reads = || {
         registry
@@ -532,7 +598,7 @@ fn the_approved_calls_are_counted_until_their_source_takes_them() -> Outcome {
     let registry = registry()?;
     let (mut first, mut second) = (confirmed_agent(7), confirmed_agent(8));
     // Two calls of the first source parked, one of the second.
-    let park = |agent: &mut CallSource| -> Result<(), Box<dyn std::error::Error>> {
+    let park = |agent: &mut CallSource| -> Outcome {
         let asked = registry
             .call(agent, CallRequest::json("demo.remove", "{}"))
             .ready()
@@ -766,10 +832,7 @@ fn read_by_name(key: &str) -> String {
 }
 
 /// The JSON of `envelope`, as an endpoint writes it.
-fn json_of(
-    registry: &Registry,
-    envelope: &crate::Envelope,
-) -> Result<String, Box<dyn std::error::Error>> {
+fn json_of(registry: &Registry, envelope: &crate::Envelope) -> Outcome<String> {
     let mut out = Vec::new();
     envelope.write_json(registry, &mut out)?;
     Ok(String::from_utf8(out)?)
@@ -872,5 +935,123 @@ fn a_dropped_wait_frees_its_key() -> Outcome {
         .ok_or("run anew, at once")?;
     assert_ne!(again.invocation, first.invocation);
     assert!(again.answer_follows, "{again:?}");
+    Ok(())
+}
+
+/// What `ticket` answers now; fails for a call queued.
+fn answered_now(ticket: CallTicket) -> Result<Box<Envelope>, String> {
+    match ticket {
+        CallTicket::Ready(envelope) => Ok(envelope),
+        CallTicket::Queued(invocation) => Err(format!("an answer now, not {invocation:?} queued")),
+    }
+}
+
+/// Whether the table of `source` keeps `envelope`.
+fn keeps(source: &CallSource, envelope: &Envelope) -> bool {
+    source
+        .key_taking(envelope)
+        .is_some_and(crate::endpoint::KeyTaking::keeps)
+}
+
+#[test]
+fn key_taking_says_whether_the_table_keeps_an_answer() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    source.keep_request_keys(8, u64::MAX);
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("read");
+    // A dry run: its key is never noted, its plan never kept.
+    let planned = answered_now(registry.call(&mut source, call().dry_run()))?;
+    assert!(!keeps(&source, &planned));
+    assert!(source.key_taking(&planned).is_none());
+    // A refusal of the gate (arguments wrong): nothing noted.
+    let wrong = CallRequest::json("demo.read", r#"{"seed":1}"#).key("wrong");
+    let refused = answered_now(registry.call(&mut source, wrong))?;
+    assert!(refused.error.is_some());
+    assert!(!keeps(&source, &refused));
+    // The call: its key in flight, its answer kept; read once, applied without a second search.
+    let first = answered_now(registry.call(&mut source, call()))?;
+    let taken = source.key_taking(&first).ok_or("the key in flight")?;
+    assert!(taken.keeps());
+    assert!(keeps(&source, &first));
+    source.remember_taken(taken, &first, 0);
+    // Kept: nothing more to keep of it, nor of the copy given again.
+    assert!(!keeps(&source, &first));
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(again.invocation, first.invocation);
+    assert!(!keeps(&source, &again));
+    Ok(())
+}
+
+/// The names of the fields of `command.call` a host reads before the gate are those of its
+/// arguments, written once.
+#[test]
+fn the_fields_a_host_reads_of_a_call_by_name_are_its_own() {
+    let desc = <crate::batch::CallByNameArgs as t3dd_reflect::Reflected>::TYPE_DESC;
+    assert!(
+        desc.field_rank(crate::batch::CALL_BY_NAME_KEY_FIELD)
+            .is_some()
+    );
+    assert!(
+        desc.field_rank(crate::batch::CALL_BY_NAME_WAIT_FIELD)
+            .is_some()
+    );
+}
+
+/// The wait a call by name asks is read alone from its arguments, whatever comes around it:
+/// nothing for another command, for arguments without it, or for arguments that are no object.
+#[test]
+fn the_wait_of_a_call_by_name_is_read_alone_for_every_host() {
+    let by_name = |args: &str| crate::batch::call_by_name_wait_ms(crate::batch::CALL_BY_NAME, args);
+    assert_eq!(
+        by_name(r#"{"name":"a.b.get","args":{"wait_ms":9},"request_key":"k","wait_ms":40}"#),
+        40
+    );
+    assert_eq!(by_name(r#"{"name":"a.b.get","request_key":"k"}"#), 0);
+    assert_eq!(by_name(r#"{"wait_ms":null}"#), 0);
+    assert_eq!(by_name("[40]"), 0);
+    assert_eq!(
+        crate::batch::call_by_name_wait_ms("job.wait", r#"{"wait_ms":40}"#),
+        0
+    );
+}
+
+/// An answer measured past what the table now keeps (its bounds lowered since its host read
+/// them) keeps its key as its short refusal, never let go: a call again never applies it again.
+#[test]
+fn an_answer_past_the_bound_of_its_table_keeps_its_key_as_its_refusal() -> Outcome {
+    // Fixed (structure): the bytes the table keeps, and those an answer was measured at.
+    const KEPT: u64 = 64;
+    let registry = registry()?;
+    let mut source = interface();
+    source.keep_request_keys(8, KEPT);
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("lowered");
+    let first = answered_now(registry.call(&mut source, call()))?;
+    source.remember(&first, KEPT + 1);
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(again.invocation, first.invocation);
+    assert_eq!(
+        again.error_code(),
+        Some(crate::codes::ANSWER_TOO_LARGE),
+        "{again:?}"
+    );
+    Ok(())
+}
+
+/// The interface keeps no key of request unless its host gives its answers to `remember`: a key
+/// it notes would never leave the table, and every call again would join a call answered long
+/// ago.
+#[test]
+fn a_source_that_gives_no_answer_to_remember_keeps_no_key() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("never");
+    let first = answered_now(registry.call(&mut source, call()))?;
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_ne!(again.invocation, first.invocation);
+    assert!(source.request_keys.is_empty());
+    // A source of a host that remembers follows the settings.
+    source.follow_request_key_settings();
+    let _noted = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(source.request_keys.len(), 1);
     Ok(())
 }

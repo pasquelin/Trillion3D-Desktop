@@ -13,9 +13,9 @@ use std::backtrace::Backtrace;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use t3dd_alloc::CacheAligned;
-use t3dd_collections::ContentHash;
 
 use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
+use t3dd_collections::name_head;
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_topology::{
     CpuTopology, HARDWARE_THREADS_NOT_TOLD, ReadBack, ThermalLevel, ThreadClass, TopologyError,
@@ -25,10 +25,10 @@ use t3dd_topology::{
 use crate::atomics::{Atomics, Hardware};
 use crate::counters::Counter;
 use crate::graph::{
-    Determinism, GraphError, GraphSlot, NodeOrigin, NodeReading, SuspendedSystem,
+    Determinism, GraphError, GraphSlot, NodeActivity, NodeOrigin, NodeReading, SuspendedSystem,
     codes as graph_codes,
 };
-use crate::lane::LaneReading;
+use crate::lane::{LaneActivity, LaneReading};
 use crate::participant::{
     AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, lock, real_of,
 };
@@ -96,30 +96,126 @@ pub(crate) enum Signal {
     WorkerPanicked,
 }
 
-impl Signal {
-    /// Fixed (structure): every signal, in the order of their places.
-    pub(crate) const ALL: [Signal; 8] = [
-        Self::SystemSuspended,
-        Self::ClassRefused,
-        Self::TopologyChanged,
-        Self::WorkersChanged,
-        Self::BatchOverran,
-        Self::RunFailed,
-        Self::GraphInstalled,
-        Self::WorkerPanicked,
-    ];
-
-    /// Its place.
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) Signal {
+    SystemSuspended,
+    ClassRefused,
+    TopologyChanged,
+    WorkersChanged,
+    BatchOverran,
+    RunFailed,
+    GraphInstalled,
+    WorkerPanicked
+});
 
 /// The generation of a signal and the word of its last change, on a line of their own: the
 /// writer touches one line, never the line of another signal.
 struct SignalEntry {
     generation: AtomicU64,
     last: AtomicU64,
+}
+
+impl SignalEntry {
+    /// No change yet.
+    const fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+        }
+    }
+
+    /// A change, with `word`: the word first, then the generation, which publishes it.
+    fn raise(&self, word: u64) {
+        self.last.store(word, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// The generation, and the word of the last change.
+    fn read(&self) -> (u64, u64) {
+        let generation = self.generation.load(Ordering::Acquire);
+        (generation, self.last.load(Ordering::Relaxed))
+    }
+
+    /// The generation alone: one atomic load.
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// A change, with `word`, which publishes what this thread kept before it: the word stored
+    /// `Release`, so that a reader that loads it, then passes an acquire fence, sees what was
+    /// kept before, even while the generation it read is older. For the panics alone: the other
+    /// signals keep the store of `raise`.
+    fn raise_released(&self, word: u64) {
+        self.last.store(word, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// The word and the head of the message of the last panic of a place, kept together: two
+/// copies, the last complete at the parity of `written`, so that a reader never takes the word
+/// of one panic with the head of another, and never waits for a writer. Written by the frontier
+/// of the worker that holds the place, after a panic only: one thread holds a place at a time,
+/// so a place has one writer.
+///
+/// Why a read is whole. A write numbered `n` stores its copy, at the parity of `n`, then
+/// `written = n` (`Release`); a reader that loads `written = n` (`Acquire`) sees that copy. The
+/// next write of the same copy is the write `n + 2`, whose release fence comes after the store
+/// `written = n + 1` of the write `n + 1`, and whose copy comes after that fence: a reader whose
+/// load of the copy sees one of its stores is, by its acquire fence, after that fence, and reads
+/// `written` past `n`; it reads again.
+/// A read that finds `written` unmoved took both words from the write `n`.
+struct KeptPanic {
+    /// The writes completed so far.
+    written: AtomicU64,
+    /// The word of each copy.
+    words: [AtomicU64; KEPT_COPIES],
+    /// The head of the message of each copy.
+    heads: [AtomicU64; KEPT_COPIES],
+}
+
+/// Fixed (structure): the copies of a `KeptPanic`, one stable while the other is written; the
+/// parity of the number of a write picks its copy.
+const KEPT_COPIES: usize = 2;
+
+impl KeptPanic {
+    /// No panic yet: the word 0, the head 0.
+    const fn new() -> Self {
+        Self {
+            written: AtomicU64::new(0),
+            words: [AtomicU64::new(0), AtomicU64::new(0)],
+            heads: [AtomicU64::new(0), AtomicU64::new(0)],
+        }
+    }
+
+    /// The copy the write numbered `number` stores.
+    fn copy(number: u64) -> usize {
+        usize::from(!number.is_multiple_of(KEPT_COPIES as u64))
+    }
+
+    /// Keeps `word` and `head`, by the one writer of the place.
+    fn keep(&self, word: u64, head: u64) {
+        let number = self.written.load(Ordering::Relaxed).wrapping_add(1);
+        let at = Self::copy(number);
+        // The store of `written` of the write before, ahead of the copy: see the type.
+        core::sync::atomic::fence(Ordering::Release);
+        self.words[at].store(word, Ordering::Relaxed);
+        self.heads[at].store(head, Ordering::Relaxed);
+        self.written.store(number, Ordering::Release);
+    }
+
+    /// The word and the head of the last panic kept, from the same write: read again only
+    /// while a write completed meanwhile, never waiting for one.
+    fn read(&self) -> (u64, u64) {
+        loop {
+            let written = self.written.load(Ordering::Acquire);
+            let at = Self::copy(written);
+            let word = self.words[at].load(Ordering::Relaxed);
+            let head = self.heads[at].load(Ordering::Relaxed);
+            core::sync::atomic::fence(Ordering::Acquire);
+            if self.written.load(Ordering::Relaxed) == written {
+                return (word, head);
+            }
+        }
+    }
 }
 
 /// The counters of generations of the signals, and the word of the last change of each: written
@@ -134,9 +230,9 @@ pub(crate) struct TaskSignals {
     report_interval_ns: AtomicU64,
     /// A rereading of the topology is asked.
     reread_asked: AtomicBool,
-    /// What tells the facade a rereading is asked, so that a host at rest serves it: set once
-    /// by the host (`Scheduler::set_reread_waker`).
-    reread_waker: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// What tells the host a rereading is asked, or a worker panicked, so that a host at rest
+    /// serves it: set once by the host (`Scheduler::set_host_waker`).
+    host_waker: OnceLock<Box<dyn Fn(HostWake) + Send + Sync>>,
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
     /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
@@ -151,10 +247,22 @@ pub(crate) struct TaskSignals {
     /// engine (`worker_panics`). Always counted, whatever `task.counters` says: written after a
     /// panic only.
     worker_panics: Box<[[AtomicU64; PanicSource::ALL.len()]]>,
-    /// The head of the hash of the message of the last panic the frontier of each worker caught,
-    /// by place, for its topic: read for the place its word names, it is of a panic of that
-    /// place, whatever panics of other places cross it.
-    worker_panic_heads: Box<[AtomicU64]>,
+    /// The word and the head of the hash of the message of the last panic the frontier of each
+    /// worker caught, by place, kept together for its topic: read for the place the word of the
+    /// signal names, they are of one panic of that place, whatever panics of other places, or a
+    /// later one of its own, cross it.
+    worker_panic_kept: Box<[KeptPanic]>,
+    /// The panics of the workers that stop the engine, counted apart, each with the word of
+    /// `task.worker_panicked` for it: whether a panic stops the engine is the rule in force when
+    /// the frontier caught it (`task.panic.on_system`), never the one in force when the host
+    /// reads it. Written after a panic only.
+    stopping_panics: CacheAligned<SignalEntry>,
+    /// The word and the head of the hash of the message of the last panic that stops the engine
+    /// the frontier of each worker caught, by place, kept together before its count: read for
+    /// the place the word of `stopping_panics` names, they are of one panic of that place that
+    /// stops the engine, whatever panics of other places, or a later one of its own, cross it; a
+    /// later panic of its place under `suspend` does not change them.
+    stopping_panic_kept: Box<[KeptPanic]>,
 }
 
 /// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
@@ -172,22 +280,19 @@ impl TaskSignals {
     /// No change yet, for `places` participants.
     pub(crate) fn new(config: &SchedulerConfig, places: usize) -> Self {
         let signals = Self {
-            entries: core::array::from_fn(|_| {
-                CacheAligned(SignalEntry {
-                    generation: AtomicU64::new(0),
-                    last: AtomicU64::new(0),
-                })
-            }),
+            entries: core::array::from_fn(|_| CacheAligned(SignalEntry::new())),
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
-            reread_waker: OnceLock::new(),
+            host_waker: OnceLock::new(),
             stacks_kept: AtomicU64::new(0),
             worker_stacks: Mutex::new(Vec::with_capacity(places)),
             spare_worker_stacks: Mutex::new(Some(Vec::with_capacity(places))),
             worker_panics: (0..places)
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
                 .collect(),
-            worker_panic_heads: (0..places).map(|_| AtomicU64::new(0)).collect(),
+            worker_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
+            stopping_panics: CacheAligned(SignalEntry::new()),
+            stopping_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
         };
         signals.configure(config);
         signals
@@ -202,16 +307,31 @@ impl TaskSignals {
     /// `signal` happened, with `word`: the word first, then the generation, which publishes
     /// it.
     pub(crate) fn raise(&self, signal: Signal, word: u64) {
-        let entry = &self.entries[signal.index()];
-        entry.last.store(word, Ordering::Relaxed);
-        entry.generation.fetch_add(1, Ordering::Release);
+        self.entries[signal.rank()].raise(word);
     }
 
     /// The generation of `signal`, and the word of its last change.
     pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
-        let entry = &self.entries[signal.index()];
-        let generation = entry.generation.load(Ordering::Acquire);
-        (generation, entry.last.load(Ordering::Relaxed))
+        self.entries[signal.rank()].read()
+    }
+
+    /// The panics of the workers that stop the engine so far, and the word of
+    /// `task.worker_panicked` for the last of them.
+    pub(crate) fn read_stopping_panics(&self) -> (u64, u64) {
+        self.stopping_panics.read()
+    }
+
+    /// The panics of the workers that stop the engine so far: one atomic load.
+    pub(crate) fn stopping_panics(&self) -> u64 {
+        self.stopping_panics.generation()
+    }
+
+    /// The word and the head of the hash of the message of the last panic that stops the engine
+    /// the frontier of the worker of `place` caught, of the same panic; 0 and 0 when none. After
+    /// the word that names `place` was read from `stopping_panics`: the panic that raised it, or
+    /// a later one of its place.
+    pub(crate) fn stopping_panic_kept(&self, place: usize) -> (u64, u64) {
+        kept_at(&self.stopping_panic_kept, place)
     }
 
     /// The interval of the reports of overflows and overruns.
@@ -259,29 +379,49 @@ impl TaskSignals {
     }
 
     /// The frontier of the worker of `place`, of `family`, caught a panic from `source` whose
-    /// message is `message`: counted, then told by the topic `task.worker_panicked`. After a
-    /// panic only; nothing allocated.
+    /// message is `message`: counted, then told by the topic `task.worker_panicked`; when the
+    /// panic `stops` the engine (`task.panic.on_system = stop` as the frontier caught it),
+    /// counted apart among the panics that stop it, then the host woken; never woken under
+    /// `suspend`, where a task that panics at each pass would keep the host from its rest.
+    /// After a panic only; nothing allocated.
     pub(crate) fn worker_panicked(
         &self,
         place: usize,
         family: Family,
         source: PanicSource,
         message: &str,
+        stops: bool,
     ) {
         if let Some(counts) = self.worker_panics.get(place) {
-            counts[source.index()].fetch_add(1, Ordering::Relaxed);
+            counts[source.rank()].fetch_add(1, Ordering::Relaxed);
         }
-        // Published by the raise below, as the word is.
-        if let Some(head) = self.worker_panic_heads.get(place) {
-            head.store(name_head(message), Ordering::Relaxed);
-        }
-        self.raise(
-            Signal::WorkerPanicked,
-            pair_word(
-                t3dd_base::noise::saturated_u32(place),
-                panic_kind(family, source),
-            ),
+        let head = name_head(message);
+        let word = pair_word(
+            t3dd_base::noise::saturated_u32(place),
+            panic_kind(family, source),
         );
+        // Kept before the raise, which publishes it with the word.
+        keep_at(&self.worker_panic_kept, place, word, head);
+        self.entries[Signal::WorkerPanicked.rank()].raise_released(word);
+        // After the raises: the host woken reads the panic they publish.
+        if stops {
+            self.keep_stopping_panic(place, word, head);
+            self.stopping_panics.raise_released(word);
+            self.wake_host(HostWake::WorkerPanicked);
+        }
+    }
+
+    /// The word and the head of the message of a panic of `place` that stops the engine, kept
+    /// before its count is raised: published by that raise, with its word.
+    pub(crate) fn keep_stopping_panic(&self, place: usize, word: u64, head: u64) {
+        keep_at(&self.stopping_panic_kept, place, word, head);
+    }
+
+    /// Tells the host `why`, when it gave its waker: nothing allocated, no lock.
+    fn wake_host(&self, why: HostWake) {
+        if let Some(waker) = self.host_waker.get() {
+            waker(why);
+        }
     }
 
     /// The panics the frontier of the worker of `place` caught, by source, in the order of
@@ -305,12 +445,29 @@ impl TaskSignals {
         sum
     }
 
-    /// The head of the hash of the message of the last panic the frontier of the worker of
-    /// `place` caught; 0 when none.
-    pub(crate) fn worker_panic_head(&self, place: usize) -> u64 {
-        self.worker_panic_heads
-            .get(place)
-            .map_or(0, |head| head.load(Ordering::Relaxed))
+    /// The word and the head of the hash of the message of the last panic the frontier of the
+    /// worker of `place` caught, of the same panic; 0 and 0 when none. After the word that names
+    /// `place` was read from the signal `WorkerPanicked`: the panic that raised it, or a later
+    /// one of its place.
+    pub(crate) fn worker_panic_kept(&self, place: usize) -> (u64, u64) {
+        kept_at(&self.worker_panic_kept, place)
+    }
+}
+
+/// The word and the head kept in `kept` for `place`; 0 and 0 when none, or out of every place.
+/// The word of a panic of `place` read before, from the entry its raise stored it in with
+/// `Release` (`SignalEntry::raise_released`), the acquire fence makes the copy that panic kept
+/// before it seen, or a later one.
+fn kept_at(kept: &[KeptPanic], place: usize) -> (u64, u64) {
+    core::sync::atomic::fence(Ordering::Acquire);
+    debug_assert!(place < kept.len(), "a word names a place of the scheduler");
+    kept.get(place).map_or((0, 0), KeptPanic::read)
+}
+
+/// Keeps `word` and `head` in `kept` for `place`; nothing out of every place.
+fn keep_at(kept: &[KeptPanic], place: usize, word: u64, head: u64) {
+    if let Some(kept) = kept.get(place) {
+        kept.keep(word, head);
     }
 }
 
@@ -330,19 +487,14 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
 fn panic_kind(family: Family, source: PanicSource) -> u32 {
-    let family = t3dd_base::noise::saturated_u32(family.index());
-    let origin = t3dd_base::noise::saturated_u32(source.index());
+    let family = t3dd_base::noise::saturated_u32(family.rank());
+    let origin = t3dd_base::noise::saturated_u32(source.rank());
     (family << u16::BITS) | origin
 }
 
 /// The family and the origin `panic_kind` put in `kind`.
 pub(crate) fn panic_kind_parts(kind: u32) -> (u32, u32) {
     (kind >> u16::BITS, kind & u32::from(u16::MAX))
-}
-
-/// The first eight bytes of the hash of `text`: how a name travels in an event.
-pub(crate) fn name_head(text: &str) -> u64 {
-    ContentHash::of(text.as_bytes()).head_word()
 }
 
 /// Two numbers of 32 bits in one word: `high` above `low`.
@@ -400,13 +552,26 @@ impl Scheduler {
             .swap(false, Ordering::AcqRel)
     }
 
-    /// Gives what tells the facade a rereading is asked: called by `task.topology.reread`
-    /// after the request is posed, on the caller's thread, it asks the facade a service point,
-    /// which takes the request. Once per scheduler: whether it was taken. Without it, the
-    /// request waits for the next service point.
-    pub fn set_reread_waker(&self, waker: Box<dyn Fn() + Send + Sync>) -> bool {
-        self.shared.signals.reread_waker.set(waker).is_ok()
+    /// Gives what tells the host something waits for it, with why (`HostWake`): called by
+    /// `task.topology.reread` after the request is posed, on the caller's thread, and by the
+    /// frontier of a worker after it counted a panic that stops the engine
+    /// (`task.panic.on_system = stop`), on that worker, it asks the host a
+    /// service point, which takes the request or reads the panic. Once per scheduler: whether
+    /// it was taken. Without it, both wait for the next service point. Called after the change
+    /// only: nothing runs at rest while nothing comes.
+    pub fn set_host_waker(&self, waker: Box<dyn Fn(HostWake) + Send + Sync>) -> bool {
+        self.shared.signals.host_waker.set(waker).is_ok()
     }
+}
+
+/// Why the scheduler wakes its host (`Scheduler::set_host_waker`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HostWake {
+    /// `task.topology.reread` asked a rereading (`Scheduler::take_reread_request`).
+    RereadAsked,
+    /// The frontier of a worker caught a panic that stops the engine
+    /// (`Scheduler::stopping_worker_panic_since`).
+    WorkerPanicked,
 }
 
 /// Asks a rereading of the topology, which the facade serves at its service point, then tells
@@ -414,9 +579,7 @@ impl Scheduler {
 pub(crate) fn ask_reread(scheduler: &Scheduler) {
     let signals = &scheduler.shared.signals;
     signals.reread_asked.store(true, Ordering::Release);
-    if let Some(waker) = signals.reread_waker.get() {
-        waker();
-    }
+    signals.wake_host(HostWake::RereadAsked);
 }
 
 // ----- the stack of a panic -----------------------------------------------------------------
@@ -525,17 +688,6 @@ pub(crate) fn mark_application_panic() {
     let _ = APPLICATION_MARK.try_with(|mark| mark.set(number));
 }
 
-/// A panic crosses a site of the engine that no guard covers, and which runs the code of the
-/// application inside it — the element of a lane (amendment 34 point 22 (2)): a mark a guard
-/// within left, a task of the reserve run on the spot that panicked, is taken off, so that the
-/// frontier reads the panic as one of the engine and does not take it up. On the unwinding
-/// only, out of line; one access local to the thread, nothing that can panic.
-#[cold]
-#[inline(never)]
-pub(crate) fn clear_application_mark() {
-    let _ = APPLICATION_MARK.try_with(|mark| mark.set(NO_MARK));
-}
-
 /// A guard around a call to the code of the application: unwound by a panic, it marks the
 /// thread with the number of that panic (§3.24 « 1 bis »); `returned` once the call returned.
 pub(crate) struct ApplicationCall {
@@ -576,15 +728,12 @@ pub(crate) enum PanicSource {
     Engine,
 }
 
+t3dd_base::define_choice_table!(pub(crate) PanicSource {
+    Application,
+    Engine
+});
+
 impl PanicSource {
-    /// Fixed (structure): every source, in the order of their places.
-    pub(crate) const ALL: [PanicSource; 2] = [Self::Application, Self::Engine];
-
-    /// Its place.
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-
     /// Its name, as `worker_panics` gives it.
     pub(crate) const fn name(self) -> &'static str {
         match self {
@@ -817,11 +966,12 @@ pub struct StatusReport {
     /// The name of the last job whose step overran; empty for none.
     #[reflect(trusted)]
     pub last_step_overran: String,
-    /// The steps of the jobs of the commands declared `interactive` the waited workers played
-    /// (`ordonnanceur.md` amendment 42 point 16).
+    /// The steps of the jobs a person waits for, and the tasks posted `TaskTraits::waited`, the
+    /// waited workers played (`ordonnanceur.md` amendment 51 point 11).
     pub waited_tasks_run: u64,
-    /// The longest time between the post of such a step on the shelf of the waited steps and
-    /// its start, in nanoseconds, whoever played it.
+    /// The longest time between the post of a step of such a job on a shelf of the waited steps
+    /// and its start, in nanoseconds, whoever played it. The tasks posted `TaskTraits::waited`
+    /// are not dated: they are not in it.
     pub waited_start_delay_ns_max: u64,
     /// The jobs sent back to the workers of service past `task.waited_job_budget_ms`.
     pub waited_jobs_demoted: u64,
@@ -837,6 +987,10 @@ pub struct StatusReport {
     pub primings_live: u32,
     /// Those not played yet by every thread counted.
     pub primings_pending: u32,
+    /// The threads whose class the system refused now — `refused` in `task.thread.list`, a
+    /// raise refused or a real-time class of sound in its fallback (`ordonnanceur.md`
+    /// amendment 55).
+    pub threads_class_refused: u32,
 }
 
 /// `task.status`, read off the frame.
@@ -903,6 +1057,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         timer_periods_skipped: status.timers.skipped_periods,
         primings_live,
         primings_pending,
+        threads_class_refused: scheduler.shared.threads.refused(),
     }
 }
 
@@ -1636,6 +1791,11 @@ pub struct WorkerEntry {
     pub last_priming: u64,
     /// Whether a request of priming waits for it.
     pub priming_asked: bool,
+    /// A worker: whether it made what it keeps — its arena and the cache of its graphs —, which
+    /// it does at its birth, before it poses its class (`ordonnanceur.md` amendment 53); `false`
+    /// for a worker a loaded machine keeps off the cores since its birth. `None` for an attached
+    /// thread.
+    pub provisioned: Option<bool>,
 }
 
 /// What `task.worker.list` answers.
@@ -1652,6 +1812,14 @@ pub struct WorkerList {
     /// `waiting_for_a_higher_creator`; empty while one runs.
     #[reflect(trusted)]
     pub waited_absent: String,
+    /// Whether more waited workers are asked than run, their growth waiting for an application
+    /// of `task.*` from a thread at `task.waited_class` or above (`waiting_for_a_higher_creator`,
+    /// said even while one runs).
+    pub waited_growth_waits: bool,
+    /// The waited workers that came into their turns since the start — once their first take
+    /// ended —, each counted once in its life, never taken back: what the start waits for, within
+    /// `task.service.start_wait_ms` (`ordonnanceur.md` amendment 56 point 6 (b), amendment 62).
+    pub waited_entered: u32,
 }
 
 /// The role of an occupant.
@@ -1714,6 +1882,7 @@ fn worker_entry(
         worker_panics: panic_values(panics),
         last_priming,
         priming_asked,
+        provisioned: worker.then(|| state.provisioned.load(Ordering::Acquire) != 0),
     }
 }
 
@@ -1766,6 +1935,8 @@ pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> Worke
         } else {
             String::new()
         },
+        waited_growth_waits: scheduler.shared.waited_growth_waits.load(Ordering::Acquire),
+        waited_entered: scheduler.shared.waited_entered.load(Ordering::Acquire),
     }
 }
 
@@ -1846,27 +2017,9 @@ pub struct NodeEntry {
     pub writes: Vec<u32>,
     /// Its successors, by rank.
     pub successors: Vec<u32>,
-    /// The blocks of the plan the node last kept: 0 with no plan, or for a node that is not
-    /// parallel. See `task.graph.get` for when a plan is kept.
-    pub plan_blocks: u32,
-    /// The rows of the plan the node last kept, when it gave them: absent with no plan.
-    pub plan_rows: Option<u32>,
-    /// The blocks of a batch in the plan the node last kept: 0 with no plan.
-    pub batch_blocks: u32,
-    /// The batches it ran in the last run ended.
-    pub last_batches: u32,
-    /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
-    /// summed; 0 when it did not run in it (suspended, absent, its plan empty); none when
-    /// `task.node_timing` was off at the start of that run.
-    pub last_run_ns: Option<u64>,
-    /// The cost learnt per row, in nanoseconds; 0: not learnt.
-    pub cost_per_row_ns: f64,
-    /// The batches past their budget.
-    pub overruns: u32,
-    /// The longest of them, in nanoseconds.
-    pub longest_ns: u64,
-    /// Whether it is suspended after a panic.
-    pub suspended: bool,
+    /// What it kept of its plans and its runs, its fields among those of the node.
+    #[reflect(flatten)]
+    pub activity: NodeActivity,
 }
 
 /// What `task.graph.get` answers.
@@ -1915,15 +2068,7 @@ impl NodeEntry {
             reads: node.access.reads().iter().map(|key| key.0).collect(),
             writes: node.access.writes().iter().map(|key| key.0).collect(),
             successors: node.successors.iter().map(|next| next.0).collect(),
-            plan_blocks: node.plan_blocks,
-            plan_rows: node.plan_rows,
-            batch_blocks: node.batch_blocks,
-            last_batches: node.last_batches,
-            last_run_ns: node.last_run_ns,
-            cost_per_row_ns: node.cost_per_row_ns,
-            overruns: node.overruns,
-            longest_ns: node.longest_ns,
-            suspended: node.suspended,
+            activity: node.activity,
         }
     }
 }
@@ -1952,7 +2097,7 @@ pub(crate) fn graph_of(scheduler: &Scheduler, slot: GraphSlot) -> Result<GraphRe
         // a time (0 for one that did not run), one not timed none, a body just installed none
         // either. The end of a run writes them one by one: a reading that falls in it may
         // mix two runs, with no promise of a whole one.
-        last_run_timed: nodes.iter().any(|node| node.last_run_ns.is_some()),
+        last_run_timed: nodes.iter().any(|node| node.activity.last_run_ns.is_some()),
         nodes: nodes.iter().map(NodeEntry::of).collect(),
     })
 }
@@ -1968,16 +2113,9 @@ pub struct LaneEntry {
     /// Its band.
     #[reflect(trusted)]
     pub band: String,
-    /// The most of its elements that run together.
-    pub max_concurrent: u32,
-    /// The places taken now.
-    pub active: u32,
-    /// The elements that wait, the head stopped included.
-    pub waiting: u64,
-    /// Whether its head waits for a prerequisite.
-    pub stopped: bool,
-    /// The elements dropped at the closes of the lanes of its case, since start.
-    pub dropped: u64,
+    /// Its places and its elements, their fields among those of the lane.
+    #[reflect(flatten)]
+    pub activity: LaneActivity,
 }
 
 /// What `task.lane.list` answers.
@@ -1998,11 +2136,7 @@ pub(crate) fn lanes_of(scheduler: &Scheduler) -> LaneList {
             .map(|lane: &LaneReading| LaneEntry {
                 name: lane.name.to_owned(),
                 band: band_name(lane.band),
-                max_concurrent: lane.max_concurrent,
-                active: lane.active,
-                waiting: wide(lane.waiting),
-                stopped: lane.stopped,
-                dropped: lane.dropped,
+                activity: lane.activity,
             })
             .collect(),
     }
@@ -2056,6 +2190,9 @@ pub(crate) fn timers_of(scheduler: &Scheduler) -> TimerList {
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod answers_tests;
 
 #[cfg(test)]
 mod tests {

@@ -24,7 +24,6 @@ use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
 
 use crate::change::NodeSet;
-use crate::change::step::one_version;
 use crate::deferred::CreationBatch;
 use crate::entity::EntityHandle;
 use crate::entity::observer::BatchOrigin;
@@ -32,7 +31,7 @@ use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::EcsRules;
-use crate::settings::SpatialRules;
+use crate::settings::EcsSpatialSettings;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, ParentLink, Placement};
 use crate::spatial::propagate::{PropagationForm, Ran, Run, plan_trees, run_blocks};
@@ -61,20 +60,19 @@ pub(crate) struct Calibration {
 }
 
 /// The costs of one node by each form of the propagation on this machine, timed on a world of
-/// the types `types` made with `rules` (they must hold the module `spatial`), its tree shaped
+/// the types `types` made with `rules`, its tree shaped
 /// by `spatial` (`ecs.spatial.calibration_*`), with the frame workers `workers` and the cost of
 /// a wake `wake_ns` the scheduler gives. Out of a frame: it makes a world of its own, then
 /// drops it.
 ///
 /// # Errors
 ///
-/// The types do not hold the module `spatial` (`UnknownType`); the world, its tree of trial or
-/// one of its steps could not be made (the error of the world, of the creation batch, `Busy`,
-/// `NoSuchRow`).
+/// The world, its tree of trial or one of its steps could not be made (the error of the world,
+/// of the creation batch, `Busy`, `NoSuchRow`).
 pub fn calibrate_propagation(
     types: &FrozenTypes,
     rules: &EcsRules,
-    spatial: &SpatialRules,
+    spatial: &EcsSpatialSettings,
     workers: u32,
     wake_ns: f64,
 ) -> Result<PropagationCosts, EcsError> {
@@ -85,7 +83,7 @@ pub fn calibrate_propagation(
 pub(crate) fn calibrate_on_machine(
     types: &FrozenTypes,
     rules: &EcsRules,
-    spatial: &SpatialRules,
+    spatial: &EcsSpatialSettings,
     scheduler: (u32, f64),
 ) -> Result<Calibration, EcsError> {
     let clock = MonotonicClock::start();
@@ -108,15 +106,16 @@ struct Tally {
 pub(crate) fn calibrate(
     types: &FrozenTypes,
     rules: &EcsRules,
-    spatial: &SpatialRules,
+    spatial: &EcsSpatialSettings,
     scheduler: (u32, f64),
     clock: &dyn Fn() -> u64,
 ) -> Result<Calibration, EcsError> {
     let (workers, wake_ns) = scheduler;
+    // Every registry holds the module `spatial` (docs/design/ecs.md amendment 27 point 6): the
+    // keys are always there; `UnknownType` only says a registry made some other way.
     let keys = SpatialKeys::of(types).ok_or(EcsError::UnknownType)?;
     let nodes = spatial.calibration_nodes;
     let mut world = World::new(types, rules)?;
-    world.keep_hierarchy()?;
     make_tree(
         &mut world,
         types,
@@ -272,7 +271,7 @@ fn time(
         .ok_or(EcsError::NoSuchRow)?;
     for _ in 0..rounds {
         tally.rounds = tally.rounds.saturating_add(1);
-        let step = one_version(world.version().0.saturating_add(1));
+        let step = crate::change::VersionRange::after(world.version(), 1);
         world.open_step_untimed(step)?;
         let outcome = (|| {
             let table = world.resource::<HierarchyTable>()?;
@@ -342,7 +341,7 @@ impl World {
     ///
     /// # Errors
     ///
-    /// The world does not keep its hierarchy (`UnknownType`).
+    /// The table of the hierarchy borrowed elsewhere (`Busy`), never in a world out of a step.
     pub fn clear_propagation_costs(&mut self) -> Result<(), EcsError> {
         self.resource_mut::<HierarchyTable>()?.costs = None;
         Ok(())

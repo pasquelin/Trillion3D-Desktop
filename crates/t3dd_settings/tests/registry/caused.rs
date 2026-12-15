@@ -4,6 +4,7 @@
 //! is judged once per context it holds in; a birth without a line of its own judges nothing.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_settings::PROJECT_FILE;
 
 use t3dd_base::{HostProfile, ModuleName, TrackId};
 use t3dd_reflect::Reflect;
@@ -16,7 +17,8 @@ use crate::{
     builder, entry, file, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
     refusals, run, set, swap_held, under, value, write_in,
 };
-use t3dd_settings::test_support::{interned, memory_facts, name_key};
+use t3dd_base::test_support::name_key;
+use t3dd_settings::test_support::{ChainSettings, interned, memory_facts};
 
 /// The first set: `x` under `y`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -105,7 +107,7 @@ fn breaking_project(registry_index: &t3dd_settings::DeclIndex) -> ParsedSettings
     file(
         registry_index,
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE,
         &[
             ("ax.y", SettingValue::Unsigned(6)),
             ("ax.x", SettingValue::Unsigned(6)),
@@ -138,18 +140,8 @@ fn a_set_another_set_makes_false_is_judged_again_at_the_freeze() {
     assert_eq!(
         refusals(&report.file_errors),
         [
-            (
-                String::from("settings/project.toml"),
-                codes::INVALID_COMBINATION,
-                2,
-                1
-            ),
-            (
-                String::from("settings/project.toml"),
-                codes::INVALID_COMBINATION,
-                3,
-                1
-            )
+            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1),
+            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 3, 1)
         ]
     );
     assert_eq!(value(&registry, "bx.base"), SettingValue::Unsigned(10));
@@ -175,18 +167,8 @@ fn a_set_another_set_makes_false_is_judged_again_while_running() {
     assert_eq!(
         crate::swap_refused(&replies),
         [
-            (
-                String::from("settings/project.toml"),
-                codes::INVALID_COMBINATION,
-                2,
-                1
-            ),
-            (
-                String::from("settings/project.toml"),
-                codes::INVALID_COMBINATION,
-                3,
-                1
-            )
+            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1),
+            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 3, 1)
         ]
     );
     assert!(both_pass(&registry, t3dd_settings::Address::Common));
@@ -266,7 +248,7 @@ fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
     // A world born with the same lines in its scene: two refusals, from its scene file, and
     // its values pass both checks.
     let mut registry = freeze(with(&[("aw", AwSettings::DECL), ("bw", BwSettings::DECL)]));
-    let world = TrackId::from_raw(0);
+    let world = TrackId::MAIN;
     let scene = file(
         registry.decl_index(),
         FileLayer::Scene(world),
@@ -279,7 +261,7 @@ fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
     );
     let copies = registry.track_born(world, Some(name_key("main")), Some(*prepared(scene)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [
             (
                 String::from("scenes/main.toml"),
@@ -375,6 +357,7 @@ fn modes(index: &t3dd_settings::DeclIndex) -> ParsedSettingsFile {
         after: Vec::new(),
         values: vec![entry(index, "bm.cap", SettingValue::Unsigned(cap), 0)],
         at: position(0),
+        inline: None,
     };
     parsed.profiles = vec![profile("fast", 20), profile("slow", 5)];
     parsed
@@ -391,7 +374,7 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
     start.add_source_file(file(
         &probe,
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE,
         &[
             ("am.count", SettingValue::Unsigned(4)),
             ("am.mode", SettingValue::Name(interned("fast"))),
@@ -404,18 +387,8 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
     assert_eq!(
         refusals(&report.file_errors),
         [
-            (
-                String::from("settings/project.toml"),
-                codes::INVALID_COMBINATION,
-                2,
-                1
-            ),
-            (
-                String::from("settings/project.toml"),
-                codes::INVALID_COMBINATION,
-                3,
-                1
-            )
+            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1),
+            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 3, 1)
         ]
     );
     assert_eq!(value(&registry, "bm.cap"), SettingValue::Unsigned(5));
@@ -433,7 +406,7 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
 pub struct AsideSettings {
     /// A rule that counts.
     #[reflect(range(0..=64), unit = "none")]
-    #[setting(default = derived(counted_rule, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(counted_rule, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, session",
               writer = player)]
     pub counted: u32,
@@ -453,12 +426,7 @@ fn counted_rule(_view: &FactView<'_>) -> SettingValue {
 fn rules_at_freeze(lines: &[(&str, SettingValue)]) -> (usize, usize) {
     let mut start = with(&[("aside", AsideSettings::DECL)]);
     let probe = start.decl_index().clone();
-    start.add_source_file(file(
-        &probe,
-        FileLayer::Project,
-        "settings/project.toml",
-        lines,
-    ));
+    start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE, lines));
     let before = ASIDE_RULES.load(Ordering::Relaxed);
     let Ok((_, report)) = start.freeze() else {
         panic!("the registry freezes");
@@ -525,7 +493,7 @@ fn a_common_change_judges_a_set_once_per_context() {
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE,
         &[
             ("cw.low", SettingValue::Unsigned(2)),
             ("cw.high", SettingValue::Unsigned(9)),
@@ -869,7 +837,7 @@ fn a_dry_run_of_a_global_field_is_judged_in_each_world() {
     // cap of 6 is admitted by both (`docs/design/reglages.md`, amendment 19, points 57 (a) and
     // 58 (b)).
     let mut registry = freeze(with(&[("gx", GxSettings::DECL)]));
-    let main = TrackId::from_raw(0);
+    let main = TrackId::MAIN;
     let scene = file(
         registry.decl_index(),
         FileLayer::Scene(main),
@@ -942,7 +910,7 @@ fn a_write_whose_line_leaves_did_not_take() {
         crate::refusals(refused),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
-    assert!(refused[0].1.message.starts_with("dx.x: "), "{refused:?}");
+    assert!(refused[0].2.message.starts_with("dx.x: "), "{refused:?}");
     assert_eq!(
         value(&registry, "dx.x"),
         SettingValue::Unsigned(u64::from(DxSettings::X_DEFAULT))
@@ -976,7 +944,7 @@ fn a_derived_default_is_judged_on_the_structure_that_comes() {
         let parsed = file(
             registry.decl_index(),
             FileLayer::Project,
-            "settings/project.toml",
+            PROJECT_FILE,
             lines,
         );
         crate::swap_refused(&swap_held(registry, &mut held, parsed))
@@ -999,12 +967,7 @@ fn a_derived_default_is_judged_on_the_structure_that_comes() {
     );
     assert_eq!(
         swap(&mut registry, &[("dx.x", SettingValue::Unsigned(6))]),
-        [(
-            String::from("settings/project.toml"),
-            codes::INVALID_COMBINATION,
-            1,
-            1
-        )]
+        [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 1, 1)]
     );
     assert_eq!(
         value(&registry, "dx.base"),
@@ -1186,7 +1149,7 @@ fn capped_with(more: &[(&'static str, &'static SettingSetDecl)]) -> SettingsRegi
     let mut sets = vec![("pace", PaceSettings::DECL)];
     sets.extend_from_slice(more);
     let mut registry = freeze(with(&sets));
-    registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    registry.track_born(TrackId::MAIN, Some(name_key("main")), None);
     run(
         &mut registry,
         vec![set("pace.cap@main", SettingValue::Unsigned(SESSION_CAP))],
@@ -1268,7 +1231,7 @@ fn a_value_imposed_a_line_mends_is_kept_and_the_line_leaves() {
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE,
         &[("pace.cap", SettingValue::Unsigned(project_cap))],
     );
     let (replies, _, _) = run(
@@ -1355,7 +1318,7 @@ fn a_birth_keeps_the_values_imposed_on_another_world() {
     );
     let copies = registry.track_born(born, Some(name_key("later")), Some(*prepared(scene)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(
             String::from("scenes/later.toml"),
             codes::INVALID_COMBINATION,
@@ -1372,7 +1335,7 @@ fn a_birth_keeps_the_values_imposed_on_another_world() {
     let rate = key(&registry, "pace.rate");
     assert!(
         out.events.iter().any(|event| event.key == rate
-            && event.target == Some(t3dd_settings::PublishTarget::Track(TrackId::from_raw(0)))),
+            && event.target == Some(t3dd_settings::PublishTarget::Track(TrackId::MAIN))),
         "{:?}",
         out.events
     );
@@ -1389,7 +1352,7 @@ fn a_refusal_for_values_imposed_is_no_refusal_of_the_swap_after_them() {
     let unrelated = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE,
         &[("task.throttle.slowdown_factor", SettingValue::Float(2.0))],
     );
     let reply = registry.apply_entry(
@@ -1442,7 +1405,7 @@ fn a_check_that_names_no_field_lets_every_field_leave() {
     start.add_source_file(file(
         &probe,
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE,
         &[
             ("sx.a", SettingValue::Unsigned(3)),
             ("sx.b", SettingValue::Unsigned(2)),
@@ -1453,12 +1416,7 @@ fn a_check_that_names_no_field_lets_every_field_leave() {
     };
     assert_eq!(
         refusals(&report.file_errors),
-        [(
-            String::from("settings/project.toml"),
-            codes::INVALID_COMBINATION,
-            2,
-            1
-        )]
+        [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1)]
     );
     assert_eq!(value(&registry, "sx.a"), SettingValue::Unsigned(3));
     assert_eq!(
@@ -1549,7 +1507,9 @@ const FX_MEMORY: u64 = 1 << 30;
 /// A base its rule takes from the memory: under its top with plenty, over it with little, and
 /// further over with less.
 fn base_of_memory(view: &FactView<'_>) -> SettingValue {
-    let bytes = view.unsigned("memory.allowed_bytes").unwrap_or_default();
+    let bytes = view
+        .unsigned(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES)
+        .unwrap_or_default();
     let top = u64::from(FxSettings::TOP_DEFAULT);
     SettingValue::Unsigned(if bytes >= FX_MEMORY {
         top - 1
@@ -1567,7 +1527,7 @@ fn base_of_memory(view: &FactView<'_>) -> SettingValue {
 pub struct FxSettings {
     /// A rule on the memory.
     #[reflect(range(0..=64), unit = "none")]
-    #[setting(default = derived(base_of_memory, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(base_of_memory, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, session",
               writer = player)]
     pub base: u32,
@@ -1768,9 +1728,9 @@ fn a_birth_without_a_scene_aimed_at_by_the_command_line_is_judged() {
         argument: 0,
     }]);
     let mut registry = freeze(start);
-    let copies = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    let copies = registry.track_born(TrackId::MAIN, Some(name_key("main")), None);
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
     let read = |name: &str| in_world(&registry, name, "main").as_unsigned();
@@ -1874,7 +1834,7 @@ fn impose_on_main(registry: &mut SettingsRegistry, values: &[(&str, u64)]) {
     for (name, value) in values {
         imposed.push(key(registry, name), SettingValue::Unsigned(*value));
     }
-    if let Err(error) = registry.impose(TrackId::from_raw(0), &imposed, t3dd_base::TickIndex(0)) {
+    if let Err(error) = registry.impose(TrackId::MAIN, &imposed, t3dd_base::TickIndex(0)) {
         panic!("imposed: {error}");
     }
 }
@@ -2007,7 +1967,7 @@ fn a_world_that_leaves_its_authority_keeps_nothing_of_it() {
     assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
     assert_eq!(lean_of_main(&registry).0, Some(UNDER_THE_CAP));
     impose_on_main(&mut registry, &[("lean.rate", UNDER_THE_CAP + 1)]);
-    registry.release_imposed(TrackId::from_raw(0));
+    registry.release_imposed(TrackId::MAIN);
     let (_, _, out) = run(&mut registry, vec![], 0);
     assert_eq!(noted_refusals(&out), unmended);
     assert_eq!(lean_of_main(&registry).0, Some(OVER_THE_CAP));
@@ -2038,7 +1998,7 @@ fn a_birth_no_line_of_its_own_mends_says_so() {
         ["lean.settings: its check refuses in the world later, and no line of its own can leave"]
     );
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
     let read = |name: &str| in_world(&registry, name, "later").as_unsigned();
@@ -2123,7 +2083,7 @@ fn a_set_mended_later_in_the_series_is_not_said() {
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE,
         &[("tx.x", SettingValue::Unsigned(count))],
     );
     let (replies, _, out) = run(
@@ -2133,12 +2093,7 @@ fn a_set_mended_later_in_the_series_is_not_said() {
     );
     assert_eq!(
         crate::swap_refused(&replies),
-        [(
-            String::from("settings/project.toml"),
-            codes::INVALID_COMBINATION,
-            1,
-            1
-        )]
+        [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 1, 1)]
     );
     assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
     let read = |name: &str| value(&registry, name).as_unsigned();
@@ -2180,7 +2135,7 @@ fn capped_lines(more: &[(&'static str, &'static SettingSetDecl)]) -> SettingsReg
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE,
         &[("pace.cap", SettingValue::Unsigned(OVER_THE_CAP + 1))],
     );
     let (replies, _, _) = run(
@@ -2304,7 +2259,7 @@ fn a_key_released_alone_comes_back_and_is_said() {
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE,
         &[
             ("pace.cap", SettingValue::Unsigned(OVER_THE_CAP + 1)),
             ("lean.rate", SettingValue::Unsigned(SESSION_CAP)),
@@ -2397,4 +2352,63 @@ fn a_line_that_left_before_the_imposition_left_comes_back() {
     let (rate, cap) = lean_of_main(&registry);
     assert!(under(rate, cap, &[]).is_ok());
     same_state(&registry, &reaching());
+}
+
+/// A dry run of `cx.top` lowered recomputes the chain in the order of its dependencies:
+/// `cx.half` on the value tried, then `cx.low` on `cx.half` recomputed, even posed `auto` by the
+/// session (an `auto` at a position, resolved by its rule as the default is); the check sees 2
+/// under 4 and admits it, outside the task and inside a pass, as the write itself
+/// (`docs/design/reglages.md`, amendment 46). Fault posed: a rule
+/// that reads another rule given its running value → `cx.low` at 10, refused; or an `auto` of
+/// the session not recomputed → the same.
+#[test]
+fn a_dry_run_recomputes_a_chain_of_derived_defaults() {
+    let mut registry = freeze(with(&[("cx", ChainSettings::DECL)]));
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Write(
+            t3dd_settings::WriteRequest {
+                target: t3dd_settings::SettingTarget::Name(Box::from("cx.low")),
+                value: t3dd_settings::EntryValue::Auto,
+                source: t3dd_settings::Source::Session,
+                dry_run: false,
+            },
+        )],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "cx.top",
+        SettingValue::Unsigned(4),
+    ) {
+        assert!(tried.is_ok(), "{tried:?}");
+    }
+    // Still refused where the chain breaks the check: at a top of 0, the chain is 0, not under it.
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "cx.top",
+        SettingValue::Unsigned(0),
+    ) {
+        let Err(t3dd_settings::Refusal::InvalidCombination { error }) = tried else {
+            panic!("the chain at 0 is not under 0: {tried:?}");
+        };
+        assert!(error.settings.contains(&"cx.low"), "{error:?}");
+    }
+    // Written, the resolution gives what the dry run judged.
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![crate::set("cx.top", SettingValue::Unsigned(4))],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    assert_eq!(value(&registry, "cx.low"), SettingValue::Unsigned(2));
 }

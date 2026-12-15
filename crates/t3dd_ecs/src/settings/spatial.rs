@@ -19,17 +19,20 @@
 //! - `ecs.spatial.depth_passes`: the passes the propagation by depths is compiled in: one per
 //!   depth, the last one doing the deeper depths one after the other (amendment 27 point 1).
 //!
-//! The reader is `SpatialRules`: the values a world reads, taken from its published copy of
-//! the set when the world reads it, from the defaults of the declaration otherwise.
+//! The set is its own value: a world reads it whole (`World::spatial_rules`), from its
+//! published copy of the set when it reads that set, from the defaults of the declaration
+//! otherwise.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_settings::{SettingSetValue, Settings};
 
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 
-/// The settings of the domain `ecs.spatial`: the placement and the hierarchy.
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+/// The settings of the domain `ecs.spatial`: the placement and the hierarchy. The set is also
+/// what the placement and the hierarchy read: the values a world reads, resolved once (REG-8),
+/// read by the propagation once per run, never per row.
+#[derive(Clone, Copy, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "ecs.spatial_settings", version = 1, default)]
 #[settings(domain = "ecs.spatial", group = none)]
 pub struct EcsSpatialSettings {
@@ -136,55 +139,13 @@ pub struct EcsSpatialSettings {
     pub page_merge_fill: f64,
 }
 
-/// What the placement and the hierarchy read of the settings: the values of `ecs.spatial.*` a
-/// world reads, resolved once (REG-8): read by the propagation once per run, never per row.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct SpatialRules {
-    /// `ecs.spatial.level_pass_margin`.
-    pub level_pass_margin: f64,
-    /// `ecs.spatial.shear_tolerance`.
-    pub shear_tolerance: f64,
-    /// `ecs.spatial.calibration_nodes`.
-    pub calibration_nodes: u32,
-    /// `ecs.spatial.calibration_children`.
-    pub calibration_children: u32,
-    /// `ecs.spatial.calibration_rounds`.
-    pub calibration_rounds: u32,
-    /// `ecs.spatial.calibration_tick_reads`.
-    pub calibration_tick_reads: u32,
-    /// `ecs.spatial.depth_passes`.
-    pub depth_passes: u32,
-    /// `ecs.spatial.calibration_min_ticks`.
-    pub calibration_min_ticks: u32,
-    /// `ecs.spatial.spare_pages`.
-    pub spare_pages: u32,
-    /// `ecs.spatial.page_merge_fill`.
-    pub page_merge_fill: f64,
-}
-
-impl SpatialRules {
-    /// The rules of the values `values`.
-    pub fn from_settings(values: &EcsSpatialSettings) -> Self {
-        Self {
-            level_pass_margin: values.level_pass_margin,
-            shear_tolerance: values.shear_tolerance,
-            calibration_nodes: values.calibration_nodes,
-            calibration_children: values.calibration_children,
-            calibration_rounds: values.calibration_rounds,
-            calibration_tick_reads: values.calibration_tick_reads,
-            depth_passes: values.depth_passes,
-            calibration_min_ticks: values.calibration_min_ticks,
-            spare_pages: values.spare_pages,
-            page_merge_fill: values.page_merge_fill,
-        }
-    }
-}
-
-impl Default for SpatialRules {
-    /// The rules of the defaults of the declaration: those of a world that does not read the
-    /// set.
-    fn default() -> Self {
-        Self::from_settings(&EcsSpatialSettings::default())
+impl EcsSpatialSettings {
+    /// The rules of `copy`, a published copy of the set `ecs.spatial`; the defaults of the
+    /// declaration without one: the one decoding of the copy, for every reader.
+    pub(crate) fn of_copy(copy: Option<&dyn SettingSetValue>) -> Self {
+        copy.and_then(|copy| t3dd_reflect::value_as::<EcsSpatialSettings>(copy))
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -192,12 +153,10 @@ impl World {
     /// The rules of the placement the world reads: its published copy of `ecs.spatial.*` when
     /// it reads that set (`World::install_settings`), the defaults of the declaration
     /// otherwise. One lookup of the copy by the address of its declaration, no search by name.
-    pub fn spatial_rules(&self) -> Result<SpatialRules, EcsError> {
-        let mut rules = SpatialRules::default();
+    pub fn spatial_rules(&self) -> Result<EcsSpatialSettings, EcsError> {
+        let mut rules = EcsSpatialSettings::default();
         self.with_settings(EcsSpatialSettings::DECL, &mut |copy, _| {
-            if let Some(values) = t3dd_reflect::value_as::<EcsSpatialSettings>(copy) {
-                rules = SpatialRules::from_settings(values);
-            }
+            rules = EcsSpatialSettings::of_copy(Some(copy));
         })?;
         Ok(rules)
     }

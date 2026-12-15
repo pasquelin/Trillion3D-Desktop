@@ -9,9 +9,11 @@
 //! A name of setting is the domain of its set followed by the name of its field: one set per
 //! domain, gathered in `SceneDocumentSettings`.
 
-use t3dd_base::{BuildSetting, build_setting};
+use core::ops::RangeInclusive;
+
+use t3dd_base::{BuildSetting, ErrorCode, HasErrorCode, build_setting};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{SettingList, SettingSetDecl, Settings};
+use t3dd_settings::{SettingList, SettingRef, SettingSetDecl, Settings};
 
 /// Setting bound (scene.query.ancestor_window): the fewest ancestors a window holds; below,
 /// it would spare a few tens of bytes of stack, and a deep path would cost its depth squared.
@@ -162,6 +164,66 @@ pub struct SceneQuerySettings {
     pub ancestor_window: u64,
 }
 
+/// A value of a setting of the scene given out of its range to a constructor open to the code
+/// without the registry (amendment 19 points 8 (f) and 10 (d); `reglages.md` amendment 19
+/// point 14): refused with the range its declaration gives, never taken in silence.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SettingOutOfRange {
+    /// The setting, as its declaration names it.
+    pub setting: &'static str,
+    /// The value given.
+    pub value: u64,
+    /// The least value the declaration admits.
+    pub least: u64,
+    /// The most.
+    pub most: u64,
+}
+
+impl SettingOutOfRange {
+    /// Refuses `value` of `setting` out of `range`, the range its declaration gives.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, with the range.
+    pub(crate) fn check<T: Copy + PartialOrd + Into<u64>>(
+        setting: SettingRef,
+        value: T,
+        range: &RangeInclusive<T>,
+    ) -> Result<(), Self> {
+        if range.contains(&value) {
+            return Ok(());
+        }
+        Err(Self {
+            setting: setting.name(),
+            value: value.into(),
+            least: (*range.start()).into(),
+            most: (*range.end()).into(),
+        })
+    }
+}
+
+impl HasErrorCode for SettingOutOfRange {
+    fn code(&self) -> ErrorCode {
+        t3dd_settings::codes::OUT_OF_RANGE
+    }
+}
+
+impl core::fmt::Display for SettingOutOfRange {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{}: {} is {}, out of its range {} to {}; give a value within the range",
+            self.code(),
+            self.setting,
+            self.value,
+            self.least,
+            self.most
+        )
+    }
+}
+
+impl std::error::Error for SettingOutOfRange {}
+
 /// Every setting of the documents that the merged lots read: one set per domain. The module
 /// (lot scene-L7) inscribes `SETS` and passes the values the registry resolved.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -207,7 +269,7 @@ mod tests {
     use crate::index::DocumentIndex;
     use crate::test_support::MemoryFiles;
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// A registry of the sets of the scene, the project file giving `values`.
     fn registry(values: &[(&str, SettingValue)]) -> Result<SettingsRegistry, SettingsError> {
@@ -219,30 +281,13 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_those_the_merged_lots_ran_with() {
+    fn defaults_are_those_the_merged_lots_ran_with() -> Outcome {
         // The values the lots wrote before their settings were declared: nothing changes.
-        assert_eq!(
-            CatalogLimits::default(),
-            CatalogLimits {
-                capacity: 1_024,
-                limit: 65_536
-            }
-        );
-        assert_eq!(
-            ResolveLimits::default(),
-            ResolveLimits {
-                max_depth: 32,
-                decoded_keep_ratio: 1
-            }
-        );
-        assert_eq!(
-            DocumentLimits::default(),
-            DocumentLimits {
-                source_key_max_bytes: 256
-            }
-        );
-        assert_eq!(DiffWindow::default().skip, 0);
-        assert_eq!(DiffWindow::default().limit.get(), 10_000);
+        assert_eq!(CatalogLimits::default(), CatalogLimits::new(1_024, 65_536)?);
+        assert_eq!(ResolveLimits::default(), ResolveLimits::new(32, 1)?);
+        assert_eq!(DocumentLimits::default(), DocumentLimits::new(256)?);
+        assert_eq!(DiffWindow::default().skip(), 0);
+        assert_eq!(DiffWindow::default().limit().get(), 10_000);
         let settings = SceneDocumentSettings::default();
         assert_eq!(settings.documents.compact_dead_factor, 2);
         assert_eq!(settings.index.root_paths(), ["scenes"]);
@@ -256,6 +301,7 @@ mod tests {
             u64::try_from(QUERY_ANCESTOR_WINDOW),
             Ok(QUERY_ANCESTOR_WINDOW_SETTING.value())
         );
+        Ok(())
     }
 
     #[test]
@@ -263,21 +309,27 @@ mod tests {
         let registry = registry(&[])?;
         let defaults = SceneDocumentSettings::default();
         let expected = [
-            ("scene.documents.capacity", defaults.documents.capacity),
-            ("scene.documents.limit", defaults.documents.limit),
             (
-                "scene.documents.compact_dead_factor",
+                SceneDocumentsSettings::CAPACITY_NAME,
+                defaults.documents.capacity,
+            ),
+            (SceneDocumentsSettings::LIMIT_NAME, defaults.documents.limit),
+            (
+                SceneDocumentsSettings::COMPACT_DEAD_FACTOR_NAME,
                 defaults.documents.compact_dead_factor,
             ),
             (
-                "scene.composition.max_depth",
+                SceneCompositionSettings::MAX_DEPTH_NAME,
                 defaults.composition.max_depth,
             ),
             (
-                "scene.composition.decoded_keep_ratio",
+                SceneCompositionSettings::DECODED_KEEP_RATIO_NAME,
                 defaults.composition.decoded_keep_ratio,
             ),
-            ("scene.source_key.max_bytes", defaults.source_key.max_bytes),
+            (
+                SceneSourceKeySettings::MAX_BYTES_NAME,
+                defaults.source_key.max_bytes,
+            ),
         ];
         for (name, default) in expected {
             assert_eq!(
@@ -287,14 +339,14 @@ mod tests {
             );
         }
         assert_eq!(
-            value(&registry, "scene.diff.max_entries"),
+            value(&registry, SceneDiffSettings::MAX_ENTRIES_NAME),
             Some(SettingValue::Unsigned(defaults.diff.max_entries))
         );
         assert_eq!(
-            value(&registry, "scene.query.ancestor_window"),
+            value(&registry, SceneQuerySettings::ANCESTOR_WINDOW_NAME),
             Some(SettingValue::Unsigned(QUERY_ANCESTOR_WINDOW_DEFAULT))
         );
-        assert!(value(&registry, "scene.index.roots").is_some());
+        assert!(value(&registry, SceneIndexSettings::ROOTS_NAME).is_some());
         // The key the build names in its refusal is the name the derivation gives.
         assert_eq!(
             SceneQuerySettings::ANCESTOR_WINDOW
@@ -327,7 +379,7 @@ mod tests {
         let mut settings = SceneDocumentSettings::default();
         settings.documents.capacity = capacity;
         settings.documents.limit = limit;
-        let mut catalog = DocumentCatalog::new(CatalogLimits::from_settings(&settings));
+        let mut catalog = DocumentCatalog::new(CatalogLimits::from_settings(&settings))?;
         assert_eq!(catalog.capacity(), capacity);
         let key = |rank: u32| DocumentKey(StableId::from_parts(1, u64::from(rank)));
         for rank in 0..limit {
@@ -340,30 +392,67 @@ mod tests {
                 limit
             })
         );
-        let defaults = DocumentCatalog::new(CatalogLimits::default());
+        let defaults = DocumentCatalog::new(CatalogLimits::default())?;
         assert_eq!(defaults.capacity(), 1_024);
         Ok(())
     }
 
+    /// Each constructor open to the code without the registry refuses a value out of the
+    /// range of its setting, with that range; the setters too, the value before kept.
     #[test]
-    fn the_limits_follow_their_settings() {
+    fn limits_out_of_range_are_refused() -> Outcome {
+        let refused = |result: Result<(), SettingOutOfRange>, setting: &str| {
+            assert_eq!(result.err().map(|error| error.setting), Some(setting));
+        };
+        refused(
+            CatalogLimits::new(15, 65_536).map(|_| ()),
+            SceneDocumentsSettings::CAPACITY_NAME,
+        );
+        refused(
+            CatalogLimits::new(1_024, 1_023).map(|_| ()),
+            SceneDocumentsSettings::LIMIT_NAME,
+        );
+        refused(
+            ResolveLimits::new(0, 1).map(|_| ()),
+            SceneCompositionSettings::MAX_DEPTH_NAME,
+        );
+        refused(
+            ResolveLimits::new(32, 17).map(|_| ()),
+            SceneCompositionSettings::DECODED_KEEP_RATIO_NAME,
+        );
+        refused(
+            DocumentLimits::new(15).map(|_| ()),
+            SceneSourceKeySettings::MAX_BYTES_NAME,
+        );
+        refused(DiffWindow::new(0, 0).map(|_| ()), crate::diff::PAGE_LIMIT);
+        let mut catalog = DocumentCatalog::new(CatalogLimits::default())?;
+        refused(catalog.set_limit(1), SceneDocumentsSettings::LIMIT_NAME);
+        let mut document = crate::document::Document::new();
+        refused(
+            document.set_compact_dead_factor(65),
+            SceneDocumentsSettings::COMPACT_DEAD_FACTOR_NAME,
+        );
+        let error = ResolveLimits::new(0, 1).err().ok_or("refused")?;
+        assert_eq!(error.code(), t3dd_settings::codes::OUT_OF_RANGE);
+        assert_eq!((error.least, error.most), (1, 1_024));
+        Ok(())
+    }
+
+    #[test]
+    fn the_limits_follow_their_settings() -> Outcome {
         let mut settings = SceneDocumentSettings::default();
         settings.composition.max_depth = 3;
         settings.composition.decoded_keep_ratio = 7;
         settings.source_key.max_bytes = 16;
         assert_eq!(
             ResolveLimits::from_settings(&settings),
-            ResolveLimits {
-                max_depth: 3,
-                decoded_keep_ratio: 7
-            }
+            ResolveLimits::new(3, 7)?
         );
         assert_eq!(
             DocumentLimits::from_settings(&settings),
-            DocumentLimits {
-                source_key_max_bytes: 16
-            }
+            DocumentLimits::new(16)?
         );
+        Ok(())
     }
 
     #[test]

@@ -31,6 +31,7 @@
 //! |------|------------|
 //! | `ShadowSettings::DECL` | the `&'static SettingSetDecl` a module gives the registry, one static: its address is the identity of the set |
 //! | `ShadowSettings::CASCADES` | a `SettingRef` per field, its name in capitals: a setting named without its text |
+//! | `ShadowSettings::CASCADES_NAME` | the name of a field, a `&'static str` (`"shadow.cascades"`; the template with its `*` for a setting per key): what a reader of the name takes — another crate, a test, the `reads` of a derived default — so that it is written once |
 //! | `ShadowSettings::CASCADES_DEFAULT` | the default of a field, of its type (of its item for a setting per key), when it is one value a constant holds: literals, paths, operators, casts, indexing, a field, a tuple, an array, a constructor whose name starts with a capital (`Some(4)`); none for a call of a function or a macro, a default by host or a derived one, nor for a default that holds an operator when the field is no number nor boolean (`Vec3::Y * 9.81`: the operators of a vector are no constant functions); the `Default` of the set reads it, so the default is written once |
 //! | `ShadowSettings::CASCADES_RANGE` | the bounds of `range(…)`, both included, a `RangeInclusive` of the field's type (of its item for an optional value, a list or a setting per key), for every number type of the language; a bound is a number or the path of a constant, the two forms the reflection reads (it refuses an expression such as `1 << 30`: name it by a constant); an integer bound of a float is written as a float, a named bound is cast to the type, which the reflection has checked it fits; a written bound the type does not hold (`-1` for a `u32`, `300` for a `u8`) gives no constant, so that the refusal of the reflection is said. None for a field of another type: a `Rate` has no declared range (the reflection refuses one) and no `_RANGE`, its bounds live in the check of its set |
 //! | `ShadowSettings::SPLITS_LENGTH` | the bounds of `length(…)` of a text (its bytes) or a list (its items), both included, a `RangeInclusive<u32>`: a whole number or the path of a constant `u32` |
@@ -51,6 +52,7 @@
 //! | `domain = "shadow"` | the domain of its settings, required: a setting is named `domain.field`; a domain of several segments (`shadow.cascade`) names a nested part |
 //! | `group = "name"` or `group = none` | the group of render levels of its settings, unless one says its own; required when a field does not say one; a name of one segment, no dot |
 //! | `check = function` | a pure check of a combination of fields, `fn(&dyn SettingSetValue) -> Result<(), CombinationError>` |
+//! | `outweighs = function` | which field outweighs the value of another, `fn(&dyn SettingSetValue, FieldIndex) -> Option<FieldIndex>`: a floor that lifts it, a ceiling that lowers it; a write says it (`setting.masked`, `setting.outweighs`) |
 //!
 //! On each field, `#[setting(…)]` (every field of the set is a setting):
 //!
@@ -58,10 +60,10 @@
 //! |-----|---------|
 //! | `default = <expression>` | a fixed default, with `machine = none` |
 //! | `default = by_host(development = …, shipped = …)` | one value for a shipped game, one for every other host (development, headless), with `machine = none`; names `t3dd_base::HostProfile` |
-//! | `default = derived(rule, reads = ["fact", "domain.setting", "family.*"])` | a pure rule on the facts and on other settings, `fn(&FactView) -> SettingValue`; the `Default` of the set holds the rule's value on a machine that tells nothing, or the `Default` of the field's type when the rule gives a value of another kind (the type implements `Default`); a family, its `*` last, reads every fact and setting whose name starts with what comes before it and a dot, so `frame.family.*` reads each key of `frame.family.*.budget_permille`; a read with a `*` elsewhere (`frame.family.*.budget_permille`) is refused at compile time, as a name outside the grammar |
+//! | `default = derived(rule, reads = [fact_names::OS, Set::FIELD_NAME, "family.*"])` | a pure rule on the facts and on other settings, `fn(&FactView) -> SettingValue`; a read is the path of the constant that holds a name (a fact of `t3dd_settings::fact_names`, the `<FIELD>_NAME` of a set), so that the name is written once, or a name written (`"family.*"`, a name nothing declares as a constant); the name a constant holds is checked at compile time like a written one, a family excepted, which is written; the `Default` of the set holds the rule's value on a machine that tells nothing, or the `Default` of the field's type when the rule gives a value of another kind (the type implements `Default`); a family, its `*` last, reads every fact and setting whose name starts with what comes before it and a dot, so `frame.family.*` reads each key of `frame.family.*.budget_permille`; a read with a `*` elsewhere (`frame.family.*.budget_permille`) is refused at compile time, as a name outside the grammar |
 //! | `machine = none` | the right value does not depend on the machine (DEC-105) |
 //! | `origin = "<kind>: <text>"` | `measure`, `trillion3d`, `standard`, `fact`, `reasoning` or `to_measure`, required |
-//! | `sources = "project, platform, scene, user, session"` | the sources that may give a value, one at least, required; none, and refused, for a setting fixed by the build (`takes_effect = build(…)`), which no file sets |
+//! | `sources = "project, platform, scene, user, session"` | the sources that may give a value, one at least, required; none, and refused, for a setting fixed by the build (`takes_effect = build(…)`), which no file sets. `all_projects` (the file for all the projects of the person, shown « Global ») is added without being written to a setting that admits `project`, and to the settings `editor.*`, `controls.look.*`, `controls.look_light.*` and `controls.look_compact.*`; never to a setting `simulation`, `setting.*` or `dev.*`, which refuse it written; any other may write it |
 //! | `writer = player` or `writer = author` | who may change it in a shipped game, required |
 //! | `scope = global`, `track`, `output` or `user` | one value for what; `global` when not said |
 //! | `simulation` | the value changes the result of the simulation: `scope = track` (DEC-136) |
@@ -91,7 +93,8 @@
 //! without `scope = track` (DEC-136); a setting `debug.*` marked `simulation` (DEC-144); `admin`
 //! on a setting that is not of `scope = global`, or in a named group (its own or its set's); a
 //! setting `editor.*` with the sources `project`, `platform` or `scene`
-//! (`setting.source_not_allowed`); a reload or a build without its reason; a type with
+//! (`setting.source_not_allowed`); the source `all_projects` written on a setting `simulation`,
+//! `setting.*` or `dev.*`; a reload or a build without its reason; a type with
 //! interior mutability (`Cell`, `RefCell`, an atomic, a lock…); `Option<Option<T>>`,
 //! `Option<SettingList<T>>`, a container in a list or per key, a text per key; a setting per
 //! key without its `keys`, or `keys` on another field; a `name` on a setting without key, or
@@ -134,8 +137,11 @@ pub fn derive_settings(input: TokenStream) -> TokenStream {
 }
 
 /// Derives `t3dd_settings::SettingType` for a closed choice: an enumeration of variants
-/// without fields, a value of which is the rank of its variant.
-#[proc_macro_derive(SettingChoice)]
+/// without fields, a value of which is the rank of its variant. `#[setting_choice(table)]`
+/// also writes its table, `ALL` and `rank`; `#[setting_choice(table, read)]`, `from_rank` too;
+/// the word `byte` adds `byte`, and `from_byte` with `read`; with the word `crate`, the table
+/// stays inside the crate of the type.
+#[proc_macro_derive(SettingChoice, attributes(setting_choice))]
 pub fn derive_setting_choice(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     choice::derive(&input)

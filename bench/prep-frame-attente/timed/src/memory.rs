@@ -13,8 +13,10 @@
 //! counter, no lock; the main thread takes the first range and times each sample from the
 //! release of its first pass to the end of the last range of its last pass.
 
+use crate::Line;
+use crate::fields;
 use crate::stats;
-use crate::{Line, NS_PER_SECOND};
+use bench_runner::NANOS_PER_SECOND;
 use bench_runner::whole_nanos;
 use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
@@ -376,7 +378,7 @@ impl Data {
     fn run(&mut self, pass: &str, threads: usize, plan: &Plan) -> Result<Timed, String> {
         let n = self.records.len();
         let split = ranges(n, threads);
-        if pass == "D1" {
+        if pass == fields::D1 {
             let mut columns: Vec<Vec<&mut [f32]>> = self
                 .out
                 .iter_mut()
@@ -425,7 +427,7 @@ struct Gathered {
 /// median is not a positive number, as an empty case gives, never a throughput of 0.
 fn bytes_per_second(bytes: u64, median_ns: f64) -> Value {
     if median_ns.is_finite() && median_ns > 0.0 {
-        json!(bytes as f64 * NS_PER_SECOND as f64 / median_ns)
+        json!(bytes as f64 * NANOS_PER_SECOND as f64 / median_ns)
     } else {
         Value::Null
     }
@@ -433,7 +435,7 @@ fn bytes_per_second(bytes: u64, median_ns: f64) -> Value {
 
 /// Bytes read and written by one pass over one entity.
 fn bytes(pass: &str) -> (u64, u64) {
-    if pass == "D1" {
+    if pass == fields::D1 {
         (2 * STATE_BYTES, OUTPUT_BYTES)
     } else {
         (SOURCE_BYTES, RECORD_BYTES)
@@ -441,36 +443,36 @@ fn bytes(pass: &str) -> (u64, u64) {
 }
 
 pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
-    let passes = r.texts("passes")?;
-    if let Some(bad) = passes.iter().find(|p| *p != "D1" && *p != "D2") {
-        return Err(format!("unknown pass '{bad}'"));
+    let passes = r.texts(fields::PASSES)?;
+    if let Some(bad) = passes.iter().find(|p| *p != fields::D1 && *p != fields::D2) {
+        return Err(bench_runner::unknown(fields::PASS, bad));
     }
-    let sizes = r.wholes("sizes")?;
-    let threads = r.wholes("threads")?;
+    let sizes = r.counts(fields::SIZES)?;
+    let threads = r.counts(fields::THREADS)?;
     if sizes.contains(&0) || threads.contains(&0) || passes.is_empty() {
         return Err("part D needs passes, sizes and thread counts above zero".into());
     }
-    let runs = r.whole("runs")?.max(1);
-    let samples = r.whole("samples")?;
-    let sample = Duration::from_millis(r.whole("sample_ms")?);
-    let warmup = Duration::from_millis(r.whole("warmup_ms")?);
-    let to_usize = |v: u64| usize::try_from(v).map_err(|e| e.to_string());
-    let compared = to_usize(r.whole("warmup_batches_compared")?)?;
-    let least_batch = Duration::from_micros(r.whole("least_batch_us")?);
+    let runs = r.whole(fields::RUNS)?.max(1);
+    let samples = r.whole(fields::SAMPLES)?;
+    let sample = r.millis(fields::SAMPLE_MS)?;
+    let warmup = r.millis(fields::WARMUP_MS)?;
+    let compared = r.count(fields::WARMUP_BATCHES_COMPARED)?;
+    let least_batch = r.micros(fields::LEAST_BATCH_US)?;
     if compared == 0 || warmup.is_zero() || least_batch.is_zero() {
         return Err(
             "part D needs a warm-up, compares one of its batches at least, and a least batch"
                 .into(),
         );
     }
-    let mut rng = SplitMix64::new(r.whole("seed")?);
+    let mut rng = SplitMix64::new(r.whole(fields::SEED)?);
     // The step of the clock that times the passes, read here: the noise rule needs it.
-    let tick = bench_runner::clock_step_ns(r.whole("tick_changes")?);
+    let tick = bench_runner::clock_step_ns(r.whole(fields::TICK_CHANGES)?);
     let mut out = Vec::new();
     let mut raw = Vec::new();
     for &n in &sizes {
-        let mut data = Data::new(to_usize(n)?, &mut rng);
-        let cases: Vec<(&str, u64)> = passes
+        let mut data = Data::new(n, &mut rng);
+        let items = u64::try_from(n).map_err(|e| e.to_string())?;
+        let cases: Vec<(&str, usize)> = passes
             .iter()
             .flat_map(|p| threads.iter().map(move |&t| (p.as_str(), t)))
             .collect();
@@ -487,7 +489,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                     compared,
                     least_batch,
                 };
-                let timed = data.run(pass, to_usize(t)?, &plan)?;
+                let timed = data.run(pass, t, &plan)?;
                 let g = &mut gathered[k];
                 g.ns.extend(timed.ns_per_pass);
                 g.passes_per_sample.push(timed.passes_per_sample);
@@ -498,23 +500,23 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
         let mut medians: Vec<(f64, f64)> = Vec::new();
         for ((pass, t), g) in cases.iter().zip(gathered) {
             let mut ns = g.ns;
-            raw.push(json!({ "pass": pass, "n": n, "threads": t, "ns_per_pass": ns }));
+            raw.push(json!({ fields::PASS: pass, fields::N: n, fields::THREADS: t, fields::NS_PER_PASS: ns }));
             ns.sort_by(f64::total_cmp);
             let summary = stats::summary(&ns);
-            let (median, iqr) = stats::median_iqr(&ns);
+            let (median, iqr) = bench_runner::median_iqr(&ns);
             medians.push((median, iqr));
             let (read, written) = bytes(pass);
             out.push(json!({
-                "pass": pass,
-                "n": n,
-                "threads": t,
-                "ns_per_pass": summary,
+                fields::PASS: pass,
+                fields::N: n,
+                fields::THREADS: t,
+                fields::NS_PER_PASS: summary,
                 "passes_per_sample": g.passes_per_sample,
                 "pace_batch_ns": g.pace_batch_ns,
                 "pace_under_least_batch": g.under_least_batch,
-                "bytes_read_per_pass": read * n,
-                "bytes_written_per_pass": written * n,
-                "bytes_per_second_at_median": bytes_per_second((read + written) * n, median),
+                "bytes_read_per_pass": read * items,
+                "bytes_written_per_pass": written * items,
+                "bytes_per_second_at_median": bytes_per_second((read + written) * items, median),
             }));
         }
         // Where the throughput stops rising: the fewest threads whose median time per pass is in
@@ -537,9 +539,9 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                 )
             });
             out.push(json!({
-                "pass": pass,
-                "n": n,
-                "fastest_threads": cases[best].1,
+                fields::PASS: pass,
+                fields::N: n,
+                fields::FASTEST_THREADS: cases[best].1,
                 "fewest_threads_in_the_noise_of_the_fastest": flat.map(|&k| cases[k].1),
             }));
         }
@@ -552,16 +554,16 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     };
     Ok((
         json!({
-            "bytes_per_entity": { "D1": per_entity("D1"), "D2": per_entity("D2") },
+            "bytes_per_entity": { fields::D1: per_entity(fields::D1), fields::D2: per_entity(fields::D2) },
             "record_size": std::mem::size_of::<Record>(),
             "record_align": std::mem::align_of::<Record>(),
-            "clock_tick_ns": tick,
+            fields::CLOCK_TICK_NS: tick,
             "constants": {
                 "position_half_range_m": POSITION_HALF_RANGE_M,
                 "scale_range": [SCALE_RANGE.0, SCALE_RANGE.1],
                 "interpolation_t": INTERPOLATION_T,
             },
-            "series": out,
+            fields::SERIES: out,
         }),
         json!(raw),
     ))

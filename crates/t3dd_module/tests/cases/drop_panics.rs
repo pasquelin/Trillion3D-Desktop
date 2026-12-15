@@ -7,21 +7,19 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::{Lift, Outcome};
 
 use super::common::{
-    DIRECTORY, Fault, Inert, Latch, Log, Outcome, TRACK, Witness, ask, board_registry, closed,
-    commands, hold_job_places, install_launch, journal_lines_after, prepare_on, prepared_host,
-    present, result, said_host, scheduler, serve, serve_only, serve_until, until, values, witness,
-    world,
+    DIRECTORY, Fault, HeldPlaces, Inert, Latch, Log, Witness, ask, board_registry, closed,
+    commands, install_launch, journal_lines_after, prepare_on, prepared_host, present, result,
+    said_host, scheduler, serve, serve_only, serve_until, until, values, witness, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput, StopContext,
-    codes,
+    PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput, codes,
 };
 
 /// A value of a module whose drop counts itself, then panics.
@@ -50,9 +48,9 @@ impl PreparedModule for Bomb {
 }
 
 impl RunningModule for Bomb {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// What the host says of the drops that panicked: the count `module.status` gives, and the
@@ -74,9 +72,7 @@ struct Fused {
 }
 
 impl ModuleDefinition for Fused {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -110,15 +106,16 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     let (mut host, commands) = said_host(&[&P_LATE], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     ask(&host, "fused_late", true, 51)?;
     serve(&mut host, &mut ctx);
     assert!(until(|| LATE_BEGAN.load(Ordering::Acquire)));
     ask(&host, "fused_late", false, 52)?;
     serve(&mut host, &mut ctx);
-    late_gate.open();
+    drop(late_gate);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -150,8 +147,9 @@ fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
     let (mut host, commands) = said_host(&[&P_CANCELLED], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     ask(&host, "fused_cancelled", false, 53)?;
     // A lot with no graphs said in force: the module stays prepared until its switch-off.
@@ -247,8 +245,9 @@ fn an_offer_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let (mut host, commands) = said_host(&[&P_OFFERING, &P_STEADY], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     ask(&host, "bomb_offering", false, 81)?;
@@ -279,9 +278,7 @@ struct RunsBomb {
 }
 
 impl ModuleDefinition for RunsBomb {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -326,8 +323,9 @@ fn a_withheld_value_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let (mut host, commands) = said_host(&[&P_WITHHOLDING, &P_BESIDE], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.installed, report.failed), (1, 1), "{report:?}");
@@ -352,9 +350,7 @@ struct KeepsBomb {
 }
 
 impl ModuleDefinition for KeepsBomb {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -393,8 +389,9 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
     let (mut host, commands) = said_host(&[&P_KEEPS, &P_NEAR], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert!(matches!(
@@ -407,7 +404,9 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
         .take()
         .ok_or("the blocked module handed no requester")?;
     // Every place of the table of the jobs held: its next preparation is refused.
-    let held = hold_job_places(&scheduler, scheduler.status().jobs.stepped_places)?;
+    let places = HeldPlaces::default();
+    let held = Lift::releasing(places.let_go());
+    places.hold(&scheduler, scheduler.status().jobs.stepped_places)?;
     requester.request();
     let report = serve(&mut host, &mut ctx);
     drop(held);
@@ -440,8 +439,9 @@ fn a_host_dropped_without_its_stop_catches_a_drop_that_panics() -> Outcome {
     let (mut host, commands) = said_host(&[&P_RUNNING], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.board().state_of("bomb_running"), Some(ModuleState::On));
@@ -474,9 +474,7 @@ impl Drop for Noted {
 }
 
 impl ModuleDefinition for Noted {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -490,19 +488,13 @@ impl ModuleDefinition for Noted {
 }
 
 impl PreparedModule for Noted {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Noted {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static DROP_ORDER: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -532,8 +524,9 @@ fn a_host_dropped_without_its_stop_drops_dependents_first() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until(
         &mut host,
@@ -549,3 +542,43 @@ fn a_host_dropped_without_its_stop_drops_dependents_first() -> Outcome {
     );
     Ok(())
 }
+
+static HOST_VALUE_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+/// A value the program of the host offered, whose drop panics, goes with a host dropped without
+/// its stop: the panic is caught, counted and said as the host's, and the process goes on.
+#[test]
+fn a_host_value_that_panics_at_its_drop_leaves_the_host_dropped_in_peace() -> Outcome {
+    let commands = commands()?;
+    let scheduler = super::common::scheduler()?;
+    let mut host = ModuleHost::declare(
+        &[&P_PLAIN_FOR_VALUE],
+        DIRECTORY,
+        super::common::values(),
+        MonotonicClock::start(),
+    )?;
+    host.host_offer(
+        "test.bomb",
+        Box::new(Bomb {
+            drops: &HOST_VALUE_DROPS,
+        }),
+    );
+    super::common::prepare_and_attach(&mut host, false, &scheduler, &commands, commands.clock())?;
+    let after = t3dd_journal::newest_sequence();
+    // Dropped without its stop.
+    drop(host);
+    assert_eq!(HOST_VALUE_DROPS.load(Ordering::Relaxed), 1);
+    let text = format!(
+        "{}: a value the program of the host offered",
+        codes::DROP_PANICKED.as_str()
+    );
+    assert_eq!(journal_lines_after(after, &text)?, 1);
+    scheduler.stop();
+    Ok(())
+}
+
+static PLAIN_FOR_VALUE_LOG: super::common::Log = super::common::Log::new();
+static PLAIN_FOR_VALUE: super::common::Witness =
+    super::common::witness("plain_for_value", &PLAIN_FOR_VALUE_LOG);
+static P_PLAIN_FOR_VALUE: PresentModule =
+    super::common::present("plain_for_value", &[], &PLAIN_FOR_VALUE);

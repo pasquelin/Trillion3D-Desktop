@@ -66,7 +66,8 @@ objc2-foundation = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
-# for the test that proves the speed probe allocates nothing.
+# for the tests that prove the speed probe allocates nothing and that the read back of a class
+# after the first pose of a thread allocates nothing (`system/posing.rs`).
 [dev-dependencies]
 # The generator of numbers of the tests (`test_support::Draws`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }

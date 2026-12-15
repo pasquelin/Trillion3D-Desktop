@@ -26,7 +26,7 @@ fn refusal_of(trial: bool, settings: &[(&str, &str)]) -> (Option<i32>, String) {
         command.arg("--trial");
     } else {
         command
-            .arg("--output")
+            .arg(bench_runner::OUTPUT_OPTION)
             .arg(Path::new(env!("CARGO_TARGET_TMPDIR")).join("prep-ecs-refused-measure.json"));
     }
     for (name, _) in std::env::vars_os() {
@@ -65,7 +65,7 @@ fn the_guard_alone_is_what_stops_good_settings() {
 fn a_list_is_refused_for_a_setting_of_one_number() {
     refused_for(
         &[("T3DD_PREP_ECS_CHUNK_FRACTION", "0.25,0.5")],
-        "T3DD_PREP_ECS_CHUNK_FRACTION: one value is required",
+        "T3DD_PREP_ECS_CHUNK_FRACTION must be a number, not '0.25,0.5'",
     );
     refused_for(
         &[("T3DD_PREP_ECS_E_THREADS", "2,4")],

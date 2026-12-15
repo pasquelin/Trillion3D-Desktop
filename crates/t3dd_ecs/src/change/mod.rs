@@ -32,12 +32,21 @@ pub(crate) mod step;
 
 pub use log::{LogRead, LogReaderId};
 pub use rows::{ChangedRows, ChangedRowsReport};
-pub use step::NodeSet;
+pub use step::{NodeSet, RemovalsAfter};
 
 /// A version of the world: the base of a step plus the rank of a node. 64 bits never wrap (at
 /// a million a second, more than 500 000 years).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct WorldVersion(pub u64);
+
+impl WorldVersion {
+    /// The version after it; the last version stays the last (never reached, see above).
+    #[inline]
+    #[must_use]
+    pub const fn next(self) -> Self {
+        WorldVersion(self.0.saturating_add(1))
+    }
+}
 
 /// The versions of a step, from its base, included, to the base of the next step, excluded:
 /// the base plus the count of nodes of its graph.
@@ -50,6 +59,25 @@ pub struct VersionRange {
 }
 
 impl VersionRange {
+    /// The `nodes` versions from `start`, included: the one writing of a range of versions (the
+    /// last version stays the last). No nodes: an empty range at `start`.
+    #[inline]
+    #[must_use]
+    pub const fn starting(start: WorldVersion, nodes: u64) -> Self {
+        Self {
+            start,
+            end: WorldVersion(start.0.saturating_add(nodes)),
+        }
+    }
+
+    /// The step of `nodes` versions just after `version`: from the version after it, included.
+    /// No nodes: an empty range there.
+    #[inline]
+    #[must_use]
+    pub const fn after(version: WorldVersion, nodes: u64) -> Self {
+        Self::starting(version.next(), nodes)
+    }
+
     /// Whether `version` is in the range.
     pub const fn contains(&self, version: WorldVersion) -> bool {
         version.0 >= self.start.0 && version.0 < self.end.0

@@ -1,99 +1,16 @@
-//! What every part shares: the settings given by the command, the samples bounded by time, the
-//! records of the cases, the rounds that interleave the cases of a group, and the histogram of
-//! single timings. The pseudo-random draws come from `bench_runner::SplitMix64`, the generator
-//! every bench shares.
+//! What every part shares: the samples bounded by time, the records of the cases, the rounds that
+//! interleave the cases of a group, and the histogram of single timings. The settings given by
+//! the command are read by `bench_runner::ParamsReader`, and the pseudo-random draws come from
+//! `bench_runner::SplitMix64`, each the one every bench shares.
 
 use crate::bucket::bucket_value;
+use crate::fields;
 use bench_runner::SplitMix64;
 use serde_json::{Map, Value, json};
 use std::fmt::Write;
 use std::hint::black_box;
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
-
-/// The settings of a launch, as the command wrote them (a JSON object, keys in lower case).
-pub struct Params {
-    values: Map<String, Value>,
-}
-
-impl Params {
-    pub fn new(values: Map<String, Value>) -> Self {
-        Self { values }
-    }
-
-    pub fn text(&self, key: &str) -> Result<&str, String> {
-        self.values
-            .get(key)
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("setting '{key}' missing or not text"))
-    }
-
-    pub fn whole(&self, key: &str) -> Result<u64, String> {
-        self.values
-            .get(key)
-            .and_then(Value::as_u64)
-            .ok_or_else(|| format!("setting '{key}' missing or not a whole number"))
-    }
-
-    /// A yes or no.
-    pub fn flag(&self, key: &str) -> Result<bool, String> {
-        self.values
-            .get(key)
-            .and_then(Value::as_bool)
-            .ok_or_else(|| format!("setting '{key}' missing or not true or false"))
-    }
-
-    /// A number, whole or not.
-    pub fn number(&self, key: &str) -> Result<f64, String> {
-        self.values
-            .get(key)
-            .and_then(Value::as_f64)
-            .ok_or_else(|| format!("setting '{key}' missing or not a number"))
-    }
-
-    /// A whole number used as a count or a size in memory.
-    pub fn size(&self, key: &str) -> Result<usize, String> {
-        usize::try_from(self.whole(key)?).map_err(|_| format!("setting '{key}' too large"))
-    }
-
-    fn list(&self, key: &str) -> Result<&[Value], String> {
-        self.values
-            .get(key)
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .ok_or_else(|| format!("setting '{key}' missing or not a list"))
-    }
-
-    pub fn sizes(&self, key: &str) -> Result<Vec<usize>, String> {
-        self.list(key)?
-            .iter()
-            .map(|v| {
-                v.as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or_else(|| format!("setting '{key}': not a whole number"))
-            })
-            .collect()
-    }
-
-    pub fn names(&self, key: &str) -> Result<Vec<String>, String> {
-        self.list(key)?
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("setting '{key}': not text"))
-            })
-            .collect()
-    }
-
-    pub fn millis(&self, key: &str) -> Result<Duration, String> {
-        Ok(Duration::from_millis(self.whole(key)?))
-    }
-
-    pub fn as_json(&self) -> Value {
-        Value::Object(self.values.clone())
-    }
-}
 
 /// `into` made `from` taken in `order`: the keys of a shuffled lookup laid out before its timing,
 /// so that the timed loop reads them in turn rather than each through a random index (a cost
@@ -266,13 +183,13 @@ impl Record {
     fn metric(&mut self, name: &str, unit: &str, kind: &str) -> Option<&mut Vec<Value>> {
         self.metrics
             .entry(name.to_owned())
-            .or_insert_with(|| json!({ "unit": unit, kind: [] }))[kind]
+            .or_insert_with(|| json!({ fields::UNIT: unit, kind: [] }))[kind]
             .as_array_mut()
     }
 
     /// Appends samples to the metric `name`, in `unit`.
     pub fn samples(&mut self, name: &str, unit: &str, values: &[f64]) {
-        if let Some(list) = self.metric(name, unit, "samples") {
+        if let Some(list) = self.metric(name, unit, fields::SAMPLES) {
             list.extend(values.iter().map(|v| json!(v)));
         }
     }
@@ -290,7 +207,7 @@ impl Record {
 
     /// Adds the counts of `histogram` to the metric `name`, in nanoseconds.
     pub fn histogram(&mut self, name: &str, histogram: &Histogram) {
-        if let Some(list) = self.metric(name, "ns", "histogram") {
+        if let Some(list) = self.metric(name, "ns", fields::HISTOGRAM) {
             list.extend(histogram.buckets());
         }
     }
@@ -300,10 +217,10 @@ impl Record {
     /// The command writes no ratio for a median at or below it.
     pub fn resolution(&mut self, name: &str, value: f64) {
         if let Some(metric) = self.metrics.get_mut(name) {
-            let coarsest = metric["resolution"]
+            let coarsest = metric[fields::RESOLUTION]
                 .as_f64()
                 .map_or(value, |kept| kept.max(value));
-            metric["resolution"] = json!(coarsest);
+            metric[fields::RESOLUTION] = json!(coarsest);
         }
     }
 
@@ -314,12 +231,12 @@ impl Record {
 
     pub fn to_json(&self) -> Value {
         json!({
-            "id": self.id,
-            "part": self.part,
-            "candidate": self.candidate,
-            "params": self.params,
-            "metrics": self.metrics,
-            "info": self.info,
+            fields::ID: self.id,
+            fields::PART: self.part,
+            fields::CANDIDATE: self.candidate,
+            fields::PARAMS: self.params,
+            fields::METRICS: self.metrics,
+            fields::INFO: self.info,
         })
     }
 }
@@ -341,7 +258,7 @@ pub fn interleave(
     for round in 0..rounds {
         for k in shuffle.order(cases.len()) {
             let (record, job) = &mut cases[k];
-            eprintln!("prep-memoire-kernels: round {round}: {}", record.id);
+            bench_runner::say!("round {round}: {}", record.id);
             job(record, round)?;
         }
     }

@@ -81,15 +81,6 @@ pub enum ApiFamily {
 }
 
 impl ApiFamily {
-    /// Fixed (structure): the columns, in the order of the table.
-    pub(crate) const COLUMNS: [Self; 5] = [
-        Self::Metal,
-        Self::Vulkan,
-        Self::D3d12,
-        Self::Console,
-        Self::WebGpu,
-    ];
-
     /// The column the realizations of the target this crate is built for take: Metal on the
     /// systems of Apple, Direct3D 12 on Windows, WebGPU on the web, Vulkan on every other
     /// target. The target chooses the realizations a binary holds, so it chooses their column
@@ -104,21 +95,11 @@ impl ApiFamily {
     } else {
         Self::Vulkan
     };
-
-    /// Its rank among the columns.
-    pub(crate) const fn column(self) -> usize {
-        self as usize
-    }
 }
 
-// Each family stands at its own column: a device never reads the chains of another.
-const _: () = {
-    let mut column = 0;
-    while column < ApiFamily::COLUMNS.len() {
-        assert!(ApiFamily::COLUMNS[column].column() == column);
-        column += 1;
-    }
-};
+// The columns (`ALL`), in the order of the table: each family stands at its own column, its
+// rank, so that a device never reads the chains of another.
+t3dd_base::define_choice_table!(pub(crate) ApiFamily { Metal, Vulkan, D3d12, Console, WebGpu });
 
 /// Fixed (format): the bits of each part of a packed system version, major, minor and patch,
 /// 16 bits each, in the order of comparison.
@@ -245,7 +226,11 @@ pub struct GpuAdapterInfo {
     pub unified_memory: bool,
     /// Its verdict against the floor.
     pub floor: FloorVerdict,
-    /// The displays it drives, without a cap: read off the frame.
+    /// The displays it drives, by the identifier the system gives each, without a cap: read off
+    /// the frame, where the realization lists them (DXGI by its outputs). Empty under Metal: the
+    /// module `gpu` does not know the displays and no module gives them to it; the card of a
+    /// display is asked display by display, when a surface is made
+    /// (`GpuDevice::drives_display`; `docs/design/gpu.md` amendment 50).
     pub displays: Box<[DisplayKey]>,
     /// What it carries, read without opening a device where the API allows it.
     pub profile: CapabilityProfile,

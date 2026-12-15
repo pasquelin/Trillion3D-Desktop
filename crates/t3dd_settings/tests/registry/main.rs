@@ -2,6 +2,7 @@
 //! and limits, the scopes per world, per output and per user, the facts and the synthetic
 //! machines, the values imposed by an authority, the settings task in a steady state.
 
+mod all_projects;
 mod allocation;
 mod caused;
 mod imposed;
@@ -94,8 +95,9 @@ pub fn all_values(
         .collect()
 }
 
+use t3dd_base::test_support::name_key;
 pub use t3dd_settings::test_support::file_origin;
-use t3dd_settings::test_support::{file_with_values, name_key, setting_key};
+use t3dd_settings::test_support::{file_with_values, setting_key};
 
 /// A file of `layer` with `values`, each on its own line.
 pub fn file(
@@ -136,7 +138,7 @@ pub fn swap_errors(replies: &[ReplyOutcome]) -> Vec<(t3dd_base::ErrorCode, u32)>
     };
     swap.errors
         .iter()
-        .chain(swap.refused.iter().map(|(_, error)| error))
+        .chain(swap.refused.iter().map(|(_, _, error)| error))
         .map(|error| (error.code, error.at.line))
         .collect()
 }
@@ -165,10 +167,24 @@ pub fn file_at(
 /// The lines refused, each by its file, its code, its line and its column: the one reading of
 /// a refusal of the judgment, whichever answer carries it.
 pub fn refusals<'r>(
-    lines: impl IntoIterator<Item = &'r (Box<str>, FileError)>,
+    lines: impl IntoIterator<Item = &'r (Box<str>, FileLayer, FileError)>,
+) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
+    placed(lines.into_iter().map(|(path, _, error)| (path, error)))
+}
+
+/// The refusals a birth hands with its copies, each by its file, its code, its line and its
+/// column: those of [`refusals`], the layer aside.
+pub fn copy_refusals(
+    lines: &[(Box<str>, FileError)],
+) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
+    placed(lines.iter().map(|(path, error)| (path, error)))
+}
+
+/// Each refusal by its file, its code, its line and its column.
+fn placed<'r>(
+    lines: impl Iterator<Item = (&'r Box<str>, &'r FileError)>,
 ) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
     lines
-        .into_iter()
         .map(|(path, error)| {
             (
                 String::from(&**path),

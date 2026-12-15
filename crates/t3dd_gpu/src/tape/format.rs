@@ -32,17 +32,25 @@ const KIND_SHIFT: u32 = 28;
 const INDEX_MASK: u32 = (1 << KIND_SHIFT) - 1;
 /// Fixed (format): the words of a handle, and of a value of 64 bits: two.
 pub(crate) const PAIR: usize = 2;
-/// Fixed (format): the axes of an extent copied: its width and its height.
-pub const EXTENT_AXES: usize = 2;
+/// The axes of an extent copied, its width and its height: the two parts of a size of the plane,
+/// the foundation's (`t3dd_math::PAIR_PARTS`).
+pub const EXTENT_AXES: usize = t3dd_math::PAIR_PARTS;
 /// Fixed (format): the channels of a colour of a clear.
 pub const CHANNELS: usize = 4;
 /// Fixed (format): the fields of a place in a texture after its handle: level, layer, x, y.
 pub const PLACE_FIELDS: usize = 4;
-/// Fixed (format): the axes of a count of groups.
-pub const GROUP_AXES: usize = 3;
+/// The axes of a count of groups, written once with the boundaries (`t3dd_gpu_words`).
+pub use t3dd_gpu_words::GROUP_AXES;
 /// Fixed (format): a fill starts and ends on a word of four bytes, the word it repeats, on every
 /// realization (Metal asks it under macOS: `docs/design/gpu.md` amendment 10 line 206).
 pub const FILL_ALIGN: u64 = 4;
+
+/// Whether `bytes` bytes from the offset `from` and from the offset `to` of one buffer share a
+/// byte.
+#[inline]
+pub fn ranges_overlap(from: u64, to: u64, bytes: u64) -> bool {
+    from < to.saturating_add(bytes) && to < from.saturating_add(bytes)
+}
 
 /// Whether `extent` texels from the place `from` and from the place `to` of one texture share a
 /// texel: the same level and layer, and rectangles that cross on both axes.
@@ -62,9 +70,8 @@ pub fn places_overlap(
         && to_y < from_y + height
 }
 
-/// The codes of operation of a tape, every one the model has.
+/// The codes of operation of a tape, every one the model has, each written by its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u16)]
 pub enum Opcode {
     /// The rest of a chunk is empty: the reader follows its link word.
     ChunkEnd,
@@ -109,36 +116,30 @@ pub enum Opcode {
     Accesses,
 }
 
+t3dd_base::define_choice_table!(pub(crate) Opcode {
+    ChunkEnd,
+    BeginRender,
+    Cuts,
+    SetPipeline,
+    PushData,
+    Draw,
+    DrawIndirect,
+    DrawMesh,
+    DrawMeshIndirect,
+    Dispatch,
+    DispatchIndirect,
+    NextPhase,
+    CopyBuffer,
+    CopyTexture,
+    FillBuffer,
+    BuildAccel,
+    BeginTiming,
+    EndTiming,
+    ReadBack,
+    Accesses
+} read word);
+
 impl Opcode {
-    /// Fixed (format): every code, in the order of its value.
-    pub const ALL: [Opcode; 20] = [
-        Self::ChunkEnd,
-        Self::BeginRender,
-        Self::Cuts,
-        Self::SetPipeline,
-        Self::PushData,
-        Self::Draw,
-        Self::DrawIndirect,
-        Self::DrawMesh,
-        Self::DrawMeshIndirect,
-        Self::Dispatch,
-        Self::DispatchIndirect,
-        Self::NextPhase,
-        Self::CopyBuffer,
-        Self::CopyTexture,
-        Self::FillBuffer,
-        Self::BuildAccel,
-        Self::BeginTiming,
-        Self::EndTiming,
-        Self::ReadBack,
-        Self::Accesses,
-    ];
-
-    /// The code of the value `value`, if the format has one.
-    pub fn of(value: u32) -> Option<Self> {
-        listed(&Self::ALL, value)
-    }
-
     /// The name of the code, as a report says which command was skipped.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -168,13 +169,13 @@ impl Opcode {
 
 /// The header word of a command of `opcode` followed by `words` words.
 pub(crate) const fn header(opcode: Opcode, words: u32) -> u32 {
-    opcode as u32 | words << LENGTH_SHIFT
+    opcode.word() | words << LENGTH_SHIFT
 }
 
 /// The code and the count of the words that follow, read from a header word; `None` for a
 /// code the format does not have.
 pub(crate) fn read_header(word: u32) -> Option<(Opcode, u32)> {
-    Some((Opcode::of(word & OPCODE_MASK)?, word >> LENGTH_SHIFT))
+    Some((Opcode::from_word(word & OPCODE_MASK)?, word >> LENGTH_SHIFT))
 }
 
 /// The kinds of object a handle word names.
@@ -193,16 +194,13 @@ pub enum HandleKind {
     Upload,
 }
 
-impl HandleKind {
-    /// Fixed (format): every kind, in the order of its value.
-    const ALL: [HandleKind; 5] = [
-        Self::Buffer,
-        Self::Texture,
-        Self::Pipeline,
-        Self::Accel,
-        Self::Upload,
-    ];
-}
+t3dd_base::define_choice_table!(pub(crate) HandleKind {
+    Buffer,
+    Texture,
+    Pipeline,
+    Accel,
+    Upload
+} read word);
 
 /// A handle as a tape holds it: its kind, its index and its generation, in two words.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -238,7 +236,7 @@ impl HandleWord {
     /// The two words.
     pub(crate) const fn words(self) -> [u32; PAIR] {
         [
-            (self.kind as u32) << KIND_SHIFT | (self.index & INDEX_MASK),
+            self.kind.word() << KIND_SHIFT | (self.index & INDEX_MASK),
             self.generation,
         ]
     }
@@ -246,9 +244,7 @@ impl HandleWord {
     /// The handle the two words `first` and `second` hold; `None` for a kind the format does
     /// not have.
     pub(crate) fn read(first: u32, second: u32) -> Option<Self> {
-        let kind = HandleKind::ALL
-            .get(usize::try_from(first >> KIND_SHIFT).ok()?)
-            .copied()?;
+        let kind = HandleKind::from_word(first >> KIND_SHIFT)?;
         Some(Self {
             kind,
             index: first & INDEX_MASK,
@@ -412,9 +408,8 @@ impl TextureCopy {
     }
 }
 
-/// The kinds of a copy of texels, as their word says them.
+/// The kinds of a copy of texels, as their word, their rank, says them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 pub enum CopyKind {
     /// From the rows of a buffer into a texture.
     BufferToTexture,
@@ -424,23 +419,14 @@ pub enum CopyKind {
     TextureToTexture,
 }
 
-impl CopyKind {
-    /// Fixed (format): every kind, in the order of its value.
-    const ALL: [CopyKind; 3] = [
-        Self::BufferToTexture,
-        Self::TextureToBuffer,
-        Self::TextureToTexture,
-    ];
+t3dd_base::define_choice_table!(pub(crate) CopyKind {
+    BufferToTexture,
+    TextureToBuffer,
+    TextureToTexture
+} read word pub);
 
-    /// The kind its word says; `None` for a word no kind has.
-    pub fn of(word: u32) -> Option<Self> {
-        listed(&Self::ALL, word)
-    }
-}
-
-/// The kinds of the source of a read back, as their word says them.
+/// The kinds of the source of a read back, as their word, their rank, says them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 pub enum ReadKind {
     /// A range of a buffer, copied whole into the case.
     Buffer,
@@ -448,15 +434,7 @@ pub enum ReadKind {
     Texture,
 }
 
-impl ReadKind {
-    /// Fixed (format): every kind, in the order of its value.
-    const ALL: [ReadKind; 2] = [Self::Buffer, Self::Texture];
-
-    /// The kind its word says; `None` for a word no kind has.
-    pub fn of(word: u32) -> Option<Self> {
-        listed(&Self::ALL, word)
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) ReadKind { Buffer, Texture } read word pub);
 
 /// What a render pass does with an attachment at its start.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -478,10 +456,11 @@ enum LoadKind {
     DontCare,
 }
 
-impl LoadKind {
-    /// Fixed (format): every kind, in the order of its value.
-    const ALL: [LoadKind; 3] = [Self::Load, Self::Clear, Self::DontCare];
-}
+t3dd_base::define_choice_table!(pub(crate) LoadKind {
+    Load,
+    Clear,
+    DontCare
+} read word);
 
 /// What a render pass does with an attachment at its end.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -586,16 +565,18 @@ const fn load_kind(load: LoadAction) -> u32 {
         LoadAction::Load => LoadKind::Load,
         LoadAction::Clear(_) => LoadKind::Clear,
         LoadAction::DontCare => LoadKind::DontCare,
-    }) as u32
+    })
+    .word()
 }
 
-/// The kinds of a store action, as their word says them.
+/// The kinds of a store action, as their word, their rank, says them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 enum StoreKind {
     Store,
     DontCare,
 }
+
+t3dd_base::define_choice_table!(pub(crate) StoreKind { Store, DontCare } word);
 
 /// Where the words of a command are written: the recorder, which writes them into its
 /// chunks, or a test.
@@ -678,7 +659,7 @@ pub(crate) trait WordSink {
         } else {
             StoreKind::DontCare
         };
-        self.word(kind as u32);
+        self.word(kind.word());
     }
 
     /// Writes a batch of indirect draws.
@@ -780,24 +761,16 @@ impl<'w> CommandWords<'w> {
     /// The next attachment: its place, its load action and whether it is stored.
     pub fn attachment(&mut self) -> Option<((HandleWord, [u32; PLACE_FIELDS]), LoadAction, bool)> {
         let region = self.region();
-        let kind = usize::try_from(self.word())
-            .ok()
-            .and_then(|kind| LoadKind::ALL.get(kind).copied());
+        let kind = LoadKind::from_word(self.word());
         let colour: [f32; CHANNELS] = core::array::from_fn(|_| f32::from_bits(self.word()));
         let load = match kind? {
             LoadKind::Load => LoadAction::Load,
             LoadKind::Clear => LoadAction::Clear(colour),
             LoadKind::DontCare => LoadAction::DontCare,
         };
-        let stored = self.word() == StoreKind::Store as u32;
+        let stored = self.word() == StoreKind::Store.word();
         Some((region?, load, stored))
     }
-}
-
-/// The entry of `all` at the rank `word` names; `None` past its end. The one reading of a kind of
-/// the format by its word.
-pub(crate) fn listed<T: Copy>(all: &[T], word: u32) -> Option<T> {
-    all.get(usize::try_from(word).ok()?).copied()
 }
 
 #[cfg(test)]
@@ -817,7 +790,6 @@ mod tests {
     #[test]
     fn every_code_reads_back_from_its_header() {
         for (value, opcode) in Opcode::ALL.iter().enumerate() {
-            assert_eq!(*opcode as usize, value);
             let words = u32::try_from(value).unwrap_or(0) * 3 + 1;
             assert_eq!(read_header(header(*opcode, words)), Some((*opcode, words)));
         }

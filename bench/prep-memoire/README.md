@@ -10,7 +10,7 @@ sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_col
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-A1 à Q-A4, Q-B1 à Q-B3, Q-C1, Q-C2, Q-D1, Q-D2, Q-E1, Q-E2, Q-F1, Q-G1 de `core.md` (`[à mesurer : banc préparatoire prep-memoire]`) ; avec les deux compléments (DEC-129), Q-A2 au calme et Q-A3 bis |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (la première mesure, entière) ; les deux compléments : `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (voir « Les deux compléments ») ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (la première mesure, entière) ; les deux compléments : `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (voir « Les deux compléments ») ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-memoire.json` ; les compléments, `bench/resultats/P1/prep-memoire-suite.json` (`--output` pour un autre fichier ; aucun résultat n'en écrase un autre) ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
 | **Durée** | la première mesure, mesurée : **2 087 s de mesure** (34 min 47 s, `seconds.run` de `bench/resultats/P1/prep-memoire.json`) et 256 s de builds, de pause et d'attente (4 min 16 s, `seconds.build_cooldown_and_wait`), sous l'estimation de 50 à 65 min de mesure (voir « Durée ») ; les compléments, estimés, pas mesurés : environ 2 min de builds, 1 min de pause, l'attente, puis **20 à 30 min de mesure** |
 
@@ -44,7 +44,7 @@ leurs défauts, ceux de la première mesure) :
 
 ```
 T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3 T3DD_PREP_MEMOIRE_PARTS=B,C,F,G \
-  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+  cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
   --output bench/resultats/P1/prep-memoire-remesure.json
 ```
 
@@ -63,7 +63,7 @@ commit, l'arbre propre :
 
 ```
 T3DD_PREP_MEMOIRE_VARIANTS=count-cap T3DD_PREP_MEMOIRE_PARTS=A6 \
-  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+  cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
   --output bench/resultats/P1/prep-memoire-a6.json
 ```
 
@@ -460,7 +460,7 @@ Depuis la racine, sur un commit, l'arbre propre, **sur une machine au repos** :
 
 ```
 T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis \
-  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --
+  cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --
 ```
 
 `T3DD_PREP_MEMOIRE_COMPLEMENTS` choisit les compléments : `q-a2` (complément 1), `q-a3-bis`
@@ -656,7 +656,7 @@ relevé de A5 (il ne se ferait jamais).
   `debug-assertions=false`, `overflow-checks=false`, `incremental=false`) ; un test exige
   chaque clé du manifeste dans ces `--config`, sauf `strip`, écartée comme dans `prep-maths`
   (elle ne change aucune instruction mesurée). Niveau de CPU `apple-m2` par `--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`, comme
+  'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`), comme
   `prep-maths`. Sans instrumentation (DEC-094). Ce que ces `--config` ne couvrent pas (un
   fichier de configuration de Cargo hors du dépôt qui ajouterait des `rustflags`, changerait
   `rustc` ou un profil par paquet) est décrit dans la fiche de `prep-maths` et vaut ici. Les
@@ -665,8 +665,10 @@ relevé de A5 (il ne se ferait jamais).
   (`result.toolchain`).
 - **Après chaque build**, la commande demande au programme ce qu'il est (`--describe`) :
   son allocateur, la version majeure de mimalloc qu'il exécute (3 pour `mimalloc3` et
-  `count-cap`, 2 pour `mimalloc2`, aucune ailleurs), les extensions d'`apple-m2` (`bf16`,
-  `i8mm`), aucune assertion de débogage ; sinon le lancement s'arrête (sortie 1). Il dit
+  `count-cap`, 2 pour `mimalloc2`, aucune ailleurs), et le contrôle commun par niveau de
+  processeur (`CpuLevel::check_release_described`, voir `bench/shared/README.md`) au niveau
+  `apple-m2`, lu sur la machine avant tout build (DEC-148) ; sinon le lancement s'arrête
+  (sortie 1), avec la raison. Il dit
   aussi le pas de son horloge (`clock_step_mean_ns`, celui que lisent les résolutions : voir
   « Pas de l'horloge »), la ligne de cache de la machine
   et l'alignement des parties B et G (`machine_cache_line_bytes`, `own_line_bytes`), essaie la
@@ -719,7 +721,8 @@ relevé de A5 (il ne se ferait jamais).
   pourquoi, ses paramètres) et les autres continuent. Le banc échoue si aucun lancement n'a
   donné de résultat. **En vraie mesure, un seul lancement en échec fait échouer le banc**
   (sortie 1) : le résultat fusionné de ceux qui ont tourné est écrit dans le dossier brut
-  (`partial-result.json`), et le message d'erreur donne la liste des lancements en échec et
+  (`partial-result.json`, indenté et les chemins personnels cachés, comme un résultat :
+  `bench_runner::write_hidden_json`), et le message d'erreur donne la liste des lancements en échec et
   ce chemin ; le résultat officiel ne porte alors que l'erreur. À l'essai à blanc, le
   résultat fusionné est écrit comme d'habitude, avec `failed_launches`, et l'essai sort en 0.
 - **Dans un lancement**, les cas d'une partie sont mesurés **en tours**
@@ -965,7 +968,7 @@ Depuis la racine, sur un commit, l'arbre propre :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --
+  cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --
 ```
 
 Comme pour `prep-maths` : un autre banc ou un programme `prep-memoire-kernels` laissé par un

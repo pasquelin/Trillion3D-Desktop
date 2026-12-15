@@ -4,9 +4,11 @@
 
 use std::collections::BTreeSet;
 
+use t3dd_base::test_support::Outcome;
+use t3dd_command::test_support::CountingSink;
 use t3dd_command::{
-    CallTicket, CommandId, Registry, SentCommandSink, Status, StepSink, WorldAccess,
-    catalog_to_openapi, not_sendable, run_sent_erased, unclassified_text_fields,
+    CallTicket, Status, WorldAccess, catalog_to_openapi, not_sendable, run_sent_erased,
+    unclassified_text_fields,
 };
 use t3dd_command::{StoragePath, StorageRoot};
 use t3dd_reflect::{FieldFlags, Reflected};
@@ -17,7 +19,7 @@ use t3dd_settings::commands::forms::{
     SearchResult, SelectorRow, SetArgs, SettingRow, SettingState, Written,
 };
 
-use crate::host::{Host, Outcome, Start, queued};
+use crate::host::{Host, Start, queued, value};
 
 /// The project file the surface starts from.
 const PROJECT: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n";
@@ -30,9 +32,11 @@ const PROJECT_COUNT: &str = if cfg!(feature = "author-files") {
     "4"
 };
 
-/// The commands of `docs/design/reglages.md` §9, `setting.user.save` included, in the order of
-/// their names.
-const SECTION_9_COMMANDS: [&str; 50] = [
+/// The commands of `docs/design/reglages.md` §9, `setting.user.save` included, and the two of the
+/// file for all the projects (amendment 26), in the order of their names.
+const SECTION_9_COMMANDS: [&str; 52] = [
+    "setting.all_projects.clear",
+    "setting.all_projects.set",
     "setting.clear",
     "setting.coverage.check",
     "setting.describe",
@@ -137,38 +141,6 @@ fn setting_commands_reachable() -> Outcome {
     Ok(())
 }
 
-/// A sink of the commands a system sends, that keeps their outcome.
-struct Sink<'r> {
-    registry: &'r Registry,
-    history: t3dd_command::HistoryStore,
-    ids: t3dd_base::IdSource,
-    outcomes: Vec<Status>,
-}
-
-impl SentCommandSink for Sink<'_> {
-    fn registry(&self) -> &Registry {
-        self.registry
-    }
-    fn tick(&self) -> t3dd_base::TickIndex {
-        t3dd_base::TickIndex(0)
-    }
-    fn track(&self) -> t3dd_base::TrackId {
-        t3dd_command::MAIN_TRACK
-    }
-    fn steps(&mut self) -> &mut dyn StepSink {
-        &mut self.history
-    }
-    fn ids(&mut self) -> &mut t3dd_base::IdSource {
-        &mut self.ids
-    }
-    fn next_rank(&mut self) -> u32 {
-        0
-    }
-    fn record(&mut self, _command: CommandId, status: Status) {
-        self.outcomes.push(status);
-    }
-}
-
 #[test]
 fn system_cannot_send_setting_command() -> Outcome {
     // Every command `setting.*` sent by a system, by the path the commands of a system take
@@ -176,15 +148,6 @@ fn system_cannot_send_setting_command() -> Outcome {
     // (the compilation refused for a typed one is proven by the documentation of
     // `t3dd_settings::commands::commands`).
     let mut host = Host::new(Start::default());
-    let mut sink = Sink {
-        registry: &host.commands,
-        history: t3dd_command::HistoryStore::new(t3dd_command::HistoryBounds {
-            max_steps: 10,
-            max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
-        }),
-        ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(4), 1)?,
-        outcomes: Vec::new(),
-    };
     for decl in SETTING_COMMANDS.commands {
         let (Some(args), Some(result)) = (decl.args.default_value, decl.result.default_value)
         else {
@@ -192,11 +155,15 @@ fn system_cannot_send_setting_command() -> Outcome {
         };
         let (args, mut result) = (args(), result());
         let world: &mut dyn WorldAccess = &mut host.lent;
-        sink.outcomes.clear();
+        // A sink of its own for each: one send, refused, before any step is written.
+        let mut sink = CountingSink::new(
+            &host.commands,
+            t3dd_base::IdSource::new(t3dd_base::SessionSeed(4), 1)?,
+        );
         run_sent_erased(decl, args.as_ref(), result.as_mut(), world, &mut sink);
         assert_eq!(
-            sink.outcomes,
-            [Status::Failed],
+            (sink.done, sink.unchanged, sink.failed, sink.pending),
+            (0, 0, 1, 0),
             "{} sent by a system",
             decl.name
         );
@@ -229,15 +196,10 @@ fn untyped_setting_command_from_system_refused() -> Outcome {
         not_sendable(set).code(),
         t3dd_command::codes::NOT_SENDABLE_FROM_SYSTEM
     );
-    let mut sink = Sink {
-        registry: &host.commands,
-        history: t3dd_command::HistoryStore::new(t3dd_command::HistoryBounds {
-            max_steps: 10,
-            max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
-        }),
-        ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(3), 1)?,
-        outcomes: Vec::new(),
-    };
+    let mut sink = CountingSink::new(
+        &host.commands,
+        t3dd_base::IdSource::new(t3dd_base::SessionSeed(3), 1)?,
+    );
     let args = SetArgs {
         name: String::from("calls.count"),
         value: String::from("9"),
@@ -245,7 +207,10 @@ fn untyped_setting_command_from_system_refused() -> Outcome {
     let mut result = Written::default();
     let world: &mut dyn WorldAccess = &mut host.lent;
     run_sent_erased(set, &args, &mut result, world, &mut sink);
-    assert_eq!(sink.outcomes, [Status::Failed]);
+    assert_eq!(
+        (sink.done, sink.unchanged, sink.failed, sink.pending),
+        (0, 0, 1, 0)
+    );
     // Nothing was written.
     let envelope = host.run("setting.get", r#"{"names":["calls.count"]}"#);
     let states = envelope.result_as::<GetResult>().ok_or("a state")?;
@@ -366,6 +331,7 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.fact_row", "provider", false),
     ("setting.fact_row", "value", true),
     ("setting.facts_result", "unknown", true),
+    ("setting.file_row", "errors", true),
     ("setting.file_row", "fingerprint", false),
     ("setting.file_row", "format", false),
     ("setting.file_row", "path", true),
@@ -428,6 +394,8 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.state", "derived_reads", false),
     ("setting.state", "limit", true),
     ("setting.state", "name", false),
+    ("setting.state", "outweighed_by", true),
+    ("setting.state", "outweighs", true),
     ("setting.state", "position", true),
     ("setting.state", "running", true),
     ("setting.state", "target", true),
@@ -509,18 +477,19 @@ fn a_path_too_long_is_refused_as_an_argument() {
         envelope.error_code() == Some(t3dd_command::codes::INVALID_ARGUMENTS)
     };
     // A path as long as a path holds is taken; one character more is refused.
-    let relative = 4096 - "project:".len() - ".json".len();
-    let full = format!("project:{}.json", "a".repeat(relative));
+    let extension = t3dd_base::JSON_EXTENSION;
+    let relative = 4096 - "project:".len() - extension.len();
+    let full = format!("project:{}{extension}", "a".repeat(relative));
     assert_eq!(full.len(), 4096);
-    let export = host.run("setting.export", &format!(r#"{{"path":"{full}"}}"#));
+    let export = host.run("setting.export", &crate::host::path_args(&full));
     assert_eq!(export.status, Status::Done, "{export:?}");
-    let long = format!("project:{}.json", "a".repeat(relative + 1));
-    let export = host.run("setting.export", &format!(r#"{{"path":"{long}"}}"#));
+    let long = format!("project:{}{extension}", "a".repeat(relative + 1));
+    let export = host.run("setting.export", &crate::host::path_args(&long));
     assert!(refused(&export), "{export:?}");
     // Within the bound in characters, beyond it in bytes: four bytes a character.
-    let wide = format!("project:{}.json", "\u{1F600}".repeat(1100));
+    let wide = format!("project:{}{extension}", "\u{1F600}".repeat(1100));
     assert!(wide.chars().count() < 4096 && wide.len() > 4096);
-    let export = host.run("setting.export", &format!(r#"{{"path":"{wide}"}}"#));
+    let export = host.run("setting.export", &crate::host::path_args(&wide));
     assert!(refused(&export), "{export:?}");
 }
 
@@ -540,7 +509,7 @@ fn a_schema_path_too_long_is_refused() {
     // Prepared at node S2, where the path is chosen: refused there, before any job starts.
     let generate = host.run(
         "setting.schema.generate",
-        &format!(r#"{{"path":"{relative}"}}"#),
+        &crate::host::path_args(&relative),
     );
     assert_eq!(generate.status, Status::Failed, "{generate:?}");
     assert_eq!(
@@ -749,6 +718,256 @@ fn setting_order_kept_among_global_commands() -> Outcome {
     Ok(())
 }
 
+/// The warnings of an answer, as the two of `docs/design/reglages.md`, amendment 45:
+/// `setting.masked`, `setting.outweighs`.
+pub fn outweighing_warned(envelope: &t3dd_command::Envelope) -> (bool, bool) {
+    let codes = envelope.warnings.codes();
+    (
+        codes.contains(&codes::warnings::MASKED),
+        codes.contains(&codes::warnings::OUTWEIGHS),
+    )
+}
+
+/// The lines of the plan a dry run answers; none without a plan.
+pub fn plan_changes(envelope: &t3dd_command::Envelope) -> Vec<String> {
+    envelope
+        .result_as::<t3dd_command::Plan>()
+        .map(|plan| plan.changes.clone())
+        .unwrap_or_default()
+}
+
+/// A value another setting of its set acts in place of is never without effect in silence
+/// (REG-14, `docs/design/reglages.md`, amendment 45): written under its floor, it answers
+/// `setting.masked` and names the floor and its value, in `masked_by` and in its state, which
+/// `setting.get` gives too; written at the floor or above, nothing; the floor written above it
+/// answers `setting.outweighs` and names it. Fault seen failing: the write answered `done`
+/// without a warning, as the floor of the class of service did.
+#[test]
+fn a_value_under_its_floor_names_the_floor() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    let mut write = |name: &str, value: &str| {
+        let envelope = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        let warned = outweighing_warned(&envelope);
+        let written = envelope.result_as::<Written>().cloned();
+        (warned, written)
+    };
+    let (warned, written) = write("floor.wanted", "1");
+    let written = written.ok_or("the state read back")?;
+    assert_eq!(warned, (true, false), "{written:?}");
+    assert_eq!(written.masked_by.as_deref(), Some("floor.least: 2"));
+    assert_eq!(written.state.value, "1");
+    assert_eq!(
+        written.state.outweighed_by.as_deref(),
+        Some("floor.least: 2")
+    );
+    assert!(written.version.is_some(), "the value itself changed");
+    let (warned, written) = write("floor.wanted", "3");
+    let written = written.ok_or("the state read back")?;
+    assert_eq!(warned, (false, false), "{written:?}");
+    assert_eq!(written.masked_by, None);
+    assert_eq!(written.state.outweighed_by, None);
+    let (warned, written) = write("floor.least", "5");
+    let written = written.ok_or("the state read back")?;
+    assert_eq!(warned, (false, true), "{written:?}");
+    assert_eq!(written.masked_by, None);
+    assert_eq!(written.state.outweighs, ["floor.wanted: 3"]);
+    let get = host.run("setting.get", r#"{"names":["floor.wanted"]}"#);
+    let states = get.result_as::<GetResult>().ok_or("states")?;
+    assert_eq!(
+        states.states[0].outweighed_by.as_deref(),
+        Some("floor.least: 5")
+    );
+    Ok(())
+}
+
+/// The dry run of a write says in its plan what another setting of its set would do to the
+/// value (`docs/design/reglages.md`, amendment 45): outweighed by the floor under it; the floor
+/// written over the value, outweighing it; a value masked by the session, only that. Nothing
+/// posed. Fault seen failing: the plan without the line.
+#[test]
+fn the_plan_of_a_write_says_what_outweighs_it() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    let changes = |host: &mut Host, name: &str, value: &str, source: &str| {
+        plan_changes(&host.run_dry(
+            &format!("setting.{source}set"),
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        ))
+    };
+    let wanted = changes(&mut host, "floor.wanted", "1", "");
+    assert!(
+        wanted
+            .iter()
+            .any(|line| line == "outweighed by floor.least: 2"),
+        "{wanted:?}"
+    );
+    let least = changes(&mut host, "floor.least", "5", "user.");
+    assert!(
+        least.iter().any(|line| line == "outweighs floor.wanted: 4"),
+        "{least:?}"
+    );
+    assert_eq!(value(&mut host, "floor.least")?, "2", "nothing posed");
+    let set = host.run("setting.set", r#"{"name":"floor.least","value":"1"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let masked = changes(&mut host, "floor.least", "5", "user.");
+    assert!(
+        masked.iter().all(|line| !line.starts_with("outweighs")),
+        "{masked:?}"
+    );
+    Ok(())
+}
+
+/// A clear says what the value that shows again does (`docs/design/reglages.md`, amendment 45):
+/// the floor of the session cleared brings back the default floor over a value under it,
+/// `setting.outweighs`; that value cleared then brings back its default, above the floor,
+/// nothing. Fault seen failing: the clear answered without a warning.
+#[test]
+fn a_clear_says_what_shows_again() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    for (name, value) in [("floor.least", "1"), ("floor.wanted", "1")] {
+        let set = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+    }
+    let cleared = host.run("setting.clear", r#"{"names":["floor.least"]}"#);
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    assert_eq!(outweighing_warned(&cleared), (false, true), "{cleared:?}");
+    let cleared = host.run("setting.clear", r#"{"names":["floor.wanted"]}"#);
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    assert_eq!(outweighing_warned(&cleared), (false, false), "{cleared:?}");
+    Ok(())
+}
+
+/// A save of the session to the user source says what the values saved do, as any write
+/// (`docs/design/reglages.md`, amendment 45, point 15 (d)): a value under its floor,
+/// `setting.masked`; a floor saved over the value, `setting.outweighs`; a value the session
+/// keeps over the one saved, `setting.masked`. Fault seen failing: the save said nothing.
+#[test]
+fn a_save_to_the_user_says_what_its_values_do() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        user_place: true,
+        ..Start::default()
+    });
+    let mut run = |name: &str, args: &str| {
+        let answer = host.run(name, args);
+        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+        outweighing_warned(&answer)
+    };
+    run("setting.set", r#"{"name":"floor.wanted","value":"1"}"#);
+    assert_eq!(
+        run("setting.save", r#"{"names":["floor.wanted"],"to":"user"}"#),
+        (true, false)
+    );
+    run("setting.set", r#"{"name":"floor.least","value":"3"}"#);
+    assert_eq!(
+        run("setting.save", r#"{"names":["floor.least"],"to":"user"}"#),
+        (false, true)
+    );
+    run("setting.set", r#"{"name":"floor.wanted","value":"9"}"#);
+    assert_eq!(
+        run(
+            "setting.save",
+            r#"{"names":["floor.wanted"],"to":"user","keep_in_session":true}"#
+        ),
+        (true, false)
+    );
+    Ok(())
+}
+
+/// A clear says what it removed, and only that (`docs/design/reglages.md`, amendment 45,
+/// point 15 (c), review round 2): a clear by a prefix, or of every entry, reads back each setting it
+/// removed; a clear of a value the source does not hold says nothing of the value it did not
+/// touch; a clear under a stronger source says nothing of the value of that source. Faults seen
+/// failing: the prefix said nothing; the value not held said `setting.outweighs`; the value of the
+/// session said `setting.outweighs` for a clear of the user source.
+#[test]
+fn a_clear_names_once() -> Outcome {
+    // A name given twice beside a prefix that reaches it reads back once, in the order of the
+    // names, then the keys the prefix alone reaches (`docs/design/reglages.md`, amendment 45,
+    // point 16 (e)). Fault seen failing: the name read back twice.
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    for (name, value) in [("floor.least", "1"), ("floor.wanted", "1")] {
+        let set = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+    }
+    let cleared = host.run(
+        "setting.clear",
+        r#"{"names":["floor.wanted","floor.wanted"],"prefix":"floor."}"#,
+    );
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    let names: Vec<String> = cleared
+        .result_as::<t3dd_settings::commands::forms::Cleared>()
+        .ok_or("the states")?
+        .states
+        .iter()
+        .map(|state| state.name.clone())
+        .collect();
+    assert_eq!(names, ["floor.wanted", "floor.least"]);
+    Ok(())
+}
+
+#[test]
+fn a_clear_says_what_it_removed_alone() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        user_place: true,
+        ..Start::default()
+    });
+    let mut run = |name: &str, args: &str| {
+        let answer = host.run(name, args);
+        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+        outweighing_warned(&answer)
+    };
+    run("setting.set", r#"{"name":"floor.least","value":"1"}"#);
+    run("setting.set", r#"{"name":"floor.wanted","value":"1"}"#);
+    // By a prefix: the default floor comes back over the value of the session.
+    assert_eq!(
+        run("setting.clear", r#"{"prefix":"floor.least"}"#),
+        (false, true)
+    );
+    run("setting.set", r#"{"name":"floor.least","value":"1"}"#);
+    assert_eq!(run("setting.clear", r#"{"all":true}"#), (false, false));
+    run("setting.set", r#"{"name":"floor.wanted","value":"1"}"#);
+    // The user source holds nothing of the floor: its clear touches nothing.
+    let untouched = host.run("setting.user.clear", r#"{"names":["floor.least"]}"#);
+    assert_eq!(untouched.status, Status::Unchanged, "{untouched:?}");
+    assert_eq!(outweighing_warned(&untouched), (false, false));
+    // The session holds a floor over the one of the user cleared: nothing said of it.
+    let mut run = |name: &str, args: &str| {
+        let answer = host.run(name, args);
+        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+        outweighing_warned(&answer)
+    };
+    run("setting.user.set", r#"{"name":"floor.least","value":"1"}"#);
+    run("setting.set", r#"{"name":"floor.least","value":"5"}"#);
+    assert_eq!(
+        run("setting.user.clear", r#"{"names":["floor.least"]}"#),
+        (false, false)
+    );
+    Ok(())
+}
+
 #[test]
 fn set_is_read_back_and_listed() -> Outcome {
     let mut host = Host::new(Start {
@@ -813,7 +1032,7 @@ fn describe_reads_the_schema_of_each_setting() -> Outcome {
         "calls.count",
         "calls.title",
         "calls.tier",
-        "setting.list_page_size",
+        t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME,
     ] {
         let envelope = host.run("setting.describe", &format!(r#"{{"name":"{name}"}}"#));
         assert_eq!(envelope.status, Status::Done, "{envelope:?}");

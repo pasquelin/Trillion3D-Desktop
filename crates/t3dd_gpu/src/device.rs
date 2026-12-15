@@ -4,34 +4,62 @@
 use core::any::Any;
 use core::num::NonZeroUsize;
 use core::sync::atomic::AtomicU64;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use t3dd_base::MonotonicClock;
+use t3dd_base::{DisplayKey, MonotonicClock};
 use t3dd_collections::BoundedQueue;
+use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
+use t3dd_math::integer::steps_multiple;
 
 use crate::backend::objects::NativeTableReading;
 use crate::backend::submit::ReadRingId;
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
-use crate::model::capability::{GpuCapabilities, least_common_multiple, widen_limit};
+use crate::image_gate::ImageGate;
+use crate::memory::kinds::TextureFormat;
+use crate::model::capability::{GpuCapabilities, step_of_limit, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
-use crate::model::identity::DriverIdentity;
+use crate::model::identity::{DriverIdentity, GpuAdapterInfo};
 use crate::retire::{DeviceObjects, widen};
 use crate::submit::BackgroundWork;
 use crate::surface::table::SurfaceTable;
 use crate::system::GpuSystem;
 use crate::tape::chunk_pool::Tapes;
+use crate::tape::format::EXTENT_AXES;
 use crate::watch::DeviceWatch;
+
+/// How texels sent from the processor lie in the upload ring (`GpuDevice::texels_staging`), in
+/// bytes, each count already in the type its reader takes: nothing left to convert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TexelsStaging {
+    /// A row of texels, packed.
+    pub(crate) packed: usize,
+    /// The step from a row to the next.
+    pub(crate) pitch: usize,
+    /// The same step, as a copy reads it: at most what 32 bits count.
+    pub(crate) row_bytes: u32,
+    /// The texels given, packed: `packed` bytes per row.
+    pub(crate) texels: usize,
+    /// The bytes taken: every row on its step, the last one without its padding.
+    pub(crate) staged: usize,
+    /// The same bytes, as the device counts them (`GpuDevice::texels_upload_bytes`).
+    pub(crate) staged_bytes: u64,
+}
 
 /// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
 /// declared: the realization (`backend`) comes after the parts of the layer, so that they drop
 /// first; dropped after them, the realization gives back every native object it still holds;
 /// the system that made the device, given back by the module, drops after it.
 pub struct GpuDevice {
-    adapter: AdapterId,
+    /// The fiche of its adapter, as the listing gave it when the device opened: read off the
+    /// image, without an allocation.
+    info: GpuAdapterInfo,
     identity: DriverIdentity,
     capabilities: GpuCapabilities,
+    /// `gpu.images_in_flight_capacity` as it opened: the images in flight its rings are reserved
+    /// for.
+    in_flight_capacity: u32,
     /// Its objects, its tables, its queues: dropped before the realization.
     pub(crate) objects: DeviceObjects,
     /// Its reservoir of chunks of tapes: processor memory, which tells the realization
@@ -57,6 +85,12 @@ pub struct GpuDevice {
     /// The table of its surfaces, shared with them: a surface that outlives the device keeps
     /// it.
     pub(crate) surfaces: Arc<SurfaceTable>,
+    /// The gate of its image, shared with its watcher and with every `ImageAccess`: the one way
+    /// a task of an image holds the device.
+    pub(crate) gate: Arc<ImageGate>,
+    /// The handle that asks the conductor for an image, taken by the module from the board of
+    /// the outputs once per device: a service point that made a resource ready asks one.
+    image_requests: OnceLock<ImageRequestHandle>,
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.
     pub(crate) backend: Arc<dyn DeviceBackend>,
@@ -67,14 +101,14 @@ pub struct GpuDevice {
 }
 
 impl GpuDevice {
-    /// A device of `backend`, opened on `adapter` of `identity` (its generation the one
-    /// spoken), with `capabilities` chosen at its opening and `options`.
+    /// A device of `backend`, opened on the adapter of `info` of `identity` (its generation the
+    /// one spoken), with `capabilities` chosen at its opening and `options`.
     ///
     /// # Errors
     ///
     /// What the realization refused when the parts of the device were made.
     pub(crate) fn new(
-        adapter: AdapterId,
+        info: GpuAdapterInfo,
         identity: DriverIdentity,
         capabilities: GpuCapabilities,
         options: &DeviceOptions,
@@ -94,8 +128,9 @@ impl GpuDevice {
         let wakes = NonZeroUsize::new(widen(natives).saturating_mul(widen(in_flight)))
             .unwrap_or(NonZeroUsize::MIN);
         Ok(Self {
-            adapter,
+            info,
             identity,
+            in_flight_capacity: in_flight,
             objects,
             tapes: Tapes::new(&options.tapes, in_flight)?,
             image: ImageWork::new(options, natives)?,
@@ -118,6 +153,8 @@ impl GpuDevice {
             readback_full: AtomicU64::new(0),
             clock,
             surfaces: Arc::new(SurfaceTable::new(&options.surfaces, in_flight)?),
+            gate: Arc::new(ImageGate::new(options)?),
+            image_requests: OnceLock::new(),
             capabilities,
             backend: Arc::from(backend),
             system: BoundedQueue::new(NonZeroUsize::MIN),
@@ -131,6 +168,26 @@ impl GpuDevice {
         // One place, and the module gives its system once: a second one, never given, would
         // drop here.
         let _ = self.system.push(system);
+    }
+
+    /// Takes the handle of the image requests from `board`, once per device: the module, at its
+    /// installation or at its first service point whose context lends the board. Off the frame.
+    pub(crate) fn take_image_requests(&self, board: Option<&OutputBoard>) {
+        if self.image_requests.get().is_none()
+            && let Some(board) = board
+        {
+            // Never taken twice: checked above, and only the module calls it, on one thread.
+            let _ = self.image_requests.set(board.image_requests());
+        }
+    }
+
+    /// Asks one image of every stage when the service point that just ran made a resource
+    /// ready (`ServiceNote::made_ready`), which the next image may show: at most once per
+    /// service point; without a handle, nothing.
+    pub(crate) fn ask_image_if_made_ready(&self, made_ready: bool) {
+        if made_ready && let Some(requests) = self.image_requests.get() {
+            requests.request_all();
+        }
     }
 
     /// The realization's device, for the parts of the layer: one indirect call per method.
@@ -152,7 +209,33 @@ impl GpuDevice {
 
     /// The adapter it was opened on.
     pub fn adapter(&self) -> AdapterId {
-        self.adapter
+        self.info.id
+    }
+
+    /// The fiche of the adapter it was opened on, as the listing gave it then: its identity, its
+    /// kind, its memory, the displays the listing read, its verdict and its profile. A borrow,
+    /// no allocation (`docs/design/gpu.md` amendment 50).
+    pub fn adapter_info(&self) -> &GpuAdapterInfo {
+        &self.info
+    }
+
+    /// The images in flight its rings were reserved for as it opened
+    /// (`gpu.images_in_flight_capacity`): a caller keeps at most one fewer in flight, the one
+    /// left being the image recorded (`docs/design/gpu.md` amendment 50 (h); `presentation.md`
+    /// §9, `present.images_in_flight`).
+    pub fn images_in_flight_capacity(&self) -> u32 {
+        self.in_flight_capacity
+    }
+
+    /// Whether its adapter drives the display `display`, by the identifier the system gives the
+    /// display (`docs/design/gpu.md` amendment 50; `presentation.md` §3.8, amendment 24): asked
+    /// of the realization where its API answers display by display (Metal), else read in the
+    /// displays the listing gave; `None` when neither says. Off the image: when a surface is
+    /// made, a call to the system under Metal.
+    pub fn drives_display(&self, display: DisplayKey) -> Option<bool> {
+        self.backend.drives_display(display).or_else(|| {
+            (!self.info.displays.is_empty()).then(|| self.info.displays.contains(&display))
+        })
     }
 
     /// Its capabilities: a value of this device, chosen once at its opening.
@@ -173,10 +256,73 @@ impl GpuDevice {
     /// (`GpuLimits::copy_row_pitch_align_bytes`), each one at least.
     pub(crate) fn read_row_step(&self) -> u64 {
         let limits = &self.capabilities.profile().limits;
-        least_common_multiple(
-            widen_limit(limits.upload_align_bytes),
-            widen_limit(limits.copy_row_pitch_align_bytes),
+        steps_multiple(
+            step_of_limit(limits.upload_align_bytes),
+            step_of_limit(limits.copy_row_pitch_align_bytes),
         )
+    }
+
+    /// The bytes `PassRecorder::upload_texels` takes from the upload ring for texels of
+    /// `extent` in `format`: each row on the step of the rows of a copy, the last one without
+    /// its padding. `None` for an extent of no width or no height, or past what the copy counts:
+    /// what `upload_texels` refuses. A few integer operations, no lock: a caller checks a size
+    /// before it makes its texels.
+    pub fn texels_upload_bytes(
+        &self,
+        extent: [u32; EXTENT_AXES],
+        format: TextureFormat,
+    ) -> Option<u64> {
+        self.texels_staging(extent, format)
+            .map(|staging| staging.staged_bytes)
+    }
+
+    /// How texels of `extent` in `format` lie in the upload ring: the bytes of a packed row, the
+    /// step of a row (the least multiple of the step of the rows of a copy,
+    /// `GpuLimits::copy_row_pitch_align_bytes`, and of the texel, that holds the row), and the
+    /// bytes taken, the last row without its padding; and the bytes of the texels given,
+    /// packed. The one writing of that layout and of its checks, which `texels_upload_bytes` and
+    /// `PassRecorder::upload_texels` read. `None` for an extent of no width or no height, or a
+    /// row past 32 bits, or a whole past 64 bits or past `usize`.
+    pub(crate) fn texels_staging(
+        &self,
+        [width, height]: [u32; EXTENT_AXES],
+        format: TextureFormat,
+    ) -> Option<TexelsStaging> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let texel = format.texel_bytes().max(1);
+        // Two steps of 32 bits, whose multiple always fits 64 bits: no check left to a recording.
+        let step = steps_multiple(
+            step_of_limit(
+                self.capabilities
+                    .profile()
+                    .limits
+                    .copy_row_pitch_align_bytes,
+            ),
+            format.texel_step(),
+        );
+        let packed = u64::from(width).checked_mul(texel)?;
+        let pitch = packed.checked_next_multiple_of(step)?;
+        let row_bytes = u32::try_from(pitch).ok()?;
+        let staged_bytes = pitch
+            .checked_mul(u64::from(height - 1))?
+            .checked_add(packed)?;
+        // What the ring is asked is counted in `usize`: a whole past it is refused here too. The
+        // packed texels are no more (a step holds its row), and neither is a row; the step is
+        // converted apart, past the whole when there is one row.
+        let staged = usize::try_from(staged_bytes).ok()?;
+        let packed = usize::try_from(packed).ok()?;
+        let texels = packed.checked_mul(usize::try_from(height).ok()?)?;
+        let pitch = usize::try_from(pitch).ok()?;
+        Some(TexelsStaging {
+            packed,
+            pitch,
+            row_bytes,
+            texels,
+            staged,
+            staged_bytes,
+        })
     }
 
     /// The table of the native objects of its realization now (`native_table` of `gpu.status`):
@@ -196,7 +342,7 @@ impl GpuDevice {
 impl core::fmt::Debug for GpuDevice {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("GpuDevice")
-            .field("adapter", &self.adapter)
+            .field("adapter", &self.info.id)
             .field("identity", &self.identity)
             .field("capabilities", &self.capabilities)
             .finish_non_exhaustive()

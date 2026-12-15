@@ -21,7 +21,7 @@ pub fn read_write(text: &str) -> Result<String, String> {
     let mut doc = kdl::KdlDocument::parse_v2(text).map_err(|e| e.to_string())?;
     #[cfg(feature = "kdl-span")]
     if positions(doc.nodes()) == 0 {
-        return Err("no position".into());
+        return Err(crate::NO_POSITION.into());
     }
     let entry = doc
         .get_mut("values")
@@ -32,7 +32,7 @@ pub fn read_write(text: &str) -> Result<String, String> {
                 .filter_map(|n| n.entries_mut().first_mut())
                 .find(|e| matches!(e.value(), kdl::KdlValue::Integer(_)))
         })
-        .ok_or("no integer setting")?;
+        .ok_or(crate::NO_INTEGER_SETTING)?;
     let old = match entry.value() {
         kdl::KdlValue::Integer(i) => *i,
         _ => 0,

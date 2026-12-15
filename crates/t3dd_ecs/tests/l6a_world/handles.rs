@@ -2,6 +2,7 @@
 //! (docs/design/ecs.md §3.7, amendment 20 point 19): by handle as `&T`, row by row as
 //! `Option<&T>`; never written by a query, never walked by runs.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{QueryState, RowsChanged, Without};
 use t3dd_ecs::{
@@ -11,7 +12,7 @@ use t3dd_ecs::{
 use t3dd_reflect::Reflect;
 
 use crate::support::{
-    Health, Mark, Outcome, Position, Speed, close_step, flock, open_step, page_rules, populate,
+    Health, Mark, Position, Speed, close_step, flock, open_step, page_rules, populate,
 };
 
 /// The entities the flock holds, in the order of the walk.
@@ -78,11 +79,11 @@ fn get_mut_marks_only_its_row() -> Outcome {
     for &entity in &seen {
         world.insert_now(entity, Health(1))?;
     }
-    let key = world
-        .types()
-        .key_of::<Health>()
-        .ok_or(EcsError::UnknownType)?;
-    let before = world.type_version(key)?;
+    // A step played first: a first read sees every row born at version 0 (docs/design/ecs.md
+    // §3.7); the read below starts at its boundary.
+    let born = open_step(&mut world)?;
+    close_step(&mut world, born);
+    let before = world.version();
     let step = open_step(&mut world)?;
     let target = *seen.get(3).ok_or("an entity")?;
     let mut writer = QueryState::<&mut Health>::new(world.types())?;
@@ -281,11 +282,10 @@ struct Bound;
 impl Component for Bound {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Bound>()
         .with_storage(Storage::Keyed)
-        .with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::Remove,
-            ordered: false,
-        });
+        .with_relation(RelationDecl::unordered(
+            RelationTargets::Many,
+            OnTargetDestroyed::Remove,
+        ));
 }
 
 static LINKS: ComponentSet = component_set!(links: Bound);

@@ -3,29 +3,21 @@
 //! written by hand; its default is the one written in its attribute.
 
 mod derive_common;
+#[path = "choices/edge_filter.rs"]
+mod edge_filter;
 
 use derive_common::{registry_with_file, value};
+use edge_filter::EdgeFilter;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate, TrackId};
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
-use t3dd_settings::test_support::{atlas_edge_rule, memory_facts, name_key};
+use t3dd_settings::test_support::{atlas_edge_rule, memory_facts};
 use t3dd_settings::{
     BoundTexts, DeclaredKey, DefaultContext, DefaultRule, FactSet, FieldIndex, GroupName,
-    KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingChoice, SettingList, SettingSetValue,
-    SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, Writer,
+    KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingList, SettingSetValue, SettingType,
+    SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, Writer,
 };
-
-/// What a shadow looks like at its edge.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, SettingChoice, Reflect)]
-#[reflect(name = "shadow.edge_filter")]
-pub enum EdgeFilter {
-    /// Hard edges.
-    Hard,
-    /// Soft edges, filtered.
-    SoftFiltered,
-    /// Edges that widen with the distance to the occluder.
-    Contact,
-}
 
 /// Shadow settings, every form a declaration takes.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -34,7 +26,7 @@ pub enum EdgeFilter {
 pub struct ShadowSettings {
     /// Edge length of the shadow atlas: a rule on the memory the process may use.
     #[reflect(range(256..=16384), unit = "px")]
-    #[setting(default = derived(atlas_edge_rule, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(atlas_edge_rule, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, platform, user, session",
               writer = player,
               takes_effect = reload(module, reason = "the atlas is allocated when the module starts"))]
@@ -145,7 +137,7 @@ fn derived_declaration_reads_as_written() {
     assert!(matches!(
         atlas.default,
         DefaultRule::Derived {
-            reads: ["memory.allowed_bytes"],
+            reads: [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES],
             ..
         }
     ));
@@ -154,6 +146,11 @@ fn derived_declaration_reads_as_written() {
     assert!(atlas.sources.contains(Source::User) && !atlas.sources.contains(Source::Scene));
     let cascades = ShadowSettings::CASCADES.decl().map(|setting| setting.name);
     assert_eq!(cascades, Some("shadow.cascades"));
+    // The name of each setting, a constant a reader takes: its declared name, the template
+    // of a setting per key.
+    assert_eq!(cascades, Some(ShadowSettings::CASCADES_NAME));
+    assert_eq!(ShadowSettings::ATLAS_SIZE_NAME, atlas.name);
+    assert_eq!(ShadowSettings::BIAS_NAME, "shadow.bias.*");
     assert_eq!(decl.settings[1].scope, Scope::Track);
     assert_eq!(decl.group_of(FieldIndex(2)), GroupName::None);
     assert_eq!(decl.settings[6].only_in, OnlyIn::Development);
@@ -509,7 +506,7 @@ fn derived_set_applies_a_value_without_allocation() {
 #[test]
 fn derived_set_is_published_per_world() {
     let mut registry = registry(HostProfile::Development, FactSet::new());
-    let world = registry.track_born(TrackId::from_raw(0), None, None);
+    let world = registry.track_born(TrackId::MAIN, None, None);
     let Some(copy) = world.get(ShadowSettings::DECL) else {
         panic!("a copy of the shadow settings");
     };

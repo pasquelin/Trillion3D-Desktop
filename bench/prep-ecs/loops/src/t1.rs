@@ -784,14 +784,11 @@ impl World {
         Some(())
     }
 
-    /// Creates an entity of the components of `bundle` and the tags of `tags`.
-    pub fn spawn<B: Bundle>(&mut self, bundle: B, tags: u128) -> Option<Handle> {
-        let archetype = self.archetype_of(B::BITS | tags);
-        let version = self.version;
-        bundle.push_into(&mut self.stores, archetype, version)?;
-        let row = u32::try_from(self.archetypes[archetype].len()).ok()?;
-        let at = u32::try_from(archetype).ok()?;
-        let handle = match self.free.pop() {
+    /// The handle of a new entity at `row` of the archetype `at`: a freed slot of the entity
+    /// table first, its generation kept, else a new slot of generation 0.
+    #[inline]
+    fn take_slot(&mut self, at: u32, row: u32) -> Option<Handle> {
+        Some(match self.free.pop() {
             Some(index) => {
                 let slot = self.entities.get_mut(index as usize)?;
                 slot.archetype = at;
@@ -813,7 +810,17 @@ impl World {
                     generation: 0,
                 }
             }
-        };
+        })
+    }
+
+    /// Creates an entity of the components of `bundle` and the tags of `tags`.
+    pub fn spawn<B: Bundle>(&mut self, bundle: B, tags: u128) -> Option<Handle> {
+        let archetype = self.archetype_of(B::BITS | tags);
+        let version = self.version;
+        bundle.push_into(&mut self.stores, archetype, version)?;
+        let row = u32::try_from(self.archetypes[archetype].len()).ok()?;
+        let at = u32::try_from(archetype).ok()?;
+        let handle = self.take_slot(at, row)?;
         self.archetypes[archetype].entities.push(handle);
         Some(handle)
     }
@@ -835,29 +842,7 @@ impl World {
         let start = out.len();
         for k in 0..rows {
             let row = u32::try_from(first_row + k).ok()?;
-            let handle = match self.free.pop() {
-                Some(index) => {
-                    let slot = self.entities.get_mut(index as usize)?;
-                    slot.archetype = at;
-                    slot.row = row;
-                    Handle {
-                        index,
-                        generation: slot.generation,
-                    }
-                }
-                None => {
-                    let index = u32::try_from(self.entities.len()).ok()?;
-                    self.entities.push(Slot {
-                        generation: 0,
-                        archetype: at,
-                        row,
-                    });
-                    Handle {
-                        index,
-                        generation: 0,
-                    }
-                }
-            };
+            let handle = self.take_slot(at, row)?;
             out.push(handle);
         }
         self.archetypes
@@ -1322,6 +1307,7 @@ fn copy_marked<T: Copy>(rows: &[T], marks: &[u32], after: u64, out: &mut Vec<T>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worlds::t1_world;
 
     fn rule(target: Option<usize>) -> ChunkRule {
         ChunkRule {
@@ -1334,16 +1320,7 @@ mod tests {
     }
 
     fn world(target: Option<usize>) -> World {
-        world_of(rule(target))
-    }
-
-    fn world_of(rule: ChunkRule) -> World {
-        let mut w = World::new(rule);
-        w.register::<Position>(true);
-        w.register::<Velocity>(false);
-        w.register::<Health>(true);
-        w.register::<Mass>(true);
-        w
+        t1_world(rule(target))
     }
 
     fn p(x: f32) -> Position {
@@ -1575,7 +1552,7 @@ mod tests {
     #[test]
     fn emptied_chunks_are_kept_without_a_ceiling_and_taken_again() {
         let spare = |w: &World| w.store::<Health>().map(|s| s.columns[0].spare.len());
-        let mut w = world_of(ChunkRule {
+        let mut w = t1_world(ChunkRule {
             spare_per_column: usize::MAX,
             ..rule(Some(64))
         });

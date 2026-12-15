@@ -99,6 +99,12 @@ const TWO_STEPS_BIT: u64 = 0b1000;
 /// set (a resource of its own allocation). Read with the word the encoding reads already.
 const READY_BIT: u64 = 0b1_0000;
 
+/// Fixed (format): the bit of the slot word that says the object is retired by the boundary
+/// alone, never by the caller ([`NativeTable::retire`] refuses it): the texture of a layer a
+/// surface inscribed (`docs/design/gpu.md` amendment 46 line 2). Written at the publication, read
+/// with the word a retirement reads already.
+const OWNED_BIT: u64 = 0b10_0000;
+
 /// Fixed (format): where the generation starts in the slot word, and where the high half of a
 /// word of two halves starts: the high 32 bits.
 const HIGH_HALF: u32 = u32::BITS;
@@ -586,6 +592,22 @@ impl<T> NativeTable<T> {
         self.index(slot.rank).ok_or(BridgeError::StaleHandle)
     }
 
+    /// Whether `slot` is of this device and of the generation of its rank now, whatever the status
+    /// of its object (live, retiring, being released): `gpu.wrong_device`, `gpu.stale_handle`
+    /// otherwise. What the check of the declared accesses asks of a resource a submission names,
+    /// which may be retired after its batch named it (`docs/design/gpu.md` amendment 65 line 13 (d)). One
+    /// atomic read.
+    pub(crate) fn same_generation(&self, slot: NativeSlot) -> Result<(), BridgeError> {
+        let word = self.places[self.slot_of(slot)?]
+            .state
+            .load(Ordering::Acquire);
+        if generation_of(word) == slot.generation {
+            Ok(())
+        } else {
+            Err(BridgeError::StaleHandle)
+        }
+    }
+
     /// Resolves a slot named by a batch, in the batch's open guard (P68): of this device, of
     /// the live generation, live. Gives the rank of its storage. The guard is opened before the
     /// read of the word, which the proof of the epochs asks.
@@ -757,16 +779,28 @@ impl<T> NativeTable<T> {
 
     /// Retires the object of `slot`, from any thread (P28): marks it, adds one to `R`, then
     /// notes the epoch, in that order. A slot of another device, stale, or already retiring is
-    /// refused, and nothing is marked.
+    /// refused, and nothing is marked; so is an object the boundary alone retires
+    /// (`gpu.usage_mismatch`, [`Reservation::publish_owned`]), once its generation is checked.
     pub(crate) fn retire(&self, slot: NativeSlot) -> Result<(), BridgeError> {
-        self.retire_mark(slot)?;
+        self.retire_as(slot, false)
+    }
+
+    /// Retires the object of `slot` as [`Self::retire`] does, an object the boundary alone
+    /// retires included: for the boundary itself.
+    pub(crate) fn retire_owned(&self, slot: NativeSlot) -> Result<(), BridgeError> {
+        self.retire_as(slot, true)
+    }
+
+    fn retire_as(&self, slot: NativeSlot, by_owner: bool) -> Result<(), BridgeError> {
+        self.retire_mark(slot, by_owner)?;
         self.epochs.count_retirement();
         self.retire_note(slot);
         Ok(())
     }
 
-    /// The first step of a retirement: the mark.
-    pub(crate) fn retire_mark(&self, slot: NativeSlot) -> Result<(), BridgeError> {
+    /// The first step of a retirement: the mark. An object the boundary alone retires is refused
+    /// unless `by_owner`, after the checks of its generation and of its status.
+    fn retire_mark(&self, slot: NativeSlot, by_owner: bool) -> Result<(), BridgeError> {
         let state = &self.places[self.slot_of(slot)?].state;
         let mut live = state.load(Ordering::SeqCst);
         if generation_of(live) != slot.generation {
@@ -777,6 +811,9 @@ impl<T> NativeTable<T> {
                 Status::Vacant | Status::Reserved | Status::Exhausted => BridgeError::StaleHandle,
                 _ => BridgeError::AlreadyRetiring,
             });
+        }
+        if live & OWNED_BIT != 0 && !by_owner {
+            return Err(BridgeError::UsageMismatch);
         }
         loop {
             // The ready bit stays: a view still names the object, and its case waits for it.
@@ -1006,7 +1043,24 @@ impl<T> Reservation<'_, T> {
     ///
     /// The object is stored first, then the word is written with `Release`: the store happens
     /// before any reading of the word that sees the slot live (invariant 5).
-    pub(crate) fn publish(mut self, object: Arc<T>, two_steps: bool, resident: bool) -> NativeSlot {
+    pub(crate) fn publish(self, object: Arc<T>, two_steps: bool, resident: bool) -> NativeSlot {
+        self.publish_marked(object, two_steps, resident, 0)
+    }
+
+    /// Publishes `object` as [`Self::publish`] does, in one step and ready at once, marked as an
+    /// object the boundary alone retires ([`NativeTable::retire_owned`]): the caller's
+    /// [`NativeTable::retire`] refuses it.
+    pub(crate) fn publish_owned(self, object: Arc<T>) -> NativeSlot {
+        self.publish_marked(object, false, false, OWNED_BIT)
+    }
+
+    fn publish_marked(
+        mut self,
+        object: Arc<T>,
+        two_steps: bool,
+        resident: bool,
+        mark: u64,
+    ) -> NativeSlot {
         let table = self.table;
         let target = table.at(self.rank);
         let place = &table.places[target];
@@ -1015,7 +1069,7 @@ impl<T> Reservation<'_, T> {
         // Ready at once unless it waits for the residency set (P180).
         let ready = if resident { 0 } else { READY_BIT };
         place.state.store(
-            word(self.generation, Status::Live, two_steps) | ready,
+            word(self.generation, Status::Live, two_steps) | ready | mark,
             Ordering::Release,
         );
         self.published = true;
@@ -1198,6 +1252,31 @@ mod tests {
         assert!(table.retire(again).is_ok());
     }
 
+    /// `an_owned_object_is_retired_by_its_owner_alone` (`docs/design/gpu.md` amendment 46 line
+    /// 2): an object published as the boundary's own is refused to the caller's retirement
+    /// (`gpu.usage_mismatch`), nothing marked, and retired by its owner; a stale slot whose rank
+    /// holds such an object now is refused as stale, its generation read first. Faults seen
+    /// failing: the mark read before the generation, the stale slot says `UsageMismatch`; the
+    /// mark not read, the caller retires it.
+    #[test]
+    fn an_owned_object_is_retired_by_its_owner_alone() {
+        let (epochs, table) = table(1);
+        let timelines = QueueTimelines::new(1, 0);
+        let values = TestValues::new(&timelines);
+        let plain = create(&table);
+        table.retire(plain).must();
+        settle(&epochs, &values);
+        assert_eq!(release(&table, plain), Ok(ReleaseStep::Freed));
+        let owned = table.reserve(None).must().publish_owned(probe(0));
+        assert_eq!(owned.rank, plain.rank);
+        let retirements = epochs.retirements();
+        assert_eq!(table.retire(owned), Err(BridgeError::UsageMismatch));
+        assert_eq!(epochs.retirements(), retirements);
+        assert_eq!(table.retire(plain), Err(BridgeError::StaleHandle));
+        table.retire_owned(owned).must();
+        assert_eq!(table.retire_owned(owned), Err(BridgeError::AlreadyRetiring));
+    }
+
     /// The table's part of `wrong_device_is_refused` (the device's test): a slot of one device
     /// is refused by the table of another, and so is a guard of another device.
     #[test]
@@ -1205,8 +1284,8 @@ mod tests {
         let (epochs_a, table_a) = table(1);
         let (epochs_b, table_b) = table(1);
         let slot = create(&table_a);
-        let guard_a = epochs_a.open(BatchKind::Frame);
-        let guard_b = epochs_b.open(BatchKind::Frame);
+        let guard_a = epochs_a.open(BatchKind::Image);
+        let guard_b = epochs_b.open(BatchKind::Image);
         assert_eq!(
             table_b.resolve(&guard_a, slot),
             Err(BridgeError::WrongDevice)
@@ -1237,7 +1316,7 @@ mod tests {
         let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let slot = create(&table);
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         assert!(table.resolve(&guard, slot).is_ok());
         table.retire(slot).must();
         for _ in 0..4 {
@@ -1410,7 +1489,7 @@ mod tests {
         let (epochs, table) = table(NAMES);
         prime_this_thread();
         let names: Vec<NativeSlot> = (0..NAMES).map(|_| create(&table)).collect();
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         let before = PLACE_LOOKUPS.with(core::cell::Cell::get);
         for &name in &names {
             assert!(table.read(&guard, name).is_ok());
@@ -1476,7 +1555,7 @@ mod tests {
     #[test]
     fn a_name_of_an_untaken_rank_is_refused() {
         let (epochs, table) = table(4);
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         let forged = |generation| NativeSlot {
             rank: 3,
             generation,
@@ -1681,12 +1760,12 @@ mod tests {
                     0 => {
                         match encoder {
                             0 => read = epochs.open_read(),
-                            1 => epochs.open_count(read, BatchKind::Frame),
+                            1 => epochs.open_count(read, BatchKind::Image),
                             2 => {
                                 // A failed confirmation takes the count back; the encoding
                                 // then names nothing.
-                                if epochs.open_confirm(read, BatchKind::Frame) {
-                                    guard = Some(epochs.guard(read, BatchKind::Frame));
+                                if epochs.open_confirm(read, BatchKind::Image) {
+                                    guard = Some(epochs.guard(read, BatchKind::Image));
                                 }
                             }
                             3 => {
@@ -1705,7 +1784,7 @@ mod tests {
                     }
                     1 => {
                         match retirer {
-                            0 => table.retire_mark(slot).must(),
+                            0 => table.retire_mark(slot, false).must(),
                             1 => epochs.count_retirement(),
                             _ => table.retire_note(slot),
                         }
@@ -1756,7 +1835,7 @@ mod tests {
                 match actor {
                     0 => {
                         match step {
-                            0 => guard = Some(epochs.open(BatchKind::Frame)),
+                            0 => guard = Some(epochs.open(BatchKind::Image)),
                             1 => {
                                 if let Some(guard) = &guard {
                                     executed = kept.verify(guard, &table).is_ok();
@@ -1773,7 +1852,7 @@ mod tests {
                     }
                     1 => {
                         match retirer {
-                            0 => table.retire_mark(slot).must(),
+                            0 => table.retire_mark(slot, false).must(),
                             1 => epochs.count_retirement(),
                             _ => table.retire_note(slot),
                         }
@@ -1812,7 +1891,7 @@ mod tests {
         assert_eq!(release(&table, slot), Ok(ReleaseStep::Freed));
         // The slot is taken again by another object: the generation tells them apart.
         let _other = create(&table);
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         assert_eq!(
             kept.verify(&guard, &table),
             Err(KeptVerifyError::Stale(crate::epoch::KeptStale))
@@ -1873,7 +1952,7 @@ mod tests {
                     prime_this_thread();
                     start.wait();
                     while !stop.load(Ordering::Acquire) {
-                        let guard = epochs.open(BatchKind::Frame);
+                        let guard = epochs.open(BatchKind::Image);
                         for (index, named) in live.iter().enumerate() {
                             let packed = named.load(Ordering::Acquire);
                             if packed == POISON {
@@ -1953,7 +2032,7 @@ mod tests {
             .collect();
         // Each object: the test's count and the table's.
         let counted = |object: &Arc<Probe>| Arc::strong_count(object);
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         let reads: Vec<_> = slots[..ARC_SWAP_FAST_SLOTS]
             .iter()
             .map(|&slot| table.read(&guard, slot).must())
@@ -2033,14 +2112,12 @@ mod tests {
             // Fisher and Yates, by a xorshift of 64 bits: an order without pattern, the same each run.
             let mut seed = NAME_READ_SEED;
             for last in (1..names.len()).rev() {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                let other = usize::try_from(seed % (last as u64 + 1)).must();
+                let drawn = t3dd_base::mix::xorshift(&mut seed);
+                let other = usize::try_from(drawn % (last as u64 + 1)).must();
                 names.swap(last, other);
             }
             let run = || {
-                let guard = epochs.open(BatchKind::Frame);
+                let guard = epochs.open(BatchKind::Image);
                 let mut times: Vec<Duration> = (0..NAME_READ_RUNS)
                     .map(|_| {
                         let began = Instant::now();
@@ -2089,7 +2166,7 @@ mod tests {
             scope
                 .spawn(|| {
                     prime_this_thread();
-                    let guard = epochs.open(BatchKind::Frame);
+                    let guard = epochs.open(BatchKind::Image);
                     allocation_counter::measure(|| {
                         drop(table.read(&guard, slot).must());
                     })

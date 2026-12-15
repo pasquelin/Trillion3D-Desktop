@@ -1,15 +1,18 @@
 //! What the tests of this crate and of the crates that declare settings share, and nothing the
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
-//! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
-//! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
-//! of a person, a file written by hand, the registry of the sets of a crate, the facts of a
-//! synthetic machine, the waits of a reload a lot said, a list of notes long enough to meet a cap
-//! of lists, and a path of the project.
+//! of a setting, an interned name, the key of a declared setting, the edge of the shadow
+//! atlas the test sets derive, the facts of a machine's memory, a write of the session (an entry,
+//! or applied to a service by name), the profile of a person, a file written by hand, the registry
+//! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, the
+//! rows of `setting.pending.list`, a list of notes long enough to meet a cap of lists, a path
+//! of the project, the settings service of a registry of the tests (reglages.md amendment
+//! 43), a chain of derived defaults under a check, and the entry that swaps in a project file.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
-use t3dd_command::{MemoryStorage, StoragePath, StorageRoot};
+use t3dd_command::{CallSource, MemoryStorage, StoragePath, StorageRoot};
+use t3dd_reflect::Reflect;
 
 use crate::{
     Address, DeclIndex, EntryValue, FactSet, FactValue, FactView, FileLayer, FileOrigin,
@@ -17,9 +20,7 @@ use crate::{
     SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry,
     Source, UserProfileId, WriteRequest,
 };
-
-/// Fixed (format): the path of the project file of the tests.
-pub const PROJECT_FILE_PATH: &str = "settings/project.toml";
+use crate::{CombinationError, SettingSetValue, Settings};
 
 /// The origin of the file `path` of `layer`, its content named by its path.
 pub fn file_origin(layer: FileLayer, path: &str) -> FileOrigin {
@@ -37,12 +38,26 @@ pub fn file_with_values(
     origin: FileOrigin,
     values: &[(&str, SettingValue)],
 ) -> ParsedSettingsFile {
+    file_with_owned_values(
+        index,
+        origin,
+        values.iter().map(|(name, value)| (*name, value.clone())),
+    )
+}
+
+/// [`file_with_values`], the values moved into the file, never copied: a list of a million
+/// items, past the cap of every list.
+pub(crate) fn file_with_owned_values<'a>(
+    index: &DeclIndex,
+    origin: FileOrigin,
+    values: impl IntoIterator<Item = (&'a str, SettingValue)>,
+) -> ParsedSettingsFile {
     let mut parsed = ParsedSettingsFile::new(origin);
     for (line, (name, value)) in (1..).zip(values) {
         parsed.push_value(
             index,
             name,
-            EntryValue::Value(value.clone()),
+            EntryValue::Value(value),
             FilePosition { line, column: 1 },
         );
     }
@@ -53,9 +68,30 @@ pub fn file_with_values(
 pub fn project_file(index: &DeclIndex, values: &[(&str, SettingValue)]) -> ParsedSettingsFile {
     file_with_values(
         index,
-        file_origin(FileLayer::Project, PROJECT_FILE_PATH),
+        file_origin(FileLayer::Project, crate::PROJECT_FILE),
         values,
     )
+}
+
+/// The entry that swaps in the project file of the tests giving `values`, named through `index`,
+/// its content told apart by `made`: a file whose content differs from the one held is never
+/// taken as unchanged. How a running program takes new values of the settings of the project,
+/// the one writing of it for the tests of every crate (core.md amendment 71).
+pub fn project_swap(
+    index: &DeclIndex,
+    values: &[(&str, SettingValue)],
+    made: u64,
+) -> SettingsEntry {
+    let origin = FileOrigin {
+        layer: FileLayer::Project,
+        path: Box::from(crate::PROJECT_FILE),
+        content: ContentHash::of(&made.to_le_bytes()),
+    };
+    let file = file_with_values(index, origin, values);
+    SettingsEntry::SwapSource(Box::new(crate::prepare_source(
+        &crate::SourceSnapshot::default(),
+        file,
+    )))
 }
 
 /// The registry of a `host` in development with each set of `sets` under its module, the facts
@@ -105,17 +141,13 @@ pub fn effective_value(registry: &SettingsRegistry, name: &str) -> SettingValue 
     common_value(registry, name).unwrap_or_else(|| panic!("{name} has a value"))
 }
 
-/// The key `text`; panics when it is not one.
-pub fn name_key(text: &str) -> NameKey {
-    match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    }
-}
-
 /// The profile of the person `name`; panics when `name` is not a key.
 pub fn user_profile(name: &str) -> UserProfileId {
-    UserProfileId(name_key(name))
+    // Not `t3dd_base::test_support::name_key`: an option of the tests turns on no other.
+    match NameKey::new(name) {
+        Ok(key) => UserProfileId(key),
+        Err(error) => panic!("{name} is a key: {error:?}"),
+    }
 }
 
 /// Writes `text` at `path` of `storage`, as a person editing the file by hand; panics when the
@@ -147,14 +179,17 @@ pub fn setting_key(index: &DeclIndex, name: &str) -> SettingKey {
 pub fn atlas_edge_rule(view: &FactView<'_>) -> SettingValue {
     const MIB: u64 = 1 << 20;
     SettingValue::Unsigned(
-        view.unsigned("memory.allowed_bytes")
+        view.unsigned(crate::fact_names::MEMORY_ALLOWED_BYTES)
             .map_or(2_048, |bytes| (bytes / MIB).clamp(256, 16_384)),
     )
 }
 
 /// The facts of a machine whose process may use `bytes`.
 pub fn memory_facts(bytes: u64) -> FactSet {
-    FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(bytes))
+    FactSet::new().with(
+        crate::fact_names::MEMORY_ALLOWED_BYTES,
+        FactValue::Unsigned(bytes),
+    )
 }
 
 /// The write of `value` into the setting named `name`, from `source`: the request a test makes
@@ -171,6 +206,33 @@ pub fn named_request(source: Source, name: &str, value: EntryValue) -> WriteRequ
 /// [`named_request`], as an entry of a batch.
 pub fn named_write(source: Source, name: &str, value: EntryValue) -> SettingsEntry {
     SettingsEntry::Write(named_request(source, name, value))
+}
+
+/// Fixed (structure): the invocation of the writes of [`write_in_session`], which no command
+/// makes.
+const WRITE_INVOCATION: u64 = 1;
+
+/// Writes `value` into the setting named `name` in the session of `service` ([`named_write`]),
+/// then closes its pass under `commands`.
+///
+/// # Errors
+///
+/// The reply, said with `name`, when the write is not taken; the pass is then left open.
+pub fn write_in_session(
+    service: &mut crate::commands::SettingsService,
+    commands: &t3dd_command::Registry,
+    name: &str,
+    value: SettingValue,
+) -> Result<(), String> {
+    let written = service.apply(
+        WRITE_INVOCATION,
+        named_write(Source::Session, name, EntryValue::Value(value)),
+    );
+    if !matches!(written, crate::ReplyOutcome::Written(Ok(_))) {
+        return Err(format!("{name}: {written:?}"));
+    }
+    service.close_pass(commands);
+    Ok(())
 }
 
 /// A write of the session by constant: no name to read, no text.
@@ -217,6 +279,16 @@ pub fn reload_waits(
         .collect()
 }
 
+/// Each row `setting.pending.list` answers on `service`, as the command writes it: the name of
+/// the setting and what it waits for (`resource <name>`, `module`, …).
+pub fn pending_rows(service: &crate::commands::SettingsService) -> Vec<(String, String)> {
+    crate::commands::pending_list(service)
+        .rows
+        .into_iter()
+        .map(|row| (row.name, row.waits_for))
+        .collect()
+}
+
 /// A list of `count` short texts, as JSON: a list value long enough to meet a cap of lists.
 pub fn notes_json(count: usize) -> String {
     format!("[{}]", vec!["\"n\""; count].join(","))
@@ -230,4 +302,74 @@ pub fn project_path(relative: &str) -> StoragePath {
         Some(path) => path,
         None => panic!("{relative} is a path"),
     }
+}
+
+/// Fixed (structure): the number of the source of calls of the interface the settings service of
+/// the tests keeps for its saves, which no test makes.
+pub const TEST_SAVES_SOURCE: u32 = 7;
+
+/// The settings service of `registry`, its compiler of the profiles that of the registry, its
+/// saves on the source of calls `saves` of the interface ([`TEST_SAVES_SOURCE`] unless the test
+/// needs another): the one making of the service of the tests of every crate.
+pub fn test_settings_service(
+    registry: SettingsRegistry,
+    saves: u32,
+) -> crate::commands::SettingsService {
+    let compiler = registry.profile_compiler();
+    crate::commands::SettingsService::new(registry, compiler, CallSource::interface(saves).id())
+}
+
+/// A chain of derived defaults under a check, for the dry runs that recompute them: `cx.half`
+/// reads `cx.top`, `cx.low` reads `cx.half`, and `cx.low` stays under `cx.top`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "cx.settings", version = 1, default)]
+#[settings(domain = "cx", group = none, check = chain_valid)]
+pub struct ChainSettings {
+    /// What the chain starts from.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 20, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub top: u32,
+    /// Half of `cx.top`.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(half_of_top, reads = ["cx.top"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub half: u32,
+    /// `cx.half` again: a rule that reads another rule.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(low_of_half, reads = ["cx.half"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub low: u32,
+}
+
+/// The check of the chain: its end strictly under its start.
+fn chain_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(ChainSettings::LOW.field).as_unsigned(),
+        set.read(ChainSettings::TOP.field).as_unsigned(),
+    ) {
+        (Some(low), Some(top)) if low >= top => Err(CombinationError {
+            settings: &["cx.low", "cx.top"],
+            reason: "the end of the chain stays under its start",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Half of `cx.top`.
+fn half_of_top(view: &FactView<'_>) -> SettingValue {
+    let top = view
+        .setting("cx.top")
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or_default();
+    SettingValue::Unsigned(top / 2)
+}
+
+/// `cx.half` again.
+fn low_of_half(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(
+        view.setting("cx.half")
+            .and_then(SettingValue::as_unsigned)
+            .unwrap_or_default(),
+    )
 }

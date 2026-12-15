@@ -6,6 +6,8 @@
 //! issues a plain `fsync`.
 
 use crate::data::Rng;
+use crate::fields;
+use bench_runner::io_failed_on;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -25,11 +27,11 @@ enum Way {
 }
 
 const WAYS: [(&str, Way); 5] = [
-    ("full", Way::Full),
-    ("once", Way::Once),
-    ("none", Way::None),
-    ("full+folder", Way::FullAndFolder),
-    ("once+folder", Way::OnceAndFolder),
+    (fields::FULL, Way::Full),
+    (fields::ONCE, Way::Once),
+    (fields::NONE, Way::None),
+    (fields::FULL_FOLDER, Way::FullAndFolder),
+    (fields::ONCE_FOLDER, Way::OnceAndFolder),
 ];
 
 impl Way {
@@ -38,13 +40,9 @@ impl Way {
     }
 }
 
-fn io(path: &Path, e: std::io::Error) -> String {
-    format!("{}: {e}", path.display())
-}
-
 /// The extensions of a file of a save: written under the first, renamed to the second.
 const TEMPORARY: &str = "tmp";
-const SAVED: &str = "toml";
+const SAVED: &str = fields::TOML;
 
 fn slice(dir: &Path, k: usize, extension: &str) -> PathBuf {
     dir.join(format!("slice-{k}.{extension}"))
@@ -58,26 +56,26 @@ fn save(dir: &Path, way: Way, count: usize, content: &[u8]) -> Result<f64, Strin
     let last: Vec<PathBuf> = (0..count).map(|k| slice(dir, k, SAVED)).collect();
     let start = Instant::now();
     for (k, path) in temporary.iter().enumerate() {
-        let mut file = File::create(path).map_err(|e| io(path, e))?;
-        file.write_all(content).map_err(|e| io(path, e))?;
+        let mut file = File::create(path).map_err(io_failed_on(path))?;
+        file.write_all(content).map_err(io_failed_on(path))?;
         match way {
-            Way::Full | Way::FullAndFolder => file.sync_all().map_err(|e| io(path, e))?,
+            Way::Full | Way::FullAndFolder => file.sync_all().map_err(io_failed_on(path))?,
             Way::Once | Way::OnceAndFolder => {
-                rustix::fs::fsync(&file).map_err(|e| io(path, e.into()))?;
+                rustix::fs::fsync(&file).map_err(|e| io_failed_on(path)(e.into()))?;
                 // The last file is made durable in full: the barrier for the plain `fsync`s
                 // before it.
                 if k + 1 == count {
-                    file.sync_all().map_err(|e| io(path, e))?;
+                    file.sync_all().map_err(io_failed_on(path))?;
                 }
             }
             Way::None => {}
         }
     }
     for (from, to) in temporary.iter().zip(&last) {
-        fs::rename(from, to).map_err(|e| io(from, e))?;
+        fs::rename(from, to).map_err(io_failed_on(from))?;
     }
     if way.folder() {
-        sync_folder(dir).map_err(|e| io(dir, e))?;
+        sync_folder(dir).map_err(io_failed_on(dir))?;
     }
     let elapsed = start.elapsed().as_nanos() as f64;
     Ok(elapsed)
@@ -105,16 +103,16 @@ const WITNESS_BYTE: &[u8] = b"\n";
 fn clean_up(dir: &Path, count: usize, folder_syncs: bool, witness: &File) -> Result<(), String> {
     for k in 0..count {
         let path = slice(dir, k, SAVED);
-        fs::remove_file(&path).map_err(|e| io(&path, e))?;
+        fs::remove_file(&path).map_err(io_failed_on(&path))?;
     }
     rustix::fs::sync();
     if folder_syncs {
-        sync_folder(dir).map_err(|e| io(dir, e))?;
+        sync_folder(dir).map_err(io_failed_on(dir))?;
     }
     witness
         .write_all_at(WITNESS_BYTE, 0)
         .and_then(|()| witness.sync_all())
-        .map_err(|e| io(&dir.join(WITNESS), e))
+        .map_err(io_failed_on(&dir.join(WITNESS)))
 }
 
 pub fn durable(
@@ -125,12 +123,12 @@ pub fn durable(
     samples: usize,
     order_seed: u64,
 ) -> Result<Value, String> {
-    fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    fs::create_dir_all(dir).map_err(io_failed_on(dir))?;
     // Whether the folder can be made durable at all: when it cannot, the ways (iv) are left
     // out and the result says why.
     let folder = sync_folder(dir);
     let witness_path = dir.join(WITNESS);
-    let witness = File::create(&witness_path).map_err(|e| io(&witness_path, e))?;
+    let witness = File::create(&witness_path).map_err(io_failed_on(&witness_path))?;
     let ways: Vec<(&str, Way)> = WAYS
         .iter()
         .copied()
@@ -150,7 +148,7 @@ pub fn durable(
     let mut order: Vec<usize> = (0..configs.len()).collect();
     let mut shuffle = Rng::new(order_seed, "order durable");
     for round in 0..warmup_rounds + samples {
-        eprintln!("prep-scene-formats-work: durable round {round}");
+        bench_runner::say!("durable round {round}");
         shuffle.shuffle(&mut order);
         for &k in &order {
             let (_, way, count, size, samples) = &mut configs[k];
@@ -162,21 +160,21 @@ pub fn durable(
         }
     }
     drop(witness);
-    fs::remove_file(&witness_path).map_err(|e| io(&witness_path, e))?;
+    fs::remove_file(&witness_path).map_err(io_failed_on(&witness_path))?;
     Ok(json!({
-        "folder": dir.display().to_string(),
-        "folder_sync": match &folder { Ok(()) => json!("ok"), Err(e) => json!(e.to_string()) },
-        "samples": samples,
-        "warmup_rounds": warmup_rounds,
+        fields::FOLDER: dir.display().to_string(),
+        fields::FOLDER_SYNC: match &folder { Ok(()) => json!("ok"), Err(e) => json!(e.to_string()) },
+        fields::SAMPLES: samples,
+        fields::WARMUP_ROUNDS: warmup_rounds,
         "order_seed": order_seed,
         "content": "pseudo-random bytes, the same for every save",
-        "after_each_save": "untimed: the files removed, then sync() (which starts the writes, it does not wait for them), the folder made durable (sync_all on it, when it can be), and a small witness file of the folder written again (one byte) and made durable (sync_all), the wait for the disk that always takes place, so that the next save starts from a clean disk",
-        "timings": configs.iter().map(|(name, _, count, size, samples)| json!({
-            "id": format!("{name}/{count}/{size}"),
-            "way": name,
-            "files": count,
-            "bytes_per_file": size,
-            "samples_ns": samples,
+        fields::AFTER_EACH_SAVE: "untimed: the files removed, then sync() (which starts the writes, it does not wait for them), the folder made durable (sync_all on it, when it can be), and a small witness file of the folder written again (one byte) and made durable (sync_all), the wait for the disk that always takes place, so that the next save starts from a clean disk",
+        fields::TIMINGS: configs.iter().map(|(name, _, count, size, samples)| json!({
+            fields::ID: format!("{name}/{count}/{size}"),
+            fields::WAY: name,
+            fields::FILES: count,
+            fields::BYTES_PER_FILE: size,
+            fields::SAMPLES_NS: samples,
         })).collect::<Vec<_>>(),
     }))
 }

@@ -6,7 +6,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
@@ -29,10 +29,24 @@
 
 #[path = "../kernels/src/bucket.rs"]
 mod bucket;
+// The names the loads and the command both write, one file for both.
+#[path = "../kernels/src/fields.rs"]
+mod fields;
+/// The one variable of mimalloc the bench gives ([`PURGE_DELAY_VARIABLE`]), and only to the
+/// process of a launch of the mode `purge-zero` (by `Command::env`, never to itself nor to a
+/// build): the purge delay at zero, « purge directly » in `mi_arena_schedule_purge` of `arena.c`
+/// in the copy of mimalloc 3 that `libmimalloc-sys` 0.1.49 embeds. The command still refuses every
+/// `MIMALLOC_*` of its caller ([`MIMALLOC_PREFIX`]); the result writes this exception
+/// (`result.environment_set_by_the_bench`).
+#[path = "../kernels/src/purge.rs"]
+mod purge;
+
+use purge::{MIMALLOC_PREFIX, PURGE_DELAY_VARIABLE, PURGE_DELAY_ZERO};
 
 use bench_runner::{
-    Bench, Context, Gap, PINNED_RELEASE, SplitMix64, Stop, hide_personal, noise_gap,
-    noise_rule_text_with_the_clock, noise_threshold, output_of, quantile, setting_text, text_in,
+    Bench, CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Replays, SplitMix64, Stop,
+    TimedProgram, named_level, noise_gap, noise_rule_text_with_the_clock, noise_threshold,
+    quantile, setting_text, text_in,
 };
 use bucket::bucket_value;
 use serde_json::{Map, Value, json};
@@ -57,16 +71,23 @@ struct Variant {
     mimalloc_major: Option<u32>,
 }
 
-const ALLOCATOR_PARTS: &[&str] = &["A1", "A2", "A3", "A4", "A5", "A6"];
-const COUNTING_PARTS: &[&str] = &["A1", "B", "D2", "E"];
+const ALLOCATOR_PARTS: &[&str] = &[
+    fields::A1,
+    fields::A2,
+    fields::A3,
+    fields::A4,
+    fields::A5,
+    fields::A6,
+];
+const COUNTING_PARTS: &[&str] = &[fields::A1, fields::B, fields::D2, fields::E];
 /// `cap` counts the bytes of the whole process from its very first allocation: its build also
 /// reads A6 in fresh processes, where the loads publish what Rust's start-up allocated before
 /// `main` (`bytes_allocated_before_main`).
-const COUNT_CAP_PARTS: &[&str] = &["A1", "A6", "B", "D2", "E"];
+const COUNT_CAP_PARTS: &[&str] = &[fields::A1, fields::A6, fields::B, fields::D2, fields::E];
 
 const VARIANTS: [Variant; 8] = [
     Variant {
-        name: "system",
+        name: fields::SYSTEM,
         feature: "",
         parts: ALLOCATOR_PARTS,
         counting: false,
@@ -74,58 +95,69 @@ const VARIANTS: [Variant; 8] = [
         mimalloc_major: None,
     },
     Variant {
-        name: "mimalloc3",
-        feature: "mimalloc3",
+        name: fields::MIMALLOC3,
+        feature: fields::MIMALLOC3,
         parts: &[
-            "A1", "A2", "A3", "A4", "A5", "A6", "B", "C", "D1", "D2", "F", "G",
+            fields::A1,
+            fields::A2,
+            fields::A3,
+            fields::A4,
+            fields::A5,
+            fields::A6,
+            fields::B,
+            fields::C,
+            fields::D1,
+            fields::D2,
+            fields::F,
+            fields::G,
         ],
         counting: false,
         counting_a1: true,
         mimalloc_major: Some(3),
     },
     Variant {
-        name: "mimalloc2",
-        feature: "mimalloc2",
+        name: fields::MIMALLOC2,
+        feature: fields::MIMALLOC2,
         parts: ALLOCATOR_PARTS,
         counting: false,
         counting_a1: false,
         mimalloc_major: Some(2),
     },
     Variant {
-        name: "snmalloc",
-        feature: "snmalloc",
+        name: fields::SNMALLOC,
+        feature: fields::SNMALLOC,
         parts: ALLOCATOR_PARTS,
         counting: false,
         counting_a1: false,
         mimalloc_major: None,
     },
     Variant {
-        name: "jemalloc",
-        feature: "jemalloc",
+        name: fields::JEMALLOC,
+        feature: fields::JEMALLOC,
         parts: ALLOCATOR_PARTS,
         counting: false,
         counting_a1: false,
         mimalloc_major: None,
     },
     Variant {
-        name: "count-cap",
-        feature: "count-cap",
+        name: fields::COUNT_CAP,
+        feature: fields::COUNT_CAP,
         parts: COUNT_CAP_PARTS,
         counting: true,
         counting_a1: true,
         mimalloc_major: Some(3),
     },
     Variant {
-        name: "count-stats-alloc",
-        feature: "count-stats-alloc",
+        name: fields::COUNT_STATS_ALLOC,
+        feature: fields::COUNT_STATS_ALLOC,
         parts: COUNTING_PARTS,
         counting: true,
         counting_a1: true,
         mimalloc_major: None,
     },
     Variant {
-        name: "count-allocation-counter",
-        feature: "count-allocation-counter",
+        name: fields::COUNT_ALLOCATION_COUNTER,
+        feature: fields::COUNT_ALLOCATION_COUNTER,
         parts: COUNTING_PARTS,
         counting: true,
         counting_a1: true,
@@ -135,11 +167,23 @@ const VARIANTS: [Variant; 8] = [
 
 /// Every part, in the order of the demand.
 const ALL_PARTS: [&str; 13] = [
-    "A1", "A2", "A3", "A4", "A5", "A6", "B", "C", "D1", "D2", "E", "F", "G",
+    fields::A1,
+    fields::A2,
+    fields::A3,
+    fields::A4,
+    fields::A5,
+    fields::A6,
+    fields::B,
+    fields::C,
+    fields::D1,
+    fields::D2,
+    fields::E,
+    fields::F,
+    fields::G,
 ];
 
 /// The modes of A5: the process sleeps between its readings, or keeps allocating a little.
-const A5_MODES: [&str; 2] = ["idle", "active"];
+const A5_MODES: [&str; 2] = [fields::IDLE, fields::ACTIVE];
 
 /// The two complements of the measure of 2026-11-18 (DEC-129; README.md, « Les deux
 /// compléments »), chosen by `T3DD_PREP_MEMOIRE_COMPLEMENTS`: none, the first measure, whole.
@@ -150,17 +194,20 @@ const COMPLEMENT_VERSIONS: &str = "q-a2";
 const COMPLEMENT_RETURN: &str = "q-a3-bis";
 const COMPLEMENTS: [&str; 2] = [COMPLEMENT_VERSIONS, COMPLEMENT_RETURN];
 /// The builds of complement 1, and its parts (A6 is read in every process of A5).
-const VERSIONS_VARIANTS: [&str; 2] = ["mimalloc3", "mimalloc2"];
-const VERSIONS_PARTS: [&str; 3] = ["A1", "A2", "A5"];
+const VERSIONS_VARIANTS: [&str; 2] = [fields::MIMALLOC3, fields::MIMALLOC2];
+const VERSIONS_PARTS: [&str; 3] = [fields::A1, fields::A2, fields::A5];
 /// The build of complement 2, its parts, and its modes of A5, in the order of question 11 of
 /// `core.md` (the delay at zero first, then the nudge).
-const RETURN_VARIANT: &str = "mimalloc3";
-const RETURN_PARTS: [&str; 3] = ["A3", "A4", "A5"];
-const MODE_PURGE_ZERO: &str = "purge-zero";
-const MODE_NUDGE: &str = "nudge";
-const RETURN_MODES: [&str; 2] = [MODE_PURGE_ZERO, MODE_NUDGE];
+const RETURN_VARIANT: &str = fields::MIMALLOC3;
+const RETURN_PARTS: [&str; 3] = [fields::A3, fields::A4, fields::A5];
+const RETURN_MODES: [&str; 2] = [fields::PURGE_ZERO, fields::NUDGE];
 /// Every mode of A5 a run may hold, for the names it writes.
-const ALL_A5_MODES: [&str; 4] = ["idle", "active", MODE_PURGE_ZERO, MODE_NUDGE];
+const ALL_A5_MODES: [&str; 4] = [
+    fields::IDLE,
+    fields::ACTIVE,
+    fields::PURGE_ZERO,
+    fields::NUDGE,
+];
 
 /// Fixed (math): what the number of a pass is multiplied by before it is mixed (exclusive or)
 /// with the seed, to draw the order of its launches: it sets the order of each pass apart from
@@ -169,37 +216,37 @@ const ALL_A5_MODES: [&str; 4] = ["idle", "active", MODE_PURGE_ZERO, MODE_NUDGE];
 const PASS_MIX: u64 = 0x2545_F491_4F6C_DD1D;
 
 /// The result of the first measure, and of the complements (`--output` writes elsewhere).
-const FIRST_OUTPUT: &str = "bench/resultats/P1/prep-memoire.json";
-const COMPLEMENTS_OUTPUT: &str = "bench/resultats/P1/prep-memoire-suite.json";
+const FIRST_OUTPUT: &str = bench_runner::result_file!("P1");
+const COMPLEMENTS_OUTPUT: &str = bench_runner::result_file!("P1", "-suite");
 
-/// The one variable of mimalloc the bench gives, and only to the process of a launch of the
-/// mode `purge-zero` (by `Command::env`, never to itself nor to a build): the purge delay at
-/// zero, « purge directly » in `mi_arena_schedule_purge` of `arena.c` in the copy of mimalloc 3
-/// that `libmimalloc-sys` 0.1.49 embeds. The command still refuses every `MIMALLOC_*` of its
-/// caller; the result writes this exception (`result.environment_set_by_the_bench`).
-const PURGE_DELAY_VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
-const PURGE_DELAY_ZERO: &str = "0";
 /// The candidate of A3 and A4 in a launch of the mode `purge-zero`: the build's allocator and
 /// the suffix of `kernels/src/global.rs` (`PURGE_ZERO_SUFFIX`).
 const PURGE_ZERO_CANDIDATE: &str = "mimalloc3-purge-zero";
 
 /// The parts of A that a launch of the allocators runs together, the same in every build.
-const ALLOCATOR_LOADS: [&str; 4] = ["A1", "A2", "A3", "A4"];
+const ALLOCATOR_LOADS: [&str; 4] = [fields::A1, fields::A2, fields::A3, fields::A4];
 /// The parts run together in a launch of their own, besides A, in the builds that have them.
-const OTHER_PARTS: [&str; 7] = ["B", "C", "D1", "D2", "E", "F", "G"];
+const OTHER_PARTS: [&str; 7] = [
+    fields::B,
+    fields::C,
+    fields::D1,
+    fields::D2,
+    fields::E,
+    fields::F,
+    fields::G,
+];
 
 /// The folder of the loads, relative to the root, and the build folders relative to it: one
 /// target folder per build (`<BUILD_FOLDER>/<build>`, which holds its program), over one build
 /// folder of intermediate files shared by every build (`<BUILD_FOLDER>/<SHARED_BUILD>`, where
 /// Cargo keeps the artifacts of different features apart and builds what they share once).
-const KERNELS: &str = "bench/prep-memoire/kernels";
-const BUILD_FOLDER: &str = "target/bench/prep-memoire-kernels";
+const KERNELS_BUILD: TimedProgram<'static> = bench_runner::timed_program!("kernels", &[]);
+const KERNELS: &str = KERNELS_BUILD.folder;
+const BUILD_FOLDER: &str = KERNELS_BUILD.build_folder;
 const SHARED_BUILD: &str = "shared";
-/// The level of CPU of every build: the measuring machine's.
-const CPU: &str = "apple-m2";
 
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &["prep-memoire-kernels"];
+/// The program the bench runs and measures, as `ps` names it.
+const KERNELS_PROGRAM: &str = KERNELS_BUILD.program;
 
 // Beside what changes a Rust build (`bench_runner::changes_a_build`), this bench refuses the C
 // tools and their flags (`C_BUILD_VARIABLES`): mimalloc, snmalloc and jemalloc are C libraries
@@ -262,11 +309,54 @@ const ALLOCATOR_CHANGING_PREFIXES: [&str; 15] = [
     "SNMALLOC_",
     "Malloc",
 ];
-/// The options of mimalloc: refused whatever their case, apart from
-/// [`ALLOCATOR_CHANGING_PREFIXES`], since mimalloc reads their names so (`_mi_strnicmp` in
-/// `prim.c` of the copy `libmimalloc-sys` 0.1.49 embeds), and `mimalloc_purge_delay=0` would
-/// change every launch.
-const MIMALLOC_PREFIX: &str = "MIMALLOC_";
+
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `a1_batch`.
+const A1_BATCH_VAR: &str = "T3DD_PREP_MEMOIRE_A1_BATCH";
+/// The variable of the setting `a1_sizes`.
+const A1_SIZES_VAR: &str = "T3DD_PREP_MEMOIRE_A1_SIZES";
+/// The variable of the setting `a2_pairs`.
+const A2_PAIRS_VAR: &str = "T3DD_PREP_MEMOIRE_A2_PAIRS";
+/// The variable of the setting `a3_alternate`.
+const A3_ALTERNATE_VAR: &str = "T3DD_PREP_MEMOIRE_A3_ALTERNATE";
+/// The variable of the setting `a3_cycles`.
+const A3_CYCLES_VAR: &str = "T3DD_PREP_MEMOIRE_A3_CYCLES";
+/// The variable of the setting `a5_block_bytes`.
+const A5_BLOCK_BYTES_VAR: &str = "T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES";
+/// The variable of the setting `a5_bytes`.
+const A5_BYTES_VAR: &str = "T3DD_PREP_MEMOIRE_A5_BYTES";
+/// The variable of the setting `a5_modes`.
+const A5_MODES_VAR: &str = "T3DD_PREP_MEMOIRE_A5_MODES";
+/// The variable of the setting `a5_nudge_delay_ms`.
+const A5_NUDGE_DELAY_MS_VAR: &str = "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS";
+/// The variable of the setting `a5_processes`.
+const A5_PROCESSES_VAR: &str = "T3DD_PREP_MEMOIRE_A5_PROCESSES";
+/// The variable of the setting `a5_times_ms`.
+const A5_TIMES_MS_VAR: &str = "T3DD_PREP_MEMOIRE_A5_TIMES_MS";
+/// The variable of the setting `a_threads`.
+const A_THREADS_VAR: &str = "T3DD_PREP_MEMOIRE_A_THREADS";
+/// The variable of the setting `b_count_frames`.
+const B_COUNT_FRAMES_VAR: &str = "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES";
+/// The variable of the setting `b_frames`.
+const B_FRAMES_VAR: &str = "T3DD_PREP_MEMOIRE_B_FRAMES";
+/// The variable of the setting `b_small_slice_max`.
+const B_SMALL_SLICE_MAX_VAR: &str = "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX";
+/// The variable of the setting `b_small_slice_min`.
+const B_SMALL_SLICE_MIN_VAR: &str = "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN";
+/// The variable of the setting `complements`.
+const COMPLEMENTS_VAR: &str = "T3DD_PREP_MEMOIRE_COMPLEMENTS";
+/// The variable of the setting `d1_monotony_calls`.
+const D1_MONOTONY_CALLS_VAR: &str = "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS";
+/// The variable of the setting `d1_monotony_processes`.
+const D1_MONOTONY_PROCESSES_VAR: &str = "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES";
+/// The variable of the setting `d2_sysctl_name`.
+const D2_SYSCTL_NAME_VAR: &str = "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME";
+/// The variable of the setting `parts`.
+const PARTS_VAR: &str = "T3DD_PREP_MEMOIRE_PARTS";
+/// The variable of the setting `samples`.
+const SAMPLES_VAR: &str = "T3DD_PREP_MEMOIRE_SAMPLES";
+/// The variable of the setting `variants`.
+const VARIANTS_VAR: &str = "T3DD_PREP_MEMOIRE_VARIANTS";
 
 /// A setting of the bench: its variable, its key in the parameters of the loads, its default,
 /// and its least value (for a list, of each item).
@@ -349,11 +439,6 @@ const fn ordered_list(
     }
 }
 
-/// The least number of samples of a measure (the demand: median and interquartile range of at
-/// least ten samples), and of a trial. It holds too for the fresh processes of A5 and of the
-/// monotony of D1, each of which gives one sample.
-const LEAST_SAMPLES: u64 = 10;
-const LEAST_TRIAL_SAMPLES: u64 = 1;
 /// The object sizes the loads build (`with_words!` in `kernels/src/main.rs`).
 const OBJECT_SIZES: [u64; 6] = [16, 32, 64, 128, 256, 512];
 
@@ -371,17 +456,12 @@ const SETTINGS: [Setting; 57] = [
     ),
     // Over all runs; per case, and per thread for a threaded load. Its least is checked apart
     // (10 for a measure).
-    whole("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", 21, 1),
-    whole("T3DD_PREP_MEMOIRE_ROUNDS", "rounds", 2, 1),
-    whole("T3DD_PREP_MEMOIRE_SAMPLE_MS", "sample_ms", 10, 1),
-    whole("T3DD_PREP_MEMOIRE_WARMUP_MS", "warmup_ms", 100, 1),
-    whole("T3DD_PREP_MEMOIRE_SEED", "seed", 20_261_117, 0),
-    list(
-        "T3DD_PREP_MEMOIRE_A_THREADS",
-        "a_threads",
-        &[1, 4, 8, 12],
-        1,
-    ),
+    whole(SAMPLES_VAR, "samples_total", 21, 1),
+    whole("T3DD_PREP_MEMOIRE_ROUNDS", fields::ROUNDS, 2, 1),
+    whole("T3DD_PREP_MEMOIRE_SAMPLE_MS", fields::SAMPLE_MS, 10, 1),
+    whole("T3DD_PREP_MEMOIRE_WARMUP_MS", fields::WARMUP_MS, 100, 1),
+    whole("T3DD_PREP_MEMOIRE_SEED", fields::SEED, 20_261_117, 0),
+    list(A_THREADS_VAR, fields::A_THREADS, &[1, 4, 8, 12], 1),
     list(
         "T3DD_PREP_MEMOIRE_COUNTING_THREADS",
         "counting_threads",
@@ -390,75 +470,74 @@ const SETTINGS: [Setting; 57] = [
     ),
     // Complement 1 adds 512 and 4 096 bytes: whether the gap of mimalloc 3 follows the size of a
     // page (README.md, « Complément 1 »).
-    list(
-        "T3DD_PREP_MEMOIRE_A1_SIZES",
-        "a1_sizes",
-        &[16, 64, 256, 1024],
-        1,
-    )
-    .for_complements(&[16, 64, 256, 512, 1024, 4096]),
+    list(A1_SIZES_VAR, fields::A1_SIZES, &[16, 64, 256, 1024], 1)
+        .for_complements(&[16, 64, 256, 512, 1024, 4096]),
     // The allocations of a batch of A1; complement 1 runs three.
-    list("T3DD_PREP_MEMOIRE_A1_BATCH", "a1_batches", &[1000], 1)
-        .for_complements(&[100, 1000, 10_000]),
-    list("T3DD_PREP_MEMOIRE_A2_PAIRS", "a2_pairs", &[1, 4], 1),
+    list(A1_BATCH_VAR, fields::A1_BATCHES, &[1000], 1).for_complements(&[100, 1000, 10_000]),
+    list(A2_PAIRS_VAR, fields::A2_PAIRS, &[1, 4], 1),
     whole(
         "T3DD_PREP_MEMOIRE_A2_QUEUE_CAPACITY",
-        "a2_queue_capacity",
+        fields::A2_QUEUE_CAPACITY,
         1024,
         1,
     ),
     whole(
         "T3DD_PREP_MEMOIRE_A2_OBJECTS_PER_SAMPLE",
-        "a2_objects_per_sample",
+        fields::A2_OBJECTS_PER_SAMPLE,
         10_000,
         1,
     ),
     whole(
         "T3DD_PREP_MEMOIRE_A2_WARMUP_SAMPLES",
-        "a2_warmup_samples",
+        fields::A2_WARMUP_SAMPLES,
         3,
         0,
     ),
     list(
         "T3DD_PREP_MEMOIRE_A3_TARGETS",
-        "a3_targets",
+        fields::A3_TARGETS,
         &[262_144, 4_194_304, 67_108_864],
         1,
     ),
     ordered_list(
-        "T3DD_PREP_MEMOIRE_A3_ALTERNATE",
-        "a3_alternate",
+        A3_ALTERNATE_VAR,
+        fields::A3_ALTERNATE,
         &[122_880, 139_264],
         1,
     ),
     // Over all runs, per thread.
-    whole("T3DD_PREP_MEMOIRE_A3_CYCLES", "a3_cycles", 1000, 1),
+    whole(A3_CYCLES_VAR, fields::A3_CYCLES, 1000, 1),
     whole(
         "T3DD_PREP_MEMOIRE_A3_WARMUP_CYCLES",
-        "a3_warmup_cycles",
+        fields::A3_WARMUP_CYCLES,
         3,
         0,
     ),
-    whole("T3DD_PREP_MEMOIRE_A3_PUSH_BYTES", "a3_push_bytes", 4096, 1),
-    whole("T3DD_PREP_MEMOIRE_A5_BYTES", "a5_bytes", 1 << 30, 1),
     whole(
-        "T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES",
-        "a5_block_bytes",
-        65_536,
+        "T3DD_PREP_MEMOIRE_A3_PUSH_BYTES",
+        fields::A3_PUSH_BYTES,
+        4096,
         1,
     ),
+    whole(A5_BYTES_VAR, fields::A5_BYTES, 1 << 30, 1),
+    whole(A5_BLOCK_BYTES_VAR, fields::A5_BLOCK_BYTES, 65_536, 1),
     list(
-        "T3DD_PREP_MEMOIRE_A5_TIMES_MS",
-        "a5_times_ms",
+        A5_TIMES_MS_VAR,
+        fields::A5_TIMES_MS,
         &[0, 10, 100, 1000, 1500, 5000],
         0,
     ),
     // Over all runs, per build and per mode: fresh processes of A5, each one also reads A6.
-    whole("T3DD_PREP_MEMOIRE_A5_PROCESSES", "a5_processes", 10, 1),
-    whole("T3DD_PREP_MEMOIRE_A5_ACTIVITY_MS", "a5_activity_ms", 1, 1),
+    whole(A5_PROCESSES_VAR, "a5_processes", 10, 1),
+    whole(
+        "T3DD_PREP_MEMOIRE_A5_ACTIVITY_MS",
+        fields::A5_ACTIVITY_MS,
+        1,
+        1,
+    ),
     whole(
         "T3DD_PREP_MEMOIRE_A5_ACTIVITY_BYTES",
-        "a5_activity_bytes",
+        fields::A5_ACTIVITY_BYTES,
         64,
         1,
     ),
@@ -466,142 +545,162 @@ const SETTINGS: [Setting; 57] = [
     // mimalloc, allocated and freed once the purge delay of mimalloc 3 (1 s) has passed.
     whole(
         "T3DD_PREP_MEMOIRE_A5_NUDGE_BYTES",
-        "a5_nudge_bytes",
+        fields::A5_NUDGE_BYTES,
         64 << 20,
         1,
     ),
-    whole(
-        "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS",
-        "a5_nudge_delay_ms",
-        1100,
-        0,
-    ),
+    whole(A5_NUDGE_DELAY_MS_VAR, fields::A5_NUDGE_DELAY_MS, 1100, 0),
     list(
         "T3DD_PREP_MEMOIRE_B_COUNTS",
-        "b_counts",
+        fields::B_COUNTS,
         &[1000, 100_000],
         1,
     ),
-    list("T3DD_PREP_MEMOIRE_B_SIZES", "b_sizes", &[16, 64, 256], 16),
-    list("T3DD_PREP_MEMOIRE_B_THREADS", "b_threads", &[1, 4, 8], 1),
+    list(
+        "T3DD_PREP_MEMOIRE_B_SIZES",
+        fields::B_SIZES,
+        &[16, 64, 256],
+        16,
+    ),
+    list(
+        "T3DD_PREP_MEMOIRE_B_THREADS",
+        fields::B_THREADS,
+        &[1, 4, 8],
+        1,
+    ),
     // Over all runs.
-    whole("T3DD_PREP_MEMOIRE_B_FRAMES", "b_frames", 1000, 1),
+    whole(B_FRAMES_VAR, fields::B_FRAMES, 1000, 1),
     // Over all runs, in the counting builds.
-    whole("T3DD_PREP_MEMOIRE_B_COUNT_FRAMES", "b_count_frames", 100, 1),
+    whole(B_COUNT_FRAMES_VAR, fields::B_COUNT_FRAMES, 100, 1),
     whole(
         "T3DD_PREP_MEMOIRE_B_WARMUP_FRAMES",
-        "b_warmup_frames",
+        fields::B_WARMUP_FRAMES,
         20,
         0,
     ),
     whole(
         "T3DD_PREP_MEMOIRE_B_FRAMES_PER_RESET_SAMPLE",
-        "b_frames_per_reset_sample",
+        fields::B_FRAMES_PER_RESET_SAMPLE,
         20,
         1,
     ),
-    whole("T3DD_PREP_MEMOIRE_B_SMALL_SLICES", "b_small_slices", 16, 0),
     whole(
-        "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN",
-        "b_small_slice_min",
-        1024,
-        1,
+        "T3DD_PREP_MEMOIRE_B_SMALL_SLICES",
+        fields::B_SMALL_SLICES,
+        16,
+        0,
     ),
-    whole(
-        "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX",
-        "b_small_slice_max",
-        4096,
-        1,
-    ),
+    whole(B_SMALL_SLICE_MIN_VAR, fields::B_SMALL_SLICE_MIN, 1024, 1),
+    whole(B_SMALL_SLICE_MAX_VAR, fields::B_SMALL_SLICE_MAX, 4096, 1),
     whole(
         "T3DD_PREP_MEMOIRE_B_LARGE_SLICE",
-        "b_large_slice",
+        fields::B_LARGE_SLICE,
         1 << 20,
         1,
     ),
-    list("T3DD_PREP_MEMOIRE_C_SIZES", "c_sizes", &[16, 64, 256], 16),
+    list(
+        "T3DD_PREP_MEMOIRE_C_SIZES",
+        fields::C_SIZES,
+        &[16, 64, 256],
+        16,
+    ),
     list(
         "T3DD_PREP_MEMOIRE_C_COUNTS",
-        "c_counts",
+        fields::C_COUNTS,
         &[1024, 65_536, 1_048_576],
         2,
     ),
     whole(
         "T3DD_PREP_MEMOIRE_C_BLOCK_BYTES",
-        "c_block_bytes",
+        fields::C_BLOCK_BYTES,
         65_536,
         1,
     ),
     // Over all runs.
     whole(
-        "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS",
-        "d1_monotony_calls",
+        D1_MONOTONY_CALLS_VAR,
+        fields::D1_MONOTONY_CALLS,
         100_000_000,
         1,
     ),
     whole(
         "T3DD_PREP_MEMOIRE_D1_MONOTONY_THREADS",
-        "d1_monotony_threads",
+        fields::D1_MONOTONY_THREADS,
         8,
         1,
     ),
     // Over all runs: fresh processes of the monotony; the calls are split between them.
-    whole(
-        "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
-        "d1_monotony_processes",
-        10,
-        1,
-    ),
+    whole(D1_MONOTONY_PROCESSES_VAR, "d1_monotony_processes", 10, 1),
     whole(
         "T3DD_PREP_MEMOIRE_D2_COUNT_READS",
-        "d2_count_reads",
+        fields::D2_COUNT_READS,
         1000,
         1,
     ),
     whole(
         "T3DD_PREP_MEMOIRE_E_EXACT_BLOCKS",
-        "e_exact_blocks",
+        fields::E_EXACT_BLOCKS,
         1000,
         1,
     ),
     whole(
         "T3DD_PREP_MEMOIRE_E_EXACT_GROW_BYTES",
-        "e_exact_grow_bytes",
+        fields::E_EXACT_GROW_BYTES,
         1 << 20,
         1,
     ),
-    whole("T3DD_PREP_MEMOIRE_E_OTHER_THREADS", "e_other_threads", 7, 1),
-    whole("T3DD_PREP_MEMOIRE_E_BUSY_BYTES", "e_busy_bytes", 64, 1),
+    whole(
+        "T3DD_PREP_MEMOIRE_E_OTHER_THREADS",
+        fields::E_OTHER_THREADS,
+        7,
+        1,
+    ),
+    whole(
+        "T3DD_PREP_MEMOIRE_E_BUSY_BYTES",
+        fields::E_BUSY_BYTES,
+        64,
+        1,
+    ),
     list(
         "T3DD_PREP_MEMOIRE_F_COUNTS",
-        "f_counts",
+        fields::F_COUNTS,
         &[1024, 1_048_576],
         1,
     ),
     list(
         "T3DD_PREP_MEMOIRE_G_WRITERS",
-        "g_writers",
+        fields::G_WRITERS,
         &[1, 4, 8, 12],
         1,
     ),
-    whole("T3DD_PREP_MEMOIRE_G_WINDOW_MS", "g_window_ms", 1000, 1),
+    whole(
+        "T3DD_PREP_MEMOIRE_G_WINDOW_MS",
+        fields::G_WINDOW_MS,
+        1000,
+        1,
+    ),
     whole(
         "T3DD_PREP_MEMOIRE_G_RECORDS_PER_WRITER",
-        "g_records_per_writer",
+        fields::G_RECORDS_PER_WRITER,
         4096,
         1,
     ),
     whole(
         "T3DD_PREP_MEMOIRE_G_PACKET_WRITES",
-        "g_packet_writes",
+        fields::G_PACKET_WRITES,
         64,
         1,
     ),
-    whole("T3DD_PREP_MEMOIRE_G_SINGLE_EVERY", "g_single_every", 16, 2),
+    whole(
+        "T3DD_PREP_MEMOIRE_G_SINGLE_EVERY",
+        fields::G_SINGLE_EVERY,
+        16,
+        2,
+    ),
     // The one text: the name of the pressure reading of D2.
     text(
-        "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME",
-        "d2_sysctl_name",
+        D2_SYSCTL_NAME_VAR,
+        fields::D2_SYSCTL_NAME,
         "kern.memorystatus_vm_pressure_level",
     ),
 ];
@@ -726,6 +825,8 @@ struct PrepMemoire {
     versions: Value,
     toolchain: Value,
     described: Map<String, Value>,
+    /// Each variant built, by name, and its build as a line that runs again from the root.
+    replays: Replays,
 }
 
 fn main() -> ExitCode {
@@ -734,7 +835,7 @@ fn main() -> ExitCode {
 
 impl PrepMemoire {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 }
 
@@ -752,35 +853,24 @@ fn read_setting(
     {
         return Ok(json!(default));
     }
-    let number = |text: &str| -> Result<u64, Stop> {
-        let n: u64 = text
-            .trim()
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{}: cannot read '{text}'", s.variable)))?;
-        if n < s.least {
-            return Err(Stop::Usage(format!(
-                "{}: {n} is below {}",
-                s.variable, s.least
-            )));
-        }
-        Ok(n)
-    };
     Ok(match (&s.default, given) {
         (SettingDefault::Whole(d), None) => json!(d),
-        (SettingDefault::Whole(_), Some(text)) => json!(number(&text)?),
+        (SettingDefault::Whole(_), Some(text)) => {
+            let given = |_: &str| Ok(Some(text.clone()));
+            json!(bench_runner::whole_setting_in(
+                &given, s.variable, s.least, s.least
+            )?)
+        }
         (SettingDefault::List(d) | SettingDefault::Ordered(d), None) => json!(d),
         (SettingDefault::List(_), Some(text)) => {
-            let mut items: Vec<u64> = text.split(',').map(number).collect::<Result<_, _>>()?;
-            items.sort_unstable();
-            items.dedup();
-            json!(items)
+            json!(bench_runner::sorted_wholes_from(
+                s.variable, &text, s.least
+            )?)
         }
         (SettingDefault::Ordered(_), Some(text)) => {
-            json!(
-                text.split(',')
-                    .map(number)
-                    .collect::<Result<Vec<u64>, _>>()?
-            )
+            json!(bench_runner::listed_wholes_from(
+                s.variable, &text, s.least
+            )?)
         }
         (SettingDefault::Text(d), None) => json!(d),
         (SettingDefault::Text(_), Some(text)) if !text.trim().is_empty() => json!(text.trim()),
@@ -790,41 +880,8 @@ fn read_setting(
     })
 }
 
-/// A list of names among `known`, in the order of `known`; all of them when unset.
-fn read_names(
-    lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
-    variable: &str,
-    known: &[&'static str],
-) -> Result<Vec<&'static str>, Stop> {
-    let Some(text) = lookup(variable)? else {
-        return Ok(known.to_vec());
-    };
-    let asked: Vec<&str> = text.split(',').map(str::trim).collect();
-    for name in &asked {
-        if !known.contains(name) {
-            return Err(Stop::Usage(format!(
-                "{variable}: unknown '{name}'; known: {}",
-                known.join(", ")
-            )));
-        }
-    }
-    let picked: Vec<&'static str> = known
-        .iter()
-        .copied()
-        .filter(|k| asked.contains(k))
-        .collect();
-    if picked.is_empty() {
-        return Err(Stop::Usage(format!("{variable} names nothing")));
-    }
-    Ok(picked)
-}
-
 /// The variables of the lists of names that the complements fix themselves: refused with them.
-const FIXED_BY_THE_COMPLEMENTS: [&str; 3] = [
-    "T3DD_PREP_MEMOIRE_VARIANTS",
-    "T3DD_PREP_MEMOIRE_PARTS",
-    "T3DD_PREP_MEMOIRE_A5_MODES",
-];
+const FIXED_BY_THE_COMPLEMENTS: [&str; 3] = [VARIANTS_VAR, PARTS_VAR, A5_MODES_VAR];
 
 /// The settings of `bench/shared` left free with the complements: the pause after the build
 /// loads nothing, and the load is checked after it all the same; how many programs the
@@ -870,9 +927,9 @@ fn read_params(
     lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
     trial: bool,
 ) -> Result<Params, Stop> {
-    let complements = match lookup("T3DD_PREP_MEMOIRE_COMPLEMENTS")? {
+    let complements = match lookup(COMPLEMENTS_VAR)? {
         None => Vec::new(),
-        Some(_) => read_names(lookup, "T3DD_PREP_MEMOIRE_COMPLEMENTS", &COMPLEMENTS)?,
+        Some(_) => bench_runner::known_names_in(lookup, COMPLEMENTS_VAR, &COMPLEMENTS)?,
     };
     let chose_complements = !complements.is_empty();
     if chose_complements && !trial {
@@ -885,7 +942,7 @@ fn read_params(
             read_setting(lookup, s, chose_complements)?,
         );
     }
-    for key in ["b_sizes", "c_sizes"] {
+    for key in [fields::B_SIZES, fields::C_SIZES] {
         if values
             .get(key)
             .and_then(Value::as_array)
@@ -899,33 +956,29 @@ fn read_params(
         }
     }
     if values
-        .get("a3_alternate")
+        .get(fields::A3_ALTERNATE)
         .and_then(Value::as_array)
         .is_some_and(|a| a.len() != 2)
     {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MEMOIRE_A3_ALTERNATE: two sizes".into(),
-        ));
+        return Err(Stop::Usage(format!("{A3_ALTERNATE_VAR}: two sizes")));
     }
     // A5 allocates whole blocks: fewer bytes than one block would allocate nothing.
     if a5_allocated_bytes(&values) == 0 {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MEMOIRE_A5_BYTES is below T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES: A5 allocates \
-             whole blocks, and would allocate nothing"
-                .into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{A5_BYTES_VAR} is below {A5_BLOCK_BYTES_VAR}: A5 allocates whole blocks, and would \
+             allocate nothing"
+        )));
     }
-    if whole_in(&values, "b_small_slice_min") > whole_in(&values, "b_small_slice_max") {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN is above T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX"
-                .into(),
-        ));
+    if whole_in(&values, fields::B_SMALL_SLICE_MIN) > whole_in(&values, fields::B_SMALL_SLICE_MAX) {
+        return Err(Stop::Usage(format!(
+            "{B_SMALL_SLICE_MIN_VAR} is above {B_SMALL_SLICE_MAX_VAR}"
+        )));
     }
     let (chosen, parts, a5_modes) = if chose_complements {
         for variable in FIXED_BY_THE_COMPLEMENTS {
             if lookup(variable)?.is_some() {
                 return Err(Stop::Usage(format!(
-                    "{variable}: the complements (T3DD_PREP_MEMOIRE_COMPLEMENTS) choose their \
+                    "{variable}: the complements ({COMPLEMENTS_VAR}) choose their \
                      builds, parts and modes of A5 themselves; unset it"
                 )));
             }
@@ -959,9 +1012,9 @@ fn read_params(
     } else {
         let variant_names: Vec<&'static str> = VARIANTS.iter().map(|v| v.name).collect();
         (
-            read_names(lookup, "T3DD_PREP_MEMOIRE_VARIANTS", &variant_names)?,
-            read_names(lookup, "T3DD_PREP_MEMOIRE_PARTS", &ALL_PARTS)?,
-            read_names(lookup, "T3DD_PREP_MEMOIRE_A5_MODES", &A5_MODES)?,
+            bench_runner::known_names_in(lookup, VARIANTS_VAR, &variant_names)?,
+            bench_runner::known_names_in(lookup, PARTS_VAR, &ALL_PARTS)?,
+            bench_runner::known_names_in(lookup, A5_MODES_VAR, &A5_MODES)?,
         )
     };
     let p = Params {
@@ -976,11 +1029,9 @@ fn read_params(
     };
     check_complements(&p, trial)?;
     if plan_launches(&p, 0).is_empty() {
-        return Err(Stop::Usage(
-            "no build of T3DD_PREP_MEMOIRE_VARIANTS runs a part of T3DD_PREP_MEMOIRE_PARTS: \
-             nothing would be measured"
-                .into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "no build of {VARIANTS_VAR} runs a part of {PARTS_VAR}: nothing would be measured"
+        )));
     }
     check_floors(&p, trial)?;
     Ok(p)
@@ -992,11 +1043,11 @@ fn read_params(
 /// spent for nothing; a trial may leave them out, and its rules then say « not applied ».
 fn check_complements(p: &Params, trial: bool) -> Result<(), Stop> {
     let last = a5_last(p);
-    let nudge = p.whole("a5_nudge_delay_ms");
+    let nudge = p.whole(fields::A5_NUDGE_DELAY_MS);
     if p.chose(COMPLEMENT_RETURN) && nudge > last {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS ({nudge}) is after the last reading of \
-             T3DD_PREP_MEMOIRE_A5_TIMES_MS ({last}): the nudge would never be made"
+            "{A5_NUDGE_DELAY_MS_VAR} ({nudge}) is after the last reading of {A5_TIMES_MS_VAR} \
+             ({last}): the nudge would never be made"
         )));
     }
     if trial {
@@ -1018,34 +1069,18 @@ fn check_complements(p: &Params, trial: bool) -> Result<(), Stop> {
         }
     };
     if p.chose(COMPLEMENT_VERSIONS) {
-        missing(
-            "T3DD_PREP_MEMOIRE_A_THREADS",
-            "a_threads",
-            &[Q_A2_RULE_THREADS],
-        )?;
-        missing("T3DD_PREP_MEMOIRE_A1_SIZES", "a1_sizes", &Q_A2_RULE_SIZES)?;
-        missing(
-            "T3DD_PREP_MEMOIRE_A1_BATCH",
-            "a1_batches",
-            &[Q_A2_RULE_A1_BATCH],
-        )?;
-        missing(
-            "T3DD_PREP_MEMOIRE_A2_PAIRS",
-            "a2_pairs",
-            &[Q_A2_RULE_A2_PAIRS],
-        )?;
+        missing(A_THREADS_VAR, fields::A_THREADS, &[Q_A2_RULE_THREADS])?;
+        missing(A1_SIZES_VAR, fields::A1_SIZES, &Q_A2_RULE_SIZES)?;
+        missing(A1_BATCH_VAR, fields::A1_BATCHES, &[Q_A2_RULE_A1_BATCH])?;
+        missing(A2_PAIRS_VAR, fields::A2_PAIRS, &[Q_A2_RULE_A2_PAIRS])?;
     }
     if p.chose(COMPLEMENT_RETURN) {
-        missing(
-            "T3DD_PREP_MEMOIRE_A5_TIMES_MS",
-            "a5_times_ms",
-            &[Q_A3_BIS_AT_MS],
-        )?;
+        missing(A5_TIMES_MS_VAR, fields::A5_TIMES_MS, &[Q_A3_BIS_AT_MS])?;
         // The way `nudge` is read at that instant: a nudge made after it would be judged on
         // readings it had no part in.
         if nudge > Q_A3_BIS_AT_MS {
             return Err(Stop::Usage(format!(
-                "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS ({nudge}) is after the instant the rule of \
+                "{A5_NUDGE_DELAY_MS_VAR} ({nudge}) is after the instant the rule of \
                  Q-A3 bis reads ({Q_A3_BIS_AT_MS} ms): the way nudge would be judged before its \
                  nudge"
             )));
@@ -1055,7 +1090,15 @@ fn check_complements(p: &Params, trial: bool) -> Result<(), Stop> {
 }
 
 /// The parts that take a share of the samples per case ([`check_floors`]).
-const SAMPLED_PARTS: &[&str] = &["A1", "A2", "C", "D1", "D2", "F", "G"];
+const SAMPLED_PARTS: &[&str] = &[
+    fields::A1,
+    fields::A2,
+    fields::C,
+    fields::D1,
+    fields::D2,
+    fields::F,
+    fields::G,
+];
 
 /// The least values of the totals split between launches, rounds, processes and threads, each
 /// checked only when a part it concerns runs (a build chosen runs a part chosen).
@@ -1069,25 +1112,23 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     let runs_b = |counting: bool| {
         p.variants
             .iter()
-            .any(|v| v.counting == counting && p.runs(v, "B"))
+            .any(|v| v.counting == counting && p.runs(v, fields::B))
     };
-    let least_samples = if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
-    };
+    // The least samples of a measure and of a trial; they hold too for the fresh processes of A5
+    // and of the monotony of D1, each of which gives one sample.
+    let least_samples = bench_runner::least_samples(trial);
     // Each of them gives one sample per case, or per process.
     for (variable, key, parts) in [
-        ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", SAMPLED_PARTS),
+        (SAMPLES_VAR, "samples_total", SAMPLED_PARTS),
         (
-            "T3DD_PREP_MEMOIRE_A5_PROCESSES",
+            A5_PROCESSES_VAR,
             "a5_processes",
-            &["A5", "A6"][..],
+            &[fields::A5, fields::A6][..],
         ),
         (
-            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
+            D1_MONOTONY_PROCESSES_VAR,
             "d1_monotony_processes",
-            &["D1"][..],
+            &[fields::D1][..],
         ),
     ] {
         if runs_any(parts) && p.whole(key) < least_samples {
@@ -1100,49 +1141,44 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     // A total split between the launches, then between the rounds of a launch, leaves at least
     // one to each; the processes, at least one to each launch.
     let runs = p.whole("runs");
-    let runs_rounds = runs * p.whole("rounds");
+    let runs_rounds = runs * p.whole(fields::ROUNDS);
     for (variable, key, least, concerned) in [
         (
-            "T3DD_PREP_MEMOIRE_SAMPLES",
+            SAMPLES_VAR,
             "samples_total",
             runs_rounds,
             runs_any(SAMPLED_PARTS),
         ),
         (
-            "T3DD_PREP_MEMOIRE_A3_CYCLES",
-            "a3_cycles",
+            A3_CYCLES_VAR,
+            fields::A3_CYCLES,
             runs_rounds,
-            runs_any(&["A3", "A4"]),
+            runs_any(&[fields::A3, fields::A4]),
         ),
+        (B_FRAMES_VAR, fields::B_FRAMES, runs_rounds, runs_b(false)),
         (
-            "T3DD_PREP_MEMOIRE_B_FRAMES",
-            "b_frames",
-            runs_rounds,
-            runs_b(false),
-        ),
-        (
-            "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES",
-            "b_count_frames",
+            B_COUNT_FRAMES_VAR,
+            fields::B_COUNT_FRAMES,
             runs_rounds,
             runs_b(true),
         ),
         (
-            "T3DD_PREP_MEMOIRE_A5_PROCESSES",
+            A5_PROCESSES_VAR,
             "a5_processes",
             runs,
-            runs_any(&["A5", "A6"]),
+            runs_any(&[fields::A5, fields::A6]),
         ),
         (
-            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
+            D1_MONOTONY_PROCESSES_VAR,
             "d1_monotony_processes",
             runs,
-            runs_any(&["D1"]),
+            runs_any(&[fields::D1]),
         ),
         (
-            "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS",
-            "d1_monotony_calls",
-            p.whole("d1_monotony_processes") * p.whole("d1_monotony_threads"),
-            runs_any(&["D1"]),
+            D1_MONOTONY_CALLS_VAR,
+            fields::D1_MONOTONY_CALLS,
+            p.whole("d1_monotony_processes") * p.whole(fields::D1_MONOTONY_THREADS),
+            runs_any(&[fields::D1]),
         ),
     ] {
         if concerned && p.whole(key) < least {
@@ -1176,14 +1212,11 @@ fn situates_the_allocators_build(n: &str) -> bool {
     bench_runner::situates_a_build(n) || bench_runner::JOB_SHARING_VARIABLES.contains(&n)
 }
 
-/// The arguments of the build of `variant`, run in the folder of the loads.
-fn build_args(variant: &Variant) -> Vec<String> {
-    let mut args = bench_runner::release_build_args_with(
-        &bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        bench_runner::named_level_config(CPU),
-        &PINNED_RELEASE,
-        variant.feature,
-    );
+/// The arguments of the build of `variant` at `cpu`, for the host read, run in the folder of
+/// the loads.
+fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
+    let mut args =
+        KERNELS_BUILD.variant_build_args(cpu, variant.name, &PINNED_RELEASE, variant.feature);
     args.extend([
         "--config".to_owned(),
         format!(
@@ -1194,35 +1227,37 @@ fn build_args(variant: &Variant) -> Vec<String> {
     args
 }
 
-/// The build of `variant`, as a line that runs again from the root of the repository.
-fn replay_build(variant: &Variant) -> String {
-    bench_runner::replay_in(KERNELS, build_args(variant))
-}
-
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(
-        &root.join(BUILD_FOLDER).join(variant.name),
-        "prep-memoire-kernels",
-    )
+    KERNELS_BUILD.variant_path(root, variant.name)
 }
 
-/// Whether the build of `variant` is the one asked for, from what it says (`--describe`): its
-/// allocator, the major version of mimalloc, the extensions of `apple-m2`, no debug assertions.
-fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
-    let features = &compiled["target_features"];
-    let major = compiled["mimalloc_version"].as_u64().map(|v| v / 10_000);
-    compiled["allocator"] == json!(variant.name)
-        && major == variant.mimalloc_major.map(u64::from)
-        && features["bf16"] == json!(true)
-        && features["i8mm"] == json!(true)
-        && compiled["debug_assertions"] == json!(false)
+/// Whether the build of `variant` is the one asked for, from what it says (`--describe`), or
+/// why not: at the level `cpu`, its extensions on exactly as the compiler sets them there, no
+/// debug assertions (`CpuLevel::check_release_with`, DEC-148); its allocator; then the
+/// major version of mimalloc it runs, none for an allocator other than mimalloc.
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
+    cpu.check_release_with(compiled, &json!({ fields::ALLOCATOR: variant.name }))?;
+    let major = compiled[fields::MIMALLOC_VERSION]
+        .as_u64()
+        .map(|v| v / 10_000);
+    if major != variant.mimalloc_major.map(u64::from) {
+        let said = |major: Option<u64>| {
+            major.map_or_else(|| "no mimalloc".to_owned(), |m| format!("mimalloc {m}"))
+        };
+        return Err(format!(
+            "it runs {}, not {}",
+            said(major),
+            said(variant.mimalloc_major.map(u64::from))
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the cache line of the machine, as a build reads it (`--describe`), fits in the
 /// alignment that build gives what each thread of B and G writes; or why not (unread, or wider).
 fn lines_hold(compiled: &Value) -> Result<(), String> {
-    let machine = compiled["machine_cache_line_bytes"].as_u64();
-    let own = compiled["own_line_bytes"].as_u64();
+    let machine = compiled[fields::MACHINE_CACHE_LINE_BYTES].as_u64();
+    let own = compiled[fields::OWN_LINE_BYTES].as_u64();
     match (machine, own) {
         (Some(line), Some(own)) if line <= own => Ok(()),
         (Some(line), Some(own)) => Err(format!(
@@ -1231,13 +1266,13 @@ fn lines_hold(compiled: &Value) -> Result<(), String> {
         )),
         (None, _) => Err(format!(
             "the cache line of this machine could not be read: {}",
-            compiled["machine_cache_line_error"]
+            compiled[fields::MACHINE_CACHE_LINE_ERROR]
                 .as_str()
                 .unwrap_or("the build wrote no reading")
         )),
         (Some(_), None) => Err(format!(
             "the build gives no alignment for B and G ({})",
-            compiled["own_line_bytes"]
+            compiled[fields::OWN_LINE_BYTES]
         )),
     }
 }
@@ -1245,16 +1280,16 @@ fn lines_hold(compiled: &Value) -> Result<(), String> {
 /// The sizes the loads allocate (A1, A2, A3, A4, A5), from the settings: `--describe` allocates
 /// one block of each before it reads the malloc zones of the process.
 fn described_sizes(p: &Params) -> String {
-    let mut sizes: Vec<u64> = ["a1_sizes", "a3_alternate", "a3_targets"]
+    let mut sizes: Vec<u64> = [fields::A1_SIZES, fields::A3_ALTERNATE, fields::A3_TARGETS]
         .iter()
         .filter_map(|key| p.values.get(*key).and_then(Value::as_array))
         .flatten()
         .filter_map(Value::as_u64)
-        .chain([p.whole("a5_block_bytes")])
+        .chain([p.whole(fields::A5_BLOCK_BYTES)])
         .collect();
     sizes.sort_unstable();
     sizes.dedup();
-    bench_runner::joined(&sizes, ",")
+    bench_runner::joined(&sizes, bench_runner::LIST_SEPARATOR)
 }
 
 /// The sets of the loads of A (`a_set` in a launch's parameters, `set` in a case's): the launch
@@ -1313,7 +1348,7 @@ fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
     } else {
         plan_first_measure(p, run)
     };
-    SplitMix64::new(p.whole("seed") ^ run.wrapping_mul(PASS_MIX)).shuffle(&mut out);
+    SplitMix64::new(p.whole(fields::SEED) ^ run.wrapping_mul(PASS_MIX)).shuffle(&mut out);
     out
 }
 
@@ -1327,7 +1362,7 @@ fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
     let runs = p.whole("runs");
     // The parts of a complement but A5, which runs in fresh processes of its own.
     let loads = |parts: &[&'static str]| -> Vec<&'static str> {
-        parts.iter().copied().filter(|&x| x != "A5").collect()
+        parts.iter().copied().filter(|&x| x != fields::A5).collect()
     };
     let mut out = Vec::new();
     for &variant in &p.variants {
@@ -1363,9 +1398,9 @@ fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
             for &mode in &modes {
                 let mut l = launch(
                     format!("a5-{mode}-{i}"),
-                    vec!["A5"],
+                    vec![fields::A5],
                     true,
-                    mode == MODE_PURGE_ZERO,
+                    mode == fields::PURGE_ZERO,
                 );
                 l.mode = mode;
                 out.push(l);
@@ -1403,19 +1438,19 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
                 out.push(launch("allocators".into(), parts, SET_ALLOCATORS, false));
             }
         }
-        if variant.counting_a1 && p.runs(variant, "A1") {
+        if variant.counting_a1 && p.runs(variant, fields::A1) {
             out.push(launch(
                 "counting-a1".into(),
-                vec!["A1"],
+                vec![fields::A1],
                 SET_COUNTING,
                 false,
             ));
         }
         let others = picked(variant, &OTHER_PARTS);
         if !others.is_empty() {
-            out.push(launch("parts".into(), others, SET_ALLOCATORS, false));
+            out.push(launch(fields::PARTS.into(), others, SET_ALLOCATORS, false));
         }
-        if p.runs(variant, "D1") {
+        if p.runs(variant, fields::D1) {
             let total = p.whole("d1_monotony_processes");
             let first: u64 = (0..run)
                 .map(|r| bench_runner::share_of_run(total, runs, r))
@@ -1423,7 +1458,7 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
             for i in 0..bench_runner::share_of_run(total, runs, run) {
                 let mut l = launch(
                     format!("d1-monotony-{i}"),
-                    vec!["D1-monotony"],
+                    vec![fields::D1_MONOTONY],
                     SET_ALLOCATORS,
                     true,
                 );
@@ -1431,23 +1466,37 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
                 out.push(l);
             }
         }
-        if variant.parts.contains(&"A5") && (p.has("A5") || p.has("A6")) {
+        if variant.parts.contains(&fields::A5) && (p.has(fields::A5) || p.has(fields::A6)) {
             for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
-                if p.has("A5") {
+                if p.has(fields::A5) {
                     for &mode in &p.a5_modes {
-                        let mut l =
-                            launch(format!("a5-{mode}-{i}"), vec!["A5"], SET_ALLOCATORS, true);
+                        let mut l = launch(
+                            format!("a5-{mode}-{i}"),
+                            vec![fields::A5],
+                            SET_ALLOCATORS,
+                            true,
+                        );
                         l.mode = mode;
                         out.push(l);
                     }
                 } else {
-                    out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
+                    out.push(launch(
+                        format!("a6-{i}"),
+                        vec![fields::A6],
+                        SET_ALLOCATORS,
+                        true,
+                    ));
                 }
             }
-        } else if p.runs(variant, "A6") {
+        } else if p.runs(variant, fields::A6) {
             // A build without A5 (`count-cap`): A6 alone, in fresh processes.
             for i in 0..bench_runner::share_of_run(p.whole("a5_processes"), runs, run) {
-                out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
+                out.push(launch(
+                    format!("a6-{i}"),
+                    vec![fields::A6],
+                    SET_ALLOCATORS,
+                    true,
+                ));
             }
         }
     }
@@ -1460,16 +1509,16 @@ fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
     let runs = p.whole("runs");
     let mut values = p.values.clone();
     let share = |key: &str| bench_runner::share_of_run(p.whole(key), runs, run);
-    values.insert("allocator".into(), json!(launch.variant.name));
-    values.insert("parts".into(), json!(launch.parts));
-    values.insert("samples".into(), json!(share("samples_total")));
-    for key in ["a3_cycles", "b_frames", "b_count_frames"] {
+    values.insert(fields::ALLOCATOR.into(), json!(launch.variant.name));
+    values.insert(fields::PARTS.into(), json!(launch.parts));
+    values.insert(fields::SAMPLES.into(), json!(share("samples_total")));
+    for key in [fields::A3_CYCLES, fields::B_FRAMES, fields::B_COUNT_FRAMES] {
         values.insert(key.into(), json!(share(key)));
     }
     values.insert(
-        "d1_monotony_calls".into(),
+        fields::D1_MONOTONY_CALLS.into(),
         json!(bench_runner::share_of_run(
-            p.whole("d1_monotony_calls"),
+            p.whole(fields::D1_MONOTONY_CALLS),
             p.whole("d1_monotony_processes"),
             launch.monotony_process
         )),
@@ -1477,41 +1526,32 @@ fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
     let threads = if launch.set == SET_COUNTING {
         "counting_threads"
     } else {
-        "a_threads"
+        fields::A_THREADS
     };
-    values.insert("a_threads".into(), values[threads].clone());
-    values.insert("a_set".into(), json!(launch.set));
-    values.insert("a5_mode".into(), json!(launch.mode));
-    values.insert("purge_delay_zero".into(), json!(launch.purge_delay_zero));
-    // The loads write Q-A4's share per process, null below it.
-    values.insert("q_a4_moot_share".into(), json!(Q_A4_MOOT_SHARE));
+    values.insert(fields::A_THREADS.into(), values[threads].clone());
+    values.insert(fields::A_SET.into(), json!(launch.set));
+    values.insert(fields::A5_MODE.into(), json!(launch.mode));
     values.insert(
-        "order_seed".into(),
-        json!(p.whole("seed").wrapping_add(run)),
+        fields::PURGE_DELAY_ZERO.into(),
+        json!(launch.purge_delay_zero),
+    );
+    // The loads write Q-A4's share per process, null below it.
+    values.insert(fields::Q_A4_MOOT_SHARE.into(), json!(Q_A4_MOOT_SHARE));
+    values.insert(
+        fields::ORDER_SEED.into(),
+        json!(p.whole(fields::SEED).wrapping_add(run)),
     );
     Value::Object(values)
 }
 
 impl Bench for PrepMemoire {
-    fn name(&self) -> &'static str {
-        "prep-memoire"
+    bench_runner::bench_identity! {
+        programs: &[KERNELS_PROGRAM],
     }
 
     fn default_output(&self) -> &'static str {
         // Asked after the settings are read: the complements write a result of their own.
         self.params.as_ref().map_or(FIRST_OUTPUT, Params::output)
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --"
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -1526,13 +1566,13 @@ impl Bench for PrepMemoire {
             "variants".into(),
             json!(p.variants.iter().map(|v| v.name).collect::<Vec<_>>()),
         );
-        written.insert("parts".into(), json!(p.parts));
+        written.insert(fields::PARTS.into(), json!(p.parts));
         written.insert("a5_modes".into(), json!(p.a5_modes));
         written.insert(
             "a5_modes_by_build".into(),
             p.variants
                 .iter()
-                .filter(|v| v.parts.contains(&"A5") && p.has("A5"))
+                .filter(|v| v.parts.contains(&fields::A5) && p.has(fields::A5))
                 .map(|v| (v.name.to_owned(), json!(p.modes_of(v))))
                 .collect::<Map<String, Value>>()
                 .into(),
@@ -1540,7 +1580,7 @@ impl Bench for PrepMemoire {
         written.insert("complements".into(), json!(p.complements));
         // The file of a measure without `--output`: a trial, or `--output`, writes elsewhere.
         written.insert("default_output".into(), json!(p.output()));
-        written.insert("cpu".into(), json!(CPU));
+        written.insert("cpu".into(), json!(bench_runner::PREPARATORY_CPU_LEVEL));
         written.insert("build_environment".into(), Value::Object(recorded));
         self.params = Some(p);
         Ok(Value::Object(written))
@@ -1549,20 +1589,6 @@ impl Bench for PrepMemoire {
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         let root = &context.root;
         let kernels = root.join(KERNELS);
-        let metadata = text_in(
-            &kernels,
-            "cargo",
-            &[
-                "metadata",
-                "--format-version",
-                "1",
-                "--locked",
-                "--all-features",
-            ],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
         let wanted = [
             "mimalloc",
             "libmimalloc-sys",
@@ -1570,18 +1596,18 @@ impl Bench for PrepMemoire {
             "snmalloc-sys",
             "tikv-jemallocator",
             "tikv-jemalloc-sys",
-            "bumpalo",
-            "bumpalo-herd",
-            "bump-scope",
-            "blink-alloc",
-            "slotmap",
-            "slab",
-            "thunderdome",
-            "quanta",
-            "sysctl",
-            "cap",
-            "stats_alloc",
-            "allocation-counter",
+            fields::BUMPALO,
+            fields::BUMPALO_HERD,
+            fields::BUMP_SCOPE,
+            fields::BLINK_ALLOC,
+            fields::SLOTMAP,
+            fields::SLAB,
+            fields::THUNDERDOME,
+            fields::QUANTA,
+            fields::SYSCTL,
+            fields::CAP,
+            fields::STATS_ALLOC,
+            fields::ALLOCATION_COUNTER,
             "hashbrown",
             "foldhash",
             "rustc-hash",
@@ -1591,83 +1617,76 @@ impl Bench for PrepMemoire {
             "memory-stats",
             "serde_json",
         ];
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_cached_key(Value::to_string);
-        self.versions = json!(versions);
-        self.toolchain = json!({
-            "rustc": text_in(&kernels, "rustc", &["-vV"]).map_err(Stop::Failed)?,
-            "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,
-            "cc": text_in(&kernels, "cc", &["--version"]).unwrap_or_else(|e| e),
-            // snmalloc is C++.
-            "c++": text_in(&kernels, "c++", &["--version"]).unwrap_or_else(|e| e),
-            "cmake": text_in(&kernels, "cmake", &["--version"]).unwrap_or_else(|e| e),
-        });
+        self.versions = json!(bench_runner::recorded_versions_with(
+            &kernels,
+            &["--all-features"],
+            &wanted
+        )?);
+        // The level of the builds, read by the compiler on this machine, never assumed (its
+        // `rustc -vV` is the toolchain's).
+        let cpu = named_level(&kernels, bench_runner::PREPARATORY_CPU_LEVEL)?;
+        let mut toolchain = cpu.toolchain()?;
+        let version =
+            |program: &str| text_in(&kernels, program, &["--version"]).unwrap_or_else(|e| e);
+        toolchain["cc"] = json!(version("cc"));
+        // snmalloc is C++.
+        toolchain["c++"] = json!(version("c++"));
+        toolchain["cmake"] = json!(version("cmake"));
+        self.toolchain = toolchain;
 
         let p = self.params()?;
         let variants = p.variants.clone();
         let sizes = described_sizes(p);
         let sysctl = p
             .values
-            .get("d2_sysctl_name")
+            .get(fields::D2_SYSCTL_NAME)
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let reads_pressure = p.has("D2");
+        let reads_pressure = p.has(fields::D2);
         // The builds whose launches run B or G, which align what each thread writes.
         let aligned: Vec<&str> = variants
             .iter()
-            .filter(|v| p.runs(v, "B") || p.runs(v, "G"))
+            .filter(|v| p.runs(v, fields::B) || p.runs(v, fields::G))
             .map(|v| v.name)
             .collect();
         for variant in variants {
-            eprintln!("prep-memoire: building {}", variant.name);
-            let _seconds = bench_runner::logged_cargo(
-                &kernels,
-                &build_args(variant),
-                &context.raw.join(format!("build-{}.log", variant.name)),
-                &format!("the build of {}", variant.name),
-            )?;
-            let described = output_of(
-                "prep-memoire-kernels",
-                Command::new(program(root, variant)).args([
-                    "--describe",
-                    "--sizes",
+            bench_runner::say!("building {}", variant.name);
+            let built = CheckedBuild {
+                folder: &kernels,
+                from_root: Some(KERNELS),
+                args: &build_args(variant, &cpu),
+                log: &context.raw.join(format!("build-{}.log", variant.name)),
+                what: &cpu.build_named(&format!("the build of {}", variant.name)),
+                program: &program(root, variant),
+                describe: &[
+                    bench_runner::DESCRIBE_OPTION,
+                    fields::SIZES_OPTION,
                     &sizes,
-                    "--sysctl",
+                    fields::SYSCTL_OPTION,
                     &sysctl,
-                ]),
-            )
-            .map_err(Stop::Failed)?;
-            let compiled: Value =
-                serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(variant, &compiled) {
-                return Err(Stop::Failed(format!(
-                    "the build of {} is not the one asked for (allocator, mimalloc {:?}, level \
-                     {CPU}, no debug assertions): it describes itself as {compiled}",
-                    variant.name, variant.mimalloc_major
-                )));
+                ],
             }
+            .run(&|compiled| built_as_asked(&cpu, variant, compiled))?;
+            self.replays.keep(variant.name, built.replay);
+            let compiled = built.compiled;
             // The bench gives no option of mimalloc to `--describe`, and refuses its caller's.
-            if compiled["allocator_environment"] != json!({}) {
+            if compiled[fields::ALLOCATOR_ENVIRONMENT] != json!({}) {
                 return Err(Stop::Failed(format!(
                     "the build {} saw options of mimalloc it was not given: {}",
-                    variant.name, compiled["allocator_environment"]
+                    variant.name,
+                    compiled[fields::ALLOCATOR_ENVIRONMENT]
                 )));
             }
             // A pressure reading that fails would stop D2 after the other parts: refused here.
             if reads_pressure
-                && variant.parts.contains(&"D2")
-                && compiled["pressure_reading"]["value"].is_null()
+                && variant.parts.contains(&fields::D2)
+                && compiled[fields::PRESSURE_READING][fields::VALUE].is_null()
             {
                 return Err(Stop::Usage(format!(
-                    "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME: the build {} cannot read it: {}",
-                    variant.name, compiled["pressure_reading"]
+                    "{D2_SYSCTL_NAME_VAR}: the build {} cannot read it: {}",
+                    variant.name,
+                    compiled[fields::PRESSURE_READING]
                 )));
             }
             // A cache line wider than the alignment of B and G would make their threads share
@@ -1700,17 +1719,17 @@ impl Bench for PrepMemoire {
                 let params_path = context.raw.join(format!("{label}.params.json"));
                 let output = context.raw.join(format!("{label}.json"));
                 std::fs::write(&params_path, launch_params(p, &launch, run).to_string())
-                    .map_err(|e| Stop::Failed(format!("{}: {e}", params_path.display())))?;
+                    .map_err(bench_runner::failed_on(&params_path))?;
                 if !(launch.fresh && after_fresh) {
                     std::thread::sleep(pause);
                 }
                 after_fresh = launch.fresh;
-                eprintln!("prep-memoire: launch {label}");
+                bench_runner::say!("launch {label}");
                 let mut command = Command::new(program(&context.root, launch.variant));
                 command
-                    .arg("--params")
+                    .arg(bench_runner::PARAMS)
                     .arg(&params_path)
-                    .arg("--output")
+                    .arg(bench_runner::OUTPUT_OPTION)
                     .arg(&output);
                 // To this process alone: never to the command, a build or another launch.
                 command.envs(launch.allocator_options().iter().copied());
@@ -1723,7 +1742,7 @@ impl Bench for PrepMemoire {
                     "launch": label,
                     "variant": launch.variant.name,
                     "run": run,
-                    "parts": launch.parts,
+                    fields::PARTS: launch.parts,
                     "allocator_environment_given": given,
                     "conditions_after": context.machine.conditions(),
                 });
@@ -1737,15 +1756,13 @@ impl Bench for PrepMemoire {
                     Err(e) => e.to_string(),
                 };
                 // Written down; the other launches go on, and the result says what is missing.
-                eprintln!("prep-memoire: the launch {label} failed ({why}); going on");
-                failed.push(json!({ "launch": entry, "why": why, "params": params_path }));
+                bench_runner::say!("the launch {label} failed ({why}); going on");
+                failed.push(json!({ "launch": entry, "why": why, fields::PARAMS: params_path }));
             }
         }
         let mut merged: BTreeMap<(String, String), Merged> = BTreeMap::new();
         for (variant, label, output, given) in &outputs {
-            let read = std::fs::read_to_string(output)
-                .map_err(|e| e.to_string())
-                .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()));
+            let read = bench_runner::read_json(output);
             let result = match read {
                 Ok(result) => result,
                 Err(why) => {
@@ -1759,8 +1776,8 @@ impl Bench for PrepMemoire {
                 failed.push(json!({ "launch": label, "why": why }));
                 continue;
             }
-            for case in result["cases"].as_array().into_iter().flatten() {
-                let id = case["id"].as_str().unwrap_or("").to_owned();
+            for case in result[fields::CASES].as_array().into_iter().flatten() {
+                let id = case[fields::ID].as_str().unwrap_or("").to_owned();
                 merged
                     .entry((variant.name.to_owned(), id))
                     .or_insert_with(|| Merged::new(variant.name, case))
@@ -1795,7 +1812,7 @@ impl Bench for PrepMemoire {
         let exception = (!given_purge_delay_zero.is_empty()).then(|| {
             json!({
                 "variable": PURGE_DELAY_VARIABLE,
-                "value": PURGE_DELAY_ZERO,
+                fields::VALUE: PURGE_DELAY_ZERO,
                 "given_to": "the process of each launch of the mode purge-zero, by Command::env, and to no other: not to the command, nor to a build, nor to another launch; every MIMALLOC_* of the caller is still refused",
                 "why": "complement 2 (DEC-129): the purge delay at zero, laid when the process starts, as the engine's launcher would; mimalloc reads its options as it loads",
                 "checked": "each launch's output says which MIMALLOC_* its process saw; a launch that saw other than what it was given failed",
@@ -1808,13 +1825,13 @@ impl Bench for PrepMemoire {
             "environment_set_by_the_bench": exception,
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "builds": p.variants.iter().map(|v| json!({
+            "builds": p.variants.iter().map(|v| Ok(json!({
                 "variant": v.name,
                 "feature": v.feature,
-                "parts": v.parts,
-                "build": replay_build(v),
+                fields::PARTS: v.parts,
+                "build": self.replays.line(v.name)?,
                 "described": self.described.get(v.name),
-            })).collect::<Vec<_>>(),
+            }))).collect::<Result<Vec<_>, Stop>>()?,
             "noise_rule": noise_rule(),
             "raw_samples": "every sample of every launch is in the raw folder of the run (bench/resultats/brut/prep-memoire/<date>/), one JSON per launch; this result holds their statistics",
             "launches": runs_log,
@@ -1824,7 +1841,7 @@ impl Bench for PrepMemoire {
             "readings": readings,
             "q_a4": reusable,
             "rules_of_the_complements": rules,
-            "cases": summaries,
+            fields::CASES: summaries,
         });
         if context.trial || failed.is_empty() {
             return Ok(result);
@@ -1832,8 +1849,7 @@ impl Bench for PrepMemoire {
         // A measure with a launch missing is not a result: what merged is kept beside the raw
         // outputs, and the run fails (its result then says only why).
         let partial = context.raw.join(PARTIAL_RESULT);
-        std::fs::write(&partial, hide_personal(&result.to_string()) + "\n")
-            .map_err(|e| Stop::Failed(format!("{}: {e}", partial.display())))?;
+        bench_runner::write_hidden_json(&partial, &result).map_err(Stop::Failed)?;
         let labels: Vec<String> = failed
             .iter()
             .map(|f| {
@@ -1877,10 +1893,10 @@ impl Merged {
     fn new(variant: &'static str, case: &Value) -> Self {
         Self {
             variant,
-            id: case["id"].as_str().unwrap_or("").to_owned(),
-            part: case["part"].as_str().unwrap_or("").to_owned(),
-            candidate: case["candidate"].as_str().unwrap_or("").to_owned(),
-            params: case["params"].clone(),
+            id: case[fields::ID].as_str().unwrap_or("").to_owned(),
+            part: case[fields::PART].as_str().unwrap_or("").to_owned(),
+            candidate: case[fields::CANDIDATE].as_str().unwrap_or("").to_owned(),
+            params: case[fields::PARAMS].clone(),
             units: BTreeMap::new(),
             resolutions: BTreeMap::new(),
             samples: BTreeMap::new(),
@@ -1893,19 +1909,19 @@ impl Merged {
     /// Adds the metrics of one launch. A metric with no sample at all is refused: the shares
     /// of the settings leave every launch and round at least one.
     fn add(&mut self, case: &Value) -> Result<(), String> {
-        let metrics = case["metrics"]
+        let metrics = case[fields::METRICS]
             .as_object()
             .ok_or_else(|| format!("{}: a launch has no metrics", self.id))?;
         for (name, metric) in metrics {
             self.units.insert(
                 name.clone(),
-                metric["unit"].as_str().unwrap_or("").to_owned(),
+                metric[fields::UNIT].as_str().unwrap_or("").to_owned(),
             );
-            if let Some(r) = metric["resolution"].as_f64() {
+            if let Some(r) = metric[fields::RESOLUTION].as_f64() {
                 let kept = self.resolutions.entry(name.clone()).or_insert(r);
                 *kept = kept.max(r);
             }
-            if let Some(list) = metric["samples"].as_array() {
+            if let Some(list) = metric[fields::SAMPLES].as_array() {
                 if list.is_empty() {
                     return Err(format!("{}: {name} has no sample in a launch", self.id));
                 }
@@ -1914,7 +1930,7 @@ impl Merged {
                     .entry(name.clone())
                     .or_default()
                     .extend(list.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)));
-            } else if let Some(buckets) = metric["histogram"].as_array() {
+            } else if let Some(buckets) = metric[fields::HISTOGRAM].as_array() {
                 let h = self.histograms.entry(name.clone()).or_default();
                 for b in buckets {
                     let (Some(lower), Some(upper), Some(count)) =
@@ -1934,7 +1950,7 @@ impl Merged {
                 ));
             }
         }
-        if let Some(info) = case["info"].as_array() {
+        if let Some(info) = case[fields::INFO].as_array() {
             self.info.extend(info.iter().cloned());
         }
         Ok(())
@@ -1957,23 +1973,23 @@ impl Merged {
         let mut metrics = Map::new();
         for (name, stats) in &self.stats {
             let mut m = stats.to_json();
-            m["unit"] = json!(self.units.get(name));
-            m["resolution"] = json!(self.resolutions.get(name));
+            m[fields::UNIT] = json!(self.units.get(name));
+            m[fields::RESOLUTION] = json!(self.resolutions.get(name));
             m["source"] = json!(if self.samples.contains_key(name) {
-                "samples"
+                fields::SAMPLES
             } else {
-                "histogram"
+                fields::HISTOGRAM
             });
             metrics.insert(name.clone(), m);
         }
         json!({
             "variant": self.variant,
-            "id": self.id,
-            "part": self.part,
-            "candidate": self.candidate,
-            "params": self.params,
-            "metrics": metrics,
-            "info": self.info,
+            fields::ID: self.id,
+            fields::PART: self.part,
+            fields::CANDIDATE: self.candidate,
+            fields::PARAMS: self.params,
+            fields::METRICS: metrics,
+            fields::INFO: self.info,
         })
     }
 }
@@ -2018,11 +2034,12 @@ impl Stats {
         let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
             return Some(Self::nothing(failed));
         };
+        let (q1, median, q3) = bench_runner::quartiles(&sorted);
         Some(Self {
-            median: quantile(&sorted, 0.5),
-            q1: quantile(&sorted, 0.25),
-            q3: quantile(&sorted, 0.75),
-            p99: quantile(&sorted, 0.99),
+            median,
+            q1,
+            q3,
+            p99: quantile(&sorted, bench_runner::P99),
             min: first,
             max: last,
             count: sorted.len() as u64,
@@ -2053,10 +2070,10 @@ impl Stats {
             f64::NAN
         };
         Self {
-            median: at(0.5),
-            q1: at(0.25),
-            q3: at(0.75),
-            p99: at(0.99),
+            median: at(bench_runner::MEDIAN),
+            q1: at(bench_runner::LOWER_QUARTILE),
+            q3: at(bench_runner::UPPER_QUARTILE),
+            p99: at(bench_runner::P99),
             min: bucket_value(*first.0, first.1.0),
             max: bucket_value(*last.0, last.1.0),
             count,
@@ -2077,7 +2094,7 @@ impl Stats {
             "p99": self.p99,
             "min": self.min,
             "max": self.max,
-            "count": self.count,
+            fields::COUNT: self.count,
             "failed_readings": self.failed,
         })
     }
@@ -2119,11 +2136,11 @@ impl Pin {
 }
 
 /// The loads of A in the launch every allocator runs alike.
-const ALLOCATORS: (&str, Pin) = ("set", Pin::Text(SET_ALLOCATORS));
+const ALLOCATORS: (&str, Pin) = (fields::SET, Pin::Text(SET_ALLOCATORS));
 /// A1 at the counting threads, in the launch the counters and their allocators run alike.
-const COUNTING: (&str, Pin) = ("set", Pin::Text(SET_COUNTING));
+const COUNTING: (&str, Pin) = (fields::SET, Pin::Text(SET_COUNTING));
 /// The thread count the demand reads for Q-A1 and Q-A2.
-const AT_8: (&str, Pin) = ("threads", Pin::Whole(8));
+const AT_8: (&str, Pin) = (fields::THREADS, Pin::Whole(8));
 
 const fn pairing(
     question: &'static str,
@@ -2145,10 +2162,13 @@ const fn pairing(
 
 /// The time metric of A1 (per allocation and its release) and A2 (per block received and
 /// freed), as the loads name it.
-const NS_PER_PAIR: &str = "ns_per_pair";
-const A_TIME: &[&str] = &[NS_PER_PAIR];
-const A_CYCLE: &[&str] = &["us_per_cycle"];
-const B_TIME: &[&str] = &["ns_per_object", "slices_us_per_frame", "reset_us_per_frame"];
+const A_TIME: &[&str] = &[fields::NS_PER_PAIR];
+const A_CYCLE: &[&str] = &[fields::US_PER_CYCLE];
+const B_TIME: &[&str] = &[
+    fields::NS_PER_OBJECT,
+    fields::SLICES_US_PER_FRAME,
+    fields::RESET_US_PER_FRAME,
+];
 const C_OPS: &[&str] = &[
     "get_valid_random_ns_per_op",
     "iterate_live_ns_per_op",
@@ -2157,7 +2177,7 @@ const C_OPS: &[&str] = &[
     "get_stale_free_slot_ns_per_op",
     "reinsert_half_ns_per_op",
     "get_stale_reused_slot_ns_per_op",
-    "worst_growing_insert_us",
+    fields::WORST_GROWING_INSERT_US,
 ];
 const F_OPS: &[&str] = &[
     "lookup_hit_ns_per_op",
@@ -2170,256 +2190,259 @@ const PAIRINGS: &[Pairing] = &[
     // Q-A1: the system's allocator against mimalloc 3, at 8 threads (A2: four pairs).
     pairing(
         "Q-A1",
-        "A1",
-        ("system", "system"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A1,
+        (fields::SYSTEM, fields::SYSTEM),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A1",
-        "A2",
-        ("system", "system"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A2,
+        (fields::SYSTEM, fields::SYSTEM),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A1",
-        "A3",
-        ("system", "system"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A3,
+        (fields::SYSTEM, fields::SYSTEM),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
         &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A1 (information)",
-        "A4",
-        ("system", "system"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A4,
+        (fields::SYSTEM, fields::SYSTEM),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
         &[ALLOCATORS, AT_8],
     ),
     // Q-A2: mimalloc 2 against mimalloc 3, at 8 threads.
     pairing(
         "Q-A2",
-        "A1",
-        ("mimalloc2", "mimalloc2"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A1,
+        (fields::MIMALLOC2, fields::MIMALLOC2),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A2",
-        "A2",
-        ("mimalloc2", "mimalloc2"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A2,
+        (fields::MIMALLOC2, fields::MIMALLOC2),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A2 (information)",
-        "A3",
-        ("mimalloc2", "mimalloc2"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A3,
+        (fields::MIMALLOC2, fields::MIMALLOC2),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
         &[ALLOCATORS, AT_8],
     ),
     // The references, against mimalloc 3, at every thread count: information.
     pairing(
         "A, references",
-        "A1",
-        ("snmalloc", "snmalloc"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A1,
+        (fields::SNMALLOC, fields::SNMALLOC),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS],
     ),
     pairing(
         "A, references",
-        "A2",
-        ("snmalloc", "snmalloc"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A2,
+        (fields::SNMALLOC, fields::SNMALLOC),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS],
     ),
     pairing(
         "A, references",
-        "A3",
-        ("snmalloc", "snmalloc"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A3,
+        (fields::SNMALLOC, fields::SNMALLOC),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
         &[ALLOCATORS],
     ),
     pairing(
         "A, references",
-        "A1",
-        ("jemalloc", "jemalloc"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A1,
+        (fields::JEMALLOC, fields::JEMALLOC),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS],
     ),
     pairing(
         "A, references",
-        "A2",
-        ("jemalloc", "jemalloc"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A2,
+        (fields::JEMALLOC, fields::JEMALLOC),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS],
     ),
     pairing(
         "A, references",
-        "A3",
-        ("jemalloc", "jemalloc"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A3,
+        (fields::JEMALLOC, fields::JEMALLOC),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_CYCLE,
         &[ALLOCATORS],
     ),
     // Q-B1 to Q-B3: every arena and witness against bumpalo.
     pairing(
         "Q-B1",
-        "B",
-        ("mimalloc3", "bump-scope"),
-        ("mimalloc3", "bumpalo"),
+        fields::B,
+        (fields::MIMALLOC3, fields::BUMP_SCOPE),
+        (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
         &[],
     ),
     pairing(
         "Q-B1, Q-B2",
-        "B",
-        ("mimalloc3", "bumpalo-herd"),
-        ("mimalloc3", "bumpalo"),
+        fields::B,
+        (fields::MIMALLOC3, fields::BUMPALO_HERD),
+        (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
         &[],
     ),
     pairing(
         "Q-B1, Q-B2",
-        "B",
-        ("mimalloc3", "bump-scope-pool"),
-        ("mimalloc3", "bumpalo"),
+        fields::B,
+        (fields::MIMALLOC3, fields::BUMP_SCOPE_POOL),
+        (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
         &[],
     ),
     pairing(
         "Q-B1, Q-B2",
-        "B",
-        ("mimalloc3", "blink-alloc"),
-        ("mimalloc3", "bumpalo"),
+        fields::B,
+        (fields::MIMALLOC3, fields::BLINK_ALLOC),
+        (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
         &[],
     ),
     pairing(
         "Q-B3",
-        "B",
-        ("mimalloc3", "kept-capacity"),
-        ("mimalloc3", "bumpalo"),
+        fields::B,
+        (fields::MIMALLOC3, fields::KEPT_CAPACITY),
+        (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
         &[],
     ),
     pairing(
         "Q-B (heap witness)",
-        "B",
-        ("mimalloc3", "heap-box"),
-        ("mimalloc3", "bumpalo"),
+        fields::B,
+        (fields::MIMALLOC3, fields::HEAP_BOX),
+        (fields::MIMALLOC3, fields::BUMPALO),
         B_TIME,
         &[],
     ),
     // Q-C1: the flat witness against slotmap; Q-C2: the blocks against the flat witness.
     pairing(
         "Q-C1",
-        "C",
-        ("mimalloc3", "witness-flat"),
-        ("mimalloc3", "slotmap"),
+        fields::C,
+        (fields::MIMALLOC3, fields::WITNESS_FLAT),
+        (fields::MIMALLOC3, fields::SLOTMAP),
         C_OPS,
         &[],
     ),
     pairing(
         "Q-C1",
-        "C",
-        ("mimalloc3", "witness-flat"),
-        ("mimalloc3", "slotmap-dense"),
+        fields::C,
+        (fields::MIMALLOC3, fields::WITNESS_FLAT),
+        (fields::MIMALLOC3, fields::SLOTMAP_DENSE),
         C_OPS,
         &[],
     ),
     pairing(
         "Q-C (speed reference)",
-        "C",
-        ("mimalloc3", "witness-flat"),
-        ("mimalloc3", "slab"),
+        fields::C,
+        (fields::MIMALLOC3, fields::WITNESS_FLAT),
+        (fields::MIMALLOC3, fields::SLAB),
         C_OPS,
         &[],
     ),
     pairing(
         "Q-C (information)",
-        "C",
-        ("mimalloc3", "witness-flat"),
-        ("mimalloc3", "thunderdome"),
+        fields::C,
+        (fields::MIMALLOC3, fields::WITNESS_FLAT),
+        (fields::MIMALLOC3, fields::THUNDERDOME),
         C_OPS,
         &[],
     ),
     pairing(
         "Q-C2",
-        "C",
-        ("mimalloc3", "witness-blocks"),
-        ("mimalloc3", "witness-flat"),
+        fields::C,
+        (fields::MIMALLOC3, fields::WITNESS_BLOCKS),
+        (fields::MIMALLOC3, fields::WITNESS_FLAT),
         C_OPS,
         &[],
     ),
     // Q-D1: quanta against std.
     pairing(
         "Q-D1",
-        "D1",
-        ("mimalloc3", "quanta"),
-        ("mimalloc3", "std"),
-        &["ns_per_call"],
+        fields::D1,
+        (fields::MIMALLOC3, fields::QUANTA),
+        (fields::MIMALLOC3, fields::STD),
+        &[fields::NS_PER_CALL],
         &[],
     ),
     // Q-E: the cost of each counter, against the allocator it wraps.
     pairing(
         "Q-E1",
-        "A1",
-        ("count-cap", "count-cap"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A1,
+        (fields::COUNT_CAP, fields::COUNT_CAP),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[COUNTING],
     ),
     pairing(
         "Q-E1",
-        "A1",
-        ("count-stats-alloc", "count-stats-alloc"),
-        ("system", "system"),
+        fields::A1,
+        (fields::COUNT_STATS_ALLOC, fields::COUNT_STATS_ALLOC),
+        (fields::SYSTEM, fields::SYSTEM),
         A_TIME,
         &[COUNTING],
     ),
     pairing(
         "Q-E2",
-        "A1",
-        ("count-allocation-counter", "count-allocation-counter"),
-        ("system", "system"),
+        fields::A1,
+        (
+            fields::COUNT_ALLOCATION_COUNTER,
+            fields::COUNT_ALLOCATION_COUNTER,
+        ),
+        (fields::SYSTEM, fields::SYSTEM),
         A_TIME,
         &[COUNTING],
     ),
     // Q-F1: the three tables two by two.
     pairing(
         "Q-F1",
-        "F",
-        ("mimalloc3", "hashbrown-foldhash"),
-        ("mimalloc3", "std-siphash"),
+        fields::F,
+        (fields::MIMALLOC3, fields::HASHBROWN_FOLDHASH),
+        (fields::MIMALLOC3, fields::STD_SIPHASH),
         F_OPS,
         &[],
     ),
     pairing(
         "Q-F1",
-        "F",
-        ("mimalloc3", "hashbrown-foldhash"),
-        ("mimalloc3", "hashbrown-rustc-hash"),
+        fields::F,
+        (fields::MIMALLOC3, fields::HASHBROWN_FOLDHASH),
+        (fields::MIMALLOC3, fields::HASHBROWN_RUSTC_HASH),
         F_OPS,
         &[],
     ),
     pairing(
         "Q-F1",
-        "F",
-        ("mimalloc3", "hashbrown-rustc-hash"),
-        ("mimalloc3", "std-siphash"),
+        fields::F,
+        (fields::MIMALLOC3, fields::HASHBROWN_RUSTC_HASH),
+        (fields::MIMALLOC3, fields::STD_SIPHASH),
         F_OPS,
         &[],
     ),
@@ -2428,19 +2451,19 @@ const PAIRINGS: &[Pairing] = &[
     // over the oldest record of the full queue is made, and stays)...
     pairing(
         Q_G1,
-        "G",
-        ("mimalloc3", "crossbeam-shared-queue"),
-        ("mimalloc3", "rtrb-ring-per-writer"),
+        fields::G,
+        (fields::MIMALLOC3, fields::CROSSBEAM_SHARED_QUEUE),
+        (fields::MIMALLOC3, fields::RTRB_RING_PER_WRITER),
         &[Q_G1_METRIC],
         &[],
     ),
     // ...and, for information, per write of every packet, refusals included.
     pairing(
         "Q-G1 (information: every packet, refused writes included)",
-        "G",
-        ("mimalloc3", "crossbeam-shared-queue"),
-        ("mimalloc3", "rtrb-ring-per-writer"),
-        &["write_ns"],
+        fields::G,
+        (fields::MIMALLOC3, fields::CROSSBEAM_SHARED_QUEUE),
+        (fields::MIMALLOC3, fields::RTRB_RING_PER_WRITER),
+        &[fields::WRITE_NS],
         &[],
     ),
 ];
@@ -2449,7 +2472,7 @@ const PAIRINGS: &[Pairing] = &[
 /// part_g.rs`, `MADE_WRITE`). A new name: `accepted_write_ns` meant another metric in the
 /// first measure.
 const Q_G1: &str = "Q-G1";
-const Q_G1_METRIC: &str = "made_write_ns";
+const Q_G1_METRIC: &str = fields::MADE_WRITE_NS;
 
 /// The question of complement 1's comparisons, and of complement 2's on A3 and A4.
 const Q_A2_COMPLEMENT: &str = "Q-A2 (complement 1)";
@@ -2461,17 +2484,17 @@ const Q_A3_BIS_COMPLEMENT: &str = "Q-A3 bis (complement 2)";
 const Q_A2_PAIRINGS: &[Pairing] = &[
     pairing(
         Q_A2_COMPLEMENT,
-        "A1",
-        ("mimalloc2", "mimalloc2"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A1,
+        (fields::MIMALLOC2, fields::MIMALLOC2),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS],
     ),
     pairing(
         Q_A2_COMPLEMENT,
-        "A2",
-        ("mimalloc2", "mimalloc2"),
-        ("mimalloc3", "mimalloc3"),
+        fields::A2,
+        (fields::MIMALLOC2, fields::MIMALLOC2),
+        (fields::MIMALLOC3, fields::MIMALLOC3),
         A_TIME,
         &[ALLOCATORS],
     ),
@@ -2482,7 +2505,7 @@ const Q_A2_PAIRINGS: &[Pairing] = &[
 const Q_A3_BIS_PAIRINGS: &[Pairing] = &[
     pairing(
         Q_A3_BIS_COMPLEMENT,
-        "A3",
+        fields::A3,
         (RETURN_VARIANT, RETURN_VARIANT),
         (RETURN_VARIANT, PURGE_ZERO_CANDIDATE),
         A_CYCLE,
@@ -2490,7 +2513,7 @@ const Q_A3_BIS_PAIRINGS: &[Pairing] = &[
     ),
     pairing(
         Q_A3_BIS_COMPLEMENT,
-        "A4",
+        fields::A4,
         (RETURN_VARIANT, RETURN_VARIANT),
         (RETURN_VARIANT, PURGE_ZERO_CANDIDATE),
         A_CYCLE,
@@ -2522,12 +2545,12 @@ type Reading = (&'static str, &'static str, &'static [&'static str]);
 const COMPLEMENT_READINGS: &[Reading] = &[
     (
         "Q-A2 (complement 1, the condition on the memory), Q-A3 bis, Q-A4: memory given back after a release, by build and mode (A5); nudge_at_ms and nudge_us: the nudge of the mode nudge",
-        "A5",
+        fields::A5,
         &[],
     ),
-    ("A6: start of a process", "A6", &[]),
-    (A_FOOTPRINT_QUESTION, "A3", A_FOOTPRINT),
-    (A_FOOTPRINT_QUESTION, "A4", A_FOOTPRINT),
+    ("A6: start of a process", fields::A6, &[]),
+    (A_FOOTPRINT_QUESTION, fields::A3, A_FOOTPRINT),
+    (A_FOOTPRINT_QUESTION, fields::A4, A_FOOTPRINT),
 ];
 
 /// The readings this run publishes.
@@ -2542,77 +2565,80 @@ fn readings_of(p: &Params) -> &'static [Reading] {
 const READINGS: &[Reading] = &[
     (
         "Q-A1, Q-A3, Q-A4: memory given back after a release (A5)",
-        "A5",
+        fields::A5,
         &[],
     ),
-    ("A6: start of a process", "A6", &[]),
+    ("A6: start of a process", fields::A6, &[]),
     (
         "Q-B1: global allocations per frame once warm (counting builds)",
-        "B",
-        &["global_allocations_per_frame", "global_bytes_per_frame"],
+        fields::B,
+        &[
+            fields::GLOBAL_ALLOCATIONS_PER_FRAME,
+            fields::GLOBAL_BYTES_PER_FRAME,
+        ],
     ),
     (
         "Q-B2: taking and giving back a member of a shared arena, per frame",
-        "B",
-        &["member_take_and_give_back_us_per_frame"],
+        fields::B,
+        &[fields::MEMBER_TAKE_AND_GIVE_BACK],
     ),
     (
         "Q-B: memory kept after the reset (live bytes: counting builds)",
-        "B",
+        fields::B,
         &[
-            "footprint_kept_after_reset_mib",
-            "resident_kept_after_reset_mib",
-            "live_bytes_kept_after_reset",
+            fields::FOOTPRINT_KEPT_AFTER_RESET,
+            fields::RESIDENT_KEPT_AFTER_RESET,
+            fields::LIVE_BYTES_KEPT_AFTER_RESET,
         ],
     ),
     (
         "Q-C1, Q-C2: stale handles answered after reuse, growths, insertions that grew",
-        "C",
+        fields::C,
         &[
-            "stale_handles_answered_after_reuse",
-            "growths_per_fill",
-            "worst_insert_us",
-            "worst_growing_insert_us",
-            "growing_insert_ns",
+            fields::STALE_HANDLES_ANSWERED,
+            fields::GROWTHS_PER_FILL,
+            fields::WORST_INSERT_US,
+            fields::WORST_GROWING_INSERT_US,
+            fields::GROWING_INSERT_NS,
         ],
     ),
     (
         "Q-D1: readings that went backwards, background threads",
-        "D1-monotony",
+        fields::D1_MONOTONY,
         &[],
     ),
-    ("Q-D2: one reading of the memory pressure", "D2", &[]),
+    ("Q-D2: one reading of the memory pressure", fields::D2, &[]),
     (
         "Q-E1, Q-E2: whether each counter counts right",
-        "E-exact",
+        fields::E_EXACT,
         &[],
     ),
     (
         "Q-G1: one write timed alone (99th centile; under two steps of the clock is its floor), records lost, reader throughput",
-        "G",
+        fields::G,
         &[
-            "made_single_write_ns",
-            "refused_single_write_ns",
-            "made_packet_share",
-            "lost_share",
-            "reader_records_per_s",
+            fields::MADE_SINGLE_WRITE_NS,
+            fields::REFUSED_SINGLE_WRITE_NS,
+            fields::MADE_PACKET_SHARE,
+            fields::LOST_SHARE,
+            fields::READER_RECORDS_PER_S,
         ],
     ),
     (
         "Q-G1: cost of two clock readings around a write",
-        "G-clock",
+        fields::G_CLOCK,
         &[],
     ),
-    (A_FOOTPRINT_QUESTION, "A3", A_FOOTPRINT),
-    (A_FOOTPRINT_QUESTION, "A4", A_FOOTPRINT),
+    (A_FOOTPRINT_QUESTION, fields::A3, A_FOOTPRINT),
+    (A_FOOTPRINT_QUESTION, fields::A4, A_FOOTPRINT),
 ];
 
 /// The footprints of A3 and A4, read the same way in both.
 const A_FOOTPRINT_QUESTION: &str = "A3, A4: footprint at full over the reading before the first cycle; kept, over the reading before the round";
 const A_FOOTPRINT: &[&str] = &[
-    "footprint_growth_at_full_mib",
-    "footprint_kept_after_mib",
-    "resident_kept_after_mib",
+    fields::FOOTPRINT_GROWTH_AT_FULL,
+    fields::FOOTPRINT_KEPT_AFTER_MIB,
+    fields::RESIDENT_KEPT_AFTER_MIB,
 ];
 
 /// The readings of [`READINGS`]: for each case, the median, 99th centile, extremes, count and
@@ -2638,7 +2664,7 @@ fn readings(cases: &[&Merged], asked: &[Reading]) -> Vec<Value> {
                                     "p99": s.p99,
                                     "min": s.min,
                                     "max": s.max,
-                                    "count": s.count,
+                                    fields::COUNT: s.count,
                                     "failed_readings": s.failed,
                                 }),
                             )
@@ -2647,14 +2673,14 @@ fn readings(cases: &[&Merged], asked: &[Reading]) -> Vec<Value> {
                     (!picked.is_empty()).then(|| {
                         json!({
                             "variant": c.variant,
-                            "candidate": c.candidate,
-                            "params": c.params,
-                            "metrics": picked,
+                            fields::CANDIDATE: c.candidate,
+                            fields::PARAMS: c.params,
+                            fields::METRICS: picked,
                         })
                     })
                 })
                 .collect();
-            json!({ "question": question, "part": part, "rows": rows })
+            json!({ "question": question, fields::PART: part, "rows": rows })
         })
         .collect()
 }
@@ -2699,7 +2725,7 @@ fn compare(cases: &[&Merged], pairings: &[&Pairing]) -> (Vec<Value>, Vec<Value>)
                 .collect();
             unanswered.push(json!({
                 "question": pairing.question,
-                "part": pairing.part,
+                fields::PART: pairing.part,
                 "a": format!("{}:{}", pairing.a.0, pairing.a.1),
                 "b": format!("{}:{}", pairing.b.0, pairing.b.1),
                 "only": only,
@@ -2718,8 +2744,8 @@ const Q_A4_COVER_SHARE: f64 = 0.9;
 /// ...and the rule is moot when G is under this share of the memory freed.
 const Q_A4_MOOT_SHARE: f64 = 0.1;
 /// The build and the mode of A5 the rule reads; the other mode is published for information.
-const Q_A4_VARIANT: &str = "mimalloc3";
-const Q_A4_MODE: &str = "active";
+const Q_A4_VARIANT: &str = fields::MIMALLOC3;
+const Q_A4_MODE: &str = fields::ACTIVE;
 /// Bytes in a mebibyte, the unit of the readings of memory.
 const MIB: f64 = 1_048_576.0;
 
@@ -2740,13 +2766,13 @@ enum Reusable {
 /// multiple of `a5_block_bytes`). Only for the refusal of a setting that would allocate nothing,
 /// before the lock; the rules read what the loads wrote they allocated ([`a5_freed_mib`]).
 fn a5_allocated_bytes(values: &Map<String, Value>) -> u64 {
-    let block = whole_in(values, "a5_block_bytes").max(1);
-    whole_in(values, "a5_bytes") / block * block
+    let block = whole_in(values, fields::A5_BLOCK_BYTES).max(1);
+    whole_in(values, fields::A5_BYTES) / block * block
 }
 
 /// The last instant of the readings of A5 (the one Q-A4 reads).
 fn a5_last(p: &Params) -> u64 {
-    p.wholes("a5_times_ms").last().copied().unwrap_or(0)
+    p.wholes(fields::A5_TIMES_MS).last().copied().unwrap_or(0)
 }
 
 /// The memory a case of A5 freed, in MiB: what its processes wrote they allocated, in whole
@@ -2756,7 +2782,7 @@ fn a5_freed_mib(c: &Merged) -> Option<f64> {
     let mut written = c
         .info
         .iter()
-        .filter_map(|note| note["allocated_bytes"].as_u64());
+        .filter_map(|note| note[fields::ALLOCATED_BYTES].as_u64());
     let first = written.next()?;
     written
         .all(|bytes| bytes == first)
@@ -2777,9 +2803,7 @@ fn reusable_row(c: &Merged, last: u64, ruled: bool) -> (Value, Reusable) {
     let before = series("reclaimable_before_allocation_mib");
     let after = series(&format!("reclaimable_at_{last}ms_mib"));
     // Per process, as the loads wrote it: null when G is under the moot share.
-    let covered = series(&format!(
-        "reclaimable_gain_share_of_kept_resident_at_{last}ms"
-    ));
+    let covered = series(&fields::reclaimable_gain_share(last));
     let g: Vec<f64> = footprint.iter().zip(resident).map(|(f, r)| f - r).collect();
     let rise: Vec<f64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
     let stats = |values: &[f64]| Stats::of_samples(values).unwrap_or_else(|| Stats::nothing(0));
@@ -2817,11 +2841,11 @@ fn reusable_row(c: &Merged, last: u64, ruled: bool) -> (Value, Reusable) {
             Reusable::Fails,
         )
     };
-    let mode = c.params["mode"].as_str().unwrap_or("");
+    let mode = c.params[fields::MODE].as_str().unwrap_or("");
     let row = json!({
-        "mode": mode,
+        fields::MODE: mode,
         "ruled": ruled,
-        "processes": footprint.len(),
+        fields::PROCESSES: footprint.len(),
         "freed_mib": freed,
         "g_mib": sg.to_json(),
         "reclaimable_rise_mib": srise.to_json(),
@@ -2840,8 +2864,8 @@ fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
     let last = a5_last(p);
     let rows: Vec<Value> = cases
         .iter()
-        .filter(|c| c.variant == Q_A4_VARIANT && c.part == "A5")
-        .map(|c| reusable_row(c, last, c.params["mode"] == Q_A4_MODE).0)
+        .filter(|c| c.variant == Q_A4_VARIANT && c.part == fields::A5)
+        .map(|c| reusable_row(c, last, c.params[fields::MODE] == Q_A4_MODE).0)
         .collect();
     json!({
         "source": "the demand, docs/plan/P1-bancs-preparatoires/core.md, Q-A4; its thresholds as given there",
@@ -2865,7 +2889,7 @@ fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
 /// Whether the process of a launch saw, of mimalloc's options, what the bench gave it
 /// (`given`): its output's `allocator_environment`, written by the loads.
 fn environment_seen_as_given(output: &Value, given: &Value) -> Result<(), String> {
-    let seen = &output["allocator_environment"];
+    let seen = &output[fields::ALLOCATOR_ENVIRONMENT];
     if seen == given {
         Ok(())
     } else {
@@ -2884,7 +2908,7 @@ const Q_A2_RULE_SIZES: [u64; 4] = [16, 64, 256, 1024];
 const Q_A2_RULE_A1_BATCH: u64 = 1000;
 /// The orders of release of A1, as `FreeOrder::name` of `kernels/src/part_a.rs` names them (a
 /// test reads that file).
-const Q_A2_RULE_A1_ORDERS: [&str; 2] = ["reverse", "same"];
+const Q_A2_RULE_A1_ORDERS: [&str; 2] = [fields::REVERSE, fields::SAME];
 const Q_A2_RULE_A2_PAIRS: u64 = 4;
 
 /// One case of the rule of Q-A2: its comparison (mimalloc 2 as `a`, mimalloc 3 as `b`), the
@@ -2903,8 +2927,8 @@ fn q_a2_case(c: &Value) -> (Value, Option<f64>, bool) {
     let ratio = readable.then(|| v2 / v3);
     let counted = if beyond { ratio } else { Some(1.0) };
     let row = json!({
-        "part": c["part"],
-        "params": c["params"],
+        fields::PART: c[fields::PART],
+        fields::PARAMS: c[fields::PARAMS],
         "median_v2": v2,
         "median_v3": v3,
         "iqr_v2": c["iqr_a"],
@@ -2919,19 +2943,19 @@ fn q_a2_case(c: &Value) -> (Value, Option<f64>, bool) {
 
 /// Whether the parameters of a comparison are one of the rule's twelve cases.
 fn in_q_a2_rule(c: &Value) -> bool {
-    let params = &c["params"];
+    let params = &c[fields::PARAMS];
     let at = |key: &str, n: u64| params[key].as_u64() == Some(n);
     if c["question"] != Q_A2_COMPLEMENT
-        || c["metric"] != NS_PER_PAIR
-        || !at("threads", Q_A2_RULE_THREADS)
-        || !Q_A2_RULE_SIZES.iter().any(|&s| at("bytes", s))
+        || c["metric"] != fields::NS_PER_PAIR
+        || !at(fields::THREADS, Q_A2_RULE_THREADS)
+        || !Q_A2_RULE_SIZES.iter().any(|&s| at(fields::BYTES, s))
     {
         return false;
     }
     // A1 runs both orders of release and no other: every order is one of the rule's.
-    match c["part"].as_str() {
-        Some("A1") => at("batch", Q_A2_RULE_A1_BATCH),
-        Some("A2") => at("pairs", Q_A2_RULE_A2_PAIRS),
+    match c[fields::PART].as_str() {
+        Some(fields::A1) => at(fields::BATCH, Q_A2_RULE_A1_BATCH),
+        Some(fields::A2) => at(fields::PAIRS, Q_A2_RULE_A2_PAIRS),
         _ => false,
     }
 }
@@ -2984,11 +3008,11 @@ fn q_a2_combination(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Val
         "source": "the demand, docs/plan/P1-bancs-preparatoires/core.md, « Complément 1 »; docs/design/core.md §12 (DEC-129, read with DEC-130)",
         "rule": "at 8 threads, for each of the eight cases of A1 of the question (16, 64, 256 and 1 024 bytes, both orders of release, batches of 1 000) and the four of A2 at four pairs: the ratio of the medians, time of version 2 over time of version 3, if beyond the noise (DEC-103), 1 if in the noise. Version 2 replaces version 3 as soon as the geometric mean of the twelve is under 1, if it does not give the memory back more slowly (A5); at 1 exactly (all in the noise), version 3 stays and is measured again; above 1, version 3 stays. The sizes count alike (a supposition: what the engine asks for is not known)",
         "read_only_if": "machine_at_rest is true in this result (DEC-129: the rule is read on the measure at rest only)",
-        "threads": Q_A2_RULE_THREADS,
-        "a1_sizes": Q_A2_RULE_SIZES,
+        fields::THREADS: Q_A2_RULE_THREADS,
+        fields::A1_SIZES: Q_A2_RULE_SIZES,
         "a1_batch": Q_A2_RULE_A1_BATCH,
-        "a2_pairs": Q_A2_RULE_A2_PAIRS,
-        "cases": rows.into_iter().map(|(row, _, _)| row).collect::<Vec<_>>(),
+        fields::A2_PAIRS: Q_A2_RULE_A2_PAIRS,
+        fields::CASES: rows.into_iter().map(|(row, _, _)| row).collect::<Vec<_>>(),
         "geometric_mean": mean,
         "memory_condition": memory,
         "verdict": verdict,
@@ -3001,7 +3025,7 @@ fn a5_case<'a>(cases: &[&'a Merged], variant: &str, mode: &str) -> Option<&'a Me
     cases
         .iter()
         .copied()
-        .find(|c| c.variant == variant && c.part == "A5" && c.params["mode"] == mode)
+        .find(|c| c.variant == variant && c.part == fields::A5 && c.params[fields::MODE] == mode)
 }
 
 /// The condition of Q-A2 on the memory, as this bench reads it (written before the measure):
@@ -3011,13 +3035,13 @@ fn a5_case<'a>(cases: &[&'a Merged], variant: &str, mode: &str) -> Option<&'a Me
 /// range of the two series of processes). It holds when no such instant is found; it is not read
 /// when neither mode ran in both.
 fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
-    let times = p.wholes("a5_times_ms");
+    let times = p.wholes(fields::A5_TIMES_MS);
     let mut rows = Vec::new();
     let mut slower = false;
     for mode in A5_MODES {
         let (Some(v3), Some(v2)) = (
-            a5_case(cases, "mimalloc3", mode),
-            a5_case(cases, "mimalloc2", mode),
+            a5_case(cases, fields::MIMALLOC3, mode),
+            a5_case(cases, fields::MIMALLOC2, mode),
         ) else {
             continue;
         };
@@ -3035,7 +3059,7 @@ fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
                 noise_gap((s3.median, s3.iqr()), (s2.median, s2.iqr()), None) == Gap::SecondLower;
             slower |= v2_slower;
             rows.push(json!({
-                "mode": mode,
+                fields::MODE: mode,
                 "metric": name,
                 "median_v3": s3.median,
                 "median_v2": s2.median,
@@ -3068,16 +3092,16 @@ const Q_A3_BIS_AT_MS: u64 = 1500;
 /// count of the launches of A3 and A4 (`a_threads`).
 fn a3_a4_expected(p: &Params) -> Vec<(&'static str, String, u64)> {
     let mut targets: Vec<String> = p
-        .wholes("a3_targets")
+        .wholes(fields::A3_TARGETS)
         .iter()
         .map(|n| format!("{A3_GROW}{n}"))
         .collect();
-    if let [a, b] = p.wholes("a3_alternate")[..] {
+    if let [a, b] = p.wholes(fields::A3_ALTERNATE)[..] {
         targets.push(format!("{A3_ALTERNATE}{a}-{b}"));
     }
-    let threads = p.wholes("a_threads");
+    let threads = p.wholes(fields::A_THREADS);
     let mut out = Vec::new();
-    for part in ["A3", "A4"] {
+    for part in [fields::A3, fields::A4] {
         for target in &targets {
             for &n in &threads {
                 out.push((part, target.clone(), n));
@@ -3097,7 +3121,7 @@ const A3_ALTERNATE: &str = "alternate-";
 fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
     let last = a5_last(p);
     let returned_name = format!("returned_share_footprint_at_{Q_A3_BIS_AT_MS}ms");
-    let nudge_at_ms = p.whole("a5_nudge_delay_ms");
+    let nudge_at_ms = p.whole(fields::A5_NUDGE_DELAY_MS);
     let mut ways = Vec::new();
     // Set by the first way that decides: it suits, or it cannot be read.
     let mut choice: Option<String> = None;
@@ -3111,10 +3135,10 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
         };
         // A trial may nudge after the instant the rule reads (a measure refuses it,
         // `check_complements`): the readings at that instant are then made before the nudge.
-        if way == MODE_NUDGE && nudge_at_ms > Q_A3_BIS_AT_MS {
+        if way == fields::NUDGE && nudge_at_ms > Q_A3_BIS_AT_MS {
             ways.push(json!({
                 "way": way,
-                "nudge_at_ms": nudge_at_ms,
+                fields::NUDGE_AT_MS: nudge_at_ms,
                 "at_ms": Q_A3_BIS_AT_MS,
                 "suits": null,
                 "why": "the nudge comes after the instant the rule reads",
@@ -3142,7 +3166,7 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
             Reusable::Fails => Some(false),
             Reusable::NotApplied => None,
         };
-        let (cost, cost_ok) = if way == MODE_PURGE_ZERO {
+        let (cost, cost_ok) = if way == fields::PURGE_ZERO {
             let compared: Vec<&Value> = comparisons
                 .iter()
                 .filter(|c| c["question"] == Q_A3_BIS_COMPLEMENT)
@@ -3150,20 +3174,20 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
             let slower: Vec<Value> = compared
                 .iter()
                 .filter(|c| c["verdict"] == "a faster")
-                .map(|c| json!({ "part": c["part"], "params": c["params"], "ratio_zero_over_default": c["ratio_b_over_a"] }))
+                .map(|c| json!({ fields::PART: c[fields::PART], fields::PARAMS: c[fields::PARAMS], "ratio_zero_over_default": c["ratio_b_over_a"] }))
                 .collect();
             let expected = a3_a4_expected(p);
             let missing: Vec<Value> = expected
                 .iter()
                 .filter(|(part, target, threads)| {
                     !compared.iter().any(|c| {
-                        c["part"] == *part
-                            && c["params"]["target"] == target.as_str()
-                            && c["params"]["threads"].as_u64() == Some(*threads)
+                        c[fields::PART] == *part
+                            && c[fields::PARAMS][fields::TARGET] == target.as_str()
+                            && c[fields::PARAMS][fields::THREADS].as_u64() == Some(*threads)
                     })
                 })
                 .map(|(part, target, threads)| {
-                    json!({ "part": part, "target": target, "threads": threads })
+                    json!({ fields::PART: part, fields::TARGET: target, fields::THREADS: threads })
                 })
                 .collect();
             // One slowing read is enough to fail; holding needs every expected case compared.
@@ -3213,7 +3237,7 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
         "source": "the demand, docs/plan/P1-bancs-preparatoires/core.md, « Complément 2 » (question 11 (a), DEC-129; DEC-130)",
         "rule": "a way suits if it gives back at least share of the memory freed, in footprint, at at_ms after the release (median over the processes); and « reusable » is checked as Q-A4 (at the last instant: the rise of Reclaimable covers at least 90 % of G; moot, when G is under 10 % of the memory freed, does not hold the way back); for purge-zero, also: A3 and A4 not slower beyond the noise than at the default delay. Among the ways that suit, the first in the order of question 11 (purge-zero, then nudge); if none suits, question 11 goes back to the maintainer with these figures",
         "read_only_if": "machine_at_rest is true in this result (the complements ask for a machine at rest)",
-        "share": Q_A3_BIS_SHARE,
+        fields::SHARE: Q_A3_BIS_SHARE,
         "at_ms": Q_A3_BIS_AT_MS,
         "variant": RETURN_VARIANT,
         "order": RETURN_MODES,
@@ -3255,8 +3279,8 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
     };
     json!({
         "question": question,
-        "part": a.part,
-        "params": a.params,
+        fields::PART: a.part,
+        fields::PARAMS: a.params,
         "metric": metric,
         "a": format!("{}:{}", a.variant, a.candidate),
         "b": format!("{}:{}", b.variant, b.candidate),
@@ -3279,7 +3303,7 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     fn lookup(table: &[(&str, &str)]) -> impl Fn(&str) -> Result<Option<String>, Stop> {
         let owned: Vec<(String, String)> = table
@@ -3515,14 +3539,17 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |allocator: &str, version: Option<u32>, m2: bool, debug: bool| {
-            json!({
-                "allocator": allocator,
-                "mimalloc_version": version,
-                "target_features": { "neon": true, "bf16": m2, "i8mm": m2 },
-                "debug_assertions": debug,
-            })
+        let at_m2 = test_support::M2_FEATURES;
+        let cpu = test_support::aarch64_level(bench_runner::PREPARATORY_CPU_LEVEL, &at_m2);
+        let compiled = |allocator: &str, version: Option<u32>, level: bool, debug: bool| {
+            let on: &[&str] = if level { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, debug);
+            described["allocator"] = json!(allocator);
+            described["mimalloc_version"] = json!(version);
+            described
         };
+        let built_as_asked =
+            |variant, compiled: &Value| built_as_asked(&cpu, variant, compiled).is_ok();
         let (system, m3, m2) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
         assert!(built_as_asked(
             system,
@@ -3633,7 +3660,11 @@ mod tests {
 
     #[test]
     fn the_builds_share_one_build_folder_and_keep_their_programs_apart() {
-        let (system, m3) = (build_args(&VARIANTS[0]), build_args(&VARIANTS[1]));
+        let cpu = test_support::aarch64_level(bench_runner::PREPARATORY_CPU_LEVEL, &["neon"]);
+        let (system, m3) = (
+            build_args(&VARIANTS[0], &cpu),
+            build_args(&VARIANTS[1], &cpu),
+        );
         let shared = format!(
             "build.build-dir=\"{}\"",
             bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{SHARED_BUILD}"))
@@ -3645,7 +3676,7 @@ mod tests {
                 .and_then(|i| args.get(i + 1).cloned())
         };
         assert_ne!(target(&system), target(&m3));
-        assert!(replay_build(&VARIANTS[1]).contains("build.build-dir"));
+        assert!(bench_runner::replay_in(KERNELS, m3).contains("build.build-dir"));
     }
 
     #[test]
@@ -3712,7 +3743,9 @@ mod tests {
         assert_eq!(q_g1.len(), 1);
         assert_eq!(q_g1[0].metrics, [Q_G1_METRIC]);
         let loads = include_str!("../kernels/src/part_g.rs");
-        assert!(loads.contains(&format!("const MADE_WRITE: &str = \"{Q_G1_METRIC}\";")));
+        // The loads write it under the name of the file both share.
+        assert_eq!(Q_G1_METRIC, fields::MADE_WRITE_NS);
+        assert!(loads.contains("(fields::MADE_WRITE_NS, &w.made_packets)"));
         assert!(
             PAIRINGS
                 .iter()
@@ -3905,11 +3938,11 @@ mod tests {
         }
         assert_eq!(a5("mimalloc2", "idle") + a5("mimalloc2", "active"), 20);
         assert_eq!(
-            a5("mimalloc2", MODE_PURGE_ZERO) + a5("mimalloc2", MODE_NUDGE),
+            a5("mimalloc2", fields::PURGE_ZERO) + a5("mimalloc2", fields::NUDGE),
             0
         );
         for (run, l) in &launches {
-            let zero = l.label.ends_with("-a3-a4-purge-zero") || l.mode == MODE_PURGE_ZERO;
+            let zero = l.label.ends_with("-a3-a4-purge-zero") || l.mode == fields::PURGE_ZERO;
             assert_eq!(l.purge_delay_zero, zero, "{}", l.label);
             assert_eq!(
                 launch_params(&p, l, *run)["purge_delay_zero"],
@@ -3965,7 +3998,7 @@ mod tests {
         let verdict =
             noise_gap((v2, iqr), (v3, iqr), Some(resolution)).words("a faster", "b faster");
         json!({
-            "question": Q_A2_COMPLEMENT, "part": part, "params": params, "metric": NS_PER_PAIR,
+            "question": Q_A2_COMPLEMENT, "part": part, "params": params, "metric": fields::NS_PER_PAIR,
             "median_a": v2, "median_b": v3, "iqr_a": iqr, "iqr_b": iqr, "resolution_b": resolution,
             "noise_threshold": noise_threshold(iqr, iqr), "verdict": verdict,
         })
@@ -4066,15 +4099,17 @@ mod tests {
         let suffix = PURGE_ZERO_CANDIDATE.strip_prefix(RETURN_VARIANT);
         assert!(suffix.is_some(), "{PURGE_ZERO_CANDIDATE}");
         for written in [
-            format!("pub const PURGE_DELAY_VARIABLE: &str = \"{PURGE_DELAY_VARIABLE}\";"),
-            format!("pub const PURGE_DELAY_ZERO: &str = \"{PURGE_DELAY_ZERO}\";"),
             format!(
                 "pub const PURGE_ZERO_SUFFIX: &str = \"{}\";",
                 suffix.unwrap_or_default()
             ),
-            format!("const MIMALLOC_PREFIX: &str = \"{MIMALLOC_PREFIX}\";"),
             // The build of complement 2 names its allocator as the command names the build.
-            format!("cfg!(feature = \"{RETURN_VARIANT}\") {{\n    \"{RETURN_VARIANT}\""),
+            // (the feature by its literal, the only form `cfg!` reads; the name from the file
+            // both share).
+            format!(
+                "cfg!(feature = \"{RETURN_VARIANT}\") {{\n    fields::{}",
+                RETURN_VARIANT.to_uppercase()
+            ),
         ] {
             assert!(loads.contains(&written), "{written}");
         }
@@ -4096,8 +4131,9 @@ mod tests {
         let loads = include_str!("../kernels/src/part_a.rs");
         let [reverse, same] = Q_A2_RULE_A1_ORDERS;
         for written in [
-            format!("FreeOrder::Lifo => \"{reverse}\""),
-            format!("FreeOrder::Fifo => \"{same}\""),
+            // Each order's name, taken from the file both share.
+            format!("FreeOrder::Lifo => fields::{}", reverse.to_uppercase()),
+            format!("FreeOrder::Fifo => fields::{}", same.to_uppercase()),
             "for order in [FreeOrder::Lifo, FreeOrder::Fifo]".to_owned(),
         ] {
             assert!(loads.contains(&written), "{written}");
@@ -4161,7 +4197,7 @@ mod tests {
             a3_a4_expected(&p).len(),
             2 * (p.wholes("a3_targets").len() + 1) * p.wholes("a_threads").len()
         );
-        let cases = [way(MODE_PURGE_ZERO, 0.95), way(MODE_NUDGE, 0.95)];
+        let cases = [way(fields::PURGE_ZERO, 0.95), way(fields::NUDGE, 0.95)];
         let refs: Vec<&Merged> = cases.iter().collect();
         let rule = q_a3_bis(&cost("in the noise"), &refs, &p);
         assert!(
@@ -4197,7 +4233,7 @@ mod tests {
                 .is_some_and(|c| c.starts_with("nudge"))
         );
         // Neither gives back 90 %: back to the maintainer.
-        let cases = [way(MODE_PURGE_ZERO, 0.5), way(MODE_NUDGE, 0.2)];
+        let cases = [way(fields::PURGE_ZERO, 0.5), way(fields::NUDGE, 0.2)];
         let refs: Vec<&Merged> = cases.iter().collect();
         let rule = q_a3_bis(&cost("in the noise"), &refs, &p);
         assert!(
@@ -4206,7 +4242,7 @@ mod tests {
                 .is_some_and(|c| c.contains("goes back to the maintainer"))
         );
         // A3 and A4 not compared: the delay at zero cannot be judged, and it comes first.
-        let cases = [way(MODE_PURGE_ZERO, 0.95), way(MODE_NUDGE, 0.95)];
+        let cases = [way(fields::PURGE_ZERO, 0.95), way(fields::NUDGE, 0.95)];
         let refs: Vec<&Merged> = cases.iter().collect();
         let rule = q_a3_bis(&[], &refs, &p);
         assert!(
@@ -4241,11 +4277,11 @@ mod tests {
         );
         // The delay at zero slows A3, and the reclaimable memory of the nudge could not be
         // read: the nudge, second, cannot be judged, and no way before it suits.
-        let mut unread = way(MODE_NUDGE, 0.95);
+        let mut unread = way(fields::NUDGE, 0.95);
         unread
             .samples
             .remove("reclaimable_gain_share_of_kept_resident_at_5000ms");
-        let cases = [way(MODE_PURGE_ZERO, 0.95), unread];
+        let cases = [way(fields::PURGE_ZERO, 0.95), unread];
         let refs: Vec<&Merged> = cases.iter().collect();
         let rule = q_a3_bis(&cost("a faster"), &refs, &p);
         assert_eq!(rule["ways"][0]["suits"], json!(false));
@@ -4293,8 +4329,9 @@ mod tests {
                     "params": { "bytes": 16, "set": "allocators", "threads": threads },
                 }),
             );
-            m.samples.insert(NS_PER_PAIR.into(), vec![median; 5]);
-            m.resolutions.insert(NS_PER_PAIR.into(), 6.0);
+            m.samples
+                .insert(fields::NS_PER_PAIR.into(), vec![median; 5]);
+            m.resolutions.insert(fields::NS_PER_PAIR.into(), 6.0);
             m.finish();
             m
         };

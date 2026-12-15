@@ -14,7 +14,7 @@ use t3dd_base::{AtomicRate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
 
-use crate::change::log::{LogRead, LogReaderId};
+use crate::change::log::{LogPosition, LogRead, LogReaderId, Ring};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
@@ -543,6 +543,12 @@ impl RunVersions {
         self.end.store(range.end.0, Ordering::Release);
     }
 
+    /// The first version of the step open: what every node of the step shares, whatever its
+    /// own version.
+    pub(crate) fn step_start(&self) -> u64 {
+        self.start.load(Ordering::Acquire)
+    }
+
     /// Checks a run marked at `version` comparing with `since`: `VersionOutOfStep` for a
     /// version out of the versions of the step (or past the boundary out of a step), or a
     /// `since` after `version`. Two reads, once per run.
@@ -561,10 +567,7 @@ const NO_VARIABLE_STEP: u64 = u64::MAX;
 
 /// The version `version` alone: the boundary out of a step, or the step of a run alone.
 pub(crate) fn one_version(version: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(version),
-        end: WorldVersion(version.saturating_add(1)),
-    }
+    VersionRange::starting(WorldVersion(version), 1)
 }
 
 impl World {
@@ -830,9 +833,15 @@ impl World {
             self.tail_fragmented_warnings = self.tail_fragmented_warnings.saturating_add(1);
             t3dd_journal::journal!(
                 warn,
-                "ecs",
-                "{}: the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them and at least {} bytes (ecs.archetype.warn_tail_fraction, ecs.archetype.warn_tail_min_bytes); world.archetype.list gives each archetype",
-                codes::ARCHETYPE_TAIL_FRAGMENTED.as_str(),
+                crate::CHANNEL,
+                code = codes::ARCHETYPE_TAIL_FRAGMENTED,
+                t3dd_base::joined_text!(
+                    "the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them and at least {} bytes (",
+                    crate::settings::EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
+                    ", ",
+                    crate::settings::EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_NAME,
+                    "); world.archetype.list gives each archetype"
+                ),
                 empty,
                 tail.used,
                 fraction,
@@ -897,16 +906,21 @@ impl World {
 
     /// Makes room in the structure log for `records` records more, so that writing them
     /// allocates nothing: a loader before a batch of changes of structure that `reserve_rows`
-    /// does not cover (destructions, components removed), out of a frame. Never past the
-    /// records `ecs.log.max_bytes` holds; `Full` when the memory is refused. Refused inside a
-    /// step (`StepOpen`): a call of the boundary (docs/design/ecs.md amendment 25 point 34 (a)).
+    /// does not cover (destructions, components removed), out of a frame, in the ring of every
+    /// record and in that of the removals. Never past the records `ecs.log.max_bytes` holds;
+    /// `Full` when the memory is refused. Refused inside a step (`StepOpen`): a call of the
+    /// boundary (docs/design/ecs.md amendment 25 point 34 (a)).
     pub fn reserve_log(&mut self, records: u32) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
         let records = usize::try_from(records).map_err(|_| EcsError::Full)?;
         let max_bytes = self.rules.log_max_bytes;
-        self.cells.log.exclusive()?.reserve(records, max_bytes)
+        // The records may all be removals, which the log writes a second time in their ring.
+        self.cells
+            .log
+            .exclusive()?
+            .reserve_with_removals(records, max_bytes)
     }
 
     /// Calls `f` with each record of the structure log made after `since`, in order, with its
@@ -920,6 +934,47 @@ impl World {
     ) -> Result<LogRead, EcsError> {
         self.cells.log_since(since, f)
     }
+
+    /// Calls `f` with each removal of the structure log made after `since` — an entity
+    /// destroyed, a component removed —, in order, with its version; never a creation, an
+    /// addition or a link. Without a removal after `since`, one atomic load, and the log is not
+    /// borrowed; else a walk of the removals alone. The gap and `Busy` as `log_since`
+    /// (docs/design/ecs.md amendment 31 point 45).
+    pub fn removals_since(
+        &self,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+    ) -> Result<LogRead, EcsError> {
+        self.cells.removals_since(since, f)
+    }
+
+    /// At most how many removals the structure log holds after `since`, and whether it keeps
+    /// them all (`RemovalsAfter`), without reading a record: one atomic load without a removal
+    /// after `since`; else the counts of the segments after it and the bounds of what is lost,
+    /// under the shared borrow of the log. `Busy` while the log is being written: never a wait.
+    pub fn removals_after(&self, since: WorldVersion) -> Result<RemovalsAfter, EcsError> {
+        self.cells.removals_after(since)
+    }
+}
+
+/// What the structure log holds after a version, read without a record
+/// (`World::removals_after`): at most how many removals, and whether it keeps them all.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct RemovalsAfter {
+    /// At most how many removals it holds after the version: a bound from above, what a
+    /// reserve asks.
+    pub count: u32,
+    /// Whether it keeps every removal after the version: false exactly where a read of the log
+    /// after it would say a gap.
+    pub kept: bool,
+}
+
+impl RemovalsAfter {
+    /// No removal after the version, none lost.
+    pub(crate) const NONE: Self = Self {
+        count: 0,
+        kept: true,
+    };
 }
 
 impl StorageShare {
@@ -937,6 +992,23 @@ impl StorageShare {
     ) -> Result<LogRead, EcsError> {
         self.cells.log_since(since, f)
     }
+
+    /// Calls `f` with each removal of the structure log made after `since`, as
+    /// `World::removals_since`: what the publication of the frame reads.
+    pub fn removals_since(
+        &self,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+    ) -> Result<LogRead, EcsError> {
+        self.cells.removals_since(since, f)
+    }
+
+    /// At most how many removals the structure log holds after `since`, and whether it keeps
+    /// them all, as `World::removals_after`: what a parameter reads at its plan to reserve the
+    /// room of the removals it will publish.
+    pub fn removals_after(&self, since: WorldVersion) -> Result<RemovalsAfter, EcsError> {
+        self.cells.removals_after(since)
+    }
 }
 
 impl WorldCells {
@@ -951,20 +1023,79 @@ impl WorldCells {
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> Result<LogRead, EcsError> {
-        let mut read = self.log.shared()?.read_since(since, f);
+        self.read_ring_since(Ring::Changes, since, f)
+    }
+
+    /// Reads the removals of the structure log after `since`: nothing, without a borrow of the
+    /// log, when the last removal it was given is not after `since` (none lost either: a lost
+    /// one moved that version too); else as `log_since`, in the ring of the removals.
+    pub(crate) fn removals_since(
+        &self,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+    ) -> Result<LogRead, EcsError> {
+        if !self.last_removal.after(since) {
+            return Ok(LogRead::default());
+        }
+        self.read_ring_since(Ring::Removals, since, f)
+    }
+
+    /// At most how many removals the log holds after `since`, and whether it keeps them all:
+    /// nothing borrowed when the last removal it was given is not after `since` (none lost
+    /// either: a lost one moved that version too); else the counts of its segments, and a gap
+    /// exactly where a read would say one: `since + 1` under the versions lost, or under those
+    /// the log could not take while it was read elsewhere. No gap is counted: nothing is read.
+    pub(crate) fn removals_after(&self, since: WorldVersion) -> Result<RemovalsAfter, EcsError> {
+        if !self.last_removal.after(since) {
+            return Ok(RemovalsAfter::NONE);
+        }
+        let (count, kept) = self.log.shared()?.removals_after(since);
+        let unwritten = self.log_unwritten_until.load(Ordering::Acquire);
+        Ok(RemovalsAfter {
+            count: u32::try_from(count).unwrap_or(u32::MAX),
+            kept: kept && since.next().0 >= unwritten,
+        })
+    }
+
+    /// Reads `ring` of the structure log after `since` (`StructureLog::read_since`); a gap is
+    /// counted.
+    fn read_ring_since(
+        &self,
+        ring: Ring,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+    ) -> Result<LogRead, EcsError> {
+        let read = self.log.shared()?.read_since(ring, since, f);
+        Ok(self.with_unwritten(since.next(), read))
+    }
+
+    /// The structure log from `at` (`StructureLog::read_from_while`), which stops at the first
+    /// record `f` answers `false` to: a page of `world.change.list`, resumed at its position.
+    pub(crate) fn log_from_while(
+        &self,
+        at: LogPosition,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
+    ) -> Result<LogRead, EcsError> {
+        let read = self.log.shared()?.read_from_while(at, f);
+        Ok(self.with_unwritten(at.version, read))
+    }
+
+    /// `read`, from the version `from`, with the versions the log could not take while it was
+    /// read elsewhere added to its gap; a gap is counted.
+    fn with_unwritten(&self, from: WorldVersion, mut read: LogRead) -> LogRead {
         // Records that could not be written while the log was read elsewhere are a gap too.
         let unwritten = self.log_unwritten_until.load(Ordering::Acquire);
-        if since.0.saturating_add(1) < unwritten {
+        if from.0 < unwritten {
             let end = read.gap.map_or(unwritten, |gap| gap.end.0.max(unwritten));
             read.gap = Some(VersionRange {
-                start: WorldVersion(since.0.saturating_add(1)),
+                start: from,
                 end: WorldVersion(end),
             });
         }
         if read.gap.is_some() {
             self.log_gaps.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(read)
+        read
     }
 }
 
@@ -988,7 +1119,7 @@ pub(crate) fn test_time(tick: u64) -> StepTime {
 /// first version past its boundary, a number that only grows, as a track's step does.
 #[cfg(test)]
 pub(crate) fn next_test_time(world: &World) -> StepTime {
-    test_time(world.version().0.saturating_add(1))
+    test_time(world.version().next().0)
 }
 
 #[cfg(test)]
@@ -1013,6 +1144,98 @@ mod tests {
         assert_eq!(writes.of(3), []);
         assert_eq!(writes.of(1), [key(4)]);
         assert_eq!(writes.keys.len(), 1);
+        Ok(())
+    }
+
+    /// Without a removal after its version, a reader of the removals reads one word and never
+    /// borrows the log: it answers while the log is held by a writer, with nothing; past a
+    /// removal, it borrows the log, and a log held is refused, `Busy`, as `log_since` is
+    /// (docs/design/ecs.md amendment 31 point 45).
+    #[test]
+    fn removals_since_reads_one_word_without_removal() -> Result<(), EcsError> {
+        use crate::test_support::{Nothing, close_step, test_world};
+        let mut world = test_world(crate::TypeRegistry::new())?;
+        let cursor = world.version();
+        // A step of births alone.
+        let step = VersionRange::after(cursor, 2);
+        world.open_step(step, next_test_time(&world))?;
+        world.enter_node(step.start)?;
+        for _ in 0..100 {
+            world.create_now(&mut Nothing)?;
+        }
+        close_step(&mut world, step);
+        let mut called = 0_u32;
+        {
+            let _writer = world.cells.log.exclusive()?;
+            let read = world.removals_since(cursor, &mut |_, _| called += 1)?;
+            assert_eq!(read, LogRead::default());
+            // The log is held indeed: a reader of every record is refused.
+            assert_eq!(
+                world.log_since(cursor, &mut |_, _| {}).err(),
+                Some(EcsError::Busy)
+            );
+        }
+        assert_eq!(called, 0);
+        // A destruction at the boundary: the reader borrows the log, and finds it.
+        let entity = world.create_now(&mut Nothing)?;
+        world.destroy_now(entity)?;
+        {
+            let _writer = world.cells.log.exclusive()?;
+            assert_eq!(
+                world.removals_since(cursor, &mut |_, _| {}).err(),
+                Some(EcsError::Busy)
+            );
+        }
+        let read = world.removals_since(cursor, &mut |_, _| called += 1)?;
+        assert_eq!((read.records, read.gap, called), (1, None, 1));
+        // From the version of the destruction, nothing again, without a borrow.
+        let _writer = world.cells.log.exclusive()?;
+        let read = world.removals_since(world.version(), &mut |_, _| called += 1)?;
+        assert_eq!((read, called), (LogRead::default(), 1));
+        Ok(())
+    }
+
+    /// Without a removal after its version, the count of the removals reads one word, even
+    /// while the log is held; past one, it borrows the log shared (`Busy` while it is written),
+    /// and says a gap where records the log could not take come after the version.
+    #[test]
+    fn removals_after_says_the_gap_of_the_records_unwritten() -> Result<(), EcsError> {
+        use crate::test_support::{Nothing, close_step, test_world};
+        let mut world = test_world(crate::TypeRegistry::new())?;
+        let cursor = world.version();
+        let step = VersionRange::after(cursor, 2);
+        world.open_step(step, next_test_time(&world))?;
+        world.enter_node(step.start)?;
+        close_step(&mut world, step);
+        let nothing = RemovalsAfter::NONE;
+        {
+            let _writer = world.cells.log.exclusive()?;
+            assert_eq!(world.removals_after(cursor)?, nothing);
+        }
+        let entity = world.create_now(&mut Nothing)?;
+        world.destroy_now(entity)?;
+        assert_eq!(
+            world.removals_after(cursor)?,
+            RemovalsAfter {
+                count: 1,
+                kept: true
+            }
+        );
+        {
+            let _writer = world.cells.log.exclusive()?;
+            assert_eq!(world.removals_after(cursor).err(), Some(EcsError::Busy));
+        }
+        // Records the log could not take, after the version of the removal: a gap for a reader
+        // before them, as a read of the log says.
+        let now = world.version();
+        world
+            .cells
+            .log_unwritten_until
+            .store(now.0.saturating_add(1), Ordering::Release);
+        assert!(!world.removals_after(cursor)?.kept);
+        let read = world.removals_since(cursor, &mut |_, _| {})?;
+        assert!(read.gap.is_some());
+        assert_eq!(world.removals_after(now)?, nothing);
         Ok(())
     }
 

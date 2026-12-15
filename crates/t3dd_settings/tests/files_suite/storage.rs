@@ -85,6 +85,7 @@ fn player_text(index: &DeclIndex, values: &[(&str, SettingValue)]) -> String {
 fn settings_round_trip_on_memory_storage() {
     use t3dd_collections::ContentHash;
     use t3dd_command::persist::copies_of;
+    use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::file::{
         FileEdit, FileSection, check_unchanged, edit_settings_file, new_settings_file,
         parse_settings_file, schema_directive,
@@ -94,7 +95,7 @@ fn settings_round_trip_on_memory_storage() {
     let storage = MemoryStorage::new();
     let index = index();
     // The file of the project, created by the engine.
-    let project = t3dd_settings::test_support::project_path("settings/project.toml");
+    let project = t3dd_settings::test_support::project_path(PROJECT_FILE);
     let directive = schema_directive(&project.relative, crate::common::SCHEMA);
     let created = new_settings_file(
         Some(&directive),
@@ -245,7 +246,8 @@ fn settings_round_trip_on_memory_storage() {
 fn user_profile_file_round_trips() {
     let storage = MemoryStorage::new();
     let index = index();
-    let Some(place) = UserFilePlace::development("t3dd/projects", "demo") else {
+    let Some(place) = UserFilePlace::development(t3dd_settings::commands::DEV_USER_FOLDER, "demo")
+    else {
         panic!("a place");
     };
     let profile = user_profile("ann");
@@ -289,7 +291,9 @@ fn dev_user_file_is_per_project_and_outside() {
     let index = index();
     let places: Vec<UserFilePlace> = ["alpha", "beta"]
         .iter()
-        .filter_map(|project| UserFilePlace::development("t3dd/projects", project))
+        .filter_map(|project| {
+            UserFilePlace::development(t3dd_settings::commands::DEV_USER_FOLDER, project)
+        })
         .collect();
     assert_eq!(places.len(), 2);
     assert_ne!(places[0].file(), places[1].file());
@@ -331,8 +335,8 @@ fn dev_user_file_is_per_project_and_outside() {
         .count();
     assert_eq!(project_files, 0);
     // A project is one segment of a path, never a way out of the folder.
-    assert!(UserFilePlace::development("t3dd/projects", "a/b").is_none());
-    assert!(UserFilePlace::development("t3dd/projects", "..").is_none());
+    assert!(UserFilePlace::development(t3dd_settings::commands::DEV_USER_FOLDER, "a/b").is_none());
+    assert!(UserFilePlace::development(t3dd_settings::commands::DEV_USER_FOLDER, "..").is_none());
 }
 
 #[test]

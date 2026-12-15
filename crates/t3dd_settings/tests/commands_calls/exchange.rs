@@ -2,6 +2,7 @@
 //! written, imported back, compared; each synthetic machine frozen in a job.
 
 use serde_json::json;
+use t3dd_base::test_support::Outcome;
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, ExportResult, GetResult, ImportResult,
@@ -9,11 +10,12 @@ use t3dd_settings::commands::forms::{
 use t3dd_settings::commands::forms::{FactList, FactsResult, FileList, FileWritten};
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::forms::{MachineCheck, SettingState};
+use t3dd_settings::fact_names;
 #[cfg(feature = "author-files")]
 use t3dd_settings::synthetic_machines;
 use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 
-use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
+use crate::host::{Host, NS_PER_MS, Start, queued, value};
 
 #[test]
 fn export_import_and_diff_go_round() -> Outcome {
@@ -143,10 +145,12 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     // here reads them.
     let machine = synthetic_machines()
         .into_iter()
-        .max_by_key(|machine| match machine.facts.get("cpu.allowed_units") {
-            FactValue::Unsigned(units) => *units,
-            _ => 0,
-        })
+        .max_by_key(
+            |machine| match machine.facts.get(fact_names::CPU_ALLOWED_UNITS) {
+                FactValue::Unsigned(units) => *units,
+                _ => 0,
+            },
+        )
         .ok_or("a machine")?;
     let facts: Vec<_> = machine
         .facts
@@ -188,7 +192,11 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     let get = host.run("setting.get", r#"{"names":["calls.workers"]}"#);
     assert_eq!(get.result_as::<GetResult>().ok_or("a state")?, &before);
     assert!(matches!(
-        host.lent.0.registry().facts().get("cpu.allowed_units"),
+        host.lent
+            .0
+            .registry()
+            .facts()
+            .get(fact_names::CPU_ALLOWED_UNITS),
         FactValue::Absent
     ));
     Ok(())
@@ -263,7 +271,7 @@ fn a_simulated_topology_gives_its_levels() -> Outcome {
         r#"{"facts":[{"name":"cpu.levels","value":"[{\"name\": \"big\", \"available\": 3, \"max\": 4, \"l1d_bytes\": 65536, \"l2_bytes\": 4194304, \"cores_per_l2\": 2}]"}]}"#,
     );
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
-    let FactValue::Levels(levels) = fact(&mut host, "cpu.levels") else {
+    let FactValue::Levels(levels) = fact(&mut host, fact_names::CPU_LEVELS) else {
         return Err("the levels are simulated".into());
     };
     // Every field read, each of its own value: two fields taken one for the other show.
@@ -293,18 +301,21 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
     );
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
     // Meanwhile the provider pushes the value of the machine: the simulation stays.
-    let pushed = FactSet::new().with("cpu.allowed_units", FactValue::Unsigned(12));
+    let pushed = FactSet::new().with(fact_names::CPU_ALLOWED_UNITS, FactValue::Unsigned(12));
     if host.lent.0.push(SettingsEntry::Facts(pushed)).is_err() {
         return Err("the facts are taken".into());
     }
     host.settle();
-    assert_eq!(fact(&mut host, "cpu.allowed_units"), FactValue::Unsigned(2));
+    assert_eq!(
+        fact(&mut host, fact_names::CPU_ALLOWED_UNITS),
+        FactValue::Unsigned(2)
+    );
     let list = host.run("setting.fact.list", "{}");
     let list = list.result_as::<FactList>().ok_or("the facts")?;
     assert!(
         list.facts
             .iter()
-            .any(|row| row.name == "cpu.allowed_units" && row.simulated),
+            .any(|row| row.name == fact_names::CPU_ALLOWED_UNITS && row.simulated),
         "{list:?}"
     );
     // Given back: the value the provider pushed, not the one before the simulation.
@@ -317,7 +328,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
     ));
     host.settle();
     assert_eq!(
-        fact(&mut host, "cpu.allowed_units"),
+        fact(&mut host, fact_names::CPU_ALLOWED_UNITS),
         FactValue::Unsigned(12)
     );
     // Nothing simulated: giving back changes nothing.
@@ -590,7 +601,8 @@ fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
     assert!(
         list.files
             .iter()
-            .any(|row| row.path == "user:player/prefs.cfg" && row.format == "json"),
+            .any(|row| row.path == "user:player/prefs.cfg"
+                && row.format == t3dd_base::JSON_EXTENSION_NAME),
         "{list:?}"
     );
     Ok(())
@@ -650,7 +662,7 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
 
 /// A host whose player's file is written, then changed by hand to `calls.count: 5`: nothing
 /// is due, the registry holds what it wrote.
-fn player_file_changed_by_hand() -> Result<Host, Box<dyn std::error::Error>> {
+fn player_file_changed_by_hand() -> Outcome<Host> {
     let mut host = Host::new(Start {
         user_place: true,
         ..Start::default()
@@ -795,7 +807,7 @@ fn a_build_without_author_files_refuses_one_before_any_job() {
     let mut host = Host::new(Start::default());
     let migrate = host.run(
         "setting.file.migrate",
-        r#"{"path":"project:settings/project.toml"}"#,
+        &crate::host::path_args(&crate::host::project_file_text()),
     );
     assert_eq!(
         migrate.error_code(),
@@ -841,11 +853,11 @@ fn a_listed_fact_reads_back() -> Outcome {
     assert!(read.errors.is_empty(), "{:?}", read.errors);
     let held: Vec<(&str, &FactValue)> = registry.facts().iter().collect();
     for name in [
-        "cpu.levels",
-        "os",
-        "cpu.quota",
-        "power.low_power_mode",
-        "cpu.allowed_units",
+        fact_names::CPU_LEVELS,
+        fact_names::OS,
+        fact_names::CPU_QUOTA,
+        fact_names::POWER_LOW_POWER_MODE,
+        fact_names::CPU_ALLOWED_UNITS,
     ] {
         assert!(
             held.iter().any(|(held, _)| *held == name),

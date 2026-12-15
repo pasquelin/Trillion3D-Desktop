@@ -12,32 +12,31 @@ use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
 use t3dd_frame::settings::FrameReloadSettings;
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
+use t3dd_settings::{SettingValue, SettingsEntry};
 use t3dd_tasks::ExclusiveOutcome;
 
 use super::commands::{test_commands, test_settings_service};
 use super::trial::{
-    ENTERED, HOLD, HOLDER, SECOND, add_served_track, core, install_copies, main_settings,
+    ENTERED, HOLD, HOLDER, SECOND, add_served_track, core, install_born, main_settings,
     service_graph,
 };
-use crate::l2_common::facts::{registry_of, session_write};
-use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
-use crate::l2_common::{
-    Lift, Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within,
-};
+use crate::l2_common::facts::{named_session_write, registry_of};
+use crate::l2_common::settings::{TrialOutput, TrialTrack, world_value};
+use crate::l2_common::{Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within};
+use t3dd_base::test_support::Lift;
 
 /// A settings service of the sets of the tests.
 fn settings() -> SettingsService {
     test_settings_service(registry_of(&[
-        ("trial", &TRIAL_TRACK_SET),
-        ("trial", &TRIAL_OUTPUT_SET),
+        ("trial", TrialTrack::DECL),
+        ("trial", TrialOutput::DECL),
         ("frame", FrameReloadSettings::DECL),
     ]))
 }
 
 /// The entry that writes `value` to `name`, in the session.
 fn write(name: &str, value: u64) -> SettingsEntry {
-    session_write(name, SettingValue::Unsigned(value))
+    named_session_write(name, SettingValue::Unsigned(value))
 }
 
 /// The versions and steps of the buffers in `mailbox`, put back in their order.
@@ -77,14 +76,8 @@ fn held(rig: &mut Rig, track: TrackId) -> Vec<u64> {
 }
 
 /// The value of the set of the tests in the world of `track`, at home.
-fn weight(rig: &mut Rig, track: TrackId) -> SettingValue {
-    let lot = rig.home_lot(track);
-    let mut value = SettingValue::Empty;
-    let read = lot.world.with_settings(&TRIAL_TRACK_SET, &mut |copy, _| {
-        value = copy.read(FieldIndex(0));
-    });
-    assert!(matches!(read, Ok(true)));
-    value
+fn weight(rig: &mut Rig, track: TrackId) -> Option<SettingValue> {
+    world_value(&rig.home_lot(track).world, TrialTrack::WEIGHT)
 }
 
 /// A rig with a main track and a second track, both born in a settings service that the
@@ -114,10 +107,7 @@ fn two_tracks_of(
     let (other, _) = add_served_track(&mut rig, "l3.other", systems, false, service);
     let mut settings = Box::new(settings());
     for (track, name) in [(main, "main"), (other, "other")] {
-        let copies = settings
-            .registry_mut()
-            .track_born(track, Some(key(name)), None);
-        install_copies(&mut rig, track, copies);
+        install_born(&mut rig, &mut settings, track, name);
     }
     for entry in entries {
         if settings.push(entry).is_err() {
@@ -147,8 +137,8 @@ fn one_version_per_service_lot_published_after_s2() {
         assert_eq!(in_other.len(), 1);
         assert_eq!(in_main, in_other, "one version for the lot");
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        assert_eq!(weight(&mut rig, main), SettingValue::Unsigned(5));
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, main), Some(SettingValue::Unsigned(5)));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
         assert!(
             rig.conductor
                 .main_service_load()
@@ -177,10 +167,10 @@ fn version_dated_at_first_unplanned_step() {
             dated.map(|seen| seen.iter().map(|(_, at)| *at).collect::<Vec<_>>()),
             Some(vec![TickIndex(3)])
         );
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(0));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(0)));
         // Step 3 applies it: node 1 of the track's next lot.
         rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
     });
 }
 
@@ -193,7 +183,7 @@ fn applied_settings_go_back_to_the_service() {
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // Applied: the buffer is in the track's list of returns, until the next lot of service.
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
         assert_eq!(
             rig.conductor.track_lot(other).map(|lot| lot.returns.len()),
             Some(1)
@@ -262,9 +252,9 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
             dated.map(|seen| seen.iter().map(|(_, at)| *at).collect::<Vec<_>>()),
             Some(vec![TickIndex(6)])
         );
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(0));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(0)));
         rig.settle(start.saturating_add(NanoDuration(6 * STEP_120)));
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
     });
 }
 
@@ -312,15 +302,15 @@ fn main_track_change_keeps_settings_served() {
         let start = rig.conductor.time();
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
     });
 }
 
 #[test]
 fn global_version_dated_for_each_track() {
     within(|| {
-        let (mut rig, main, other) = two_tracks(vec![session_write(
-            "frame.reload.max_pause_steps",
+        let (mut rig, main, other) = two_tracks(vec![named_session_write(
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(5),
         )]);
         let start = rig.conductor.time();
@@ -350,15 +340,13 @@ fn global_version_dated_for_each_track() {
         assert_eq!(in_main.len(), 1);
         assert_eq!(in_main.first().map(|(_, at)| *at), main_next);
         assert_ne!(main_next, Some(TickIndex(1)));
-        let lot = rig.home_lot(other);
-        let mut pause = SettingValue::Empty;
-        let read = lot
-            .world
-            .with_settings(FrameReloadSettings::DECL, &mut |copy, _| {
-                pause = copy.read(FrameReloadSettings::MAX_PAUSE_STEPS.field);
-            });
-        assert!(matches!(read, Ok(true)));
-        assert_eq!(pause, SettingValue::Unsigned(5));
+        assert_eq!(
+            world_value(
+                &rig.home_lot(other).world,
+                FrameReloadSettings::MAX_PAUSE_STEPS
+            ),
+            Some(SettingValue::Unsigned(5))
+        );
     });
 }
 
@@ -380,7 +368,11 @@ fn giving_graph(rig: &Rig, main: bool) -> ServiceGraph {
         }
         Ok(ExclusiveOutcome::Finish)
     });
-    ServiceGraph { graph, main }
+    ServiceGraph {
+        graph,
+        main,
+        trim: None,
+    }
 }
 
 #[test]
@@ -400,12 +392,13 @@ fn service_graph_installed_at_the_return() {
         );
         assert_eq!(rig.conductor.main_track(), Some(main));
         assert!(rig.conductor.set_main_track(other).is_err());
-        let refused_before = rig.conductor.status().service_graphs_refused;
+        let refused_before = rig.conductor.status().holds.service_graphs_refused;
         // The main track is given a graph that is not the main one: refused, the one before
         // stays and the count says it.
         let idle = ServiceGraph {
             graph: idle_service(&rig.scheduler),
             main: false,
+            trim: None,
         };
         locked(&NEXT_GRAPHS).push((main, idle));
         let start = rig.conductor.time();
@@ -413,7 +406,7 @@ fn service_graph_installed_at_the_return() {
         rig.settle(start);
         assert!(locked(&NEXT_GRAPHS).is_empty(), "the lot of service ran");
         assert_eq!(
-            rig.conductor.status().service_graphs_refused,
+            rig.conductor.status().holds.service_graphs_refused,
             refused_before + 1
         );
         assert!(rig.conductor.set_main_track(main).is_ok());
@@ -421,13 +414,14 @@ fn service_graph_installed_at_the_return() {
         let given = ServiceGraph {
             graph: idle_service(&rig.scheduler),
             main: true,
+            trim: None,
         };
         locked(&NEXT_GRAPHS).push((other, given));
         rig.ask_service(other);
         rig.settle(start);
         assert!(locked(&NEXT_GRAPHS).is_empty(), "the lot of service ran");
         assert_eq!(
-            rig.conductor.status().service_graphs_refused,
+            rig.conductor.status().holds.service_graphs_refused,
             refused_before + 1
         );
         assert!(rig.conductor.set_main_track(other).is_ok());

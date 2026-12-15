@@ -425,7 +425,7 @@ fn the_classes_of_a_system_refuse_what_cannot_hold() {
         ),
         (
             quote!(module = "anim", passes(anim)),
-            "`passes` takes a text: write `passes = \"…\"`",
+            "`passes` takes a text or the path of its constant: write `passes = \"…\"`",
         ),
     ] {
         let message = system_refused(
@@ -448,6 +448,25 @@ fn a_system_in_passes_writes_its_setting() {
     );
     assert!(
         text.contains("passes : :: core :: option :: Option :: Some (\"anim.depth_passes\")"),
+        "{text}"
+    );
+    // A key declared elsewhere: its constant, and the check of its grammar at compile time.
+    let text = system_text(
+        quote!(module = "anim", passes = AnimSettings::DEPTH_PASSES_NAME),
+        quote!(
+            fn pose() {}
+        ),
+    );
+    assert!(
+        text.contains(
+            "passes : :: core :: option :: Option :: Some (AnimSettings :: DEPTH_PASSES_NAME)"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            ":: t3dd_ecs :: __support :: is_dotted_name (AnimSettings :: DEPTH_PASSES_NAME)"
+        ),
         "{text}"
     );
     let text = system_text(

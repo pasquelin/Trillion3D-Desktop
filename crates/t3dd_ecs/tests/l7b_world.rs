@@ -14,8 +14,6 @@ mod changed_rows;
 mod machine;
 #[path = "common/page_rules.rs"]
 mod page_rules;
-#[path = "common/read_value.rs"]
-mod read_value;
 #[path = "common/track.rs"]
 #[expect(
     dead_code,
@@ -26,7 +24,7 @@ mod track;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_ecs::change::{VersionRange, WorldVersion};
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::types_of;
@@ -40,11 +38,10 @@ use t3dd_tasks::NodeRank;
 
 use crate::changed_rows::changed;
 use crate::page_rules::page_rules;
-use crate::read_value::read;
+use t3dd_ecs::test_support::reflected;
 use t3dd_ecs::test_support::{system_by_hand, type_key};
 
-/// The result of a test that may fail on an error of the world.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The anchor of an entity: a value that changes only through an application.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
@@ -281,9 +278,9 @@ fn a_replacement_now_records_replace_when_its_bits_change() -> Outcome {
             (StructureKind::Replace, Some("hold.anchor"), entity),
         ]
     );
-    assert_eq!(read::<Anchor>(&world, entity)?, Anchor(3));
-    assert_eq!(read::<KeyedAnchor>(&world, entity)?, KeyedAnchor(2));
-    assert_eq!(read::<Plain>(&world, entity)?, Plain(2));
+    assert_eq!(reflected::<Anchor>(&world, entity)?, Anchor(3));
+    assert_eq!(reflected::<KeyedAnchor>(&world, entity)?, KeyedAnchor(2));
+    assert_eq!(reflected::<Plain>(&world, entity)?, Plain(2));
     // By the reflection: the same bits record nothing; a keyed type records its replacement.
     world.insert_reflected(entity, anchor, &Anchor(3))?;
     world.insert_reflected(entity, type_key::<KeyedAnchor>(&world)?, &KeyedAnchor(8))?;
@@ -330,10 +327,10 @@ fn a_replacement_by_the_writer_records_replace_when_its_bits_change() -> Outcome
             (StructureKind::Replace, Some("hold.keyed_anchor"), second),
         ]
     );
-    assert_eq!(read::<Anchor>(&world, first)?, Anchor(1));
-    assert_eq!(read::<Anchor>(&world, second)?, Anchor(6));
-    assert_eq!(read::<Plain>(&world, first)?, Plain(9));
-    assert_eq!(read::<KeyedAnchor>(&world, second)?, KeyedAnchor(7));
+    assert_eq!(reflected::<Anchor>(&world, first)?, Anchor(1));
+    assert_eq!(reflected::<Anchor>(&world, second)?, Anchor(6));
+    assert_eq!(reflected::<Plain>(&world, first)?, Plain(9));
+    assert_eq!(reflected::<KeyedAnchor>(&world, second)?, KeyedAnchor(7));
     Ok(())
 }
 
@@ -569,13 +566,13 @@ fn a_birth_gets_its_companion() -> Outcome {
     let (mut world, seen, writer) = world()?;
     // At once: the creation gives the spot alone; the mark comes with it, in its row.
     let now = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1))]))?;
-    assert_eq!(read::<Mark>(&world, now)?, Mark(MARK_AT_START));
+    assert_eq!(reflected::<Mark>(&world, now)?, Mark(MARK_AT_START));
     // A creation that gives the companion keeps the value given.
     let given = world.create_now(&mut ReflectedValues(&[
         (Mark::DECL, &Mark(9)),
         (Spot::DECL, &Spot(2)),
     ]))?;
-    assert_eq!(read::<Mark>(&world, given)?, Mark(9));
+    assert_eq!(reflected::<Mark>(&world, given)?, Mark(9));
     assert_eq!(world.place(now)?.archetype, world.place(given)?.archetype);
     assert_eq!(
         taken(&seen),
@@ -595,7 +592,7 @@ fn a_birth_gets_its_companion() -> Outcome {
     let born: Vec<EntityHandle> = taken(&seen).iter().map(|&(_, _, entity)| entity).collect();
     assert_eq!(born.len(), 4);
     for entity in born {
-        assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+        assert_eq!(reflected::<Mark>(&world, entity)?, Mark(MARK_AT_START));
         assert_eq!(world.place(entity)?.archetype, world.place(now)?.archetype);
     }
     Ok(())
@@ -617,7 +614,7 @@ fn companion_costs_no_second_move() -> Outcome {
     // At once: the type and its companion in one move, two records.
     world.insert_now(first, Spot(1))?;
     assert_eq!(moves_of(&moved, first), 1);
-    assert_eq!(read::<Mark>(&world, first)?, Mark(MARK_AT_START));
+    assert_eq!(reflected::<Mark>(&world, first)?, Mark(MARK_AT_START));
     assert_eq!(
         taken(&seen),
         vec![
@@ -631,7 +628,7 @@ fn companion_costs_no_second_move() -> Outcome {
     moves_of(&moved, second);
     world.insert_now(second, Spot(2))?;
     assert_eq!(moves_of(&moved, second), 1);
-    assert_eq!(read::<Mark>(&world, second)?, Mark(5));
+    assert_eq!(reflected::<Mark>(&world, second)?, Mark(5));
     assert_eq!(
         taken(&seen),
         vec![(StructureKind::Add, Some("hold.spot"), second)]
@@ -646,7 +643,7 @@ fn companion_costs_no_second_move() -> Outcome {
     assert_eq!(report.row_moves, 2);
     for entity in [third, fourth] {
         assert!(world.has(entity, spot)? && world.has(entity, mark)?);
-        assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+        assert_eq!(reflected::<Mark>(&world, entity)?, Mark(MARK_AT_START));
     }
     assert_eq!(
         taken(&seen),
@@ -676,7 +673,7 @@ fn companion_costs_no_second_move() -> Outcome {
         &mut ReflectedValues(&[(Spot::DECL, &Spot(5)), (Anchor::DECL, &Anchor(5))]),
     )?;
     assert_eq!(moves_of(&moved, held_now), 1);
-    assert_eq!(read::<Mark>(&world, held_now)?, Mark(5));
+    assert_eq!(reflected::<Mark>(&world, held_now)?, Mark(5));
     assert_eq!(
         taken(&seen),
         vec![
@@ -691,8 +688,8 @@ fn companion_costs_no_second_move() -> Outcome {
         deferred.insert(given_later, Mark(9));
     })?;
     world.write_queued_now()?;
-    assert_eq!(read::<Mark>(&world, held_later)?, Mark(6));
-    assert_eq!(read::<Mark>(&world, given_later)?, Mark(9));
+    assert_eq!(reflected::<Mark>(&world, held_later)?, Mark(6));
+    assert_eq!(reflected::<Mark>(&world, given_later)?, Mark(9));
     assert_eq!(
         taken(&seen),
         vec![
@@ -717,8 +714,8 @@ fn a_change_of_group_now_is_one_move() -> Outcome {
     world.insert_now(entity, Band(2))?;
     assert_eq!(moves_of(&moved, entity), 1);
     assert_eq!(world.place(entity)?.archetype, archetype);
-    assert_eq!(read::<Band>(&world, entity)?, Band(2));
-    assert_eq!(read::<Plain>(&world, entity)?, Plain(1));
+    assert_eq!(reflected::<Band>(&world, entity)?, Band(2));
+    assert_eq!(reflected::<Plain>(&world, entity)?, Plain(1));
     // A change of group alone writes no record.
     assert_eq!(taken(&seen), vec![]);
     Ok(())
@@ -752,11 +749,11 @@ fn several_types_now_in_one_move() -> Outcome {
     for mover in [entity, other] {
         assert_eq!(times_in(&given, mover), 1);
     }
-    assert_eq!(read::<Plain>(&world, entity)?, Plain(7));
-    assert_eq!(read::<Anchor>(&world, entity)?, Anchor(3));
-    assert_eq!(read::<Spot>(&world, entity)?, Spot(8));
-    assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
-    assert_eq!(read::<Band>(&world, entity)?, Band(4));
+    assert_eq!(reflected::<Plain>(&world, entity)?, Plain(7));
+    assert_eq!(reflected::<Anchor>(&world, entity)?, Anchor(3));
+    assert_eq!(reflected::<Spot>(&world, entity)?, Spot(8));
+    assert_eq!(reflected::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+    assert_eq!(reflected::<Band>(&world, entity)?, Band(4));
     assert_eq!(
         taken(&seen),
         vec![
@@ -767,14 +764,14 @@ fn several_types_now_in_one_move() -> Outcome {
         ]
     );
     // The entity that took its row keeps its values.
-    assert_eq!(read::<Anchor>(&world, other)?, Anchor(2));
+    assert_eq!(reflected::<Anchor>(&world, other)?, Anchor(2));
     // Values only, replaced in place: no move, the records of what records its replacements.
     world.insert_all_now(
         entity,
         &mut ReflectedValues(&[(Plain::DECL, &Plain(9)), (Anchor::DECL, &Anchor(3))]),
     )?;
     assert_eq!(moves_of(&moved, entity), 0);
-    assert_eq!(read::<Plain>(&world, entity)?, Plain(9));
+    assert_eq!(reflected::<Plain>(&world, entity)?, Plain(9));
     assert_eq!(taken(&seen), vec![]);
     // A change of group alone, given with a value kept: one move, no record.
     world.insert_all_now(
@@ -782,7 +779,7 @@ fn several_types_now_in_one_move() -> Outcome {
         &mut ReflectedValues(&[(Band::DECL, &Band(5)), (Spot::DECL, &Spot(8))]),
     )?;
     assert_eq!(moves_of(&moved, entity), 1);
-    assert_eq!(read::<Band>(&world, entity)?, Band(5));
+    assert_eq!(reflected::<Band>(&world, entity)?, Band(5));
     assert_eq!(taken(&seen), vec![]);
     Ok(())
 }
@@ -803,8 +800,8 @@ fn several_types_keep_a_toggle_off() -> Outcome {
         world.set_enabled_now(entity, lamp, false)?;
         world.insert_all_now(entity, &mut ReflectedValues(values))?;
         assert!(!world.is_enabled(entity, lamp)?, "a lamp switched off");
-        assert_eq!(read::<Lamp>(&world, entity)?, Lamp(2));
-        assert_eq!(read::<Plain>(&world, entity)?, Plain(2));
+        assert_eq!(reflected::<Lamp>(&world, entity)?, Lamp(2));
+        assert_eq!(reflected::<Plain>(&world, entity)?, Plain(2));
     }
     let entity = world.create_now(&mut ReflectedValues(&[(Flag::DECL, &Flag(1))]))?;
     world.set_enabled_now(entity, flag, true)?;
@@ -813,7 +810,7 @@ fn several_types_keep_a_toggle_off() -> Outcome {
         &mut ReflectedValues(&[(Flag::DECL, &Flag(2)), (Plain::DECL, &Plain(2))]),
     )?;
     assert!(world.is_enabled(entity, flag)?, "a flag switched on");
-    assert_eq!(read::<Flag>(&world, entity)?, Flag(2));
+    assert_eq!(reflected::<Flag>(&world, entity)?, Flag(2));
     Ok(())
 }
 
@@ -842,7 +839,7 @@ fn a_change_of_group_keeps_switches_and_marks() -> Outcome {
     })?;
     world.write_queued_now()?;
     assert!(!world.is_enabled(by_writer, shelf)?, "by the writer");
-    assert_eq!(read::<Shelf>(&world, by_writer)?, Shelf(2));
+    assert_eq!(reflected::<Shelf>(&world, by_writer)?, Shelf(2));
     // At once, in a node: the other types of the row keep their switch and their marks; the
     // key itself, with a switch, keeps its switch.
     in_a_node(&mut world)?;
@@ -852,8 +849,8 @@ fn a_change_of_group_keeps_switches_and_marks() -> Outcome {
     assert!(!world.is_enabled(shelved, shelf)?, "the key itself");
     assert_eq!(changed(&world, lamp, WorldVersion(11))?, 0);
     assert_eq!(changed(&world, plain, WorldVersion(11))?, 0);
-    assert_eq!(read::<Band>(&world, grouped)?, Band(2));
-    assert_eq!(read::<Shelf>(&world, shelved)?, Shelf(2));
+    assert_eq!(reflected::<Band>(&world, grouped)?, Band(2));
+    assert_eq!(reflected::<Shelf>(&world, shelved)?, Shelf(2));
     Ok(())
 }
 
@@ -884,15 +881,15 @@ fn several_types_refused_change_nothing() -> Outcome {
     );
     assert_eq!(identity, Err(EcsError::WrongType));
     assert_eq!(world.place(entity)?, place);
-    assert_eq!(read::<Anchor>(&world, entity)?, Anchor(1));
+    assert_eq!(reflected::<Anchor>(&world, entity)?, Anchor(1));
     assert!(!has::<Plain>(&world, entity)?);
     assert!(!has::<KeyedAnchor>(&world, entity)?);
     assert_eq!(taken(&seen), vec![]);
     assert_eq!(moves_of(&moved, entity), 0);
     // A value staged and dropped is not given by the next insertion.
     world.insert_all_now(entity, &mut ReflectedValues(&[(Plain::DECL, &Plain(3))]))?;
-    assert_eq!(read::<Plain>(&world, entity)?, Plain(3));
-    assert_eq!(read::<Anchor>(&world, entity)?, Anchor(1));
+    assert_eq!(reflected::<Plain>(&world, entity)?, Plain(3));
+    assert_eq!(reflected::<Anchor>(&world, entity)?, Anchor(1));
     Ok(())
 }
 
@@ -1065,8 +1062,8 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
     drop(plain_store);
     drop(share);
     drop(binding);
-    assert_eq!(read::<Plain>(&world, entity)?, Plain(2));
-    assert_eq!(read::<Anchor>(&world, entity)?, Anchor(1));
+    assert_eq!(reflected::<Plain>(&world, entity)?, Plain(2));
+    assert_eq!(reflected::<Anchor>(&world, entity)?, Anchor(1));
     Ok(())
 }
 
@@ -1074,10 +1071,7 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
 /// 12.
 fn in_a_node(world: &mut World) -> Result<(), EcsError> {
     world.open_step(
-        VersionRange {
-            start: WorldVersion(10),
-            end: WorldVersion(14),
-        },
+        t3dd_ecs::test_support::step_versions(10, 4),
         crate::track::next(world),
     )?;
     world.enter_node(WorldVersion(12))
@@ -1182,8 +1176,9 @@ fn a_toggle_declared_off_is_off_at_birth() -> Outcome {
     Ok(())
 }
 
-/// A system compiled in the passes of a setting of the world (a count with bounds).
-#[t3dd_ecs::system(module = "hold", passes = "ecs.chunk.spare_per_column")]
+/// A system compiled in the passes of a setting of the world (a count with bounds, taken at a
+/// reload of the graph of the step).
+#[t3dd_ecs::system(module = "hold", passes = "ecs.spatial.depth_passes")]
 fn spread(_query: t3dd_ecs::Query<'_, &Plain>) {}
 
 /// A system without passes.
@@ -1203,8 +1198,11 @@ static EXCLUSIVE_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", true, 
 static MEMBER_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", false, Some("hold_team"));
 static KEY_REFUSED: t3dd_ecs::SystemDecl = by_hand("Hold Passes", false, None);
 static UNKNOWN_SETTING: t3dd_ecs::SystemDecl = by_hand("hold.no_such_setting", false, None);
-static FLOAT_SETTING: t3dd_ecs::SystemDecl =
-    by_hand("ecs.archetype.warn_tail_fraction", false, None);
+static FLOAT_SETTING: t3dd_ecs::SystemDecl = by_hand(
+    t3dd_ecs::settings::EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
+    false,
+    None,
+);
 
 #[test]
 fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
@@ -1212,7 +1210,10 @@ fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
     let types = world.types().clone();
     let setup = t3dd_ecs::SystemSetup::new(world.id(), &types, NodeRank(0));
     // Declared by the attribute: built, its setting said.
-    assert_eq!(SPREAD.passes, Some("ecs.chunk.spare_per_column"));
+    assert_eq!(
+        SPREAD.passes,
+        Some(t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME)
+    );
     assert_eq!(GATHER.passes, None);
     SPREAD.build_for(&setup)?;
     // Written by hand: what the attribute refuses when it compiles is refused when it is
@@ -1243,13 +1244,17 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
         t3dd_base::HostProfile::Development,
     );
     for set in t3dd_ecs::settings::EcsSettings::SETS {
-        builder.add_set(t3dd_base::ModuleName("ecs"), set)?;
+        builder.add_set(t3dd_ecs::MODULE_NAME, set)?;
     }
+    builder.add_set(
+        t3dd_ecs::MODULE_NAME,
+        t3dd_ecs::settings::EcsSpatialSettings::DECL,
+    )?;
     let index = builder.decl_index();
     // An integer with bounds: its key, for the compiler of the graph to read the count.
     let key = SPREAD.passes_setting(index)?.ok_or("a key")?;
     assert!(matches!(
-        index.lookup("ecs.chunk.spare_per_column"),
+        index.lookup(t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME),
         t3dd_settings::Lookup::Found { key: found, .. } if found == key
     ));
     // No passes: nothing to judge.
@@ -1298,9 +1303,9 @@ fn a_reference_written_by_key_records_replace() -> Outcome {
         .find(|(kind, _, _)| *kind == StructureKind::Create)
         .map(|&(_, _, entity)| entity)
         .ok_or("made")?;
-    assert_eq!(read::<Leash>(&world, leashed)?, Leash { to: made });
+    assert_eq!(reflected::<Leash>(&world, leashed)?, Leash { to: made });
     assert_eq!(
-        read::<KeyedLeash>(&world, leashed)?,
+        reflected::<KeyedLeash>(&world, leashed)?,
         KeyedLeash { to: made }
     );
     let replaced: Vec<Seen> = records
@@ -1334,7 +1339,7 @@ fn a_reference_left_by_key_is_refused() -> Outcome {
     })?;
     let report = world.write_queued_now()?;
     assert_eq!(report.refused, 1);
-    assert_eq!(read::<Tether>(&world, tethered)?, Tether::default());
+    assert_eq!(reflected::<Tether>(&world, tethered)?, Tether::default());
     assert!(
         taken(&seen)
             .iter()
@@ -1424,7 +1429,7 @@ fn a_batch_birth_gets_its_companion() -> Outcome {
     for &entity in &born {
         if world.has(entity, spot)? {
             with_spot += 1;
-            assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+            assert_eq!(reflected::<Mark>(&world, entity)?, Mark(MARK_AT_START));
             assert_eq!(world.place(entity)?.archetype, placed);
         } else {
             assert!(!has::<Mark>(&world, entity)?);
@@ -1485,10 +1490,17 @@ fn a_batch_counts_the_bytes_of_its_companions() -> Outcome {
 #[reflect(name = "hold.twin")]
 struct Twin(u32);
 
+/// The description of the twin, carrying the identity of the plain value: a description
+/// written by hand for that type, under another name.
+static TWIN_AS_PLAIN: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc {
+    identity: core::any::TypeId::of::<Plain>(),
+    ..*<Twin as t3dd_reflect::Reflected>::TYPE_DESC
+};
+
 /// The plain value declared a second time, under the stable name of the twin.
 static PLAIN_AGAIN: t3dd_ecs::ComponentDecl = {
     let mut decl = t3dd_ecs::ComponentDecl::of::<Plain>();
-    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &TWIN_AS_PLAIN;
     decl
 };
 
@@ -1515,6 +1527,116 @@ fn a_type_declared_twice_is_refused_at_the_freeze() -> Outcome {
     Ok(())
 }
 
+/// The plain value declared with the description of the twin, which carries the identity of
+/// the twin: a description of another type.
+static PLAIN_AS_TWIN: t3dd_ecs::ComponentDecl = {
+    let mut decl = t3dd_ecs::ComponentDecl::of::<Plain>();
+    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+static MISDESCRIBED: ComponentSet = ComponentSet {
+    module: "hold",
+    components: &[&PLAIN_AS_TWIN],
+};
+
+/// An opaque description that carries the identity of `u32`.
+static GAUGE_DESC: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::opaque(
+    core::any::TypeId::of::<u32>(),
+    "hold.gauge",
+    t3dd_reflect::ValueKind::Composite,
+    None,
+);
+
+/// A resource of `u64` given the description of `u32`.
+static GAUGE: t3dd_ecs::ResourceDecl = t3dd_ecs::ResourceDecl::opaque::<u64>(&GAUGE_DESC);
+
+static GAUGES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+    module: "hold",
+    resources: &[&GAUGE],
+    events: &[],
+};
+
+/// An event of the plain value given the description of the twin.
+static PLAIN_EVENT_AS_TWIN: t3dd_ecs::EventDecl = {
+    let mut decl = t3dd_ecs::EventDecl::of::<Plain>();
+    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+static MISDESCRIBED_EVENTS: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+    module: "hold",
+    resources: &[],
+    events: &[&PLAIN_EVENT_AS_TWIN],
+};
+
+/// The twin, declared with its own description.
+static TWIN: t3dd_ecs::ComponentDecl = t3dd_ecs::ComponentDecl::of::<Twin>();
+
+/// The twin, then the plain value given its description, in one module: the borrowed
+/// description shares the stable name of a declaration met before it.
+static TWIN_AND_MISDESCRIBED: ComponentSet = ComponentSet {
+    module: "hold",
+    components: &[&TWIN, &PLAIN_AS_TWIN],
+};
+
+#[test]
+fn a_description_of_another_type_is_refused_at_the_freeze() -> Outcome {
+    // A component: refused in every build, with its name and its module, never frozen to
+    // share the verdicts on references of the other type.
+    let refused = types_of(&[&MISDESCRIBED])
+        .err()
+        .ok_or("a component given the description of another type")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.twin",
+            module: "hold",
+        }
+    );
+    // A resource: the same refusal, by the same check.
+    let mut registry = t3dd_ecs::TypeRegistry::new();
+    registry.declare_resources(&GAUGES);
+    let refused = registry
+        .freeze()
+        .err()
+        .ok_or("a resource given the description of another type")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.gauge",
+            module: "hold",
+        }
+    );
+    // An event: the same refusal, by the same check.
+    let mut registry = t3dd_ecs::TypeRegistry::new();
+    registry.declare_resources(&MISDESCRIBED_EVENTS);
+    let refused = registry
+        .freeze()
+        .err()
+        .ok_or("an event given the description of another type")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.twin",
+            module: "hold",
+        }
+    );
+    // Beside the type whose description it borrows: the true refusal, never a stable name
+    // declared twice.
+    let refused = types_of(&[&TWIN_AND_MISDESCRIBED])
+        .err()
+        .ok_or("a component given the description of a type declared before it")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.twin",
+            module: "hold",
+        }
+    );
+    Ok(())
+}
+
 /// The spot declared by hand without its companion: a declaration the registry does not hold.
 static SPOT_BY_HAND: t3dd_ecs::ComponentDecl = t3dd_ecs::ComponentDecl::of_cloneable::<Spot>();
 
@@ -1524,11 +1646,11 @@ fn a_bundle_by_hand_is_born_by_the_registry() -> Outcome {
     // A creation at once that names the spot by its declaration written by hand: the
     // registry's declaration rules, and the mark comes with it.
     let made = world.create_now(&mut ReflectedValues(&[(&SPOT_BY_HAND, &Spot(1))]))?;
-    assert_eq!(read::<Mark>(&world, made)?, Mark(MARK_AT_START));
+    assert_eq!(reflected::<Mark>(&world, made)?, Mark(MARK_AT_START));
     // So does an insertion of several types.
     let plain = world.create_now(&mut ReflectedValues(&[(Plain::DECL, &Plain(1))]))?;
     world.insert_all_now(plain, &mut ReflectedValues(&[(&SPOT_BY_HAND, &Spot(2))]))?;
-    assert_eq!(read::<Mark>(&world, plain)?, Mark(MARK_AT_START));
+    assert_eq!(reflected::<Mark>(&world, plain)?, Mark(MARK_AT_START));
     // So does a creation by the writer.
     taken(&seen);
     world.begin_writes(writer, 1)?;
@@ -1539,7 +1661,7 @@ fn a_bundle_by_hand_is_born_by_the_registry() -> Outcome {
     let later = created(&seen);
     assert_eq!(later.len(), 1);
     for entity in later {
-        assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+        assert_eq!(reflected::<Mark>(&world, entity)?, Mark(MARK_AT_START));
     }
     Ok(())
 }

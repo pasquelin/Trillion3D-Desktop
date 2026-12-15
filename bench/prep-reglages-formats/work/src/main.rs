@@ -2,36 +2,44 @@
 //! bench). The bench's command builds it and runs it; launched alone:
 //!
 //! ```text
-//! prep-reglages-formats-work describe
-//! prep-reglages-formats-work loads <settings> <folder>
-//! prep-reglages-formats-work measure <settings> <output>
-//! prep-reglages-formats-work faults <output>
+//! prep-reglages-formats-work --describe
+//! prep-reglages-formats-work --part loads --params <settings> --folder <folder> --output <output>
+//! prep-reglages-formats-work --part measure --params <settings> --output <output>
+//! prep-reglages-formats-work --part faults --output <output>
 //! ```
 //!
-//! - `describe` prints what the build was compiled for (the `span` option of kdl, the `simd`
+//! The command line of every measured program (`bench_runner::TimedLaunch`): a word given twice
+//! or unknown is refused.
+//!
+//! - `--describe` prints what the build was compiled for (the `span` option of kdl, the `simd`
 //!   option of the parser of TOML, debug assertions, the extensions of the processor);
 //! - `loads` writes the user file (C3) in each format into `<folder>`, for the minimal programs
-//!   of F5 and F6;
-//! - `measure` times F1 to F4, with the checks of F3 and F4, and writes them as JSON;
-//! - `faults` writes the record of F7 as JSON.
+//!   of F5 and F6, and what it wrote as the result;
+//! - `measure` times F1 to F4, with the checks of F3 and F4;
+//! - `faults` writes the record of F7 as JSON, with what the build was compiled for.
 //!
-//! `<settings>` is a JSON object: `seed`, `order_seed`, `samples`, `warmup_samples`,
-//! `sample_ms`, `flat_sizes` (a list), `profiles`, `profile_keys`, `user_keys`, `edit_keys`.
+//! `loads` and `measure` write the result of every measured program
+//! (`bench_runner::TimedLaunch::answer`: `compiled`, `params`, `result`) into `<output>` (`-`: the
+//! standard output). `<settings>` is a JSON object: `seed`, `order_seed`, `samples`,
+//! `warmup_samples`, `sample_ms`, `flat_sizes` (a list), `profiles`, `profile_keys`,
+//! `user_keys`, `edit_keys`.
 
 mod data;
 mod edit;
 mod faults;
+mod fields;
 mod read;
 mod tally;
 mod timing;
+mod verdicts;
 mod write;
 
+use bench_runner::{OUTPUT_OPTION, PARAMS, PART_OPTION, ParamsReader, TimedLaunch};
 use data::{Format, Load, Written, edit_file, flat, profiles, user, write as write_text};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 use tally::{Sink, Tally};
 use timing::{Case, Protocol};
 
@@ -46,52 +54,28 @@ struct Settings {
     edit_keys: usize,
 }
 
-fn whole(settings: &Value, key: &str) -> Result<u64, String> {
-    settings[key]
-        .as_u64()
-        .ok_or_else(|| format!("settings: {key} is not a whole number"))
-}
-
-fn count(settings: &Value, key: &str) -> Result<usize, String> {
-    usize::try_from(whole(settings, key)?).map_err(|e| format!("settings: {key}: {e}"))
-}
-
-fn read_settings(text: &str) -> Result<Settings, String> {
-    let s: Value = serde_json::from_str(text).map_err(|e| format!("settings: {e}"))?;
-    let flat_sizes = s["flat_sizes"]
-        .as_array()
-        .ok_or("settings: flat_sizes is not a list")?
-        .iter()
-        .map(|n| n.as_u64().and_then(|n| usize::try_from(n).ok()))
-        .collect::<Option<Vec<usize>>>()
-        .ok_or("settings: flat_sizes holds something else than whole numbers")?;
+fn read_settings(s: &ParamsReader) -> Result<Settings, String> {
     Ok(Settings {
-        seed: whole(&s, "seed")?,
+        seed: s.whole(fields::SEED)?,
         protocol: Protocol {
-            samples: count(&s, "samples")?,
-            warmup_samples: count(&s, "warmup_samples")?,
-            sample: Duration::from_millis(whole(&s, "sample_ms")?),
-            order_seed: whole(&s, "order_seed")?,
+            samples: s.count(fields::SAMPLES)?,
+            warmup_samples: s.count(fields::WARMUP_SAMPLES)?,
+            sample: s.millis(fields::SAMPLE_MS)?,
+            order_seed: s.whole(fields::ORDER_SEED)?,
         },
-        flat_sizes,
-        profiles: count(&s, "profiles")?,
-        profile_keys: count(&s, "profile_keys")?,
-        user_keys: count(&s, "user_keys")?,
-        edit_keys: count(&s, "edit_keys")?,
+        flat_sizes: s.counts(fields::FLAT_SIZES)?,
+        profiles: s.count(fields::PROFILES)?,
+        profile_keys: s.count(fields::PROFILE_KEYS)?,
+        user_keys: s.count(fields::USER_KEYS)?,
+        edit_keys: s.count(fields::EDIT_KEYS)?,
     })
 }
 
 fn describe() -> Value {
-    json!({
-        "kdl_span": cfg!(feature = "kdl-span"),
-        "toml_parser_simd": cfg!(feature = "simd"),
-        "debug_assertions": cfg!(debug_assertions),
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-    })
+    let mut described = bench_runner::build_description();
+    described[fields::KDL_SPAN] = json!(cfg!(feature = "kdl-span"));
+    described[fields::TOML_PARSER_SIMD] = json!(cfg!(feature = "simd"));
+    described
 }
 
 /// The first lines of a text, to show its layout in the result.
@@ -118,11 +102,11 @@ fn reading<'a>(
     Case::new(
         format!("{part}/{}/{name}", load.name),
         json!({
-            "part": part,
-            "load": load.name,
-            "values": expected.values,
-            "bytes": text.len(),
-            "candidate": name,
+            fields::PART: part,
+            fields::LOAD: load.name,
+            fields::VALUES: expected.values,
+            fields::BYTES: text.len(),
+            fields::CANDIDATE: name,
             "positions": positions,
         }),
         move || {
@@ -158,7 +142,7 @@ fn load_sizes(load: &Load, texts: &[(Format, Written)]) -> Value {
         .iter()
         .map(|(f, w)| (f.name().to_owned(), json!(w.text.len())))
         .collect();
-    json!({ "name": load.name, "values": load.values(), "bytes": bytes })
+    json!({ fields::NAME: load.name, fields::VALUES: load.values(), fields::BYTES: bytes })
 }
 
 fn measure(s: &Settings) -> Result<Value, String> {
@@ -196,7 +180,12 @@ fn measure(s: &Settings) -> Result<Value, String> {
     for (load, its_texts) in flats.iter().zip(&flat_texts) {
         for &(name, reader, positions, format) in &readers {
             let written = text_of(its_texts, format)?;
-            cases.push(reading("F1", load, written, (name, reader, positions)));
+            cases.push(reading(
+                fields::F1,
+                load,
+                written,
+                (name, reader, positions),
+            ));
         }
     }
     for &(name, reader, positions, format) in &readers {
@@ -226,8 +215,8 @@ fn measure(s: &Settings) -> Result<Value, String> {
         }
         let expected_len = text.len();
         writers_seen.push(json!({
-            "candidate": name,
-            "bytes": expected_len,
+            fields::CANDIDATE: name,
+            fields::BYTES: expected_len,
             "lines": text.lines().count(),
             "head": head(&text),
         }));
@@ -235,11 +224,11 @@ fn measure(s: &Settings) -> Result<Value, String> {
         cases.push(Case::new(
             format!("F3/{}/{name}", load.name),
             json!({
-                "part": "F3",
-                "load": load.name,
-                "values": load.values(),
-                "bytes": expected_len,
-                "candidate": name,
+                fields::PART: fields::F3,
+                fields::LOAD: load.name,
+                fields::VALUES: load.values(),
+                fields::BYTES: expected_len,
+                fields::CANDIDATE: name,
             }),
             move || {
                 let text = writer(black_box(load))?;
@@ -266,11 +255,11 @@ fn measure(s: &Settings) -> Result<Value, String> {
 
     let samples = timing::measure(cases, s.protocol)?;
     Ok(json!({
-        "build": describe(),
-        "loads": sizes,
+        fields::BUILD: describe(),
+        fields::LOADS: sizes,
         "written": writers_seen,
-        "edit_checks": edit_checks,
-        "cases": samples,
+        fields::EDIT_CHECKS: edit_checks,
+        fields::CASES: samples,
     }))
 }
 
@@ -297,13 +286,13 @@ fn edits<'a>(
     Ok(vec![
         edit_case(
             load,
-            ("toml_edit", "parse-change-write", toml.len()),
+            (fields::TOML_EDIT, "parse-change-write", toml.len()),
             lengths_toml,
             move |side| Ok(edit::toml_edit_from_text(black_box(toml), key, &values[side])?.len()),
         ),
         edit_case(
             load,
-            ("toml_edit", "change-write", toml.len()),
+            (fields::TOML_EDIT, "change-write", toml.len()),
             lengths_toml,
             move |side| {
                 edit::toml_edit_set(black_box(&mut kept_toml), key, &values[side])?;
@@ -341,12 +330,12 @@ fn edit_case<'a>(
     Case::new(
         format!("F4/{}/{candidate}/{form}", load.name),
         json!({
-            "part": "F4",
-            "load": load.name,
-            "values": load.values(),
-            "bytes": bytes,
-            "candidate": candidate,
-            "form": form,
+            fields::PART: "F4",
+            fields::LOAD: load.name,
+            fields::VALUES: load.values(),
+            fields::BYTES: bytes,
+            fields::CANDIDATE: candidate,
+            fields::FORM: form,
         }),
         move || {
             side ^= 1;
@@ -370,43 +359,50 @@ fn loads(s: &Settings, folder: &Path) -> Result<Value, String> {
     for format in Format::ALL {
         let path = folder.join(format!("{}.{}", load.name, format.name()));
         let text = write_text(&load, format).text;
-        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(&path, &text).map_err(bench_runner::io_failed_on(&path))?;
         files.insert(format.name().to_owned(), json!(text.len()));
     }
-    Ok(json!({ "load": load.name, "values": load.values(), "bytes": files }))
+    Ok(json!({ fields::LOAD: load.name, fields::VALUES: load.values(), fields::BYTES: files }))
 }
 
-fn run(args: &[String]) -> Result<(), String> {
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    match words.as_slice() {
-        ["describe"] => {
-            println!("{}", describe());
-            Ok(())
-        }
-        ["loads", settings, folder] => {
-            println!("{}", loads(&read_settings(settings)?, Path::new(folder))?);
-            Ok(())
-        }
-        ["measure", settings, output] => bench_runner::write_json(Path::new(output), &measure(&read_settings(settings)?)?),
-        ["faults", output] => bench_runner::write_json(Path::new(output), &json!({ "build": describe(), "faults": faults::record() })),
-        _ => Err("usage: describe | loads <settings> <folder> | measure <settings> <output> | faults <output>".into()),
+fn run() -> Result<(), String> {
+    let launch = TimedLaunch::read(&[PART_OPTION, PARAMS, fields::FOLDER_OPTION, OUTPUT_OPTION])?;
+    let part = if launch.describes() {
+        ""
+    } else {
+        launch.text(PART_OPTION)?
+    };
+    if part == fields::FAULTS {
+        return launch.write(
+            OUTPUT_OPTION,
+            &json!({ fields::BUILD: describe(), fields::FAULTS: faults::record() }),
+        );
     }
+    launch.answer(&describe, Some(OUTPUT_OPTION), &|reader| {
+        let settings = read_settings(reader)?;
+        match part {
+            fields::LOADS => loads(&settings, Path::new(launch.text(fields::FOLDER_OPTION)?)),
+            fields::MEASURE => measure(&settings),
+            other => Err(format!(
+                "{PART_OPTION}: {}",
+                bench_runner::unknown_among(
+                    fields::PART,
+                    other,
+                    &[fields::LOADS, fields::MEASURE, fields::FAULTS].join(", ")
+                )
+            )),
+        }
+    })
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-reglages-formats-work: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn settings() -> Settings {
         Settings {
@@ -439,8 +435,12 @@ mod tests {
     fn settings_are_read_or_refused() {
         let text = r#"{"seed":1,"order_seed":2,"samples":3,"warmup_samples":0,"sample_ms":1,
             "flat_sizes":[10,20],"profiles":2,"profile_keys":3,"user_keys":4,"edit_keys":5}"#;
-        assert!(read_settings(text).is_ok());
-        assert!(read_settings(&text.replace("[10,20]", "[10,-2]")).is_err());
-        assert!(read_settings(&text.replace("\"samples\":3,", "")).is_err());
+        let read = |text: &str| {
+            let params: Value = serde_json::from_str(text).unwrap_or_default();
+            read_settings(&ParamsReader::new(&params)).is_ok()
+        };
+        assert!(read(text));
+        assert!(!read(&text.replace("[10,20]", "[10,-2]")));
+        assert!(!read(&text.replace("\"samples\":3,", "")));
     }
 }

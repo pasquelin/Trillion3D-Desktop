@@ -63,7 +63,7 @@ mod reader;
 mod reflect;
 #[cfg(feature = "serde")]
 mod serde_adapters;
-pub mod shape;
+mod shape;
 mod text_form;
 mod texts;
 mod unit;
@@ -71,7 +71,9 @@ mod visit;
 
 pub use t3dd_base::FieldPath;
 
-pub use bounds::{Admitted, check_bounds, check_bounds_keeping_infinities};
+pub use bounds::{
+    Admitted, check_bounds, check_bounds_keeping_infinities, check_fields_bounds, holds_bounds,
+};
 pub use catalog::{CATALOG_FORMAT, CatalogFingerprint, catalog_fingerprint, export_catalog};
 pub use cell::{CELL_COORDS_TEXT_BYTES, CellCoords};
 pub use desc::{

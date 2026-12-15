@@ -1,0 +1,473 @@
+//! The encoding shapes (README.md of the bench, « Ce que le banc mesure »): a device of Metal, a
+//! scheduler of the machine read on it, and the graph of an image — the node that encodes by
+//! blocks (`NativeEncodeTask`), then the node that submits (`SubmitTask`) — run from the thread of
+//! the program, image after image, each submitted and waited for, a service point played between
+//! two images as a game's module plays one.
+//!
+//! Every band of an image is a pass of copies of N commands, recorded for that image:
+//!
+//! - `buffer`: N copies of `copy_bytes` from a source buffer into the band's own range of a
+//!   destination buffer (`PassRecorder::copy_buffer`);
+//! - `rows`: N copies of one row of `row_texels` texels from a source buffer into the band's own
+//!   rows of a texture (`PassRecorder::copy_texture`, `TextureCopy::BufferToTexture`).
+//!
+//! Each command names two resources, which the realization finds by its tables when it encodes
+//! the pass (docs/design/gpu.md amendment 34, line 1). The two nodes are the crate's own, wrapped
+//! and timed as every measured program of `t3dd_gpu` wraps them (`bench/timed-gpu`); this shape
+//! reads the calls of the parts of the node that encodes alone (`FrameTask::run`, the encoding of
+//! the bands into the native batch), an instant before and one after, nothing between them but
+//! the crate's call: neither the plan, nor the recording of the bands, nor the submission, nor the
+//! wait for the value.
+//!
+//! A lot is R images; its value is the time of their parts, summed, divided by R: ns per image;
+//! the result gives it per command beside. A lot whose image did not run as asked (a plan or a
+//! submission that did not run once, a plan of another count of blocks than the parts asked, a
+//! claim refused for want of a free case, a value not submitted or not reached) is refused, and
+//! the shape stops on it. After the last lot, the destination is read back: every copy must have
+//! arrived, the source's word at every place written; otherwise commands were skipped at their
+//! encoding, and the launch stops, measuring nothing.
+
+use crate::fields;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use t3dd_gpu::{
+    BufferCopy, BufferId, BufferRange, BufferRef, BufferTexels, CommandTape, DeviceOptions,
+    GpuDevice, ImageTape, ImageTapes, Layout, ReadSource, SyncCut, TextureCopy, TextureFormat,
+    TextureId, TextureRegion,
+};
+use t3dd_topology::CpuTopology;
+use timed_gpu::{
+    Bands, GraphNames, ImageGraph, LotSums, Reading, Refused, options_for, play_lots, push,
+};
+
+use crate::device::{self, Maker};
+use crate::setup::{Setup, Shape};
+
+/// The names of the graph of an image.
+const NAMES: GraphNames = timed_gpu::graph_names!("bench.gpu_copies");
+/// Fixed (format): the format of the texture of the rows, four bytes a texel.
+const ROWS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+/// Fixed (format): the word the source holds, its four bytes alike, since Metal fills by a byte
+/// (a word whose bytes differ is a path blocked there): a copy that did not arrive leaves the
+/// cleared word, or what the card held.
+const SOURCE_WORD: u32 = 0xA5A5_A5A5;
+/// Fixed (format): the word the destination buffer is cleared to before the first image.
+const CLEARED_WORD: u32 = 0;
+/// Fixed (structure): the one row a buffer destination is read as.
+const ONE: u64 = 1;
+/// Fixed (structure): the one case of the ring of the check.
+const ONE_CASE: u32 = 1;
+
+/// The objects of a shape: the source, the destination, and the place and the step of each copy.
+#[derive(Clone, Copy)]
+struct Objects {
+    source: BufferId,
+    /// The destination: a buffer for `buffer`, a texture for `rows`.
+    destination: Destination,
+    /// The bytes a copy reads from the source, and the step between two places of the source.
+    copy: u64,
+    step: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Destination {
+    Buffer(BufferId),
+    Rows(TextureId),
+}
+
+/// The bytes `a` × `b` of an object of a shape, or why they are past 64 bits.
+fn product(a: u64, b: u64) -> Result<u64, String> {
+    a.checked_mul(b)
+        .ok_or_else(|| format!("{a} × {b} bytes, past 64 bits"))
+}
+
+/// The least common multiple of two steps, each one at least.
+fn least_common_multiple(a: u64, b: u64) -> u64 {
+    let (a, b) = (a.max(1), b.max(1));
+    let (mut x, mut y) = (a, b);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    a / x * b
+}
+
+/// The step between two rows of the source of `rows` and the step of the rows of its reading
+/// back: a row of `row_texels` texels, raised to the steps the device asks of the start and the
+/// step of the rows of a copy into a texture, and to those of a reading of a texture into a case
+/// of a ring (the step of the slices of its upload ring and that of the rows of a copy).
+fn row_steps(device: &GpuDevice, row_texels: u32) -> (u64, u64) {
+    let limits = &device.capabilities().profile().limits;
+    let row = u64::from(row_texels) * ROWS_FORMAT.texel_bytes();
+    let pitch = u64::from(limits.copy_row_pitch_align_bytes);
+    let source = least_common_multiple(pitch, u64::from(limits.buffer_to_texture_align_bytes));
+    let read = least_common_multiple(pitch, u64::from(limits.upload_align_bytes));
+    (row.next_multiple_of(source), row.next_multiple_of(read))
+}
+
+/// The tape of the band `band` of `shape`: one pass of copies on the main queue, N commands, each
+/// into the band's own places.
+fn band_tape(
+    device: &GpuDevice,
+    objects: &Objects,
+    setup: &Setup,
+    band: u32,
+) -> Result<CommandTape, String> {
+    let mut pass = timed_gpu::band_pass(device, band)?;
+    let first = u64::from(band) * u64::from(setup.copies);
+    // The step of the rows, read by a copy into a texture alone.
+    let row_bytes = u32::try_from(objects.step).ok();
+    for copy in 0..setup.copies {
+        let from = BufferRange {
+            buffer: BufferRef::Buffer(objects.source),
+            offset: u64::from(copy) * objects.step,
+            bytes: objects.copy,
+        };
+        let place = first + u64::from(copy);
+        match objects.destination {
+            Destination::Buffer(to) => pass.copy_buffer(&BufferCopy {
+                from,
+                to,
+                to_offset: place * objects.copy,
+            }),
+            Destination::Rows(texture) => pass.copy_texture(&TextureCopy::BufferToTexture {
+                from: BufferTexels {
+                    range: from,
+                    row_bytes: row_bytes.ok_or("a row past 32 bits")?,
+                },
+                to: TextureRegion {
+                    texture,
+                    mip: 0,
+                    layer: 0,
+                    x: 0,
+                    y: u32::try_from(place).map_err(|_| "a row past 32 bits".to_owned())?,
+                },
+                extent: [setup.row_texels, 1],
+            }),
+        }
+    }
+    pass.finish().map_err(|e| format!("a tape: {e}"))
+}
+
+/// The bands of an encoding shape, recorded for each image and dropped after it.
+struct CopyBands<'s> {
+    device: Arc<GpuDevice>,
+    objects: Objects,
+    setup: &'s Setup,
+}
+
+impl Bands for CopyBands<'_> {
+    fn lend(&mut self, tapes: &mut ImageTapes) -> Result<(), String> {
+        for band in 0..self.setup.bands {
+            let tape = band_tape(&self.device, &self.objects, self.setup, band)?;
+            push(tapes, ImageTape::Recorded(tape))?;
+        }
+        Ok(())
+    }
+
+    fn take_back(&mut self, tape: ImageTape) {
+        drop(tape);
+    }
+}
+
+/// What a shape holds while it plays: the graph of its images and its bands.
+struct Stage<'s> {
+    graph: ImageGraph,
+    bands: CopyBands<'s>,
+}
+
+impl Stage<'_> {
+    /// One image (`ImageGraph::image`), then a service point, as a game's module plays one
+    /// between two images; not timed.
+    fn image(&mut self) -> Result<Result<Reading, String>, String> {
+        let read = self.graph.image(&mut self.bands)?;
+        if read.is_ok() {
+            device::serve(&self.bands.device)?;
+        }
+        Ok(read)
+    }
+}
+
+/// The lots of a shape: their values, and the lot refused, when one was; what it sums of the
+/// images of a lot (`LotSums`), the lots themselves played by `timed_gpu::play_lots`.
+#[derive(Default)]
+struct Lots {
+    /// The values of the lots kept, in ns per image.
+    values: Vec<f64>,
+    /// The most calls of the parts in one image of a lot kept: the readings a value sums.
+    most_part_calls: u64,
+    refused: Option<Refused>,
+    /// The sums of the current lot: the parts, in ns, and the most calls of the parts in one of
+    /// its images.
+    current: (u64, u64),
+}
+
+impl LotSums for Lots {
+    fn add(&mut self, reading: &Reading) {
+        let (parts, calls) = &mut self.current;
+        *parts = parts.saturating_add(reading.parts_ns);
+        *calls = (*calls).max(reading.part_calls);
+    }
+
+    fn end_lot(&mut self, images: u64, kept: bool) {
+        let (parts, calls) = core::mem::take(&mut self.current);
+        if kept {
+            self.values.push(parts as f64 / images as f64);
+            self.most_part_calls = self.most_part_calls.max(calls);
+        }
+    }
+}
+
+/// Plays the lots of `setup` on `stage` (`timed_gpu::play_lots`). The blocks expected of every
+/// plan are the parts asked: the parts divide the bands.
+fn lots(stage: &mut Stage<'_>, setup: &Setup) -> Result<Lots, String> {
+    let mut out = Lots::default();
+    out.refused = play_lots(&mut || stage.image(), &setup.counts, &mut out)?;
+    Ok(out)
+}
+
+/// The objects of `shape` on `device`, the source filled with [`SOURCE_WORD`], a destination
+/// buffer cleared, the texture of the rows changed to the layout of a copy's destination; and the
+/// read of the destination the check asks, with its bytes.
+fn make(
+    device: &GpuDevice,
+    shape: Shape,
+    setup: &Setup,
+) -> Result<(Objects, ReadSource, u64), String> {
+    let maker = Maker::new(device)?;
+    let places = setup.commands_per_image();
+    let limit = device::millis(setup.wait_limit_ms);
+    let (objects, read, read_bytes) = match shape {
+        Shape::Buffer => {
+            let copy = setup.copy_bytes;
+            if !copy.is_multiple_of(bench_runner::WORD_BYTES) {
+                return Err(format!("a copy of {copy} bytes holds part of a word"));
+            }
+            let source = maker.buffer(product(copy, u64::from(setup.copies))?)?;
+            let bytes = product(copy, places)?;
+            let to = maker.buffer(bytes)?;
+            let read = ReadSource::Buffer(BufferRange {
+                buffer: BufferRef::Buffer(to),
+                offset: 0,
+                bytes,
+            });
+            let objects = Objects {
+                source,
+                destination: Destination::Buffer(to),
+                copy,
+                step: copy,
+            };
+            (objects, read, bytes)
+        }
+        Shape::Rows => {
+            let (step, read_step) = row_steps(device, setup.row_texels);
+            let source = maker.buffer(product(step, u64::from(setup.copies))?)?;
+            let height = u32::try_from(places).map_err(|_| "rows past 32 bits".to_owned())?;
+            let texture = maker.texture([setup.row_texels, height], ROWS_FORMAT)?;
+            let read = ReadSource::Texture {
+                from: TextureRegion::corner(texture),
+                extent: [setup.row_texels, height],
+                format: ROWS_FORMAT,
+            };
+            let objects = Objects {
+                source,
+                destination: Destination::Rows(texture),
+                copy: step,
+                step,
+            };
+            (objects, read, product(read_step, places)?)
+        }
+        Shape::Surface => return Err("the surface is no encoding shape".to_owned()),
+    };
+    device::serve(device)?;
+    let source_bytes = product(objects.step, u64::from(setup.copies))?;
+    device::run_outside(device, limit, |pass| {
+        pass.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(objects.source),
+                offset: 0,
+                bytes: source_bytes,
+            },
+            SOURCE_WORD,
+        );
+        match objects.destination {
+            Destination::Buffer(to) => pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(to),
+                    offset: 0,
+                    bytes: read_bytes,
+                },
+                CLEARED_WORD,
+            ),
+            Destination::Rows(texture) => pass.cuts(&[SyncCut::Layout {
+                texture,
+                range: device::FIRST_LEVEL,
+                from: Layout::Undefined,
+                to: Layout::CopyDestination,
+            }]),
+        }
+        Ok(())
+    })?;
+    Ok((objects, read, read_bytes))
+}
+
+/// Whether every place the copies wrote holds the source's word: each of the `rows` rows of
+/// `row` bytes, `row_bytes` apart in `bytes`.
+fn arrived(bytes: &[u8], row_bytes: u64, rows: u64, row: u64) -> bool {
+    let word = SOURCE_WORD.to_le_bytes();
+    (0..rows).all(|r| {
+        let start = usize::try_from(r * row_bytes).unwrap_or(usize::MAX);
+        let end = start.saturating_add(usize::try_from(row).unwrap_or(usize::MAX));
+        bytes
+            .get(start..end)
+            .is_some_and(|place| place.chunks(word.len()).all(|w| w == word))
+    })
+}
+
+/// Reads the destination back after the last lot: every copy must have arrived.
+fn check(
+    device: &GpuDevice,
+    objects: &Objects,
+    read: ReadSource,
+    setup: &Setup,
+    ring_bytes: u64,
+) -> Result<(), String> {
+    let limit = device::millis(setup.wait_limit_ms);
+    let ring = device
+        .create_readback_ring(ONE_CASE, ring_bytes)
+        .map_err(|e| format!("the ring of the check: {e}"))?;
+    device::ready(device, &ring, limit)?;
+    if let Destination::Rows(texture) = objects.destination {
+        device::run_outside(device, limit, |pass| {
+            pass.cuts(&[SyncCut::Layout {
+                texture,
+                range: device::FIRST_LEVEL,
+                from: Layout::CopyDestination,
+                to: Layout::CopySource,
+            }]);
+            Ok(())
+        })?;
+    }
+    let (rows, row) = match objects.destination {
+        Destination::Buffer(_) => (ONE, product(objects.copy, setup.commands_per_image())?),
+        Destination::Rows(_) => (
+            setup.commands_per_image(),
+            u64::from(setup.row_texels) * ROWS_FORMAT.texel_bytes(),
+        ),
+    };
+    let (bytes, row_bytes) = device::read_back(device, &ring, read, limit)?;
+    if arrived(&bytes, row_bytes, rows, row) {
+        Ok(())
+    } else {
+        Err(
+            "a copy did not arrive: commands were skipped at their encoding, so the time read is \
+             not that of the copies asked; nothing is measured"
+                .to_owned(),
+        )
+    }
+}
+
+/// Plays the encoding shape `shape` with `setup` on `topology`: its path, as the command reads it.
+pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value, String> {
+    let options: DeviceOptions = options_for(setup.parts)?;
+    if setup.bands > options.tapes.tape.tapes_per_image {
+        return Err(format!(
+            "{} bands, past the {} tapes of an image (gpu.tape.tapes_per_image)",
+            setup.bands, options.tapes.tape.tapes_per_image
+        ));
+    }
+    let device = device::open(&options)?;
+    let (objects, read, read_bytes) = make(&device, shape, setup)?;
+    let graph = ImageGraph::start(
+        &device,
+        (setup.parts, topology),
+        &NAMES,
+        device::millis(setup.wait_limit_ms),
+        shape.name(),
+    )?;
+    let scheduler_config = graph.config_text();
+    let mut stage = Stage {
+        graph,
+        bands: CopyBands {
+            device: Arc::clone(&device),
+            objects,
+            setup,
+        },
+    };
+    let played = lots(&mut stage, setup);
+    // Dropped in order: the thread attached and the graph, the scheduler (the graph's own order);
+    // the device after the check.
+    drop(stage);
+    let played = played?;
+    if played.refused.is_none() {
+        check(&device, &objects, read, setup, read_bytes)?;
+    }
+    let defaults = DeviceOptions::default();
+    let table = json!({
+        fields::BANDS: setup.bands,
+        "copies_per_band": setup.copies,
+        "parts_asked": setup.parts,
+        "images_per_lot": setup.counts.images,
+        "bytes_per_copy": match objects.destination {
+            Destination::Buffer(_) => objects.copy,
+            Destination::Rows(_) => u64::from(setup.row_texels) * ROWS_FORMAT.texel_bytes(),
+        },
+        "source_step_bytes": objects.step,
+        fields::ROW_TEXELS: if shape == Shape::Rows { json!(setup.row_texels) } else { Value::Null },
+        "image_cases_default": defaults.tapes.pools.image_cases,
+        "image_cases_opened": options.tapes.pools.image_cases,
+        "max_per_queue_default": defaults.tapes.pools.max_per_queue,
+        "max_per_queue_opened": options.tapes.pools.max_per_queue,
+        "tapes_per_image": options.tapes.tape.tapes_per_image,
+        "adapter": format!("{:?}", device.identity()),
+        "copies_checked": played.refused.is_none(),
+        "scheduler_config": scheduler_config,
+    });
+    drop(device);
+    let refused = Refused::written(played.refused.as_ref());
+    let readings = if played.values.is_empty() {
+        Value::Null
+    } else {
+        json!(played.most_part_calls)
+    };
+    Ok(json!({
+        fields::PATH: shape.path(),
+        fields::UNITS_PER_LOT: setup.counts.images,
+        "values": played.values,
+        fields::READINGS_PER_UNIT: readings,
+        fields::COMMANDS_PER_UNIT: setup.commands_per_image(),
+        fields::REFUSED: refused,
+        fields::TABLE: table,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_steps_meet_at_their_least_common_multiple() {
+        assert_eq!(least_common_multiple(4, 6), 12);
+        assert_eq!(least_common_multiple(256, 64), 256);
+        assert_eq!(least_common_multiple(0, 16), 16);
+    }
+
+    /// Every row must hold the source's word on its written bytes; the bytes past a row, up to
+    /// its step, are not read.
+    #[test]
+    fn a_copy_that_did_not_arrive_is_seen() {
+        let word = SOURCE_WORD.to_le_bytes();
+        let (rows, row, step) = (3_u64, 8_u64, 16_u64);
+        let mut bytes = vec![0_u8; usize::try_from(rows * step).unwrap_or(0)];
+        for r in 0..rows {
+            for w in 0..row / bench_runner::WORD_BYTES {
+                let at = usize::try_from(r * step + w * bench_runner::WORD_BYTES).unwrap_or(0);
+                bytes[at..at + word.len()].copy_from_slice(&word);
+            }
+        }
+        assert!(arrived(&bytes, step, rows, row));
+        bytes[usize::try_from(step).unwrap_or(0)] ^= 1;
+        assert!(!arrived(&bytes, step, rows, row));
+        assert!(!arrived(&bytes[..4], step, rows, row));
+    }
+}

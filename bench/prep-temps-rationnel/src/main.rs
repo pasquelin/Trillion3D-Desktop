@@ -5,7 +5,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
@@ -18,6 +18,9 @@
 //! reading the conditions of the machine after each; then it reads the figures against the
 //! demand's rule (`rules.rs`). Nothing is written but the result.
 
+// The checks of the measured program the rules read, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 mod rules;
 mod settings;
 // The placement of the groups of T1, one source with the timed program: a setting that would
@@ -25,42 +28,32 @@ mod settings;
 #[path = "../timed/src/span.rs"]
 mod span;
 
-use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput, output_of};
+use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput};
 use serde_json::{Map, Value, json};
 use settings::Settings;
 use std::path::Path;
-use std::process::{Command, ExitCode};
-
-/// The folder of the timed program, relative to the root, and the build folder.
-const TIMED: &str = "bench/prep-temps-rationnel/timed";
-const BUILD_FOLDER: &str = "target/bench/prep-temps-rationnel-timed";
+use std::process::ExitCode;
 
 /// The timed program, its folders and the packages its result records.
-const TIMED_BUILD: TimedProgram<'static> = TimedProgram {
-    bench: "prep-temps-rationnel",
-    folder: TIMED,
-    build_folder: BUILD_FOLDER,
-    recorded_packages: &RECORDED_PACKAGES,
-    program: TIMED_PROGRAM,
-};
+const TIMED_BUILD: TimedProgram<'static> =
+    bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
 /// The timed program, as `ps` names it.
-const TIMED_PROGRAM: &str = "prep-temps-rationnel-timed";
-/// Where the CPU level of the build is read, written in the result with it.
-const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
-
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
+const TIMED_PROGRAM: &str = TIMED_BUILD.program;
 
 /// The packages whose version and licence the result writes.
 const RECORDED_PACKAGES: [&str; 2] = ["serde_json", "serde_core"];
 
 /// The parts of the demand and the part of the timed program that runs each.
-const PART_PROGRAMS: [(&str, &str); 3] = [("T1", "cost"), ("T2", "drift"), ("T3", "timecode")];
+const PART_PROGRAMS: [(&str, &str); 3] = [
+    ("T1", fields::COST),
+    ("T2", fields::DRIFT),
+    ("T3", fields::TIMECODE),
+];
 
 /// The result file: `bench/resultats/P1/prep-temps-rationnel.json` with every part; otherwise
 /// named after the parts run and the coverage settings that differ from their defaults
 /// (`settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-temps-rationnel.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 #[derive(Default)]
 struct PrepTime {
@@ -78,34 +71,31 @@ fn main() -> ExitCode {
 fn designed_not_measured_here(arch: &str, os: &str) -> Vec<Value> {
     let mut blocked = Vec::new();
     if arch != "x86_64" {
-        blocked.push(json!({
-            "machine": "x86-64",
-            "status": "blocked here",
-            "why": "not this machine's architecture; the same bench, run on an x86-64 machine, \
+        blocked.push(bench_runner::machine_blocked_here(
+            "x86-64",
+            "not this machine's architecture; the same bench, run on an x86-64 machine, \
                     measures it (its 128-bit division also goes through a function of the \
                     compiler's library, of another cost)",
-        }));
+        ));
     }
     if !matches!(os, "android" | "ios") {
-        blocked.push(json!({
-            "machine": "the slower cores of a phone (Android, iOS)",
-            "status": "blocked here",
-            "why": "no phone here; the timed program, built for the phone and run on it, \
+        blocked.push(bench_runner::machine_blocked_here(
+            "the slower cores of a phone (Android, iOS)",
+            "no phone here; the timed program, built for the phone and run on it, \
                     measures it",
-        }));
+        ));
     }
-    blocked.push(json!({
-        "machine": "wasm32, the web export (P8b)",
-        "status": "blocked here",
-        "why": "this bench builds no web target and has no runner for one; the cost there is \
+    blocked.push(bench_runner::machine_blocked_here(
+        "wasm32, the web export (P8b)",
+        "this bench builds no web target and has no runner for one; the cost there is \
                 measured with the web export, P8b",
-    }));
+    ));
     blocked
 }
 
 impl PrepTime {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings)
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
     }
 }
 
@@ -113,54 +103,30 @@ impl PrepTime {
 /// conditions of the machine read after it.
 fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop> {
     let Some((_, timed_part)) = PART_PROGRAMS.iter().find(|(p, _)| *p == part) else {
-        return Err(Stop::Failed(format!("unknown part '{part}'")));
+        return Err(Stop::Failed(bench_runner::unknown(fields::PART, part)));
     };
-    eprintln!("prep-temps-rationnel: part {part}");
-    let printed = output_of(
-        TIMED_PROGRAM,
-        Command::new(TIMED_BUILD.program_path(&context.root)).args([
-            "--part",
-            timed_part,
-            "--params",
-            &params.to_string(),
-        ]),
-    )
-    .map_err(Stop::Failed)?;
-    let read = bench_runner::json_of(&format!("part {part}"), &printed)?;
+    bench_runner::say!("part {part}");
+    let read = bench_runner::printed_json(
+        &format!("{TIMED_PROGRAM} part {part}"),
+        &mut TIMED_BUILD.part_command(&context.root, timed_part, params),
+    )?;
     Ok(json!({
-        "part": part,
+        fields::PART: part,
         "result": read["result"],
         "conditions_after": context.machine.conditions(),
     }))
 }
 
 impl Bench for PrepTime {
-    fn name(&self) -> &'static str {
-        "prep-temps-rationnel"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --"
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED_PROGRAM],
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.built.environment = bench_runner::rust_build_environment_or_stop()?;
         OUTPUT.name(&settings::variant_parts(&s.parts, &s.coverage));
-        let mut written = s.written();
-        written["build_environment"] = json!(self.built.environment);
+        let written = TimedBuild::with_build_environment(s.written())?;
         self.settings = Some(s);
         Ok(written)
     }
@@ -182,20 +148,11 @@ impl Bench for PrepTime {
         }
         let result_of = |part: &str| ran.get(part).map(|r| &r["result"]);
         let rules = rules::read(result_of("t1"), result_of("t2"), result_of("t3"));
-        let cpu = self
-            .built
-            .cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
-        Ok(json!({
-            "toolchain": self.built.toolchain,
-            "resolved_versions": self.built.versions,
-            "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": TIMED_BUILD.replay(cpu),
-            "compiled": self.built.compiled,
+        let cpu = self.built.cpu_level()?;
+        self.built.result_with(json!({
             "noise_rule": rules::noise_rule(),
             "rules": rules,
-            "designed_not_measured_here": designed_not_measured_here(&cpu.arch, std::env::consts::OS),
+            bench_runner::DESIGNED_NOT_MEASURED_HERE: designed_not_measured_here(&cpu.arch, std::env::consts::OS),
             "t1": ran.get("t1"),
             "t2": ran.get("t2"),
             "t3": ran.get("t3"),
@@ -207,7 +164,7 @@ impl Bench for PrepTime {
 mod tests {
     use super::*;
     use bench_runner::PINNED_RELEASE;
-    use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
@@ -226,18 +183,6 @@ mod tests {
             PART_PROGRAMS.map(|(p, _)| p),
             settings::PARTS,
             "every part of the demand has its part of the timed program"
-        );
-    }
-
-    /// The build of the timed program is made in its folder, its target folder at the root
-    /// (the level of the line, `bench_runner::release_build_args`).
-    #[test]
-    fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
-        assert!(
-            TIMED_BUILD
-                .replay(&m2)
-                .starts_with("(cd bench/prep-temps-rationnel/timed && cargo build")
         );
     }
 

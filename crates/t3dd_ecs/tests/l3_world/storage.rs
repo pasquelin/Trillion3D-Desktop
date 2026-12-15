@@ -2,12 +2,14 @@
 //! trim, and what a frame never allocates.
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::test_support::log_held;
 use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
 
 use crate::support::{
-    Follows, Holds, Leash, Mood, Nothing, One, Outcome, Position, Rank, Two, Velocity, Visible,
-    Zone, at, facts, position_of, rules_with_chunk, test_types, test_world,
+    Follows, Holds, Leash, Mood, Nothing, One, Position, Rank, Two, Velocity, Visible, Zone, at,
+    reflected, rules_with_chunk, test_types, test_world,
 };
 
 /// The size of a row of `Position`.
@@ -16,16 +18,17 @@ const POSITION_BYTES: u64 = 12;
 const HANDLE_BYTES: u64 = 8;
 
 /// The bytes the structure log (lot L4) takes to make room for `records` records, measured on
-/// a world of its own: its records and the mark of a segment, at most.
+/// a world of its own: its records, each in both rings since each may be a removal
+/// (docs/design/ecs.md amendment 31 point 45), and the mark of a segment, at most.
 fn log_room(records: u32) -> Result<u64, EcsError> {
     let mut witness = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let before = witness.status()?.resident_bytes;
     witness.reserve_log(records)?;
     let room = witness.status()?.resident_bytes - before;
-    // The format of a record, 16 bytes (docs/design/ecs.md §9), and the mark of a segment:
-    // the witness never makes more room than that.
+    // The format of a record, 16 bytes (docs/design/ecs.md §9), in both rings, and the mark of
+    // a segment: the witness never makes more room than that.
     assert!(
-        room <= u64::from(records) * 16 + 256,
+        room <= u64::from(records) * 2 * 16 + 256,
         "{room} bytes for {records} records"
     );
     Ok(room)
@@ -76,7 +79,10 @@ fn chunks_grow_by_one_and_removal_by_swap_keeps_rows_dense() -> Outcome {
     assert_eq!(ranks, expected);
     for (rank, entity) in &kept {
         let value = u16::try_from(*rank)?;
-        assert_eq!(position_of(&world, *entity)?, at(f32::from(value)));
+        assert_eq!(
+            reflected::<Position>(&world, *entity)?,
+            at(f32::from(value))
+        );
     }
     // The emptied chunks are kept in reserve: the count of chunks does not drop.
     assert_eq!(world.status()?.chunks, 4);
@@ -153,7 +159,10 @@ fn groups_order_the_rows_by_their_key() -> Outcome {
     world.insert_now(*entities.get(1).ok_or("six")?, Zone(9))?;
     assert_eq!(rank_of(&world, entities.get(1).ok_or("six")?)?, 5);
     for (zone, entity) in zones.iter().zip(&entities) {
-        assert_eq!(position_of(&world, *entity)?, at(f32::from(*zone)));
+        assert_eq!(
+            reflected::<Position>(&world, *entity)?,
+            at(f32::from(*zone))
+        );
     }
     Ok(())
 }
@@ -349,15 +358,22 @@ fn ordered_relation_keeps_the_order_of_its_key() -> Outcome {
 fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let entities = populate(&mut world, 1024)?;
-    let full = world.status()?.resident_bytes;
+    // The bytes of the world but its structure log, which keeps the record of each destruction
+    // out of a step, in both of its rings (docs/design/ecs.md amendment 31 point 45).
+    let full = world.status()?.resident_bytes - log_held(&world)?;
     for entity in &entities {
         world.destroy_now(*entity)?;
     }
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
     assert!(report.total_bytes() > 0);
-    let trimmed = world.status()?.resident_bytes;
+    let log = log_held(&world)?;
+    let trimmed = world.status()?.resident_bytes - log;
     assert!(trimmed < full, "{trimmed} < {full}");
+    // The log itself stays bounded: what it keeps of the 1024 creations and destructions, the
+    // destructions in both rings, and its table.
+    let kept = log_room(2 * 1024)?;
+    assert!(log <= kept, "{log} bytes held by the log, past {kept}");
     // What is kept still serves: the population comes back.
     populate(&mut world, 1024)?;
     Ok(())
@@ -366,7 +382,7 @@ fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
 /// A world of 4 KiB chunks where memory never returns to the system, under `budget`, whose
 /// 1024 entities were all destroyed: its chunks emptied, still held.
 fn emptied_world(budget: u64) -> Result<World, EcsError> {
-    let mut facts = facts(Some(128 * 1024));
+    let mut facts = t3dd_ecs::test_support::test_facts();
     facts.returns_to_system = false;
     facts.memory_budget_bytes = budget;
     let mut rules = t3dd_ecs::EcsRules::with_rules(facts);

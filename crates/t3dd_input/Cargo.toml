@@ -42,13 +42,16 @@ conformance = []
 # producer writes keep alone (t3dd_alloc), the stop request of a producer's thread
 # (t3dd_tasks), the settings `input.*` (t3dd_settings, t3dd_reflect), the contract of the
 # modules the module `input` fulfils (t3dd_module), its commands (t3dd_command) and the world
-# their state lives in (t3dd_ecs). Gilrs comes with the producer of the gamepads that uses it.
+# their state lives in (t3dd_ecs), the two parts of a motion or a position of the plane
+# (t3dd_math, presentation.md amendment 35). Gilrs comes with the producer of the gamepads that
+# uses it.
 [dependencies]
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_math = { path = "../t3dd_math" }
 t3dd_module = { path = "../t3dd_module" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
@@ -58,11 +61,15 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 # of an input allocates nothing; a machine given rather than read, for the scheduler the
 # conformance suite and the module start their threads on.
 [dev-dependencies]
+# The outcome of a test (`test_support::Outcome`), written once, and the check that the `ALL`
+# of an enumeration lists every variant (`test_support::lists_every_variant`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
-# The test aids of the commands: a world of one resource (`test_support::OneResource`).
+# The test aids of the commands: a world of one resource (`test_support::OneResource`) and the
+# events heard ranked by their topic (`test_support::Heard`).
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 allocation-counter = { workspace = true }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }

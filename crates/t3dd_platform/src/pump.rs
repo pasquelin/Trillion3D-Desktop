@@ -1,0 +1,1441 @@
+//! The loop of the system's events, on the main thread (`docs/design/presentation.md` §3.6, §3.7,
+//! §4; 16.17 (n) (3); `core.md` amendment 46 point 10): the code every realisation shares. It
+//! receives each event, dated at its receipt, and writes it into the ring of the window or into
+//! the table; between two turns it applies the requests of the other threads, reads the displays
+//! again when an event may have changed them, and keeps the turns asked for the windows, the
+//! nearest in one field. It runs no task of the engine: the main thread is attached in the role
+//! `Main` and its inbox stays empty.
+//!
+//! **Nothing at rest**: no request, no turn asked, no event, no wake of the loop; no clock read.
+//!
+//! **One loop per engine, the lives of the module after it** (`presentation.md` amendment 22): the
+//! loop keeps the main thread for the life of the engine; a module switched off closes its
+//! windows through it, and a module switched on again hands it the state of its new life (its
+//! table, its ring, its settings) by the link of the loop, which it takes at its next turn.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Nanos, PERMILLE};
+use t3dd_input::{InputKind, ProducerRing};
+use t3dd_math::PAIR_PARTS;
+use t3dd_module::{EngineEnd, FactOutbox, ModuleOpener, OfferLease, TopicEmitter};
+use t3dd_settings::FactValue;
+use t3dd_tasks::{AttachedThread, DedicatedClass, TaskError};
+
+use crate::backend::{
+    NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
+};
+use crate::client::{
+    LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec,
+};
+use crate::display::{DisplayChanges, DisplayKeeper, DisplayKey};
+use crate::facts;
+use crate::keepalive::WindowKeepAlive;
+use crate::line::{LineWindows, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
+use crate::settings::ClosePolicy;
+use crate::translate::Translator;
+use crate::window::{Described, SlotState, WindowTable, compact, flag, index_of};
+
+/// The values of the settings the loop is made with (§9).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct WindowSettings {
+    /// `window.pump_class`: the class of the main thread.
+    pub pump_class: DedicatedClass,
+    /// `window.max`.
+    pub max: NonZeroUsize,
+    /// `window.request_capacity`.
+    pub request_capacity: NonZeroUsize,
+    /// `window.display.max`.
+    pub display_max: NonZeroUsize,
+    /// `window.title_max_bytes`.
+    pub title_max_bytes: NonZeroUsize,
+    /// `window.display.read_retries`.
+    pub read_retries: u32,
+    /// `window.close_policy`.
+    pub close_policy: ClosePolicy,
+    /// `window.initial_size_permille`.
+    pub initial_size_permille: u16,
+    /// `window.scroll.pixels_per_line`.
+    pub pixels_per_line: f32,
+    /// `window.notice_capacity`.
+    pub notice_capacity: u32,
+    /// `window.surface_release_warn_ms`.
+    pub surface_release_warn_ms: u32,
+    /// `window.display.poll_ms`.
+    pub display_poll_ms: u32,
+}
+
+impl WindowSettings {
+    /// The sizes of the state of a life.
+    pub(crate) fn sizes(&self) -> Sizes {
+        Sizes {
+            windows: self.max,
+            requests: self.request_capacity,
+            displays: self.display_max,
+            title_bytes: self.title_max_bytes,
+        }
+    }
+}
+
+/// The ring of the window the loop writes: the lease of the offer of the module `input`, held for
+/// the life of the loop and given back as it drops, or, in the tests, a ring of their own.
+enum RingHold {
+    Lease(OfferLease),
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    Ring(Box<ProducerRing>),
+}
+
+/// The producers the loop writes: the ring of the window, when the module `input` gave one.
+pub struct PumpProducers {
+    window: Option<RingHold>,
+}
+
+impl PumpProducers {
+    /// No ring: the events of the input are not written.
+    pub fn none() -> Self {
+        Self { window: None }
+    }
+
+    /// The lease of the ring of the window, offered by the module `input` (`window_ring`).
+    pub fn of_lease(lease: OfferLease) -> Self {
+        Self {
+            window: Some(RingHold::Lease(lease)),
+        }
+    }
+
+    /// A ring of the tests.
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    pub fn of_ring(ring: ProducerRing) -> Self {
+        Self {
+            window: Some(RingHold::Ring(Box::new(ring))),
+        }
+    }
+
+    /// The ring: the value of the lease converted, a test of its type.
+    fn ring(&mut self) -> Option<&mut ProducerRing> {
+        match self.window.as_mut()? {
+            RingHold::Lease(lease) => lease.value_mut().downcast_mut::<ProducerRing>(),
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+            RingHold::Ring(ring) => Some(ring),
+        }
+    }
+}
+
+/// What the loop tells the rest of the engine through: the facts of the displays, and the events
+/// of the windows. Each absent in a test that does not read it.
+#[derive(Default)]
+pub struct PumpOutlets {
+    /// The outbox of the facts `display.*`.
+    pub facts: Option<FactOutbox>,
+    /// The emitters of the events of the windows, in the order of `facts::TOPICS`.
+    pub topics: Vec<TopicEmitter>,
+}
+
+/// The state a life of the module hands the loop: its table and queue (`client`), its ring, what
+/// it tells through, its settings, and the opener of the life, by which a loop not attached yet
+/// attaches the main thread (none in the tests that drive a loop by hand).
+pub(crate) struct LifeState {
+    pub(crate) opener: Option<ModuleOpener>,
+    pub(crate) client: WindowClient,
+    pub(crate) producers: PumpProducers,
+    pub(crate) outlets: PumpOutlets,
+    pub(crate) settings: WindowSettings,
+}
+
+impl LifeState {
+    /// Attaches the main thread, the thread of the caller, by the opener of the life, at the
+    /// class of its settings, and notes the class posed: none where the life has ended
+    /// (`task.owner_revoked`), where the scheduler stops (`task.stopping`: a stop, never a
+    /// fault), or where the life has no opener.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the scheduler for another cause (`task.too_many_threads`…).
+    pub(crate) fn attach_main_thread(&self) -> Result<Option<AttachedThread>, EngineError> {
+        let Some(opener) = &self.opener else {
+            return Ok(None);
+        };
+        match opener.attach_main_thread(
+            self.settings.pump_class,
+            t3dd_tasks::CoreOccupancy::Sleeping,
+        ) {
+            Ok(attached) => {
+                self.client.shared.link.note_main_class(
+                    self.settings.pump_class.class(),
+                    t3dd_topology::current_thread_class(),
+                );
+                Ok(Some(attached))
+            }
+            Err(TaskError::OwnerRevoked | TaskError::Stopping) => Ok(None),
+            Err(error) => Err(EngineError::new(error.code(), attach_refused())),
+        }
+    }
+}
+
+/// The refusal of the attachment of the main thread.
+fn attach_refused() -> t3dd_base::ErrorMessage {
+    t3dd_base::message!(
+        "the loop of the windows could not attach the main thread to the scheduler; its code says why";
+        hint = t3dd_base::joined_text!(
+            "raise ",
+            t3dd_tasks::TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
+            ", or read the journal"
+        )
+    )
+}
+
+/// The loop given the main thread.
+pub struct WindowPump {
+    backend: Box<dyn WindowBackend>,
+    core: PumpCore,
+}
+
+impl WindowPump {
+    /// The loop on the main thread `attached`, run by `backend`, writing `producers`, sharing its
+    /// table with `client`, telling through `outlets`, at `settings`: made on the main thread, the
+    /// realisation's own loop made already (winit needs that thread).
+    ///
+    /// The settings applied to the board of `client` here; the module applies those of each of
+    /// its lives as it prepares it.
+    ///
+    /// # Errors
+    ///
+    /// None today: a realisation that cannot run refuses in its own constructor.
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    pub fn new(
+        attached: Option<AttachedThread>,
+        backend: Box<dyn WindowBackend>,
+        producers: PumpProducers,
+        client: &WindowClient,
+        outlets: PumpOutlets,
+        settings: &WindowSettings,
+        clock: MonotonicClock,
+    ) -> Result<WindowPump, WindowError> {
+        apply_settings(&client.shared, settings);
+        Ok(Self::of_life(
+            attached,
+            backend,
+            LifeState {
+                opener: None,
+                client: client.clone(),
+                producers,
+                outlets,
+                settings: *settings,
+            },
+            clock,
+        ))
+    }
+
+    /// The loop of the life `life`, whose settings its preparation applied already.
+    pub(crate) fn of_life(
+        attached: Option<AttachedThread>,
+        backend: Box<dyn WindowBackend>,
+        life: LifeState,
+        clock: MonotonicClock,
+    ) -> Self {
+        let mut core = PumpCore::new(life, clock);
+        core.attached = attached;
+        Self { backend, core }
+    }
+
+    /// Puts the writer of the tests in place of the line of the hook of the main thread (16.17
+    /// (n) (3)): behind the option of the tests only.
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    pub fn write_turns_with(&mut self, writer: crate::conformance::CountingWriter) {
+        self.core.turn_writer = Some(Box::new(writer));
+    }
+
+    /// Runs the loop until the engine asks it to leave, or the system ends it; `end` stops the
+    /// engine from the loop (a window closed under `window.close_policy = stop`). Returns when the
+    /// loop leaves; never on iOS, whose callback of exit closes the windows and waits
+    /// for the stop of the engine. A request to leave received before the loop starts makes it
+    /// leave as it starts (`core.md` amendment 46 point 10 (d)). A loop that leaves on a fault
+    /// says so on its link: every client refuses then (`window.loop_failed`).
+    ///
+    /// # Errors
+    ///
+    /// What made the loop leave on a fault: its realisation, or the main thread refused by the
+    /// life that would have attached it.
+    pub fn run(self, end: &dyn EngineEnd) -> Result<(), WindowError> {
+        let Self { backend, mut core } = self;
+        let link = Arc::clone(&core.shared.link);
+        // The waker set, a fence, then the request to leave read: one of the two sides sees the
+        // other (`LoopLink::ask_leave` stores, fences, then reads the waker).
+        let _set = link.waker.set(backend.waker());
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if link.leave.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let mut host = RunningHost {
+            core: &mut core,
+            end,
+        };
+        let ran = backend.run(&mut host);
+        core.finish();
+        drop(core.attached.take());
+        link.leave_for_good();
+        let ran = match core.fault.take() {
+            Some(fault) => ran.and(Err(fault)),
+            None => ran,
+        };
+        if ran.is_err() {
+            link.failed.store(true, Ordering::Release);
+        }
+        ran
+    }
+}
+
+/// The writer of the tests in place of the line of the hook of the main thread (16.17 (n) (3)):
+/// called at (b) of the order of a passage for each window marked due; it counts those passages
+/// itself, and gives the next time to ask, as a hook would.
+#[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+pub(crate) trait TurnWriter {
+    /// The turn of `window` came at `now`: the next time to ask for it, or none.
+    fn served(&mut self, window: WindowId, now: Nanos) -> Option<Nanos>;
+}
+
+/// The state of the loop, on the main thread.
+pub(crate) struct PumpCore {
+    /// The attachment of the main thread, the loop's across its lives: none until a life that
+    /// lives attaches it (`docs/design/presentation.md` amendment 27).
+    attached: Option<AttachedThread>,
+    /// The refusal of the attachment by a next life, for another cause than its end: the loop
+    /// leaves on it.
+    fault: Option<WindowError>,
+    pub(crate) shared: Arc<PumpShared>,
+    pub(crate) table: WindowTable,
+    displays: DisplayKeeper,
+    clock: MonotonicClock,
+    producers: PumpProducers,
+    translator: Translator,
+    outlets: PumpOutlets,
+    /// Whether an event may have changed the displays since they were last read.
+    displays_dirty: bool,
+    /// Whether the devices of the window are attached on the ring of this life.
+    started: bool,
+    /// Whether this life ended (its windows closed, its ring given back): it starts no more.
+    ended: bool,
+    /// The lines of the main thread registered (`SurfaceLine`), kept from one life to the next;
+    /// reserved at `LINES_HELD` places.
+    lines: Vec<Box<dyn SurfaceLine>>,
+    /// Whether the system took back the surface of the window of each slot and has not given it
+    /// back: the loop's own word, which no state a line writes ever clears. One place per slot,
+    /// reserved with the table.
+    taken_back: Vec<bool>,
+    /// Whether the system holds the surfaces back (`Suspended` without `Resumed` since): a window
+    /// created meanwhile has its surface taken back from its creation, as those open then.
+    suspended: bool,
+    /// Since when the window of each slot is « closing »: its surface asked back and not gone yet;
+    /// destroyed at the batch where every line says no surface holds it; `None` while it does not
+    /// close so. One place per slot, reserved with the table.
+    closing: Vec<Option<Nanos>>,
+    /// The windows « closing » now: the slots of `closing` set.
+    closings: usize,
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    pub(crate) turn_writer: Option<Box<dyn TurnWriter>>,
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    due: Vec<WindowId>,
+}
+
+impl PumpCore {
+    /// The loop of the life `life`, on the clock of the engine `clock`. Its settings are on its
+    /// board already: applied by its preparation, then by their changes, never brought back
+    /// here.
+    pub(crate) fn new(life: LifeState, clock: MonotonicClock) -> Self {
+        let LifeState {
+            opener: _,
+            client,
+            producers,
+            outlets,
+            settings,
+        } = life;
+        let shared = client.shared;
+        Self {
+            table: WindowTable::new(settings.max),
+            displays: DisplayKeeper::new(settings.display_max),
+            clock,
+            producers,
+            translator: Translator::none(),
+            outlets,
+            displays_dirty: true,
+            started: false,
+            ended: false,
+            attached: None,
+            fault: None,
+            lines: Vec::with_capacity(LINES_HELD),
+            taken_back: vec![false; settings.max.get()],
+            suspended: false,
+            closing: vec![None; settings.max.get()],
+            closings: 0,
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+            turn_writer: None,
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+            due: Vec::with_capacity(settings.max.get()),
+            shared,
+        }
+    }
+
+    /// The first passage of a life: the devices of the window attached on its ring.
+    fn start(&mut self) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        let now = self.clock.now();
+        self.translator = Translator::attach(self.producers.ring(), now);
+    }
+
+    /// The end of the loop, or of a life: the devices of the window detached from its ring.
+    fn finish(&mut self) {
+        if !self.started {
+            return;
+        }
+        self.started = false;
+        let now = self.clock.now();
+        self.translator.detach(self.producers.ring(), now);
+        self.translator = Translator::none();
+    }
+
+    /// The end of the loop, for the tests that drive it by hand.
+    #[cfg(test)]
+    pub(crate) fn finish_for_tests(&mut self) {
+        self.finish();
+    }
+
+    /// Takes the state of a next life of the module, handed by the link, when one waits: the
+    /// windows of the life before closed (its stop asked it already; a window left is closed
+    /// here), its devices detached and its ring given back, then the new table, queue, ring and
+    /// settings. One pop of an empty queue when none waits.
+    fn take_next_life(&mut self, out: &mut dyn NativeWindows) {
+        let Some(next) = self.shared.link.next.pop() else {
+            return;
+        };
+        self.close_all(out);
+        self.finish();
+        // The attachment is the loop's, kept across its lives; a loop whose first life ended
+        // before it ran attaches by the first life it is handed that lives.
+        let mut attached = self.attached.take();
+        let mut fault = self.fault.take();
+        if attached.is_none() && fault.is_none() {
+            match next.attach_main_thread() {
+                Ok(by_life) => attached = by_life,
+                Err(refused) => {
+                    fault = Some(WindowError(refused));
+                    // Said at once, never at the return of the loop of the system, which never
+                    // comes on iOS: every client refuses from now on.
+                    self.shared.link.failed.store(true, Ordering::Release);
+                    self.shared.link.ask_leave();
+                }
+            }
+        }
+        // The state of a life replaced; that of the loop (its writer of turns) kept.
+        #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+        let writer = self.turn_writer.take();
+        let lines = core::mem::take(&mut self.lines);
+        *self = Self::new(*next, self.clock);
+        self.lines = lines;
+        self.attached = attached;
+        #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+        {
+            self.turn_writer = writer;
+        }
+        // A life the loop could not attach by serves nothing: ended at once, its ring given back
+        // unattached, its requests never served (`requests` reads no more), so that no window
+        // of it is ever made.
+        if fault.is_some() {
+            self.producers = PumpProducers::none();
+            self.ended = true;
+        }
+        self.fault = fault;
+        // The waker of the loop is the link's, which the new life shares: nothing to set.
+    }
+
+    /// Emits the event `topic` of the window `id`.
+    fn tell(&self, topic: facts::Topic, id: WindowId, second: u64) {
+        tell(&self.outlets, topic, id, second);
+    }
+
+    /// Takes the lines registered since the last batch, within the places reserved; a line past
+    /// them waits in the link for the next batch. Each line taken is first told the state of the
+    /// windows open, as a line there from the start was: `Created` for each, then
+    /// `SurfaceRevoked` for one whose surface the system holds back; never a window « closing ».
+    /// Its module may have read a window still asked just before the loop opened it and told the
+    /// lines it had, which this one was not yet among. A window told twice is one the line knows
+    /// already. Off the steady state: once per line, one look per slot.
+    fn take_lines(&mut self) {
+        while self.lines.len() < self.lines.capacity()
+            && let Some(mut line) = self.shared.link.lines.pop()
+        {
+            let mut view = LineView {
+                table: &mut self.table,
+                shared: &self.shared,
+                outlets: &self.outlets,
+                out: None,
+            };
+            for slot in 0..view.table.len() {
+                let Some((_, id)) = view.table.open_at(slot) else {
+                    continue;
+                };
+                if self.closing.get(slot).copied().flatten().is_some() {
+                    continue;
+                }
+                line.notice(WindowNotice::Created { id }, &mut view);
+                if self.taken_back.get(slot).copied().unwrap_or(false) {
+                    line.notice(WindowNotice::SurfaceRevoked { id }, &mut view);
+                }
+            }
+            self.lines.push(line);
+        }
+    }
+
+    /// Calls `call` for each line, the loop's state lent through a view; the lines that ended
+    /// are let go after. Nothing allocated: the list taken out and put back.
+    fn with_lines(
+        &mut self,
+        out: Option<&mut (dyn NativeWindows + '_)>,
+        mut call: impl FnMut(&mut dyn SurfaceLine, &mut dyn LineWindows),
+    ) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let mut lines = core::mem::take(&mut self.lines);
+        let mut view = LineView {
+            table: &mut self.table,
+            shared: &self.shared,
+            outlets: &self.outlets,
+            out,
+        };
+        for line in &mut lines {
+            call(line.as_mut(), &mut view);
+        }
+        lines.retain(|line| !line.ended());
+        self.lines = lines;
+    }
+
+    /// Gives `notice` to each line.
+    fn notify_lines(&mut self, notice: WindowNotice) {
+        self.with_lines(None, |line, view| line.notice(notice, view));
+    }
+
+    /// The description of the window `native` changed by `change`, written for the commands, and
+    /// the slot and the handle of the window.
+    fn describe(
+        &mut self,
+        native: NativeWindowId,
+        change: impl FnOnce(&mut Described),
+    ) -> Option<(usize, WindowId)> {
+        let (slot, id) = self.table.find(native)?;
+        let described = self.table.described_mut(slot)?;
+        change(described);
+        self.shared.board.describe(slot, described, None);
+        Some((slot, id))
+    }
+
+    /// An event of the system.
+    fn event(&mut self, event: &PlatformEvent<'_>, at: Nanos, end: &dyn EngineEnd) {
+        if !self.ended {
+            self.start();
+        }
+        match *event {
+            PlatformEvent::Key {
+                window,
+                code,
+                down,
+                repeat,
+                synthetic,
+            } => {
+                let window = self.compact_of(window);
+                self.translator.key(
+                    self.producers.ring(),
+                    window,
+                    code,
+                    down,
+                    repeat,
+                    synthetic,
+                    at,
+                );
+                if synthetic {
+                    self.shared
+                        .counts
+                        .synthetic_keys
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            PlatformEvent::MouseButton {
+                window,
+                button,
+                down,
+            } => {
+                let window = self.compact_of(window);
+                self.translator
+                    .mouse_button(self.producers.ring(), window, button, down, at);
+            }
+            PlatformEvent::Motion { delta } => self.translator.motion(
+                self.producers.ring(),
+                t3dd_input::NO_WINDOW,
+                InputKind::Relative,
+                delta,
+                at,
+            ),
+            PlatformEvent::Wheel {
+                window,
+                delta,
+                unit,
+            } => {
+                let found = self.table.find(window);
+                let lines = match unit {
+                    WheelUnit::Lines => delta,
+                    WheelUnit::Pixels => {
+                        // The setting counts pixels at the scale of one; the system gives them
+                        // at the scale of the window, kept by the table.
+                        let scale = found.map_or(1.0, |(slot, _)| self.table.scale_of(slot));
+                        let per_line = f64::from(self.shared.pixels_per_line()) * scale;
+                        delta.map(|pixels| pixels / per_line)
+                    }
+                };
+                let window = found.map_or(t3dd_input::NO_WINDOW, |(_, id)| compact(id));
+                self.translator
+                    .motion(self.producers.ring(), window, InputKind::Wheel, lines, at);
+            }
+            PlatformEvent::Text { window, text } => {
+                let window = self.compact_of(window);
+                self.translator
+                    .text(self.producers.ring(), window, text, at);
+            }
+            PlatformEvent::Touch {
+                window,
+                finger,
+                phase,
+                position,
+                pressure,
+            } => {
+                let window = self.compact_of(window);
+                self.translator.touch(
+                    self.producers.ring(),
+                    window,
+                    finger,
+                    phase,
+                    position,
+                    pressure,
+                    at,
+                );
+            }
+            PlatformEvent::Focus { window, focused } => self.focus(window, focused, at),
+            PlatformEvent::Resized {
+                window,
+                size_px,
+                minimized,
+            } => {
+                if let Some((slot, id)) = self.describe(window, |described| {
+                    described.size_px = size_px;
+                    // The state the system gives; a size of nothing where it gives none.
+                    let minimized = minimized.unwrap_or(size_px == [0, 0]);
+                    set_flag(&mut described.flags, flag::MINIMIZED, minimized);
+                }) {
+                    self.tell(facts::Topic::Resized, id, facts::pair(size_px));
+                    self.note_place(slot);
+                    let scale = self.table.scale_of(slot);
+                    self.notify_lines(WindowNotice::Resized { id, size_px, scale });
+                }
+            }
+            PlatformEvent::ScaleChanged { window, scale } => {
+                if let Some((slot, id)) = self.describe(window, |described| described.scale = scale)
+                    && let Some(described) = self.table.described(slot)
+                {
+                    let size_px = described.size_px;
+                    self.notify_lines(WindowNotice::Resized { id, size_px, scale });
+                }
+                self.displays_dirty = true;
+            }
+            PlatformEvent::Moved {
+                window,
+                position_px,
+            } => {
+                if let Some((slot, id)) =
+                    self.describe(window, |described| described.position_px = position_px)
+                {
+                    self.tell(
+                        facts::Topic::Moved,
+                        id,
+                        facts::pair(position_px.map(i32::cast_unsigned)),
+                    );
+                    self.note_place(slot);
+                    self.notify_lines(WindowNotice::Moved { id });
+                }
+            }
+            PlatformEvent::Occluded {
+                window,
+                occluded,
+                minimized,
+            } => {
+                if let Some((_, id)) = self.describe(window, |described| {
+                    set_flag(&mut described.flags, flag::OCCLUDED, occluded);
+                    // Minimised only: an occlusion that ends says nothing of the state.
+                    if minimized == Some(true) {
+                        described.flags |= flag::MINIMIZED;
+                    }
+                }) {
+                    self.tell(facts::Topic::OcclusionChanged, id, u64::from(occluded));
+                    self.notify_lines(WindowNotice::Occluded { id, occluded });
+                }
+                if !occluded {
+                    self.displays_dirty = true;
+                }
+            }
+            PlatformEvent::CloseRequested { window } => {
+                if let Some((_, id)) = self.table.find(window) {
+                    self.tell(facts::Topic::CloseRequested, id, 0);
+                    self.notify_lines(WindowNotice::CloseRequested { id });
+                }
+                // The engine stops in order while the loop goes on serving: its windows close by
+                // the stop of the module, through this loop; never a wait here.
+                if self.shared.close_stops.load(Ordering::Relaxed) {
+                    end.ask_stop();
+                }
+            }
+            // The system takes the surfaces back (Android in the background): each goes before
+            // the callback returns, the window kept; it gives them back at `Resumed`.
+            PlatformEvent::Suspended => self.revoke_surfaces(true),
+            PlatformEvent::Resumed => self.revoke_surfaces(false),
+        }
+    }
+
+    /// The system took back (`revoked`) or gave back the surfaces of every window open: each line
+    /// told, a surface taken back released before the call returns, its state written. Given
+    /// back, only the windows whose surface was taken are told, and `window.surface_restored` is
+    /// said for them alone, once: read from the loop's own word, never from the state a line
+    /// wrote (a line that ends a surface writes `none` over `revoked`).
+    fn revoke_surfaces(&mut self, revoked: bool) {
+        self.suspended = revoked;
+        for slot in 0..self.table.len() {
+            let Some((_, id)) = self.table.open_at(slot) else {
+                continue;
+            };
+            let Some(taken) = self.taken_back.get_mut(slot) else {
+                continue;
+            };
+            let was_revoked = core::mem::replace(taken, revoked);
+            if revoked {
+                self.with_lines(None, |line, view| {
+                    line.notice(WindowNotice::SurfaceRevoked { id }, view);
+                    // Before the callback returns: the system may free the window after it.
+                    line.release(id, view, ReleaseWait::UntilReleased);
+                    view.set_surface(id, SurfaceState::Revoked);
+                });
+            } else {
+                if !was_revoked {
+                    continue;
+                }
+                self.with_lines(None, |line, view| {
+                    view.set_surface(id, SurfaceState::None);
+                    line.notice(WindowNotice::SurfaceRestored { id }, view);
+                });
+                tell(&self.outlets, facts::Topic::SurfaceRestored, id, 0);
+            }
+        }
+    }
+
+    /// The displays are read again only when the window of `slot` changed display, by the list
+    /// kept: a move or a resize within one display, or out of every display, reads nothing of
+    /// the system.
+    fn note_place(&mut self, slot: usize) {
+        if self.table.changed_display(slot, self.displays.kept()) {
+            self.displays_dirty = true;
+        }
+    }
+
+    /// The compact form of the window `native` in a record; `NO_WINDOW` for an unknown one.
+    fn compact_of(&mut self, native: NativeWindowId) -> u32 {
+        self.table
+            .find(native)
+            .map_or(t3dd_input::NO_WINDOW, |(_, id)| compact(id))
+    }
+
+    /// A window took or lost the focus (amendment 8 point 44): its table updated, then the bit of
+    /// the focus of the process written, then, for a loss, `focus_lost`.
+    fn focus(&mut self, native: NativeWindowId, focused: bool, at: Nanos) {
+        let Some((slot, id)) = self.table.find(native) else {
+            return;
+        };
+        let any = self.table.set_focus(slot, focused);
+        if let Some(described) = self.table.described_mut(slot) {
+            self.shared.board.describe(slot, described, None);
+        }
+        let lost = (!focused).then(|| compact(id));
+        self.translator.focus(self.producers.ring(), any, lost, at);
+        self.tell(facts::Topic::FocusChanged, id, u64::from(focused));
+        self.notify_lines(WindowNotice::Focus { id, focused });
+    }
+
+    /// The next life first, then the requests of the other threads, then (a) and (b) of the order
+    /// of a passage.
+    fn requests(&mut self, out: &mut dyn NativeWindows) {
+        self.take_next_life(out);
+        // The loop leaves on a fault: nothing more is served.
+        if self.fault.is_some() {
+            return;
+        }
+        // The lines first: a surface lent comes back, or goes, before a request closes its window.
+        self.take_lines();
+        self.with_lines(Some(&mut *out), |line, view| line.serve(view));
+        // The windows « closing » whose surfaces went since: destroyed now.
+        self.finish_closings(out);
+        // A life ended before its first turn (its start cancelled) attaches nothing on the ring
+        // it gives back.
+        if !self.ended && !self.shared.close_all.load(Ordering::Relaxed) {
+            self.start();
+        }
+        // Lowered before the queue is read, by an exchange, never a plain store, so that no
+        // request is left without a wake. A client pushes, then raises the flag by an exchange.
+        // If its raise comes after this lowering, it reads the flag down and wakes the loop
+        // again. If it comes before, this exchange reads it (an exchange reads the last value
+        // written) and acquires what the client wrote before, its request comprised, which the
+        // reads of the queue below then see. No fence: on the machines of the engine an exchange
+        // costs what a sequentially consistent store costs.
+        let _raised = self.shared.wake_posted.swap(false, Ordering::SeqCst);
+        // A start blocked for want of a display waits, or a life running finds none: the
+        // displays are read at each passage the system gives, none being told otherwise under
+        // winit; never a timer. A life ended reads nothing more for it.
+        if self.shared.link.awaits_display() || (self.started && self.displays.kept().is_empty()) {
+            self.displays_dirty = true;
+        }
+        let mut applied = false;
+        while let Some(request) = self.shared.requests.pop() {
+            applied = true;
+            match request {
+                Request::Create { id, spec } => {
+                    self.create(id, spec, out);
+                    self.shared.board.done_pending(id);
+                }
+                Request::Change { id, changes } => {
+                    self.change(id, &changes, out);
+                    self.shared.board.done_pending(id);
+                }
+                Request::Destroy { id } => self.close(id, out),
+                Request::RereadDisplays => self.displays_dirty = true,
+                #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+                Request::AskTurn { id, at } => self.table.ask_turn_at(id, Some(at)),
+            }
+        }
+        // A load first: the exchange, which writes the line, only when the flag is up. The life
+        // of the module ends: its windows closed, its devices detached, and its ring given back
+        // to the module `input`, so that a next life takes it again.
+        if self.shared.close_all.load(Ordering::Relaxed)
+            && self.shared.close_all.swap(false, Ordering::AcqRel)
+        {
+            applied = true;
+            self.close_all(out);
+            self.finish();
+            self.producers = PumpProducers::none();
+            self.ended = true;
+        }
+        if applied {
+            self.shared
+                .counts
+                .request_turns
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        if self.displays_dirty {
+            self.reread_displays(out);
+        }
+        // (a): the clock read only when a turn is kept.
+        if self.table.nearest().is_some() {
+            let now = self.clock.now();
+            self.table.mark_due(now);
+            // (b): the line of the hook — here, the writer of the tests.
+            #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+            self.serve_due(now);
+        }
+    }
+
+    /// Reads the displays again: the bounds of the display of each window noted, and, when the
+    /// list changed, the facts `display.*` and the events of the displays published.
+    fn reread_displays(&mut self, out: &mut dyn NativeWindows) {
+        self.displays_dirty = false;
+        let changes = self.displays.reread(out.displays(), &self.shared.displays);
+        // What the read found, then its count: a reader of the count, then of what was found,
+        // reads this read or a later one, never an earlier.
+        self.shared
+            .counts
+            .note_last_read(changes.added, changes.removed, changes.changed);
+        self.shared
+            .counts
+            .display_reads
+            .fetch_add(1, Ordering::Release);
+        let changed = changes.any();
+        if changed {
+            self.publish_displays(changes);
+        }
+        let any_display = !self.displays.kept().is_empty();
+        // Nothing changed and no display: no window has one to note, nothing to look at.
+        if changed || any_display {
+            for slot in 0..self.table.len() {
+                self.note_display_of(slot, out);
+            }
+        }
+        // The lines told once the windows are: a line that reads the list then reads each window
+        // on the display the system gives it now.
+        if changes.tells_lines {
+            self.with_lines(None, |line, view| line.displays_changed(view));
+        }
+        self.shared.link.note_displays(any_display);
+    }
+
+    /// Notes the display the system gives the window of `slot`, written and told when it changed.
+    fn note_display_of(&mut self, slot: usize, out: &mut dyn NativeWindows) {
+        let Some((native, id)) = self.table.open_at(slot) else {
+            return;
+        };
+        let key = out.display_of(native);
+        if !self.table.set_display(slot, key, self.displays.kept()) {
+            return;
+        }
+        let on_display = match self.table.described_mut(slot) {
+            Some(described) => {
+                self.shared.board.describe(slot, described, None);
+                described.on_display
+            }
+            None => return,
+        };
+        let display = on_display.unwrap_or(DisplayKey(0));
+        self.tell(facts::Topic::WindowDisplayChanged, id, display.0);
+        self.notify_lines(WindowNotice::DisplayChanged { id, display });
+    }
+
+    /// (b) of the order of a passage, by the writer of the tests.
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    fn serve_due(&mut self, now: Nanos) {
+        let mut due = core::mem::take(&mut self.due);
+        due.clear();
+        self.table.take_due(&mut due);
+        if let Some(writer) = self.turn_writer.as_mut() {
+            for id in &due {
+                let next = writer.served(*id, now);
+                self.table.ask_turn_at(*id, next);
+            }
+        }
+        self.due = due;
+    }
+
+    /// The facts `display.*` and the events of the displays, after a change.
+    fn publish_displays(&self, changes: DisplayChanges) {
+        self.shared
+            .counts
+            .display_changes_published
+            .fetch_add(1, Ordering::Relaxed);
+        let kept = self.displays.kept();
+        if let Some(outbox) = &self.outlets.facts {
+            for (name, value) in facts::display_facts(kept, self.displays.reads()) {
+                // A refusal of the outbox (the life of the module ended) changes nothing here.
+                let _refused = outbox.publish(name, value.unwrap_or(FactValue::Absent));
+            }
+        }
+        for (topic, count) in [
+            (facts::Topic::DisplayAdded, changes.added),
+            (facts::Topic::DisplayRemoved, changes.removed),
+            (facts::Topic::DisplayChanged, changes.changed),
+        ] {
+            if count > 0
+                && let Some(emitter) = self.outlets.topics.get(topic.rank())
+            {
+                emitter.emit(facts::count_words(count, kept.len()));
+            }
+        }
+    }
+
+    /// The size a window is created with when none is given: `window.initial_size_permille` of
+    /// the first display; the system's choice when no display is read.
+    fn initial_size(&self) -> Option<[u32; PAIR_PARTS]> {
+        let display = self.displays.kept().first()?;
+        let permille = u64::from(self.shared.size_permille.load(Ordering::Relaxed));
+        let share =
+            |side: u32| u32::try_from(u64::from(side) * permille / PERMILLE).unwrap_or(side);
+        Some(display.size_px.map(share))
+    }
+
+    /// Creates the window `id`, its slot reserved by its client; what the system gave it is what
+    /// the commands read.
+    fn create(&mut self, id: WindowId, mut spec: WindowSpec, out: &mut dyn NativeWindows) {
+        if self.displays_dirty {
+            self.reread_displays(out);
+        }
+        // No display, or a display named that the list does not have: refused before anything
+        // is taken from the list, the slot freed, its handle read as stale from now on.
+        let refused =
+            self.displays.kept().is_empty() || !spec.mode.names_one_of(self.displays.kept());
+        let made = if refused {
+            Err(())
+        } else {
+            if spec.size_px.is_none() {
+                spec.size_px = self.initial_size();
+            }
+            out.create(&spec).map_err(drop)
+        };
+        match made {
+            Ok(created)
+                if self
+                    .shared
+                    .board
+                    .move_state(id, SlotState::Asked, SlotState::Open) =>
+            {
+                let mut flags = flag::VISIBLE;
+                set_flag(&mut flags, flag::IME, spec.ime);
+                set_flag(&mut flags, flag::DECORATED, spec.decorations);
+                let mut described = Described {
+                    size_px: created.size_px,
+                    position_px: created.position_px,
+                    scale: created.scale,
+                    flags,
+                    holders: 1,
+                    ..Described::default()
+                };
+                set_flag(
+                    &mut described.flags,
+                    flag::MINIMIZED,
+                    created.minimized.unwrap_or(created.size_px == [0, 0]),
+                );
+                described.set_mode(spec.mode);
+                let slot = index_of(id);
+                self.table.open(id, created.id, described);
+                let key = out.display_of(created.id);
+                self.table.set_display(slot, key, self.displays.kept());
+                if let Some(described) = self.table.described_mut(slot) {
+                    self.shared
+                        .board
+                        .describe(slot, described, Some(&spec.title));
+                }
+                self.tell(facts::Topic::Created, id, 0);
+                self.notify_lines(WindowNotice::Created { id });
+                // Created while the system holds the surfaces back: its surface is held back
+                // too, as those of the windows open at `Suspended`, and given back at `Resumed`.
+                if self.suspended
+                    && let Some(taken) = self.taken_back.get_mut(slot)
+                {
+                    *taken = true;
+                    self.with_lines(None, |line, view| {
+                        line.notice(WindowNotice::SurfaceRevoked { id }, view);
+                        view.set_surface(id, SurfaceState::Revoked);
+                    });
+                }
+            }
+            Ok(created) => out.destroy(created.id),
+            Err(()) => {
+                self.shared.counts.refused.fetch_add(1, Ordering::Relaxed);
+                self.shared.board.free(id);
+            }
+        }
+    }
+
+    /// Changes the window `id`, every change of one request in order; what the system did comes
+    /// back by its events.
+    fn change(&mut self, id: WindowId, changes: &[WindowChange], out: &mut dyn NativeWindows) {
+        let Some((slot, native)) = self.table.native_of(id) else {
+            return;
+        };
+        let Some(described) = self.table.described_mut(slot) else {
+            return;
+        };
+        // Every change applied to one description, written to the board once when the system
+        // took one, then told.
+        let mut applied = false;
+        let mut title = None;
+        let mut visible = None;
+        let mut mode_changed = false;
+        for change in changes {
+            // A mode on a display the list does not have is refused here: never written as done.
+            if let WindowChange::Mode(mode) = change
+                && !mode.names_one_of(self.displays.kept())
+            {
+                continue;
+            }
+            if out.change(native, change).is_err() {
+                continue;
+            }
+            applied = true;
+            match change {
+                WindowChange::Title(text) => title = Some(&**text),
+                WindowChange::Cursor(mode) => described.cursor = *mode,
+                WindowChange::CursorIcon(icon) => described.cursor_icon = *icon,
+                WindowChange::Ime(on) => set_flag(&mut described.flags, flag::IME, *on),
+                WindowChange::Decorations(on) => {
+                    set_flag(&mut described.flags, flag::DECORATED, *on);
+                }
+                WindowChange::Visible(on) => {
+                    set_flag(&mut described.flags, flag::VISIBLE, *on);
+                    visible = Some(*on);
+                }
+                WindowChange::Minimized(on) => {
+                    set_flag(&mut described.flags, flag::MINIMIZED, *on);
+                }
+                WindowChange::Maximized(on) => {
+                    set_flag(&mut described.flags, flag::MAXIMIZED, *on);
+                }
+                WindowChange::Mode(mode) => {
+                    described.set_mode(*mode);
+                    mode_changed = true;
+                }
+                WindowChange::Size(_)
+                | WindowChange::Position(_)
+                | WindowChange::Focus
+                | WindowChange::Attention(_) => {}
+            }
+        }
+        if applied {
+            self.shared.board.describe(slot, described, title);
+        }
+        if let Some(on) = visible {
+            self.tell(facts::Topic::VisibilityChanged, id, u64::from(on));
+        }
+        if mode_changed {
+            self.tell(facts::Topic::ModeChanged, id, 0);
+        }
+    }
+
+    /// Closes the window `id`: its surface first (the presentation's, from `presentation-L1`),
+    /// then its window of the system, destroyed on this thread; its slot freed under a new
+    /// generation. The closing begins without a wait (`ReleaseWait::Begin`): while a surface still
+    /// holds the window, it stays « closing », and the batches that follow destroy it once every
+    /// line says none does (`finish_closings`).
+    fn close(&mut self, id: WindowId, out: &mut dyn NativeWindows) {
+        self.close_as(id, out, ReleaseWait::Begin);
+    }
+
+    /// Closes the window `id`, its surface given back as `wait` says.
+    fn close_as(&mut self, id: WindowId, out: &mut dyn NativeWindows, wait: ReleaseWait) {
+        if !self
+            .shared
+            .board
+            .move_state(id, SlotState::Open, SlotState::Closing)
+        {
+            return;
+        }
+        // Its slot starts a next window with its surface not taken.
+        if let Some((slot, _)) = self.table.native_of(id)
+            && let Some(taken) = self.taken_back.get_mut(slot)
+        {
+            *taken = false;
+        }
+        // Its surface goes first: the window of the system is destroyed after, on this thread,
+        // its last holder.
+        if self.release_surfaces(id, out, wait) {
+            self.destroy_window(id, out);
+        } else if let Some((slot, _)) = self.table.native_of(id) {
+            self.set_closing(slot, true);
+        }
+    }
+
+    /// Asks every line to give back the surface of `id` as `wait` says: whether none holds the
+    /// window now.
+    fn release_surfaces(
+        &mut self,
+        id: WindowId,
+        out: &mut dyn NativeWindows,
+        wait: ReleaseWait,
+    ) -> bool {
+        let mut gone = true;
+        self.with_lines(Some(out), |line, view| {
+            gone &= line.release(id, view, wait);
+        });
+        gone
+    }
+
+    /// The windows « closing » whose surfaces every line says gone: destroyed now. Nothing looked
+    /// at when none closes.
+    fn finish_closings(&mut self, out: &mut dyn NativeWindows) {
+        if self.closings == 0 {
+            return;
+        }
+        for slot in 0..self.closing.len() {
+            if self.closing.get(slot).copied().flatten().is_none() {
+                continue;
+            }
+            let Some((_, id)) = self.table.open_at(slot) else {
+                self.set_closing(slot, false);
+                continue;
+            };
+            if self.release_surfaces(id, out, ReleaseWait::Begin) {
+                self.set_closing(slot, false);
+                self.destroy_window(id, out);
+            }
+        }
+    }
+
+    /// Writes whether the window of `slot` is « closing », since now when it starts.
+    fn set_closing(&mut self, slot: usize, on: bool) {
+        let now = self.clock.now();
+        if let Some(closing) = self.closing.get_mut(slot)
+            && closing.is_some() != on
+        {
+            if on {
+                *closing = Some(now);
+                self.closings += 1;
+            } else {
+                *closing = None;
+                self.closings -= 1;
+            }
+        }
+    }
+
+    /// The next warning of a slow closing (`window.surface_release_warn_ms` after its start, then
+    /// after each warning), the earliest of the windows « closing »: a passage then, so that the
+    /// lines say a surface slow to go even when nothing else wakes the loop. `None` when none
+    /// closes, or with no warning asked (0).
+    fn closing_due(&self) -> Option<Nanos> {
+        if self.closings == 0 {
+            return None;
+        }
+        let warn = t3dd_base::NanoDuration::from_millis(u64::from(
+            self.shared
+                .line_values
+                .release_warn_ms
+                .load(Ordering::Relaxed),
+        ))
+        .0;
+        if warn == 0 {
+            return None;
+        }
+        let now = self.clock.now().0;
+        self.closing
+            .iter()
+            .flatten()
+            .map(|since| {
+                let warnings = now.saturating_sub(since.0) / warn + 1;
+                Nanos(since.0.saturating_add(warnings.saturating_mul(warn)))
+            })
+            .min()
+    }
+
+    /// Destroys the window of the system of `id`, no surface holding it, on this thread; its slot
+    /// freed under a new generation; said.
+    fn destroy_window(&mut self, id: WindowId, out: &mut dyn NativeWindows) {
+        let was_focused = self.table.is_focused(id);
+        if let Some(native) = self.table.close(id) {
+            out.destroy(native);
+        }
+        self.shared.board.free(id);
+        if was_focused {
+            let any = self.table.any_focused();
+            let now = self.clock.now();
+            self.translator
+                .focus(self.producers.ring(), any, Some(compact(id)), now);
+        }
+        self.tell(facts::Topic::Destroyed, id, 0);
+        self.notify_lines(WindowNotice::Destroyed { id });
+    }
+
+    /// Closes every window: the module `window` stops. Nothing allocated: one window after the
+    /// other, in the order of the slots.
+    fn close_all(&mut self, out: &mut dyn NativeWindows) {
+        // The life of the loop ends in this turn: every surface goes before it returns.
+        while let Some(id) = self.table.first_open() {
+            self.close_as(id, out, ReleaseWait::UntilReleased);
+            // A window the board no longer says open (one « closing » comprised): its surface
+            // first, then its window of the system, destroyed as any other (its slot freed,
+            // `window.destroyed` said, the lines told), never left behind, never looped on.
+            if let Some((slot, _)) = self.table.native_of(id) {
+                self.release_surfaces(id, out, ReleaseWait::UntilReleased);
+                self.set_closing(slot, false);
+                self.destroy_window(id, out);
+            }
+        }
+    }
+}
+
+/// Applies the settings of a life the loop reads on the board it shares with the commands.
+pub(crate) fn apply_settings(shared: &PumpShared, settings: &WindowSettings) {
+    shared.displays.set_read_retries(settings.read_retries);
+    shared.apply_base(settings.close_policy, settings.initial_size_permille);
+    shared.set_pixels_per_line(settings.pixels_per_line);
+    shared.line_values.apply(
+        settings.notice_capacity,
+        settings.surface_release_warn_ms,
+        settings.display_poll_ms,
+    );
+}
+
+/// Fixed (structure): the holders of a window no surface holds: the main thread alone.
+const MAIN_THREAD_ALONE: u32 = 1;
+
+/// Fixed (structure): the lines the loop holds: the one of a life of the module that presents
+/// ending, and the one of its next life, and as many waiting to be taken.
+const LINES_HELD: usize = LINES_AT_ONCE.get() * 2;
+
+/// Emits the event `topic` of the window `id` through `outlets`.
+fn tell(outlets: &PumpOutlets, topic: facts::Topic, id: WindowId, second: u64) {
+    if let Some(emitter) = outlets.topics.get(topic.rank()) {
+        emitter.emit(facts::window_words(id, second));
+    }
+}
+
+/// What the loop lends a line on the main thread (`LineWindows`).
+struct LineView<'a, 'w> {
+    table: &'a mut WindowTable,
+    shared: &'a PumpShared,
+    outlets: &'a PumpOutlets,
+    /// The windows of the system, lent at a batch of requests and at a closing; absent at an
+    /// event.
+    out: Option<&'a mut (dyn NativeWindows + 'w)>,
+}
+
+impl LineWindows for LineView<'_, '_> {
+    fn keep_alive(&mut self, window: WindowId) -> Option<WindowKeepAlive> {
+        let (_, native) = self.table.native_of(window)?;
+        self.out.as_mut()?.keep_alive(native)
+    }
+
+    fn size_of(&self, window: WindowId) -> Option<([u32; PAIR_PARTS], f64)> {
+        let (slot, _) = self.table.native_of(window)?;
+        self.table
+            .described(slot)
+            .map(|described| (described.size_px, described.scale))
+    }
+
+    fn display_of(&self, window: WindowId) -> Option<DisplayKey> {
+        let (slot, _) = self.table.native_of(window)?;
+        self.table.described(slot)?.on_display
+    }
+
+    fn hidden_of(&self, window: WindowId) -> Option<bool> {
+        let (slot, _) = self.table.native_of(window)?;
+        let flags = self.table.described(slot)?.flags;
+        Some(flags & (flag::OCCLUDED | flag::MINIMIZED) != 0)
+    }
+
+    fn set_surface(&mut self, window: WindowId, state: SurfaceState) {
+        let Some((slot, native)) = self.table.native_of(window) else {
+            return;
+        };
+        // The holders read through a hold of the window, itself counted, then let go.
+        let holders = self
+            .out
+            .as_mut()
+            .and_then(|out| out.keep_alive(native))
+            .map(|hold| hold.holders().saturating_sub(1));
+        let Some(described) = self.table.described_mut(slot) else {
+            return;
+        };
+        let before = described.surface;
+        // Without the windows of the system (at an event), the holders are not read: a window
+        // that no surface holds has the main thread alone; another keeps the count read last.
+        let holders = holders.unwrap_or(match state {
+            SurfaceState::None | SurfaceState::Revoked => MAIN_THREAD_ALONE,
+            SurfaceState::Creating | SurfaceState::Presenting | SurfaceState::Releasing => {
+                described.holders
+            }
+        });
+        // Nothing changed (a window without a size yet, asked again at each batch): the board
+        // is not written again.
+        if before == state && described.holders == holders {
+            return;
+        }
+        described.surface = state;
+        described.holders = holders;
+        self.shared.board.describe(slot, described, None);
+        // Restored is said by the system giving the surfaces back alone (`revoke_surfaces`):
+        // a window closed while its surface was taken is never said restored.
+        let revoked = SurfaceState::Revoked;
+        if state == revoked && before != revoked {
+            tell(self.outlets, facts::Topic::SurfaceRevoked, window, 0);
+        }
+    }
+
+    fn release_slow(&mut self, window: WindowId, waited_ms: u64) {
+        // A fault to fix, never a race allowed (§3.7): said to the journal and as an event; the
+        // wait goes on.
+        t3dd_journal::journal!(
+            warn,
+            crate::module::WINDOW_CHANNEL,
+            "the surface of the window {} still holds it {} ms after its closing began: the wait goes on",
+            window.raw(),
+            waited_ms
+        );
+        tell(
+            self.outlets,
+            facts::Topic::SurfaceReleaseSlow,
+            window,
+            waited_ms,
+        );
+    }
+
+    fn release_warn_ms(&self) -> u64 {
+        u64::from(
+            self.shared
+                .line_values
+                .release_warn_ms
+                .load(Ordering::Relaxed),
+        )
+    }
+
+    fn notice_capacity(&self) -> NonZeroUsize {
+        let capacity = self
+            .shared
+            .line_values
+            .notice_capacity
+            .load(Ordering::Relaxed);
+        usize::try_from(capacity)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .unwrap_or(NonZeroUsize::MIN)
+    }
+
+    fn display_poll_ms(&self) -> u64 {
+        u64::from(self.shared.line_values.poll_ms.load(Ordering::Relaxed))
+    }
+}
+
+/// Sets or clears `bit` in `flags`.
+fn set_flag(flags: &mut u32, bit: u32, on: bool) {
+    if on {
+        *flags |= bit;
+    } else {
+        *flags &= !bit;
+    }
+}
+
+/// The loop as its realisation sees it while it runs: its state, and what stops the engine.
+pub(crate) struct RunningHost<'a> {
+    pub(crate) core: &'a mut PumpCore,
+    pub(crate) end: &'a dyn EngineEnd,
+}
+
+impl PumpHost for RunningHost<'_> {
+    fn on_event(&mut self, event: &PlatformEvent<'_>, received: Nanos) {
+        self.core.event(event, received, self.end);
+    }
+
+    fn take_requests(&mut self, out: &mut dyn NativeWindows) {
+        self.core.requests(out);
+    }
+
+    fn displays_notified(&mut self) {
+        self.core.displays_dirty = true;
+    }
+
+    fn next_turn_due(&self) -> Option<Nanos> {
+        let turn = self.core.table.nearest();
+        match (turn, self.core.closing_due()) {
+            (Some(turn), Some(closing)) => Some(turn.min(closing)),
+            (turn, closing) => turn.or(closing),
+        }
+    }
+
+    fn now(&self) -> Nanos {
+        self.core.clock.now()
+    }
+
+    fn leave_asked(&self) -> bool {
+        self.core.shared.link.leave.load(Ordering::Acquire)
+    }
+
+    fn exiting(&mut self, out: &mut dyn NativeWindows) {
+        self.core.close_all(out);
+        self.core.finish();
+        // A loop that never returns (iOS): the stop of the engine is waited for here, once the
+        // windows are closed on this thread. Elsewhere the loop returns, and the facade stops the
+        // engine after it.
+        #[cfg(target_os = "ios")]
+        self.end.stop_and_wait();
+    }
+}

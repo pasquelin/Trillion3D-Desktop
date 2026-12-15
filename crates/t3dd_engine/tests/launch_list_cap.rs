@@ -12,8 +12,10 @@
 )]
 mod common;
 
-use t3dd_command::{CallRequest, CallSource, CallTicket, Grants};
+use t3dd_command::test_support::{envelope_json, interface_person};
+use t3dd_command::{CallRequest, CallTicket};
 use t3dd_engine::RunningHost;
+use t3dd_engine::test_support::user_config_folder;
 
 use common::Project;
 use t3dd_reflect::Reflect;
@@ -46,8 +48,7 @@ const NOTES: usize = 1_500;
 
 /// The count of items of the list `name`, as `setting.get` answers it.
 fn items_of(host: &mut RunningHost, name: &str) -> usize {
-    let mut person = CallSource::interface(u32::MAX);
-    person.set_grants(Grants::interface().grant_all());
+    let mut person = interface_person();
     let args = format!(r#"{{"names":["{name}"]}}"#);
     let request = CallRequest::json("setting.get", &args);
     let commands = std::sync::Arc::clone(host.commands());
@@ -56,22 +57,15 @@ fn items_of(host: &mut RunningHost, name: &str) -> usize {
         // Answered in the service batch: one lot of the loop serves it.
         CallTicket::Queued(invocation) => {
             host.service_loop().lot();
-            let answered = core::iter::from_fn(|| commands.take_outbound())
-                .find(|envelope| envelope.invocation == invocation);
+            let answered =
+                t3dd_command::test_support::KeptAnswers::default().take(&commands, invocation);
             match answered {
                 Some(envelope) => envelope,
                 None => panic!("setting.get is answered by the lot"),
             }
         }
     };
-    let mut bytes = Vec::new();
-    if let Err(error) = envelope.write_json(host.commands(), &mut bytes) {
-        panic!("the envelope is written: {error}");
-    }
-    let answer: serde_json::Value = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(error) => panic!("the envelope is JSON: {error}"),
-    };
+    let answer = envelope_json(host.commands(), &envelope);
     let value = answer["result"]["states"][0]["value"]
         .as_str()
         .unwrap_or_default();
@@ -87,8 +81,7 @@ fn the_launch_reads_a_long_list_under_a_raised_cap() {
     // The file of the player, read before the freeze, gives a long list: one file per
     // project, named by its folder, under the folder of the projects of the user.
     t3dd_base::test_support::write_file(
-        &project
-            .user()
+        &user_config_folder(project.root())
             .join(t3dd_settings::commands::DEV_USER_FOLDER)
             .join("project")
             .join(PLAYER_FILE_NAME),

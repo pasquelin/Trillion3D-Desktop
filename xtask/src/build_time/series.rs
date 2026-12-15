@@ -8,10 +8,10 @@
 //!
 //! 1. reads its arguments and the settings of the machine side, and checks the measure as the
 //!    measure checks itself (its workspace, its crate, its build directory, its seed); refuses
-//!    (2) what it does not understand, and a variable of the machine side set in the
-//!    environment (the series reads its settings from its arguments and the project file of
-//!    the repository alone), before any lock, any wait and any
-//!    file written;
+//!    (2) what it does not understand, before any lock, any wait and any file written. A
+//!    variable of the machine side set in the environment is refused before, by the command and
+//!    its dry run alike (`crate::settings::refuse_machine_variables`): the series reads its
+//!    settings from its arguments and the project file of the repository alone;
 //! 2. refuses (3) a file of the series that exists already, and a folder of results git sees
 //!    (neither ignored nor outside the repository): a measure copies the tree as git sees it,
 //!    and a result there would be copied into the next one;
@@ -33,7 +33,6 @@
 //! stopped by a signal gives no status of its own: the system's, and the lock of the machine
 //! is released by the system.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -42,10 +41,10 @@ use std::time::Instant;
 use bench_runner::serde_json;
 use bench_runner::{About, MachineSettings, Reason, Session, Stop, Written, refused};
 
-use super::{Options, Progress, ProgressEvent};
+use super::{LOG_EXTENSION, Options, Progress, ProgressEvent};
 use crate::document;
 use crate::error::{Error, Result};
-use crate::process;
+use crate::process::{self, Surroundings};
 
 /// The bench the series is: its folder under `bench/`, and its name in a result.
 const BENCH: &str = "temps-de-build";
@@ -62,14 +61,12 @@ pub const TRIAL_ARGUMENT: &str = "trial";
 
 /// The target directory a replay names when a measure failed before saying its own: the one
 /// of a workspace that sets none.
-const FALLBACK_TARGET: &str = "target";
+const FALLBACK_TARGET: &str = crate::workspace::DEFAULT_BUILD_FOLDER;
 
-/// The extensions of the files of a series: its result, what the measure said, its result set
-/// aside, its result kept when it could not be written.
-const RESULT_EXTENSION: &str = "json";
-const LOG_EXTENSION: &str = "log";
-const FAILED_EXTENSION: &str = "failed.json";
-const UNWRITTEN_EXTENSION: &str = "unwritten.json";
+/// The extensions of the files of a series besides its result and what the measure said: its
+/// result set aside, its result kept when it could not be written.
+const FAILED_EXTENSION: &str = t3dd_base::joined_text!("failed", t3dd_base::JSON_EXTENSION);
+const UNWRITTEN_EXTENSION: &str = t3dd_base::joined_text!("unwritten", t3dd_base::JSON_EXTENSION);
 
 /// What a series is asked to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -147,19 +144,6 @@ impl SeriesOptions {
     }
 }
 
-/// Where a series takes the machine, and what runs its builds.
-pub struct Seat<'a> {
-    /// The lock of the machine: `bench_runner::machine_lock()`, but for a test, which must never
-    /// hold the machine.
-    pub lock: &'a Path,
-    /// The Cargo that runs the measured builds.
-    pub cargo: &'a OsStr,
-    /// Whether a variable is set in the environment of the series: the process's. A test gives
-    /// an empty one, so that a `T3DD_BENCH_*` variable exported on its machine does not make
-    /// the series refuse.
-    pub is_set: &'a dyn Fn(&str) -> bool,
-}
-
 /// The files of a series.
 struct Files {
     folder: PathBuf,
@@ -173,7 +157,7 @@ impl Files {
     fn in_folder(folder: PathBuf, name: &str) -> Self {
         let file = |extension: &str| folder.join(format!("{name}.{extension}"));
         Self {
-            result: file(RESULT_EXTENSION),
+            result: file(t3dd_base::JSON_EXTENSION_NAME),
             log: file(LOG_EXTENSION),
             failed: file(FAILED_EXTENSION),
             unwritten: file(UNWRITTEN_EXTENSION),
@@ -183,17 +167,16 @@ impl Files {
 }
 
 /// Runs the series `series` of the workspace that holds `start`, in the repository whose root
-/// is `root`, read once by the caller, on the seat `seat`; gives the file of its result. What
-/// it says goes to `progress`, and into its log.
+/// is `root`, read once by the caller, with the Cargo and the lock of the machine of `around`;
+/// gives the file of its result. What it says goes to `progress`, and into its log.
 pub fn run(
     series: &SeriesOptions,
     start: &Path,
     root: &Path,
-    seat: &Seat,
+    around: &Surroundings,
     progress: &mut Progress<'_>,
 ) -> Result<PathBuf> {
     // 1. The settings and the measure, before any lock: nothing held, nothing written.
-    refuse_bench_variables(seat.is_set)?;
     let settings = series.machine_settings()?;
     let machine_written = settings.written();
     // A refusal of the options exits with status 2 (`Error::exit_status`).
@@ -249,7 +232,7 @@ pub fn run(
     }
 
     // 3 and 4. The machine, alone and quiet.
-    let session = Session::open(root, series.trial, settings, &[], seat.lock)?;
+    let session = Session::open(root, series.trial, settings, &[], &around.machine_lock)?;
     announce(progress, "the machine is held; waiting for it to be quiet")?;
     let settled =
         session.settle_watched(&mut |look| (progress.events)(ProgressEvent::Waiting(look)))?;
@@ -267,7 +250,12 @@ pub fn run(
             lines: &mut both,
             events: &mut *progress.events,
         };
-        super::run_planned(planned, &series.measure, seat.cargo, &mut measure_progress)
+        super::run_planned(
+            planned,
+            &series.measure,
+            &around.cargo,
+            &mut measure_progress,
+        )
     };
     let run_seconds = measured.elapsed().as_secs_f64();
     let journal = bench_runner::hide_personal(&String::from_utf8_lossy(&journal));
@@ -344,32 +332,8 @@ pub fn shown_result(written: &Path, root: &Path) -> String {
         .find_map(|root| written.strip_prefix(root).ok());
     match inside {
         Some(relative) => relative.display().to_string(),
-        // The home as the system gives it too, where no variable names it (Windows).
-        None => crate::provenance::without_home(
-            &bench_runner::hide_personal(&written.display().to_string()),
-            std::env::home_dir().as_deref(),
-        ),
+        None => crate::provenance::hidden_personal(&written.display().to_string()),
     }
-}
-
-/// Refuses (2) a variable of the machine side that a series reads, set in the environment
-/// (`is_set` says whether one is): a series reads its settings from its arguments and the
-/// project file of the repository alone (`crate::settings`), and a
-/// variable would be taken for one. The message names the argument that replaces it. The
-/// variables of [`NOT_READ_BY_A_SERIES`], which a series does not read, are left alone.
-fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
-    let set: Vec<String> = series_machine_settings()
-        .filter(|setting| is_set(setting.variable))
-        .map(|setting| format!("{} (give the argument {})", setting.variable, setting.key))
-        .collect();
-    if set.is_empty() {
-        return Ok(());
-    }
-    Err(Error::Usage(format!(
-        "a series reads the settings of the machine from its arguments, not from the \
-         environment; unset {}",
-        set.join(", ")
-    )))
 }
 
 /// The folder the folder of the files of `series` is relative to: the folder of the call
@@ -539,8 +503,15 @@ mod variables {
 
     #[test]
     fn a_variable_of_the_machine_side_is_refused_with_its_option() {
-        assert!(refuse_bench_variables(&|_| false).is_ok());
-        let refused = refuse_bench_variables(&|name| {
+        let refuse = |is_set: &dyn Fn(&str) -> bool| {
+            crate::settings::refuse_machine_variables(
+                series_machine_settings(),
+                SERIES_COMMAND,
+                is_set,
+            )
+        };
+        assert!(refuse(&|_| false).is_ok());
+        let refused = refuse(&|name| {
             name == bench_runner::POLL.variable || name == bench_runner::COOLDOWN.variable
         });
         let Err(Error::Usage(message)) = refused else {
@@ -556,7 +527,7 @@ mod variables {
             "{message}"
         );
         for left_alone in NOT_READ_BY_A_SERIES {
-            assert!(refuse_bench_variables(&|name| name == left_alone.variable).is_ok());
+            assert!(refuse(&|name| name == left_alone.variable).is_ok());
         }
     }
 }
@@ -568,13 +539,12 @@ mod tests {
     //! never holds the machine), and each exit status provoked once.
 
     use std::fs::{File, OpenOptions};
-    use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
     use crate::build_time::Measure;
     use crate::build_time::fixture::{LEAF_SOURCE, fixture, options};
-    use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE};
     use crate::test_support::TemporaryDirectory;
+    use t3dd_base::exit_status;
 
     /// Where the fake Cargo writes the commands it receives, one a line.
     const RECORD: &str = "received.txt";
@@ -583,16 +553,15 @@ mod tests {
     fn recording_cargo(folder: &TemporaryDirectory) -> Result<PathBuf> {
         let real = process::cargo_program();
         let record = folder.path().join(RECORD);
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-            record.display(),
-            real.to_string_lossy()
-        );
-        folder.write("cargo", &script)?;
-        let cargo = folder.path().join("cargo");
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755))
-            .map_err(Error::io("make executable", &cargo))?;
-        Ok(cargo)
+        crate::test_support::executable_script(
+            folder,
+            "cargo",
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                record.display(),
+                real.to_string_lossy()
+            ),
+        )
     }
 
     /// A series named `name` of the measure `measure`, its files in `results`: no wait, a
@@ -613,34 +582,25 @@ mod tests {
         })
     }
 
-    /// The lock of the machine of a test, in its folder `tools`.
-    fn machine_lock(tools: &TemporaryDirectory) -> PathBuf {
-        tools.path().join("machine.flock")
-    }
-
-    /// Runs `series` of the workspace `workspace` on the seat of the test.
+    /// Runs `series` of the workspace `workspace` in the surroundings of the test.
     fn run_in(
         series: &SeriesOptions,
         workspace: &TemporaryDirectory,
         tools: &TemporaryDirectory,
         cargo: &Path,
     ) -> Result<PathBuf> {
-        let lock = machine_lock(tools);
-        // An empty environment: a `T3DD_BENCH_*` variable exported on the machine of the test
-        // does not make the series refuse.
-        let seat = Seat {
-            lock: &lock,
-            cargo: cargo.as_os_str(),
-            is_set: &|_| false,
-        };
-        run_on(series, workspace, &seat)
+        run_on(
+            series,
+            workspace,
+            &crate::test_support::surroundings(tools, cargo, |_| false),
+        )
     }
 
-    /// Runs `series` of the workspace `workspace` on the seat `seat`.
+    /// Runs `series` of the workspace `workspace` in the surroundings `around`.
     fn run_on(
         series: &SeriesOptions,
         workspace: &TemporaryDirectory,
-        seat: &Seat,
+        around: &Surroundings,
     ) -> Result<PathBuf> {
         let mut lines = io::sink();
         let mut events = |_: ProgressEvent| {};
@@ -649,7 +609,7 @@ mod tests {
             events: &mut events,
         };
         let root = process::repository_root(workspace.path())?;
-        run(series, workspace.path(), &root, seat, &mut progress)
+        run(series, workspace.path(), &root, around, &mut progress)
     }
 
     /// Holds the lock of the machine at `lock`, as another run would.
@@ -681,7 +641,9 @@ mod tests {
     }
 
     fn status(result: &Result<PathBuf>) -> u8 {
-        result.as_ref().map_or_else(Error::exit_status, |_| 0)
+        result
+            .as_ref()
+            .map_or_else(Error::exit_status, |_| exit_status::DONE)
     }
 
     fn refused_for(result: &Result<PathBuf>, why: &str) -> bool {
@@ -691,14 +653,14 @@ mod tests {
     #[test]
     fn a_series_runs_end_to_end_and_writes_its_files() -> Result<()> {
         let workspace = fixture("series")?;
-        let tools = TemporaryDirectory::create("series-tools")?;
-        let results = TemporaryDirectory::create("series-results")?;
+        let tools = TemporaryDirectory::create("series-tools");
+        let results = TemporaryDirectory::create("series-results");
         let cargo = recording_cargo(&tools)?;
         let asked = series("moteur-no-change", Measure::NoChange, results.path())?;
 
         // 0: measured, its two files written.
         let written = run_in(&asked, &workspace, &tools, &cargo);
-        assert_eq!(status(&written), 0, "{written:?}");
+        assert_eq!(status(&written), exit_status::DONE, "{written:?}");
         let result = json_of(&results.path().join("moteur-no-change.json"))?;
         // The file written, as the system resolves the folder of the results.
         assert!(
@@ -742,7 +704,7 @@ mod tests {
 
         // 3: the series exists already; nothing is written over it.
         let again = run_in(&asked, &workspace, &tools, &cargo);
-        assert_eq!(status(&again), EXIT_REFUSED);
+        assert_eq!(status(&again), exit_status::REFUSED);
         assert!(refused_for(&again, "result_exists"), "{again:?}");
         Ok(())
     }
@@ -750,7 +712,7 @@ mod tests {
     #[test]
     fn a_series_refuses_what_it_cannot_measure() -> Result<()> {
         let workspace = fixture("series-refused")?;
-        let tools = TemporaryDirectory::create("series-refused-tools")?;
+        let tools = TemporaryDirectory::create("series-refused-tools");
         let cargo = recording_cargo(&tools)?;
 
         // 3: a folder of results git sees, inside the workspace: refused, nothing made.
@@ -764,8 +726,8 @@ mod tests {
         assert!(!seen.exists());
 
         // 3: the lock of the machine held by another run.
-        let results = TemporaryDirectory::create("series-refused-results")?;
-        let lock = machine_lock(&tools);
+        let results = TemporaryDirectory::create("series-refused-results");
+        let lock = crate::test_support::machine_lock(&tools);
         let held = hold(&lock)?;
         let asked = series("s", Measure::NoChange, results.path())?;
         let locked = run_in(&asked, &workspace, &tools, &cargo);
@@ -776,7 +738,7 @@ mod tests {
         workspace.write(
             "crates/leaf/src/lib.rs",
             &format!("{LEAF_SOURCE}// Changed.\n"),
-        )?;
+        );
         let changed = run_in(&asked, &workspace, &tools, &cargo);
         assert!(refused_for(&changed, "tree_changed"), "{changed:?}");
 
@@ -786,19 +748,7 @@ mod tests {
             .machine
             .push(("T3DD_BENCH_POLL_SECONDS", "0".to_owned()));
         let usage = run_in(&wrong, &workspace, &tools, &cargo);
-        assert_eq!(status(&usage), EXIT_USAGE, "{usage:?}");
-
-        // 2: a variable of the machine side in the environment the seat gives.
-        let exported = Seat {
-            lock: &lock,
-            cargo: cargo.as_os_str(),
-            is_set: &|name| name == bench_runner::POLL.variable,
-        };
-        let from_environment = run_on(&asked, &workspace, &exported);
-        assert!(
-            matches!(&from_environment, Err(Error::Usage(message)) if message.contains("argument poll_seconds")),
-            "{from_environment:?}"
-        );
+        assert_eq!(status(&usage), exit_status::USAGE, "{usage:?}");
 
         // 2: what the measure refuses from its options, refused before the lock, which
         // another run holds here: no wait, and no build directory made.
@@ -806,7 +756,7 @@ mod tests {
         let mut no_crate = series("s", Measure::Incremental, results.path())?;
         no_crate.measure.modified_crate = Some("nope".to_owned());
         let unknown = run_in(&no_crate, &workspace, &tools, &cargo);
-        assert_eq!(status(&unknown), EXIT_USAGE, "{unknown:?}");
+        assert_eq!(status(&unknown), exit_status::USAGE, "{unknown:?}");
         let wrapper_given = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]
             .iter()
             .any(|variable| std::env::var_os(variable).is_some());
@@ -814,10 +764,21 @@ mod tests {
             let mut no_wrapper = series("s", Measure::FreshTree, results.path())?;
             no_wrapper.measure.seed = crate::build_time::Seed::Wrapper;
             let refused = run_in(&no_wrapper, &workspace, &tools, &cargo);
-            assert_eq!(status(&refused), EXIT_USAGE, "{refused:?}");
+            assert_eq!(status(&refused), exit_status::USAGE, "{refused:?}");
         }
         release(held, &lock)?;
-        assert!(!workspace.path().join("target/xtask").exists());
+        assert!(
+            !workspace
+                .path()
+                .join(crate::workspace::DEFAULT_BUILD_FOLDER)
+                .join(
+                    crate::build_time::DEFAULT_BUILD_SUBDIRECTORY
+                        .split('/')
+                        .next()
+                        .unwrap_or_default()
+                )
+                .exists()
+        );
 
         // Nothing of a refused series is left.
         let left: Vec<_> = fs::read_dir(results.path())
@@ -831,14 +792,19 @@ mod tests {
     #[test]
     fn a_trial_series_of_each_measure_runs() -> Result<()> {
         let workspace = fixture("series-each")?;
-        let tools = TemporaryDirectory::create("series-each-tools")?;
-        let results = TemporaryDirectory::create("series-each-results")?;
+        let tools = TemporaryDirectory::create("series-each-tools");
+        let results = TemporaryDirectory::create("series-each-results");
         let cargo = recording_cargo(&tools)?;
         for measure in Measure::ALL {
             let mut asked = series(measure.name(), measure, results.path())?;
             asked.trial = true;
             let written = run_in(&asked, &workspace, &tools, &cargo);
-            assert_eq!(status(&written), 0, "{}: {written:?}", measure.name());
+            assert_eq!(
+                status(&written),
+                exit_status::DONE,
+                "{}: {written:?}",
+                measure.name()
+            );
             let result = json_of(&results.path().join(format!("{}.json", measure.name())))?;
             assert_eq!(result["trial"], true, "{}", measure.name());
             assert_eq!(result["result"]["measure"], measure.name());
@@ -855,16 +821,16 @@ mod tests {
     #[test]
     fn a_measure_that_fails_sets_its_series_aside() -> Result<()> {
         let workspace = fixture("series-failed")?;
-        let tools = TemporaryDirectory::create("series-failed-tools")?;
-        let results = TemporaryDirectory::create("series-failed-results")?;
+        let tools = TemporaryDirectory::create("series-failed-tools");
+        let results = TemporaryDirectory::create("series-failed-results");
         let cargo = recording_cargo(&tools)?;
         let broken = "//! Leaf.\n\n/// Broken.\npub fn broken() -> u32 {\n    not_defined\n}\n";
-        workspace.write("crates/leaf/src/lib.rs", broken)?;
+        workspace.write("crates/leaf/src/lib.rs", broken);
         // A trial accepts the tree with changes; the measure fails on it.
         let mut asked = series("broken", Measure::Cold, results.path())?;
         asked.trial = true;
         let failed = run_in(&asked, &workspace, &tools, &cargo);
-        assert_eq!(status(&failed), EXIT_FAILURE, "{failed:?}");
+        assert_eq!(status(&failed), exit_status::FAILED, "{failed:?}");
         let set_aside = json_of(&results.path().join("broken.failed.json"))?;
         assert_eq!(set_aside["trial"], true);
         assert!(
@@ -883,7 +849,7 @@ mod tests {
     /// was planned.
     #[test]
     fn the_replay_of_an_incremental_series_names_the_crate_planned() -> Result<()> {
-        let results = TemporaryDirectory::create("series-replay-crate")?;
+        let results = TemporaryDirectory::create("series-replay-crate");
         let mut series = series("s", Measure::Incremental, results.path())?;
         series.measure.modified_crate = None;
         let replay = replay_arguments(&series, Some("x"), &[], "target/b", None, None);

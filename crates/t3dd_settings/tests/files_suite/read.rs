@@ -5,12 +5,13 @@ use crate::common::{
     Draws, GAME_VERSION, NEWER_DEEP, bytes, effective, errors_at, index, own, player,
     player_within, registry, shallow, snapshot, written_again,
 };
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, Rate};
 use t3dd_settings::file::{
     FileLimits, KeptEntries, KeptReason, SettingsFileError, SettingsFileFormat,
     migrate_player_file, read_command_line, settings_file_format, write_player_file,
 };
-use t3dd_settings::test_support::{interned, name_key};
+use t3dd_settings::test_support::interned;
 use t3dd_settings::{
     Address, EntryValue, SettingType, SettingValue, SourceSnapshot, codes, prepare_source,
 };
@@ -168,7 +169,11 @@ fn player_file_depth_within_schema() {
     };
     let (parsed, _) = player_within(&nested(1), &index, &small);
     assert_eq!(parsed.errors.len(), 1);
-    assert!(parsed.errors[0].message.contains("setting.file_max_bytes"));
+    assert!(
+        parsed.errors[0]
+            .message
+            .contains(t3dd_settings::commands::FileSettings::FILE_MAX_BYTES_NAME)
+    );
 }
 
 #[test]

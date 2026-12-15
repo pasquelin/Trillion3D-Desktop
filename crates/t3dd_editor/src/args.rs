@@ -1,5 +1,5 @@
-//! The command line of the preview: every value it runs with has a default here, and each one can
-//! be changed by an argument (the preview does not go through the registry of settings).
+//! The command line of the editor: every value it runs with has a default here, and each one can
+//! be changed by an argument (the editor does not go through the registry of settings).
 
 use std::ffi::OsString;
 use std::ops::RangeInclusive;
@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use t3dd_controls::settings::TextValues;
 
 use crate::labels::Language;
-use crate::settings::{MeasureSettings, ReadoutSettings, WindowSizeSettings};
+use crate::settings::{
+    EditorSettings, EngineHostSettings, FontSettings, FullScreenSettings, HistorySettings,
+    MeasureSettings, PresentSettings, ProjectSettings, ReadoutSettings, WindowSizeSettings,
+};
 
 /// The folder of the project the files show when `editor.project.path` names none: the sample of
 /// the crate.
@@ -24,7 +27,17 @@ impl CadenceRules {
     }
 }
 
-/// What a measured run (the self-test, `--spin`) holds the images it asks to.
+/// What a run measured by `--sweep` changes of the interface at every image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sweep {
+    /// The pointer goes from the first row of the tree of the scene to the second, and back.
+    Hover,
+    /// A letter typed in the search of the tree of the scene, then taken away.
+    Type,
+}
+
+/// What a measured run (`--spin`, `--sweep`, and the self-test in its build) holds the images it
+/// asks to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CadenceRules {
     /// The share of the images asked that must be presented at least, between 0 and 1.
@@ -33,9 +46,13 @@ pub(crate) struct CadenceRules {
     pub(crate) most_idle_wakes: usize,
 }
 
-/// The help the preview prints for `--help`.
-const USAGE: &str = "\
-t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
+/// The help the editor prints for `--help`, up to the options of a build of the self-test, joined
+/// at compile time: each setting it names is taken from the constant of its name, each default and
+/// bound it says from the constant of its declaration, so that the help follows a default changed
+/// (docs/design/reglages.md, amendment 58, point 11 (d)). The share of `--least-presented` alone is
+/// written: a fraction has no writing at compile time; a test holds it to its default (point 5 (k)).
+const USAGE: &str = t3dd_base::joined_text!(
+    "t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
 has no renderer yet) and presented through Metal.
 
 Usage: t3dd-editor [options]
@@ -44,8 +61,12 @@ Options:
   --seconds <n>      close by itself after n seconds (exit code 0)
   --snapshot <path>  at the end, write the last image composed to <path> (BMP)
   --width <points>   width of the window at its opening, in points (without it nor --height, the
-                     window opens filling the screen, 1440 when made smaller)
-  --height <points>  height of the window at its opening, in points (default 900)
+                     window opens filling the screen, ",
+    t3dd_base::decimal_text!(whole(WindowSizeSettings::WIDTH_DEFAULT)),
+    " when made smaller)
+  --height <points>  height of the window at its opening, in points (default ",
+    t3dd_base::decimal_text!(whole(WindowSizeSettings::HEIGHT_DEFAULT)),
+    ")
   --app-bundle <folder>  make « Trillion3D.app » in the folder (the program copied into it,
                      so that the system names it by its name) and stop; open it from there
   --full-screen      open the window in the full screen of the system, as its green button
@@ -53,19 +74,33 @@ Options:
                      editor is used at)
   --font <path>      the TrueType font of the text (default: the sans-serif of the system;
                      a font that cannot be read leaves a small font of dots)
-  --swarm <n>        boxes that move, besides the scene, at the opening (default 0; keys + and -
+  --swarm <n>        boxes that move, besides the scene, at the opening (default ",
+    t3dd_base::decimal_text!(EditorSettings::SWARM_DEFAULT),
+    "; keys + and -
                      change them by ten times)
   --language <code>  the language of the window: fr, en, de, es, hi, id, it, ja, ko, pt, ru, tr,
                      vi, zh, ar, or system (default: the language of the system)
-  --zoom <factor>    the zoom of the interface (default 1)
+  --zoom <factor>    the zoom of the interface (default ",
+    t3dd_base::decimal_text!(whole(EditorSettings::ZOOM_DEFAULT)),
+    ")
   --project <path>   the folder of the project the files show (default: the sample beside the
-                     preview)
-  --history <n>      the edits undo keeps (default 64)
+                     editor)
+  --history <n>      the edits undo keeps (default ",
+    t3dd_base::decimal_text!(HistorySettings::DEPTH_DEFAULT as u64),
+    ")
   --icons <n>        the icons each of the two generations of the cache of icons holds (an icon
-                     at each of its sides apart; the setting controls.text.cache_icons, default
-                     512, for the session)
+                     at each of its sides apart; the setting ",
+    TextValues::CACHE_ICONS_NAME,
+    ", default
+                     ",
+    t3dd_base::decimal_text!(TextValues::CACHE_ICONS_DEFAULT as u64),
+    ", for the session)
   --icon-bytes <n>   the bytes of coverage each of those generations holds (the setting
-                     controls.text.cache_icon_bytes, default 1048576, for the session)
+                     ",
+    TextValues::CACHE_ICON_BYTES_NAME,
+    ", default ",
+    t3dd_base::decimal_text!(TextValues::CACHE_ICON_BYTES_DEFAULT as u64),
+    ", for the session)
   --camera <x,y,z,yaw,tilt>
                      place the camera of the view at the opening as the bar of the view writes it:
                      where it stands (metres) then its yaw and its tilt (degrees, looking down is
@@ -75,14 +110,31 @@ Options:
                      (it turns around the target of the start, at the distance to the eye)
   --spin <radians>   turn the camera by that much at every image (a measure of the images while
                      the view moves; the end line gives the time of each part of an image)
+  --sweep hover|type change a little of the interface at every image, as --spin turns the camera
+                     (a measure of a change of the interface alone): hover, the pointer goes
+                     from the first row of the tree of the scene to the second and back; type,
+                     a letter typed in the search of the tree, then taken away
+  --images-in-flight <n>
+                     the images handed to the GPU at once, at most, for the session (the
+                     setting ",
+    PresentSettings::IMAGES_IN_FLIGHT_NAME,
+    "; ",
+    t3dd_base::decimal_text!(*PresentSettings::IMAGES_IN_FLIGHT_RANGE.start() as u64),
+    " to ",
+    t3dd_base::decimal_text!(*PresentSettings::IMAGES_IN_FLIGHT_RANGE.end() as u64),
+    ", default ",
+    t3dd_base::decimal_text!(PresentSettings::IMAGES_IN_FLIGHT_DEFAULT as u64),
+    ")
   --least-presented <share>
-                     the share, between 0 and 1, of the images the self-test or --spin asks
-                     that must be presented at least (of those composed on the screen; with
-                     --spin, of those the rate of the screen allows); fewer, and the run fails
-                     (default 0.5)
+                     the share, between 0 and 1, of the images a measured run (--spin,
+                     --sweep) asks that must be presented at least (of those composed on the
+                     screen; with --spin, of those the rate of the screen allows); fewer, and
+                     the run fails (default 0.5)
   --most-idle-wakes <n>
                      the most turns of the loop in a row woken by its time without an image in
-                     the self-test or with --spin; more, and the run fails (default 1000)
+                     a measured run (--spin, --sweep); more, and the run fails (default ",
+    t3dd_base::decimal_text!(MeasureSettings::MOST_IDLE_WAKES_DEFAULT as u64),
+    ")
   --settings <page>  open the window of settings at the opening, on the page: general,
                      appearance, keys, project, quality, rendering, world, physics, audio,
                      debug, compiler, view, devices, shortcuts or mcp
@@ -106,12 +158,49 @@ Options:
   --panel <name>     open a panel at the opening (again for another): palette, scene_tree,
                      properties, files, log, generation, library, quality, game_setup, problems
                      or history
-  --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
+",
+);
+
+/// The help of the self-test, in a build of the self-test alone (the feature `self-test`): the
+/// editor shipped neither knows nor names it.
+#[cfg(feature = "self-test")]
+const USAGE_SELF_TEST: &str =
+    "  --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
-                     meanwhile
+                     meanwhile; a measured run, it is held to --least-presented and
+                     --most-idle-wakes too
+";
+
+/// The rest of the help the editor prints for `--help`, joined at compile time as `USAGE` is.
+const USAGE_END: &str = t3dd_base::joined_text!(
+    "  --host-restart-factor <n>
+                     how many times the stop of the host of the engine the editor waits for it to
+                     end before it starts another on another project (the setting
+                     ",
+    EngineHostSettings::RESTART_WAIT_FACTOR_NAME,
+    ", default ",
+    t3dd_base::decimal_text!(EngineHostSettings::RESTART_WAIT_FACTOR_DEFAULT as u64),
+    ")
+  --host-stop-margin <ms>
+                     what the editor waits at its close for the stop of the host of the engine,
+                     besides its budget for the files of the person (the setting
+                     ",
+    EngineHostSettings::STOP_MARGIN_MS_NAME,
+    ", default ",
+    t3dd_base::decimal_text!(EngineHostSettings::STOP_MARGIN_MS_DEFAULT as u64),
+    ")
+  --host-wait <ms>   how long the editor waits at most for the host of the engine before its
+                     first image (the setting ",
+    EngineHostSettings::START_WAIT_MS_NAME,
+    ", default ",
+    t3dd_base::decimal_text!(EngineHostSettings::START_WAIT_MS_DEFAULT as u64),
+    ");
+                     past it, the editor opens on the defaults and its window of settings says why
   --readout-period <ms>
-                     the period of the readout of the header (default 200): the window its
+                     the period of the readout of the header (default ",
+    t3dd_base::decimal_text!(whole(ReadoutSettings::PERIOD_MS_DEFAULT)),
+    "): the window its
                      figures are smoothed over when a click on it asked so (by default each
                      figure is the last image's, no average); its memory is read again once a
                      period while images are drawn; a period after the last image of the
@@ -131,10 +220,26 @@ Options:
   --exit-answer-wait <ms>
                      an exit from that full screen asked by a command is taken as under way for
                      that long while the window keeps the full screen, then sent again
-                     (system_ui.full_screen.exit_answer_wait_ms; 100 to 5000, default 500)
+                     (",
+    FullScreenSettings::EXIT_ANSWER_WAIT_MS_NAME,
+    "; ",
+    t3dd_base::decimal_text!(*FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE.start()),
+    " to ",
+    t3dd_base::decimal_text!(*FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE.end()),
+    ", default ",
+    t3dd_base::decimal_text!(FullScreenSettings::EXIT_ANSWER_WAIT_MS_DEFAULT),
+    ")
   --exit-resend-span <ms>
                      how long, after its first send, an exit the system did not take is sent
-                     again (system_ui.full_screen.exit_resend_span_ms; 0 to 10000, default 2000)
+                     again (",
+    FullScreenSettings::EXIT_RESEND_SPAN_MS_NAME,
+    "; ",
+    t3dd_base::decimal_text!(*FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE.start()),
+    " to ",
+    t3dd_base::decimal_text!(*FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE.end()),
+    ", default ",
+    t3dd_base::decimal_text!(FullScreenSettings::EXIT_RESEND_SPAN_MS_DEFAULT),
+    ")
   --events-log <path>
                      write to <path> one line a fact, the milliseconds since the opening first:
                      each event a window gets from the system, each row of the bar of menus the
@@ -153,9 +258,22 @@ the wheel (or Z, X) brings it closer or farther, C puts it back. N makes a box, 
 one chosen, Escape chooses nothing, Cmd+Z undoes, Cmd+Shift+Z redoes, Cmd+Q closes. M takes the
 tool that moves (a drag on an axis of the entity chosen moves it along that axis), V the tool that
 chooses. K gives the entity chosen the next colour; + and - change the swarm ten times, P pauses
-the world.";
+the world.",
+);
 
-/// What the preview runs with.
+/// The whole number a default of a float holds, for the help; a fraction is refused at compile
+/// time, so that the help never says a default cut.
+const fn whole(value: f64) -> u64 {
+    // A cast of a float: exact when the check below holds, which the compiler proves.
+    let whole = value as u64;
+    assert!(
+        whole as f64 == value,
+        "a default the help writes whole holds no fraction"
+    );
+    whole
+}
+
+/// What the editor runs with.
 #[derive(Debug, Clone)]
 pub(crate) struct Options {
     /// Close by itself after that many seconds, if given.
@@ -168,9 +286,13 @@ pub(crate) struct Options {
     pub(crate) height_points: f64,
     /// Whether its width or its height was given: else it opens filling the screen.
     pub(crate) size_given: bool,
+    /// Whether the command line gave its width or its height: what [`Options::adopt`] adds to the
+    /// settings, never accumulated from one call to the next.
+    size_on_the_line: bool,
     /// Whether the window opens in the full screen of the system.
     pub(crate) full_screen: bool,
-    /// Whether to run the self-test.
+    /// Whether to run the self-test (a build of the self-test alone).
+    #[cfg(feature = "self-test")]
     pub(crate) self_test: bool,
     /// The boxes of the swarm at the opening.
     pub(crate) swarm: u64,
@@ -189,6 +311,8 @@ pub(crate) struct Options {
     /// A turn of the camera at every image, in radians, for a measure of the images while it
     /// turns.
     pub(crate) spin: Option<f64>,
+    /// A change of the interface alone at every image, for a measure of such images.
+    pub(crate) sweep: Option<Sweep>,
     /// The page the window of settings opens on at the opening, if it opens.
     pub(crate) settings: Option<crate::sample_data::PageId>,
     /// The line of the window of settings whose control is pressed at the opening, if one is.
@@ -224,9 +348,13 @@ pub(crate) enum Parsed {
     Bundle(PathBuf),
 }
 
-/// The help text.
-pub(crate) fn usage() -> &'static str {
-    USAGE
+/// The help text: the options of the self-test only in a build of it.
+pub(crate) fn usage() -> String {
+    let mut text = String::from(USAGE);
+    #[cfg(feature = "self-test")]
+    text.push_str(USAGE_SELF_TEST);
+    text.push_str(USAGE_END);
+    text
 }
 
 impl Options {
@@ -242,7 +370,7 @@ impl Options {
         let followed = settings.followed();
         let size = followed.window_size.now();
         (self.width_points, self.height_points) = (size.width, size.height);
-        self.size_given |= !followed.window.now().open_maximized;
+        self.size_given = self.size_on_the_line || !followed.window.now().open_maximized;
         self.readout_period_ms = followed.readout.now().period_ms;
         // A path the command line gave is kept as it gave it.
         let project = &followed.project.now().path;
@@ -267,10 +395,83 @@ impl Options {
         );
     }
 
+    /// The folder of the project the host of the engine starts on: the one the command line gives,
+    /// else the sample (docs/design/editeur-reglages.md, amendment 1 point 6).
+    pub(crate) fn launch_project(&self) -> PathBuf {
+        self.given_paths
+            .0
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(SAMPLE_PROJECT))
+    }
+
+    /// Takes the values the run reads at the opening from `settings` ([`Self::adopt`]), the project
+    /// kept as `project`: what a host started again on that project gives.
+    pub(crate) fn adopt_keeping_project(
+        &mut self,
+        settings: &crate::engine_settings::EngineSettings,
+        project: PathBuf,
+    ) {
+        self.adopt(settings);
+        self.project = project;
+    }
+
+    /// Whether the project of the editor is not the one its host was started on: the host is then
+    /// started again on it, one project for both (amendment 1 point 6).
+    pub(crate) fn host_project_differs(&self) -> bool {
+        self.project != self.launch_project()
+    }
+
+    /// The number the command line gives the setting `name` of the host of the editor
+    /// (`editor.engine_host.*`, read before the host answers), the last one given as the host reads
+    /// its command line, else `default`, its declared default.
+    fn given_number(&self, name: &str, default: u32) -> u32 {
+        self.given
+            .iter()
+            .rfind(|(given, _)| *given == name)
+            .and_then(|(_, words)| words.parse().ok())
+            .unwrap_or(default)
+    }
+
+    /// The margin of the stop of the host of the engine, in milliseconds, as the command line gives
+    /// it, else its declared default (`editor.engine_host.stop_margin_ms`): what bounds the end of
+    /// a host before it answered; once it answered, the editor reads the margin the host holds.
+    pub(crate) fn host_stop_margin_ms(&self) -> u32 {
+        self.given_number(
+            EngineHostSettings::STOP_MARGIN_MS_NAME,
+            EngineHostSettings::STOP_MARGIN_MS_DEFAULT,
+        )
+    }
+
+    /// How long the editor waits for the host of the engine (`editor.engine_host.start_wait_ms`).
+    pub(crate) fn host_wait(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(u64::from(self.given_number(
+            EngineHostSettings::START_WAIT_MS_NAME,
+            EngineHostSettings::START_WAIT_MS_DEFAULT,
+        )))
+    }
+
+    /// The font the command line gives, as it gave it: what the fonts are read with while the host
+    /// of the engine starts.
+    pub(crate) fn given_font(&self) -> Option<PathBuf> {
+        self.given_paths.1.clone()
+    }
+
     /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
     /// never takes the hand from the application the person works in.
     pub(crate) fn unattended(&self) -> bool {
-        self.self_test || self.snapshot.is_some() || self.seconds.is_some()
+        self.self_testing() || self.snapshot.is_some() || self.seconds.is_some()
+    }
+
+    /// Whether the self-test runs.
+    #[cfg(feature = "self-test")]
+    pub(crate) fn self_testing(&self) -> bool {
+        self.self_test
+    }
+
+    /// Whether the self-test runs: never, in a build without it.
+    #[cfg(not(feature = "self-test"))]
+    pub(crate) fn self_testing(&self) -> bool {
+        false
     }
 }
 
@@ -282,15 +483,18 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         width_points: WindowSizeSettings::WIDTH_DEFAULT,
         height_points: WindowSizeSettings::HEIGHT_DEFAULT,
         size_given: false,
+        size_on_the_line: false,
         full_screen: false,
+        #[cfg(feature = "self-test")]
         self_test: false,
-        swarm: crate::settings::EditorSettings::SWARM_DEFAULT,
+        swarm: EditorSettings::SWARM_DEFAULT,
         font: None,
         language: None,
-        zoom: crate::settings::EditorSettings::ZOOM_DEFAULT,
+        zoom: EditorSettings::ZOOM_DEFAULT,
         project: PathBuf::from(SAMPLE_PROJECT),
         camera: None,
         spin: None,
+        sweep: None,
         settings: None,
         open: None,
         window: None,
@@ -306,39 +510,28 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         let name = argument.to_string_lossy().into_owned();
         match name.as_str() {
             "--help" | "-h" => return Ok(Parsed::Help),
+            #[cfg(feature = "self-test")]
             "--self-test" => options.self_test = true,
             "--full-screen" => options.full_screen = true,
             "--swarm" => {
-                let boxes = within(
-                    &name,
-                    arguments.next(),
-                    &crate::settings::EditorSettings::SWARM_RANGE,
-                )?;
-                options.give("editor.swarm", boxes);
+                let boxes = within(&name, arguments.next(), &EditorSettings::SWARM_RANGE)?;
+                options.give(EditorSettings::SWARM_NAME, boxes);
             }
             "--history" => {
-                let depth = within(
-                    &name,
-                    arguments.next(),
-                    &crate::settings::HistorySettings::DEPTH_RANGE,
-                )?;
-                options.give("editor.history.depth", depth);
+                let depth = within(&name, arguments.next(), &HistorySettings::DEPTH_RANGE)?;
+                options.give(HistorySettings::DEPTH_NAME, depth);
             }
             "--icons" => {
                 let icons = within(&name, arguments.next(), &TextValues::CACHE_ICONS_RANGE)?;
-                options.give("controls.text.cache_icons", icons);
+                options.give(TextValues::CACHE_ICONS_NAME, icons);
             }
             "--icon-bytes" => {
                 let bytes = within(&name, arguments.next(), &TextValues::CACHE_ICON_BYTES_RANGE)?;
-                options.give("controls.text.cache_icon_bytes", bytes);
+                options.give(TextValues::CACHE_ICON_BYTES_NAME, bytes);
             }
             "--zoom" => {
-                let zoom = within(
-                    &name,
-                    arguments.next(),
-                    &crate::settings::EditorSettings::ZOOM_RANGE,
-                )?;
-                options.give("editor.zoom", zoom);
+                let zoom = within(&name, arguments.next(), &EditorSettings::ZOOM_RANGE)?;
+                options.give(EditorSettings::ZOOM_NAME, zoom);
             }
             "--settings" => {
                 let page = arguments
@@ -377,6 +570,21 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 );
             }
             "--spin" => options.spin = Some(positive(&name, arguments.next())?),
+            "--sweep" => {
+                let what = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs hover or type"))?;
+                options.sweep = Some(match what.to_string_lossy().as_ref() {
+                    "hover" => Sweep::Hover,
+                    "type" => Sweep::Type,
+                    other => return Err(format!("{name}: hover or type, not {other}")),
+                });
+            }
+            "--images-in-flight" => {
+                let range = PresentSettings::IMAGES_IN_FLIGHT_RANGE;
+                let images = within(&name, arguments.next(), &range)?;
+                options.give(PresentSettings::IMAGES_IN_FLIGHT_NAME, images);
+            }
             "--camera" => {
                 let text = arguments
                     .next()
@@ -392,12 +600,12 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--least-presented" => {
                 let range = MeasureSettings::LEAST_PRESENTED_RANGE;
                 let share = within(&name, arguments.next(), &range)?;
-                options.give("editor.measure.least_presented", share);
+                options.give(MeasureSettings::LEAST_PRESENTED_NAME, share);
             }
             "--most-idle-wakes" => {
                 let range = MeasureSettings::MOST_IDLE_WAKES_RANGE;
                 let wakes = within(&name, arguments.next(), &range)?;
-                options.give("editor.measure.most_idle_wakes", wakes);
+                options.give(MeasureSettings::MOST_IDLE_WAKES_NAME, wakes);
             }
             "--language" => {
                 let code = arguments
@@ -411,13 +619,13 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                         .map(Language::code)
                         .ok_or_else(|| format!("{name}: no language {other}"))?,
                 };
-                options.give(crate::sample_data::LANGUAGE_SETTING, code);
+                options.give(EditorSettings::LANGUAGE_NAME, code);
             }
             "--project" => {
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
-                options.give("editor.project.path", path.to_string_lossy());
+                options.give(ProjectSettings::PATH_NAME, path.to_string_lossy());
                 options.given_paths.0 = Some(PathBuf::from(path));
             }
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
@@ -425,19 +633,21 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 let range = WindowSizeSettings::WIDTH_RANGE;
                 let width = within(&name, arguments.next(), &range)?;
                 options.size_given = true;
-                options.give("editor.window.default_size_pt.width", width);
+                options.size_on_the_line = true;
+                options.give(WindowSizeSettings::WIDTH_NAME, width);
             }
             "--height" => {
                 let range = WindowSizeSettings::HEIGHT_RANGE;
                 let height = within(&name, arguments.next(), &range)?;
                 options.size_given = true;
-                options.give("editor.window.default_size_pt.height", height);
+                options.size_on_the_line = true;
+                options.give(WindowSizeSettings::HEIGHT_NAME, height);
             }
             "--font" => {
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
-                options.give("editor.font.path", path.to_string_lossy());
+                options.give(FontSettings::PATH_NAME, path.to_string_lossy());
                 options.given_paths.1 = Some(PathBuf::from(path));
             }
             "--snapshot" => {
@@ -452,43 +662,60 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .ok_or_else(|| format!("{name} needs a path"))?;
                 return Ok(Parsed::Bundle(PathBuf::from(path)));
             }
+            "--host-restart-factor" => {
+                let range = EngineHostSettings::RESTART_WAIT_FACTOR_RANGE;
+                let factor = within(&name, arguments.next(), &range)?;
+                options.give(EngineHostSettings::RESTART_WAIT_FACTOR_NAME, factor);
+            }
+            "--host-stop-margin" => {
+                let range = EngineHostSettings::STOP_MARGIN_MS_RANGE;
+                let margin = within(&name, arguments.next(), &range)?;
+                options.give(EngineHostSettings::STOP_MARGIN_MS_NAME, margin);
+            }
+            "--host-wait" => {
+                let range = EngineHostSettings::START_WAIT_MS_RANGE;
+                let wait = within(&name, arguments.next(), &range)?;
+                options.give(EngineHostSettings::START_WAIT_MS_NAME, wait);
+            }
             "--readout-period" => {
                 let range = ReadoutSettings::PERIOD_MS_RANGE;
                 let period = within(&name, arguments.next(), &range)?;
-                options.give("editor.readout.period_ms", period);
+                options.give(ReadoutSettings::PERIOD_MS_NAME, period);
             }
             "--hold-head" => {
                 let on = on_off(&name, arguments.next())?;
-                options.give("system_ui.full_screen.hold_head", on);
+                options.give(FullScreenSettings::HOLD_HEAD_NAME, on);
             }
             "--reserve-menu-band" => {
                 let on = on_off(&name, arguments.next())?;
-                options.give("system_ui.full_screen.reserve_menu_band", on);
+                options.give(FullScreenSettings::RESERVE_MENU_BAND_NAME, on);
             }
             "--hover-signs" => {
                 let on = on_off(&name, arguments.next())?;
-                options.give("system_ui.full_screen.hover_signs", on);
+                options.give(FullScreenSettings::HOVER_SIGNS_NAME, on);
             }
             "--band-fill" => {
                 let value = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs black or header"))?;
                 let value = value.to_string_lossy();
-                let rank = crate::system_buttons::BandFill::NAMED
+                // Given by its name, as the host reads a choice.
+                let named = crate::system_buttons::BandFill::NAMED
                     .iter()
-                    .position(|(_, named)| *named == value)
+                    .find(|(_, named)| *named == value)
+                    .map(|(_, named)| *named)
                     .ok_or_else(|| format!("{name} needs black or header, not {value}"))?;
-                options.give("system_ui.full_screen.band_fill", rank);
+                options.give(FullScreenSettings::BAND_FILL_NAME, named);
             }
             "--exit-answer-wait" => {
-                let range = crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE;
+                let range = FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE;
                 let wait = within(&name, arguments.next(), &range)?;
-                options.give("system_ui.full_screen.exit_answer_wait_ms", wait);
+                options.give(FullScreenSettings::EXIT_ANSWER_WAIT_MS_NAME, wait);
             }
             "--exit-resend-span" => {
-                let range = crate::settings::FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE;
+                let range = FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE;
                 let span = within(&name, arguments.next(), &range)?;
-                options.give("system_ui.full_screen.exit_resend_span_ms", span);
+                options.give(FullScreenSettings::EXIT_RESEND_SPAN_MS_NAME, span);
             }
             "--events-log" => {
                 let path = arguments
@@ -498,6 +725,10 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             }
             _ => return Err(format!("unknown argument: {name} (see --help)")),
         }
+    }
+    // One measure at a time: a turn of the camera at every image, or a change of the interface.
+    if options.spin.is_some() && options.sweep.is_some() {
+        return Err("--spin and --sweep measure one thing each: give one of them".to_owned());
     }
     Ok(Parsed::Run(Box::new(options)))
 }
@@ -579,6 +810,27 @@ fn on_off(name: &str, value: Option<OsString>) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::Fnv;
+
+    #[test]
+    fn the_help_joined_from_the_declarations_is_the_help_written_before() {
+        // The bytes of the help as written, the build of the self-test naming it, the editor
+        // shipped not (docs/design/editeur.md, amendment 21): its length and their hash, so that
+        // the text is not written twice. A default changed changes the help, and this test with it.
+        #[cfg(not(feature = "self-test"))]
+        const LEN_BEFORE: usize = 9_944;
+        #[cfg(not(feature = "self-test"))]
+        const HASH_BEFORE: u64 = 11_732_445_023_804_694_689;
+        #[cfg(feature = "self-test")]
+        const LEN_BEFORE: usize = 10_354;
+        #[cfg(feature = "self-test")]
+        const HASH_BEFORE: u64 = 16_005_694_510_421_413_879;
+        let hash = Fnv::start().bytes(usage().as_bytes()).value();
+        assert_eq!((usage().len(), hash), (LEN_BEFORE, HASH_BEFORE));
+        // The share of `--least-presented`, the one default the help writes, is its default.
+        let share = format!("(default {})", MeasureSettings::LEAST_PRESENTED_DEFAULT);
+        assert!(usage().contains(&share), "{share}");
+    }
 
     #[test]
     fn a_place_of_the_camera_is_read_as_the_bar_of_the_view_writes_it() {
@@ -635,16 +887,15 @@ mod tests {
         // Written for the session with the other settings the command line gives (finding 20).
         let edges = format!("--icons {} --icon-bytes {}", icons.start(), bytes.end());
         assert_eq!(
-            given(&edges, "controls.text.cache_icons"),
+            given(&edges, TextValues::CACHE_ICONS_NAME),
             Some(icons.start().to_string())
         );
-        let settings = match crate::app::open_settings(&[
-            ("controls.text.cache_icons", icons.start().to_string()),
-            ("controls.text.cache_icon_bytes", bytes.end().to_string()),
-        ]) {
-            Ok(settings) => settings,
-            Err(error) => panic!("{error}"),
+        let Ok(Parsed::Run(options)) = parse(words(&edges)) else {
+            panic!("{edges} is read");
         };
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let (settings, _link) = crate::app::open_settings(&options, &folder.facts());
         assert_eq!(settings.text().cache_icons, *icons.start());
         // Past the bounds: refused, the bounds said, rather than an editor that does not open.
         for (asked, bounds) in [
@@ -679,7 +930,7 @@ mod tests {
             assert!(said.contains("from "), "{asked}: {said}");
         }
         assert_eq!(
-            given("--language system", "editor.language"),
+            given("--language system", EditorSettings::LANGUAGE_NAME),
             Some(String::new())
         );
         assert_eq!(opened("--language system").language, None);
@@ -734,11 +985,11 @@ mod tests {
     fn the_rules_of_a_measured_run_are_read_and_a_share_is_at_most_one() {
         let line = "--least-presented 0.8 --most-idle-wakes 20";
         assert_eq!(
-            given(line, "editor.measure.least_presented").as_deref(),
+            given(line, MeasureSettings::LEAST_PRESENTED_NAME).as_deref(),
             Some("0.8")
         );
         assert_eq!(
-            given(line, "editor.measure.most_idle_wakes").as_deref(),
+            given(line, MeasureSettings::MOST_IDLE_WAKES_NAME).as_deref(),
             Some("20")
         );
         assert!(parse(words("--least-presented 1.5")).is_err());
@@ -762,6 +1013,30 @@ mod tests {
         assert!(usage().contains("--full-screen"), "the help says it");
     }
 
+    /// A measure of a change of the interface alone: what changes at every image, and the images
+    /// in flight it runs with, written for the session; anything else refused.
+    #[test]
+    fn a_sweep_names_what_changes_and_the_images_in_flight_are_given_for_the_session() {
+        let Ok(Parsed::Run(options)) = parse(words(
+            "--full-screen --sweep type --images-in-flight 2 --seconds 10",
+        )) else {
+            panic!("a sweep goes with a measure");
+        };
+        assert_eq!(options.sweep, Some(Sweep::Type));
+        assert!(
+            options
+                .given
+                .contains(&(PresentSettings::IMAGES_IN_FLIGHT_NAME, "2".to_owned()))
+        );
+        assert!(parse(words("--sweep drag")).is_err());
+        assert!(
+            parse(words("--sweep hover --spin 0.01")).is_err(),
+            "one measure at a time"
+        );
+        assert!(parse(words("--images-in-flight 9")).is_err());
+        assert!(usage().contains("--sweep") && usage().contains("--images-in-flight"));
+    }
+
     /// The command line writes the settings of the editor it gives for the session, and the run
     /// takes them back from the registry, its one writer.
     #[test]
@@ -770,10 +1045,11 @@ mod tests {
         let Ok(Parsed::Run(options)) = parse(words(line)) else {
             panic!("the arguments are read");
         };
-        let settings = match crate::app::open_settings(&options.given) {
-            Ok(settings) => settings,
-            Err(error) => panic!("{error}"),
-        };
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let (settings, link) = crate::app::open_settings(&options, &folder.facts());
+        drop(link);
+        drop(turn);
         let followed = settings.followed();
         assert_eq!(followed.history.now().depth, 9);
         assert_eq!(followed.window_size.now().width, 800.0);
@@ -802,8 +1078,6 @@ mod tests {
             parse(words("--pattern card")).is_err(),
             "no pattern but the 3D view"
         );
-        let options = opened("--self-test");
-        assert!(options.self_test);
         assert_eq!(
             options.swarm,
             crate::settings::EditorSettings::SWARM_DEFAULT
@@ -824,5 +1098,115 @@ mod tests {
         assert!(parse(words("--seconds nan")).is_err());
         assert!(parse(words("--frobnicate")).is_err());
         assert!(matches!(parse(words("--help")), Ok(Parsed::Help)));
+    }
+
+    /// The self-test is known, and named by the help, in a build of it alone. Fault caught: its
+    /// option read, or its help printed, by the editor shipped.
+    #[test]
+    fn the_self_test_is_known_only_in_a_build_of_it() {
+        let named = usage().contains("--self-test");
+        let parsed = parse(words("--self-test"));
+        #[cfg(feature = "self-test")]
+        {
+            assert!(named, "the help of a build of the self-test names it");
+            assert!(matches!(&parsed, Ok(Parsed::Run(options)) if options.self_test));
+        }
+        #[cfg(not(feature = "self-test"))]
+        {
+            assert!(
+                !named,
+                "the help of the editor shipped never names the self-test"
+            );
+            assert!(parsed.is_err(), "the editor shipped refuses --self-test");
+        }
+    }
+
+    /// Without a host of the engine (its project is no folder), what the command line gives holds
+    /// all the same: the size, the language, the history, the zoom. Fault caught: an editor
+    /// without a host that forgets its command line.
+    #[test]
+    fn without_a_host_the_command_line_holds() {
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let missing = folder.project().join("no-such-folder");
+        let mut arguments = vec![OsString::from("--project"), missing.into_os_string()];
+        arguments.extend(words(
+            "--width 900 --height 700 --language fr --history 9 --zoom 1.5",
+        ));
+        let options = match parse(arguments) {
+            Ok(Parsed::Run(options)) => options,
+            other => panic!("the arguments are read: {other:?}"),
+        };
+        let mut options = *options;
+        let (settings, link) = crate::app::open_settings(&options, &folder.facts());
+        assert!(link.is_none() && settings.absent().is_some(), "no host");
+        assert_eq!(settings.followed().history.now().depth, 9);
+        options.adopt(&settings);
+        assert_eq!(
+            (options.width_points, options.height_points),
+            (900.0, 700.0)
+        );
+        assert_eq!(options.language, Language::from_code("fr"));
+        assert_eq!(options.zoom, 1.5);
+    }
+
+    /// One project for the editor and for its host: the one the command line gives, else
+    /// `editor.project.path`, else the sample; a host started on another one is started again
+    /// on it. Fault caught: an editor that shows one project while its host reads another.
+    #[test]
+    fn the_editor_and_its_host_open_one_project() {
+        let Ok(Parsed::Run(options)) = parse(words("")) else {
+            panic!("no argument");
+        };
+        let mut options = *options;
+        let elsewhere = "/a/project/elsewhere";
+        let settings = crate::engine_settings::EngineSettings::without_host_given(
+            String::new(),
+            &[(ProjectSettings::PATH_NAME, elsewhere.to_owned())],
+        );
+        options.adopt(&settings);
+        assert_eq!(options.project, PathBuf::from(elsewhere));
+        assert!(
+            options.host_project_differs(),
+            "the host starts again on it"
+        );
+        let Ok(Parsed::Run(given)) = parse(words("--project /given")) else {
+            panic!("--project is read");
+        };
+        let mut given = *given;
+        given.adopt(&settings);
+        assert_eq!(given.project, PathBuf::from("/given"));
+        assert!(!given.host_project_differs(), "the command line wins");
+    }
+
+    /// A host started again on the project kept gives the values the editor opens with: its size,
+    /// its language, its zoom come from that host, the project stays the one kept. Fault caught: a
+    /// second host whose values the editor never takes.
+    #[test]
+    fn a_host_started_again_gives_its_values_and_keeps_the_project() {
+        let Ok(Parsed::Run(options)) = parse(words("")) else {
+            panic!("no argument");
+        };
+        let mut options = *options;
+        let kept = PathBuf::from("/a/project/kept");
+        let first = crate::engine_settings::EngineSettings::without_host_given(
+            String::new(),
+            &[(ProjectSettings::PATH_NAME, kept.display().to_string())],
+        );
+        options.adopt(&first);
+        let second = crate::engine_settings::EngineSettings::without_host_given(
+            String::new(),
+            &[
+                (ProjectSettings::PATH_NAME, "/another".to_owned()),
+                (WindowSizeSettings::WIDTH_NAME, "1000".to_owned()),
+                (EditorSettings::ZOOM_NAME, "2".to_owned()),
+                (EditorSettings::LANGUAGE_NAME, "de".to_owned()),
+            ],
+        );
+        options.adopt_keeping_project(&second, kept.clone());
+        assert_eq!(options.project, kept);
+        assert_eq!(options.width_points, 1000.0);
+        assert_eq!(options.zoom, 2.0);
+        assert_eq!(options.language, Language::from_code("de"));
     }
 }

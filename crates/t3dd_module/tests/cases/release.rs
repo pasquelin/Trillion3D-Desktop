@@ -3,10 +3,10 @@
 //! nothing behind.
 
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Log, Outcome, Witness, commands, launch_target, prepared_host, present, scheduler, witness,
-    world,
+    Log, Witness, commands, launch_target, prepared_host, present, scheduler, witness, world,
 };
 use t3dd_module::PresentModule;
 

@@ -12,7 +12,7 @@
 //! and never at rest.
 
 use t3dd_base::{EngineError, NS_PER_MS};
-use t3dd_command::EVENT_PAYLOAD_WORDS;
+use t3dd_command::{EVENT_PAYLOAD_WORDS, EventPayload};
 use t3dd_ecs::ResourceWrite;
 use t3dd_journal::journal;
 use t3dd_module::{FactOutbox, PrepareContext, TopicEmitter};
@@ -26,9 +26,6 @@ use crate::device::GpuDevice;
 use crate::memory::budget::{MemoryPressure, pressure_code};
 use crate::memory::heap::TrimReport;
 use crate::module::GPU_CHANNEL;
-
-/// The words of an event, those not said 0.
-type EventWords = [u64; EVENT_PAYLOAD_WORDS];
 
 /// Fixed (format): the third word of `gpu.memory.trimmed` for the trim of a critical pressure.
 const TRIMMED_UNDER_PRESSURE: u64 = 0;
@@ -120,7 +117,11 @@ impl ObjectService {
                 journal!(
                     warn,
                     GPU_CHANNEL,
-                    "the fact gpu.memory.budget_bytes was not published: {}",
+                    t3dd_base::joined_text!(
+                        "the fact ",
+                        GPU_MEMORY_BUDGET_BYTES,
+                        " was not published: {}"
+                    ),
                     error.code
                 );
             }
@@ -166,7 +167,7 @@ impl ObjectService {
 
 /// The words of `gpu.memory.pressure_changed` for `pressure`, the memory of `device` read just
 /// after the service point that classed it.
-fn pressure_words(pressure: MemoryPressure, device: &GpuDevice) -> EventWords {
+fn pressure_words(pressure: MemoryPressure, device: &GpuDevice) -> EventPayload {
     let status = device.memory_status();
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     words[0] = u64::from(pressure_code(pressure));
@@ -183,7 +184,7 @@ const STALLED_BACKGROUND_BATCH: u64 = 1;
 
 /// The words of `gpu.epoch_stalled` for `hold`: the epoch, the batches open, those of the
 /// background, the milliseconds held, and the sort of its delay.
-fn stalled_words(hold: EpochHold) -> EventWords {
+fn stalled_words(hold: EpochHold) -> EventPayload {
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     words[0] = hold.epoch;
     words[1] = hold.open_batches;
@@ -198,7 +199,7 @@ fn stalled_words(hold: EpochHold) -> EventWords {
 }
 
 /// The words of `gpu.memory.trimmed` for `trim`, made `by` the pressure or the command.
-fn trimmed_words(trim: TrimReport, by: u64) -> EventWords {
+fn trimmed_words(trim: TrimReport, by: u64) -> EventPayload {
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     words[0] = trim.given_back_bytes;
     words[1] = u64::from(trim.refused_blocks);

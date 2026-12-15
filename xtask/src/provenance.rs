@@ -202,12 +202,7 @@ impl Repository {
             return Ok(Vec::new());
         }
         // Git spells paths with forward slashes, on every system.
-        let spelled = files.iter().map(|file| {
-            file.components()
-                .map(|part| part.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/")
-        });
+        let spelled = files.iter().map(|file| crate::math_api::joined(file));
         let listing = process::capture(
             process::git(&self.top)
                 .args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
@@ -743,6 +738,16 @@ fn recorded_environment(home: Option<&Path>) -> Vec<(String, String)> {
     environment
 }
 
+/// `text` with its personal paths hidden as a result hides them: the system's temporary folder,
+/// the home and the user's name (`bench_runner::hide_personal`), then the home as the system
+/// gives it too, where no variable names it (Windows).
+pub fn hidden_personal(text: &str) -> String {
+    without_home(
+        &bench_runner::hide_personal(text),
+        env::home_dir().as_deref(),
+    )
+}
+
 /// `text` with every mention of the home directory `home` written as [`HOME_LABEL`]: the
 /// home itself, ended by the end of a path (the home of `ann` is not mentioned in the home of
 /// `anne`). The home is first written plainly: no final separator, no separator
@@ -806,7 +811,12 @@ impl ConfigurationFile {
 
 /// The fingerprint of a content, named after its algorithm.
 pub fn fingerprint(content: &[u8]) -> String {
-    let hash = bench_runner::fnv1a(bench_runner::FNV_OFFSET_BASIS, content);
+    let hash = t3dd_base::Fnv::start().bytes(content).value();
+    fingerprint_text(hash)
+}
+
+/// The text of a fingerprint `hash`, named after its algorithm.
+fn fingerprint_text(hash: u64) -> String {
     format!("{FINGERPRINT_ALGORITHM}:{hash:016x}")
 }
 
@@ -972,13 +982,13 @@ mod tests {
 
     #[test]
     fn fingerprints_each_changed_file_as_it_is() -> Result<()> {
-        let directory = TemporaryDirectory::create("tree-change")?;
-        directory.write("changed.rs", "one")?;
-        directory.write("untracked/inside.rs", "")?;
+        let directory = TemporaryDirectory::create("tree-change");
+        directory.write("changed.rs", "one");
+        directory.write("untracked/inside.rs", "");
         let change = |path: &str| TreeChange::of(directory.path(), path.to_owned());
         assert_eq!(change("changed.rs").fingerprint, Some(fingerprint(b"one")));
         // Another content of the same file is told apart.
-        directory.write("changed.rs", "two")?;
+        directory.write("changed.rs", "two");
         assert_eq!(change("changed.rs").fingerprint, Some(fingerprint(b"two")));
         // A deleted file and a directory have no fingerprint.
         assert_eq!(change("deleted.rs").fingerprint, None);
@@ -1009,8 +1019,22 @@ mod tests {
 
     #[test]
     fn fingerprints_a_content_with_its_algorithm() {
-        assert_eq!(fingerprint(b""), "fnv1a-64:cbf29ce484222325");
+        // The published test vectors of FNV-1a on 64 bits.
+        assert_eq!(fingerprint(b""), fingerprint_text(0xcbf2_9ce4_8422_2325));
+        assert_eq!(fingerprint(b"a"), fingerprint_text(0xaf63_dc4c_8601_ec8c));
+        assert_eq!(
+            fingerprint(b"foobar"),
+            fingerprint_text(0x8594_4171_f739_67e8)
+        );
+        // The form of a fingerprint, pinned on a published vector: the algorithm, a colon, sixteen
+        // hexadecimal digits.
         assert_eq!(fingerprint(b"a"), "fnv1a-64:af63dc4c8601ec8c");
+        // The same fingerprint as the benches write, whose FNV-1a is their own.
+        let content = b"[build]\njobs = 4\n";
+        assert_eq!(
+            fingerprint(content),
+            fingerprint_text(bench_runner::fnv1a(bench_runner::FNV_OFFSET_BASIS, content))
+        );
         assert_ne!(fingerprint(b"jobs = 1"), fingerprint(b"jobs = 2"));
     }
 
@@ -1056,11 +1080,11 @@ mod tests {
 
     #[test]
     fn lists_the_configuration_of_the_root_and_of_what_is_above() -> Result<()> {
-        let directory = TemporaryDirectory::create("configuration")?;
-        directory.write(".cargo/config.toml", "a")?;
+        let directory = TemporaryDirectory::create("configuration");
+        directory.write(".cargo/config.toml", "a");
         test_support::commit(&directory)?;
-        directory.write("nested/root/.cargo/config.toml", "")?;
-        directory.write("elsewhere/home/config", "")?;
+        directory.write("nested/root/.cargo/config.toml", "");
+        directory.write("elsewhere/home/config", "");
         let root = directory.path().join("nested/root");
         let repository = Repository::of(&root)?;
         let file = |label: &str, in_commit: bool, content: &[u8]| ConfigurationFile {
@@ -1099,7 +1123,7 @@ mod tests {
 
         // A file the commit holds, changed in the tree: still in the commit, with the
         // fingerprint of what the build reads.
-        directory.write(".cargo/config.toml", "b")?;
+        directory.write(".cargo/config.toml", "b");
         let files = configuration_files(&root, None, &repository)?;
         assert_eq!(
             files.get(1),

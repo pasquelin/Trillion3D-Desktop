@@ -176,6 +176,7 @@ impl<T: SettingType + Reflected> Reflected for SettingList<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "setting.list",
         ValueKind::List { fixed: None },
         &[FieldDesc::of::<T>("item")],
@@ -249,6 +250,29 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
     }
 }
 
+/// The two parts of the name template of a setting per key around its `*`
+/// (`"module.*.initial_state"` gives `("module.", ".initial_state")`): the name of the setting
+/// of one key is the first part, the key, then the second. Constant, so that a caller builds the
+/// name of a key from the `<FIELD>_NAME` of the declaration, never from a copy of its text
+/// (`docs/design/reglages.md` amendment 61).
+///
+/// # Panics
+///
+/// When `template` holds no `*`: at compile time for a constant template.
+pub const fn key_template_parts(template: &str) -> (&str, &str) {
+    let bytes = template.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'*' {
+            let (head, star_and_tail) = template.split_at(at);
+            let (_, tail) = star_and_tail.split_at(1);
+            return (head, tail);
+        }
+        at += 1;
+    }
+    panic!("the name template of a setting per key holds its `*`")
+}
+
 /// A setting per key of a set known at the freeze (`journal.level.<channel>`): one value per
 /// key, indexed by the rank of the key, read as a slice. A key that has no value yet reads
 /// the default of the declaration. The freeze writes every key, which sizes the slice once;
@@ -310,6 +334,7 @@ impl<T: Reflected + Clone> Reflected for KeyedSetting<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "setting.keyed",
         ValueKind::List { fixed: None },
         &[FieldDesc::of::<T>("item")],
@@ -323,13 +348,11 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
     }
 
     fn field(&self, index: usize) -> Option<&dyn Reflect> {
-        self.values.get(index).map(|value| value as &dyn Reflect)
+        self.values.field(index)
     }
 
     fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-        self.values
-            .get_mut(index)
-            .map(|value| value as &mut dyn Reflect)
+        self.values.field_mut(index)
     }
 
     /// An exact copy of `other`, field by field into the room the setting holds: no
@@ -345,11 +368,7 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visitor.begin_list(self.values.len());
-        for value in &self.values {
-            value.visit(visitor);
-        }
-        visitor.end_list();
+        self.values.visit(visitor);
     }
 
     fn item_count(&self) -> usize {
@@ -364,15 +383,31 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
     /// Adds the value, the room doubling when full: reading the values costs at most twice
     /// their count in moves.
     fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
-        let made = T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?;
-        self.values.push(made);
-        Ok(())
+        self.values.push_item(item)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parts around the `*` of a template, its key in the middle or last; the name of a key
+    /// is the parts joined around it.
+    #[test]
+    fn a_template_parts_around_its_key() {
+        const MIDDLE: (&str, &str) = key_template_parts("module.*.initial_state");
+        assert_eq!(MIDDLE, ("module.", ".initial_state"));
+        assert_eq!(
+            key_template_parts("journal.level.*"),
+            ("journal.level.", "")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "holds its `*`")]
+    fn a_template_without_its_key_is_refused() {
+        let _ = key_template_parts("journal.level");
+    }
 
     #[test]
     fn a_list_swaps_its_box() {
@@ -422,10 +457,8 @@ mod tests {
             Some(SettingList::<u32>::of(&[1, 2])),
             SettingValue::List(Box::new([SettingValue::Unsigned(3)])),
         );
-        let named = |text: &str| match t3dd_base::NameKey::new(text) {
-            Ok(key) => t3dd_base::ColorSpace::Named(key),
-            Err(error) => panic!("{text} is a key: {error:?}"),
-        };
+        let named =
+            |text: &str| t3dd_base::ColorSpace::Named(t3dd_base::test_support::name_key(text));
         // A color space a project names is a key kept in place: alone, optional (present to
         // empty, empty to present, present to present) or in a list, it swaps without heap.
         let stage = || named("stage").to_value();

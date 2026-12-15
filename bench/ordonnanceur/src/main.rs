@@ -1,9 +1,9 @@
 //! The command of the bench `ordonnanceur`: a part of the scheduler — the fire of a timer, the wait
 //! of the conductor on its inbox, a batch of a node of fine grain, a burst taken from a global
-//! shelf, a task posted then taken back (`parts.rs`) — measured on the crate `t3dd_tasks` of a head
-//! against that of its reference, and the rule that decides on the figures (README.md of the
-//! bench; docs/design/ordonnanceur.md, amendment 34, point 30; amendment 40 points 5 and 6;
-//! amendment 43 point 3).
+//! shelf, a task posted then taken back, the end of a task of the reserve (`parts.rs`) — measured
+//! on the crate `t3dd_tasks` of a head against that of its reference, and the rule that decides on
+//! the figures (README.md of the bench; docs/design/ordonnanceur.md, amendment 34, points 30 and
+//! 34; amendment 40 points 5 and 6; amendment 43 point 3).
 //!
 //! From the root of the repository, the head named:
 //!
@@ -27,21 +27,17 @@ mod copies;
 mod parts;
 mod rules;
 mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
-use bench_runner::pair::{Fields, Pair, Run};
+use bench_runner::pair::{Fields, PairCommand, Rules};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
 use copies::{FRAME, TIMED_PROGRAM};
 use parts::Part;
-use serde_json::{Map, Value, json};
-use settings::Settings;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
-
-/// The command that launches the bench from the root of the repository, before its arguments,
-/// as the result writes it to be played again: the versions of the lock file, never others.
-const LAUNCH: &str = "cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --";
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 
 /// The result file of each part, in the order of `Part::ALL`: its published file with the
 /// defaults (`bench/resultats/P1/ordonnanceur-tir.json` for `fire`); otherwise named after the
@@ -52,6 +48,7 @@ static OUTPUTS: [VariantOutput; Part::ALL.len()] = [
     VariantOutput::new(Part::Grain.published()),
     VariantOutput::new(Part::Steal.published()),
     VariantOutput::new(Part::Retake.published()),
+    VariantOutput::new(Part::TaskEnd.published()),
 ];
 
 /// The result file of the part `part`.
@@ -62,22 +59,22 @@ fn result_file_of(part: Part) -> &'static VariantOutput {
         Part::Grain => &OUTPUTS[2],
         Part::Steal => &OUTPUTS[3],
         Part::Retake => &OUTPUTS[4],
+        Part::TaskEnd => &OUTPUTS[5],
     }
 }
 
 struct Ordonnanceur {
-    settings: Option<Settings>,
-    environment: Map<String, Value>,
-    /// The two builds: their copies and their run folder, removed when dropped.
-    pair: Pair,
+    /// The settings read and the two builds, the frame's.
+    command: PairCommand,
+    /// The part played, read with the settings.
+    part: Option<Part>,
 }
 
 impl Default for Ordonnanceur {
     fn default() -> Self {
         Ordonnanceur {
-            settings: None,
-            environment: Map::new(),
-            pair: Pair::new(&FRAME),
+            command: PairCommand::new(&FRAME),
+            part: None,
         }
     }
 }
@@ -92,82 +89,54 @@ fn main() -> ExitCode {
 fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
     let mut blocked = Vec::new();
     if arch != "x86_64" {
-        blocked.push(json!({
-            "machine": "x86-64",
-            "status": "blocked here",
-            "why": "not this machine's architecture; the same bench, run on an x86-64 machine, \
+        blocked.push(bench_runner::machine_blocked_here(
+            "x86-64",
+            "not this machine's architecture; the same bench, run on an x86-64 machine, \
                     measures it (docs/design/ordonnanceur.md, amendment 34, point 31)",
-        }));
+        ));
     }
     if let Some(why) = part.not_measured() {
-        blocked.push(json!({
-            "case": part.name(),
-            "status": "not measured",
-            "why": why,
-        }));
+        blocked.push(bench_runner::case_not_measured(part.name(), why));
     }
     blocked
 }
 
 impl Bench for Ordonnanceur {
-    fn name(&self) -> &'static str {
-        FRAME.bench
+    bench_runner::bench_identity! {
+        programs: &[TIMED_PROGRAM],
     }
 
     fn default_output(&self) -> &'static str {
-        let part = self.settings.as_ref().map_or(Part::DEFAULT, |s| s.part);
-        result_file_of(part).get()
-    }
-
-    fn launch(&self) -> &'static str {
-        LAUNCH
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+        result_file_of(self.part.unwrap_or(Part::DEFAULT)).get()
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
-        let s = settings::read(root, trial)?;
-        self.environment = Pair::build_environment()?;
-        result_file_of(s.part).name(&s.variant);
-        let mut written = s.written();
-        written["build_environment"] = json!(self.environment);
-        self.settings = Some(s);
-        Ok(written)
+        let read = settings::read(root, trial)?;
+        self.part = Some(read.part);
+        self.command
+            .settings(read.common, result_file_of(read.part))
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let s = bench_runner::read_before(&self.settings)?;
-        self.pair.build(&context.root, &s.session)
+        self.command.build(&context.root)
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let s = bench_runner::read_before(&self.settings)?;
-        let words = rules::words(s.part);
-        let run = Run {
-            executions: s.executions,
-            params: &s.params,
-            paths: &s.paths,
+        let part = bench_runner::read_before(&self.part, bench_runner::THE_SETTINGS)?.to_owned();
+        let paths: &[String] = self.command.read().map_or(&[], |s| s.paths.as_slice());
+        let rules = Rules {
             rule: rules::RULE,
-            control: &s.control,
-            words: &words,
+            words: rules::words(part),
             launch_fields: rules::LAUNCH_FIELDS,
-            bench_commit: &s.session.bench_commit,
             noise_rule: rules::noise_rule(),
         };
-        let part = s.part;
-        let pairs = part.contrasts(&s.paths);
-        self.pair.run(context, &run, &|launches, cpu| Fields {
-            after_decision: vec![("part", json!(part.name()))],
+        let pairs = part.contrasts(paths);
+        self.command.run(context, &rules, &|launches, cpu| Fields {
+            after_decision: vec![(fields::PART, json!(part.name()))],
             after_paths: vec![("contrasts", json!(rules::contrasts(&pairs, launches)))],
-            after_builds: vec![("scheduler_config", rules::scheduler_configs(launches))],
+            after_builds: vec![(fields::SCHEDULER_CONFIG, rules::scheduler_configs(launches))],
             last: vec![(
-                "designed_not_measured_here",
+                bench_runner::DESIGNED_NOT_MEASURED_HERE,
                 json!(designed_not_measured_here(&cpu.arch, part)),
             )],
         })
@@ -177,17 +146,6 @@ impl Bench for Ordonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The command the result writes to be played again is the one the card plays, the
-    /// versions of the lock file pinned (`--locked`), with every launch of the card.
-    #[test]
-    fn the_command_played_again_is_the_card_s_locked_one() {
-        assert_eq!(Bench::launch(&Ordonnanceur::default()), LAUNCH);
-        assert!(LAUNCH.starts_with("cargo run --locked "), "{LAUNCH}");
-        let card = include_str!("../README.md");
-        let played = card.matches("cargo run").count();
-        assert_eq!(card.matches(LAUNCH).count(), played, "{LAUNCH}");
-    }
 
     /// Each part has its result file, the published one of the part with the defaults.
     #[test]

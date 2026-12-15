@@ -47,13 +47,18 @@ impl Pointer {
         }
     }
 
+    /// Lets go of a press: the next release completes no click.
+    #[inline]
+    pub fn let_go(&mut self) {
+        self.down = false;
+    }
+
     /// Whether the pointer is over it.
     pub fn hover(&self) -> bool {
         self.hover
     }
 
-    /// Whether the main button is down on it: the tests read it.
-    #[cfg(test)]
+    /// Whether the main button is down on it.
     pub fn is_down(&self) -> bool {
         self.down
     }

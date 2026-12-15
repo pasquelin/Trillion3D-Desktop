@@ -28,6 +28,10 @@ impl FieldIndex {
 pub enum Source {
     /// The default of the declaration, in the code.
     Declared,
+    /// The file of the person for all the projects on this computer (shown « Global »), kept
+    /// outside every project, read by a host of development only (`docs/design/reglages.md`,
+    /// amendment 26).
+    AllProjects,
     /// `settings/project.toml` of the project.
     Project,
     /// The platform files whose conditions hold, in the order the project writes.
@@ -40,21 +44,22 @@ pub enum Source {
     Session,
 }
 
-impl Source {
-    /// The six sources, from the weakest to the strongest.
-    pub const ALL: &[Source] = &[
-        Self::Declared,
-        Self::Project,
-        Self::Platform,
-        Self::Scene,
-        Self::User,
-        Self::Session,
-    ];
+t3dd_base::define_choice_table!(Source {
+    Declared,
+    AllProjects,
+    Project,
+    Platform,
+    Scene,
+    User,
+    Session
+} read byte);
 
+impl Source {
     /// The name of the source, in messages and in the provenance.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Declared => "default",
+            Self::AllProjects => "all_projects",
             Self::Project => "project",
             Self::Platform => "platform",
             Self::Scene => "scene",
@@ -63,8 +68,12 @@ impl Source {
         }
     }
 
-    const fn bit(self) -> u8 {
-        1 << self as u8
+    /// Whether a host of `profile` has this source: the file for all the projects is read by a
+    /// host of development alone (`docs/design/reglages.md`, amendment 26, point 5); every other
+    /// source, by any host. The one place of that rule: the start, the freeze, the swap and the
+    /// commands ask it here.
+    pub const fn read_by(self, profile: HostProfile) -> bool {
+        !matches!(self, Self::AllProjects) || matches!(profile, HostProfile::Development)
     }
 }
 
@@ -74,48 +83,35 @@ impl fmt::Display for Source {
     }
 }
 
-/// The sources where a setting admits a value, besides its default.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct SourceSet(u8);
+t3dd_base::define_flags! {
+    /// The sources where a setting admits a value, besides its default.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct SourceSet(u8) of Source;
+}
 
 impl SourceSet {
-    /// No source.
-    pub const NONE: Self = Self(0);
-
-    /// The set of `sources`.
-    pub const fn of(sources: &[Source]) -> Self {
-        let mut bits = 0;
-        let mut at = 0;
-        while at < sources.len() {
-            bits |= sources[at].bit();
-            at += 1;
-        }
-        Self(bits)
-    }
-
-    /// Whether `source` is in the set.
-    pub const fn contains(self, source: Source) -> bool {
-        self.0 & source.bit() != 0
+    /// The sources of the set a file or a command writes: the default taken out.
+    #[must_use]
+    pub const fn writable(self) -> Self {
+        self.without(Source::Declared)
     }
 
     /// Whether the set holds a source other than the default: otherwise the setting is a
     /// constant, not a setting.
     pub const fn has_writable_source(self) -> bool {
-        self.0 & !Source::Declared.bit() != 0
+        !self.writable().is_empty()
     }
 }
 
 impl fmt::Display for SourceSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
-        for &source in Source::ALL {
-            if self.contains(source) {
-                if !first {
-                    f.write_str(", ")?;
-                }
-                f.write_str(source.as_str())?;
-                first = false;
+        for source in self.members() {
+            if !first {
+                f.write_str(", ")?;
             }
+            f.write_str(source.as_str())?;
+            first = false;
         }
         Ok(())
     }
@@ -436,10 +432,34 @@ pub struct SettingSetDecl {
     pub new_default: fn(&DefaultContext) -> Box<dyn SettingSetValue>,
     /// A pure check of a combination of fields, on the set as it would be after a write.
     pub check: Option<SetCheck>,
+    /// Which field of the set outweighs the value of another: a floor that lifts it, a ceiling
+    /// that lowers it (REG-14, `docs/design/reglages.md`, amendment 45).
+    pub outweighs: Option<SetOutweighs>,
 }
 
 /// The check of a combination of the fields of a set (REG-6).
 pub type SetCheck = fn(&dyn SettingSetValue) -> Result<(), CombinationError>;
+
+/// The field of a set whose value outweighs the value of `field` in the set as it is — a floor
+/// that lifts it, a ceiling that lowers it —; `None` when the value of `field` is the one that
+/// acts. Pure, like a [`SetCheck`]: the rule stays written once, by the consumer that applies
+/// it (`docs/design/reglages.md`, amendment 45).
+pub type SetOutweighs = fn(&dyn SettingSetValue, FieldIndex) -> Option<FieldIndex>;
+
+/// Whether a rule [`SetOutweighs`] of `set` may say that `by` outweighs `field`: two settings of
+/// the set, of one scope, neither per key — the value of one then stands beside the value of the
+/// other in every world, output or profile (`docs/design/reglages.md`, amendment 45).
+pub(crate) fn outweighs_admitted(set: &SettingSetDecl, field: FieldIndex, by: FieldIndex) -> bool {
+    match (
+        set.settings.get(field.index()),
+        set.settings.get(by.index()),
+    ) {
+        (Some(field), Some(by)) => {
+            field.scope == by.scope && field.keys.is_none() && by.keys.is_none()
+        }
+        _ => false,
+    }
+}
 
 impl SettingSetDecl {
     /// The address of this static declaration: what tells two sets apart, a set being

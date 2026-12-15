@@ -44,7 +44,7 @@
 //!   is told from the files Cargo reported for each unit, not from how Cargo arranges its
 //!   build directory. A trial that did other work stops the measure, naming the units.
 
-mod builder;
+pub(crate) mod builder;
 #[cfg(test)]
 mod fixture;
 mod fresh;
@@ -64,7 +64,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::io::Write;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -165,6 +165,10 @@ const TRIAL_STEP: &str = "trial";
 /// Name of the log of the untimed build that adds the probe function.
 const PROBE_STEP: &str = "probe";
 
+/// The extension of a text a measure writes: what a build wrote on its error stream, what a
+/// series said.
+const LOG_EXTENSION: &str = "log";
+
 /// One of the four measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Measure {
@@ -264,6 +268,18 @@ pub struct Options {
     /// The size of the pieces in which the end of a log is read
     /// (`dev.build_time.log_read_chunk_bytes`).
     pub log_read_chunk_bytes: NonZeroU64,
+    /// How many times the stop of a build past `trial_timeout` tries each reading of the
+    /// processes (`dev.build_time.stop_reads`).
+    pub stop_reads: NonZeroU32,
+    /// The pause between two tries of a reading of the processes by that stop
+    /// (`dev.build_time.stop_read_pause_ms`).
+    pub stop_read_pause: Duration,
+    /// How many rounds that stop makes at most on Windows (`dev.build_time.stop_rounds`).
+    pub stop_rounds: NonZeroU32,
+    /// The pause between two looks at a timed build answered for as frozen
+    /// (`dev.build_time.frozen_poll_ms`), under Unix, where the tool waits so.
+    #[cfg(unix)]
+    pub frozen_poll: Duration,
 }
 
 /// The arguments of `dev.build_time.measure` that ask for the measure `options` describe, every
@@ -852,11 +868,17 @@ mod tests {
     use std::path::MAIN_SEPARATOR_STR;
 
     use super::fixture::{LEAF_SOURCE, fixture, options};
+    use super::layout::TARGET_DIRECTORY;
     use super::*;
     use crate::error::FailureOutput;
     use crate::process;
     use crate::provenance;
     use crate::test_support::{self, TemporaryDirectory};
+    use crate::workspace::DEFAULT_BUILD_FOLDER;
+
+    /// Where the measures of the fixture go when no directory is named, from its root.
+    const MEASURES: &str =
+        t3dd_base::joined_text!(DEFAULT_BUILD_FOLDER, "/", DEFAULT_BUILD_SUBDIRECTORY);
 
     /// A path of the fixture, spelled the way the platform spells it.
     fn native(path: &str) -> String {
@@ -915,7 +937,7 @@ mod tests {
         let words = process::shell_words(text(result, "command"));
         words
             .iter()
-            .position(|word| word == crate::commands::ARGS_OPTION)
+            .position(|word| word == t3dd_command::grammar::ARGS_OPTION)
             .and_then(|at| words.get(at + 1))
             .and_then(|args| serde_json::from_str(args).ok())
             .unwrap_or_default()
@@ -974,7 +996,7 @@ mod tests {
         directory.write(
             "crates/base/build.rs",
             "fn main() {\n    println!(\"cargo::rerun-if-changed=never-there\");\n}\n",
-        )?;
+        );
         test_support::commit(directory)
     }
 
@@ -1047,7 +1069,7 @@ mod tests {
         }
 
         // The second trial started from nothing too: it compiled the three crates again.
-        let log = directory.read("target/xtask/build-time/cold/logs/trial-2.log")?;
+        let log = directory.read(&format!("{MEASURES}/cold/logs/trial-2.log"))?;
         for name in ["base", "leaf", "app"] {
             assert!(log.contains(&format!("Compiling {name} ")), "{name}: {log}");
         }
@@ -1101,13 +1123,13 @@ mod tests {
                 "profile": "dev",
                 "cargo_color": "never",
                 "trial_timeout_seconds": 0,
-                "build_dir": native("target/xtask/build-time"),
+                "build_dir": native(MEASURES),
                 "keep_build_dir": false,
                 "cargo_args": [],
             })
         );
-        let manifest = native("target/xtask/build-time/no-change/workspace/Cargo.toml");
-        let target = native("target/xtask/build-time/no-change/target");
+        let manifest = native(&format!("{MEASURES}/no-change/workspace/Cargo.toml"));
+        let target = native(&format!("{MEASURES}/no-change/{TARGET_DIRECTORY}"));
         assert_eq!(
             text(&result, "measured_command"),
             format!(
@@ -1142,12 +1164,12 @@ mod tests {
         );
 
         // The directory of the measure is gone, and the tree is as it was.
-        let measure_directory = directory.path().join("target/xtask/build-time/no-change");
+        let measure_directory = directory.path().join(MEASURES).join("no-change");
         assert!(!measure_directory.exists());
         assert!(provenance::tree_changes(directory.path())?.is_empty());
 
         // The next measure says which path differs from the commit.
-        directory.write("results/kept.json", "{}\n")?;
+        directory.write("results/kept.json", "{}\n");
         let result = measure(&directory, &options)?;
         assert_eq!(
             result.get("tree_changes"),
@@ -1186,7 +1208,7 @@ mod tests {
                 "allow_dependents": false,
                 "cargo_color": "never",
                 "trial_timeout_seconds": 0,
-                "build_dir": native("target/xtask/build-time"),
+                "build_dir": native(MEASURES),
                 "keep_build_dir": true,
                 "cargo_args": [],
             })
@@ -1194,7 +1216,7 @@ mod tests {
 
         // The copy holds the probe function, with the value of the last trial; the
         // working tree was never written.
-        let copy = "target/xtask/build-time/incremental/workspace/crates/leaf/src/lib.rs";
+        let copy = &format!("{MEASURES}/incremental/workspace/crates/leaf/src/lib.rs");
         let copy = directory.read(copy)?;
         assert!(copy.starts_with(LEAF_SOURCE), "{copy}");
         assert!(copy.ends_with("() -> usize {\n    2\n}\n"), "{copy}");
@@ -1213,7 +1235,7 @@ mod tests {
             Err(Error::NotALeaf { .. })
         ));
         // The refusal comes before anything is created.
-        assert!(!directory.path().join("target").exists());
+        assert!(!directory.path().join(DEFAULT_BUILD_FOLDER).exists());
 
         options.allow_dependents = true;
         let result = measure(&directory, &options)?;
@@ -1241,11 +1263,11 @@ mod tests {
                 "tool",
                 "[dependencies]\nleaf = { path = \"../crates/leaf\" }\n",
             ),
-        )?;
+        );
         directory.write(
             "tool/src/lib.rs",
             "//! Tool.\n\n/// Three.\npub fn three() -> u32 {\n    leaf::two() + 1\n}\n",
-        )?;
+        );
         test_support::commit(&directory)?;
 
         // A plain build does not compile `tool`: `leaf` is still a leaf.
@@ -1280,7 +1302,7 @@ mod tests {
     #[test]
     fn a_result_hides_the_home_directory_in_every_path() -> Result<()> {
         let directory = fixture("home")?;
-        let home = TemporaryDirectory::create("home-of-ann")?;
+        let home = TemporaryDirectory::create("home-of-ann");
         let home_text = home.path().to_string_lossy().into_owned();
         let workspace = Workspace::load(directory.path())?;
         let mut options = options(Measure::Cold)?;
@@ -1372,7 +1394,7 @@ mod tests {
     fn the_measures_of_two_tests_meet_in_no_environment() -> Result<()> {
         use std::process::{Command, Stdio};
 
-        let shared = TemporaryDirectory::create("shared-target")?;
+        let shared = TemporaryDirectory::create("shared-target");
         let test_program = env::current_exe().map_err(Error::io("locate", "the test program"))?;
         for variable in TARGET_DIRECTORY_VARIABLES {
             // The test harness says a failure on the standard output: both streams are kept.
@@ -1405,20 +1427,28 @@ mod tests {
 
     #[test]
     fn a_unit_that_survives_the_emptying_is_not_counted_as_compiled() -> Result<()> {
-        let directory = TemporaryDirectory::create("cold-survivor")?;
-        directory.write("target/compiled.rlib", "one")?;
-        directory.write("elsewhere/survivor.rlib", "one")?;
+        let directory = TemporaryDirectory::create("cold-survivor");
+        directory.write(&format!("{DEFAULT_BUILD_FOLDER}/compiled.rlib"), "one");
+        directory.write("elsewhere/survivor.rlib", "one");
         let units = [
-            builder::unit_of_file(directory.path().join("target/compiled.rlib")),
+            builder::unit_of_file(
+                directory
+                    .path()
+                    .join(DEFAULT_BUILD_FOLDER)
+                    .join("compiled.rlib"),
+            ),
             builder::unit_of_file(directory.path().join("elsewhere/survivor.rlib")),
         ];
         let mut watch = Watch::start(&units);
         // The target is emptied: one file goes, the other survives, unchanged.
-        let target = directory.path().join("target");
+        let target = directory.path().join(DEFAULT_BUILD_FOLDER);
         layout::remove_if_present(&target)?;
         watch.rebuilt_since_last_look();
         // The build writes the first file again, and leaves the survivor alone.
-        directory.write("target/compiled.rlib", "one, again")?;
+        directory.write(
+            &format!("{DEFAULT_BUILD_FOLDER}/compiled.rlib"),
+            "one, again",
+        );
         let rebuilt = watch.rebuilt_since_last_look();
         assert_eq!(rebuilt, [0].into());
         assert!(matches!(
@@ -1458,7 +1488,7 @@ mod tests {
             measure(&directory, &options),
             Err(Error::NotADefaultMember { .. })
         ));
-        assert!(!directory.path().join("target").exists());
+        assert!(!directory.path().join(DEFAULT_BUILD_FOLDER).exists());
         Ok(())
     }
 
@@ -1466,7 +1496,7 @@ mod tests {
     fn a_build_that_fails_stops_the_measure_and_leaves_the_tree_alone() -> Result<()> {
         let directory = fixture("failure")?;
         let broken = "//! Leaf.\n\n/// Broken.\npub fn broken() -> u32 {\n    not_defined\n}\n";
-        directory.write("crates/leaf/src/lib.rs", broken)?;
+        directory.write("crates/leaf/src/lib.rs", broken);
         let status = provenance::tree_changes(directory.path())?;
 
         for kind in Measure::ALL {
@@ -1484,19 +1514,16 @@ mod tests {
                 other => panic!("expected a failed build, got {other:?}"),
             }
             // The copy and what was built are gone; the logs and the marker stay.
-            let measure_directory = directory
-                .path()
-                .join("target/xtask/build-time")
-                .join(kind.name());
+            let measure_directory = directory.path().join(MEASURES).join(kind.name());
             assert!(measure_directory.join("logs").is_dir());
             assert!(!measure_directory.join("workspace").exists());
-            assert!(!measure_directory.join("target").exists());
+            assert!(!measure_directory.join(TARGET_DIRECTORY).exists());
         }
         assert_eq!(directory.read("crates/leaf/src/lib.rs")?, broken);
         assert_eq!(provenance::tree_changes(directory.path())?, status);
 
         // Once the crate is repaired, the measure takes its directory over and runs.
-        directory.write("crates/leaf/src/lib.rs", LEAF_SOURCE)?;
+        directory.write("crates/leaf/src/lib.rs", LEAF_SOURCE);
         let result = measure(&directory, &options(Measure::NoChange)?)?;
         assert_eq!(rebuilt(&result), [Some(Vec::new())]);
         Ok(())
@@ -1521,7 +1548,7 @@ mod tests {
     fn a_measure_says_which_paths_differ_from_the_commit() -> Result<()> {
         let directory = fixture("dirty")?;
         let changed = format!("{LEAF_SOURCE}// Not committed.\n");
-        directory.write("crates/leaf/src/lib.rs", &changed)?;
+        directory.write("crates/leaf/src/lib.rs", &changed);
         let mut options = options(Measure::NoChange)?;
         options.keep_build_directory = true;
         let result = measure(&directory, &options)?;
@@ -1535,12 +1562,12 @@ mod tests {
             )]))
         );
         // What is measured is the tree as it is, not the commit.
-        let copy = "target/xtask/build-time/no-change/workspace/crates/leaf/src/lib.rs";
+        let copy = &format!("{MEASURES}/no-change/workspace/crates/leaf/src/lib.rs");
         assert_eq!(directory.read(copy)?, changed);
 
         // Changed another way, the same file has another fingerprint.
         let again = format!("{changed}// Again.\n");
-        directory.write(changed_path, &again)?;
+        directory.write(changed_path, &again);
         let other = measure(&directory, &options)?;
         let fingerprint = provenance::fingerprint(again.as_bytes());
         assert_eq!(
@@ -1629,25 +1656,26 @@ mod tests {
         let tree = |key: &str| trees.map(|trees| text(trees, key)).unwrap_or_default();
         assert_eq!(
             tree("workspace"),
-            native("target/xtask/build-time/fresh-tree/fresh/<n>/workspace")
+            native(&format!("{MEASURES}/fresh-tree/fresh/<n>/workspace"))
         );
         assert_eq!(
             tree("target"),
-            native("target/xtask/build-time/fresh-tree/fresh/<n>/target")
+            native(&format!(
+                "{MEASURES}/fresh-tree/fresh/<n>/{TARGET_DIRECTORY}"
+            ))
         );
         // The trees of the trials are gone with the directory of the measure.
-        assert!(
-            !directory
-                .path()
-                .join("target/xtask/build-time/fresh-tree")
-                .exists()
-        );
+        assert!(!directory.path().join(MEASURES).join("fresh-tree").exists());
 
         // A tree seeded with the build directory of a tree already built.
         let mut cold = options_with_kept(Measure::Cold)?;
         cold.trials = NonZeroUsize::MIN;
         measure(&directory, &cold)?;
-        let built = directory.path().join("target/xtask/build-time/cold/target");
+        let built = directory
+            .path()
+            .join(MEASURES)
+            .join("cold")
+            .join(TARGET_DIRECTORY);
         let mut seeded = two_trials(Measure::FreshTree)?;
         seeded.seed = Seed::Clone(built.clone());
         seeded.keep_build_directory = true;
@@ -1658,16 +1686,17 @@ mod tests {
         for trial in ["1", "2"] {
             let tree = directory
                 .path()
-                .join("target/xtask/build-time/fresh-tree/fresh")
+                .join(MEASURES)
+                .join("fresh-tree/fresh")
                 .join(trial);
             assert!(tree.join("workspace/Cargo.toml").is_file(), "{trial}");
-            assert!(tree.join("target").is_dir(), "{trial}");
+            assert!(tree.join(TARGET_DIRECTORY).is_dir(), "{trial}");
         }
 
         // A build directory that holds the measure's own: the measure would delete it, and
         // copy its trees into themselves. Refused before anything is built.
         let mut holding = two_trials(Measure::FreshTree)?;
-        holding.seed = Seed::Clone(directory.path().join("target"));
+        holding.seed = Seed::Clone(directory.path().join(DEFAULT_BUILD_FOLDER));
         assert!(matches!(
             measure(&directory, &holding),
             Err(Error::Usage(message)) if message.contains("directory of the measure")
@@ -1690,39 +1719,71 @@ mod tests {
         Ok(options)
     }
 
+    /// A trial past its longest time is stopped, gives no figure, and the measure does not
+    /// wait for what it started: the build script it left sleeping is gone and never woke.
+    ///
+    /// Proved by what the stopped build script left, not by a duration on the wall clock: a
+    /// bound on the time of the whole measure also counts the priming build and the start of
+    /// every process, which a loaded machine stretches (75.8 s against a bound of 60 s, at a
+    /// load near 130). The script writes its number when it starts sleeping, and a mark when it
+    /// wakes; the test waits for the process to be gone, a condition rather than a duration
+    /// (the polling of a condition with a high bound rather than a bare sleep: M. Fowler,
+    /// « Eradicating Non-Determinism in Tests », martinfowler.com/articles/nonDeterminism.html;
+    /// the same as `await().atMost(…).until(…)` of Awaitility, github.com/awaitility/awaitility).
+    /// An injected clock does not apply: the limit is a real timer on a real process tree.
+    ///
+    /// A trial stopped before the script said its number proves nothing of what the measure
+    /// waits for: the test runs again, on a new fixture, with a limit twice as long
+    /// (`test_support::with_doubling_limit`).
     #[cfg(unix)]
     #[test]
     fn a_trial_past_its_longest_time_is_stopped_and_gives_no_figure() -> Result<()> {
-        let directory = fixture("timeout")?;
-        // The build script of `base` returns at once the first time it runs, for the priming
-        // build, then sleeps far past the limit: the cold trial runs it again.
-        let marker = directory.path().join("base-built-once");
-        directory.write(
-            "crates/base/build.rs",
-            &format!(
-                "fn main() {{\n    let marker = std::path::Path::new({marker:?});\n    \
-                 if marker.exists() {{\n        \
-                 std::thread::sleep(std::time::Duration::from_secs(120));\n    }} else {{\n        \
-                 let _ = std::fs::write(marker, \"\");\n    }}\n}}\n"
-            ),
-        )?;
-        test_support::commit(&directory)?;
-        let mut options = options(Measure::Cold)?;
-        options.trial_timeout = NonZeroU64::new(1);
-        let started = std::time::Instant::now();
-        match measure(&directory, &options) {
-            Err(Error::TrialTimedOut { build, seconds }) => {
-                assert_eq!((build.as_str(), seconds), ("trial 1", 1));
+        test_support::with_doubling_limit(|limit| {
+            let directory = fixture("timeout")?;
+            // The build script of `base` returns at once the first time it runs, for the priming
+            // build, then, run again by the cold trial, says its number and sleeps far past the
+            // limit; it marks that it woke, which a stopped script never does.
+            let marker = directory.path().join("base-built-once");
+            let sleeping = directory.path().join("base-sleeping");
+            let part = sleeping.with_extension("part");
+            let woke = directory.path().join("base-woke");
+            let mut sleeper = test_support::StopsWhenDropped(vec![sleeping.clone(), part.clone()]);
+            directory.write(
+                "crates/base/build.rs",
+                &format!(
+                    "fn main() {{\n    let marker = std::path::Path::new({marker:?});\n    \
+                     if marker.exists() {{\n        \
+                     let part = std::path::Path::new({part:?});\n        \
+                     let _ = std::fs::write(part, std::process::id().to_string());\n        \
+                     let _ = std::fs::rename(part, {sleeping:?});\n        \
+                     std::thread::sleep(std::time::Duration::from_secs({}));\n        \
+                     let _ = std::fs::write({woke:?}, \"\");\n    }} else {{\n        \
+                     let _ = std::fs::write(marker, \"\");\n    }}\n}}\n",
+                    test_support::LEFT_RUNNING_SECONDS
+                ),
+            );
+            test_support::commit(&directory)?;
+            let mut options = options(Measure::Cold)?;
+            options.trial_timeout = NonZeroU64::new(limit);
+            match measure(&directory, &options) {
+                Err(Error::TrialTimedOut { build, seconds }) => {
+                    assert_eq!((build.as_str(), seconds), ("trial 1", limit));
+                }
+                other => panic!("expected a trial stopped, got {other:?}"),
             }
-            other => panic!("expected a trial stopped, got {other:?}"),
-        }
-        // Stopped, with what it started: the measure did not wait for the build script.
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "{:?}",
-            started.elapsed()
-        );
-        Ok(())
+            // Stopped, with what it started: the build script, if the trial reached it, is gone
+            // without having woken; then its number, maybe another's already, is not stopped.
+            let said = sleeping.exists();
+            if let Err(started) = sleeper.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
+                panic!("the build script stopped with its trial ({started}) still runs");
+            }
+            assert!(
+                !woke.exists(),
+                "the build script stopped with its trial woke"
+            );
+            // Stopped before the script said its number: too slow a machine for this limit.
+            Ok(said.then_some(()))
+        })
     }
 
     /// A member of an in-memory workspace under `/w`, built as a library, depending on the
@@ -1736,8 +1797,10 @@ mod tests {
             manifest: PathBuf::from(format!("/w/{name}/Cargo.toml")),
             declared_layer: None,
             targets: vec![crate::workspace::Target {
+                name: name.to_owned(),
                 kinds: vec!["lib".to_owned()],
                 source: PathBuf::from(format!("/w/{name}/src/lib.rs")),
+                required_features: Vec::new(),
             }],
             path_dependencies: dependencies
                 .iter()

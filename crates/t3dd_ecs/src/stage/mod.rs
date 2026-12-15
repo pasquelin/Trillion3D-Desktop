@@ -313,12 +313,13 @@ mod tests;
 pub use access::{Access, AccessKey, AccessList, conflicts};
 pub use alone::{AloneReport, TestWorld};
 pub use decl::{
-    Activation, BuiltSystem, PhaseName, ReachRule, SystemClasses, SystemDecl, SystemOrder,
-    SystemSetup,
+    Activation, BuiltSystem, PhaseName, ReachRule, STEP_GRAPH_RELOAD, SystemClasses, SystemDecl,
+    SystemOrder, SystemSetup,
 };
 pub use graph::{GraphSlot, GraphSystems};
-pub(crate) use need::{DeadlineCell, DeadlineWords, KeptReader, StepMode};
 pub use need::{
-    InboxNeed, NeedBuild, NeedPlan, QueryNeed, RowsAdded, RowsAddedNeed, RunCtx, SystemNeed, WakeAt,
+    BlockRun, InboxNeed, NeedBuild, NeedPlan, QueryNeed, RowsAdded, RowsAddedNeed, RunCtx,
+    SystemNeed, WakeAt,
 };
+pub(crate) use need::{DeadlineCell, DeadlineWords, KeptReader, StepMode};
 pub use node::{ExclusiveRun, SystemBody};

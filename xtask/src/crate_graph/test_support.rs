@@ -1,9 +1,12 @@
-//! The option `test-support`, which opens the aids the tests of other crates share
-//! (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre crates » ;
-//! docs/design/workspace.md, §3.3): only a declaration of `[dev-dependencies]` turns it on,
-//! whatever its platform; neither a declaration of `[dependencies]` or of
-//! `[build-dependencies]` nor a feature does, `default` among them; it turns on nothing itself
-//! (`test-support = []`). So a build shipped never holds the aids.
+//! The options of the tests: `test-support`, which opens the aids the tests of other crates
+//! share (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre crates » ;
+//! docs/design/workspace.md, §3.3), and every other option the list `tools/hors-livre.tsv` names
+//! (`test_options`; docs/design/workspace.md, amendment 46). Only a declaration of
+//! `[dev-dependencies]` turns one on, whatever its platform, or another option of the tests, of
+//! the same crate or of a crate that depends on it; neither a declaration of `[dependencies]` or
+//! of `[build-dependencies]` nor another feature does, `default` among them, but for an exception
+//! of the list; `test-support` turns on nothing itself (`test-support = []`). So a build shipped
+//! never holds the aids.
 //!
 //! The dependency of tests of a crate on itself that turns on `test-support` alone, never
 //! renamed, is how the crate's own integration tests reach its aids: the edge it makes is no
@@ -15,58 +18,81 @@ use std::collections::BTreeSet;
 use crate::workspace::DependencyKind;
 
 use super::manifest::Package;
-use super::platform_features::DEPENDENCY_FEATURE_SEPARATOR;
+use super::platform_features::split_entry;
+use super::test_options::TestOptionList;
 use super::violation::Violation;
 
 /// The name of the option that opens the aids of the tests a crate shares with the tests of
 /// other crates.
 pub const TEST_SUPPORT: &str = "test-support";
 
-/// Adds to `violations` every way the members `packages` turn on an option `test-support`
-/// elsewhere than from `[dev-dependencies]`, and every option `test-support` that turns on
-/// something. Reads nothing: everything is given.
-pub fn check(packages: &[Package], violations: &mut Vec<Violation>) {
+/// Adds to `violations` every way the members `packages` turn on an option of the tests that
+/// `list` names elsewhere than from `[dev-dependencies]` or another option of the tests, but for
+/// the exceptions of `list`, and every option `test-support` that turns on something. Reads
+/// nothing: everything is given.
+pub fn check(packages: &[Package], list: &TestOptionList, violations: &mut Vec<Violation>) {
     for package in packages {
         // A dependency declared twice outside the tests (normal and for the build script, or
-        // for two platforms) is refused once.
+        // for two platforms) is refused once for each option.
         let mut refused = BTreeSet::new();
         for dependency in &package.dependencies {
-            if dependency.kind != DependencyKind::Development
-                && dependency.features.iter().any(|f| f == TEST_SUPPORT)
-                && refused.insert(dependency.name.as_str())
-            {
-                violations.push(Violation::TestSupportOutsideTests {
-                    from: package.name.clone(),
-                    to: dependency.name.clone(),
-                });
+            if dependency.kind == DependencyKind::Development {
+                continue;
+            }
+            for feature in &dependency.features {
+                if list.is_test_option(&dependency.name, feature)
+                    && !list.allows(&package.name, &dependency.name, feature)
+                    && refused.insert((dependency.name.as_str(), feature.as_str()))
+                {
+                    violations.push(Violation::TestOptionOutsideTests {
+                        from: package.name.clone(),
+                        to: dependency.name.clone(),
+                        option: feature.clone(),
+                    });
+                }
             }
         }
         for (feature, turned_on) in &package.features {
-            if feature == TEST_SUPPORT {
-                if !turned_on.is_empty() {
-                    violations.push(Violation::TestSupportTurnsOn {
+            if feature == TEST_SUPPORT && !turned_on.is_empty() {
+                violations.push(Violation::TestSupportTurnsOn {
+                    package: package.name.clone(),
+                    turned_on: turned_on.clone(),
+                });
+            }
+            if list.is_test_option(&package.name, feature) {
+                continue;
+            }
+            for value in turned_on {
+                if let Some((owner, option)) = option_turned_on(package, value)
+                    && list.is_test_option(owner, option)
+                    && !list.allows(&package.name, owner, option)
+                {
+                    violations.push(Violation::TestOptionByFeature {
                         package: package.name.clone(),
-                        turned_on: turned_on.clone(),
+                        feature: feature.clone(),
+                        option: value.clone(),
                     });
                 }
-            } else if turned_on.iter().any(|value| turns_on_test_support(value)) {
-                violations.push(Violation::TestSupportByFeature {
-                    package: package.name.clone(),
-                    feature: feature.clone(),
-                });
             }
         }
     }
 }
 
-/// Whether `value`, written in the list of a feature, turns on an option `test-support`: the
-/// package's own (`test-support`), or a dependency's (`dep/test-support`,
-/// `dep?/test-support`).
-fn turns_on_test_support(value: &str) -> bool {
-    let feature = value
-        .split_once(DEPENDENCY_FEATURE_SEPARATOR)
-        .map_or(value, |(_dependency, feature)| feature);
-    feature == TEST_SUPPORT
+/// The crate and the option that `value`, written in the list of a feature of `package`, turns
+/// on: the package's own (`option`), or a dependency's (`dep/option`, `dep?/option`), the
+/// dependency named by its crate; `None` for a dependency turned on alone (`dep:name`).
+pub(super) fn option_turned_on<'p>(
+    package: &'p Package,
+    value: &'p str,
+) -> Option<(&'p str, &'p str)> {
+    let (dependency, option) = split_entry(value)?;
+    let owner = match dependency {
+        Some(local) => package
+            .dependency(local)
+            .map_or(local, |dependency| dependency.name.as_str()),
+        None => package.name.as_str(),
+    };
+    Some((owner, option))
 }
 
 /// The members whose every dependency of tests on themselves turns on exactly
@@ -109,7 +135,7 @@ mod tests {
     use crate::crate_graph::{Settings, verify_at};
     use crate::error::Result;
     use crate::test_support::{TemporaryDirectory, commit, package_manifest};
-    use crate::workspace::{Member, PathDependency, Workspace};
+    use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Member, PathDependency, Workspace};
 
     const ROOT: &str = "/w";
 
@@ -117,7 +143,7 @@ mod tests {
     fn package(name: &str, features: &[(&str, &[&str])], dependencies: Vec<Dependency>) -> Package {
         Package::of_test(
             name,
-            Path::new(ROOT).join(name).join("Cargo.toml"),
+            Path::new(ROOT).join(name).join(MANIFEST),
             features,
             dependencies,
         )
@@ -139,28 +165,58 @@ mod tests {
         }
     }
 
-    /// The owner of the aids, `owner`, with its option, and `user`, which declares `uses`.
-    fn refusals(user_features: &[(&str, &[&str])], uses: Vec<Dependency>) -> Vec<Violation> {
-        let packages = [
-            package("owner", &[(TEST_SUPPORT, &[])], Vec::new()),
-            package("user", user_features, uses),
-        ];
-        let mut violations = Vec::new();
-        check(&packages, &mut violations);
-        violations
-    }
-
-    fn outside_tests() -> Violation {
-        Violation::TestSupportOutsideTests {
-            from: "user".to_owned(),
-            to: "owner".to_owned(),
+    /// The list of the tests: `test-support` of every crate and `probe` of `owner`, an option of
+    /// the tests, which `pattern` may ask outside the tests.
+    fn list() -> TestOptionList {
+        let text = "option\t*/test-support\tthe aids\noption\towner/probe\ta probe\n\
+                    allowed\tpattern>owner/probe\tthe pattern\n";
+        match TestOptionList::parse(text, Path::new(ROOT)) {
+            Ok(list) => list,
+            Err(error) => panic!("{error}"),
         }
     }
 
-    fn by_feature(feature: &str) -> Violation {
-        Violation::TestSupportByFeature {
+    /// The owner of the aids, `owner`, with its options, and `user`, which declares `uses`.
+    fn refusals(user_features: &[(&str, &[&str])], uses: Vec<Dependency>) -> Vec<Violation> {
+        refusals_of("user", user_features, uses)
+    }
+
+    /// The same, the user named `user`.
+    fn refusals_of(
+        user: &str,
+        user_features: &[(&str, &[&str])],
+        uses: Vec<Dependency>,
+    ) -> Vec<Violation> {
+        let packages = [
+            package(
+                "owner",
+                &[(TEST_SUPPORT, &[]), ("probe", &[]), ("plain", &[])],
+                Vec::new(),
+            ),
+            package(user, user_features, uses),
+        ];
+        let mut violations = Vec::new();
+        check(&packages, &list(), &mut violations);
+        violations
+    }
+
+    fn outside_tests_of(option: &str) -> Violation {
+        Violation::TestOptionOutsideTests {
+            from: "user".to_owned(),
+            to: "owner".to_owned(),
+            option: option.to_owned(),
+        }
+    }
+
+    fn outside_tests() -> Violation {
+        outside_tests_of(TEST_SUPPORT)
+    }
+
+    fn by_feature_of(feature: &str, option: &str) -> Violation {
+        Violation::TestOptionByFeature {
             package: "user".to_owned(),
             feature: feature.to_owned(),
+            option: option.to_owned(),
         }
     }
 
@@ -196,6 +252,60 @@ mod tests {
     }
 
     #[test]
+    fn an_option_of_the_list_is_held_as_test_support_is() {
+        let found = refusals(
+            &[],
+            vec![declaration(
+                "owner",
+                DependencyKind::Normal,
+                &["probe", "plain"],
+            )],
+        );
+        assert_eq!(found, [outside_tests_of("probe")]);
+        let message = outside_tests_of("probe").to_string();
+        assert!(
+            message.contains("`probe`") && message.contains("`tools/hors-livre.tsv`"),
+            "{message}"
+        );
+        // From the tests, it passes.
+        let tests = declaration("owner", DependencyKind::Development, &["probe"]);
+        assert_eq!(refusals(&[], vec![tests]), []);
+    }
+
+    #[test]
+    fn an_exception_of_the_list_is_admitted_for_its_asker_alone() {
+        let asks = || vec![declaration("owner", DependencyKind::Normal, &["probe"])];
+        assert_eq!(refusals_of("pattern", &[], asks()), []);
+        let by_feature = |user: &str| {
+            let mut optional = declaration("owner", DependencyKind::Normal, &[]);
+            optional.optional = true;
+            refusals_of(user, &[("shown", &["owner/probe"])], vec![optional])
+        };
+        assert_eq!(by_feature("pattern"), []);
+        // Another option of the same crate, or another asker, is refused.
+        let more = vec![declaration(
+            "owner",
+            DependencyKind::Normal,
+            &["probe", TEST_SUPPORT],
+        )];
+        assert_eq!(refusals_of("pattern", &[], more).len(), 1);
+        assert_eq!(refusals(&[], asks()), [outside_tests_of("probe")]);
+        assert_eq!(by_feature("user"), [by_feature_of("shown", "owner/probe")]);
+    }
+
+    #[test]
+    fn an_option_of_the_tests_may_turn_on_another() {
+        let packages = [package(
+            "owner",
+            &[(TEST_SUPPORT, &[]), ("probe", &[TEST_SUPPORT])],
+            Vec::new(),
+        )];
+        let mut violations = Vec::new();
+        check(&packages, &list(), &mut violations);
+        assert_eq!(violations, []);
+    }
+
+    #[test]
     fn test_support_turned_on_by_a_build_dependency_is_refused() {
         let found = refusals(
             &[],
@@ -211,17 +321,29 @@ mod tests {
             optional.optional = true;
             vec![optional]
         };
-        for value in ["owner/test-support", "owner?/test-support"] {
+        for value in [
+            "owner/test-support",
+            "owner?/test-support",
+            "owner/probe",
+            "owner?/probe",
+        ] {
             let found = refusals(&[("shown", &[value])], uses());
-            assert_eq!(found, [by_feature("shown")], "{value}");
+            assert_eq!(found, [by_feature_of("shown", value)], "{value}");
         }
         // The neighbours that turn on something else pass.
-        for value in ["owner/test-supports", "dep:owner", "owner?/shown"] {
+        for value in [
+            "owner/test-supports",
+            "dep:owner",
+            "owner?/shown",
+            "owner/plain",
+        ] {
             assert_eq!(refusals(&[("shown", &[value])], uses()), [], "{value}");
         }
-        let message = by_feature("shown").to_string();
+        let message = by_feature_of("shown", "owner/probe").to_string();
         assert!(
-            message.contains("`shown`") && message.contains("`user`"),
+            message.contains("`shown`")
+                && message.contains("`user`")
+                && message.contains("`owner/probe`"),
             "{message}"
         );
     }
@@ -234,7 +356,7 @@ mod tests {
             Vec::new(),
         )];
         let mut violations = Vec::new();
-        check(&packages, &mut violations);
+        check(&packages, &list(), &mut violations);
         let turns_on = Violation::TestSupportTurnsOn {
             package: "owner".to_owned(),
             turned_on: vec!["dep:foo".to_owned()],
@@ -267,8 +389,12 @@ mod tests {
                 Vec::new(),
             )];
             let mut violations = Vec::new();
-            check(&packages, &mut violations);
-            assert_eq!(violations, [by_feature(feature)], "{feature}");
+            check(&packages, &list(), &mut violations);
+            assert_eq!(
+                violations,
+                [by_feature_of(feature, TEST_SUPPORT)],
+                "{feature}"
+            );
         }
     }
 
@@ -278,7 +404,7 @@ mod tests {
         let directory = Path::new(ROOT).join(name);
         let member = Member {
             name: name.to_owned(),
-            manifest: directory.join("Cargo.toml"),
+            manifest: directory.join(MANIFEST),
             declared_layer: None,
             targets: Vec::new(),
             path_dependencies: dependencies
@@ -298,7 +424,7 @@ mod tests {
         let (member, package) = on_itself("owner", dependencies);
         let workspace = Workspace::new(
             PathBuf::from(ROOT),
-            Path::new(ROOT).join("target"),
+            Path::new(ROOT).join(DEFAULT_BUILD_FOLDER),
             vec![member],
             Vec::new(),
         );
@@ -361,49 +487,54 @@ mod tests {
     /// on itself renamed, does not.
     #[test]
     fn the_check_of_a_workspace_on_disk_reads_the_rule() -> Result<()> {
-        let directory = TemporaryDirectory::create("crate-graph-test-support")?;
+        let directory = TemporaryDirectory::create("crate-graph-test-support");
         directory.write(
-            "Cargo.toml",
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"tools/*\"]\n",
-        )?;
-        let member = |name: &str, tables: &str| -> Result<()> {
+        );
+        let member = |name: &str, tables: &str| {
             directory.write(
                 &format!("tools/{name}/Cargo.toml"),
                 &package_manifest(name, tables),
-            )?;
-            directory.write(&format!("tools/{name}/src/lib.rs"), "")
+            );
+            directory.write(&format!("tools/{name}/src/lib.rs"), "");
         };
         member(
             "owner",
             "[features]\ntest-support = []\n\
              [dev-dependencies]\nowner = { path = \".\", features = [\"test-support\"] }\n",
-        )?;
+        );
         member(
             "user",
             "[dependencies]\nowner = { path = \"../owner\" }\n\
              [target.'cfg(unix)'.dev-dependencies]\n\
              owner = { path = \"../owner\", features = [\"test-support\"] }\n",
-        )?;
+        );
         member(
             "careless",
             "[features]\ntest-support = []\nshown = [\"owner/test-support\"]\n\
              [dependencies]\nowner = { path = \"../owner\", features = [\"test-support\"] }\n\
              [dev-dependencies]\n\
              renamed = { path = \".\", package = \"careless\", features = [\"test-support\"] }\n",
-        )?;
-        directory.write(conformity_check::crate_map::CRATE_TABLE, "")?;
-        directory.write(super::super::read::LAYER_MAP, "")?;
+        );
+        directory.write(conformity_check::crate_map::CRATE_TABLE, "");
+        directory.write(super::super::read::LAYER_MAP, "");
+        directory.write(
+            super::super::test_options::TEST_OPTION_LIST,
+            "option\t*/test-support\tthe aids\n",
+        );
         directory.write(
             "docs/design/core.md",
             "# Core\n\n| **Statut** | VALIDÉ |\n| **Chantier** | P1 |\n\n\
              ## 10. Stack et dépendances\n",
-        )?;
-        directory.write("docs/regles/04-stack-imposee.md", "# Stack\n")?;
-        directory.write(".gitignore", "/target/\n")?;
+        );
+        directory.write("docs/regles/04-stack-imposee.md", "# Stack\n");
+        directory.write(t3dd_project::IGNORE_FILE, "/target/\n");
         commit(&directory)?;
         directory.generate_lock_file()?;
         let settings = Settings {
             game_workspaces: Vec::new(),
+            ..Settings::default()
         };
         let report = verify_at(directory.path(), &settings)?;
         assert_eq!(
@@ -412,13 +543,15 @@ mod tests {
                 Violation::Cycle {
                     path: vec!["careless".to_owned()]
                 },
-                Violation::TestSupportOutsideTests {
+                Violation::TestOptionOutsideTests {
                     from: "careless".to_owned(),
                     to: "owner".to_owned(),
+                    option: TEST_SUPPORT.to_owned(),
                 },
-                Violation::TestSupportByFeature {
+                Violation::TestOptionByFeature {
                     package: "careless".to_owned(),
                     feature: "shown".to_owned(),
+                    option: "owner/test-support".to_owned(),
                 },
             ]
         );

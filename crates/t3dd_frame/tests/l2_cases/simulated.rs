@@ -10,16 +10,19 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
-use t3dd_frame::conductor::{ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
+use t3dd_frame::conductor::{
+    ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId, TrackClockSettings,
+};
 use t3dd_frame::ring::FrameRing;
 
 use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, images_made,
+    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, images_made,
     settle_but_held, wait_for, within,
 };
+use t3dd_base::test_support::Lift;
 
 /// The cycles a long image is held: four steps at 120 Hz, about 33 ms, longer than the period
 /// of a stage at 144 or 60 images a second.
@@ -34,8 +37,9 @@ struct Long<'a> {
     images: &'a ImageProbe,
     /// The cycles its image in flight has been out.
     out_for: u32,
-    /// The images let go at the drop, even when an assertion fails first.
-    _lift: Lift<'a>,
+    /// The hold of its image in flight, lowered as it falls, even when an assertion fails
+    /// first.
+    held: Option<Lift<'a>>,
 }
 
 impl<'a> Long<'a> {
@@ -45,7 +49,7 @@ impl<'a> Long<'a> {
             output,
             images,
             out_for: 0,
-            _lift: Lift::holding(&images.hold),
+            held: Some(Lift::holding(&images.hold)),
         }
     }
 
@@ -60,11 +64,11 @@ impl<'a> Long<'a> {
             self.out_for = 0;
         }
         if self.out_for >= LONG_CYCLES {
-            self.images.hold.store(false, Ordering::Release);
+            self.held = None;
             wait_for("the long image", || {
                 self.images.done.load(Ordering::Acquire) >= made
             });
-            self.images.hold.store(true, Ordering::Release);
+            self.held = Some(Lift::holding(&self.images.hold));
             self.out_for = 0;
         }
         settle_but_held(rig, now, self.output, self.images);
@@ -135,7 +139,7 @@ fn long_images_in_simulated_time(stages: Stages) {
     }
     assert!(long.images_count() >= 8, "{stages:?}: the long images left");
     let status = rig.conductor.status();
-    assert_eq!(status.slot_blocked, 0, "{stages:?}: {status:?}");
+    assert_eq!(status.holds.slot_blocked, 0, "{stages:?}: {status:?}");
     assert_eq!(
         rig.conductor.steps_skipped(master),
         Some(0),
@@ -160,15 +164,18 @@ fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
     within(|| {
         let defaults = FrameSettings::default();
         let status = every_step_in_simulated_time(&defaults);
-        assert_eq!(status.pending_blocked, 0, "{status:?}");
+        assert_eq!(status.holds.pending_blocked, 0, "{status:?}");
         let settings = FrameSettings {
-            max_pending_ticks: Some(4),
+            track_clock: TrackClockSettings {
+                max_pending_ticks: Some(4),
+                ..defaults.track_clock
+            },
             pipeline_slots: 16,
             ..defaults
         };
         let status = every_step_in_simulated_time(&settings);
-        assert_eq!(status.slot_blocked, 0, "{status:?}");
-        assert!(status.pending_blocked > 0, "{status:?}");
+        assert_eq!(status.holds.slot_blocked, 0, "{status:?}");
+        assert!(status.holds.pending_blocked > 0, "{status:?}");
     });
 }
 
@@ -208,7 +215,7 @@ fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
         let _ = track.pause(Nanos(now));
     }
     let played = probe.count_of(track) as u64;
-    long.hold.store(false, Ordering::Release);
+    drop(held);
     for _ in 0..CYCLES {
         if shown_steps(&long) >= played {
             break;
@@ -252,16 +259,16 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
     // The instant the image in flight comes back.
     let mut image_back: Option<Nanos> = None;
     // The image let go even when an assertion fails first.
-    let _lift = Lift::holding(&images.hold);
+    let mut held = Some(Lift::holding(&images.hold));
     while waits.images < 120 {
         // The image back by now: let go, then waited for at the port (the lots of steps of the
         // cycle before are there already), so that this cycle takes it back.
         if image_back.is_some_and(|back| back <= now) {
-            images.hold.store(false, Ordering::Release);
+            drop(held.take());
             wait_for("the image", || {
                 rig.conductor.lots_back() >= rig.conductor.in_flight()
             });
-            images.hold.store(true, Ordering::Release);
+            held = Some(Lift::holding(&images.hold));
             image_back = None;
         }
         let before = images_made(&rig, output);
@@ -278,11 +285,11 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
         let steps_out = rig.conductor.in_flight() as u64 > held;
         let (kinds, until) = rig.conductor.wakes_awaited(report.deadline);
         waits.waits += 1;
-        let next = if steps_out && kinds.has(LotKind::Step) {
+        let next = if steps_out && kinds.contains(LotKind::Step) {
             waits.by_steps += 1;
             now.saturating_add(NanoDuration(1))
         } else {
-            let by_image = image_back.filter(|_| kinds.has(LotKind::Image));
+            let by_image = image_back.filter(|_| kinds.contains(LotKind::Image));
             match (until, by_image) {
                 (Some(until), Some(back)) => until.min(back),
                 (Some(at), None) | (None, Some(at)) => at,
@@ -338,7 +345,7 @@ fn steps_awaited_with_a_lot_held(waiting: bool) -> bool {
     assert!(rig.conductor.in_flight_of(b), "B's lot out");
     assert_eq!(rig.conductor.in_flight(), 1, "B's lot alone");
     let (kinds, _) = rig.conductor.wakes_awaited(report.deadline);
-    kinds.has(LotKind::Step)
+    kinds.contains(LotKind::Step)
 }
 
 /// A lot another track waits on wakes the loop by its return, even when its own next step is
@@ -361,14 +368,14 @@ fn image_awaited_with_a_stage_at(hz: u32) -> bool {
     let _track = rig.add_track("l2.slow", Rate::whole(30), false, &probe, service);
     let start = rig.conductor.time();
     let images = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &images));
+    let graph = image_graph(&rig.scheduler, &images);
     let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, hz, start));
     let _lift = Lift::holding(&images.hold);
     settle_but_held(&mut rig, start, output, &images);
     assert_eq!(images_made(&rig, output), 1, "the image out");
     let report = rig.cycle(start);
     let (kinds, _) = rig.conductor.wakes_awaited(report.deadline);
-    kinds.has(LotKind::Image)
+    kinds.contains(LotKind::Image)
 }
 
 /// An image in flight whose stage is due again before the deadline wakes the loop by its

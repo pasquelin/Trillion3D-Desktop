@@ -5,11 +5,14 @@
 //! its long list.
 
 use serde_json::json;
+#[cfg(feature = "author-files")]
+use t3dd_base::TrackId;
+use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
 use t3dd_settings::commands::forms::{ExportResult, GetResult, ImportResult};
 
-use crate::host::{Host, Outcome, Start};
+use crate::host::{Host, Start};
 
 /// The list of choices.
 const CHOICES: &str = "pick.choices";
@@ -203,7 +206,8 @@ fn raising_project(count: usize, cap: u32) -> String {
 #[cfg(feature = "author-files")]
 #[test]
 fn file_check_reports_a_list_past_the_cap_it_would_have() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path};
+    use crate::host::project_path;
+    use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::commands::forms::{CheckResult, DiffResult};
 
     let mut host = Host::new(Start {
@@ -270,7 +274,8 @@ fn file_check_reports_a_list_past_the_cap_it_would_have() -> Outcome {
 #[cfg(feature = "author-files")]
 #[test]
 fn a_reload_of_a_project_file_that_raises_the_cap_keeps_its_long_list() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path, value};
+    use crate::host::{project_path, value};
+    use t3dd_settings::PROJECT_FILE;
 
     // Frozen with the cap by default.
     let mut host = Host::new(Start {
@@ -278,13 +283,25 @@ fn a_reload_of_a_project_file_that_raises_the_cap_keeps_its_long_list() -> Outco
         choices: true,
         ..Start::default()
     });
-    assert_eq!(value(&mut host, "setting.max_list_items")?, "1024");
+    assert_eq!(
+        value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
+        "1024"
+    );
     // The file of the project, written again outside the commands, raises the cap after a
     // list longer than the cap in force: read again, the list stays.
     host.put(&project_path(PROJECT_FILE), &raising_project(1_500, 2_048));
     let reload = host.run("setting.file.reload", "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
-    assert_eq!(value(&mut host, "setting.max_list_items")?, "2048");
+    assert_eq!(
+        value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
+        "2048"
+    );
     let notes = value(&mut host, NOTES)?;
     assert_eq!(notes.matches("\"n\"").count(), 1_500, "{notes}");
     Ok(())
@@ -344,7 +361,7 @@ fn load_player_notes(host: &mut Host, count: usize) -> Outcome {
 
 /// How many notes `name` holds now.
 #[cfg(feature = "author-files")]
-fn count_of(host: &mut Host, name: &str) -> Result<usize, Box<dyn std::error::Error>> {
+fn count_of(host: &mut Host, name: &str) -> Outcome<usize> {
     Ok(crate::host::value(host, name)?.matches("\"n\"").count())
 }
 
@@ -373,7 +390,8 @@ fn refusals(envelope: &Envelope) -> Vec<(String, String, String)> {
 #[cfg(feature = "author-files")]
 #[test]
 fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path, queued};
+    use crate::host::{project_path, queued};
+    use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::{FileLayer, FileOrigin, SourceSnapshot, prepare_source};
 
     let mut host = capped_host(PROJECT_AT_2048);
@@ -390,7 +408,7 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
     let parsed = t3dd_settings::file::parse_settings_file(
         &scene,
         FileOrigin {
-            layer: FileLayer::Scene(t3dd_command::MAIN_TRACK),
+            layer: FileLayer::Scene(TrackId::MAIN),
             path: Box::from(scene_path),
             content: t3dd_collections::ContentHash::of(scene.as_bytes()),
         },
@@ -398,7 +416,7 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
         &t3dd_settings::RegistrySettings::reading_at_launch(),
     );
     let _copies = registry.track_born(
-        t3dd_command::MAIN_TRACK,
+        TrackId::MAIN,
         None,
         Some(prepare_source(&SourceSnapshot::default(), parsed)),
     );
@@ -442,7 +460,10 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
     );
     assert_eq!(count_of(&mut host, &world_marks)?, 0);
     assert_eq!(
-        crate::host::value(&mut host, "setting.max_list_items")?,
+        crate::host::value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
         "512"
     );
     Ok(())
@@ -451,7 +472,8 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
 /// Writes the file of the project `text` and reads it again, alone.
 #[cfg(feature = "author-files")]
 fn reload_project(host: &mut Host, text: &str) -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path};
+    use crate::host::project_path;
+    use t3dd_settings::PROJECT_FILE;
     host.put(&project_path(PROJECT_FILE), text);
     let reload = host.run(
         "setting.file.reload",
@@ -471,7 +493,10 @@ fn a_raised_cap_brings_a_refused_list_back_at_its_next_loading() -> Outcome {
     // The project alone raises the cap: a list refused does not come back by itself.
     reload_project(&mut host, PROJECT_AT_2048)?;
     assert_eq!(
-        crate::host::value(&mut host, "setting.max_list_items")?,
+        crate::host::value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
         "2048"
     );
     assert_eq!(count_of(&mut host, NOTES)?, 0);
@@ -535,7 +560,8 @@ const PROJECT_AT_512: &str =
 #[cfg(feature = "author-files")]
 #[test]
 fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path};
+    use crate::host::project_path;
+    use t3dd_settings::PROJECT_FILE;
 
     // Frozen at the cap by default; the file of the project raises it, and the file of the
     // player gives a list longer than the cap in force.
@@ -548,7 +574,10 @@ fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcom
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert!(refusals(&reload).is_empty(), "{reload:?}");
     assert_eq!(
-        crate::host::value(&mut host, "setting.max_list_items")?,
+        crate::host::value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
         "2048"
     );
     assert_eq!(count_of(&mut host, NOTES)?, 1_500);
@@ -558,7 +587,8 @@ fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcom
 #[cfg(feature = "author-files")]
 #[test]
 fn a_lowered_cap_names_the_last_file_that_imported_a_list() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path};
+    use crate::host::project_path;
+    use t3dd_settings::PROJECT_FILE;
 
     // Two files imported in turn give the session a list of 800 notes, the second after the
     // first: the path of each moves into the table of the files of the lists of the session.
@@ -616,7 +646,10 @@ fn the_cap_a_reload_brings_is_the_entry_of_the_arriving_project() -> Outcome {
     );
     reload_project(&mut host, &text)?;
     assert_eq!(
-        crate::host::value(&mut host, "setting.max_list_items")?,
+        crate::host::value(
+            &mut host,
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME
+        )?,
         "1024"
     );
     assert_eq!(count_of(&mut host, NOTES)?, 0);

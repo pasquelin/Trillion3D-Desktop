@@ -9,65 +9,45 @@
 //! ```
 //!
 //! `--describe` prints what the build was compiled for; `--params` plays the part it names
-//! (`part`: `fire`, `bound`, `grain`, `steal` or `retake`, each in its own file) and the paths of
+//! (`program_part`: `fire`, `bound`, `grain`, `steal` or `retake`, each in its own file; `part`
+//! is the bench's name of the part, which may differ: `task-end` plays `retake`) and the paths of
 //! that part it names, and prints their lots, one JSON object on the standard output. Nothing is
 //! written to a file.
 
 mod bound;
 mod common;
+mod fields;
 mod fire;
 mod grain;
 mod pump;
 mod retake;
 mod steal;
 
-use bench_runner::{ParamsReader, build_description};
-use serde_json::{Value, json};
+use bench_runner::ParamsReader;
+use serde_json::Value;
 use std::process::ExitCode;
 
 /// The part `part` played with `params`.
 fn play(part: &str, params: &ParamsReader) -> Result<Value, String> {
     match part {
-        "fire" => fire::run(params),
-        "bound" => bound::run(params),
-        "grain" => grain::run(params),
-        "steal" => steal::run(params),
-        "retake" => retake::run(params),
-        other => Err(format!("unknown part '{other}'")),
+        fields::FIRE => fire::run(params),
+        fields::BOUND => bound::run(params),
+        fields::GRAIN => grain::run(params),
+        fields::STEAL => steal::run(params),
+        fields::RETAKE => retake::run(params),
+        other => Err(bench_runner::unknown(fields::PART, other)),
     }
-}
-
-fn run() -> Result<(), String> {
-    let given = bench_runner::timed_arguments(std::env::args(), &["--params"])?;
-    if given.iter().any(|(k, _)| k == "--describe") {
-        // The profile of a shipped game unwinds: its cleanup pads are what the measure looks at,
-        // and the command checks the panic strategy described.
-        println!("{}", build_description());
-        return Ok(());
-    }
-    let text = given
-        .iter()
-        .find(|(k, _)| k == "--params")
-        .map(|(_, v)| v.as_str())
-        .ok_or("--params is required")?;
-    let params: Value = serde_json::from_str(text).map_err(|e| format!("--params: {e}"))?;
-    let reader = ParamsReader(&params);
-    let result = play(&reader.text("part")?, &reader)?;
-    println!(
-        "{}",
-        json!({ "compiled": build_description(), "params": params, "result": result })
-    );
-    Ok(())
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("ordonnanceur-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    // The profile of a shipped game unwinds: its cleanup pads are what the measure looks at, and
+    // the command checks the panic strategy described.
+    bench_runner::program_exit(
+        env!("CARGO_PKG_NAME"),
+        bench_runner::printed_launch(&[bench_runner::PARAMS], &|_, reader| {
+            play(reader.text(fields::PROGRAM_PART)?, reader)
+        }),
+    )
 }
 
 /// The tests that play a path take turns: the counters of the tasks are one for the process, and
@@ -83,10 +63,11 @@ pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn an_unknown_part_is_refused() {
         let params = json!({});
-        assert!(play("tir", &ParamsReader(&params)).is_err());
+        assert!(play("tir", &ParamsReader::new(&params)).is_err());
     }
 }

@@ -5,7 +5,11 @@
 //!
 //! Nothing here is timed: every helper runs before or after a timed region.
 
-use bench_runner::busy_round;
+mod classes;
+mod fields;
+
+use bench_runner::busy_rounds;
+use classes::CLASSES;
 use serde_json::{Map, Value, json};
 use std::hint::black_box;
 use std::process::Command;
@@ -58,10 +62,10 @@ impl Series {
     /// The series as the run writes it.
     pub fn to_json(&self) -> Value {
         json!({
-            "id": self.id,
-            "info": self.info,
-            "samples": self.samples,
-            "counters": self.counters,
+            fields::ID: self.id,
+            fields::INFO: self.info,
+            fields::SAMPLES: self.samples,
+            fields::COUNTERS: self.counters,
         })
     }
 }
@@ -146,14 +150,6 @@ impl Drop for Spawned {
     }
 }
 
-/// The number of logical cores the system gives this process.
-pub fn logical_cores() -> usize {
-    thread::available_parallelism().map_or(1, usize::from)
-}
-
-/// Rounds of the load loop between two looks at the stop flag: a few microseconds.
-const ROUNDS_PER_LOOK: u32 = 4096;
-
 /// Load threads that occupy cores with pure computation: an arithmetic chain on registers, no
 /// allocation, no memory shared but the stop flag, no system call. Default class (the class a
 /// thread of the process gets when it sets none): the « normal priority » of the demand.
@@ -192,19 +188,10 @@ impl Load {
 fn compute_until(stop: &AtomicBool, seed: u64) -> u64 {
     let mut x = seed;
     while !stop.load(Ordering::Relaxed) {
-        for _ in 0..ROUNDS_PER_LOOK {
-            x = busy_round(x);
-        }
-        x = black_box(x);
+        x = busy_rounds(x);
     }
     x
 }
-
-/// Five of the six thread classes of `ordonnanceur.md`, each posed by one level of `gdt-cpus`
-/// (its table §3.4), or `unset`: the thread keeps the class it was born with. The sixth,
-/// `FixedRealtime`, is left out: it takes the thread out of the classes for good, and the
-/// design never makes it a default.
-pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "idle", "unset"];
 
 /// Whether `name` is a class this module poses.
 pub fn is_class(name: &str) -> bool {
@@ -372,45 +359,16 @@ pub fn allocations() -> Option<Allocations> {
 /// setting: it describes the clock.
 const CLOCK_READ_TRIES: u32 = 10_000;
 
-/// The extensions [`describe`] reports, a few of each architecture the engine targets: the
-/// command checks that each is on exactly when the level read turns it on, and that one at
-/// least is on. The one list: the tests of the command read it from this source.
-pub const TARGET_FEATURES: [&str; 8] = [
-    "neon", "bf16", "i8mm", "sse2", "sse4.2", "avx2", "fma", "avx512f",
-];
-
-/// Whether this build has the extension `name` on; `None` for a name not in
-/// [`TARGET_FEATURES`]. `cfg!` takes a literal name only, hence one arm per name.
-fn target_feature_on(name: &str) -> Option<bool> {
-    match name {
-        "neon" => Some(cfg!(target_feature = "neon")),
-        "bf16" => Some(cfg!(target_feature = "bf16")),
-        "i8mm" => Some(cfg!(target_feature = "i8mm")),
-        "sse2" => Some(cfg!(target_feature = "sse2")),
-        "sse4.2" => Some(cfg!(target_feature = "sse4.2")),
-        "avx2" => Some(cfg!(target_feature = "avx2")),
-        "fma" => Some(cfg!(target_feature = "fma")),
-        "avx512f" => Some(cfg!(target_feature = "avx512f")),
-        _ => None,
-    }
-}
-
 /// What a measured program says of itself: its build, the clock it reads, the machine's
 /// logical cores.
 pub fn describe() -> Value {
-    let features: Map<String, Value> = TARGET_FEATURES
-        .iter()
-        .filter_map(|name| Some(((*name).to_owned(), json!(target_feature_on(name)?))))
-        .collect();
-    let mut described = json!({
-        "debug_assertions": cfg!(debug_assertions),
-        "counts_allocations": COUNTS_ALLOCATIONS,
-        "target_arch": std::env::consts::ARCH,
-        "target_features": features,
-        "clock_read_ns": clock_read_ns(CLOCK_READ_TRIES),
-        "logical_cores": logical_cores(),
-        "pid": std::process::id(),
-    });
+    // The description every measured program gives (its build, the extensions the command
+    // checks against the level read), and what this one adds.
+    let mut described = bench_runner::build_description();
+    described[fields::COUNTS_ALLOCATIONS] = json!(COUNTS_ALLOCATIONS);
+    described["clock_read_ns"] = json!(clock_read_ns(CLOCK_READ_TRIES));
+    described["logical_cores"] = json!(bench_runner::pair::units_or_one());
+    described["pid"] = json!(std::process::id());
     let changes = bench_runner::clock_step_changes();
     if let Err(message) = &changes {
         eprintln!("{message}");
@@ -419,6 +377,13 @@ pub fn describe() -> Value {
         fields.extend(clock_fields(changes, bench_runner::clock_step_ns));
     }
     described
+}
+
+/// Prints [`describe`]: the mode `describe` of every measured program of the benches of commands
+/// that takes it.
+pub fn print_description() -> Result<(), String> {
+    println!("{}", describe());
+    Ok(())
 }
 
 /// The field of the step of the clock, in nanoseconds.
@@ -447,23 +412,21 @@ fn clock_fields(
 mod tests {
     use super::*;
 
-    /// Every listed extension has its arm, and `describe` reports each of them.
+    /// `describe` keeps every field of the common description as it is, and adds its own: the
+    /// tests of the command (`probe_features` in `prep-commandes-common`) read the common
+    /// description in place of the probe's, which holds only while no field the probe adds
+    /// overwrites one of it.
     #[test]
-    fn every_listed_feature_is_described() {
-        assert!(
-            TARGET_FEATURES
-                .iter()
-                .all(|f| target_feature_on(f).is_some())
-        );
-        assert_eq!(target_feature_on("not-a-feature"), None);
+    fn the_probe_keeps_the_common_description_and_adds_its_own_fields() {
         let described = describe();
-        let reported = described["target_features"].as_object();
-        assert!(reported.is_some_and(|r| r.len() == TARGET_FEATURES.len()));
-        assert!(
-            TARGET_FEATURES
-                .iter()
-                .all(|f| described["target_features"][*f].is_boolean())
-        );
+        let common = bench_runner::build_description();
+        let fields = common.as_object();
+        assert!(fields.is_some_and(|fields| !fields.is_empty()));
+        for (key, value) in fields.into_iter().flatten() {
+            assert_eq!(&described[key.as_str()], value, "{key}");
+        }
+        assert_eq!(described["counts_allocations"], json!(COUNTS_ALLOCATIONS));
+        assert!(described["logical_cores"].is_u64());
     }
 
     /// The step of the clock is published from the changes the setting gave; a value of the

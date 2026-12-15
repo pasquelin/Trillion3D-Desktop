@@ -12,6 +12,8 @@
 #
 # Added on 2026-12-07, the last 16 (engine.host.status to profiling.trace.trim, the ones the designs listed after
 # the first writing), by the same rule: from the cells of each command's rows alone, in English, opened by a verb.
+# Added on 2026-12-11, the last one (world.hierarchy.status, which ecs.md lists since its amendment 53), by the
+# same rule, from the cells of its row in the table of the commands of ecs.md.
 #
 # One a line: the command's name, a tab, its summary.
 command.list	List a page of the command index: name, summary, effect class, module, availability
@@ -302,3 +304,4 @@ profiling.trace.status	Get the trace state: availability, state, bytes, events, 
 profiling.trace.export	Export the trace, or the part between two marks, to a file; returns path, bytes, events
 profiling.trace.read	Read a trace, or an exported file, as a summary, frames or marks; runs as a job
 profiling.trace.trim	Give back the memory of the kept trace; discard keeps a copy of one not fully exported
+world.hierarchy.status	The hierarchy: trees, nodes, greatest depth, pages, propagation runs, rows written, links refused

@@ -17,7 +17,7 @@ use t3dd_base::NanoDuration;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 use core::sync::atomic::{AtomicBool, AtomicU32};
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-use std::sync::{OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 use crate::device::GpuDevice;
@@ -79,6 +79,9 @@ pub(super) struct ReferenceLevers {
     serve_inside: OnceLock<Weak<GpuDevice>>,
     /// The service points asked from inside that found the first one running.
     found_running: AtomicU32,
+    /// Whether its surfaces announce a chain without 8-bit BGRA, from their next making or read
+    /// of their capabilities.
+    pub(super) rgba_only: Arc<AtomicBool>,
 }
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
@@ -254,6 +257,15 @@ impl ReferenceDevice {
         self.levers.serve_inside.set(device).is_ok()
     }
 
+    /// For the tests: its surfaces announce, from their next making or read of their
+    /// capabilities (`GpuSurface::reread_capabilities`), a chain without 8-bit BGRA, as some
+    /// systems give (`on`), or every format of the reference again: a system that changes what
+    /// a surface carries (`docs/design/gpu.md` amendment 50 (h)).
+    pub fn announce_rgba_only(&self, on: bool) {
+        // Relaxed: read by the next making or read, which the thread of the test orders after it.
+        self.levers.rgba_only.store(on, Ordering::Relaxed);
+    }
+
     /// For the tests: the service points asked from inside a service of this realization that
     /// found it running.
     pub fn services_found_running(&self) -> u32 {
@@ -288,9 +300,10 @@ pub(super) fn open(
         objects.capacity(),
         sizes.images_in_flight,
         options.tapes.max_per_queue()?,
+        options.image_case_bound()?,
         options.tapes.background_reserves()?,
         options.tapes.kept_tapes()?,
-    );
+    )?;
     Ok(Box::new(ReferenceDevice {
         objects,
         ring,

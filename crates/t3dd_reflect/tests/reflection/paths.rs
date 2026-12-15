@@ -119,6 +119,7 @@ macro_rules! doubling {
         impl Reflected for $name {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
             const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+                core::any::TypeId::of::<Self>(),
                 $stable,
                 1,
                 &[

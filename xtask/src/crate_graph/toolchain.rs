@@ -274,28 +274,28 @@ mod tests {
 
     #[test]
     fn refuses_a_second_compiler_and_a_nightly_feature() -> Result<()> {
-        let directory = TemporaryDirectory::create("toolchain")?;
+        let directory = TemporaryDirectory::create("toolchain");
         directory.write(
             "rust-toolchain.toml",
             "[toolchain]\nchannel = \"1.100.0\"\n",
-        )?;
+        );
         directory.write(
             "crates/fast/rust-toolchain.toml",
             "[toolchain]\nchannel = \"nightly\"\n",
-        )?;
-        directory.write("bench/old/rust-toolchain", "nightly\n")?;
+        );
+        directory.write("bench/old/rust-toolchain", "nightly\n");
         directory.write(
             "crates/fast/src/lib.rs",
             "//! Fast.\n\n#![feature(portable_simd)]\n",
-        )?;
-        directory.write("crates/plain/src/lib.rs", "#![forbid(unsafe_code)]\n")?;
+        );
+        directory.write("crates/plain/src/lib.rs", "#![forbid(unsafe_code)]\n");
         // Outside every member: a nightly feature there is not the workspace's.
         directory.write(
             "tools/web-export/src/main.rs",
             "#![feature(thread_local)]\n",
-        )?;
-        directory.write(".gitignore", "/ignored/\n")?;
-        directory.write("ignored/rust-toolchain.toml", "")?;
+        );
+        directory.write(t3dd_project::IGNORE_FILE, "/ignored/\n");
+        directory.write("ignored/rust-toolchain.toml", "");
         commit(&directory)?;
         let root = directory.path();
         let members = [

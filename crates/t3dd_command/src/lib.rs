@@ -52,8 +52,11 @@
 //! crate receives their plain values (`CommandSettingsValues`) and never names
 //! `t3dd_settings`.
 //!
-//! The options `rollback` and `paired-tracks` are off by default: without them, their types
-//! do not exist.
+//! The options `rollback`, `paired-tracks` and `federation` are off by default: without them,
+//! their types do not exist. `federation` brings the providers outside the host
+//! (`ProviderDecl`, `ProviderTransport`, `Registry::declare_provider`, `FEDERATION_SET`;
+//! docs/design/commandes.md, amendment 87 part B). This crate makes no thread for them: the
+//! transport of a provider waits on its own thread, outside the foundation.
 #![cfg_attr(
     not(feature = "rollback"),
     doc = "```compile_fail\nuse t3dd_command::PlayLog;\n```"
@@ -61,6 +64,11 @@
 #![cfg_attr(
     not(feature = "paired-tracks"),
     doc = "```compile_fail\nuse t3dd_command::PairQueue;\n```"
+)]
+// The federation is absent without its option (`the_federation_is_absent_without_its_option`).
+#![cfg_attr(
+    not(feature = "federation"),
+    doc = "```compile_fail\nuse t3dd_command::ProviderDecl;\n```"
 )]
 
 // The code the macros write names `::t3dd_command`, here as in any crate that declares
@@ -80,6 +88,8 @@ mod endpoint;
 mod envelope;
 mod error;
 mod events;
+#[cfg(feature = "federation")]
+mod federation;
 mod gate;
 pub mod grammar;
 mod history;
@@ -109,7 +119,8 @@ mod tests;
 pub mod test_support;
 
 pub use batch::{
-    BatchArgs, BatchResult, BatchStep, BatchStepResult, CALL_BY_NAME, CallByNameArgs, RUN_BATCH,
+    BatchArgs, BatchResult, BatchStep, BatchStepResult, CALL_BY_NAME, CALL_BY_NAME_KEY_FIELD,
+    CallByNameArgs, RUN_BATCH, call_by_name_wait_ms,
 };
 pub use boundary::{
     BoundaryInput, BoundaryReads, BoundaryReport, GlobalCommands, GlobalInput, ReadReport,
@@ -118,13 +129,14 @@ pub use boundary::{
     source_ended,
 };
 pub use catalog::{
-    API_LEVEL, CATALOG_FORMAT, COMMANDS_ROUTE, CORE_MODULE_LABEL, Catalog, CatalogCommand,
-    CatalogDeprecation, CatalogSchema, DRY_RUN_PARAMETER, JSON_MEDIA_TYPE, catalog_to_openapi,
-    take_catalog_commands, take_catalog_hints, texts_present,
+    API_LEVEL, CATALOG_FORMAT, COMMANDS_ROUTE, CORE_MODULE_LABEL, Catalog, CatalogBytes,
+    CatalogCommand, CatalogDeprecation, CatalogRef, CatalogSchema, DRY_RUN_PARAMETER,
+    JSON_MEDIA_TYPE, catalog_to_openapi, take_catalog_commands, take_catalog_hints, texts_present,
 };
 pub use commands::{
     COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, CORE_SET, EVENT_LIST_TOPICS,
-    EVENT_READ, JOB_CANCEL, JOB_WAIT, JobReport, NoArgs, NoResult, SESSION_INFO,
+    EVENT_READ, EVENT_SUBSCRIBE, EVENT_UNSUBSCRIBE, JOB_CANCEL, JOB_WAIT, JobReport, NoArgs,
+    NoResult, SESSION_INFO,
 };
 pub use context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx,
@@ -132,23 +144,28 @@ pub use context::{
 };
 pub use decl::{
     Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
-    ControlFn, Deprecation, DestroyFn, EditFn, Effect, Entry, Example, ExternalFn, GateCheckFn,
-    HandlerResult, JobFn, JobPriority, JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase,
-    Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind, PrepareFn, Prepared, Resumable, Scope,
-    SystemSendable, TopicDecl, TypedCommand, UndoKind, WhenModuleOff,
+    ControlFn, Deprecation, DestroyFn, EditFn, Effect, Ending, EndingAnswer, EndingDecl, Entry,
+    EventWords, Example, ExternalFn, GateCheckFn, HandlerResult, JobFn, JobPriority, JobStep,
+    ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs, PlayFn, PlayInput,
+    PlayKind, PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand,
+    UndoKind, WhenModuleOff,
 };
-pub use endpoint::{CallSource, Grants};
+pub use endpoint::{CallSource, Grants, KeyTaking, LocalSource, ReserveCounts};
 pub use envelope::{
-    Envelope, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
-    MAX_WARNINGS_SETTING, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
+    Envelope, InPlace, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
+    MAX_WARNINGS_SETTING, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings, WrittenEnvelope,
 };
 pub use error::{CommandError, RegistrationError};
 pub use events::{
-    EVENT_PAYLOAD_WORDS, EventRecord, EventSorter, EventsRead, SubscriptionId, TopicId,
+    EVENT_PAYLOAD_WORDS, EventPayload, EventRecord, EventSorter, EventsRead, SubscriptionId,
+    TopicId,
 };
-pub use gate::{
-    CallArgs, CallRequest, CallTicket, MAIN_TRACK, REQUEST_KEY_MAX_BYTES, RecordedStamp,
+#[cfg(feature = "federation")]
+pub use federation::{
+    FEDERATION_SET, ProviderCall, ProviderCallId, ProviderDecl, ProviderOutcome, ProviderRead,
+    ProviderReply, ProviderTransport,
 };
+pub use gate::{CallArgs, CallRequest, CallTicket, REQUEST_KEY_MAX_BYTES, RecordedStamp};
 pub use history::{
     ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryOutcome, HistoryStore,
     NoDocuments, OpenDocuments, RecordedStep, Step, StepSink, TileDiff, TileTarget, UndoCtx,
@@ -180,14 +197,14 @@ pub use play::{
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};
 pub use record::{
     CallRecordEntry, CallsPage, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint,
-    ScriptHeader, ScriptLine, ScriptRun,
+    ScriptHeader, ScriptJobEnd, ScriptLine, ScriptRun,
 };
 pub use registry::{
-    HostFacts, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
+    HostFacts, ModuleWait, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
 };
 pub use schema::{
-    SCHEMA_DIALECT, SchemaStyle, UNTRUSTED_MARK, envelope_schema, nested_schema, schema_of,
-    unclassified_text_fields,
+    SCHEMA_DIALECT, SchemaStyle, UNTRUSTED_MARK, VALUE_KIND_MARK, envelope_schema, nested_schema,
+    schema_of, unclassified_text_fields,
 };
 pub use scripts::{ExportArgs, ExportResult, ScriptReport, ScriptRunArgs, ScriptTiming};
 pub use search::{FIELDS, Hit, SHIPPED_SYNONYMS, SearchIndex, SynonymError, parse_synonyms};

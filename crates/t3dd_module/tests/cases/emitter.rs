@@ -5,28 +5,25 @@
 //! topic.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Heard, Inert, Outcome, TRACK, closed, command_settings, commands, host_facts,
-    install_launch, prepared_host, present, scheduler, switch_and_serve, world,
+    DIRECTORY, Heard, Inert, closed, command_settings, commands, host_facts, install_launch,
+    prepared_host, present, scheduler, switch_and_serve, world,
 };
-use t3dd_base::{EngineError, ErrorCode, ModuleName};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_command::{
-    CommandSet, EVENT_PAYLOAD_WORDS, InvocationId, MAIN_TRACK, Registry, RegistryBuilder, TopicDecl,
+    CommandSet, EVENT_PAYLOAD_WORDS, EventPayload, InvocationId, Registry, RegistryBuilder,
+    TopicDecl,
 };
-use t3dd_module::commands::ModuleEventWords;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
     ServiceContext, TopicEmitter, codes,
 };
-use t3dd_reflect::Reflected;
 
 /// The topic the emitting modules of the tests declare and emit.
-static PLUGGED: TopicDecl = TopicDecl {
-    name: "emits.plugged",
-    summary: "A device of the tests was plugged in.",
-    payload: <ModuleEventWords as Reflected>::TYPE_DESC,
-};
+static PLUGGED: TopicDecl =
+    TopicDecl::of_words("emits.plugged", "A device of the tests was plugged in.");
 
 /// The sets of commands of the emitting modules: one topic, no command.
 static EMITS_SET: CommandSet = CommandSet {
@@ -36,11 +33,10 @@ static EMITS_SET: CommandSet = CommandSet {
 };
 
 /// The topic of another module.
-static ELSEWHERE_PLUGGED: TopicDecl = TopicDecl {
-    name: "elsewhere.plugged",
-    summary: "A device of the tests was plugged in elsewhere.",
-    payload: <ModuleEventWords as Reflected>::TYPE_DESC,
-};
+static ELSEWHERE_PLUGGED: TopicDecl = TopicDecl::of_words(
+    "elsewhere.plugged",
+    "A device of the tests was plugged in elsewhere.",
+);
 
 /// The set of commands of the other module.
 static ELSEWHERE_SET: CommandSet = CommandSet {
@@ -50,7 +46,7 @@ static ELSEWHERE_SET: CommandSet = CommandSet {
 };
 
 /// The payload of the emissions of the tests: a number, the rest 0.
-fn payload(number: u64) -> [u64; EVENT_PAYLOAD_WORDS] {
+fn payload(number: u64) -> EventPayload {
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     words[0] = number;
     words
@@ -77,7 +73,7 @@ fn plugged(heard: &mut Heard, commands: &Registry) -> Outcome<Vec<u64>> {
     assert_eq!(records.len(), said.len());
     let none = InvocationId::NONE;
     for record in &records {
-        assert_eq!(record.track, MAIN_TRACK.to_raw());
+        assert_eq!(record.track, TrackId::MAIN.to_raw());
         assert_eq!(record.tick, 0);
         assert_eq!(record.invocation, (none.source.to_word(), none.seq));
     }
@@ -149,8 +145,9 @@ fn a_running_module_emits_its_topic() -> Outcome {
     let mut host = prepared_host(&[&P_RUNNING], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
@@ -185,8 +182,9 @@ fn an_emitter_of_a_dead_life_emits_nothing() -> Outcome {
     let mut host = prepared_host(&[&P_DEAD], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
@@ -359,8 +357,9 @@ fn emitting_unheard_allocates_and_records_nothing() -> Outcome {
     let mut host = prepared_host(&[&P_UNHEARD], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let emitter = emitter_of(&UNHEARD_KEPT, 0)?;

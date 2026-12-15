@@ -23,7 +23,7 @@ use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
 use super::take::{Found, Seeker, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found};
-use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell, take_class};
+use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::fixed::{TaskOutcome, WaitFor};
@@ -104,8 +104,10 @@ pub struct AttachedThread {
     stage: Stage,
     /// How it searches.
     seeker: Option<Seeker>,
-    /// The class it posed on itself: compared with `task.conductor_class`, one read.
-    class: Option<ThreadClass>,
+    /// The class it posed on itself: compared with `task.conductor_class`, one read; refused,
+    /// posed again at a change of the frame, service or waited class (`class_epoch`,
+    /// amendment 55), or of its own.
+    class: Option<super::PosedClass>,
     /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
     /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
     /// does, and without reading the queues at a pump that ends at rest or a wait whose last
@@ -131,7 +133,30 @@ pub(crate) fn attach(
     role: AttachedRole,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
-    attach_on(shared, role, occupancy, PlacesAsked::Attached)
+    attach_on(
+        shared,
+        role,
+        occupancy,
+        attached_class(shared, role),
+        PlacesAsked::Attached,
+    )
+}
+
+/// Attaches the calling thread, the main thread of the process, in the role `Main` at the class
+/// `class`, posed and read back (`TaskOpener::attach_main`): the loop of the system's events of
+/// the module `window` (`presentation.md` amendment 22), whose class is its own setting.
+pub(crate) fn attach_main(
+    shared: &Arc<Shared>,
+    class: ThreadClass,
+    occupancy: CoreOccupancy,
+) -> Result<AttachedThread, TaskError> {
+    attach_on(
+        shared,
+        AttachedRole::Main,
+        occupancy,
+        Some(class),
+        PlacesAsked::Attached,
+    )
 }
 
 /// Attaches the calling thread as the conductor's player (`Scheduler::attach_conductor_player`):
@@ -142,10 +167,12 @@ pub(crate) fn attach_player(
     name: &'static str,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
+    let role = AttachedRole::Participant(name);
     attach_on(
         shared,
-        AttachedRole::Participant(name),
+        role,
         occupancy,
+        attached_class(shared, role),
         PlacesAsked::PlayerFirst,
     )
 }
@@ -180,20 +207,28 @@ impl PlacesAsked {
     /// The places a refusal names.
     fn named(self) -> &'static str {
         match self {
-            Self::Attached => "the attached threads (`task.attached_participants_max`)",
-            Self::PlayerFirst => {
-                "the place of the conductor's player and the attached threads (`task.attached_participants_max`)"
-            }
+            Self::Attached => t3dd_base::joined_text!(
+                "the attached threads (`",
+                crate::TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
+                "`)"
+            ),
+            Self::PlayerFirst => t3dd_base::joined_text!(
+                "the place of the conductor's player and the attached threads (`",
+                crate::TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
+                "`)"
+            ),
             Self::Timekeeper => "the place of the timekeeper",
         }
     }
 }
 
-/// `attach`, its places of participant looked for in `places`.
+/// `attach`, its class `class` posed (none: read only), its places of participant looked for in
+/// `places`.
 fn attach_on(
     shared: &Arc<Shared>,
     role: AttachedRole,
     occupancy: CoreOccupancy,
+    class: Option<ThreadClass>,
     places: PlacesAsked,
 ) -> Result<AttachedThread, TaskError> {
     // A task, or a worker, is never attached: refused before anything is taken.
@@ -203,7 +238,6 @@ fn attach_on(
         AttachedRole::Main => "main",
         AttachedRole::Participant(name) => name,
     };
-    let class = attached_class(shared, role);
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.to_owned(),
         kind: ThreadKind::Attached(role),
@@ -218,7 +252,19 @@ fn attach_on(
         refusal: None,
         fallback: None,
     })?;
+    let class = class.map_or(ClassAtAttach::Read, ClassAtAttach::Pose);
     attach_enlisted(shared, role, enlisted.at, class, places, true)
+}
+
+/// What attaching a thread does with its class.
+enum ClassAtAttach {
+    /// Poses this class and reads it back.
+    Pose(ThreadClass),
+    /// Reads the class of the thread only, and lists it.
+    Read,
+    /// Posed already by the thread, read back so and listed (the thread of the timekeeper,
+    /// amendment 55): neither read again nor listed again.
+    Posed(ReadBack),
 }
 
 /// Gives the thread of the timekeeper, already listed at `thread_place` with its class, the
@@ -231,6 +277,7 @@ fn attach_on(
 pub(crate) fn attach_timekeeper(
     shared: &Arc<Shared>,
     thread_place: usize,
+    read_back: ReadBack,
 ) -> Result<AttachedThread, TaskError> {
     super::caller::refuse_wait(None)?;
     let role = AttachedRole::Participant(crate::sleep::TIMEKEEPER_THREAD);
@@ -238,7 +285,7 @@ pub(crate) fn attach_timekeeper(
         shared,
         role,
         thread_place,
-        None,
+        ClassAtAttach::Posed(read_back),
         PlacesAsked::Timekeeper,
         false,
     )?;
@@ -256,7 +303,7 @@ fn attach_enlisted(
     shared: &Arc<Shared>,
     role: AttachedRole,
     thread_place: usize,
-    class: Option<ThreadClass>,
+    class: ClassAtAttach,
     places: PlacesAsked,
     owns_listing: bool,
 ) -> Result<AttachedThread, TaskError> {
@@ -268,15 +315,19 @@ fn attach_enlisted(
     // Taken once the thread is enlisted, the turns it had kept: refused before, it keeps its
     // own; refused after, or detached, it gets them back (`Drop`).
     let spins_name = super::caller::note_attachment(spins, role == AttachedRole::Conductor);
-    let read_back = match class {
-        Some(class) => take_class(shared, thread_place, class),
-        None => {
+    let (class, read_back) = match class {
+        ClassAtAttach::Pose(class) => {
+            let (posed, read_back) = super::PosedClass::take(shared, thread_place, class);
+            (Some(posed), read_back)
+        }
+        ClassAtAttach::Read => {
             let read_back = current_thread_class();
             shared
                 .threads
                 .update(thread_place, |record| record.read_back = read_back);
-            read_back
+            (None, read_back)
         }
+        ClassAtAttach::Posed(read_back) => (None, read_back),
     };
     let occupant = match role {
         AttachedRole::Conductor => None,
@@ -310,8 +361,8 @@ fn attach_enlisted(
                 .state
                 .occupant
                 .compare_exchange(
-                    Occupant::Free as u8,
-                    occupant as u8,
+                    Occupant::Free.byte(),
+                    occupant.byte(),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 )
@@ -401,7 +452,7 @@ impl AttachedThread {
     /// on; any other ends it, and every keeper of time sleeps until its deadline itself again
     /// (`TimekeeperEnd`, dropped by the thread after this attachment). It leaves at the stop,
     /// which waits for it.
-    pub(crate) fn keep_the_time(&mut self, mut class: ThreadClass) {
+    pub(crate) fn keep_the_time(&mut self, mut class: super::PosedClass) {
         let shared = Arc::clone(&self.shared);
         let Some(place) = self.place else {
             return;
@@ -433,8 +484,10 @@ impl AttachedThread {
 
     /// The turns of the timekeeper at participant `place`, until the stop, its class `class`: at
     /// each wake, `task.timekeeper_class` read again (one atomic read, one comparison), and a
-    /// class changed posed, read back and listed (`ordonnanceur.md` amendment 38 point 6 (a)).
-    fn keep_time_turns(&mut self, shared: &Shared, place: usize, class: &mut ThreadClass) {
+    /// class changed posed, read back and listed (`ordonnanceur.md` amendment 38 point 6 (a));
+    /// a class the system refused is posed again at a change of the frame, service or waited
+    /// class (`class_epoch`, amendment 55), as at a change of its own.
+    fn keep_time_turns(&mut self, shared: &Shared, place: usize, class: &mut super::PosedClass) {
         let thread_place = self.thread_place;
         let Some(arena) = self.arena.as_mut() else {
             return;
@@ -443,11 +496,7 @@ impl AttachedThread {
             if shared.stopping.load(Ordering::Acquire) {
                 return;
             }
-            let wanted = shared.tunables.timekeeper_class();
-            if wanted != *class {
-                *class = wanted;
-                let _read_back = super::take_class(shared, thread_place, wanted);
-            }
+            class.refresh(shared, thread_place, shared.tunables.timekeeper_class());
             let now = shared.clock.now();
             match shared.sleep.deadline() {
                 Some(at) if at <= now => {
@@ -553,16 +602,21 @@ impl AttachedThread {
     }
 
     /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
-    /// next call), and reads it back. Only its own class counts: a change of the classes of
-    /// the workers costs it one read, never a call to the system nor the lock of the list.
+    /// next call), and reads it back; a class the system refused, again at a change of the
+    /// frame, service or waited class (`class_epoch`, amendment 55), the main thread's included,
+    /// whose class no setting changes. Only its own class counts: a change of the classes of the
+    /// workers costs it one read, never a call to the system nor the lock of the list, unless its
+    /// own was refused.
     fn refresh_class(&mut self) {
         let wanted = attached_class(&self.shared, self.role);
-        if wanted == self.class {
-            return;
-        }
-        self.class = wanted;
-        if let Some(class) = wanted {
-            take_class(&self.shared, self.thread_place, class);
+        match (wanted, self.class.as_mut()) {
+            (Some(wanted), Some(posed)) => posed.refresh(&self.shared, self.thread_place, wanted),
+            (Some(wanted), None) => {
+                self.class =
+                    Some(super::PosedClass::take(&self.shared, self.thread_place, wanted).0);
+            }
+            (None, Some(posed)) => posed.retry(&self.shared, self.thread_place),
+            (None, None) => {}
         }
     }
 
@@ -576,6 +630,31 @@ impl AttachedThread {
     /// `task.wait_inside_task` from inside a task this thread runs for another of its
     /// attachments: at once, nothing run — a task never runs other tasks inside it.
     pub fn pump(&mut self, budget: NanoDuration) -> Result<PumpReport, TaskError> {
+        self.pump_bands::<false>(budget)
+    }
+
+    /// Runs, as `pump` does, the tasks it may take, and for a `Participant` every band of the
+    /// service too, whether workers of service exist or not: what a thread does while it waits
+    /// on work of the service it posted (`core.md` §3.7, the start that waits cooperatively for
+    /// its preparations), so that its wait never hangs on a worker of the
+    /// service the system keeps off the cores for its class. Off every image. The shelf of the
+    /// indivisible steps is one of those bands, taken only while no run of a frame band is open
+    /// (`ordonnanceur.md` amendment 71, `core.md` amendment 88 point 1).
+    ///
+    /// # Errors
+    ///
+    /// Those of `pump`.
+    pub fn pump_service(&mut self, budget: NanoDuration) -> Result<PumpReport, TaskError> {
+        self.pump_bands::<true>(budget)
+    }
+
+    /// The body of `pump` and `pump_service`: `SERVING` says whether a `Participant` takes the
+    /// bands of the service whatever workers of service exist; a constant, so that `pump` pays
+    /// no test for it per task.
+    fn pump_bands<const SERVING: bool>(
+        &mut self,
+        budget: NanoDuration,
+    ) -> Result<PumpReport, TaskError> {
         // From inside a task, never: refused at once, as a wait is.
         super::caller::refuse_wait(Some(self.spins_name))?;
         self.refresh_class();
@@ -597,7 +676,12 @@ impl AttachedThread {
             if keeps_time(shared, seeker.occupant) && keep_time(shared, place, arena) {
                 ran += 1;
             }
-            let Some(found) = seeker.find(shared) else {
+            let found = if SERVING {
+                seeker.find_serving_service(shared)
+            } else {
+                seeker.find(shared)
+            };
+            let Some(found) = found else {
                 // At rest: its cache of the graphs drops the bodies replaced (§3.7), and its
                 // arena is reset (amendment 24 point 8).
                 shared
@@ -917,9 +1001,8 @@ impl AttachedThread {
                 break Ok(WaitReport::NotYet);
             }
             let occupant = seeker.occupant;
-            let spin_for = NanoDuration(
-                shared.tunables.spin_ns[Family::Frame.index()].load(Ordering::Relaxed),
-            );
+            let spin_for =
+                NanoDuration(shared.tunables.spin_ns[Family::Frame.rank()].load(Ordering::Relaxed));
             let (found, _) = spin(shared, spin_for, || {
                 awaited.finished(shared) || has_work(shared, occupant, place)
             });
@@ -944,7 +1027,7 @@ impl AttachedThread {
             // too: never a wait on a task while the work that leads to it sits unseen.
             let families = served_families(shared, occupant);
             for family in families.iter().flatten() {
-                shared.sleep.sleepers[family.index()].insert(place, Ordering::SeqCst);
+                shared.sleep.sleepers[family.rank()].insert(place, Ordering::SeqCst);
             }
             core::sync::atomic::fence(Ordering::SeqCst);
             let mut kept_time = false;
@@ -961,7 +1044,7 @@ impl AttachedThread {
                 parked = true;
             }
             for family in families.iter().flatten() {
-                if !shared.sleep.sleepers[family.index()].remove(place, Ordering::SeqCst) {
+                if !shared.sleep.sleepers[family.rank()].remove(place, Ordering::SeqCst) {
                     // A poster took its bit and counted it as searching.
                     searching.woken(*family);
                 } else if !parked {
@@ -1068,7 +1151,7 @@ impl Drop for AttachedThread {
                 super::take_priming_request_in::<crate::atomics::Hardware>(&slot.state.departure);
             slot.state
                 .occupant
-                .store(Occupant::Free as u8, Ordering::Release);
+                .store(Occupant::Free.byte(), Ordering::Release);
         }
         if self.owns_listing {
             shared.threads.release(self.thread_place);
@@ -1114,7 +1197,7 @@ struct Searching<'a> {
 impl Searching<'_> {
     /// Woken in `family`.
     fn woken(&mut self, family: Family) {
-        self.families[family.index()] = true;
+        self.families[family.rank()] = true;
     }
 
     /// It stops counting as searching in every family it was counted in, by the one rule
@@ -1124,7 +1207,7 @@ impl Searching<'_> {
             return;
         };
         for family in Family::ALL {
-            if core::mem::take(&mut self.families[family.index()]) {
+            if core::mem::take(&mut self.families[family.rank()]) {
                 stop_searching(self.shared, family, place, why);
             }
         }

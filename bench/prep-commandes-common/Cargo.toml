@@ -17,6 +17,13 @@ publish = false
 # The two projects of the measured side are projects of their own.
 exclude = ["probe", "echo"]
 
+# What the tests of the benches of commands share (`Ground::for_tests`): for their tests only, asked
+# in [dev-dependencies], never in [dependencies] nor from a feature; it turns on nothing. Its code
+# is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
+# (docs/regles/07-conventions-rust.md, the section on the test aids shared between crates).
+[features]
+test-support = []
+
 [dependencies]
 bench-runner = { path = "../shared" }
 serde_json = "=1.0.154"

@@ -5,7 +5,7 @@
 //! counts are counts, never a duration.
 
 use core::sync::atomic::Ordering;
-use t3dd_base::test_support::Draws;
+use t3dd_base::test_support::{Draws, Outcome};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 
@@ -21,11 +21,8 @@ use crate::spatial::calibrate::make_tree;
 use crate::spatial::placement::{GlobalPlacement, Placement};
 use crate::spatial::propagate::PropagationState;
 use crate::spatial::table::HierarchyTable;
-use crate::spatial::tests::shared::{
-    DIRTY_TREES, LEVELS, Outcome, is_exact, page_rules, read, spawn,
-};
+use crate::spatial::tests::shared::{DIRTY_TREES, LEVELS, is_exact, page_rules, read, spawn};
 use crate::spatial::tests::{forest, keys, local, play, share_of, world};
-use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use crate::{DeferredWriter, TestWorld};
 
 /// One step of the propagation of `world`, nothing moved in it.
@@ -194,8 +191,10 @@ fn a_chain_made_in_one_application_is_linear() -> Outcome {
         let count = u64::from(nodes);
         assert_eq!((status.nodes, status.depth), (nodes, 9_999));
         assert!(status.slots_moved <= 2 * count, "{}", status.slots_moved);
+        // Its links, its depth, and its global placement composed at its birth (amendment
+        // 29 point 4): three rows per node.
         assert!(
-            status.keeper_rows_written <= 2 * count,
+            status.keeper_rows_written <= 3 * count,
             "{}",
             status.keeper_rows_written
         );
@@ -532,6 +531,28 @@ fn trim_gives_back_the_empty_pages() -> Outcome {
     checked(&world)
 }
 
+/// The trim gives the table its scope (docs/design/ecs.md amendment 29 point 15 (f)): the
+/// empty pages go back in the scope of the blocks, never in the scope of the buffers alone.
+#[test]
+fn the_empty_pages_go_back_in_the_scope_of_the_blocks() -> Outcome {
+    let mut world = world()?;
+    let children = 5 * u32::try_from(room(&world)?)?;
+    let root = tree(&mut world, children + 1, children)?;
+    world.destroy_now(root)?;
+    let spare = world.resource::<HierarchyTable>()?.spare_with_room();
+    assert!(spare >= 5, "{spare}");
+    world.trim(TrimScope::Buffers, &mut TrimReport::new())?;
+    assert_eq!(world.resource::<HierarchyTable>()?.spare_with_room(), spare);
+    world.trim(TrimScope::Pools, &mut TrimReport::new())?;
+    let table = world.resource::<HierarchyTable>()?;
+    assert_eq!(
+        table.spare_with_room(),
+        usize::try_from(table.rules.spare_pages)?
+    );
+    drop(table);
+    checked(&world)
+}
+
 /// For two values of `ecs.spatial.spare_pages`, a trim in two steps: a small fan kept and a
 /// tree of five pages destroyed, a trim; then the root of the fan destroyed, its leaves alone,
 /// the table empty, a second trim. Each keeps that many pages of the reserve that hold their
@@ -818,15 +839,9 @@ fn destroy_ranked(
     })
 }
 
-/// A world of the module `spatial` and of the ranks of destruction, keeping its hierarchy.
+/// A world of the ranks of destruction, which keeps its hierarchy as every world.
 fn doomed_world() -> Result<TestWorld, EcsError> {
-    let mut world = TestWorld::new(
-        &[&SPATIAL_TYPES, &DOOMED],
-        &[&SPATIAL_RESOURCES],
-        &page_rules(),
-    )?;
-    world.keep_hierarchy()?;
-    Ok(world)
+    TestWorld::new(&[&DOOMED], &[], &page_rules())
 }
 
 /// The slots of the run of the node of `root`, in the order of the walk: its entity and depth.

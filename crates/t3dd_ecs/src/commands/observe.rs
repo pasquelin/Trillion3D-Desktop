@@ -1,0 +1,1056 @@
+//! The bodies of the commands that read the world, and the plans of those that write it: each
+//! reads the cells of the world or of the share of its storage (`reach::read_cells`), never
+//! writes them.
+
+use t3dd_collections::{BitSet, CONTENT_HASH_BYTES, ContentHash, find_name};
+use t3dd_command::{CommandError, Plan};
+use t3dd_reflect::{FieldDesc, FieldFlags, NumericRange, TypeKind};
+
+use crate::change::WorldVersion;
+use crate::change::log::LogPosition;
+use crate::commands::forms::ChangeCursor;
+use crate::commands::forms::{
+    ArchetypeListArgs, ArchetypeListResult, ArchetypeRow, ChangeListArgs, ChangeListResult,
+    ChangeRow, ComponentDescribeResult, ComponentListArgs, ComponentListResult, ComponentRow,
+    EntityDestroyArgs, EntityListArgs, EntityListResult, EntitySearchArgs, EntitySearchResult,
+    FieldRow, FingerprintArgs, FingerprintResult, FingerprintRow, RandomSetArgs, RelationArgs,
+    RelationListArgs, RelationListResult, RelationRow, ResourceListArgs, ResourceListResult,
+    ResourceRow, SetParentArgs, SwitchArgs,
+};
+use crate::commands::reach::{entity_of, entity_text, invalid, refused, type_of};
+use crate::commands::reads::{EntityFilter, KINDS, Page, Side, kind_text};
+use crate::commands::write::{seed_of, seed_text};
+use crate::entity::EntityHandle;
+use crate::entity::observer::StructureKind;
+use crate::entity::world::{WorldCells, index_of};
+use crate::fingerprint::{ComponentFilter, FingerprintForm, IdentityKeys};
+use crate::registry::decl::OnTargetDestroyed;
+use crate::registry::decl::{
+    ComponentDecl, RelationDecl, RelationTargets, Role, Storage, Tracking,
+};
+use crate::registry::error::{BorrowNow, EcsError};
+use crate::registry::frozen::TypeRegistry;
+use crate::registry::{ArchetypeId, ComponentKey};
+use crate::spatial::{
+    ChildPlace, DEEPEST, GlobalPlacement, HierarchyStatus, HierarchyTable, PARENT_LINK_NAME,
+    ParentLink,
+};
+use t3dd_base::{HasErrorCode, message};
+use t3dd_math::{Affine, Vec3};
+
+// ----- entities ------------------------------------------------------------------------------
+
+/// The keys of the types `names`, each living in the archetypes.
+fn dense_types(cells: &WorldCells, names: &[String]) -> Result<Vec<ComponentKey>, CommandError> {
+    names
+        .iter()
+        .map(|name| {
+            let key = type_of(cells, name)?;
+            cells.in_archetypes(key).map_err(refused)?;
+            Ok(key)
+        })
+        .collect()
+}
+
+/// `entity.list`.
+pub(crate) fn entity_list(
+    cells: &WorldCells,
+    args: &EntityListArgs,
+    limit: usize,
+) -> Result<EntityListResult, CommandError> {
+    let with = dense_types(cells, &args.with)?;
+    let without = dense_types(cells, &args.without)?;
+    let enabled = match &args.enabled {
+        Some(name) => {
+            let key = type_of(cells, name)?;
+            cells.in_archetypes(key).map_err(refused)?;
+            if !cells.types.decl(key).map_err(refused)?.toggle {
+                return Err(refused(EcsError::NotToggle));
+            }
+            Some(key)
+        }
+        None => None,
+    };
+    let changed = match args.changed_since {
+        Some(_) if with.is_empty() => {
+            return Err(invalid(
+                "`changed_since` reads the rows of the types of `with`: name at least one",
+            ));
+        }
+        Some(since) => Some(
+            cells
+                .changed_entities(&with, WorldVersion(since))
+                .map_err(refused)?,
+        ),
+        None => None,
+    };
+    let skip = args.cursor.unwrap_or(0);
+    let mut entities = Vec::new();
+    let total = cells
+        .list_entities(
+            &EntityFilter {
+                with: &with,
+                without: &without,
+                changed: changed.as_ref(),
+                enabled,
+            },
+            Page { skip, limit },
+            &mut entities,
+        )
+        .map_err(refused)?;
+    let end = skip.saturating_add(u64::try_from(entities.len()).unwrap_or(u64::MAX));
+    Ok(EntityListResult {
+        entities: entities.into_iter().map(entity_text).collect(),
+        total,
+        next: (end < total).then_some(end),
+    })
+}
+
+/// `entity.search`.
+pub(crate) fn entity_search(
+    cells: &WorldCells,
+    args: &EntitySearchArgs,
+    limit: usize,
+) -> Result<EntitySearchResult, CommandError> {
+    let mut found = Vec::new();
+    let mut more = false;
+    match (&args.stable_id, &args.name) {
+        (None, None) => {
+            return Err(invalid("name what to search: `stable_id`, `name`, or both"));
+        }
+        (Some(id), name) => {
+            let id = t3dd_base::StableId::parse(id)
+                .map_err(|_| invalid("a stable identity is `<16 hex>-<16 hex>`"))?;
+            let held = cells.index().map_err(refused)?.find(id);
+            if let Some(entity) = held {
+                let named = match name {
+                    // A name never interned names no entity.
+                    Some(name) => match find_name(name) {
+                        Some(name) => cells.is_named(entity, name).map_err(refused)?,
+                        None => false,
+                    },
+                    None => true,
+                };
+                if named {
+                    found.push(entity);
+                }
+            }
+        }
+        (None, Some(name)) => {
+            // A name never interned names no entity.
+            if let Some(name) = find_name(name) {
+                more = cells
+                    .entities_named(name, limit, &mut found)
+                    .map_err(refused)?;
+            }
+        }
+    }
+    Ok(EntitySearchResult {
+        entities: found.into_iter().map(entity_text).collect(),
+        more,
+    })
+}
+
+/// What `entity.destroy` does, decided before anything is written: the entities it destroys,
+/// each once, deepest first (each before its parent; with `recursive`, each named entity and its
+/// descendants), and the children it detaches, each with the parent it leaves, side by side.
+pub(crate) struct Destruction {
+    /// The entities destroyed, in the order of the write.
+    pub(crate) destroyed: Vec<EntityHandle>,
+    /// The children detached, each with the parent it leaves; the children of one parent side by
+    /// side, so that the write reads the place of that parent once.
+    pub(crate) detached: Vec<(EntityHandle, EntityHandle)>,
+    /// The entities destroyed, by index.
+    pub(crate) gone: BitSet,
+}
+
+/// Fixed (format): the ancestors of an entity at most, the bound of a walk up a tree: the
+/// deepest depth a slot of the table of the hierarchy can say, plus one. A walk never loops,
+/// whether the world keeps its hierarchy or not.
+const ANCESTORS_MOST: usize = DEEPEST as usize + 1;
+
+/// The ancestors of `entity`, from its parent up to its root, at most `most`.
+fn ancestors(
+    cells: &WorldCells,
+    entity: EntityHandle,
+    most: usize,
+    out: &mut Vec<EntityHandle>,
+) -> Result<(), CommandError> {
+    out.clear();
+    let mut at = entity;
+    while out.len() < most
+        && let Some(parent) = cells.parent_of(at).map_err(refused)?
+    {
+        out.push(parent);
+        at = parent;
+    }
+    Ok(())
+}
+
+/// `entity.destroy` with `args`, decided: every entity named live. The depth of each entity is
+/// that of the entity named it descends from, read once by a walk up, plus its level in the walk
+/// of its tree: no walk up per entity destroyed.
+pub(crate) fn destruction(
+    cells: &WorldCells,
+    args: &EntityDestroyArgs,
+) -> Result<Destruction, CommandError> {
+    // Each entity with its depth: that of the entity named, then one more per level below it.
+    let mut depths: Vec<(usize, EntityHandle)> = Vec::new();
+    let mut taken = BitSet::with_capacity(0);
+    let mut chain = Vec::new();
+    for text in &args.entities {
+        let entity = entity_of(cells, text)?;
+        if !taken.insert(index_of(entity)) {
+            continue;
+        }
+        ancestors(cells, entity, ANCESTORS_MOST, &mut chain)?;
+        let mut at = depths.len();
+        depths.push((chain.len(), entity));
+        while args.recursive
+            && let Some(&(depth, parent)) = depths.get(at)
+        {
+            cells
+                .for_each_child(parent, &mut |child, _| {
+                    if taken.insert(index_of(child)) {
+                        depths.push((depth.saturating_add(1), child));
+                    }
+                })
+                .map_err(refused)?;
+            at += 1;
+        }
+    }
+    // Deepest first: each entity goes before its parent, whatever the trees named.
+    depths.sort_by_key(|&(depth, _)| core::cmp::Reverse(depth));
+    let destroyed: Vec<EntityHandle> = depths.into_iter().map(|(_, entity)| entity).collect();
+    let mut detached = Vec::new();
+    if !args.recursive {
+        for &entity in &destroyed {
+            cells
+                .for_each_child(entity, &mut |child, _| {
+                    if !taken.contains(index_of(child)) {
+                        detached.push((child, entity));
+                    }
+                })
+                .map_err(refused)?;
+        }
+    }
+    Ok(Destruction {
+        destroyed,
+        detached,
+        gone: taken,
+    })
+}
+
+/// Whether an entity `decided` destroys is the target of a link that destroys its source with
+/// it, a source not destroyed already: then more entities go than `decided` names. What the plan
+/// says; the write counts the cascade as it goes.
+fn may_cascade(cells: &WorldCells, decided: &Destruction) -> Result<bool, CommandError> {
+    for &key in cells.relations_by_name.iter() {
+        let destroys = cells
+            .types
+            .decl(key)
+            .map_err(refused)?
+            .relation
+            .is_some_and(|link| link.on_target_destroyed == OnTargetDestroyed::DestroySource);
+        if !destroys {
+            continue;
+        }
+        // The pairs of the type borrowed once; a type without a pair is passed.
+        let pairs = cells
+            .pairs(key)
+            .map_err(refused)?
+            .shared()
+            .map_err(refused)?;
+        if pairs.len() == 0 {
+            continue;
+        }
+        let mut found = false;
+        for &entity in &decided.destroyed {
+            // A source destroyed already goes by itself.
+            pairs.sources_of(entity, &mut |source, _| {
+                found |= !decided.gone.contains(index_of(source));
+            });
+            if found {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The plan of `entity.destroy`: the same checks as its write, its lists of at most `limit`
+/// lines each, in the order of the write.
+pub(crate) fn entity_destroy_plan(
+    cells: &WorldCells,
+    args: &EntityDestroyArgs,
+    limit: usize,
+) -> Result<Plan, CommandError> {
+    let decided = destruction(cells, args)?;
+    let mut changes: Vec<String> = decided
+        .destroyed
+        .iter()
+        .take(limit)
+        .map(|entity| format!("destroy {entity}"))
+        .collect();
+    changes.extend(
+        decided
+            .detached
+            .iter()
+            .take(limit)
+            .map(|(child, _)| format!("detach {child}")),
+    );
+    let cascade = if may_cascade(cells, &decided)? {
+        ", more if links destroy their sources with them,"
+    } else {
+        ""
+    };
+    Ok(Plan {
+        summary: format!(
+            "{} entities would be destroyed{cascade} and {} children detached",
+            decided.destroyed.len(),
+            decided.detached.len()
+        ),
+        changes,
+        ..Plan::default()
+    })
+}
+
+/// The place of `entity` in the world, composed from the placements of its chain of parents
+/// down to it, by the one composition of the propagation: right before the first propagation
+/// too, when its global placement is not written yet. An entity without a placement has the
+/// neutral one; `None` for an entity that has none and no parent. The walk up stops at the
+/// deepest depth a slot of the table can say.
+pub(crate) fn chain_place(
+    cells: &WorldCells,
+    entity: EntityHandle,
+) -> Result<Option<GlobalPlacement>, CommandError> {
+    let mut chain = Vec::new();
+    ancestors(cells, entity, ANCESTORS_MOST, &mut chain)?;
+    let mut place: Option<GlobalPlacement> = None;
+    for &at in chain.iter().rev().chain(core::iter::once(&entity)) {
+        let local = cells.placement_of(at).map_err(refused)?;
+        place = match (place, local) {
+            (Some(frame), local) => Some(frame.then_local(&local.unwrap_or_default())),
+            (None, Some(local)) => Some(GlobalPlacement::of_root(&local)),
+            (None, None) => None,
+        };
+    }
+    Ok(place)
+}
+
+/// The inverse of the linear part of the place of `parent` in the world, and that place: what
+/// keeps a child where it is under it. A parent scaled to nothing cannot hold a child in
+/// place: refused.
+fn parent_frame(
+    cells: &WorldCells,
+    parent: EntityHandle,
+) -> Result<(GlobalPlacement, Affine), CommandError> {
+    let frame = chain_place(cells, parent)?.unwrap_or_default();
+    let inverse = Affine::from_mat3_translation(frame.linear, Vec3::ZERO)
+        .try_inverse()
+        .ok_or_else(|| {
+            invalid("the new parent is scaled to nothing: a child cannot keep its place under it")
+        })?;
+    Ok((frame, inverse))
+}
+
+/// The children of `parent`, in their order, `left_out` left out.
+pub(crate) fn children_of(
+    cells: &WorldCells,
+    parent: EntityHandle,
+    left_out: EntityHandle,
+) -> Result<Vec<EntityHandle>, CommandError> {
+    let mut children = Vec::new();
+    cells
+        .for_each_child(parent, &mut |child, _| {
+            if child != left_out {
+                children.push(child);
+            }
+        })
+        .map_err(refused)?;
+    Ok(children)
+}
+
+/// The rank of `child` among the children of its parent; 0 without a parent.
+pub(crate) fn rank_of(cells: &WorldCells, child: EntityHandle) -> Result<u32, CommandError> {
+    let Some(parent) = cells.parent_of(child).map_err(refused)? else {
+        return Ok(0);
+    };
+    let mut rank = 0_u32;
+    let mut seen = false;
+    cells
+        .for_each_child(parent, &mut |at, _| {
+            if at == child {
+                seen = true;
+            } else if !seen {
+                rank = rank.saturating_add(1);
+            }
+        })
+        .map_err(refused)?;
+    Ok(rank)
+}
+
+/// What `entity.set_parent` decides, before anything is written: the plan and the write read
+/// the same, and refuse the same.
+pub(crate) struct ParentMove {
+    /// The child.
+    pub(crate) child: EntityHandle,
+    /// The new parent; none detaches.
+    pub(crate) parent: Option<EntityHandle>,
+    /// The parent before.
+    pub(crate) parent_before: Option<EntityHandle>,
+    /// The rank among the children of the parent before.
+    pub(crate) position_before: u32,
+    /// The place among the children of the new parent.
+    pub(crate) place: ChildPlace,
+    /// The rank among the children of the new parent after.
+    pub(crate) position: u32,
+    /// Whether the child is at that parent and that rank already: nothing to write.
+    pub(crate) unchanged: bool,
+    /// With `keep_global`, the place of the new parent in the world and the inverse of its
+    /// linear part (`parent_frame`), read once for the check and the write.
+    pub(crate) frame: Option<(GlobalPlacement, Affine)>,
+}
+
+/// What `entity.set_parent` with `args` would do, every refusal of its write said first: a
+/// child or a parent that no longer exists, a parent refused (`ecs.parent_refused`), a parent
+/// scaled to nothing with `keep_global`.
+pub(crate) fn parent_move(
+    cells: &WorldCells,
+    args: &SetParentArgs,
+) -> Result<ParentMove, CommandError> {
+    let child = entity_of(cells, &args.entity)?;
+    let parent = args
+        .parent
+        .as_deref()
+        .map(|parent| entity_of(cells, parent))
+        .transpose()?;
+    let parent_before = cells.parent_of(child).map_err(refused)?;
+    let position_before = rank_of(cells, child)?;
+    let (place, position) = match parent {
+        Some(parent) => {
+            cells.check_parent(child, parent).map_err(refused)?;
+            let siblings = children_of(cells, parent, child)?;
+            let last = siblings.len();
+            let rank = args
+                .position
+                .map_or(last, |rank| usize::try_from(rank).unwrap_or(usize::MAX))
+                .min(last);
+            let place = match siblings.get(rank) {
+                Some(_) if rank == 0 => ChildPlace::First,
+                Some(&next) => ChildPlace::Before(next),
+                None => ChildPlace::Last,
+            };
+            (place, u32::try_from(rank).unwrap_or(u32::MAX))
+        }
+        None => (ChildPlace::Last, 0),
+    };
+    let unchanged = parent == parent_before && position == position_before;
+    let frame = match (parent, args.keep_global, unchanged) {
+        (Some(parent), true, false) => Some(parent_frame(cells, parent)?),
+        _ => None,
+    };
+    Ok(ParentMove {
+        child,
+        parent,
+        parent_before,
+        position_before,
+        place,
+        position,
+        unchanged,
+        frame,
+    })
+}
+
+/// The plan of `entity.set_parent`.
+pub(crate) fn entity_set_parent_plan(
+    cells: &WorldCells,
+    args: &SetParentArgs,
+) -> Result<Plan, CommandError> {
+    let decided = parent_move(cells, args)?;
+    let child = decided.child;
+    let summary = match (decided.unchanged, decided.parent) {
+        (true, _) => format!("{child} is at this place already: nothing would change"),
+        (false, Some(parent)) => format!(
+            "{child} would be the child {} of {parent}",
+            decided.position
+        ),
+        (false, None) => format!("{child} would be detached"),
+    };
+    let mut changes = Vec::new();
+    if !decided.unchanged
+        && let Some(before) = decided.parent_before
+    {
+        changes.push(format!("{child} leaves {before}"));
+    }
+    Ok(Plan {
+        summary,
+        changes,
+        ..Plan::default()
+    })
+}
+
+/// The type of link `args` names, its declaration of link, its source and its target.
+pub(crate) fn pair_of(
+    cells: &WorldCells,
+    args: &RelationArgs,
+) -> Result<(ComponentKey, RelationDecl, EntityHandle, EntityHandle), CommandError> {
+    let key = type_of(cells, &args.r#type)?;
+    if Some(key) == cells.types.key_of::<ParentLink>() {
+        return Err(CommandError::new(
+            EcsError::NotRelation.code(),
+            message!("the hierarchy reads as the link `spatial.parent`, and is changed by `entity.set_parent`"; hint_command = "entity.set_parent"),
+        ));
+    }
+    let link = cells
+        .types
+        .decl(key)
+        .map_err(refused)?
+        .relation
+        .ok_or_else(|| refused(EcsError::NotRelation))?;
+    Ok((
+        key,
+        link,
+        entity_of(cells, &args.source)?,
+        entity_of(cells, &args.target)?,
+    ))
+}
+
+/// Whether `source` is linked to `target` by `key` already, and otherwise, for a type of one
+/// target, the target whose pair a link to `target` replaces: the same answer for the plan
+/// and the write.
+pub(crate) fn link_state(
+    cells: &WorldCells,
+    key: ComponentKey,
+    link: RelationDecl,
+    source: EntityHandle,
+    target: EntityHandle,
+) -> Result<(bool, Option<EntityHandle>), CommandError> {
+    let mut linked = false;
+    let mut first = None;
+    cells
+        .pairs_of(key, source, Side::Source, &mut |other| {
+            linked |= other == target;
+            first.get_or_insert(other);
+        })
+        .map_err(refused)?;
+    let replaced = first.filter(|_| !linked && link.targets == RelationTargets::One);
+    Ok((linked, replaced))
+}
+
+/// The maker of the starting value of the payload of the type of link `key`, which a pair made
+/// by `entity.relation.add` carries: `ecs.not_copyable` for a type without one.
+pub(crate) fn payload_of(
+    cells: &WorldCells,
+    key: ComponentKey,
+) -> Result<fn() -> Box<dyn t3dd_reflect::Reflect>, CommandError> {
+    cells
+        .types
+        .decl(key)
+        .map_err(refused)?
+        .desc
+        .default_value
+        .ok_or_else(|| refused(EcsError::NotCopyable))
+}
+
+/// The plan of `entity.relation.add` (`add`) or `entity.relation.remove`.
+pub(crate) fn relation_plan(
+    cells: &WorldCells,
+    args: &RelationArgs,
+    add: bool,
+) -> Result<Plan, CommandError> {
+    let (key, link, source, target) = pair_of(cells, args)?;
+    if add {
+        payload_of(cells, key)?;
+    }
+    let (linked, replaced) = link_state(cells, key, link, source, target)?;
+    let mut changes = Vec::new();
+    let summary = if add {
+        if linked {
+            format!("{source} is linked to {target} already")
+        } else {
+            if let Some(old) = replaced {
+                changes.push(format!("the pair of {source} to {old} would be replaced"));
+            }
+            format!("{source} would be linked to {target}")
+        }
+    } else if linked {
+        format!("the link of {source} to {target} would be undone")
+    } else {
+        format!("{source} is not linked to {target}")
+    };
+    Ok(Plan {
+        summary,
+        changes,
+        ..Plan::default()
+    })
+}
+
+/// `entity.relation.list`.
+pub(crate) fn relation_list(
+    cells: &WorldCells,
+    args: &RelationListArgs,
+    limit: usize,
+) -> Result<RelationListResult, CommandError> {
+    let entity = entity_of(cells, &args.entity)?;
+    let side = if args.side == "target" {
+        Side::Target
+    } else {
+        Side::Source
+    };
+    let only = args
+        .r#type
+        .as_deref()
+        .map(|name| type_of(cells, name))
+        .transpose()?;
+    let parent_link = cells.types.key_of::<ParentLink>();
+    let skip = args.cursor.unwrap_or(0);
+    let mut pairs = Vec::new();
+    let mut seen = 0_u64;
+    let mut take = |name: &'static str, other: EntityHandle| {
+        if seen >= skip && pairs.len() < limit {
+            pairs.push(RelationRow {
+                r#type: name.to_owned(),
+                other: entity_text(other),
+            });
+        }
+        seen = seen.saturating_add(1);
+    };
+    for &key in cells.types.keys_by_name() {
+        if only.is_some_and(|only| only != key) {
+            continue;
+        }
+        let decl = cells.types.decl(key).map_err(refused)?;
+        if Some(key) == parent_link {
+            cells
+                .hierarchy_of(entity, side, &mut |other| take(PARENT_LINK_NAME, other))
+                .map_err(refused)?;
+        } else if decl.relation.is_some() {
+            cells
+                .pairs_of(key, entity, side, &mut |other| {
+                    take(decl.desc.stable_name, other);
+                })
+                .map_err(refused)?;
+        } else if only.is_some() {
+            return Err(refused(EcsError::NotRelation));
+        }
+    }
+    let end = skip.saturating_add(u64::try_from(pairs.len()).unwrap_or(u64::MAX));
+    Ok(RelationListResult {
+        pairs,
+        next: (end < seen).then_some(end),
+    })
+}
+
+// ----- components ----------------------------------------------------------------------------
+
+/// What `component.list` says of the type of `key`.
+fn component_row(cells: &WorldCells, key: ComponentKey) -> Result<ComponentRow, EcsError> {
+    let decl: &ComponentDecl = cells.types.decl(key)?;
+    Ok(ComponentRow {
+        name: decl.desc.stable_name.to_owned(),
+        module: cells.types.module(key)?.to_owned(),
+        storage: match decl.storage {
+            Storage::Dense => "dense",
+            Storage::Keyed => "keyed",
+        }
+        .to_owned(),
+        tracking: match cells.types.tracking(key)? {
+            Tracking::Rows => "rows",
+            Tracking::Chunks => "chunks",
+        }
+        .to_owned(),
+        role: match decl.role {
+            Role::Authored => "authored",
+            Role::Runtime => "runtime",
+            Role::Derived => "derived",
+        }
+        .to_owned(),
+        toggle: decl.toggle,
+        replicated: decl.replicated,
+        predicted: decl.predicted,
+        relation: decl.relation.is_some(),
+        version: decl.desc.version,
+    })
+}
+
+/// `component.list`.
+pub(crate) fn component_list(
+    cells: &WorldCells,
+    args: &ComponentListArgs,
+) -> Result<ComponentListResult, CommandError> {
+    let mut types = Vec::new();
+    for &key in cells.types.keys_by_name() {
+        let module = cells.types.module(key).map_err(refused)?;
+        if args.module.as_deref().is_some_and(|asked| asked != module) {
+            continue;
+        }
+        types.push(component_row(cells, key).map_err(refused)?);
+    }
+    Ok(ComponentListResult { types })
+}
+
+/// The text of a range of numbers, `least..=most`.
+fn range_text(range: NumericRange) -> String {
+    match range {
+        NumericRange::Signed { min, max } => format!("{min}..={max}"),
+        NumericRange::Unsigned { min, max } => format!("{min}..={max}"),
+        NumericRange::Float { min, max } => format!("{min}..={max}"),
+    }
+}
+
+/// What `component.describe` says of one field.
+fn field_row(field: &FieldDesc) -> FieldRow {
+    FieldRow {
+        name: field.name.to_owned(),
+        aliases: field
+            .aliases
+            .iter()
+            .map(|alias| (*alias).to_owned())
+            .collect(),
+        kind: field.value_kind.label().to_owned(),
+        r#type: (field.kind)().stable_name.to_owned(),
+        range: field.range.map(range_text).unwrap_or_default(),
+        length: field
+            .length
+            .map(|length| format!("{}..={}", length.min, length.max))
+            .unwrap_or_default(),
+        unit: field.unit.map(|unit| unit.to_string()).unwrap_or_default(),
+        read_only: field.flags.contains(FieldFlags::READ_ONLY),
+    }
+}
+
+/// `component.describe`.
+pub(crate) fn component_describe(
+    cells: &WorldCells,
+    key: ComponentKey,
+) -> Result<ComponentDescribeResult, CommandError> {
+    let desc = cells.types.decl(key).map_err(refused)?.desc;
+    Ok(ComponentDescribeResult {
+        row: component_row(cells, key).map_err(refused)?,
+        aliases: desc
+            .aliases
+            .iter()
+            .map(|alias| (*alias).to_owned())
+            .collect(),
+        shape: match desc.kind {
+            TypeKind::Struct => "struct",
+            TypeKind::Enum => "enum",
+            TypeKind::Tuple => "tuple",
+            TypeKind::Opaque => "opaque",
+        }
+        .to_owned(),
+        kind: desc.value_kind.label().to_owned(),
+        shape_hash: desc.shape_hash,
+        fields: desc.fields.iter().map(field_row).collect(),
+        variants: desc
+            .variants
+            .iter()
+            .map(|variant| variant.name.to_owned())
+            .collect(),
+    })
+}
+
+/// The plan of `component.enable` (`on`) or `component.disable`.
+pub(crate) fn switch_plan(
+    cells: &WorldCells,
+    args: &SwitchArgs,
+    on: bool,
+) -> Result<Plan, CommandError> {
+    let entity = entity_of(cells, &args.entity)?;
+    let key = type_of(cells, &args.r#type)?;
+    if !cells.types.decl(key).map_err(refused)?.toggle {
+        return Err(refused(EcsError::NotToggle));
+    }
+    let at = cells
+        .entities()
+        .map_err(refused)?
+        .locate(entity)
+        .map_err(refused)?;
+    let now = cells
+        .stores
+        .switch(key, at.archetype, at.row)
+        .map_err(refused)?;
+    let word = if on { "on" } else { "off" };
+    Ok(Plan {
+        summary: if now == on {
+            format!("the switch {} of {entity} is {word} already", args.r#type)
+        } else {
+            format!("the switch {} of {entity} would be {word}", args.r#type)
+        },
+        ..Plan::default()
+    })
+}
+
+// ----- the world -----------------------------------------------------------------------------
+
+/// `world.archetype.list`.
+pub(crate) fn archetype_list(
+    cells: &WorldCells,
+    args: &ArchetypeListArgs,
+    limit: usize,
+) -> Result<ArchetypeListResult, CommandError> {
+    let archetypes = cells.archetypes.shared().map_err(refused)?;
+    let first = args.cursor.unwrap_or(0);
+    let mut rows = Vec::new();
+    for (archetype, described) in archetypes.iter() {
+        if u64::from(archetype.raw()) < first {
+            continue;
+        }
+        if rows.len() == limit {
+            return Ok(ArchetypeListResult {
+                archetypes: rows,
+                next: Some(u64::from(archetype.raw())),
+            });
+        }
+        rows.push(archetype_row(cells, archetype, described)?);
+    }
+    Ok(ArchetypeListResult {
+        archetypes: rows,
+        next: None,
+    })
+}
+
+/// What `world.archetype.list` says of `archetype`.
+fn archetype_row(
+    cells: &WorldCells,
+    archetype: ArchetypeId,
+    described: &crate::registry::archetype::Archetype,
+) -> Result<ArchetypeRow, CommandError> {
+    let counts = cells.archetype_counts(archetype).map_err(refused)?;
+    Ok(ArchetypeRow {
+        archetype: archetype.raw(),
+        types: described
+            .by_name()
+            .iter()
+            .map(|&key| cells.types.name_of(key).to_owned())
+            .collect(),
+        rows: counts.rows,
+        chunks: counts.chunks,
+        rows_per_chunk: described.rows_per_chunk(),
+        used_bytes: counts.used_bytes,
+        empty_bytes: counts.empty_bytes,
+        group_key: described
+            .group_key()
+            .map(|key| cells.types.name_of(key).to_owned())
+            .unwrap_or_default(),
+    })
+}
+
+/// `world.resource.list`.
+pub(crate) fn resource_list(cells: &WorldCells, args: &ResourceListArgs) -> ResourceListResult {
+    let declared = cells.types.resources();
+    let resources = declared
+        .keys()
+        .filter_map(|key| {
+            let decl = declared.decl(key)?;
+            let module = declared.module(key)?;
+            if args.module.as_deref().is_some_and(|asked| asked != module) {
+                return None;
+            }
+            Some(ResourceRow {
+                name: decl.desc.stable_name.to_owned(),
+                module: module.to_owned(),
+                version: cells.resource_version_at(key).0,
+                predicted: decl.predicted,
+                changes_every_step: decl.changes_every_step,
+            })
+        })
+        .collect();
+    ResourceListResult { resources }
+}
+
+/// `world.hierarchy.status`: the counts the table of the hierarchy keeps, read in shared mode.
+pub(crate) fn hierarchy_status(cells: &WorldCells) -> Result<HierarchyStatus, CommandError> {
+    let key = cells
+        .types
+        .resources()
+        .key_or_unknown::<HierarchyTable>()
+        .map_err(refused)?;
+    Ok(cells
+        .read_resource::<HierarchyTable>(key)
+        .map_err(refused)?
+        .status())
+}
+
+/// `world.change.list`: the records the filter keeps from the cursor (after `args.after`
+/// without one), at most `limit` (one more to end a pair of a link), the read of the log
+/// stopped at the first record past the page, whose place in the log is the next cursor: the
+/// next page starts there, found by searches by halves, the pages before never read again. A
+/// `link_target` follows the record of its link and is kept with it; asked by `kinds`, every
+/// one of the types asked is kept.
+pub(crate) fn change_list(
+    cells: &WorldCells,
+    args: &ChangeListArgs,
+    limit: usize,
+) -> Result<ChangeListResult, CommandError> {
+    let mut kinds = Vec::with_capacity(args.kinds.len());
+    for asked in &args.kinds {
+        let kind = KINDS
+            .iter()
+            .copied()
+            .find(|kind| kind_text(*kind) == asked.as_str())
+            .ok_or_else(|| {
+                invalid("a kind of record is `create`, `destroy`, `add`, `remove`, `relate`, `unrelate`, `link_target` or `replace`")
+            })?;
+        kinds.push(kind);
+    }
+    let types = args
+        .types
+        .iter()
+        .map(|name| type_of(cells, name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let at = match args.cursor {
+        Some(cursor) => LogPosition {
+            version: WorldVersion(cursor.version),
+            rank: cursor.rank,
+        },
+        None => LogPosition {
+            version: WorldVersion(args.after).next(),
+            rank: 0,
+        },
+    };
+    let mut records = Vec::new();
+    let mut next = None;
+    // The place of the record read in the log: its version and its rank among its records.
+    let mut place = (at.version.0, at.rank);
+    let mut first = true;
+    // Whether the record before was a link kept: its target follows it.
+    let mut link_kept = false;
+    let read = cells
+        .log_from_while(at, &mut |version, record| {
+            if first {
+                first = false;
+                if version.0 != place.0 {
+                    place = (version.0, 0);
+                }
+            } else if version.0 == place.0 {
+                place.1 = place.1.saturating_add(1);
+            } else {
+                place = (version.0, 0);
+            }
+            let kind = record.kind();
+            let asked = (kinds.is_empty() || kinds.contains(&kind))
+                && (types.is_empty() || record.key().is_some_and(|key| types.contains(&key)));
+            let follows = kind == StructureKind::LinkTarget && link_kept;
+            let kept = if kind == StructureKind::LinkTarget {
+                follows || (!kinds.is_empty() && asked)
+            } else {
+                asked
+            };
+            link_kept = kept && matches!(kind, StructureKind::Relate | StructureKind::Unrelate);
+            if !kept {
+                return true;
+            }
+            if records.len() >= limit && !follows {
+                next = Some(ChangeCursor {
+                    version: place.0,
+                    rank: place.1,
+                });
+                return false;
+            }
+            records.push(ChangeRow {
+                version: version.0,
+                kind: kind_text(kind).to_owned(),
+                entity: entity_text(record.entity()),
+                r#type: record
+                    .key()
+                    .map(|key| cells.types.name_of(key).to_owned())
+                    .unwrap_or_default(),
+            });
+            true
+        })
+        .map_err(refused)?;
+    Ok(ChangeListResult {
+        records,
+        next,
+        gap_start: read.gap.map(|gap| gap.start.0),
+        gap_end: read.gap.map(|gap| gap.end.0),
+    })
+}
+
+/// `world.get_fingerprint`: each type of `components` named by its stable name or a former one,
+/// refused when the world has none of that name, with `by_component` or not.
+pub(crate) fn fingerprint(
+    cells: &WorldCells,
+    args: &FingerprintArgs,
+) -> Result<FingerprintResult, CommandError> {
+    let form = if args.form == "content" {
+        FingerprintForm::Content
+    } else {
+        FingerprintForm::Layout
+    };
+    // Every name checked first, by component or not: a name the world does not know is
+    // refused before any walk. Kept as a list only for the fingerprints by component.
+    let names = if args.by_component {
+        args.components
+            .iter()
+            .map(|name| type_of(cells, name).map(|key| cells.types.name_of(key)))
+            .collect::<Result<Vec<&str>, _>>()?
+    } else {
+        for name in &args.components {
+            type_of(cells, name)?;
+        }
+        Vec::new()
+    };
+    let whole = cells.fingerprint(form).map_err(refused)?;
+    let mut components = Vec::new();
+    if args.by_component {
+        let keys = match args.keys.as_deref() {
+            Some("identity") => IdentityKeys::Identity,
+            _ => IdentityKeys::Layout,
+        };
+        let filter = if names.is_empty() {
+            ComponentFilter::All
+        } else {
+            ComponentFilter::Named(&names)
+        };
+        let mut out = vec![("", ContentHash([0; CONTENT_HASH_BYTES])); cells.types.len()];
+        let written = cells
+            .fingerprint_components(&filter, keys, &mut out)
+            .map_err(refused)?;
+        out.truncate(written.written);
+        components = out
+            .into_iter()
+            .map(|(name, hash)| FingerprintRow {
+                r#type: name.to_owned(),
+                fingerprint: hash.to_string(),
+            })
+            .collect();
+    }
+    Ok(FingerprintResult {
+        fingerprint: whole.to_string(),
+        components,
+    })
+}
+
+/// The plan of `world.random.set`.
+pub(crate) fn random_set_plan(
+    cells: &WorldCells,
+    args: &RandomSetArgs,
+) -> Result<Plan, CommandError> {
+    let seed = seed_of(&args.seed)?;
+    let before = seed_text(cells.seed_now().map_err(refused)?);
+    Ok(Plan {
+        summary: format!(
+            "the seed of the world would be {}, in place of {before}",
+            seed_text(seed)
+        ),
+        ..Plan::default()
+    })
+}
+
+/// The plan of `world.types.reload`.
+pub(crate) fn types_reload_plan(
+    cells: &WorldCells,
+    declared: &TypeRegistry,
+) -> Result<Plan, CommandError> {
+    Ok(Plan {
+        summary: format!(
+            "the {} types, resources and events declared would be frozen again; the {} types of the world would take their new keys, or keep theirs when nothing changed",
+            declared.declared_count(),
+            cells.types.len()
+        ),
+        ..Plan::default()
+    })
+}

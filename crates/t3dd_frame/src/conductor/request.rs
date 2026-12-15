@@ -19,6 +19,12 @@
 //! request wakes nothing: the next cycle, which the deadline of a step, the return of a lot or
 //! the deadline of a stage brings, serves it. The bit of rest is never taken for a request.
 //!
+//! **The news of the stages** (`frame.md` amendment 39 point 2). The same word carries one more
+//! bit, raised by a request of a stage deposited on the board of the outputs and by a lease that
+//! drops: the conductor reads it with the requests, in the read it already makes, and applies the
+//! news once the load of the main track is home. The first news not taken wakes the conductor, at
+//! rest or in play (`raise_stage_news`).
+//!
 //! **What each path pays.** Nobody asks, in play: the conductor reads the summary word once per
 //! cycle, one relaxed load, and nothing else. Going to rest: one read-modify-write; leaving it:
 //! one. A request for one stage: an acquire load of the count of stages and of its segment, a
@@ -42,10 +48,11 @@
 //! only the summary raised and calls nothing. A stage is called at most once per cycle, however
 //! many requests and sources: its own image then answers them all.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::CacheAligned;
+use t3dd_base::Nanos;
 
 use super::output::OutputId;
 use super::waiter::WakeHandle;
@@ -61,9 +68,23 @@ const ASKED_AGAIN: u32 = EVERY_STAGE << 1;
 /// Fixed (format): the bit of the summary word that says the conductor rests, the next: never a
 /// request.
 const RESTING: u32 = ASKED_AGAIN << 1;
-/// The bits a request of the system raises: a request that finds none of them raised, the
-/// conductor resting, wakes it.
-const ASKED: u32 = SOME_STAGE | EVERY_STAGE;
+/// Fixed (format): the bit of the summary word that says the board of the outputs has news of
+/// its stages, the next: a request of a stage deposited, or a lease dropped (`frame.md`
+/// amendment 39 point 2).
+const STAGE_NEWS: u32 = RESTING << 1;
+/// The bits a request of the system or a news of the stages raises: one that finds none of them
+/// raised, the conductor resting, wakes it.
+const ASKED: u32 = SOME_STAGE | EVERY_STAGE | STAGE_NEWS;
+/// The bits whose cases of the stages a cycle walks.
+const WALKED: u32 = SOME_STAGE | EVERY_STAGE | ASKED_AGAIN;
+
+/// Fixed (format): the bit of a stage's case that says it is asked an image now.
+const CASE_ASKED: u8 = 1;
+/// Fixed (format): the bit of a stage's case that says an image is asked for a time of display,
+/// kept in its dated word, the next.
+const CASE_DATED: u8 = CASE_ASKED << 1;
+/// Fixed (format): the dated word of a case that holds no time.
+const NO_TIME: u64 = u64::MAX;
 
 /// Fixed (structure): the segments of flags, enough for every identifier of a stage. A stage's
 /// place `p` lives in the segment `log2(p + 1)`, which holds `2^segment` flags: the places of a
@@ -74,6 +95,44 @@ const SEGMENTS: usize = u16::BITS as usize + 1;
 #[inline]
 fn segment_of(place: usize) -> (usize, usize) {
     t3dd_collections::doubling_segment(place, 1)
+}
+
+/// The case of one stage: its bits, and the nearest time of display asked of it (`NO_TIME`
+/// when none).
+#[derive(Debug)]
+struct Case {
+    bits: AtomicU8,
+    dated: AtomicU64,
+}
+
+impl Case {
+    fn new() -> Self {
+        Self {
+            bits: AtomicU8::new(0),
+            dated: AtomicU64::new(NO_TIME),
+        }
+    }
+}
+
+/// What a cycle takes of the summary word (`ImageRequests::take`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct SummaryTaken {
+    /// Every stage is asked an image.
+    pub(crate) every: bool,
+    /// Some case of a stage may be raised: the cases are walked.
+    pub(crate) cases: bool,
+    /// The board of the outputs has news of its stages.
+    pub(crate) stage_news: bool,
+}
+
+/// What a cycle takes of the case of one stage: whether it is asked an image now, and the time
+/// of display asked of it, if any (`frame.md` amendment 22 point 10 (c)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Taken {
+    /// An image is asked now.
+    pub(crate) asked: bool,
+    /// An image is asked for this time of display.
+    pub(crate) dated: Option<Nanos>,
 }
 
 /// The table of the image requests of one conductor: shared by every handle it gave, read by the
@@ -87,8 +146,8 @@ pub(crate) struct ImageRequests {
     wakes: AtomicU64,
     /// The stages whose flag is reserved: a request names one of them, or nothing.
     stages: AtomicUsize,
-    /// The flags, by segment; a segment is made when its first stage is added.
-    flags: [OnceLock<Box<[AtomicBool]>>; SEGMENTS],
+    /// The cases, by segment; a segment is made when its first stage is added.
+    flags: [OnceLock<Box<[Case]>>; SEGMENTS],
     /// The conductor's wake.
     wake: WakeHandle,
 }
@@ -114,32 +173,55 @@ impl ImageRequests {
         if let Some(cell) = self.flags.get(segment) {
             // A segment of the table holds `2^segment` flags, `segment` below `SEGMENTS`.
             let length = 1_usize << segment;
-            cell.get_or_init(|| (0..length).map(|_| AtomicBool::new(false)).collect());
+            cell.get_or_init(|| (0..length).map(|_| Case::new()).collect());
         }
+        // A place taken again keeps the count: the places under it are reserved already.
         self.stages
-            .store(place.saturating_add(1), Ordering::Release);
+            .fetch_max(place.saturating_add(1), Ordering::Release);
     }
 
-    /// The flag of the stage of place `place`, if it is reserved.
+    /// The case of the stage of place `place`, if it is reserved.
     #[inline]
-    fn flag(&self, place: usize) -> Option<&AtomicBool> {
+    fn flag(&self, place: usize) -> Option<&Case> {
         let (segment, at) = segment_of(place);
         self.flags.get(segment)?.get()?.get(at)
     }
 
-    /// Asks one image of `stage`. A stage this conductor never added asks nothing.
+    /// The case of `stage`, if this conductor added it.
     #[inline]
-    fn request(&self, stage: OutputId) {
+    fn case_of(&self, stage: OutputId) -> Option<&Case> {
         let place = usize::from(stage.to_raw());
         // Acquire: the segment of a stage counted is made before the count is published.
         if place >= self.stages.load(Ordering::Acquire) {
-            return;
+            return None;
         }
-        let Some(flag) = self.flag(place) else {
+        self.flag(place)
+    }
+
+    /// Asks one image of `stage`. A stage this conductor never added asks nothing.
+    #[inline]
+    pub(crate) fn request(&self, stage: OutputId) {
+        let Some(case) = self.case_of(stage) else {
             return;
         };
         // Relaxed: the release of the summary below publishes it to the conductor.
-        flag.store(true, Ordering::Relaxed);
+        case.bits.fetch_or(CASE_ASKED, Ordering::Relaxed);
+        self.raise(SOME_STAGE);
+    }
+
+    /// Asks an image of `stage` for the time of display `display_at`: the case keeps the nearest
+    /// time asked, written before its bit, then the summary is raised as for a request. A stage
+    /// this conductor never added asks nothing.
+    #[inline]
+    fn request_at(&self, stage: OutputId, display_at: Nanos) {
+        let Some(case) = self.case_of(stage) else {
+            return;
+        };
+        // The time, then its bit with a release: a cycle that takes the bit with an acquire sees
+        // the time written before it. A time written after the conductor took the bit is taken
+        // with the next bit, or by a cycle that finds a bit whose time is gone and does nothing.
+        case.dated.fetch_min(display_at.0, Ordering::Relaxed);
+        case.bits.fetch_or(CASE_DATED, Ordering::Release);
         self.raise(SOME_STAGE);
     }
 
@@ -152,23 +234,50 @@ impl ImageRequests {
     /// meanwhile still wakes it at rest: this bit is not one of theirs. Relaxed: the conductor
     /// reads it on its own thread.
     pub(crate) fn ask_again(&self, place: usize) {
-        if let Some(flag) = self.flag(place) {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(case) = self.flag(place) {
+            case.bits.fetch_or(CASE_ASKED, Ordering::Relaxed);
             self.summary.fetch_or(ASKED_AGAIN, Ordering::Relaxed);
         }
+    }
+
+    /// Says to the conductor that the board has news of its stages: a request of a stage
+    /// deposited, or a lease dropped. The same write as a request; the first news not yet taken
+    /// wakes the conductor whether it rests or not: a conductor in play may have no deadline to
+    /// bring its next cycle (a track in lockstep whose last stage left waits for a stage, its
+    /// only due being the image of a stage). A wake while it is awake makes its next wait return
+    /// at once: one cycle more, at a news, which is rare.
+    #[inline]
+    pub(crate) fn raise_stage_news(&self) {
+        self.raise_waking(STAGE_NEWS, true);
     }
 
     /// Raises `bit` in the summary, and wakes the conductor if it rests and no request was
     /// raised in it before.
     #[inline]
     fn raise(&self, bit: u32) {
-        // Release: the flag stored before is seen by the conductor that takes the summary with
-        // an acquire.
+        self.raise_waking(bit, false);
+    }
+
+    /// Raises `bit` in the summary, and wakes the conductor if it rests and no request was raised
+    /// in it before, a wake counted; with `first_wakes`, also when `bit` was not yet raised,
+    /// whether it rests or not.
+    #[inline]
+    fn raise_waking(&self, bit: u32, first_wakes: bool) {
+        // Release: what is stored before is seen by the conductor that takes the summary with an
+        // acquire.
         let before = self.summary.fetch_or(bit, Ordering::Release);
-        if before & RESTING != 0 && before & ASKED == 0 {
+        let at_rest = before & RESTING != 0 && before & ASKED == 0;
+        if at_rest {
             self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+        if at_rest || (first_wakes && before & bit == 0) {
             self.wake.wake();
         }
+    }
+
+    /// Whether the table wakes the wait `wake` wakes.
+    pub(crate) fn wakes_through(&self, wake: &WakeHandle) -> bool {
+        self.wake.same_as(wake)
     }
 
     /// The conductor goes to rest: its bit raised, and whether a request waits already, in which
@@ -200,27 +309,52 @@ impl ImageRequests {
         self.summary.load(Ordering::Relaxed) & !RESTING != 0
     }
 
-    /// Lowers the requests of the summary, keeping the bit of rest, and says whether every stage
-    /// was asked. Acquire: the flags raised before the requests it takes are seen by the reads
-    /// that follow.
+    /// Lowers the requests of the summary, keeping the bit of rest, and says what was raised.
+    /// Acquire: the flags raised before the requests it takes, and the requests of stages
+    /// deposited before their news, are seen by the reads that follow.
     #[inline]
-    pub(crate) fn take(&self) -> bool {
-        self.summary.fetch_and(RESTING, Ordering::Acquire) & EVERY_STAGE != 0
+    pub(crate) fn take(&self) -> SummaryTaken {
+        let taken = self.summary.fetch_and(RESTING, Ordering::Acquire);
+        SummaryTaken {
+            every: taken & EVERY_STAGE != 0,
+            cases: taken & WALKED != 0,
+            stage_news: taken & STAGE_NEWS != 0,
+        }
     }
 
-    /// The flags of the stages, in the order of their places, each lowered as it is reached and
-    /// said raised or not: walked segment by segment, each segment read once. The caller stops
-    /// at its count of stages; a flag it does not reach is left as it is. Relaxed: ordered by the
-    /// exchange of the summary before it; a flag raised after that exchange is taken now or at
-    /// the next raise of the summary, never twice.
+    /// The cases of the stages, in the order of their places, each lowered as it is reached and
+    /// said asked or not, with the time of display asked of it: walked segment by segment, each
+    /// segment read once. The caller stops at its count of stages; a case it does not reach is
+    /// left as it is. Relaxed: ordered by the exchange of the summary before it; a bit raised
+    /// after that exchange is taken now or at the next raise of the summary, never twice. A dated
+    /// bit is taken before its word: a time written meanwhile is taken now, and the bit it raises
+    /// finds an empty word at the next cycle, which does nothing.
     #[inline]
-    pub(crate) fn take_in_order(&self) -> impl Iterator<Item = bool> + '_ {
+    pub(crate) fn take_in_order(&self) -> impl Iterator<Item = Taken> + '_ {
         // The segments are made in the order of the places: the first one not made ends them.
         self.flags
             .iter()
             .map_while(OnceLock::get)
             .flat_map(|segment| segment.iter())
-            .map(|flag| flag.load(Ordering::Relaxed) && flag.swap(false, Ordering::Relaxed))
+            .map(|case| {
+                let bits = match case.bits.load(Ordering::Relaxed) {
+                    0 => 0,
+                    // Acquire: the time written before a dated bit is seen with it.
+                    _ => case.bits.swap(0, Ordering::Acquire),
+                };
+                let dated = if bits & CASE_DATED == 0 {
+                    None
+                } else {
+                    match case.dated.swap(NO_TIME, Ordering::Relaxed) {
+                        NO_TIME => None,
+                        at => Some(Nanos(at)),
+                    }
+                };
+                Taken {
+                    asked: bits & CASE_ASKED != 0,
+                    dated,
+                }
+            })
     }
 }
 
@@ -242,7 +376,9 @@ impl ImageRequestHandle {
 
     /// Asks one image of `stage`, drawn even without a new step: a window exposed, resized,
     /// moved to another scale or display, a surface made again. An identifier no stage of this
-    /// conductor has asks nothing.
+    /// conductor has asks nothing. An identifier kept past its stage, whose place another stage
+    /// took again, makes at most one image more of that stage: never a fault (`frame.md`
+    /// amendment 39 point 5).
     #[inline]
     pub fn request(&self, stage: OutputId) {
         self.requests.request(stage);
@@ -255,6 +391,18 @@ impl ImageRequestHandle {
     pub fn request_all(&self) {
         self.requests.raise(EVERY_STAGE);
     }
+
+    /// Asks an image of `stage` for the time of display `display_at`: the image of a video, which
+    /// its decoder prepares ahead. The stage serves it at its first due image whose time of
+    /// display aimed at is not earlier than `display_at` by more than half its period, and only
+    /// once; a stage at rest stays at rest, and the request wakes the conductor when it rests.
+    /// The stage keeps the nearest time asked: a producer poses only its next time, and poses it
+    /// again at each image it prepares. No lock, no allocation: a `fetch_min`, two bits, and a
+    /// wake when the conductor rests. An identifier no stage of this conductor has asks nothing.
+    #[inline]
+    pub fn request_at(&self, stage: OutputId, display_at: Nanos) {
+        self.requests.request_at(stage, display_at);
+    }
 }
 
 #[cfg(test)]
@@ -263,7 +411,11 @@ mod tests {
 
     /// The first `count` flags, taken as a cycle takes them.
     fn taken(requests: &ImageRequests, count: usize) -> Vec<bool> {
-        requests.take_in_order().take(count).collect()
+        requests
+            .take_in_order()
+            .take(count)
+            .map(|taken| taken.asked)
+            .collect()
     }
 
     /// Whether `T` crosses threads.
@@ -301,19 +453,58 @@ mod tests {
         handle.request(OutputId(9));
         let requests = &handle.requests;
         assert!(requests.raised());
-        assert!(!requests.take());
+        assert!(!requests.take().every);
         assert!(!requests.raised());
         assert_eq!(taken(requests, 5), [false, false, false, true, false]);
         assert_eq!(taken(requests, 5), [false; 5]);
         handle.request_all();
-        assert!(requests.take());
+        assert!(requests.take().every);
         assert_eq!(taken(requests, 5), [false; 5]);
+    }
+
+    #[test]
+    fn a_dated_request_keeps_the_nearest_time_once() {
+        let requests = ImageRequests::new(WakeHandle::of_current_thread());
+        requests.reserve(0);
+        requests.reserve(1);
+        let handle = ImageRequestHandle::new(Arc::new(requests));
+        handle.request_at(OutputId(1), Nanos(900));
+        handle.request_at(OutputId(1), Nanos(400));
+        handle.request_at(OutputId(1), Nanos(700));
+        // Never added: nothing.
+        handle.request_at(OutputId(5), Nanos(1));
+        let requests = &handle.requests;
+        assert!(requests.raised());
+        assert!(!requests.take().every);
+        let cases: Vec<Taken> = requests.take_in_order().take(2).collect();
+        let dated = Taken {
+            asked: false,
+            dated: Some(Nanos(400)),
+        };
+        assert_eq!(cases, [Taken::default(), dated]);
+        // Taken once: the next walk finds nothing.
+        assert!(
+            requests
+                .take_in_order()
+                .take(2)
+                .all(|taken| taken == Taken::default())
+        );
+        // A bit whose time was already taken does nothing.
+        if let Some(case) = requests.flag(1) {
+            case.bits.fetch_or(CASE_DATED, Ordering::Relaxed);
+        }
+        assert!(
+            requests
+                .take_in_order()
+                .take(2)
+                .all(|taken| taken == Taken::default())
+        );
     }
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     #[test]
     fn a_raised_summary_wakes_no_more() {
-        let woken = Arc::new(AtomicBool::new(false));
+        let woken = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let requests = ImageRequests::new(WakeHandle::of_flagged_thread(Arc::clone(&woken)));
         requests.reserve(0);
         requests.reserve(1);
@@ -350,7 +541,7 @@ mod tests {
         handle.request(OutputId(1));
         assert!(handle.requests.rest(), "a request waits: no sleep");
         assert!(!woke());
-        assert!(!handle.requests.take());
+        assert!(!handle.requests.take().every);
         assert_eq!(taken(&handle.requests, 2), [false, true]);
         // A refused image asked again wakes nothing; a request of the system that comes
         // meanwhile still wakes the conductor, once.
@@ -362,7 +553,7 @@ mod tests {
         handle.request(OutputId(1));
         assert!(woke(), "a request after a refusal wakes the conductor");
         assert!(!woke());
-        assert!(!handle.requests.take());
+        assert!(!handle.requests.take().every);
         assert_eq!(taken(&handle.requests, 2), [true, true]);
     }
 }

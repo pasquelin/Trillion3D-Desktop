@@ -1,14 +1,13 @@
-//! The pause between two looks of the test programs of the crate, given to the one wait for a
-//! fact (`t3dd_base::test_support::until_within`) under the bound each program gives. The
-//! commons of the lots (`l2_common`, `l4_common`) and the programs without one wrap it with their
-//! own bound.
+//! The pause between two looks of the test programs of the crate, the one of the waits of the
+//! tests of the scheduler (`t3dd_tasks::test_support::TEST_POLL`), given to the one wait for a
+//! fact (`t3dd_base::test_support::until_within`) under the bound each program gives. The wait
+//! under the bound of a wait of the tests is `tests/wait`.
 
 use core::time::Duration;
 
-/// The pause between two looks of a wait: the test leaves the cores to what it waits for.
-const POLL: Duration = Duration::from_millis(1);
+use t3dd_tasks::test_support::TEST_POLL;
 
 /// Waits until `done`, a pause between two looks, at most `limit`: whether it came.
 pub fn until_within(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
-    t3dd_base::test_support::until_within(limit, POLL, &mut done)
+    t3dd_base::test_support::until_within(limit, TEST_POLL, &mut done)
 }

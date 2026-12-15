@@ -10,6 +10,7 @@ use t3dd_settings::{
 
 use crate::sets::base;
 use crate::{registry_with, run, value};
+use t3dd_settings::fact_names;
 use t3dd_settings::test_support::memory_facts;
 
 #[test]
@@ -67,7 +68,7 @@ fn a_fact_that_gives_means_back_waits() {
 
 /// A setting whose rule reads the derived fact `cpu.throttled`.
 fn reads_throttled(view: &t3dd_settings::FactView<'_>) -> SettingValue {
-    SettingValue::Float(if view.boolean("cpu.throttled") == Some(true) {
+    SettingValue::Float(if view.boolean(fact_names::CPU_THROTTLED) == Some(true) {
         2.0
     } else {
         1.0
@@ -93,13 +94,14 @@ static CYCLE_SET: t3dd_settings::SettingSetDecl = t3dd_settings::SettingSetDecl 
     settings: &[t3dd_settings::SettingDecl {
         default: t3dd_settings::DefaultRule::Derived {
             rule: reads_throttled,
-            reads: &["cpu.throttled"],
+            reads: &[fact_names::CPU_THROTTLED],
         },
         machine: t3dd_settings::MachineRule::Unstated,
         ..base("cyc.factor", &[0])
     }],
     new_default: |_| Box::new(CycleSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(CycleSettings, CYCLE_SET, "cyc.settings", CYCLE_FIELDS, [
@@ -111,14 +113,14 @@ fn derived_fact_cycle_refused() {
     let cyclic = |reads: &'static [&'static str]| {
         let mut second = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         assert!(second.add_set(ModuleName("cyc"), &CYCLE_SET).is_ok());
-        second.declare_derived_fact("cpu.throttled", reads);
+        second.declare_derived_fact(fact_names::CPU_THROTTLED, reads);
         second.freeze()
     };
     let Err(SettingsError::FactCycle(names)) = cyclic(&["cyc.factor"]) else {
         panic!("a cycle is refused");
     };
     assert!(
-        names.contains(&"cpu.throttled") && names.contains(&"cyc.factor"),
+        names.contains(&fact_names::CPU_THROTTLED) && names.contains(&"cyc.factor"),
         "{names:?}"
     );
     assert_eq!(
@@ -126,7 +128,7 @@ fn derived_fact_cycle_refused() {
         Some(codes::FACT_CYCLE)
     );
     // A derived fact that reads another setting is no cycle.
-    assert!(cyclic(&["setting.fact_settle_ms"]).is_ok());
+    assert!(cyclic(&[t3dd_settings::RegistrySettings::FACT_SETTLE_MS_NAME]).is_ok());
 }
 
 /// The base of the throttle: the limit, doubled.
@@ -169,7 +171,7 @@ static THROTTLE_LOOP_SET: t3dd_settings::SettingSetDecl = t3dd_settings::Setting
         t3dd_settings::SettingDecl {
             default: t3dd_settings::DefaultRule::Derived {
                 rule: reads_throttled,
-                reads: &["cpu.throttled"],
+                reads: &[fact_names::CPU_THROTTLED],
             },
             machine: t3dd_settings::MachineRule::Unstated,
             ..base("thr.limit", &[1])
@@ -178,6 +180,7 @@ static THROTTLE_LOOP_SET: t3dd_settings::SettingSetDecl = t3dd_settings::Setting
     ],
     new_default: |_| Box::new(ThrottleLoop::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(
@@ -197,7 +200,7 @@ fn a_cycle_through_a_fact_is_followed_through_what_settings_read() {
                 .add_set(ModuleName("thr"), &THROTTLE_LOOP_SET)
                 .is_ok()
         );
-        second.declare_derived_fact("cpu.throttled", reads);
+        second.declare_derived_fact(fact_names::CPU_THROTTLED, reads);
         second.freeze()
     };
     // The fact reads the family `thr.*`, of which `thr.limit` reads the fact.
@@ -212,7 +215,12 @@ fn a_cycle_through_a_fact_is_followed_through_what_settings_read() {
     };
     assert_eq!(
         names,
-        ["cpu.throttled", "thr.base", "thr.limit", "cpu.throttled"]
+        [
+            fact_names::CPU_THROTTLED,
+            "thr.base",
+            "thr.limit",
+            fact_names::CPU_THROTTLED
+        ]
     );
     // A fact that reads a setting reading nothing makes no cycle.
     assert!(freeze_with(&["thr.free"]).is_ok());
@@ -253,6 +261,7 @@ static PLATFORM_FOLLOW_SET: t3dd_settings::SettingSetDecl = t3dd_settings::Setti
     ],
     new_default: |_| Box::new(PlatformFollow::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(
@@ -299,7 +308,8 @@ mod on_the_table {
     };
 
     use crate::{all_values, builder, registry_with, run, value};
-    use t3dd_settings::test_support::{memory_facts, name_key, synthetic_facts, user_profile};
+    use t3dd_base::test_support::name_key;
+    use t3dd_settings::test_support::{memory_facts, synthetic_facts, user_profile};
 
     /// Every field of every set of `registry` within its bounds.
     fn all_within_bounds(registry: &SettingsRegistry, machine: &str) {
@@ -391,13 +401,13 @@ mod on_the_table {
         // A world, an output and a user profile, born before the change in the one and after
         // the start in the other: their values must match too.
         let born = |registry: &mut SettingsRegistry| {
-            registry.track_born(TrackId::from_raw(0), None, None);
+            registry.track_born(TrackId::MAIN, None, None);
             registry.output_born(name_key("main"));
             registry.user_born(user_profile("player"), None);
         };
         let addresses = [
             Address::Common,
-            Address::Track(TrackName::Id(TrackId::from_raw(0))),
+            Address::Track(TrackName::Id(TrackId::MAIN)),
             Address::Output(name_key("main")),
             Address::User(user_profile("player")),
         ];

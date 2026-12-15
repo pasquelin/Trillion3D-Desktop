@@ -2,20 +2,21 @@
 //! `docs/design/frame.md`, amendment 7, point 7): a value posed at once, the file written once,
 //! `setting.user_save_delay_ms` after the last change; a replayed call writes no file.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::persist::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{UserList, UserSaved};
 
-use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
+use crate::host::{Host, NS_PER_MS, Start, queued, value};
 
 /// The file of the player the host publishes.
-fn player_file() -> Result<StoragePath, Box<dyn std::error::Error>> {
+fn player_file() -> Outcome<StoragePath> {
     Ok(StoragePath::new(StorageRoot::User, "player/settings.json").ok_or("a path")?)
 }
 
 /// `setting.user_save_delay_ms` as the registry runs it.
-fn save_delay_ms(host: &mut Host) -> Result<u32, Box<dyn std::error::Error>> {
+fn save_delay_ms(host: &mut Host) -> Outcome<u32> {
     let set = host
         .lent
         .0
@@ -141,7 +142,7 @@ fn user_write_by_call_allocates_nothing_in_steady_state() {
 }
 
 /// A host with the user profile `guest` and its file written; the path of the file.
-fn guest_written() -> Result<(Host, StoragePath), Box<dyn std::error::Error>> {
+fn guest_written() -> Outcome<(Host, StoragePath)> {
     let mut host = Host::new(Start {
         user_place: true,
         ..Start::default()
@@ -156,7 +157,7 @@ fn guest_written() -> Result<(Host, StoragePath), Box<dyn std::error::Error>> {
 }
 
 /// Whether the registry holds the user profile `guest`.
-fn guest_alive(host: &mut Host) -> Result<bool, Box<dyn std::error::Error>> {
+fn guest_alive(host: &mut Host) -> Outcome<bool> {
     let list = host.run("setting.user.list", "{}");
     Ok(list
         .result_as::<UserList>()
@@ -167,7 +168,7 @@ fn guest_alive(host: &mut Host) -> Result<bool, Box<dyn std::error::Error>> {
 }
 
 /// The value of `setting.user.follow_platform` for the profile `guest`, as text.
-fn guest_follows(host: &mut Host) -> Result<String, Box<dyn std::error::Error>> {
+fn guest_follows(host: &mut Host) -> Outcome<String> {
     value(host, "setting.user.follow_platform@user:guest")
 }
 
@@ -399,8 +400,10 @@ fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
     let text = host.file(&player_file()?).ok_or("the player's file")?;
     assert!(text.contains("\"calls.count\": 5"), "{text}");
     // The unreadable bytes kept beside it, under the suffix of the setting.
-    let suffix: String =
-        serde_json::from_str(&value(&mut host, "setting.unreadable_user_file_suffix")?)?;
+    let suffix: String = serde_json::from_str(&value(
+        &mut host,
+        t3dd_settings::commands::FileSettings::UNREADABLE_USER_FILE_SUFFIX_NAME,
+    )?)?;
     let stem = format!("player/settings.json{suffix}");
     let aside = host
         .storage

@@ -8,50 +8,26 @@ use std::path::PathBuf;
 use t3dd_base::ErrorCode;
 use t3dd_command::{Envelope, InvocationId, codes as command_codes};
 
+use crate::settings::LinkSettings;
+
 /// The codes of the module `link` (docs/design/commandes.md §9.1); `link.interrupted` is
 /// written by `t3dd_command` with the envelope that carries it (`Envelope::link_interrupted`).
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The private folder is not the user's alone: another owner, or rights wider than
         /// 0700, or not a folder.
-        pub UNSAFE_DIR = "link.unsafe_dir"
-    );
-    t3dd_base::error_code!(
+        pub UNSAFE_DIR = "link.unsafe_dir";
         /// The system gives no private folder of the user, and none has a fallback.
-        pub NO_PRIVATE_DIR = "link.no_private_dir"
-    );
-    t3dd_base::error_code!(
+        pub NO_PRIVATE_DIR = "link.no_private_dir";
         /// The path of the socket does not fit the address of a socket of the Unix domain,
         /// in the folder set nor in its fallback.
-        pub SOCKET_PATH_TOO_LONG = "link.socket_path_too_long"
-    );
-    t3dd_base::error_code!(
+        pub SOCKET_PATH_TOO_LONG = "link.socket_path_too_long";
         /// `link.local_transport` asks a socket of the Unix domain this system cannot open.
-        pub LOCAL_TRANSPORT_UNAVAILABLE = "link.local_transport_unavailable"
-    );
-    t3dd_base::error_code!(
-        /// The call was applied, and its answer is too long: too long to be sent, past
-        /// `link.max_message_bytes`, where it is not written; or too long to be kept under its
-        /// key of request, past `link.request_keys_bytes`, where a call again by that key reads
-        /// this refusal. Calling again would apply it again; its result is read again in parts
-        /// smaller than `link.max_message_bytes`.
-        pub ANSWER_TOO_LARGE = "link.answer_too_large"
-    );
-    t3dd_base::error_code!(
+        pub LOCAL_TRANSPORT_UNAVAILABLE = "link.local_transport_unavailable";
         /// The registry holds the waker of another entry point: the module `link` does not
         /// start, since the answers of the registry would never reach it.
-        pub WAKER_TAKEN = "link.waker_taken"
-    );
-
-    /// Every code of this module but `link.interrupted`, which `t3dd_command` writes.
-    pub static ALL: &[&t3dd_base::ErrorCode] = &[
-        &UNSAFE_DIR,
-        &NO_PRIVATE_DIR,
-        &SOCKET_PATH_TOO_LONG,
-        &LOCAL_TRANSPORT_UNAVAILABLE,
-        &ANSWER_TOO_LARGE,
-        &WAKER_TAKEN,
-    ];
+        pub WAKER_TAKEN = "link.waker_taken";
+    }
 }
 
 /// A failure of the link.
@@ -160,6 +136,8 @@ impl LinkError {
             Self::LoopLent => t3dd_module::codes::EARLIER_THREAD_ALIVE,
             Self::Refused { code, .. } => command_codes::ALL
                 .iter()
+                .chain(command_codes::LINK_CODES.codes)
+                .chain(command_codes::MODULE_CODES.codes)
                 .chain(codes::ALL)
                 .find(|known| known.as_str() == code)
                 .map_or(command_codes::UNAVAILABLE, |known| **known),
@@ -168,7 +146,7 @@ impl LinkError {
                 .unwrap_or(command_codes::IO_FAILED),
             Self::Malformed { .. } => command_codes::INVALID_ARGUMENTS,
             Self::TooLarge { .. } => command_codes::LIMIT_EXCEEDED,
-            Self::AnswerTooLarge { .. } => codes::ANSWER_TOO_LARGE,
+            Self::AnswerTooLarge { .. } => command_codes::ANSWER_TOO_LARGE,
             Self::TimedOut => command_codes::TIMEOUT,
             Self::NotWelcomed => command_codes::UNAVAILABLE,
             Self::ResumeRefused { .. } => command_codes::NOT_FOUND,
@@ -176,25 +154,43 @@ impl LinkError {
     }
 }
 
+/// The way out of a private folder refused or absent, said by the error and by the refusal of
+/// the module alike.
+pub(crate) const OWN_DIR_HINT: &str = t3dd_base::joined_text!(
+    "set ",
+    LinkSettings::SOCKET_DIR_NAME,
+    " to a folder of yours alone"
+);
+
+/// The way out of a socket path too long, said by the error and by the refusal of the module
+/// alike.
+pub(crate) const SHORTER_DIR_HINT: &str = t3dd_base::joined_text!(
+    "set ",
+    LinkSettings::SOCKET_DIR_NAME,
+    " to a shorter folder"
+);
+
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsafeDir { path, why } => write!(
                 f,
-                "the private folder {} is refused: {why}; set link.socket_dir to a folder of yours alone, in 0700",
-                path.display()
+                "the private folder {} is refused: {why}; {OWN_DIR_HINT}, in 0700",
+                path.display(),
             ),
-            Self::NoPrivateDir => f.write_str(
-                "no private folder of the user: set link.socket_dir to a folder of yours alone",
-            ),
+            Self::NoPrivateDir => f.write_str(t3dd_base::joined_text!(
+                "no private folder of the user: ",
+                OWN_DIR_HINT,
+            )),
             Self::SocketPathTooLong { path } => write!(
                 f,
-                "the path of the socket {} is too long for the system, and so is its fallback; set link.socket_dir to a shorter folder",
-                path.display()
+                "the path of the socket {} is too long for the system, and so is its fallback; {SHORTER_DIR_HINT}",
+                path.display(),
             ),
             Self::LocalTransportUnavailable { why } => write!(
                 f,
-                "the socket of the Unix domain asked by link.local_transport is not available: {why}; set it to unix_then_tcp or tcp"
+                "the socket of the Unix domain asked by {setting} is not available: {why}; set it to unix_then_tcp or tcp",
+                setting = LinkSettings::LOCAL_TRANSPORT_NAME,
             ),
             Self::NoRandom => f.write_str("the system gave no random bytes for the token"),
             Self::WakerTaken => f.write_str(
@@ -211,7 +207,8 @@ impl fmt::Display for LinkError {
             Self::Malformed { why } => write!(f, "a message of the wire is malformed: {why}"),
             Self::TooLarge { bytes, most } => write!(
                 f,
-                "a message of {bytes} bytes is longer than link.max_message_bytes, {most}: it was not sent"
+                "a message of {bytes} bytes is longer than {setting}, {most}: it was not sent",
+                setting = LinkSettings::MAX_MESSAGE_BYTES_NAME,
             ),
             Self::AnswerTooLarge { bytes, most } => write!(
                 f,

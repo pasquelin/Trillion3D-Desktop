@@ -1,0 +1,47 @@
+[package]
+name = "t3dd_project_settings"
+description = "The settings project.* of the tools of a game project, each declared once: the build marks, the proof of presence, the creation, the programs of the toolchain and of git; linked by the tool and by the editor, never by a game."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 5
+design = "docs/design/core.md"
+# A crate of the `t3dd` tool and of the editor, never in a game: a game never has the programs
+# the tools run in its table of settings (docs/design/core.md, amendment 73, points 2 and 6).
+kind = "tool"
+# t3dd_settings is public: each set is a set of settings, its declaration a `SettingSetDecl`,
+# a list of patterns a `SettingList`, a setting named by a `SettingRef`, a fault of a list a
+# `CombinationError`. t3dd_reflect is public: a set of settings is a reflected value.
+public-deps = ["t3dd_reflect", "t3dd_settings"]
+
+[features]
+# The aids the tests of this crate and of other crates share (`test_support`; the head of
+# `src/test_support.rs` lists them). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
+
+# The settings `project.*` of the tools of a game project (docs/design/core.md §9, amendment 24
+# point 13, amendment 73): declared here, by the derivation of `t3dd_settings`, with the
+# reflection every set derives, so that a host that is not the tool (the editor) can take them
+# without the logic of the `project.*` commands; without the files of the author, which the
+# host that inscribes the sets chooses. Declarations and their checks only: no thread, no input
+# or output.
+[dependencies]
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings", default-features = false }
+
+[dev-dependencies]
+# The hosts and the module the tests of inscription name.
+t3dd_base = { path = "../t3dd_base" }
+# The check of the settings marked admin (`test_support::all_marked_admin`).
+t3dd_settings = { path = "../t3dd_settings", default-features = false, features = ["test-support"] }
+
+[lints]
+workspace = true

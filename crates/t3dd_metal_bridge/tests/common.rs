@@ -2,7 +2,8 @@
 //! by `#[path]` by the tests of `src/` (as `crate::common`) and by the test binary of the surface.
 //! Every name it uses is one its parent module has in scope, so that both includers compile it the
 //! same way. The bound of the waits, which the test binary of the buttons of a window shares too, is
-//! in `tests/fault_delay.rs`, included here and its name given on.
+//! in `tests/fault_delay.rs`, included here and its name given on; what a test says without an
+//! adapter at the floor, in `t3dd_gpu` (`src/conformance/no_adapter.rs`), likewise.
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
@@ -12,6 +13,12 @@ use super::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, PoolSizes, adapters
 #[path = "fault_delay.rs"]
 mod fault_delay;
 pub(crate) use fault_delay::FAULT_DELAY;
+
+/// What a test of a device says without an adapter at the floor, written once with the suite of
+/// `t3dd_gpu`, included by path: the bridge does not depend on that crate.
+#[path = "../../t3dd_gpu/src/conformance/no_adapter.rs"]
+mod no_adapter;
+pub(crate) use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 
 /// The native queues of a device of the tests: two, so that a test may wait across queues.
 const QUEUES: NonZeroUsize = match NonZeroUsize::new(2) {
@@ -113,7 +120,7 @@ pub(crate) fn floor_adapter() -> Option<AdapterInfo> {
 /// the adapter takes it; none, said, without an adapter at the floor.
 pub(crate) fn paths() -> Vec<(u64, ApiPath)> {
     let Some(adapter) = floor_adapter() else {
-        eprintln!("skipped: no adapter of this machine meets the floor");
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
         return Vec::new();
     };
     let mut paths = vec![(adapter.registry_id, ApiPath::Metal3)];

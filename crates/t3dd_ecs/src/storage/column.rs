@@ -15,11 +15,12 @@ use core::sync::atomic::AtomicU64;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
+use t3dd_collections::{WordOnes, bit_place};
 use t3dd_reflect::{Reflect, Reflected};
 
-use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS, WordBits};
+use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS};
 use crate::registry::ArchetypeId;
-use crate::registry::decl::BundleValue;
+use crate::registry::decl::{BundleValue, GroupOf};
 use crate::registry::detached::{DetachedColumn, DetachedVec, stage_from_source, taken_value};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::storage::{ColumnCells, Row, Switches, as_index};
@@ -55,10 +56,8 @@ impl ChunkMeta {
 
     /// Whether the switch of `offset` is on.
     pub(crate) fn switch(&self, offset: u32) -> bool {
-        let (word, bit) = switch_place(offset);
-        self.switches
-            .get(word)
-            .is_some_and(|bits| bits & (1 << bit) != 0)
+        let (word, bit) = bit_place(as_index(offset));
+        self.switches.get(word).is_some_and(|bits| bits & bit != 0)
     }
 
     /// The marks of the chunk, to write.
@@ -69,19 +68,19 @@ impl ChunkMeta {
     /// Sets the switch of `offset`; returns whether it changed. Nothing for a type without a
     /// switch (no word).
     pub(crate) fn set_switch(&mut self, offset: u32, on: bool) -> bool {
-        let (word, bit) = switch_place(offset);
+        let (word, bit) = bit_place(as_index(offset));
         let Some(bits) = self.switches.get_mut(word) else {
             return false;
         };
-        let was = *bits & (1 << bit) != 0;
+        let was = *bits & bit != 0;
         if was == on {
             return false;
         }
         if on {
-            *bits |= 1 << bit;
+            *bits |= bit;
             self.switched_on += 1;
         } else {
-            *bits &= !(1 << bit);
+            *bits &= !bit;
             self.switched_on -= 1;
         }
         true
@@ -151,12 +150,6 @@ impl<T> Chunk<T> {
     }
 }
 
-/// The word and the bit of the switch of `offset`.
-fn switch_place(offset: u32) -> (usize, usize) {
-    let offset = as_index(offset);
-    (offset / WORD_BITS, offset % WORD_BITS)
-}
-
 /// The cell of one chunk, alone on its cache line: two tasks that borrow two neighbouring
 /// chunks never write the same line.
 pub(super) type ChunkCell<T> = CacheAligned<AtomicRefCell<Chunk<T>>>;
@@ -175,9 +168,7 @@ struct Column<T> {
 impl<T> Column<T> {
     /// The room of the table of the cells of the chunks.
     fn table_room(&self) -> usize {
-        self.chunks
-            .capacity()
-            .saturating_mul(size_of::<ChunkCell<T>>())
+        crate::held::room_of(&self.chunks)
     }
 }
 
@@ -365,13 +356,13 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
     /// Drops the value staged, if any.
     fn unstage(&mut self);
     /// The group value of the value staged, through `group_of`.
-    fn staged_group(&self, group_of: fn(&dyn Any) -> Option<u128>) -> Result<u128, EcsError>;
+    fn staged_group(&self, group_of: GroupOf) -> Result<u128, EcsError>;
     /// The group value of the value at `row`.
     fn group_of_row(
         &mut self,
         archetype: ArchetypeId,
         row: Row,
-        group_of: fn(&dyn Any) -> Option<u128>,
+        group_of: GroupOf,
     ) -> Result<u128, EcsError>;
     /// Pushes the value staged at `row`, the next row of its chunk, changed at `version`; its
     /// switch on.
@@ -574,7 +565,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         self.staged = None;
     }
 
-    fn staged_group(&self, group_of: fn(&dyn Any) -> Option<u128>) -> Result<u128, EcsError> {
+    fn staged_group(&self, group_of: GroupOf) -> Result<u128, EcsError> {
         self.staged
             .as_ref()
             .and_then(|value| group_of(value))
@@ -585,7 +576,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         &mut self,
         archetype: ArchetypeId,
         row: Row,
-        group_of: fn(&dyn Any) -> Option<u128>,
+        group_of: GroupOf,
     ) -> Result<u128, EcsError> {
         let (chunk, offset, _) = self.chunk_mut(archetype, row)?;
         chunk
@@ -756,7 +747,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         let mut given = 0_u32;
         for word in 0..len.div_ceil(WORD_ROWS) {
             let bits = marks.word_changed_since(word, since, len);
-            for offset in WordBits::new(bits, word * WORD_ROWS) {
+            for offset in WordOnes::new(bits, word * WORD_ROWS) {
                 if let Some(value) = chunk.rows.get(offset) {
                     f(t3dd_base::noise::saturated_u32(offset), value);
                     given += 1;

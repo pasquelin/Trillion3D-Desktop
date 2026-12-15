@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use t3dd_collections::ContentHash;
 use t3dd_command::{SCHEMA_DIALECT, SchemaStyle, schema_of};
 
+use crate::commands::forms::{SchemaArgs, SchemaFormat, SchemaResult};
 use crate::decl::{
     DefaultOrigin, DefaultRule, GroupName, MachineRule, OnlyIn, ReloadTarget, Selects, SettingDecl,
     Source, TakesEffect, Writer,
@@ -169,6 +170,25 @@ impl SettingsCatalog {
     /// How many times this catalogue built its schema: once, at its freeze.
     pub fn schema_builds(&self) -> u32 {
         self.builds
+    }
+}
+
+/// What `setting.get_schema` answers on `catalog`: the fingerprint as text, and the bytes of the
+/// form `args.format` asks, none with `fingerprint_only`; the one writing of this answer, which a
+/// tool calls on the catalogue of its own registry (`docs/design/reglages.md`, amendment 54).
+pub fn schema_answer(catalog: &SettingsCatalog, args: &SchemaArgs) -> SchemaResult {
+    let schema = catalog.schema();
+    let bytes = match args.format {
+        SchemaFormat::Index => &schema.index,
+        SchemaFormat::Full => &schema.full,
+    };
+    SchemaResult {
+        fingerprint: schema.fingerprint.to_string(),
+        schema: if args.fingerprint_only {
+            String::new()
+        } else {
+            String::from_utf8_lossy(bytes).into_owned()
+        },
     }
 }
 
@@ -619,11 +639,7 @@ fn annotate(
             MachineRule::Unstated => "derived",
         }),
     );
-    let sources: Vec<&str> = Source::ALL
-        .iter()
-        .filter(|source| decl.sources.contains(**source))
-        .map(|source| source.as_str())
-        .collect();
+    let sources: Vec<&str> = decl.sources.members().map(Source::as_str).collect();
     map.insert("x-t3dd-sources".to_owned(), json!(sources));
     map.insert(
         "x-t3dd-writer".to_owned(),

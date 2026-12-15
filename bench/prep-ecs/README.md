@@ -10,7 +10,7 @@ référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-ECS1 à Q-ECS11 de `ecs.md` (`[à mesurer : banc préparatoire prep-ecs, Q-ECS…]`) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --`, le second tour (DEC-128) : ses parties, `A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E`, et sa sortie sont celles par défaut ; toutes les parties, dans un résultat à part (sans `--output`, ce lancement écrirait `prep-ecs-tour2.json`, et la mesure du second tour serait ensuite refusée, son résultat existant déjà) : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- --output bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --`, le second tour (DEC-128) : ses parties, `A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E`, et sa sortie sont celles par défaut ; toutes les parties, dans un résultat à part (sans `--output`, ce lancement écrirait `prep-ecs-tour2.json`, et la mesure du second tour serait ensuite refusée, son résultat existant déjà) : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- --output bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-ecs-tour2.json` par défaut (le second tour) ; le premier tour, `bench/resultats/P1/prep-ecs.json`, reste tel quel ; la commande « toutes les parties » écrit dans le fichier donné à `--output`, et la fiche propose `bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, logs de la partie D, et après un échec `partial-summary.json`, ce qui a passé) dans `bench/resultats/brut/prep-ecs/<date>/`, ignoré par git |
 | **Durée** | le premier tour, toutes les parties, mesuré : 1 092 s de mesure (18 min 12 s, `seconds.run` de `bench/resultats/P1/prep-ecs.json`) et 203 s de builds, de pause et d'attente (3 min 23 s) ; le second tour, estimé, pas mesuré : 15 à 20 minutes, l'estimation de la demande (`ecs.md`), plus l'attente d'une machine calme (voir « Durée ») |
 
@@ -529,13 +529,14 @@ sans connaître les blocs.
   `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`), sans
   instrumentation, et **redit à chaque build par `--config`** comme dans `prep-maths`
   (un test exige chaque clé du manifeste dans les `--config`) ; niveau de CPU `apple-m2`
-  par `--config 'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`
+  par `--config 'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; le niveau est lu avec les réglages, avant le verrou et tout build, par `CpuLevel::named_by_setting` : un niveau que le compilateur ne connaît pas, `native`, ou un niveau dont une extension manque à la machine est refusé en sortie 2, le message nommant `T3DD_PREP_ECS_CPU` ; un compilateur illisible est un échec, sortie 1)
   (réglable : `T3DD_PREP_ECS_CPU`). Les variables qui changeraient un build (`RUSTFLAGS`,
   `CARGO_PROFILE_*`…) sont refusées, celles qui le situent relevées, triées par nom (les
   listes de `bench-runner`, les seules, que `xtask` prend aussi, comme dans `prep-maths`). Après
-  chaque build, le programme dit pour quoi il a été compilé (`--describe`) : `bf16` et
-  `i8mm` présentes à `apple-m2`, les bonnes options, aucune assertion de débogage ; sinon
-  arrêt.
+  chaque build, le programme dit pour quoi il a été compilé (`--describe`) : le contrôle
+  commun par niveau de processeur (`CpuLevel::check_release_with`, voir
+  `bench/shared/README.md`), au niveau de `T3DD_PREP_ECS_CPU`, lu sur la machine avant tout
+  build (DEC-148) ; puis les bonnes options ; sinon arrêt, avec la raison.
 - **Trois variantes**, chacune dans `target/bench/prep-ecs-loops/<variante>` :
 
   | Variante | Options | Sert |
@@ -565,9 +566,11 @@ sans connaître les blocs.
   chaque cas par tour, dans un ordre mélangé à chaque tour, **chaque échantillon précédé
   d'une passe non chronométrée** de son cas. Le groupe est rendu avant le suivant.
 - **Échauffement.** Par cas, dans chaque lancement : une première passe, froide, puis des
-  lots de passes doublés, coupés pour finir près de `T3DD_PREP_ECS_WARMUP_MS` (300 ms par
-  défaut) au rythme de l'horloge murale. Le nombre de passes d'un échantillon sort du rythme
-  **chronométré** des passes qui suivent la froide (ce que lit l'horloge, que dit chaque
+  lots de passes doublés (1, 2, 4…), un au moins, coupés pour finir près de
+  `T3DD_PREP_ECS_WARMUP_MS` (300 ms par défaut) au rythme de l'horloge murale : la chauffe dure
+  le plus long du réglage et de la passe froide, plus une passe chaude au plus (la boucle de
+  chauffe commune, `timing::warm_up_runs`, `ColdPass::ApartThenWarm`). Le nombre de passes
+  d'un échantillon sort du rythme **chronométré** des passes qui suivent la froide (ce que lit l'horloge, que dit chaque
   charge : la somme de ses métriques, ou en B2 `writer+reader` seul, qui contient les deux
   autres), pour que la partie chronométrée d'un échantillon dure au moins
   `T3DD_PREP_ECS_SAMPLE_MS` (20 ms) ; le rythme mural ne sert que si rien n'a été
@@ -795,7 +798,7 @@ le point de C2, lu dans son ordre ; un réglage d'un seul nombre refuse une list
 | `T3DD_PREP_ECS_SAMPLE_MS` | 20 | durée minimale d'un échantillon (ms) |
 | `T3DD_PREP_ECS_WARMUP_MS` | 300 | échauffement de chaque cas dans chaque lancement (ms) |
 | `T3DD_PREP_ECS_SEED` | 20261117 | graine des données et de l'ordre des échantillons |
-| `T3DD_PREP_ECS_CPU` | `apple-m2` | niveau de CPU des builds |
+| `T3DD_PREP_ECS_CPU` | `apple-m2` | niveau de CPU des builds ; refusé (sortie 2, le réglage nommé) quand le compilateur ne le connaît pas, quand c'est `native` ou quand une de ses extensions manque à la machine |
 | `T3DD_PREP_ECS_L1D_BYTES` | lu sur la machine | cache L1 de données du niveau de cœurs le plus rapide |
 | `T3DD_PREP_ECS_PAGE_BYTES` | lue sur la machine | page mémoire (borne basse d'un bloc) ; une puissance de deux, sinon refus (les lignes d'un bloc de F, ses octets ÷ 4, le restent) |
 | `T3DD_PREP_ECS_FAST_CORES` | lu sur la machine | cœurs du niveau le plus rapide |
@@ -846,7 +849,7 @@ qu'il tourne (DEC-124, `bench/README.md`) :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --
+  cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --
 ```
 
 Le résultat dit alors `"machine_at_rest": false` et pourquoi, avec la charge avant, après
@@ -989,7 +992,7 @@ mondes à la fois, dont un rangé par segments).
 
   ```
   T3DD_PREP_ECS_PARTS=B2 T3DD_PREP_ECS_CHUNK_FRACTION=… \
-    cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs \
+    cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs \
     -- --output bench/resultats/P1/prep-ecs-b2.json
   ```
 

@@ -16,17 +16,26 @@ use t3dd_ecs::World;
 use t3dd_settings::SettingRef;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
+use crate::conductor::OutputBoard;
 use crate::settings::{FrameReloadSettings, read_copy};
 use crate::step::lot_of;
 use crate::track::FrameError;
 
+/// Fixed (format): the name the journal lines of a swap past one of its caps start with.
+const RELOAD_OVERRAN_LINE: &str = "frame.reload_overran";
+
 /// What a hook of the service lot is lent: the track served and its world, between two of its
-/// steps.
+/// steps, and the board of the outputs.
 pub struct ServiceContext<'a> {
     /// The track served.
     pub track: TrackId,
     /// Its world, out of a step.
     pub world: &'a mut World,
+    /// The board of the outputs (`frame.md` amendment 24 point 4): a module installed keeps a
+    /// clone of it, off the frame, and takes from it its handle of image requests and, for each
+    /// stage it knows, its activity. `None` in a host without a conductor (a loop without a
+    /// track, a test without an image): the module asks no image.
+    pub output: Option<&'a OutputBoard>,
 }
 
 /// What a swap of the code says of itself: the duration of its photo of reload.
@@ -104,7 +113,11 @@ impl ExclusiveTask for ServiceHookNode {
         // The pause of the swap alone, from just before it to its return: never the work of
         // the lot before it (the settings applied, the publications).
         let started = self.clock.now();
-        let result = swap.swap(&mut ServiceContext { track, world });
+        let result = swap.swap(&mut ServiceContext {
+            track,
+            world,
+            output: load.output.as_ref(),
+        });
         let snapshot = match &result {
             // What waited went away: nothing counted, no cap read.
             Ok(None) => return Ok(ExclusiveOutcome::Continue),
@@ -114,9 +127,9 @@ impl ExclusiveTask for ServiceHookNode {
         };
         let pause = self.clock.now().0.saturating_sub(started.0);
         match &result {
-            Ok(_) => load.swaps = load.swaps.saturating_add(1),
+            Ok(_) => load.counts.swaps = load.counts.swaps.saturating_add(1),
             Err(error) => {
-                load.swaps_failed = load.swaps_failed.saturating_add(1);
+                load.counts.swaps_failed = load.counts.swaps_failed.saturating_add(1);
                 t3dd_journal::journal!(
                     warn,
                     "frame",
@@ -135,13 +148,14 @@ impl ExclusiveTask for ServiceHookNode {
         let pause_over = pause > pause_cap;
         let snapshot_over = snapshot > snapshot_cap;
         if pause_over || snapshot_over {
-            load.swaps_overran = load.swaps_overran.saturating_add(1);
+            load.counts.swaps_overran = load.counts.swaps_overran.saturating_add(1);
         }
         if pause_over {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                "frame.reload_overran: the pause of the swap of the code lasted {} ns, past its cap of {} ns",
+                line = RELOAD_OVERRAN_LINE,
+                "the pause of the swap of the code lasted {} ns, past its cap of {} ns",
                 pause,
                 pause_cap
             );
@@ -150,7 +164,8 @@ impl ExclusiveTask for ServiceHookNode {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                "frame.reload_overran: the photo of reload of the swap lasted {} ns, past its cap of {} ns",
+                line = RELOAD_OVERRAN_LINE,
+                "the photo of reload of the swap lasted {} ns, past its cap of {} ns",
                 snapshot,
                 snapshot_cap
             );

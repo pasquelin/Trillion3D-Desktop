@@ -5,8 +5,8 @@
 //! entry: it fixes the type of the context the handler receives, so a command cannot do more
 //! than its class.
 
-use t3dd_base::{ErrorCode, ModuleName};
-use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+use t3dd_base::{ErrorCode, ModuleName, same_text};
+use t3dd_reflect::{Reflect, Reflected, TypeDesc, VariantDesc};
 
 use crate::context::{
     ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx, PlayCtx,
@@ -36,17 +36,16 @@ pub enum Effect {
     External,
 }
 
-impl Effect {
-    /// Fixed (structure): every class, from the weakest to the strongest.
-    pub const ALL: [Effect; 6] = [
-        Self::Observe,
-        Self::Control,
-        Self::Edit,
-        Self::Persist,
-        Self::Destroy,
-        Self::External,
-    ];
+t3dd_base::define_choice_table!(Effect {
+    Observe,
+    Control,
+    Edit,
+    Persist,
+    Destroy,
+    External
+} read);
 
+impl Effect {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -64,11 +63,37 @@ impl Effect {
         Self::ALL.into_iter().find(|effect| effect.as_str() == text)
     }
 
-    /// The bit of the class in a set of scopes.
+    /// The bit of the class in a set of scopes: the bit of its rank.
     pub const fn bit(self) -> u16 {
-        1 << (self as u16)
+        1 << self.rank()
+    }
+
+    /// Whether `variants` are the classes, rank by rank, each named by its text form, then the
+    /// choices named `then`, in order, and no more. The one list of the classes is
+    /// [`Effect::ALL`]: a choice of a setting that names the classes asserts this at compile
+    /// time, and reads the class of its choice of rank `r` as `Effect::from_rank(r)`.
+    pub const fn choices_are(variants: &[VariantDesc], then: &[&str]) -> bool {
+        if variants.len() != Self::ALL.len() + then.len() {
+            return false;
+        }
+        let mut rank = 0;
+        while rank < variants.len() {
+            let name = if rank < Self::ALL.len() {
+                Self::ALL[rank].as_str()
+            } else {
+                then[rank - Self::ALL.len()]
+            };
+            if !same_text(variants[rank].name.as_bytes(), name.as_bytes()) {
+                return false;
+            }
+            rank += 1;
+        }
+        true
     }
 }
+
+// The bit of each class fits a set of scopes.
+const _: () = assert!(Effect::ALL.len() <= u16::BITS as usize);
 
 /// When a command is applied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -146,6 +171,10 @@ pub enum WhenModuleOff {
     /// Allowed: a command that, while its module is off, reads no state of the module and acts
     /// on nothing (a read of its configuration, or a command that answers its own refusal).
     Allow,
+    /// Refused while its module is off, as `Refuse`; while its module waits blocked, it
+    /// reaches the module, whose answer says the block better than the gate (where the verdict
+    /// of each device is read).
+    AnswersBlocked,
 }
 
 /// Whether a command is a game action (DEC-136).
@@ -204,55 +233,22 @@ impl JobPriority {
     }
 }
 
-/// The capabilities of a host a command may require (docs/design/commandes.md §3.13).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct Capabilities(u16);
-
-impl Capabilities {
-    /// None.
-    pub const NONE: Self = Self(0);
-    /// A GPU.
-    pub const GPU: Self = Self(1);
-    /// A window.
-    pub const WINDOW: Self = Self(1 << 1);
-    /// The editor.
-    pub const EDITOR: Self = Self(1 << 2);
-    /// An open document.
-    pub const DOCUMENT_OPEN: Self = Self(1 << 3);
-    /// An audio device.
-    pub const AUDIO_DEVICE: Self = Self(1 << 4);
-
-    /// Fixed (structure): the names of the capabilities, in the order of their bits.
-    pub const NAMES: [&'static str; 5] =
-        ["gpu", "window", "editor", "document_open", "audio_device"];
-
-    /// Both sets.
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether every capability of `other` is here.
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// The capabilities of `self` missing from `available`.
-    pub const fn missing_from(self, available: Self) -> Self {
-        Self(self.0 & !available.0)
-    }
-
-    /// Whether there is none.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// The names of the capabilities in the set.
-    pub fn names(self) -> impl Iterator<Item = &'static str> {
-        Self::NAMES
-            .into_iter()
-            .enumerate()
-            .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
-            .map(|(_, name)| name)
+t3dd_base::define_flags! {
+    /// The capabilities of a host a command may require (docs/design/commandes.md §3.13). The
+    /// registry holds the capabilities in force in one atomic word, `bits` and `of_bits`
+    /// (`Registry::set_capabilities`).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct Capabilities(u16) {
+        /// A GPU.
+        GPU => "gpu",
+        /// A window.
+        WINDOW => "window",
+        /// The editor.
+        EDITOR => "editor",
+        /// An open document.
+        DOCUMENT_OPEN => "document_open",
+        /// An audio device.
+        AUDIO_DEVICE => "audio_device",
     }
 }
 
@@ -288,6 +284,72 @@ pub enum Applied {
 
 /// What a handler answers.
 pub type HandlerResult = Result<Applied, CommandError>;
+
+/// A command whose end is an event (docs/design/commandes.md, amendment 44 point 2): its
+/// handler deposits a request that its module applies later, notes it
+/// (`ControlCtx::end_on_event`) and answers `pending`; the gate then waits, without a thread,
+/// for the outcome the module writes, read through `answer` and woken by an event of `done` or
+/// of `failed`. Declared with the command (`#[command(…, ending(…))]`), on a command played at
+/// once on the caller's thread (`phase = immediate`), where the gate sees its handler's answer;
+/// its topics are found at the freeze, and a command of `after_pending` that is not an `observe`
+/// command taking an argument `invocation` is refused there.
+#[derive(Clone, Copy)]
+pub struct EndingDecl {
+    /// The topic that says the request is applied.
+    pub done: &'static str,
+    /// The topic that says it failed; none when it cannot fail.
+    pub failed: Option<&'static str>,
+    /// How the outcome is read and the final answer built, by the module.
+    pub answer: &'static dyn EndingAnswer,
+    /// The command that reads the outcome again after `pending`: an `observe` command that
+    /// takes an argument `invocation`, named by the help of the answer `pending`.
+    pub after_pending: &'static str,
+}
+
+impl core::fmt::Debug for EndingDecl {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EndingDecl")
+            .field("done", &self.done)
+            .field("failed", &self.failed)
+            .field("after_pending", &self.after_pending)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a handler noted of a request whose end is an event: the call, the subject the events
+/// of its end carry in their first word (`EventRecord::payload[0]`), and the receipt its module
+/// gave at the deposit. Copied into the wait: fixed size, no allocation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Ending {
+    /// The call.
+    pub invocation: crate::ids::InvocationId,
+    /// The subject of the events of its end: for the host of the modules, the rank of the
+    /// module among the modules present.
+    pub subject: u64,
+    /// The receipt the module gave at the deposit, on one word.
+    pub noted: u64,
+}
+
+/// How the module of a command whose end is an event reads the outcome of a request it wrote,
+/// and builds the final answer from it (docs/design/commandes.md, amendment 44 point 2). Never
+/// generic: the registry reaches it through its declaration.
+pub trait EndingAnswer: Sync {
+    /// Whether the outcome of `ending` is written, read on the state the module published.
+    fn answered(&self, registry: &crate::registry::Registry, ending: &Ending) -> bool;
+    /// The final answer, built from the outcome: `result` filled, and `Done`, `Unchanged` or
+    /// the error with its stable code. `event` is the event that woke the wait, when one did:
+    /// an outcome no longer readable is answered from it, and the answer says so.
+    fn answer(
+        &self,
+        registry: &crate::registry::Registry,
+        ending: &Ending,
+        event: Option<&crate::events::EventRecord>,
+        result: &mut dyn Reflect,
+    ) -> HandlerResult;
+    /// The wait of `ending` is over, whatever its end: called exactly once for each request a
+    /// handler noted, so that the module gives back what it held for this read.
+    fn ended(&self, registry: &crate::registry::Registry, ending: &Ending);
+}
 
 /// The handler of an `observe` command: arguments, result to fill, context.
 pub type ObserveFn = fn(&dyn Reflect, &mut dyn Reflect, &mut ObserveCtx<'_>) -> HandlerResult;
@@ -457,8 +519,14 @@ pub struct CommandDecl {
     /// Whether it touches the piloting itself: the scope `admin` is required too.
     pub admin: bool,
     /// An `external` command that may lose data outside the engine (a delete on a service):
-    /// said to MCP (`destructiveHint`). A `destroy` command always is.
+    /// said to MCP (`destructiveHint`). A `destroy` command always is; an `observe` command
+    /// never is.
     pub destructive: bool,
+    /// An `observe` command that opens or ends a state of its own connection (a subscription):
+    /// it changes nothing of the game nor of the project, so the class stays `observe`, but it
+    /// is said to MCP as no read only (`readOnlyHint: false`), and idempotent only when
+    /// declared so.
+    pub connection_state: bool,
     /// Whether calling again with the same arguments changes nothing more.
     pub idempotent: bool,
     /// Whether its handler and result allocate nothing on the frame.
@@ -492,6 +560,12 @@ pub struct CommandDecl {
     pub gate_check: Option<GateCheckFn>,
     /// For a global command prepared at node S2 before its job: its preparation.
     pub prepare: Option<PrepareFn>,
+    /// For a command that switches a module on or off: the argument, a text, that names the
+    /// module. The gate refuses the call without the scope `admin` when that module is one whose
+    /// switch needs it (`RegistryBuilder::admin_switched`).
+    pub switches_module: Option<&'static str>,
+    /// For a command whose end is an event: how the gate waits for it.
+    pub ending: Option<&'static EndingDecl>,
 }
 
 impl CommandDecl {
@@ -520,6 +594,7 @@ impl CommandDecl {
             when_module_off: WhenModuleOff::Refuse,
             admin: false,
             destructive: false,
+            connection_state: false,
             idempotent: false,
             alloc_free: false,
             play: PlayKind::None,
@@ -535,6 +610,8 @@ impl CommandDecl {
             apply: None,
             gate_check: None,
             prepare: None,
+            switches_module: None,
+            ending: None,
         }
     }
 
@@ -543,7 +620,7 @@ impl CommandDecl {
         self.entry.effect()
     }
 
-    /// An `external` command that may lose data outside the engine.
+    /// Said destructive to MCP: see [`CommandDecl::destructive`].
     pub const fn destructive(self) -> Self {
         Self {
             destructive: true,
@@ -670,6 +747,22 @@ impl CommandDecl {
             ..self
         }
     }
+
+    /// Switching the module its argument `field` names.
+    pub const fn switches_module(self, field: &'static str) -> Self {
+        Self {
+            switches_module: Some(field),
+            ..self
+        }
+    }
+
+    /// With its end an event.
+    pub const fn ending(self, ending: &'static EndingDecl) -> Self {
+        Self {
+            ending: Some(ending),
+            ..self
+        }
+    }
 }
 
 /// The declaration of a topic of events: a name and the schema of its payload.
@@ -681,6 +774,29 @@ pub struct TopicDecl {
     pub summary: &'static str,
     /// The type of the payload.
     pub payload: &'static TypeDesc,
+}
+
+impl TopicDecl {
+    /// A topic written by hand whose payload is the words of an event, `EventWords`, as
+    /// `#[event_topic]` declares one whose alias names no type.
+    pub const fn of_words(name: &'static str, summary: &'static str) -> Self {
+        Self {
+            name,
+            summary,
+            payload: <EventWords as Reflected>::TYPE_DESC,
+        }
+    }
+}
+
+/// The payload of an event, of the foundation or of a module: its words, as the reader of
+/// events gives them (`EVENT_PAYLOAD_WORDS` at most). The topic says what each word means,
+/// or names the command that reads them; one type for every topic, so one schema.
+#[crate::command_result]
+#[reflect(name = "event.words", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventWords {
+    /// The words.
+    pub words: Vec<u64>,
 }
 
 /// The commands and topics of one module, or of the foundation.

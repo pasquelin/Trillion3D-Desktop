@@ -5,22 +5,23 @@
 //! construction of the registry and at each change.
 
 use std::path::PathBuf;
-use t3dd_settings::fact_names::USER_DATA_DIR;
+use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, USER_DATA_DIR};
 
 use t3dd_command::settings::bounds as b;
 use t3dd_command::settings::defaults as d;
+use t3dd_command::settings::names as n;
 use t3dd_command::settings::{
     PATH_SETTING_MAX_BYTES, PersistSync, SearchSettings, Stemming, field_weights_refusal,
-    history_total_bytes_rule,
+    history_total_bytes_rule, source_subscriptions_rule,
 };
 use t3dd_command::{
-    CommandSettingsValues, FIELDS, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, SHIPPED_SYNONYMS,
-    parse_synonyms,
+    CommandSettingsValues, FIELDS, LatePolicy, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
+    SHIPPED_SYNONYMS, parse_synonyms,
 };
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{
-    CombinationError, FactView, SettingChoice, SettingList, SettingSetDecl, SettingSetValue,
-    SettingValue, Settings,
+    CombinationError, FactView, SettingList, SettingSetDecl, SettingSetValue, SettingValue,
+    Settings,
 };
 
 use crate::settings::memory::{MEMORY_BYTES_HIGHEST, allowed_of, whole, whole_32};
@@ -44,71 +45,6 @@ pub const SEARCH_FIELDS: u32 = {
     FIELDS as u32
 };
 
-// ----- the closed choices -----------------------------------------------------------------
-
-/// How the files of a `persist` write are made durable (`persist.sync`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "persist.sync_choice")]
-pub enum SyncChoice {
-    /// Every temporary, copy and record synced, then the folders.
-    #[default]
-    Full,
-    /// Nothing synced: trials and benches only.
-    None,
-}
-
-impl SyncChoice {
-    /// As `t3dd_command` takes it.
-    const fn sync(self) -> PersistSync {
-        match self {
-            Self::Full => PersistSync::Full,
-            Self::None => PersistSync::None,
-        }
-    }
-}
-
-/// How the search folds a word (`command.search.stemming`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "command.stemming_choice")]
-pub enum StemmingChoice {
-    /// The English plural brought back to the singular.
-    #[default]
-    Plural,
-    /// Words as written.
-    None,
-}
-
-impl StemmingChoice {
-    /// As `t3dd_command` takes it.
-    const fn stemming(self) -> Stemming {
-        match self {
-            Self::Plural => Stemming::Plural,
-            Self::None => Stemming::None,
-        }
-    }
-}
-
-/// What node 1 does with a game action that comes late (`command.play.late_policy`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "command.late_policy_choice")]
-pub enum LateChoice {
-    /// Applied at the current step.
-    #[default]
-    ApplyNow,
-    /// Dropped.
-    Drop,
-}
-
-impl LateChoice {
-    /// The policy of `t3dd_command` the choice names.
-    pub const fn policy(self) -> t3dd_command::LatePolicy {
-        match self {
-            Self::ApplyNow => t3dd_command::LatePolicy::ApplyNow,
-            Self::Drop => t3dd_command::LatePolicy::Drop,
-        }
-    }
-}
-
 // ----- the rules ---------------------------------------------------------------------------
 
 /// `persist.backup_dir`: `t3dd/backup` under the folder of data of the user.
@@ -125,7 +61,7 @@ fn checkpoint_dir(view: &FactView<'_>) -> SettingValue {
 fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
     let permille = whole_32(
         view,
-        "history.total_memory_permille",
+        HistorySettings::TOTAL_MEMORY_PERMILLE_NAME,
         d::HISTORY_TOTAL_MEMORY_PERMILLE,
     );
     SettingValue::Unsigned(history_total_bytes_rule(allowed_of(view), permille))
@@ -133,8 +69,25 @@ fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `job.max_running`: the calls a track takes at once.
 fn max_running(view: &FactView<'_>) -> SettingValue {
-    let capacity = whole(view, "command.inbound_capacity").unwrap_or(u64::from(d::JOB_MAX_RUNNING));
+    let capacity = whole(view, CommandSettings::INBOUND_CAPACITY_NAME)
+        .unwrap_or(u64::from(d::JOB_MAX_RUNNING));
     SettingValue::Unsigned(capacity)
+}
+
+/// `event.max_source_subscriptions`: `event.max_subscriptions` divided by
+/// `event.source_subscriptions_divisor`, at least one.
+fn max_source_subscriptions(view: &FactView<'_>) -> SettingValue {
+    let topic = whole_32(
+        view,
+        EventSettings::MAX_SUBSCRIPTIONS_NAME,
+        d::EVENT_MAX_SUBSCRIPTIONS,
+    );
+    let divisor = whole_32(
+        view,
+        EventSettings::SOURCE_SUBSCRIPTIONS_DIVISOR_NAME,
+        d::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR,
+    );
+    SettingValue::Unsigned(u64::from(source_subscriptions_rule(topic, divisor)))
 }
 
 /// The words of the search shipped with the engine.
@@ -225,6 +178,37 @@ pub struct CommandSettings {
               origin = "reasoning: an answer under 100 KiB",
               sources = "project", writer = author)]
     pub list_limit_max: u32,
+
+    /// The keys of request a source of the link or of the host that serves MCP itself holds, in
+    /// flight or kept with their answers (no other source keeps any): calling again with one
+    /// joins its call still in flight, or gives its answer kept, instead of applying again; with
+    /// every place in flight, a new key is refused `busy`. At 0, no key is held. Taken at the
+    /// next call with a key of such a source; the link applies it to its sources, living and
+    /// gone, at its next turn.
+    #[reflect(range(b::REQUEST_KEYS_KEPT_LEAST..=b::REQUEST_KEYS_KEPT_MOST), unit = "count(keys)")]
+    #[setting(default = d::REQUEST_KEYS_KEPT, machine = none,
+              origin = "reasoning: the calls a client may have to call again after a cut or a wait that ran out, with room",
+              sources = "project", writer = author)]
+    pub request_keys_kept: u32,
+
+    /// Bytes the kept answers of one source may take: past it, the oldest go; an answer longer
+    /// than it is kept as its refusal, which says the call was applied. Taken as
+    /// `command.request_keys_kept`.
+    #[reflect(range(b::REQUEST_KEYS_BYTES_LEAST..=b::REQUEST_KEYS_BYTES_MOST), unit = "bytes")]
+    #[setting(default = d::REQUEST_KEYS_BYTES, machine = none,
+              origin = "reasoning: the answers of the calls that write are the effective state after their application, of the order of a KiB; 256 keys of a page of the catalogue (64 KiB) make 16 MiB",
+              sources = "project", writer = author)]
+    pub request_keys_bytes: u64,
+
+    /// How long the calls asked before `engine.stop` may stay stuck for want of room, none of
+    /// them moving on, before the stop passes ahead of them; 0: at the first look. A reader
+    /// that only reads slowly moves them on, and the stop waits its turn; answers read that
+    /// leave them stuck (those of other tracks) do not hold the stop back.
+    #[reflect(range(b::STOP_WAIT_MAX_MS_LEAST..=b::STOP_WAIT_MAX_MS_MOST), unit = "ms")]
+    #[setting(default = d::STOP_WAIT_MAX_MS, machine = none,
+              origin = "reasoning: calls that do not move for a second are held by a reader that reads no more; a person who asked the stop waits no longer than that for it",
+              sources = "project, session", writer = author)]
+    pub stop_wait_max_ms: u32,
 }
 
 /// The page of a list is at most its greatest page.
@@ -236,7 +220,10 @@ fn command_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             CommandSettings::LIST_LIMIT_MAX.field,
         ),
         CombinationError {
-            settings: &["command.list_limit", "command.list_limit_max"],
+            settings: &[
+                CommandSettings::LIST_LIMIT_NAME,
+                CommandSettings::LIST_LIMIT_MAX_NAME,
+            ],
             reason: "the page of a list is at most its greatest page",
         },
     )
@@ -257,11 +244,11 @@ pub struct CommandSearchSettings {
     pub synonyms: String,
 
     /// How the search folds a word.
-    #[setting(default = StemmingChoice::Plural, machine = none,
+    #[setting(default = Stemming::Plural, machine = none,
               origin = "to_measure: prep-commandes-recherche; the domains are singular, the queries plural",
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "the index of the search is made when the registry freezes"))]
-    pub stemming: StemmingChoice,
+    pub stemming: Stemming,
 
     /// Words that part nothing, left out of a query.
     #[reflect(length(EMPTY_TEXT_BYTES..=b::SEARCH_STOP_WORDS_MOST))]
@@ -314,7 +301,7 @@ fn search_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         .is_some_and(|text| parse_synonyms(text).is_err())
     {
         return Err(CombinationError {
-            settings: &["command.search.synonyms"],
+            settings: &[CommandSearchSettings::SYNONYMS_NAME],
             reason: "the table of synonyms holds a line that is not two words and a tab between, or too many lines",
         });
     }
@@ -323,7 +310,7 @@ fn search_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         && field_weights_refusal(&weights_of(&search.field_weights)).is_some()
     {
         return Err(CombinationError {
-            settings: &["command.search.field_weights"],
+            settings: &[CommandSearchSettings::FIELD_WEIGHTS_NAME],
             reason: "a weight of the search is out of its range, or none is above zero",
         });
     }
@@ -362,10 +349,10 @@ pub struct CommandPlaySettings {
     pub max_lead_ms: u32,
 
     /// What a late action becomes.
-    #[setting(default = LateChoice::ApplyNow, machine = none,
+    #[setting(default = LatePolicy::ApplyNow, machine = none,
               origin = "reasoning: nothing comes late in the world that decides in P1; losing nothing is the safe rule",
               scope = track, simulation, sources = "project, session", writer = author)]
-    pub late_policy: LateChoice,
+    pub late_policy: LatePolicy,
 
     /// The players of a world.
     #[reflect(range(b::PLAY_MAX_PLAYERS_LEAST..=b::PLAY_MAX_PLAYERS_MOST), unit = "count(players)")]
@@ -407,6 +394,74 @@ pub struct CommandEnvelopeSettings {
     pub max_warnings: u64,
 }
 
+/// The settings `command.local.*`: the calls the program makes itself, from its own thread
+/// (the windows of the editor).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "command.local_settings", version = 1, default)]
+#[settings(domain = "command.local", group = none)]
+pub struct CommandLocalSettings {
+    /// The envelopes a source that gives them back keeps for its next calls, each with the
+    /// boxes of its last command: a call of a command that has its envelope kept allocates
+    /// nothing. At 0, every call makes its envelope. Read at each call; a smaller value lets
+    /// what passes it go at the next give back, a greater one is made when the source makes its
+    /// reserve again.
+    #[reflect(range(b::LOCAL_ENVELOPE_RESERVE_LEAST..=b::LOCAL_ENVELOPE_RESERVE_MOST), unit = "count(envelopes)")]
+    #[setting(default = d::LOCAL_ENVELOPE_RESERVE, machine = none,
+              origin = "reasoning: a continuous gesture sends a call per image, read at most an image later; four images in flight make four calls in flight; twice that lets two gestures pass at once without a miss; to_measure: bench/editeur-interface-locale",
+              sources = "project, user, session", writer = author)]
+    pub envelope_reserve: u32,
+
+    /// The local sources the host may hold open at once: the calls of a window of the program
+    /// whose answers come to it apart, never through the queue the link reads. The index of
+    /// their places costs a line of cache each, a place holding its words alone on it; the queue
+    /// of a place is made at its opening only. At 0, no local source opens.
+    #[reflect(range(b::LOCAL_SOURCES_MAX_LEAST..=b::LOCAL_SOURCES_MAX_MOST), unit = "count(sources)")]
+    #[setting(default = d::LOCAL_SOURCES_MAX, machine = none,
+              origin = "reasoning: the editor opens three local sources (its window, the window of the settings, the reader of the schema), and one more for a tool in the same process",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("command_registry"), reason = "the index of the places is made when the registry freezes"))]
+    pub sources_max: u32,
+
+    /// The answers a local source holds in flight: a call that would pass them is refused
+    /// `command.busy`, nothing lost. Its queue and its overflow take 16 bytes a case each: 2 KiB
+    /// per local source open at the default.
+    #[reflect(range(b::LOCAL_ANSWERS_CAPACITY_LEAST..=b::LOCAL_ANSWERS_CAPACITY_MOST), unit = "count(envelopes)")]
+    #[setting(default = d::LOCAL_ANSWERS_CAPACITY, machine = none,
+              origin = "reasoning: a call holds at most four places; 64 leave sixteen calls in flight at worst, more than the reserve of envelopes and a burst of a window; the queue and its overflow, 16 bytes a case each, make 2 KiB per source",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("local_source_queue"), reason = "the queue of a place is made again at its next opening when its capacity differs"))]
+    pub answers_capacity: u32,
+}
+
+/// The settings `command.provider.*`: the providers outside the host whose commands the registry
+/// inscribes (docs/design/commandes.md, amendment 87 point B10). Declared under the option
+/// `federation` of the facade only: a shipped game holds neither them nor the commands of the
+/// federation.
+#[cfg(feature = "federation")]
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "command.provider_settings", version = 1, default)]
+#[settings(domain = "command.provider", group = none)]
+pub struct CommandProviderSettings {
+    /// The most bytes the transport of a provider reads of an output: a catalogue, read whole
+    /// before its names are sorted, or an envelope. Past it, the reading is refused
+    /// `command.limit_exceeded`, nothing inscribed. Read at each hand over to the transport.
+    #[reflect(range(b::PROVIDER_READ_BYTES_MAX_LEAST..=b::PROVIDER_READ_BYTES_MAX_MOST), unit = "bytes")]
+    #[setting(default = d::PROVIDER_READ_BYTES_MAX, machine = none,
+              origin = "reasoning: the greatest output a provider makes read is a catalogue; measured on 2026-12-13, the catalogue of the tooling makes 60 941 bytes with texts and that of a host of the engine 347 801; 16 MiB leave twenty-five times the estimate of the tool t3dd (650 KiB); to_measure: bench/editeur-reglages",
+              sources = "project, user, session", writer = author)]
+    pub read_bytes_max: u64,
+
+    /// The places of the table of the federated names: each name a provider inscribes keeps its
+    /// place the life of the registry, about 16 bytes each. Past them, `command.provider.enable` is
+    /// refused `command.limit_exceeded`, nothing inscribed.
+    #[reflect(range(b::PROVIDER_COMMANDS_MAX_LEAST..=b::PROVIDER_COMMANDS_MAX_MOST), unit = "count(names)")]
+    #[setting(default = d::PROVIDER_COMMANDS_MAX, machine = none,
+              origin = "reasoning: the tooling inscribes 19 commands (counted on 2026-12-13), the tool t3dd a hundred at most; 1 024 are more than eight times both and leave names to change from one version to the next",
+              sources = "project, user, session", writer = author,
+              takes_effect = reload(resource("command_registry"), reason = "the table of the names is made at the first declaration of a provider"))]
+    pub commands_max: u32,
+}
+
 /// The settings `job.*`: the background jobs of the commands.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "job.settings", version = 1, default)]
@@ -428,14 +483,14 @@ pub struct JobSettings {
 
     /// The jobs running or paused at once.
     #[reflect(range(b::JOB_MAX_RUNNING_LEAST..=b::JOB_MAX_RUNNING_MOST), unit = "count(jobs)")]
-    #[setting(default = derived(max_running, reads = ["command.inbound_capacity"]),
+    #[setting(default = derived(max_running, reads = [CommandSettings::INBOUND_CAPACITY_NAME]),
               origin = "reasoning: as many jobs as an entry point may ask at once",
               sources = "project, session", writer = author)]
     pub max_running: u32,
 
     /// The folder of the checkpoints of the jobs.
     #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
-    #[setting(default = derived(checkpoint_dir, reads = ["os.user_data_dir"]),
+    #[setting(default = derived(checkpoint_dir, reads = [USER_DATA_DIR]),
               origin = "fact: os.user_data_dir: a folder of data, never a cache, so that a checkpoint outlives a cleaner",
               sources = "project, user, session", writer = author, admin)]
     pub checkpoint_dir: String,
@@ -460,13 +515,30 @@ pub struct EventSettings {
               sources = "project, platform", writer = author)]
     pub ring_capacity: u32,
 
-    /// The subscriptions of a source.
+    /// The subscriptions of a topic, whatever their connections.
     #[reflect(range(b::EVENT_MAX_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SUBSCRIPTIONS_MOST),
               unit = "count(subscriptions)")]
     #[setting(default = d::EVENT_MAX_SUBSCRIPTIONS, machine = none,
               origin = "reasoning: a reader follows a few topics",
               sources = "project", writer = author)]
     pub max_subscriptions: u32,
+
+    /// What the places of a topic are divided by to give the default bound of one connection.
+    #[reflect(range(b::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_LEAST..=b::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_MOST),
+              unit = "ratio")]
+    #[setting(default = d::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR, machine = none,
+              origin = "reasoning: a quarter of the places of a topic for one connection: a reader follows a few topics, and the other connections keep places; 1 lets one connection take them all",
+              sources = "project", writer = author)]
+    pub source_subscriptions_divisor: u32,
+
+    /// The subscriptions one connection holds at once; one more is refused.
+    #[reflect(range(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
+              unit = "count(subscriptions)")]
+    #[setting(default = derived(max_source_subscriptions,
+                                reads = [EventSettings::MAX_SUBSCRIPTIONS_NAME, EventSettings::SOURCE_SUBSCRIPTIONS_DIVISOR_NAME]),
+              origin = "reasoning: a reader follows a few topics; event.max_subscriptions divided by event.source_subscriptions_divisor, at least one, so that the other connections keep places; at most event.max_subscriptions, checked by event.*; at equality, one connection alone may take every place of a topic",
+              sources = "project", writer = author)]
+    pub max_source_subscriptions: u32,
 
     /// The events of a read when a call gives no limit; at most `read_limit_max`.
     #[reflect(range(b::EVENT_READ_LIMIT_LEAST..=b::EVENT_READ_LIMIT_MOST), unit = "count(events)")]
@@ -488,9 +560,24 @@ pub struct EventSettings {
               origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6, the reason of job.wait_max_ms",
               sources = "project, user, session", writer = author)]
     pub read_wait_max_ms: u32,
+
+    /// The shortest time between two passes of the sorter of events at rest, in every host,
+    /// when another thread emits (a job that tells its progress at each turn): the host waits
+    /// for it, asleep, so that an emitter faster than a pass never keeps a core at work. A read
+    /// of events that waits is answered at most this long after its event at rest; in play, at
+    /// most when the lot out comes back, or at the nearest due of the loop.
+    #[reflect(range(b::EVENT_SORT_INTERVAL_US_LEAST..=b::EVENT_SORT_INTERVAL_US_MOST), unit = "us")]
+    #[setting(default = d::EVENT_SORT_INTERVAL_US, machine = none,
+              origin = "reasoning: the millisecond granularity of the timers of tokio (tokio::time::sleep)",
+              sources = "project, session", writer = author)]
+    pub sort_interval_us: u32,
 }
 
-/// The events of a read are at most its greatest read.
+/// The two rules of the set `event.*`: the events of a read are at most its greatest read
+/// (`event.read_limit` ≤ `event.read_limit_max`), and the subscriptions of a connection are at
+/// most those of a topic (`event.max_source_subscriptions` ≤ `event.max_subscriptions`; at
+/// equality, one connection alone may take every place of a topic). A default derived from
+/// `event.max_subscriptions` always holds the second: only a value written above it is refused.
 fn event_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     CombinationError::unless_at_most(
         set,
@@ -499,8 +586,26 @@ fn event_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             EventSettings::READ_LIMIT_MAX.field,
         ),
         CombinationError {
-            settings: &["event.read_limit", "event.read_limit_max"],
+            settings: &[
+                EventSettings::READ_LIMIT_NAME,
+                EventSettings::READ_LIMIT_MAX_NAME,
+            ],
             reason: "the events of a read are at most its greatest read",
+        },
+    )?;
+    CombinationError::unless_at_most(
+        set,
+        (
+            EventSettings::MAX_SOURCE_SUBSCRIPTIONS.field,
+            EventSettings::MAX_SUBSCRIPTIONS.field,
+        ),
+        CombinationError {
+            settings: &[
+                EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME,
+                EventSettings::MAX_SUBSCRIPTIONS_NAME,
+            ],
+            reason: "the subscriptions of a connection are at most those of a topic; below them, \
+                     the other connections keep places",
         },
     )
 }
@@ -532,6 +637,14 @@ pub struct SessionSettings {
               sources = "project, user", writer = author,
               takes_effect = reload(resource("args_log"), reason = "the ring is made at the first call of the source"))]
     pub args_log_bytes: u64,
+
+    /// The jobs started at the gate the record keeps per source.
+    #[reflect(range(b::SESSION_STARTS_CAPACITY_LEAST..=b::SESSION_STARTS_CAPACITY_MOST), unit = "count(starts)")]
+    #[setting(default = d::SESSION_STARTS_CAPACITY, machine = none,
+              origin = "reasoning: a session of an agent of a day, a job every two minutes",
+              sources = "project, user", writer = author,
+              takes_effect = reload(resource("start_record"), reason = "the ring is made at the first start of the source, or at the reservation of a source that gives its envelopes back, and follows the setting at the next start, what it held lost and counted"))]
+    pub starts_capacity: u32,
 }
 
 /// The settings `script.*`.
@@ -611,7 +724,7 @@ pub struct HistorySettings {
     /// trimmed only past it.
     #[reflect(range(b::HISTORY_MAX_TOTAL_BYTES_LEAST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(history_total_bytes,
-                                reads = ["memory.allowed_bytes", "history.total_memory_permille"]),
+                                reads = [MEMORY_ALLOWED_BYTES, HistorySettings::TOTAL_MEMORY_PERMILLE_NAME]),
               origin = "fact: memory.allowed_bytes: the history never takes the place of the world on a small machine",
               sources = "project, platform, user", writer = author)]
     pub max_total_bytes: u64,
@@ -638,14 +751,14 @@ pub struct PersistSettings {
     pub backups_kept: u32,
 
     /// How the files are made durable.
-    #[setting(default = SyncChoice::Full, machine = none,
+    #[setting(default = PersistSync::Full, machine = none,
               origin = "measure: bench/resultats/P1/prep-scene-formats.json (Q-SC6: 16 files of 1 MiB in 77.2 ms)",
               sources = "project, platform, session", writer = author)]
-    pub sync: SyncChoice,
+    pub sync: PersistSync,
 
     /// The folder of the kept copies.
     #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
-    #[setting(default = derived(backup_dir, reads = ["os.user_data_dir"]),
+    #[setting(default = derived(backup_dir, reads = [USER_DATA_DIR]),
               origin = "fact: os.user_data_dir: a folder of data, never a cache",
               sources = "user", writer = author, admin)]
     pub backup_dir: String,
@@ -658,12 +771,14 @@ pub struct PersistSettings {
     pub lock_attempts: u32,
 }
 
-/// Every set of `CommandCoreSettings`.
+/// Every set of `CommandCoreSettings`; under the option `federation`, those of the federation of
+/// the providers outside the host, last.
 pub const COMMAND_SETS: &[&SettingSetDecl] = &[
     CommandSettings::DECL,
     CommandSearchSettings::DECL,
     CommandPlaySettings::DECL,
     CommandEnvelopeSettings::DECL,
+    CommandLocalSettings::DECL,
     JobSettings::DECL,
     EventSettings::DECL,
     SessionSettings::DECL,
@@ -672,6 +787,8 @@ pub const COMMAND_SETS: &[&SettingSetDecl] = &[
     ConfirmationSettings::DECL,
     HistorySettings::DECL,
     PersistSettings::DECL,
+    #[cfg(feature = "federation")]
+    CommandProviderSettings::DECL,
 ];
 
 /// The settings of `t3dd_command`, at the values the registry resolved.
@@ -685,6 +802,8 @@ pub struct CommandCoreSettings {
     pub play: CommandPlaySettings,
     /// `command.envelope.*`.
     pub envelope: CommandEnvelopeSettings,
+    /// `command.local.*`.
+    pub local: CommandLocalSettings,
     /// `job.*`.
     pub job: JobSettings,
     /// `event.*`.
@@ -701,6 +820,9 @@ pub struct CommandCoreSettings {
     pub history: HistorySettings,
     /// `persist.*`.
     pub persist: PersistSettings,
+    /// `command.provider.*`.
+    #[cfg(feature = "federation")]
+    pub provider: CommandProviderSettings,
 }
 
 /// A path setting as `t3dd_command` takes it: none when empty.
@@ -719,6 +841,28 @@ fn weights_of(given: &SettingList<f64>) -> [f64; FIELDS] {
 }
 
 impl CommandCoreSettings {
+    /// `command.provider.read_bytes_max`: its default without the option `federation`, which
+    /// declares it.
+    fn provider_read_bytes_max(&self) -> u64 {
+        #[cfg(feature = "federation")]
+        {
+            self.provider.read_bytes_max
+        }
+        #[cfg(not(feature = "federation"))]
+        d::PROVIDER_READ_BYTES_MAX
+    }
+
+    /// `command.provider.commands_max`: its default without the option `federation`, which
+    /// declares it.
+    fn provider_commands_max(&self) -> u32 {
+        #[cfg(feature = "federation")]
+        {
+            self.provider.commands_max
+        }
+        #[cfg(not(feature = "federation"))]
+        d::PROVIDER_COMMANDS_MAX
+    }
+
     /// The plain values `t3dd_command` takes.
     pub fn values(&self) -> CommandSettingsValues {
         let search = &self.search;
@@ -731,15 +875,25 @@ impl CommandCoreSettings {
             batch_max_steps: self.command.batch_max_steps,
             list_limit: self.command.list_limit,
             list_limit_max: self.command.list_limit_max,
+            request_keys_kept: self.command.request_keys_kept,
+            request_keys_bytes: self.command.request_keys_bytes,
+            stop_wait_max_ms: self.command.stop_wait_max_ms,
             job_wait_max_ms: self.job.wait_max_ms,
             job_finished_kept: self.job.finished_kept,
             job_max_running: self.job.max_running,
             job_checkpoint_kept: self.job.checkpoint_kept,
             event_ring_capacity: self.event.ring_capacity,
             event_max_subscriptions: self.event.max_subscriptions,
+            event_max_source_subscriptions: self.event.max_source_subscriptions,
             event_read_limit: self.event.read_limit,
             event_read_limit_max: self.event.read_limit_max,
             event_read_wait_max_ms: self.event.read_wait_max_ms,
+            event_sort_interval_us: self.event.sort_interval_us,
+            local_envelope_reserve: self.local.envelope_reserve,
+            local_sources_max: self.local.sources_max,
+            local_answers_capacity: self.local.answers_capacity,
+            provider_read_bytes_max: self.provider_read_bytes_max(),
+            provider_commands_max: self.provider_commands_max(),
             confirmation_ttl_ms: self.confirmation.ttl_ms,
             confirmation_max_pending: self.confirmation.max_pending,
             gesture_max_duration_ms: self.gesture.max_duration_ms,
@@ -750,15 +904,16 @@ impl CommandCoreSettings {
             session_calls_capacity: self.session.calls_capacity,
             session_calls_file: path_of(&self.session.calls_file),
             session_args_log_bytes: self.session.args_log_bytes,
+            session_starts_capacity: self.session.starts_capacity,
             persist_backups_kept: self.persist.backups_kept,
-            persist_sync: self.persist.sync.sync(),
+            persist_sync: self.persist.sync,
             persist_lock_attempts: self.persist.lock_attempts,
             persist_backup_dir: path_of(&self.persist.backup_dir),
             job_checkpoint_dir: path_of(&self.job.checkpoint_dir),
             script_stop_on_error: self.script.stop_on_error,
             search: SearchSettings {
                 synonyms: parse_synonyms(&search.synonyms).unwrap_or_default(),
-                stemming: search.stemming.stemming(),
+                stemming: search.stemming,
                 stop_words: search.stop_words.iter().collect(),
                 field_weights: weights,
                 bm25_k1: search.bm25_k1,
@@ -767,6 +922,68 @@ impl CommandCoreSettings {
             },
         }
     }
+}
+
+// The names `t3dd_command` gives the settings declared here that it names (its refusals of a
+// value out of range) or that crates below the facade read (`job.max_running`), each beside the
+// name of its declaration.
+t3dd_base::named_below! {
+    CommandSettings::BATCH_MAX_STEPS_NAME => n::COMMAND_BATCH_MAX_STEPS,
+    CommandSettings::INBOUND_CAPACITY_NAME => n::COMMAND_INBOUND_CAPACITY,
+    CommandSettings::LIST_LIMIT_NAME => n::COMMAND_LIST_LIMIT,
+    CommandSettings::LIST_LIMIT_MAX_NAME => n::COMMAND_LIST_LIMIT_MAX,
+    CommandLocalSettings::ANSWERS_CAPACITY_NAME => n::COMMAND_LOCAL_ANSWERS_CAPACITY,
+    CommandLocalSettings::ENVELOPE_RESERVE_NAME => n::COMMAND_LOCAL_ENVELOPE_RESERVE,
+    CommandLocalSettings::SOURCES_MAX_NAME => n::COMMAND_LOCAL_SOURCES_MAX,
+    CommandSettings::MAX_WAITING_CALLS_NAME => n::COMMAND_MAX_WAITING_CALLS,
+    CommandSettings::OUTBOUND_CAPACITY_NAME => n::COMMAND_OUTBOUND_CAPACITY,
+    CommandPlaySettings::MAX_PER_TICK_NAME => n::COMMAND_PLAY_MAX_PER_TICK,
+    CommandPlaySettings::MAX_PLAYERS_NAME => n::COMMAND_PLAY_MAX_PLAYERS,
+    CommandPlaySettings::PENDING_CAPACITY_NAME => n::COMMAND_PLAY_PENDING_CAPACITY,
+    CommandPlaySettings::SEQ_SOURCES_PER_PLAYER_NAME => n::COMMAND_PLAY_SEQ_SOURCES_PER_PLAYER,
+    CommandSettings::REQUEST_KEYS_BYTES_NAME => n::COMMAND_REQUEST_KEYS_BYTES,
+    CommandSettings::REQUEST_KEYS_KEPT_NAME => n::COMMAND_REQUEST_KEYS_KEPT,
+    CommandSearchSettings::BM25_B_NAME => n::COMMAND_SEARCH_BM25_B,
+    CommandSearchSettings::BM25_K1_NAME => n::COMMAND_SEARCH_BM25_K1,
+    CommandSearchSettings::FIELD_WEIGHTS_NAME => n::COMMAND_SEARCH_FIELD_WEIGHTS,
+    CommandSearchSettings::SHORT_WORD_LETTERS_NAME => n::COMMAND_SEARCH_SHORT_WORD_LETTERS,
+    CommandSearchSettings::STOP_WORDS_NAME => n::COMMAND_SEARCH_STOP_WORDS,
+    CommandSearchSettings::SYNONYMS_NAME => n::COMMAND_SEARCH_SYNONYMS,
+    CommandSettings::STOP_WAIT_MAX_MS_NAME => n::COMMAND_STOP_WAIT_MAX_MS,
+    CommandSettings::SUGGESTIONS_NAME => n::COMMAND_SUGGESTIONS,
+    ConfirmationSettings::MAX_PENDING_NAME => n::CONFIRMATION_MAX_PENDING,
+    ConfirmationSettings::TTL_MS_NAME => n::CONFIRMATION_TTL_MS,
+    EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME => n::EVENT_MAX_SOURCE_SUBSCRIPTIONS,
+    EventSettings::MAX_SUBSCRIPTIONS_NAME => n::EVENT_MAX_SUBSCRIPTIONS,
+    EventSettings::READ_LIMIT_NAME => n::EVENT_READ_LIMIT,
+    EventSettings::READ_LIMIT_MAX_NAME => n::EVENT_READ_LIMIT_MAX,
+    EventSettings::READ_WAIT_MAX_MS_NAME => n::EVENT_READ_WAIT_MAX_MS,
+    EventSettings::RING_CAPACITY_NAME => n::EVENT_RING_CAPACITY,
+    EventSettings::SORT_INTERVAL_US_NAME => n::EVENT_SORT_INTERVAL_US,
+    GestureSettings::MAX_DURATION_MS_NAME => n::GESTURE_MAX_DURATION_MS,
+    GestureSettings::MAX_OPEN_NAME => n::GESTURE_MAX_OPEN,
+    HistorySettings::MAX_BYTES_NAME => n::HISTORY_MAX_BYTES,
+    HistorySettings::MAX_STEPS_NAME => n::HISTORY_MAX_STEPS,
+    HistorySettings::MAX_TOTAL_BYTES_NAME => n::HISTORY_MAX_TOTAL_BYTES,
+    JobSettings::CHECKPOINT_DIR_NAME => n::JOB_CHECKPOINT_DIR,
+    JobSettings::CHECKPOINT_KEPT_NAME => n::JOB_CHECKPOINT_KEPT,
+    JobSettings::FINISHED_KEPT_NAME => n::JOB_FINISHED_KEPT,
+    JobSettings::MAX_RUNNING_NAME => n::JOB_MAX_RUNNING,
+    JobSettings::WAIT_MAX_MS_NAME => n::JOB_WAIT_MAX_MS,
+    PersistSettings::BACKUP_DIR_NAME => n::PERSIST_BACKUP_DIR,
+    PersistSettings::BACKUPS_KEPT_NAME => n::PERSIST_BACKUPS_KEPT,
+    PersistSettings::LOCK_ATTEMPTS_NAME => n::PERSIST_LOCK_ATTEMPTS,
+    SessionSettings::ARGS_LOG_BYTES_NAME => n::SESSION_ARGS_LOG_BYTES,
+    SessionSettings::CALLS_CAPACITY_NAME => n::SESSION_CALLS_CAPACITY,
+    SessionSettings::CALLS_FILE_NAME => n::SESSION_CALLS_FILE,
+    SessionSettings::STARTS_CAPACITY_NAME => n::SESSION_STARTS_CAPACITY,
+}
+
+// The settings of the providers, declared under the option `federation` only.
+#[cfg(feature = "federation")]
+t3dd_base::named_below! {
+    CommandProviderSettings::COMMANDS_MAX_NAME => n::COMMAND_PROVIDER_COMMANDS_MAX,
+    CommandProviderSettings::READ_BYTES_MAX_NAME => n::COMMAND_PROVIDER_READ_BYTES_MAX,
 }
 
 #[cfg(test)]
@@ -780,6 +997,7 @@ mod tests {
         // The rules on a machine that tells nothing, as the registry resolves them.
         sets.history.max_total_bytes = defaults.history_max_total_bytes;
         sets.job.max_running = defaults.job_max_running;
+        sets.event.max_source_subscriptions = defaults.event_max_source_subscriptions;
         assert_eq!(sets.values(), defaults);
     }
 
@@ -791,6 +1009,11 @@ mod tests {
         let mut event = EventSettings::default();
         event.read_limit = event.read_limit_max + 1;
         assert!(event_valid(&event).is_err());
+        event = EventSettings::default();
+        event.max_source_subscriptions = event.max_subscriptions + 1;
+        assert!(event_valid(&event).is_err());
+        event.max_source_subscriptions = event.max_subscriptions;
+        assert!(event_valid(&event).is_ok());
         let mut search = CommandSearchSettings {
             synonyms: String::from("no tab here"),
             ..CommandSearchSettings::default()

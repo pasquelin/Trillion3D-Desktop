@@ -7,7 +7,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side is `bench-runner`'s. This command, before anything is built, reads the
@@ -45,10 +45,13 @@
 //! ([`variant_parts`]), so that a variant never takes the published name.
 
 mod catalogue;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
 use bench_runner::{
-    Bench, Context, Stop, VariantOutput, noise_gap, noise_rule_text_with_the_clock, setting_text,
-    whole_setting,
+    Bench, Context, Stop, VariantOutput, bounded_real_setting, noise_gap,
+    noise_rule_text_with_the_clock, setting_text, whole_setting,
 };
 use catalogue::{Command, Intention};
 use prep_commandes_common::{
@@ -61,21 +64,20 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
-const TIMED: Build = Build {
-    name: "timed",
-    manifest: "bench/prep-commandes-recherche/timed/Cargo.toml",
-    folder: "target/bench/prep-commandes-recherche-timed",
-    features: "",
-    program: "prep-commandes-recherche-timed",
-};
-
-const MEASURED_PROGRAMS: &[&str] = &["prep-commandes-recherche-timed"];
+const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
 const INTENTIONS_SETTING: &str = "T3DD_PREP_RECHERCHE_INTENTIONS";
-const DEFAULT_INTENTIONS: &str = "bench/prep-commandes-recherche/data/intentions.tsv";
+const DEFAULT_INTENTIONS: &str = bench_runner::timed_folder!("data/intentions.tsv");
 const SUMMARIES_SETTING: &str = "T3DD_PREP_RECHERCHE_SUMMARIES";
-const DEFAULT_SUMMARIES: &str = "bench/prep-commandes-recherche/data/summaries.tsv";
-const SYNONYMS_SETTING: &str = "T3DD_PREP_RECHERCHE_SYNONYMS";
+const DEFAULT_SUMMARIES: &str = bench_runner::timed_folder!("data/summaries.tsv");
+/// The name of the setting of the table of synonyms, as a literal: [`SYNONYMS_SETTING`] and
+/// [`NO_TABLE`], made at compile time (`concat!`), both take it.
+macro_rules! synonyms_setting {
+    () => {
+        "T3DD_PREP_RECHERCHE_SYNONYMS"
+    };
+}
+const SYNONYMS_SETTING: &str = synonyms_setting!();
 const DESIGNS_SETTING: &str = "T3DD_PREP_RECHERCHE_DESIGNS";
 /// The seven designs of P1 (`docs/plan/P1-coeur.md`), whose command tables are the real
 /// catalogue the demand names.
@@ -120,14 +122,17 @@ const SUMMARIES_RESERVE: &str = "these English summaries stand in for the real o
      real/as_written)";
 
 /// Why the parts that need a table of synonyms are blocked when none is given.
-const NO_TABLE: &str = "blocked: no table of synonyms is given (T3DD_PREP_RECHERCHE_SYNONYMS). The \
+const NO_TABLE: &str = concat!(
+    "blocked: no table of synonyms is given (",
+    synonyms_setting!(),
+    "). The \
      design wants it written by someone who wrote neither the intentions nor the ranking, after \
      the intentions are frozen (commandes.md, answers to the questions of the bench); none is \
-     written yet. Given one, these parts run with no other change";
+     written yet. Given one, these parts run with no other change"
+);
 
 /// The result file: the published name with the defaults, a variant's otherwise.
-static OUTPUT: VariantOutput =
-    VariantOutput::new("bench/resultats/P1/prep-commandes-recherche.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// The series the measured program times, the catalogue it searches being the synthetic one with
 /// the summaries: without and with the synonyms.
@@ -189,23 +194,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepCommandesRecherche::default())
 }
 
-/// A real setting, finite, between `lowest` and `highest`.
-fn real_setting(name: &str, default: f64, lowest: f64, highest: f64) -> Result<f64, Stop> {
-    let value = match setting_text(name)? {
-        None => default,
-        Some(text) => text
-            .trim()
-            .parse::<f64>()
-            .map_err(|_| Stop::Usage(format!("{name} must be a number, not '{text}'")))?,
-    };
-    if !(lowest..=highest).contains(&value) {
-        return Err(Stop::Usage(format!(
-            "{name} must be between {lowest} and {highest}, not {value}"
-        )));
-    }
-    Ok(value)
-}
-
 /// A file setting: its text without the spaces around it, `None` when it is unset or empty.
 fn file_setting(name: &str) -> Result<Option<String>, Stop> {
     Ok(setting_text(name)?
@@ -222,37 +210,48 @@ fn runs_and_passes(trial: bool) -> (u64, u64) {
     }
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `depth`.
+const DEPTH_VAR: &str = "T3DD_PREP_RECHERCHE_DEPTH";
+/// The variable of the setting `passes`.
+const PASSES_VAR: &str = "T3DD_PREP_RECHERCHE_PASSES";
+/// The variable of the setting `reported_ranks`.
+const REPORTED_RANKS_VAR: &str = "T3DD_PREP_RECHERCHE_REPORTED_RANKS";
+/// The variable of the setting `rule_percent`.
+const RULE_PERCENT_VAR: &str = "T3DD_PREP_RECHERCHE_RULE_PERCENT";
+/// The variable of the setting `rule_rank`.
+const RULE_RANK_VAR: &str = "T3DD_PREP_RECHERCHE_RULE_RANK";
+/// The variable of the setting `runs`.
+const RUNS_VAR: &str = "T3DD_PREP_RECHERCHE_RUNS";
+/// The variable of the setting `synthetic_commands`.
+const SYNTHETIC_COMMANDS_VAR: &str = "T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS";
+
 fn read_params(trial: bool) -> Result<Params, Stop> {
-    let depth = whole_setting("T3DD_PREP_RECHERCHE_DEPTH", DEFAULT_DEPTH, 1)?;
-    let rule_rank = whole_setting("T3DD_PREP_RECHERCHE_RULE_RANK", DEFAULT_RULE_RANK, 1)?;
+    let depth = whole_setting(DEPTH_VAR, DEFAULT_DEPTH, 1)?;
+    let rule_rank = whole_setting(RULE_RANK_VAR, DEFAULT_RULE_RANK, 1)?;
     if rule_rank > depth {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_RECHERCHE_RULE_RANK ({rule_rank}) must not pass T3DD_PREP_RECHERCHE_DEPTH ({depth})"
+            "{RULE_RANK_VAR} ({rule_rank}) must not pass {DEPTH_VAR} ({depth})"
         )));
     }
-    let rule_percent = whole_setting("T3DD_PREP_RECHERCHE_RULE_PERCENT", DEFAULT_RULE_PERCENT, 1)?;
+    let rule_percent = whole_setting(RULE_PERCENT_VAR, DEFAULT_RULE_PERCENT, 1)?;
     if rule_percent > 100 {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_RECHERCHE_RULE_PERCENT must be at most 100, not {rule_percent}"
+            "{RULE_PERCENT_VAR} must be at most 100, not {rule_percent}"
         )));
     }
-    let reported = numbers_setting(
-        "T3DD_PREP_RECHERCHE_REPORTED_RANKS",
-        DEFAULT_REPORTED,
-        1,
-        EmptyList::Allowed,
-    )?;
+    let reported = numbers_setting(REPORTED_RANKS_VAR, DEFAULT_REPORTED, 1, EmptyList::Allowed)?;
     if let Some(past) = reported.iter().find(|&&k| k > depth) {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_RECHERCHE_REPORTED_RANKS: {past} passes T3DD_PREP_RECHERCHE_DEPTH ({depth})"
+            "{REPORTED_RANKS_VAR}: {past} passes {DEPTH_VAR} ({depth})"
         )));
     }
     let (default_runs, default_passes) = runs_and_passes(trial);
-    let runs = whole_setting("T3DD_PREP_RECHERCHE_RUNS", default_runs, 1)?;
-    let passes = whole_setting("T3DD_PREP_RECHERCHE_PASSES", default_passes, 1)?;
+    let runs = whole_setting(RUNS_VAR, default_runs, 1)?;
+    let passes = whole_setting(PASSES_VAR, default_passes, 1)?;
     if passes < runs {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_RECHERCHE_PASSES ({passes}) must be at least T3DD_PREP_RECHERCHE_RUNS ({runs}): each launch times one pass at least"
+            "{PASSES_VAR} ({passes}) must be at least {RUNS_VAR} ({runs}): each launch times one pass at least"
         )));
     }
     Ok(Params {
@@ -261,15 +260,11 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         summaries: file_setting(SUMMARIES_SETTING)?.unwrap_or_else(|| DEFAULT_SUMMARIES.to_owned()),
         synonyms: file_setting(SYNONYMS_SETTING)?,
         designs: list_setting(DESIGNS_SETTING, DEFAULT_DESIGNS, &[], EmptyList::Refused)?,
-        synthetic: whole_setting(
-            "T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS",
-            DEFAULT_SYNTHETIC,
-            1,
-        )?,
+        synthetic: whole_setting(SYNTHETIC_COMMANDS_VAR, DEFAULT_SYNTHETIC, 1)?,
         seed: whole_setting("T3DD_PREP_RECHERCHE_SEED", DEFAULT_SEED, 0)?,
         bm25: Bm25 {
-            k1: real_setting("T3DD_PREP_RECHERCHE_BM25_K1", DEFAULT_K1, 0.0, f64::MAX)?,
-            b: real_setting("T3DD_PREP_RECHERCHE_BM25_B", DEFAULT_B, 0.0, 1.0)?,
+            k1: bounded_real_setting("T3DD_PREP_RECHERCHE_BM25_K1", DEFAULT_K1, 0.0, f64::MAX)?,
+            b: bounded_real_setting("T3DD_PREP_RECHERCHE_BM25_B", DEFAULT_B, 0.0, 1.0)?,
         },
         depth,
         rule_rank,
@@ -304,27 +299,30 @@ fn variant_parts(p: &Params, read: &Value) -> Vec<String> {
     if p.summaries != DEFAULT_SUMMARIES {
         parts.push(format!("summaries-{}", fingerprint("summaries")));
     }
-    let designs = p.designs.join(",");
+    let designs = p.designs.join(bench_runner::LIST_SEPARATOR);
     if designs != DEFAULT_DESIGNS {
         parts.push(format!("designs-{}", fingerprint_of(designs.as_bytes())));
     }
     if p.synonyms.is_some() {
-        parts.push(format!("synonyms-{}", fingerprint("synonyms")));
+        parts.push(format!("synonyms-{}", fingerprint(fields::SYNONYMS)));
     }
     let (default_runs, default_passes) = runs_and_passes(p.trial);
     for (name, value, default) in [
         ("synthetic", p.synthetic, DEFAULT_SYNTHETIC),
         ("seed", p.seed, DEFAULT_SEED),
-        ("depth", p.depth, DEFAULT_DEPTH),
+        (fields::DEPTH, p.depth, DEFAULT_DEPTH),
         ("runs", p.runs, default_runs),
-        ("passes", p.passes, default_passes),
-        ("warmup", p.warmup, DEFAULT_WARMUP),
+        (fields::PASSES, p.passes, default_passes),
+        (fields::WARMUP, p.warmup, DEFAULT_WARMUP),
     ] {
         if value != default {
             parts.push(format!("{name}-{value}"));
         }
     }
-    for (name, value, default) in [("k1", p.bm25.k1, DEFAULT_K1), ("b", p.bm25.b, DEFAULT_B)] {
+    for (name, value, default) in [
+        (fields::K1, p.bm25.k1, DEFAULT_K1),
+        (fields::B, p.bm25.b, DEFAULT_B),
+    ] {
         if value.to_bits() != default.to_bits() {
             parts.push(format!("{name}-{value}"));
         }
@@ -400,7 +398,7 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
     let summarised = catalogue::summarised(&real, &summaries);
     let size = usize::try_from(p.synthetic).unwrap_or(usize::MAX);
     let synthetic = catalogue::synthetic(&summarised, size, p.seed)
-        .map_err(|e| Stop::Usage(format!("T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS: {e}")))?;
+        .map_err(|e| Stop::Usage(format!("{SYNTHETIC_COMMANDS_VAR}: {e}")))?;
     let (synonyms, synonyms_written) = match &p.synonyms {
         None => (None, json!({ "file": null, "state": NO_TABLE })),
         Some(file) => {
@@ -440,7 +438,7 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
             "most_characters": catalogue::SUMMARY_MOST_CHARS,
             "stand_in": SUMMARIES_RESERVE,
         },
-        "synonyms": synonyms_written,
+        fields::SYNONYMS: synonyms_written,
         "designs": designs,
         "real_catalogue": {
             "commands": real.len(),
@@ -484,9 +482,9 @@ fn rank_tables(inputs: &Inputs, p: &Params) -> Result<Map<String, Value>, Stop> 
     let mut tables = Map::new();
     for ((prefix, catalogue, text), documents) in CATALOGUES.iter().zip(documents) {
         let index = Index::build(documents, p.bm25).map_err(Stop::Failed)?;
-        for (suffix, synonyms) in [("plain", None), ("synonyms", table)] {
+        for (suffix, synonyms) in [("plain", None), (fields::SYNONYMS, table)] {
             let id = format!("{prefix}/{suffix}");
-            if suffix == "synonyms" && synonyms.is_none() {
+            if suffix == fields::SYNONYMS && synonyms.is_none() {
                 tables.insert(id, json!({ "state": NO_TABLE }));
                 continue;
             }
@@ -496,11 +494,11 @@ fn rank_tables(inputs: &Inputs, p: &Params) -> Result<Map<String, Value>, Stop> 
             tables.insert(
                 id,
                 json!({
-                    "catalogue": catalogue,
-                    "documents": documents.len(),
+                    fields::CATALOGUE: catalogue,
+                    fields::DOCUMENTS: documents.len(),
                     "text": text,
-                    "synonyms": synonyms.is_some(),
-                    "results_fingerprint": fingerprint,
+                    fields::SYNONYMS: synonyms.is_some(),
+                    fields::RESULTS_FINGERPRINT: fingerprint,
                     "rule": rule_of(&rows, p),
                     "rows": rows_written(&rows, &inputs.intentions, depth),
                 }),
@@ -512,10 +510,10 @@ fn rank_tables(inputs: &Inputs, p: &Params) -> Result<Map<String, Value>, Stop> 
 
 impl PrepCommandesRecherche {
     fn ready(&self) -> Result<(&Params, &Inputs), Stop> {
-        match (&self.params, &self.inputs) {
-            (Some(p), Some(i)) => Ok((p, i)),
-            _ => Err(Stop::Failed("the settings were not read".into())),
-        }
+        Ok((
+            bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)?,
+            bench_runner::read_before(&self.inputs, "the inputs")?,
+        ))
     }
 }
 
@@ -585,7 +583,7 @@ fn rows_written(rows: &[Row], intentions: &[Intention], depth: usize) -> Value {
             .zip(rows.iter().zip(intentions))
             .map(|(number, (row, intention))| json!({
                 "intention": number,
-                "query": intention.query,
+                fields::QUERY: intention.query,
                 "expected": intention.expected,
                 "rank": within_depth(row.rank),
                 "best_rank": within_depth(row.best),
@@ -680,9 +678,9 @@ fn engine_search_part() -> Value {
 /// The cost of the synonyms in a search of the synthetic catalogue, by the noise rule (the
 /// medians of the two series, the step of the clock given): for information.
 fn synonyms_cost(series: &[Value], step: Option<f64>) -> Value {
-    let metric = |id: &str| common::metric(series, id, "search_ns");
+    let metric = |id: &str| common::metric(series, id, fields::SEARCH_NS);
     let (plain, expanded) = (metric(PLAIN_SERIES), metric(SYNONYMS_SERIES));
-    let read = |m: &Value| Some((m["p50"].as_f64()?, m["iqr"].as_f64()?));
+    let read = bench_runner::written_p50_iqr;
     let verdict = match (read(plain), read(expanded)) {
         (Some(a), Some(b)) => json!(
             noise_gap(a, b, step).words("without the synonyms faster", "with the synonyms faster")
@@ -702,45 +700,30 @@ fn timing_series(timed: &[Value]) -> Vec<Value> {
     [PLAIN_SERIES, SYNONYMS_SERIES]
         .iter()
         .map(|id| {
-            timed
-                .iter()
-                .find(|s| s["id"] == *id)
-                .map_or_else(|| json!({ "id": id, "state": NO_TABLE }), timing_written)
+            timed.iter().find(|s| s[fields::ID] == *id).map_or_else(
+                || json!({ fields::ID: id, "state": NO_TABLE }),
+                timing_written,
+            )
         })
         .collect()
 }
 
 /// The statistics of a timed series as the result writes them.
 fn timing_written(series: &Value) -> Value {
-    let m = &series["metrics"]["search_ns"];
+    let m = &series["metrics"][fields::SEARCH_NS];
     json!({
-        "id": series["id"],
-        "documents": series["info"]["documents"],
+        fields::ID: series[fields::ID],
+        fields::DOCUMENTS: series["info"][fields::DOCUMENTS],
         "searches": m["count"],
-        "search_ns": { "p50": m["p50"], "q1": m["q1"], "q3": m["q3"], "iqr": m["iqr"],
+        fields::SEARCH_NS: { "p50": m["p50"], "q1": m["q1"], "q3": m["q3"], "iqr": m["iqr"],
                        "p99": m["p99"], "p999": m["p999"], "max": m["max"], "mean": m["mean"] },
     })
 }
 
 impl Bench for PrepCommandesRecherche {
-    fn name(&self) -> &'static str {
-        "prep-commandes-recherche"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche --"
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED.program],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -751,15 +734,15 @@ impl Bench for PrepCommandesRecherche {
         let level = Level::read(root)?;
         let written = json!({
             "inputs": read,
-            "bm25": { "k1": p.bm25.k1, "b": p.bm25.b },
-            "depth": p.depth,
+            fields::BM25: { fields::K1: p.bm25.k1, fields::B: p.bm25.b },
+            fields::DEPTH: p.depth,
             "rule_rank": p.rule_rank,
             "rule_percent": p.rule_percent,
             "reported_ranks": p.reported,
             "runs": p.runs,
-            "passes": p.passes,
+            fields::PASSES: p.passes,
             "warmup_passes": p.warmup,
-            "build_environment": common::build_environment()?,
+            "build_environment": bench_runner::rust_build_environment_or_stop()?,
             "cpu_level": level.written(),
         });
         self.params = Some(p);
@@ -769,8 +752,8 @@ impl Bench for PrepCommandesRecherche {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.toolchain = common::toolchain(&context.root)?;
-        let level = bench_runner::read_before(&self.level)?;
+        let level = bench_runner::read_before(&self.level, bench_runner::THE_CPU_LEVEL)?;
+        self.toolchain = level.cpu.toolchain()?;
         self.builds = vec![TIMED.run(context, level)?];
         Ok(())
     }
@@ -778,21 +761,21 @@ impl Bench for PrepCommandesRecherche {
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let (p, inputs) = self.ready()?;
         let tables = &self.tables;
-        let mut series = vec![json!({ "id": PLAIN_SERIES, "synonyms": false })];
+        let mut series = vec![json!({ fields::ID: PLAIN_SERIES, fields::SYNONYMS: false })];
         if inputs.synonyms.is_some() {
-            series.push(json!({ "id": SYNONYMS_SERIES, "synonyms": true }));
+            series.push(json!({ fields::ID: SYNONYMS_SERIES, fields::SYNONYMS: true }));
         }
         let workload = json!({
-            "bm25": { "k1": p.bm25.k1, "b": p.bm25.b },
-            "depth": p.depth,
-            "queries": inputs.intentions.iter().map(|i| &i.query).collect::<Vec<_>>(),
-            "catalogue": inputs.synthetic.iter().map(|d| [&d.name, &d.text]).collect::<Vec<_>>(),
-            "synonyms": inputs.synonyms.as_ref().map(|(_, text)| text),
-            "series": series,
+            fields::BM25: { fields::K1: p.bm25.k1, fields::B: p.bm25.b },
+            fields::DEPTH: p.depth,
+            fields::QUERIES: inputs.intentions.iter().map(|i| &i.query).collect::<Vec<_>>(),
+            fields::CATALOGUE: inputs.synthetic.iter().map(|d| [&d.name, &d.text]).collect::<Vec<_>>(),
+            fields::SYNONYMS: inputs.synonyms.as_ref().map(|(_, text)| text),
+            fields::SERIES: series,
         });
         let workload_file = context.raw.join("workload.json");
         std::fs::write(&workload_file, workload.to_string())
-            .map_err(|e| Stop::Failed(format!("{}: {e}", workload_file.display())))?;
+            .map_err(bench_runner::failed_on(&workload_file))?;
         let timed = common::run_and_merge(
             context,
             "timed",
@@ -801,10 +784,10 @@ impl Bench for PrepCommandesRecherche {
             &|run, output| {
                 let share = bench_runner::share_of_run(p.passes, p.runs, run);
                 [
-                    "run",
+                    fields::RUN,
                     "--workload",
                     &workload_file.display().to_string(),
-                    "--output",
+                    bench_runner::OUTPUT_OPTION,
                     &output.display().to_string(),
                     "--passes",
                     &share.to_string(),
@@ -820,9 +803,12 @@ impl Bench for PrepCommandesRecherche {
         let timed_series = timed.summarised();
         let timed_ids: Vec<&str> = timed_series
             .iter()
-            .filter_map(|s| s["id"].as_str())
+            .filter_map(|s| s[fields::ID].as_str())
             .collect();
-        let asked_ids: Vec<&str> = series.iter().filter_map(|s| s["id"].as_str()).collect();
+        let asked_ids: Vec<&str> = series
+            .iter()
+            .filter_map(|s| s[fields::ID].as_str())
+            .collect();
         if timed_ids.len() != asked_ids.len() || asked_ids.iter().any(|id| !timed_ids.contains(id))
         {
             return Err(Stop::Failed(format!(
@@ -830,14 +816,14 @@ impl Bench for PrepCommandesRecherche {
             )));
         }
         for s in &timed_series {
-            let id = s["id"].as_str().unwrap_or_default();
+            let id = s[fields::ID].as_str().unwrap_or_default();
             let ranked = tables
                 .get(id)
-                .map_or(&Value::Null, |t| &t["results_fingerprint"]);
-            if s.get("info_by_run").is_some() || &s["info"]["results_fingerprint"] != ranked {
+                .map_or(&Value::Null, |t| &t[fields::RESULTS_FINGERPRINT]);
+            if s.get("info_by_run").is_some() || &s["info"][fields::RESULTS_FINGERPRINT] != ranked {
                 return Err(Stop::Failed(format!(
                     "the measured program's search {id} does not give the results ranked here ({} against {ranked}): the search timed is not the search ranked",
-                    s["info"]["results_fingerprint"]
+                    s["info"][fields::RESULTS_FINGERPRINT]
                 )));
             }
         }
@@ -856,18 +842,18 @@ impl Bench for PrepCommandesRecherche {
             "bm25_with_synonyms": expanded,
             "as_written_real_only": {
                 "plain": rule_in(tables, "real/as_written/plain"),
-                "synonyms": rule_in(tables, "real/as_written/synonyms"),
+                fields::SYNONYMS: rule_in(tables, "real/as_written/synonyms"),
             },
         });
         Ok(json!({
             "toolchain": self.toolchain,
             "builds": self.builds,
-            "describe": timed.describe,
+            fields::DESCRIBE: timed.describe,
             "ranking": {
                 "formula": "BM25: sum over the distinct words t of the query of idf(t) * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / avglen)), idf(t) = ln(1 + (N - n + 0.5) / (n + 0.5)); words: runs of letters and digits, lowercased, no stemming, none left out; a command's words: its name's and its text's; order: the higher score, then the name; synonyms: the words of a couple's right side join the query when those of its left side follow one another in it",
-                "k1": p.bm25.k1,
-                "b": p.bm25.b,
-                "depth": p.depth,
+                fields::K1: p.bm25.k1,
+                fields::B: p.bm25.b,
+                fields::DEPTH: p.depth,
             },
             "rule": format!(
                 "the right command among the first {} results in at least {} % of the intentions ({} of {}), on each of the two catalogues, the real one and the synthetic one; otherwise the ranking is amended, never the search mode (commandes.md §3.12.2, §12)",
@@ -881,7 +867,7 @@ impl Bench for PrepCommandesRecherche {
             "tables": tables,
             "timing": {
                 "note": "for information: the time of one search of an intention, the query's words read, expanded, scored and the first results ordered",
-                "series": timing_series(&timed_series),
+                fields::SERIES: timing_series(&timed_series),
                 "synonyms_cost": synonyms_cost(&timed_series, step),
             },
             "runs": timed.log,
@@ -899,7 +885,9 @@ mod tests {
             intentions: DEFAULT_INTENTIONS.into(),
             summaries: DEFAULT_SUMMARIES.into(),
             synonyms: None,
-            designs: DEFAULT_DESIGNS.split(',').map(str::to_owned).collect(),
+            designs: bench_runner::list_items(DEFAULT_DESIGNS)
+                .map(str::to_owned)
+                .collect(),
             synthetic: DEFAULT_SYNTHETIC,
             seed: DEFAULT_SEED,
             bm25: Bm25 {

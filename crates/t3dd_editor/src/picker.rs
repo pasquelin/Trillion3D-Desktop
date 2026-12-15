@@ -15,9 +15,10 @@ use winit::window::{Window, WindowLevel};
 
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
+use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, pixel_count};
 use t3dd_controls::text::Text;
-use t3dd_controls::widgets::{ColorField, Event, Look, Rect, WindowButton, WindowHead};
+use t3dd_controls::widgets::{ColorField, Event, Look, WindowButton, WindowHead};
 
 /// Whose field of a colour a picker sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,12 +32,14 @@ pub(crate) enum PickerOwner {
 
 /// Whose picker is open, as the self-test sees it: the field of the properties by its place, or a
 /// line of the settings.
+#[cfg(feature = "self-test")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PickerSeen {
     Properties(u8),
     Settings,
 }
 
+#[cfg(feature = "self-test")]
 impl PickerOwner {
     /// Whose it is, as the self-test sees it.
     pub(crate) fn seen(self) -> PickerSeen {

@@ -29,6 +29,7 @@ mod opening;
 use opening::{
     OPENINGS, Series, child_opening, fresh_series, metal_system, spread, spread_of, timed_opening,
 };
+use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 
 t3dd_alloc::install_engine_allocator!(mimalloc);
 
@@ -46,16 +47,18 @@ fn opening_cost_follows_the_objects_made() {
             "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
         );
     }
-    let Some(first) = fresh_series(TEST, Series::Defaults) else {
-        eprintln!("skipped: no adapter of this machine meets the floor");
-        return;
-    };
-    let (Some(second), Some(third), Some((mut system, adapter))) = (
-        fresh_series(TEST, Series::LowObjects),
-        fresh_series(TEST, Series::LowObjectsAndSlots),
+    let (Some([first, second, third]), Some((mut system, adapter))) = (
+        fresh_series(
+            TEST,
+            [
+                Series::Defaults,
+                Series::LowObjects,
+                Series::LowObjectsAndSlots,
+            ],
+        ),
         metal_system(),
     ) else {
-        eprintln!("skipped: no adapter of this machine meets the floor");
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
         return;
     };
     let defaults = Series::Defaults.options();

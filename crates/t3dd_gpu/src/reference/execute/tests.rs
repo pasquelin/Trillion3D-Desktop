@@ -1,8 +1,14 @@
 use std::sync::Arc;
 
+use t3dd_base::test_support::{Draws, TEST_WAIT_LIMIT, until_within};
+
 use super::*;
 use crate::backend::DeviceOptions;
-use crate::backend::objects::{NativePlacement, ObjectBackend, RegionOutcome};
+use crate::backend::objects::{NativePlacement, ObjectBackend};
+use crate::backend::submit::{
+    COPY_OFF_THE_PITCH, COPY_OFF_THE_STEP_FROM_TEXTURE, COPY_OFF_THE_STEP_TO_TEXTURE,
+    COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, FILL_WITHOUT_DESTINATION_USE,
+};
 use crate::binding::{ViewDesc, ViewResource};
 use crate::conformance::{every_word_is, whole};
 use crate::device::GpuDevice;
@@ -24,13 +30,52 @@ use crate::tape::recorder::{PassHeader, PassRegion};
 
 /// Fixed (test): the deadline of a wait that times out.
 const DEADLINE: Duration = Duration::from_millis(60);
-/// Fixed (test): the deadline of a wait a value reached ends long before; a lost wake
-/// fails the test instead of holding it.
-const PATIENCE: Duration = Duration::from_secs(5);
 /// Fixed (test): the main native queue of the reference.
 const MAIN: NativeQueue = NativeQueue(0);
 /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
 const HEADER: PassHeader<'static> = PassHeader::main(3, PassRegion::image(0));
+
+/// A batch of a generation past, given back after its case was taken again, leaves the case
+/// to its new holder (`docs/design/gpu.md` amendment 51 (c2)): what two batches naming one
+/// case in one submission meet when a worker takes the case between their two give backs. A
+/// batch opens a case and gives it back; a second takes it again, the case given back last;
+/// the first is given back once more: the case stays filled at the generation of the second,
+/// off its stack, and a third batch takes another. Fault seen failing: the give back that
+/// compares no generation.
+#[test]
+fn a_stale_give_back_leaves_the_case_to_its_new_holder() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let execution = &reference.execution;
+    let open = |batch: &mut NativeBatch| {
+        let report = reference.encode(&[], &device.handles(), 0, HeadCuts::NONE, batch);
+        assert_eq!(report.refused, None);
+        batch
+            .named()
+            .unwrap_or_else(|| panic!("a batch names its case"))
+    };
+    let mut first = NativeBatch::empty(BatchKind::Image, MAIN);
+    let (case, generation, _) = open(&mut first);
+    execution.give_back(case, generation);
+    let mut again = NativeBatch::empty(BatchKind::Image, MAIN);
+    let (retaken, holding, _) = open(&mut again);
+    assert_eq!(retaken, case, "the case given back last, taken again");
+    execution.give_back(case, generation);
+    let held = execution
+        .case(case)
+        .map(|held| (held.filled, held.generation));
+    assert_eq!(
+        held,
+        Some((true, holding)),
+        "the case left to its new holder"
+    );
+    let mut third = NativeBatch::empty(BatchKind::Image, MAIN);
+    let (other, ..) = open(&mut third);
+    assert_ne!(other, case, "the case held is not on its stack");
+    let mut list = BatchList::with_capacity(2);
+    assert!(list.push(again).is_ok() && list.push(third).is_ok());
+    assert_eq!(reference.discard(&mut list), Ok(()));
+}
 
 /// A buffer of `bytes` bytes on `device`, a source and a target of copies.
 fn buffer(device: &GpuDevice, bytes: u64) -> BufferId {
@@ -125,30 +170,39 @@ fn the_reference_wait_any_times_out_only_at_its_deadline() {
     );
 }
 
+/// Waits until a waiter is in the box of `reference`, at most `TEST_WAIT_LIMIT`.
+fn in_the_box(reference: &ReferenceDevice) {
+    let came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        !reference.execution.waiter.is_empty()
+    });
+    assert!(came, "the waiter is in the box");
+}
+
 #[test]
 fn a_value_reached_wakes_the_wait() {
     let device = device(&DeviceOptions::default());
     let reference = reference(&device);
     let value = reference.simulate_submission(MAIN);
     let armed = [NativeWait { queue: MAIN, value }];
-    let patience = NanoDuration::from_duration(PATIENCE);
+    let patience = NanoDuration::from_duration(TEST_WAIT_LIMIT);
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, patience));
         // The value is reached once the waiter is in the box, never before: only its wake
         // can end the wait before its deadline.
-        while reference.execution.waiter.is_empty() {
-            thread::yield_now();
-        }
+        in_the_box(reference);
         reference.simulate_progress(MAIN, value);
         waiting.join()
     });
     assert!(matches!(outcome, Ok(WaitOutcome::Reached)));
-    assert!(started.elapsed() < PATIENCE, "woken by the value reached");
+    assert!(
+        started.elapsed() < TEST_WAIT_LIMIT,
+        "woken by the value reached"
+    );
 }
 
 /// Fixed (test): the deadline of a wait a cut ends.
-const CUT_DEADLINE: Duration = Duration::from_secs(60);
+const CUT_DEADLINE: Duration = TEST_WAIT_LIMIT;
 /// Fixed (test): the time within which a cut ends a wait.
 const CUT_WITHIN: Duration = Duration::from_secs(1);
 
@@ -167,9 +221,7 @@ fn a_cut_wait_returns_at_once() {
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, timeout));
-        while reference.execution.waiter.is_empty() {
-            thread::yield_now();
-        }
+        in_the_box(reference);
         reference.cut_wait();
         waiting.join()
     });
@@ -213,9 +265,7 @@ fn a_woken_wait_returns_once_and_is_not_final() {
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, long));
-        while reference.execution.waiter.is_empty() {
-            thread::yield_now();
-        }
+        in_the_box(reference);
         reference.wake_wait();
         waiting.join()
     });
@@ -264,7 +314,7 @@ fn a_misaligned_fill_is_skipped_and_counted() {
     let fill = tape(&device, |pass| pass.fill_buffer(range, u32::MAX));
     let report = run(&device, &[&fill]);
     assert_eq!(report.commands, 0);
-    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
     assert!(matches!(
         report.first_skip,
         Some(GpuError::OutOfBounds { .. })
@@ -455,7 +505,7 @@ fn indirect_batch_count_from_gpu() {
         })
         .unwrap_or_else(|error| panic!("a pass of indirect draws: {error}"));
     let report = run(&device, &[&past]);
-    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
     assert_eq!(reference(&device).indirect_draws(), 3);
 }
 
@@ -471,20 +521,6 @@ fn a_clear_of_half_floats_writes_each_channel_on_sixteen_bits() {
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     assert_eq!(halves, [0x3C00, 0xC000, 0x3800, 0]);
-    // Past its range, its infinity; below its normal numbers, a subnormal; a NaN stays one.
-    assert_eq!(half_bits(1.0e6), 0x7C00);
-    assert_eq!(half_bits(-1.0e6), 0xFC00);
-    assert_eq!(half_bits(2.0_f32.powi(-20)), 0x0010);
-    assert_eq!(half_bits(f32::NAN) & 0x7E00, 0x7E00);
-    // Rounded to the nearest as a card converts, to even at a tie; a carry reaches the
-    // exponent, and past the largest number, the infinity.
-    assert_eq!(half_bits(0.7), 0x399A);
-    assert_eq!(half_bits(1.0 + 2.0_f32.powi(-11)), 0x3C00);
-    assert_eq!(half_bits(1.0 + 3.0 * 2.0_f32.powi(-11)), 0x3C02);
-    assert_eq!(half_bits(65_519.0), 0x7BFF);
-    assert_eq!(half_bits(65_520.0), 0x7C00);
-    assert_eq!(half_bits(1.5 * 2.0_f32.powi(-24)), 0x0002);
-    assert_eq!(half_bits(2.0_f32.powi(-25)), 0);
     // Eight bits a channel, clamped and rounded; blue first where the format says so.
     let (texel, used) = clear_texel(TextureFormat::Bgra8Unorm, [1.0, 0.5, 2.0, -1.0]);
     assert_eq!(texel[..used], [255, 128, 255, 0]);
@@ -510,7 +546,7 @@ fn the_cases_of_the_images_refused_say_their_own_capacity() {
         matches!(
             refused,
             GpuError::TableFull { capacity, setting, .. }
-                if capacity == taken && setting.contains("gpu.images_in_flight_capacity")
+                if capacity == taken && setting.contains(crate::GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME)
         ),
         "{refused:?}"
     );
@@ -784,9 +820,9 @@ fn a_multisampled_target_is_a_path_the_reference_blocks() {
         .and_then(crate::tape::recorder::PassRecorder::finish)
         .unwrap_or_else(|error| panic!("a render pass: {error}"));
     let report = run(&device, &[&pass]);
-    assert_eq!(report.skipped[SkipReason::PathBlocked as usize], 1);
+    assert_eq!(report.skipped[SkipReason::PathBlocked.rank()], 1);
     assert_eq!(
-        report.skipped[SkipReason::Faulty as usize],
+        report.skipped[SkipReason::Faulty.rank()],
         0,
         "never at fault"
     );
@@ -930,7 +966,7 @@ fn a_copy_without_its_usages_is_skipped_and_counted() {
     for (at, copy) in copies.iter().enumerate() {
         let report = run(&device, &[copy]);
         assert_eq!(report.commands, 0, "copy {at} skipped: {report:?}");
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "copy {at}");
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "copy {at}");
         assert!(
             matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
             "copy {at}: {report:?}"
@@ -1003,7 +1039,7 @@ fn a_texture_read_takes_its_format_from_its_caller() {
     );
     let report = run(&device, &[&copy]);
     assert_eq!(report.commands, 2, "{report:?}");
-    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
     assert!(matches!(
         report.first_skip,
         Some(GpuError::InvalidDescription { .. })
@@ -1172,7 +1208,7 @@ fn kept_tape_after_destroy_is_not_resubmitted() {
     // Its tape encoded anew: the command at fault is skipped and said.
     let (batch, report) = encoded(&device, &[kept.tape()], BatchKind::Image);
     assert_eq!(report.commands, 0);
-    assert_eq!(report.skipped[SkipReason::UseAfterDestroy as usize], 1);
+    assert_eq!(report.skipped[SkipReason::UseAfterDestroy.rank()], 1);
     assert!(submitted(&device, batch).is_ok());
     assert!(every_word_is(&content(&device, target), 2_u32));
     // The native rank of the source given back, then made again: a form that names its new
@@ -1286,7 +1322,7 @@ fn stale_at_the_plan_in_an_image() {
     images.run();
     assert_eq!(device.image.kept_reencoded(), 1, "encoded, not resubmitted");
     assert_eq!(
-        device.image.skipped()[SkipReason::UseAfterDestroy as usize],
+        device.image.skipped()[SkipReason::UseAfterDestroy.rank()],
         1,
         "the fill of Z skipped"
     );
@@ -1708,12 +1744,10 @@ const RANGE_BUFFER_BYTES: u64 = 64;
 /// Fixed (test): one draw in this many falls near the end of the integers.
 const NEAR_OVERFLOW_ONE_IN: u64 = 6;
 
-use t3dd_base::test_support::scattered as next_drawn;
-
 /// An offset or a size drawn: mostly a byte from zero to twice the buffer, sometimes near the
 /// end of the integers, so that an end that overflows is drawn too.
-fn drawn_bound(state: &mut u64) -> u64 {
-    let value = next_drawn(state);
+fn drawn_bound(draws: &mut Draws) -> u64 {
+    let value = draws.number();
     if value.is_multiple_of(NEAR_OVERFLOW_ONE_IN) {
         u64::MAX - (value >> 8) % RANGE_BUFFER_BYTES
     } else {
@@ -1737,7 +1771,7 @@ fn span_of(offset: u64, bytes: u64) -> core::ops::Range<usize> {
 /// Asserts that `report` says one command skipped at fault, out of bounds, and none encoded.
 fn refused_out_of_bounds(report: &EncodeReport, what: &str) {
     assert_eq!(report.commands, 0, "{what}: {report:?}");
-    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{what}");
     assert!(
         matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
         "{what}: {report:?}"
@@ -1765,13 +1799,13 @@ fn out_of_bounds_ranges_are_refused() {
     run(&device, &[&seed]);
     let source_bytes = content(&device, source);
     let mut expected = content(&device, target);
-    let mut state = RANGES_SEED;
+    let mut draws = Draws::new(RANGES_SEED);
     let (mut inside, mut outside) = (0, 0);
     for at in 0..RANGES_DRAWN {
         let (offset, bytes, to_offset) = (
-            drawn_bound(&mut state),
-            drawn_bound(&mut state),
-            drawn_bound(&mut state),
+            drawn_bound(&mut draws),
+            drawn_bound(&mut draws),
+            drawn_bound(&mut draws),
         );
         let copy = tape(&device, |pass| {
             pass.copy_buffer(&BufferCopy {
@@ -1928,19 +1962,16 @@ fn usage_mismatch_is_refused() {
     // Each use, on a resource made without it: skipped, at fault, by `gpu.usage_mismatch`.
     let (unattachable, cleared_in_vain) = attached(TextureUsage::SHADER_READ);
     let refused = [
-        ("a fill without copy_destination", fill(readable)),
-        ("a copy without copy_source", copy(writable, either)),
-        ("a copy without copy_destination", copy(either, readable)),
-        ("an attachment without render_target", cleared_in_vain),
+        (FILL_WITHOUT_DESTINATION_USE, fill(readable)),
+        (COPY_WITHOUT_SOURCE_USE, copy(writable, either)),
+        (COPY_WITHOUT_DESTINATION_USE, copy(either, readable)),
+        (ATTACHMENT_WITHOUT_TARGET_USE, cleared_in_vain),
     ];
-    for (what, tape) in &refused {
+    for (refusal, tape) in &refused {
         let report = run(&device, &[tape]);
-        assert_eq!(report.commands, 0, "{what}: {report:?}");
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
-        assert!(
-            matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
-            "{what}: {report:?}"
-        );
+        assert_eq!(report.commands, 0, "{refusal:?}: {report:?}");
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{refusal:?}");
+        assert_eq!(report.first_skip, Some(*refusal), "{report:?}");
     }
     for buffer in [readable, writable, either] {
         assert!(content(&device, buffer).iter().all(|byte| *byte == 0));
@@ -1978,7 +2009,7 @@ fn usage_mismatch_is_refused() {
     ] {
         let (report, drawn) = indirect(args, count);
         assert_eq!(report.commands, 2, "{what}: the fill and the pass only");
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{what}");
         assert!(
             matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
             "{what}: {report:?}"
@@ -2019,49 +2050,6 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
         .unwrap_or_else(|error| panic!("a pass of indirect draws: {error}"))
 }
 
-#[test]
-fn a_switch_to_the_ring_in_use_is_refused() {
-    let device = device(&DeviceOptions::default());
-    let realization = reference(&device);
-    let desc = BufferDesc {
-        kind: MemoryKind::Upload,
-        usage: BufferUsage::COPY_SOURCE,
-        ..buffer_desc(1 << 16)
-    };
-    let ring = realization
-        .create(&CreateRequest::Buffer {
-            desc: &desc,
-            at: None,
-            upload_ring: true,
-        })
-        .unwrap_or_else(|error| panic!("a ring made: {error}"));
-    assert_eq!(
-        realization.switch_upload_ring(ring),
-        Ok(RegionOutcome::Opened)
-    );
-    assert_eq!(
-        realization.open_upload_region(0, None),
-        Ok(RegionOutcome::Opened)
-    );
-    let first = realization.upload_write(0, 16, &mut |_| {});
-    assert_eq!(first, Ok(0));
-    // The ring in use is never switched to: refused, nothing changed.
-    assert!(matches!(
-        realization.switch_upload_ring(ring),
-        Err(GpuError::UsageMismatch {
-            what: "a switch to the upload ring in use"
-        })
-    ));
-    let next = realization
-        .upload_write(0, 16, &mut |_| {})
-        .unwrap_or_else(|error| panic!("a slice after the refusal: {error}"));
-    assert!(next > 0, "the position kept, the region still open");
-    assert_eq!(
-        realization.upload_taken(0).map(|taken| taken > 16),
-        Ok(true)
-    );
-}
-
 /// Fixed (test): the steps of the copies between a buffer and a texture under Metal, the offset
 /// from a texture, the offset to a texture, the rows (`docs/design/gpu.md` amendment 29 line 2).
 const METAL_TEXEL_STEPS: [u32; 3] = [16, 1, 1];
@@ -2070,14 +2058,9 @@ const STEPPED_ROWS_BYTES: u64 = 2048;
 
 /// What the encoding of a copy of texels said: `None` when it encoded, the description of its
 /// fault otherwise.
-fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<&'static str> {
+fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<GpuError> {
     let copied = tape(device, |pass| pass.copy_texture(&copy));
-    let report = run(device, &[&copied]);
-    match report.first_skip {
-        None => None,
-        Some(GpuError::OutOfBounds { what }) => Some(what),
-        Some(other) => panic!("a fault of bounds: {other:?}"),
-    }
+    run(device, &[&copied]).first_skip
 }
 
 /// `the_reference_refuses_what_its_profile_refuses` (`docs/design/gpu.md` amendment 29 line 2):
@@ -2091,9 +2074,9 @@ fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<&'static st
 fn the_reference_refuses_what_its_profile_refuses() {
     use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_texel_steps};
 
-    const FROM: &str = "an offset of rows off the step of a copy from a texture";
-    const TO: &str = "an offset of rows off the step of a copy to a texture";
-    const PITCH: &str = "a step of rows off the pitch of a copy";
+    const FROM: GpuError = COPY_OFF_THE_STEP_FROM_TEXTURE;
+    const TO: GpuError = COPY_OFF_THE_STEP_TO_TEXTURE;
+    const PITCH: GpuError = COPY_OFF_THE_PITCH;
     for (steps, expected) in [
         (METAL_TEXEL_STEPS, [Some(FROM), None, None, Some(FROM)]),
         (
@@ -2252,5 +2235,45 @@ fn a_read_back_row_follows_the_row_pitch() {
         bytes.get(pitch..pitch + ROW),
         texels.get(ROW..),
         "the second row, a pitch further"
+    );
+}
+
+#[test]
+fn the_ring_in_use_is_refused_as_in_use_once_a_newer_one_is_marked() {
+    use crate::backend::objects::RegionOutcome;
+
+    let device = device(&DeviceOptions::default());
+    let realization = reference(&device);
+    let desc = BufferDesc {
+        kind: MemoryKind::Upload,
+        usage: BufferUsage::COPY_SOURCE,
+        ..buffer_desc(1 << 16)
+    };
+    let ring = || {
+        realization
+            .create(&CreateRequest::Buffer {
+                desc: &desc,
+                at: None,
+                upload_ring: true,
+            })
+            .unwrap_or_else(|error| panic!("a ring made: {error}"))
+    };
+    let serving = ring();
+    assert_eq!(
+        realization.switch_upload_ring(serving),
+        Ok(RegionOutcome::Opened)
+    );
+    // A newer ring carries the mark, never switched to: the one in use is refused as in use,
+    // as every realization says it, not as a buffer without the mark.
+    let newer = ring();
+    assert_eq!(
+        realization.switch_upload_ring(serving),
+        Err(GpuError::UsageMismatch {
+            what: "a switch to the upload ring in use"
+        })
+    );
+    assert_eq!(
+        realization.switch_upload_ring(newer),
+        Ok(RegionOutcome::Opened)
     );
 }

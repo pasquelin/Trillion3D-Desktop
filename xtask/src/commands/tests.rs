@@ -12,6 +12,7 @@ use super::*;
 use crate::build_time::series::{SeriesOptions, replay_arguments as series_replay};
 use crate::build_time::{CargoColor, DEFAULT_PROFILE, Measure, Options, Seed, replay_arguments};
 use crate::error::{Error, Result};
+use crate::settings::{MachineWaitArgs, MachineWatchArgs};
 
 /// An error stream of a test: what is written stays readable by the test once the process
 /// handed the stream on.
@@ -42,18 +43,37 @@ fn process(arguments: &[&str]) -> (u8, String, String) {
 
 /// The envelope of a call of `name` with `args` on `tool`, events dropped.
 fn call(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
-    tool.call(name, args, Box::new(io::sink()))
+    tool.call(name, args, false, Box::new(io::sink()))
         .0
         .map_err(|message| Error::Failed { message })
 }
 
 /// The envelope of a dry run of `name` with `args` on `tool`: the plan, nothing run.
 fn dry_run(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
-    tool.registry
-        .call(&mut call_source(), CallRequest::json(name, args).dry_run())
-        .ready()
+    tool.seated(|| {
+        tool.registry
+            .call(&mut call_source(), CallRequest::json(name, args).dry_run())
+            .ready()
+    })
+    .ok_or_else(|| Error::Failed {
+        message: "a dry run answers at once".to_owned(),
+    })
+}
+
+/// The summary of the plan `planned`, a dry run on `tool`: a failure when the dry run did not
+/// pass or holds no summary, never an empty text.
+fn planned_summary(tool: &Tool, planned: &Envelope) -> Result<String> {
+    let answer = json(&planned.to_json(&tool.registry))?;
+    if envelope_status(planned) != exit_status::DONE {
+        return Err(Error::Failed {
+            message: format!("the dry run did not pass: {answer}"),
+        });
+    }
+    answer["result"]["summary"]
+        .as_str()
+        .map(str::to_owned)
         .ok_or_else(|| Error::Failed {
-            message: "a dry run answers at once".to_owned(),
+            message: format!("the dry run holds no summary: {answer}"),
         })
 }
 
@@ -65,7 +85,7 @@ fn json(text: &str) -> Result<Value> {
 /// The settings of the tooling for the values `session` gives, in a repository without a
 /// project file: their declared defaults beneath.
 fn resolved(session: &crate::settings::Session) -> Result<crate::settings::Resolved> {
-    let bare = crate::test_support::TemporaryDirectory::create("commands-settings")?;
+    let bare = crate::test_support::TemporaryDirectory::create("commands-settings");
     crate::settings::resolve(bare.path(), session).map_err(|error| Error::Failed {
         message: format!("{error:?}"),
     })
@@ -78,7 +98,18 @@ fn series_of(args: &build_time::SeriesArgs) -> Result<SeriesOptions> {
 
 /// The tool, or the error of the test.
 fn tool() -> Result<Tool> {
-    Tool::new().map_err(|error| Error::Failed {
+    // No variable of the machine where the test runs is read: a `T3DD_BENCH_*` variable
+    // exported there makes no call or dry run of the tests refuse. Neither the folder of data of
+    // the person nor the repository the tests run in is the storage of the tool: a command that
+    // writes through it is refused, never written there.
+    Tool::with_surroundings(crate::process::Surroundings {
+        is_set: |_| false,
+        cargo: crate::process::cargo_program(),
+        machine_lock: bench_runner::machine_lock(),
+        repository: crate::process::RepositoryRoot::given(None),
+        data_folder: None,
+    })
+    .map_err(|error| Error::Failed {
         message: error.to_string(),
     })
 }
@@ -155,10 +186,10 @@ fn parity_faults(registry: &Registry, catalog: &Value, help_text: &str) -> Vec<S
 fn parity_dev_commands_reach_every_surface_of_the_tool() -> Result<()> {
     let tool = tool()?;
     let (status, catalog, _) = process(&[CATALOG_ENTRY]);
-    assert_eq!(status, 0);
+    assert_eq!(status, exit_status::DONE);
     let catalog = json(&catalog)?;
     let (status, help_text, _) = process(&[HELP_ENTRY]);
-    assert_eq!(status, 0);
+    assert_eq!(status, exit_status::DONE);
     let faults = parity_faults(&tool.registry, &catalog, &help_text);
     assert!(faults.is_empty(), "{faults:#?}");
     for decl in tool.registry.decls() {
@@ -168,7 +199,7 @@ fn parity_dev_commands_reach_every_surface_of_the_tool() -> Result<()> {
             ARGS_OPTION,
             r#"{"no_such_argument": 1}"#,
         ]);
-        assert_eq!(status, EXIT_USAGE, "{}: {out}", decl.name);
+        assert_eq!(status, exit_status::USAGE, "{}: {out}", decl.name);
         let envelope = json(&out)?;
         assert_eq!(
             envelope["error"]["code"],
@@ -216,7 +247,7 @@ fn a_persist_command_runs_as_a_job_to_its_end() -> Result<()> {
     )?;
     assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
     assert!(envelope.job.is_some());
-    assert_eq!(exit_status(&envelope), 0);
+    assert_eq!(envelope_status(&envelope), exit_status::DONE);
     // Refused in the job: its final envelope says why.
     let envelope = call(
         &tool,
@@ -224,7 +255,7 @@ fn a_persist_command_runs_as_a_job_to_its_end() -> Result<()> {
         r#"{"crate": "t3dd_absent"}"#,
     )?;
     assert_eq!(envelope.status, Status::Failed);
-    assert_eq!(exit_status(&envelope), EXIT_USAGE);
+    assert_eq!(envelope_status(&envelope), exit_status::USAGE);
     // The tool answers each call once: no envelope left behind.
     assert!(tool.registry.take_outbound().is_none());
     Ok(())
@@ -234,7 +265,7 @@ fn a_persist_command_runs_as_a_job_to_its_end() -> Result<()> {
 fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
     let tool = tool()?;
     let (status, out, errors) = process(&[CATALOG_ENTRY]);
-    assert_eq!(status, 0, "{errors}");
+    assert_eq!(status, exit_status::DONE, "{errors}");
     let catalog = json(&out)?;
     assert_eq!(catalog["format"], t3dd_command::CATALOG_FORMAT);
     assert_eq!(catalog["api_level"], t3dd_command::API_LEVEL);
@@ -251,6 +282,7 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
     for name in [
         "dev.bare_graph.check",
         "dev.bench.check",
+        "dev.bench.run",
         "dev.build_time.measure",
         "dev.build_time.run_series",
         "dev.check.run",
@@ -275,6 +307,8 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.build_time.trial_done",
         "dev.bench.waiting",
         "dev.bench.project_done",
+        "dev.bench.started",
+        "dev.bench.ended",
         "dev.check.step_done",
         "dev.settings_coverage.step_done",
     ] {
@@ -292,7 +326,7 @@ fn a_call_answers_its_envelope_and_its_status() -> Result<()> {
         ARGS_OPTION,
         r#"{"mode": "warm"}"#,
     ]);
-    assert_eq!(status, EXIT_USAGE);
+    assert_eq!(status, exit_status::USAGE);
     assert_eq!(
         json(&out)?["error"]["code"],
         codes::INVALID_ARGUMENTS.as_str()
@@ -304,7 +338,7 @@ fn a_call_answers_its_envelope_and_its_status() -> Result<()> {
         ARGS_OPTION,
         r#"{"mode": "cold", "modified_crate": "leaf"}"#,
     ]);
-    assert_eq!(status, EXIT_USAGE, "{out}");
+    assert_eq!(status, exit_status::USAGE, "{out}");
     // A path copied from a published command, the label of the home directory left in: 2.
     let (status, out, _) = process(&[
         CALL_ENTRY,
@@ -312,21 +346,21 @@ fn a_call_answers_its_envelope_and_its_status() -> Result<()> {
         ARGS_OPTION,
         r#"{"mode": "cold", "build_dir": "<home>/b"}"#,
     ]);
-    assert_eq!(status, EXIT_USAGE, "{out}");
+    assert_eq!(status, exit_status::USAGE, "{out}");
     assert!(out.contains("<home>"), "{out}");
     // An unknown command: 2.
     let (status, out, _) = process(&[CALL_ENTRY, "dev.nothing.run"]);
-    assert_eq!(status, EXIT_USAGE);
+    assert_eq!(status, exit_status::USAGE);
     assert_eq!(
         json(&out)?["error"]["code"],
         codes::UNKNOWN_COMMAND.as_str()
     );
     // A selection not given: 2.
     let (status, _, _) = process(&[CALL_ENTRY, "dev.target.check"]);
-    assert_eq!(status, EXIT_USAGE);
+    assert_eq!(status, exit_status::USAGE);
     // A command that runs: its envelope, done.
     let (status, out, errors) = process(&[CALL_ENTRY, "dev.math_api.check"]);
-    assert_eq!(status, 0, "{out}{errors}");
+    assert_eq!(status, exit_status::DONE, "{out}{errors}");
     let envelope = json(&out)?;
     assert_eq!(envelope["format"], t3dd_command::RESULT_FORMAT);
     assert_eq!(envelope["status"], "done");
@@ -351,7 +385,7 @@ fn the_text_of_a_field_is_written_alone() -> Result<()> {
         RESULT_TEXT_OPTION,
         "argument",
     ]);
-    assert_eq!(status, 0, "{errors}");
+    assert_eq!(status, exit_status::DONE, "{errors}");
     assert!(
         out.starts_with("--features=") && out.ends_with('\n'),
         "{out}"
@@ -362,7 +396,7 @@ fn the_text_of_a_field_is_written_alone() -> Result<()> {
         RESULT_TEXT_OPTION,
         "nothing",
     ]);
-    assert_eq!(status, EXIT_USAGE, "{errors}");
+    assert_eq!(status, exit_status::USAGE, "{errors}");
     // A field the result does not hold is refused before the command runs: had it run, the
     // step would have been said.
     let (status, out, errors) = process(&[
@@ -373,7 +407,7 @@ fn the_text_of_a_field_is_written_alone() -> Result<()> {
         RESULT_TEXT_OPTION,
         "stepz",
     ]);
-    assert_eq!(status, EXIT_USAGE, "{errors}");
+    assert_eq!(status, exit_status::USAGE, "{errors}");
     assert!(out.is_empty(), "{out}");
     assert!(errors.contains("no text field `stepz`"), "{errors}");
     assert!(!errors.contains("dev.check.step_done"), "{errors}");
@@ -387,7 +421,7 @@ fn the_text_of_a_field_is_written_alone() -> Result<()> {
         RESULT_TEXT_OPTION,
         "argument",
     ]);
-    assert_eq!(status, EXIT_USAGE, "{errors}");
+    assert_eq!(status, exit_status::USAGE, "{errors}");
     assert!(out.is_empty(), "{out}");
     assert!(
         errors.contains("error: dev.features.list: unknown platform `plan9`"),
@@ -395,6 +429,158 @@ fn the_text_of_a_field_is_written_alone() -> Result<()> {
     );
     assert!(errors.contains(t3dd_command::RESULT_FORMAT), "{errors}");
     Ok(())
+}
+
+/// An envelope of the tool as JSON, its invocation left out: the one member that differs
+/// between two calls of two registries.
+fn without_invocation(text: &str) -> Result<Value> {
+    let mut envelope = json(text)?;
+    if let Some(members) = envelope.as_object_mut() {
+        members.remove("invocation");
+    }
+    Ok(envelope)
+}
+
+/// `--dry-run` answers as a dry run in a host: the same envelope as the registry of the tool
+/// answers to a dry-run request, its invocation aside: the plan, never the run. That the run
+/// writes nothing is the dry run of the registry, proved by its own tests: every crate of the
+/// table exists in the repository, so no call here could write one.
+#[test]
+fn the_dry_run_option_answers_as_a_dry_run_request() -> Result<()> {
+    // A `persist` command: run, it would answer `unchanged` (the crate exists), without a plan;
+    // its dry run answers its plan, `done`.
+    let name = "dev.crate_skeleton.create";
+    let args = r#"{"crate": "t3dd_base"}"#;
+    let (status, out, errors) = process(&[CALL_ENTRY, name, ARGS_OPTION, args, DRY_RUN_OPTION]);
+    assert_eq!(status, exit_status::DONE, "{out}{errors}");
+    let tool = tool()?;
+    let planned = dry_run(&tool, name, args)?;
+    assert!(planned.dry_run);
+    assert_eq!(
+        without_invocation(&out)?,
+        without_invocation(&planned.to_json(&tool.registry))?
+    );
+    let answer = json(&out)?;
+    assert_eq!(answer["dry_run"], true, "{answer}");
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert!(
+        answer["result"]["summary"]
+            .as_str()
+            .is_some_and(|summary| summary.contains("t3dd_base")),
+        "{answer}"
+    );
+    Ok(())
+}
+
+/// A dry run answers a plan, never the result of the command: asked with the text of a field,
+/// it is refused, before any call.
+#[test]
+fn dry_run_and_result_text_together_are_refused() {
+    let (status, out, errors) = process(&[
+        CALL_ENTRY,
+        "dev.features.list",
+        ARGS_OPTION,
+        r#"{"platform": "linux"}"#,
+        DRY_RUN_OPTION,
+        RESULT_TEXT_OPTION,
+        "argument",
+    ]);
+    assert_eq!(status, exit_status::USAGE, "{errors}");
+    assert!(out.is_empty(), "{out}");
+    assert!(errors.starts_with("error: "), "{errors}");
+    assert!(errors.contains("a dry run answers a plan"), "{errors}");
+}
+
+/// `--dry-run` is a flag given once at most.
+#[test]
+fn dry_run_given_twice_is_refused() {
+    let (status, out, errors) = process(&[
+        CALL_ENTRY,
+        "dev.math_api.check",
+        DRY_RUN_OPTION,
+        DRY_RUN_OPTION,
+    ]);
+    assert_eq!(status, exit_status::USAGE, "{errors}");
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        errors.contains(&format!("`{DRY_RUN_OPTION}` is given twice")),
+        "{errors}"
+    );
+}
+
+/// Each topic of the tool that counts its progress carries its rank, counted from 1, with its
+/// number, under a pair of `PROGRESS_PAIRS`: the federation reads its ratio from them. A pair
+/// is a field and the field of the same name in the plural; one the table does not hold fails,
+/// and so does a pair of the table no topic carries. A topic that says a piece of work ended
+/// (its name ends with `_done`) counts: it carries a pair of the table, unless it is written
+/// among the exceptions below.
+#[test]
+fn every_counted_event_of_the_tool_names_a_progress_pair() {
+    use t3dd_command::grammar::PROGRESS_PAIRS;
+    // Fixed (structure): the end of the name of a topic that says a piece of work ended.
+    const DONE_ENDING: &str = "_done";
+    // The topics ending so that do not count, each with its reason: none today.
+    const UNCOUNTED: &[&str] = &[];
+    let mut carried = Vec::new();
+    for topic in events::topics::SET.topics {
+        let names: Vec<&str> = topic
+            .payload
+            .fields
+            .iter()
+            .map(|field| field.name)
+            .collect();
+        let pairs_carried = carried.len();
+        for rank in &names {
+            let number = format!("{rank}s");
+            if !names.contains(&number.as_str()) {
+                continue;
+            }
+            let pair = PROGRESS_PAIRS
+                .iter()
+                .find(|(known, count)| known == rank && *count == number);
+            assert!(
+                pair.is_some(),
+                "{}: `{rank}` counts under a pair the federation does not read",
+                topic.name
+            );
+            carried.extend(pair);
+        }
+        if topic.name.ends_with(DONE_ENDING) && !UNCOUNTED.contains(&topic.name) {
+            assert!(
+                carried.len() > pairs_carried,
+                "{}: says a piece of work ended and carries no pair of the federation",
+                topic.name
+            );
+        }
+    }
+    for pair in PROGRESS_PAIRS {
+        assert!(
+            carried.contains(&pair),
+            "{pair:?}: no topic of the tool carries it"
+        );
+    }
+}
+
+/// The check before the call takes the fields the envelope reads as text, and those only: a
+/// text, optional or not; never a name, an identifier or a number, which the call would then
+/// fail to read after running for nothing.
+#[test]
+fn only_a_field_the_envelope_reads_as_text_is_taken_before_the_call() {
+    let described = serde_json::json!({"result_schema": {"properties": {
+        "said": {"type": "string", "x-t3dd-kind": "text"},
+        "maybe": {"anyOf": [{"type": "string", "x-t3dd-kind": "text"}, {"type": "null"}]},
+        "who": {"type": "string", "x-t3dd-kind": "name"},
+        "id": {"type": "string", "pattern": "^[0-9a-f]{16}-[0-9a-f]{16}$"},
+        "count": {"type": "integer"},
+    }}});
+    for field in ["said", "maybe"] {
+        assert!(holds_text_field(Some(&described), field), "{field}");
+    }
+    for field in ["who", "id", "count", "absent"] {
+        assert!(!holds_text_field(Some(&described), field), "{field}");
+    }
+    // A command the registry does not know is left to the call.
+    assert!(holds_text_field(None, "who"));
 }
 
 /// A command that fails says why on the error stream too, its envelope on the output.
@@ -406,7 +592,7 @@ fn a_failed_command_says_why_on_the_error_stream() -> Result<()> {
         ARGS_OPTION,
         r#"{"platform": "plan9"}"#,
     ]);
-    assert_eq!(status, EXIT_USAGE);
+    assert_eq!(status, exit_status::USAGE);
     assert_eq!(json(&out)?["status"], "failed");
     assert!(
         errors.starts_with("error: dev.features.list: unknown platform"),
@@ -465,7 +651,7 @@ fn the_conformity_check_answers_its_report() -> Result<()> {
     let passed = answer["result"]["passed"].as_bool();
     assert!(passed.is_some(), "{answer}");
     assert_eq!(
-        exit_status(&envelope) == 0,
+        envelope_status(&envelope) == exit_status::DONE,
         passed == Some(true),
         "{envelope:?}"
     );
@@ -479,7 +665,7 @@ fn the_conformity_check_answers_its_report() -> Result<()> {
         "dev.conformity.check",
         r#"{"sections": ["licences"]}"#,
     )?;
-    assert_eq!(exit_status(&refused), EXIT_USAGE);
+    assert_eq!(envelope_status(&refused), exit_status::USAGE);
     Ok(())
 }
 
@@ -496,7 +682,7 @@ fn the_hardcoded_check_answers_its_report() -> Result<()> {
         r#"{"paths": ["xtask/tests/hardcoded/admitted.rs"]}"#,
     )?;
     let answer = json(&admitted.to_json(&tool.registry))?;
-    assert_eq!(exit_status(&admitted), 0, "{answer}");
+    assert_eq!(envelope_status(&admitted), exit_status::DONE, "{answer}");
     assert_eq!(answer["result"]["passed"], true);
     assert_eq!(answer["result"]["files"], 1);
     let refused = call(
@@ -505,7 +691,7 @@ fn the_hardcoded_check_answers_its_report() -> Result<()> {
         r#"{"paths": ["xtask/tests/hardcoded/refused.rs"]}"#,
     )?;
     let answer = json(&refused.to_json(&tool.registry))?;
-    assert_eq!(exit_status(&refused), EXIT_FAILURE, "{answer}");
+    assert_eq!(envelope_status(&refused), exit_status::FAILED, "{answer}");
     assert_eq!(
         answer["error"]["code"],
         crate::commands::hardcoded::commands::LITERALS_REFUSED.as_str()
@@ -534,10 +720,19 @@ fn the_hardcoded_check_answers_its_report() -> Result<()> {
         r#"{"allowed_literals": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]}"#,
     ] {
         let refused = call(&tool, "dev.hardcoded.check", args)?;
-        assert_eq!(exit_status(&refused), EXIT_USAGE, "{args}");
+        assert_eq!(envelope_status(&refused), exit_status::USAGE, "{args}");
         let planned = dry_run(&tool, "dev.hardcoded.check", args)?;
-        assert_eq!(exit_status(&planned), EXIT_USAGE, "{args}");
+        assert_eq!(envelope_status(&planned), exit_status::USAGE, "{args}");
     }
+    // The dry run names the folders left out only when there are some.
+    let summary = |args: &str| -> Result<String> {
+        let planned = dry_run(&tool, "dev.hardcoded.check", args)?;
+        planned_summary(&tool, &planned)
+    };
+    let none = summary(r#"{"paths": ["bench/*/src"], "excluded_paths": []}"#)?;
+    assert!(!none.contains("but under"), "{none}");
+    let some = summary(r#"{"paths": ["bench/*/src"], "excluded_paths": ["bench/prep-ecs"]}"#)?;
+    assert!(some.contains(", but under bench/prep-ecs,"), "{some}");
     Ok(())
 }
 
@@ -553,7 +748,7 @@ fn the_bare_graph_refuses_what_it_holds() -> Result<()> {
         r#"{"package": "t3dd_settings", "refused": ["toml_edit", "toml_parser"]}"#,
     )?;
     let answer = json(&clean.to_json(&tool.registry))?;
-    assert_eq!(exit_status(&clean), 0, "{answer}");
+    assert_eq!(envelope_status(&clean), exit_status::DONE, "{answer}");
     assert!(
         answer["result"]["packages"]
             .as_u64()
@@ -565,22 +760,22 @@ fn the_bare_graph_refuses_what_it_holds() -> Result<()> {
         r#"{"package": "t3dd_settings", "refused": ["t3dd_base"]}"#,
     )?;
     let answer = json(&held.to_json(&tool.registry))?;
-    assert_eq!(exit_status(&held), EXIT_FAILURE, "{answer}");
+    assert_eq!(envelope_status(&held), exit_status::FAILED, "{answer}");
     assert_eq!(answer["result"]["found"][0], "t3dd_base");
     let unnamed = call(&tool, "dev.bare_graph.check", r#"{"refused": ["x"]}"#)?;
-    assert_eq!(exit_status(&unnamed), EXIT_USAGE);
+    assert_eq!(envelope_status(&unnamed), exit_status::USAGE);
     let empty = call(
         &tool,
         "dev.bare_graph.check",
         r#"{"package": "t3dd_settings", "refused": [""]}"#,
     )?;
-    assert_eq!(exit_status(&empty), EXIT_USAGE);
+    assert_eq!(envelope_status(&empty), exit_status::USAGE);
     // The dry run refuses what the call refuses, and plans the rest.
     for (args, status) in [
-        (r#"{"refused": ["x"]}"#, EXIT_USAGE),
+        (r#"{"refused": ["x"]}"#, exit_status::USAGE),
         (
             r#"{"package": "t3dd_settings", "refused": [""]}"#,
-            EXIT_USAGE,
+            exit_status::USAGE,
         ),
         (
             r#"{"package": "t3dd_settings", "refused": ["toml_edit"]}"#,
@@ -588,7 +783,7 @@ fn the_bare_graph_refuses_what_it_holds() -> Result<()> {
         ),
     ] {
         let planned = dry_run(&tool, "dev.bare_graph.check", args)?;
-        assert_eq!(exit_status(&planned), status, "{args}");
+        assert_eq!(envelope_status(&planned), status, "{args}");
     }
     Ok(())
 }
@@ -603,7 +798,7 @@ fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
             "dev.check.run",
             &format!(r#"{{"steps": ["{word}"]}}"#),
         )?;
-        assert_eq!(exit_status(&planned), EXIT_USAGE, "{word}");
+        assert_eq!(envelope_status(&planned), exit_status::USAGE, "{word}");
     }
     // The shell is read as the call reads it, the `PATH` left aside: an empty value, or the
     // launcher of the Linux subsystem of Windows named, is refused.
@@ -613,16 +808,13 @@ fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
             "dev.check.run",
             &format!(r#"{{"shell": "{shell}"}}"#),
         )?;
-        assert_eq!(exit_status(&planned), EXIT_USAGE, "{shell}");
+        assert_eq!(envelope_status(&planned), exit_status::USAGE, "{shell}");
     }
     // Without a step named, the plan reads the default steps of the script, as the call does
     // (`planned_steps`), and names them.
     let planned = dry_run(&tool, "dev.check.run", "{}")?;
-    assert_eq!(exit_status(&planned), 0);
-    let summary = json(&planned.to_json(&tool.registry))?["result"]["summary"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_default();
+    assert_eq!(envelope_status(&planned), exit_status::DONE);
+    let summary = planned_summary(&tool, &planned)?;
     assert!(
         summary.contains("fmt") && summary.contains("command-parity"),
         "{summary}"
@@ -646,9 +838,20 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
         ("dev.conformity.check", r#"{"sections": ["licences"]}"#),
         // A project is named from the folder the tool runs in: `xtask/` for the tests.
         ("dev.bench.check", r#"{"projects": ["../bench/nope"]}"#),
+        // A library the benches share, a folder of no bench, a load limit that is no number.
+        ("dev.bench.run", r#"{"bench": "shared"}"#),
+        ("dev.bench.run", r#"{"bench": "temps-de-build"}"#),
+        (
+            "dev.bench.run",
+            r#"{"bench": "prep-pistes", "load_limit_percent": "lots"}"#,
+        ),
     ] {
         let planned = dry_run(&tool, name, args)?;
-        assert_eq!(exit_status(&planned), EXIT_USAGE, "{name} {args}");
+        assert_eq!(
+            envelope_status(&planned),
+            exit_status::USAGE,
+            "{name} {args}"
+        );
         assert_eq!(
             planned.error_code(),
             Some(codes::INVALID_ARGUMENTS),
@@ -667,9 +870,17 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
             "dev.bench.check",
             r#"{"projects": ["../bench/prep-maths"]}"#,
         ),
+        (
+            "dev.bench.run",
+            r#"{"bench": "prep-pistes", "trial": true}"#,
+        ),
     ] {
         let planned = dry_run(&tool, name, args)?;
-        assert_eq!(exit_status(&planned), 0, "{name} {args}");
+        assert_eq!(
+            envelope_status(&planned),
+            exit_status::DONE,
+            "{name} {args}"
+        );
     }
     Ok(())
 }
@@ -688,7 +899,7 @@ fn values_given_one_by_one_are_formed_by_the_tool() -> Result<()> {
         RESULT_TEXT_OPTION,
         "argument",
     ]);
-    assert_eq!(status, 0, "{errors}");
+    assert_eq!(status, exit_status::DONE, "{errors}");
     assert!(out.starts_with("--features="), "{out}");
     let tool = tool()?;
     let values = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -739,7 +950,7 @@ fn values_given_one_by_one_are_formed_by_the_tool() -> Result<()> {
         "no_such_argument",
         "1",
     ]);
-    assert_eq!(status, EXIT_USAGE);
+    assert_eq!(status, exit_status::USAGE);
     assert_eq!(
         json(&out)?["error"]["code"],
         codes::INVALID_ARGUMENTS.as_str()
@@ -758,7 +969,7 @@ fn values_given_one_by_one_are_formed_by_the_tool() -> Result<()> {
         &[CALL_ENTRY, "dev.features.list", ARG_OPTION, "platform"],
     ] {
         let (status, _, errors) = process(line);
-        assert_eq!(status, EXIT_USAGE, "{line:?}");
+        assert_eq!(status, exit_status::USAGE, "{line:?}");
         assert!(errors.starts_with("error: "), "{errors}");
     }
     Ok(())
@@ -774,7 +985,7 @@ fn a_word_that_is_not_a_step_is_refused() -> Result<()> {
             ARGS_OPTION,
             &format!(r#"{{"steps": ["{word}"]}}"#),
         ]);
-        assert_eq!(status, EXIT_USAGE, "{word}: {errors}");
+        assert_eq!(status, exit_status::USAGE, "{word}: {errors}");
         assert_eq!(
             json(&out)?["error"]["code"],
             codes::INVALID_ARGUMENTS.as_str()
@@ -788,7 +999,7 @@ fn a_word_that_is_not_a_step_is_refused() -> Result<()> {
 /// never the code that says its work failed.
 #[test]
 fn what_fails_before_the_work_is_internal() -> Result<()> {
-    let outside = crate::test_support::TemporaryDirectory::create("no-repository")?;
+    let outside = crate::test_support::TemporaryDirectory::create("no-repository");
     match repository_root(outside.path()) {
         Err(error) => assert_eq!(error.code(), codes::INTERNAL),
         Ok(root) => panic!("a temporary folder in a repository: {}", root.display()),
@@ -810,13 +1021,13 @@ fn the_entry_points_refuse_what_they_do_not_understand() {
         &["call", "dev.math_api.check", "--json"],
     ] {
         let (status, out, errors) = process(line);
-        assert_eq!(status, EXIT_USAGE, "{line:?}");
+        assert_eq!(status, exit_status::USAGE, "{line:?}");
         assert!(out.is_empty(), "{line:?}: {out}");
         assert!(errors.starts_with("error: "), "{line:?}: {errors}");
     }
     for help_word in ["help", "--help", "-h"] {
         let (status, out, _) = process(&[help_word]);
-        assert_eq!(status, 0);
+        assert_eq!(status, exit_status::DONE);
         assert!(out.contains("dev.crate_graph.check"), "{out}");
         assert!(out.contains("Exit status"), "{out}");
     }
@@ -849,7 +1060,7 @@ fn an_error_of_the_tool_is_answered_with_its_status_and_its_reason() {
             reason: "machine_locked"
         }
     );
-    assert_eq!(locked.exit_status(), EXIT_REFUSED);
+    assert_eq!(locked.exit_status(), exit_status::REFUSED);
     assert_eq!(
         code(&Error::Failed {
             message: "no".to_owned()
@@ -877,6 +1088,11 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         cargo_arguments: vec!["--package".to_owned(), "leaf".to_owned()],
         failed_log_lines: crate::settings::BuildTimeSettings::default().shown_log_lines(),
         log_read_chunk_bytes: crate::settings::BuildTimeSettings::default().log_chunk()?,
+        stop_reads: crate::settings::BuildTimeSettings::default().stop_tries()?,
+        stop_read_pause: crate::settings::BuildTimeSettings::default().stop_read_pause(),
+        stop_rounds: crate::settings::BuildTimeSettings::default().stop_round_count()?,
+        #[cfg(unix)]
+        frozen_poll: crate::settings::BuildTimeSettings::default().frozen_poll()?,
     };
     let arguments = replay_arguments(&options, Some("leaf"), "target/b", None);
     assert_eq!(arguments["mode"], "incremental");
@@ -954,7 +1170,11 @@ fn a_build_given_arguments_names_its_crate_even_in_a_dry_run() -> Result<()> {
         ),
     ] {
         let planned = dry_run(&tool, name, args)?;
-        assert_eq!(exit_status(&planned), EXIT_USAGE, "{name} {args}");
+        assert_eq!(
+            envelope_status(&planned),
+            exit_status::USAGE,
+            "{name} {args}"
+        );
     }
     for args in [
         r#"{"mode": "incremental", "modified_crate": "p0-profilage", "cargo_args": ["--package", "p0-profilage"]}"#,
@@ -1002,6 +1222,22 @@ fn the_label_of_the_home_directory_is_refused_in_every_argument() {
     }
 }
 
+/// The arguments of a cold measure.
+fn cold() -> build_time::MeasureArgs {
+    build_time::MeasureArgs {
+        mode: Some(build_time::MeasureMode::Cold),
+        ..build_time::MeasureArgs::default()
+    }
+}
+
+/// The arguments of the wait for a quiet machine that give the load limit `text`.
+fn load_limit(text: &str) -> MachineWaitArgs {
+    MachineWaitArgs {
+        load_limit_percent: Some(text.to_owned()),
+        ..MachineWaitArgs::default()
+    }
+}
+
 /// The replay of a series spells out its name, its folder, whether it is a trial, and every
 /// setting of the machine side it read: the load limit as the rule `auto` when it took its
 /// default, derived on the machine that runs it (docs/design/workspace.md §15.12, §15.19).
@@ -1009,10 +1245,16 @@ fn the_label_of_the_home_directory_is_refused_in_every_argument() {
 fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
     let args = build_time::SeriesArgs {
         name: "moteur-cold".to_owned(),
-        mode: Some(build_time::MeasureMode::Cold),
+        measure: cold(),
         trial: true,
-        poll_seconds: Some(3),
-        allow_compilers: Some(true),
+        wait: MachineWaitArgs {
+            poll_seconds: Some(3),
+            ..MachineWaitArgs::default()
+        },
+        watch: MachineWatchArgs {
+            allow_compilers: Some(true),
+            ..MachineWatchArgs::default()
+        },
         ..build_time::SeriesArgs::default()
     };
     let asked: SeriesOptions = series_of(&args)?;
@@ -1031,7 +1273,7 @@ fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
     for refused in [
         build_time::SeriesArgs {
             name: "a/b".to_owned(),
-            mode: Some(build_time::MeasureMode::Cold),
+            measure: cold(),
             ..build_time::SeriesArgs::default()
         },
         build_time::SeriesArgs {
@@ -1063,6 +1305,154 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
     Ok(())
 }
 
+/// The surroundings of a test, its Cargo `cargo` in `tools` ([`crate::test_support::surroundings`]).
+fn test_surroundings(
+    tools: &crate::test_support::TemporaryDirectory,
+    is_set: bench_runner::VariableTest,
+) -> crate::process::Surroundings {
+    crate::test_support::surroundings(tools, &tools.path().join("cargo"), is_set)
+}
+
+/// A variable of the machine side set in the environment the tool gives is refused, by the
+/// argument that replaces it, by the call and by its dry run, before anything runs (the lock of
+/// the machine is not even looked at): for a bench run, every variable; for a series, those it
+/// reads.
+#[test]
+fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -> Result<()> {
+    let tools = crate::test_support::TemporaryDirectory::create("commands-variables");
+    let mut tool = tool()?;
+    tool.surroundings = test_surroundings(&tools, |name| name == bench_runner::COOLDOWN.variable);
+    // Refused as arguments not understood, the argument `key` named.
+    let refused_for = |envelope: &Envelope, key: &str| {
+        assert_eq!(
+            envelope.error_code(),
+            Some(codes::INVALID_ARGUMENTS),
+            "{envelope:?}"
+        );
+        assert!(
+            format!("{envelope:?}").contains(&format!("give the argument {key}")),
+            "{envelope:?}"
+        );
+    };
+    let run = r#"{"bench": "prep-pistes", "trial": true}"#;
+    refused_for(&*call(&tool, "dev.bench.run", run)?, "cooldown_seconds");
+    refused_for(&*dry_run(&tool, "dev.bench.run", run)?, "cooldown_seconds");
+    assert!(
+        !tool.surroundings.machine_lock.exists(),
+        "nothing ran, not even the look at the lock"
+    );
+    // The pause after the builds, which a series does not make, is left alone there; the
+    // interval between two looks at the load is refused.
+    let series = r#"{"name": "s", "mode": "cold", "trial": true}"#;
+    assert_eq!(
+        envelope_status(&*dry_run(&tool, "dev.build_time.run_series", series)?),
+        exit_status::DONE
+    );
+    tool.surroundings.is_set = |name| name == bench_runner::POLL.variable;
+    refused_for(
+        &*call(&tool, "dev.build_time.run_series", series)?,
+        "poll_seconds",
+    );
+    refused_for(
+        &*dry_run(&tool, "dev.build_time.run_series", series)?,
+        "poll_seconds",
+    );
+    assert!(!tool.surroundings.machine_lock.exists(), "nothing ran");
+    Ok(())
+}
+
+/// With no variable of the machine side set, a bench run reaches the Cargo of the surroundings,
+/// the test's, with the variables of the bench's own the call gives; its start and its end are
+/// events, the end with the status of the bench; its result names the file the last line of the
+/// bench names.
+#[cfg(unix)]
+#[test]
+fn a_bench_run_reaches_the_cargo_of_its_surroundings() -> Result<()> {
+    let tools = crate::test_support::TemporaryDirectory::create("commands-surroundings");
+    let record = tools.path().join("received.txt");
+    crate::test_support::executable_script(
+        &tools,
+        "cargo",
+        &format!(
+            "printf '%s\\n' \"$*\" \"$T3DD_GPU_PLAN_HEAD\" > '{}'\necho 'prep-pistes: {}bench/resultats/brut/x.json' >&2\n",
+            record.display(),
+            bench_runner::RESULT_HEAD
+        ),
+    )?;
+    let mut tool = tool()?;
+    tool.surroundings = test_surroundings(&tools, |_| false);
+    let events = Captured::default();
+    let (ran, _) = tool.call(
+        "dev.bench.run",
+        r#"{"bench": "prep-pistes", "trial": true, "variables": ["T3DD_GPU_PLAN_HEAD=abc"]}"#,
+        false,
+        Box::new(events.clone()),
+    );
+    let ran = ran.map_err(|message| Error::Failed { message })?;
+    assert_eq!(envelope_status(&ran), exit_status::DONE, "{ran:?}");
+    let received = std::fs::read_to_string(&record).unwrap_or_default();
+    assert!(received.contains("bench/prep-pistes"), "{received}");
+    assert!(received.lines().any(|line| line == "abc"), "{received}");
+    let said = String::from_utf8_lossy(&events.0.borrow()).into_owned();
+    assert!(said.contains("dev.bench.started trial=1"), "{said}");
+    assert!(said.contains("dev.bench.ended status=0"), "{said}");
+    let answer = json(&ran.to_json(&tool.registry))?;
+    assert_eq!(
+        answer["result"]["result"], "bench/resultats/brut/x.json",
+        "{answer}"
+    );
+    // A variable of the machine side among those of the bench is refused, by the argument of
+    // its setting, and nothing runs.
+    std::fs::remove_file(&record).map_err(Error::io("remove", &record))?;
+    let refused = call(
+        &tool,
+        "dev.bench.run",
+        r#"{"bench": "prep-pistes", "variables": ["T3DD_BENCH_POLL_SECONDS=1"]}"#,
+    )?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    assert!(
+        format!("{refused:?}").contains("poll_seconds"),
+        "{refused:?}"
+    );
+    assert!(!record.exists(), "nothing ran");
+    Ok(())
+}
+
+/// The arguments of a bench run are every setting of the machine side, by its key, each of them
+/// a value of the session: the call goes over the project file.
+#[test]
+fn the_arguments_of_a_bench_run_are_every_setting_of_the_machine_side() -> Result<()> {
+    let tool = tool()?;
+    let decl = tool
+        .registry
+        .find("dev.bench.run")
+        .and_then(|id| tool.registry.decl(id))
+        .ok_or_else(|| Error::Failed {
+            message: "dev.bench.run is declared".to_owned(),
+        })?;
+    let fields: Vec<&str> = decl.args.fields.iter().map(|field| field.name).collect();
+    for setting in bench_runner::SETTINGS {
+        assert!(fields.contains(&setting.key), "{}", setting.key);
+    }
+    let planned = dry_run(
+        &tool,
+        "dev.bench.run",
+        r#"{"bench": "prep-pistes", "cooldown_seconds": 7, "clock_step_changes": 1234}"#,
+    )?;
+    let summary = planned_summary(&tool, &planned)?;
+    for given in [
+        "T3DD_BENCH_COOLDOWN_SECONDS=7 ",
+        "T3DD_BENCH_CLOCK_STEP_CHANGES=1234 ",
+    ] {
+        assert!(summary.contains(given), "{given}: {summary}");
+    }
+    Ok(())
+}
+
 /// The settings of the machine side of a series are the session of the settings `dev.bench.*`:
 /// absent from the call, each takes the value of the project, or its declared default, which is
 /// the default of the machine side (`bench_runner`), written once there. A series given no
@@ -1071,7 +1461,7 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
 fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     let args = build_time::SeriesArgs {
         name: "s".to_owned(),
-        mode: Some(build_time::MeasureMode::Cold),
+        measure: cold(),
         ..build_time::SeriesArgs::default()
     };
     let asked = series_of(&args)?;
@@ -1091,7 +1481,7 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     );
     // A number given, then `auto` given: the number, then the rule.
     let given = series_of(&build_time::SeriesArgs {
-        load_limit_percent: Some("250".to_owned()),
+        wait: load_limit("250"),
         ..args.clone()
     })?;
     assert_eq!(
@@ -1099,7 +1489,7 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
         Some("250")
     );
     let rule = series_of(&build_time::SeriesArgs {
-        load_limit_percent: Some(bench_runner::DERIVED.to_owned()),
+        wait: load_limit(bench_runner::DERIVED),
         ..args.clone()
     })?;
     assert_eq!(
@@ -1109,7 +1499,7 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     // Neither a number nor `auto`, or a value out of the bounds of its setting: refused.
     assert!(matches!(
         build_time::SeriesArgs {
-            load_limit_percent: Some("lots".to_owned()),
+            wait: load_limit("lots"),
             ..args.clone()
         }
         .session(),
@@ -1117,21 +1507,23 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     ));
     assert!(
         series_of(&build_time::SeriesArgs {
-            thermal_pressure_limit: Some(9),
+            watch: MachineWatchArgs {
+                thermal_pressure_limit: Some(9),
+                ..MachineWatchArgs::default()
+            },
             ..args.clone()
         })
         .is_err()
     );
     // In the schema of the arguments, each may be absent: the project or the default gives it.
     let tool = tool()?;
-    let described: Value = serde_json::from_slice(
-        tool.registry
-            .describe("dev.build_time.run_series")
-            .map_err(|error| Error::Failed {
-                message: format!("{error:?}"),
-            })?,
-    )
-    .map_err(|error| Error::Failed {
+    let described = tool
+        .registry
+        .describe("dev.build_time.run_series")
+        .map_err(|error| Error::Failed {
+            message: format!("{error:?}"),
+        })?;
+    let described = read_description(described).map_err(|error| Error::Failed {
         message: error.to_string(),
     })?;
     for setting in crate::build_time::series::series_machine_settings() {

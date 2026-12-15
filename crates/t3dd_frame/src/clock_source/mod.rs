@@ -20,6 +20,7 @@ use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler,
 };
 
+use crate::commands::{SourceStanding, SourceTally};
 use crate::conductor::WakeHandle;
 use crate::track::FrameError;
 
@@ -63,18 +64,15 @@ pub enum ClockSourceKind {
     Audio,
 }
 
-/// What a source reads to know it must stop: the request of the scheduler to its thread.
-pub struct StopToken<'a> {
-    context: &'a DedicatedContext,
-}
-
-impl StopToken<'_> {
-    /// Whether the source must return: its feed was dropped, or the engine stops.
-    #[inline]
-    pub fn should_stop(&self) -> bool {
-        self.context.should_stop()
-    }
-}
+// Every kind at its rank, the word the board of the state keeps it as.
+t3dd_base::define_choice_table!(pub(crate) ClockSourceKind {
+    Test,
+    Genlock,
+    Timecode,
+    Ptp,
+    XrRuntime,
+    Audio
+} read);
 
 /// A source of beats outside the engine, filled by a module. It runs on a peripheral thread
 /// of the scheduler (`DedicatedRole::Peripheral { clock: true }`), never on the conductor.
@@ -86,29 +84,26 @@ pub trait ExternalClockSource: Send {
     /// The format of its time codes, read once when it is registered; a change of format is
     /// a loss, then a new registration.
     fn timecode_format(&self) -> Option<TimecodeFormat>;
-    /// Pushes each beat into `out`, then wakes the conductor by `wake`, until `stop` says so.
-    /// A beat the ring has no room for is the source's to drop.
-    fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &StopToken<'_>);
+    /// Pushes each beat into `out`, then wakes the conductor by `wake`, until
+    /// `stop.should_stop()` says so. `stop` is the context of the peripheral thread the source
+    /// runs on, the one stop token of the engine: it is raised when the feed is dropped or the
+    /// engine stops. A beat the ring has no room for is the source's to drop.
+    fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &DedicatedContext);
 }
 
 /// What the conductor knows of the source that drives it: whether it is lost, and its
 /// counts, as `frame.status` reads them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ClockSourceState {
-    /// What the source is.
-    pub kind: ClockSourceKind,
-    /// The rate of its beats.
-    pub cadence: Rate,
+    /// What the source is, the rate of its beats, and whether it is lost: what the record of
+    /// the board keeps.
+    pub standing: SourceStanding,
     /// The format of its time codes.
     pub timecode_format: Option<TimecodeFormat>,
-    /// Whether it is lost: the tracks it drove run in real time.
-    pub lost: bool,
     /// The beats received.
     pub beats: u64,
-    /// The times it was lost (`frame.clock_source_lost`).
-    pub losses: u64,
-    /// The times it came back (`frame.clock_source_restored`).
-    pub restorations: u64,
+    /// The times it was lost and came back.
+    pub tally: SourceTally,
     /// The last beat received.
     pub last: Option<ExternalTick>,
 }
@@ -141,7 +136,7 @@ impl ExternalClockFeed {
     /// `frame.clock.external_timeout_periods`, checked against the bounds of the setting when
     /// the conductor was made): beats wait there for the conductor, which reads them at each
     /// cycle. The delay of loss starts at `now`, the instant of the pose in the conductor's
-    /// own time (amendment 9, point 9): never its last cycle.
+    /// own time (amendment 9, point 9): its clock now, never before its last cycle.
     pub(crate) fn start(
         scheduler: &Scheduler,
         mut source: Box<dyn ExternalClockSource>,
@@ -151,13 +146,14 @@ impl ExternalClockFeed {
     ) -> Result<Self, FrameError> {
         let cadence = source.cadence();
         let state = ClockSourceState {
-            kind: source.kind(),
-            cadence,
+            standing: SourceStanding {
+                kind: source.kind(),
+                cadence,
+                lost: false,
+            },
             timecode_format: source.timecode_format(),
-            lost: false,
             beats: 0,
-            losses: 0,
-            restorations: 0,
+            tally: SourceTally::default(),
             last: None,
         };
         let timeout_ns = u64::try_from(cadence.instant_ns(u64::from(periods))).unwrap_or(u64::MAX);
@@ -171,6 +167,7 @@ impl ExternalClockFeed {
             name: "t3dd-frame-clock-source",
             role: DedicatedRole::Peripheral { clock: true },
             class: None,
+            waited: false,
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };
@@ -178,8 +175,7 @@ impl ExternalClockFeed {
             .spawn_dedicated(
                 spec,
                 Box::new(move |context: &DedicatedContext| {
-                    let stop = StopToken { context };
-                    source.run(&mut producer, &wake, &stop);
+                    source.run(&mut producer, &wake, context);
                 }),
             )
             .map_err(|error| super::conductor::errors::scheduler(&error))?;
@@ -204,9 +200,9 @@ impl ExternalClockFeed {
         self.state.beats = self.state.beats.saturating_add(1);
         self.state.last = Some(tick);
         self.last_beat = self.last_beat.max(tick.at);
-        let change = if self.state.lost {
-            self.state.lost = false;
-            self.state.restorations = self.state.restorations.saturating_add(1);
+        let change = if self.state.standing.lost {
+            self.state.standing.lost = false;
+            self.state.tally.restorations = self.state.tally.restorations.saturating_add(1);
             SourceChange::Restored
         } else {
             SourceChange::None
@@ -224,11 +220,11 @@ impl ExternalClockFeed {
     /// cycle it happens.
     #[inline]
     pub(crate) fn check_loss(&mut self, now: Nanos) -> SourceChange {
-        if self.state.lost || now.saturating_since(self.last_beat).0 <= self.timeout_ns {
+        if self.state.standing.lost || now.saturating_since(self.last_beat).0 <= self.timeout_ns {
             return SourceChange::None;
         }
-        self.state.lost = true;
-        self.state.losses = self.state.losses.saturating_add(1);
+        self.state.standing.lost = true;
+        self.state.tally.losses = self.state.tally.losses.saturating_add(1);
         SourceChange::Lost
     }
 
@@ -236,7 +232,7 @@ impl ExternalClockFeed {
     /// sleep while it is not lost.
     #[inline]
     pub(crate) fn loss_deadline(&self) -> Option<Nanos> {
-        (!self.state.lost).then(|| {
+        (!self.state.standing.lost).then(|| {
             Nanos(
                 self.last_beat
                     .0

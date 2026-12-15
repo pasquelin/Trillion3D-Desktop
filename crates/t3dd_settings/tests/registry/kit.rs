@@ -16,7 +16,7 @@ use t3dd_settings::{
 
 use crate::sets::base;
 use crate::{builder, file, freeze, key, run, set, value, write};
-use t3dd_settings::test_support::name_key;
+use t3dd_base::test_support::name_key;
 
 /// The set of keys of the kit's levels.
 pub const KIT_CHANNELS: &str = "kit_channels";
@@ -117,11 +117,13 @@ pub static KIT_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(KitSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 impl Reflected for KitSettings {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
         "kit.settings",
         1,
         KIT_FIELDS,
@@ -322,7 +324,7 @@ fn a_setting_per_key_resolves_key_by_key() {
     assert!(write(&mut registry, "kit.level.render", SettingValue::Unsigned(6)).is_err());
     assert!(write(&mut registry, "kit.level.render", SettingValue::Float(1.0)).is_err());
     // A world reads every key of its copy.
-    let mut world = registry.track_born(TrackId::from_raw(0), None, None);
+    let mut world = registry.track_born(TrackId::MAIN, None, None);
     let Some(copy) = world.get(&KIT_SET) else {
         panic!("a copy of the kit");
     };
@@ -337,7 +339,7 @@ fn a_setting_per_key_resolves_key_by_key() {
     let Some(mut version) = version else {
         panic!("a change is published");
     };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::MAIN)) else {
         panic!("the world has a buffer");
     };
     world.apply_delta(&mut delta);
@@ -450,6 +452,7 @@ static LOOP_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(LoopSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(LoopSettings, LOOP_SET, "loop.settings", LOOP_FIELDS, [
@@ -499,7 +502,7 @@ fn a_setting_near_by_two_names_is_proposed_once() {
 #[test]
 fn an_optional_color_space_a_project_names_is_written_and_applied() {
     let mut registry = freeze(builder(HostProfile::Development));
-    let mut world = registry.track_born(TrackId::from_raw(0), None, None);
+    let mut world = registry.track_born(TrackId::MAIN, None, None);
     let named = |text: &str| ColorSpace::Named(name_key(text)).to_value();
     let studio = named("studio");
     assert!(write(&mut registry, "kit.space", studio.clone()).is_ok());
@@ -509,7 +512,7 @@ fn an_optional_color_space_a_project_names_is_written_and_applied() {
     let Some(mut version) = version else {
         panic!("a version");
     };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::MAIN)) else {
         panic!("a buffer for the world");
     };
     // The first buffer (the studio) was never applied: this one carries the stage. Step 1c
@@ -530,7 +533,7 @@ fn an_optional_color_space_a_project_names_is_written_and_applied() {
     let Some(mut version) = version else {
         panic!("a version");
     };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::MAIN)) else {
         panic!("a buffer for the world");
     };
     let counted = allocation_counter::measure(|| world.apply_delta(&mut delta));

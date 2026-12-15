@@ -28,6 +28,11 @@
 //! a sleeper only: a keeper in place whose deadline is later is told (amendment 24 point 2).
 //! The deadline is a value: at the end, a deadline left has a keeper that sleeps until it at
 //! the latest, or was told, or the worker is not asleep.
+//!
+//! The shelf of the indivisible steps without a worker of service has a scenario of its own
+//! (`core.md` amendment 88, its first point): the post of a step and the close of the last run
+//! cross, each with its barrier between its write and its look; the attached participant that
+//! sleeps is woken by one of them once no run is open.
 
 use std::sync::OnceLock;
 
@@ -1301,4 +1306,143 @@ fn wake_protocol_targeted_a_cleared_deadline_wakes_nobody() {
         });
         assert!(stayed_asleep, "a participant woken for a deadline cleared");
     });
+}
+
+/// The shelf of the indivisible steps without a worker of service (`core.md` amendment 88, its
+/// first point): an attached participant takes it only while no run of a frame band is open. A
+/// post pushes, passes a barrier and wakes it when the engine's rule says someone takes the shelf
+/// (`indivisible_takeable_by`); the close of the last run passes a barrier and wakes it when the
+/// shelf holds a step (`close_frame_run`). It sleeps once as the engine does: its bit, a barrier,
+/// its last look by the same rule (`sleeper_work`), then `park`.
+struct Indivisible {
+    shelf: AtomicU32,
+    runs_open: AtomicU32,
+    asleep: AtomicBool,
+    stands: AtomicU32,
+    release: AtomicBool,
+    thread: OnceLock<Thread>,
+    /// The close leaves the shelf unread (fault planted: `ClosedWithoutLook`).
+    close_looks: bool,
+}
+
+/// Fixed (model): the workers of service of the scenario of the indivisible shelf: none.
+const NO_SERVICE_WORKER: u32 = 0;
+
+impl Indivisible {
+    /// Wakes the participant asleep: its bit taken, then `unpark`.
+    fn wake(&self) {
+        if self
+            .asleep
+            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            && let Some(thread) = self.thread.get()
+        {
+            thread.unpark();
+        }
+    }
+
+    /// Whether someone takes the shelf now, by the engine's rule.
+    fn takeable(&self) -> bool {
+        crate::participant::indivisible_takeable_by(
+            NO_SERVICE_WORKER,
+            self.runs_open.load(Ordering::SeqCst),
+        )
+    }
+
+    /// What it takes: a step, the shelf takeable.
+    fn has_work(&self) -> bool {
+        self.shelf.load(Ordering::SeqCst) > 0 && self.takeable()
+    }
+
+    /// A post on the shelf (`notify_shelf`).
+    fn post(&self) {
+        self.shelf.fetch_add(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.takeable() {
+            self.wake();
+        }
+    }
+
+    /// The last run closes (`close_frame_run`).
+    fn close_run(&self) {
+        self.runs_open.store(0, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.close_looks && self.shelf.load(Ordering::SeqCst) > 0 {
+            self.wake();
+        }
+    }
+
+    /// One sleep, as `sleep_once`; it ends when the main thread lets it.
+    fn sleep_once(&self) {
+        self.asleep.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.has_work() {
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        } else {
+            self.stands.store(PARKED, Ordering::SeqCst);
+            thread::park();
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        }
+        while !self.release.load(Ordering::SeqCst) {
+            thread::park();
+        }
+    }
+}
+
+/// An indivisible step posted while the attached participant falls asleep and the last run
+/// closes — the crossed wake of the post and of the close —: once the run closed, the participant
+/// that takes it is awake, or saw it before it parked. `close_looks` off reconstructs a close of
+/// the run that never looks at the shelf.
+fn indivisible_shelf_scenario(close_looks: bool) {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
+        let world = Arc::new(Indivisible {
+            shelf: AtomicU32::new(0),
+            runs_open: AtomicU32::new(1),
+            asleep: AtomicBool::new(false),
+            stands: AtomicU32::new(LOOKING),
+            release: AtomicBool::new(false),
+            thread: OnceLock::new(),
+            close_looks,
+        });
+        let sleeper = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.sleep_once())
+        };
+        assert!(world.thread.set(sleeper.thread().clone()).is_ok());
+        let poster = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.post())
+        };
+        world.close_run();
+        assert!(poster.join().is_ok());
+        while world.stands.load(Ordering::SeqCst) == LOOKING {
+            thread::yield_now();
+        }
+        let lost =
+            world.stands.load(Ordering::SeqCst) == PARKED && world.asleep.load(Ordering::SeqCst);
+        world.release.store(true, Ordering::SeqCst);
+        if let Some(thread) = world.thread.get() {
+            thread.unpark();
+        }
+        assert!(sleeper.join().is_ok());
+        assert!(
+            !lost,
+            "an indivisible step was left to nobody once the run closed"
+        );
+    });
+}
+
+/// The post of an indivisible step and the close of the last run cross: the step is taken
+/// (`core.md` amendment 88, its first point).
+#[test]
+fn wake_protocol_targeted_the_indivisible_shelf_is_taken_once_the_run_closes() {
+    indivisible_shelf_scenario(true);
+}
+
+/// Fault planted: the close of the last run that never looks at the shelf of the indivisible
+/// steps — a step posted during the run is left to nobody.
+#[test]
+#[should_panic(expected = "an indivisible step was left to nobody once the run closed")]
+fn wake_protocol_targeted_a_close_without_its_look_is_found() {
+    indivisible_shelf_scenario(false);
 }

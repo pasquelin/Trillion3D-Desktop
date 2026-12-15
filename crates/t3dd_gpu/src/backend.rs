@@ -10,6 +10,7 @@ pub(crate) mod surface;
 use core::any::Any;
 use core::num::NonZeroU32;
 
+use t3dd_base::DisplayKey;
 use t3dd_collections::NameId;
 
 use crate::model::capability::GpuCapabilities;
@@ -28,15 +29,19 @@ pub use objects::{
     NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc,
 };
 pub use submit::{
-    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptEntry, KeptStale, NativeBatch,
-    ReadRingId, SkipReason, SlotRead, SubmitBackend, WaitOutcome,
+    ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COPY_ACROSS_FORMATS, COPY_OVERLAPPING,
+    COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, EncodeReport, HeadCuts, KeptBatch,
+    KeptEntry, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE, PASS_COMMAND_REFUSED,
+    READ_OF_ANOTHER_FORMAT, ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
+    SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination, check_copy_source,
+    check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 pub use surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
     DisplayLinkSink, FinalPath, FinalStep, FrameRateRange, HdrMetadata, LinkUpdate,
-    OutputLastWrite, PresentMode, PresentedKind, PresentedTime, RuntimeImages, SurfaceBackend,
-    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
-    SurfaceWindow, TargetTime, WindowKind, presented_history, presented_window,
+    OutputLastWrite, PresentMode, PresentModes, PresentedKind, PresentedTime, RuntimeImages,
+    SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
+    SurfaceTarget, SurfaceWindow, TargetTime, WindowKind, presented_history, presented_window,
     push_presented_time,
 };
 
@@ -161,4 +166,12 @@ pub trait DeviceBackend:
     /// per change, never per image; the next wait by slices reads it. A realization that never
     /// waits by slices does nothing with it.
     fn set_watch_slice(&self, slice_us: u32);
+
+    /// Whether its adapter drives the display `display` now, by the identifier the system gives
+    /// the display (`docs/design/gpu.md` amendment 50): `Some` where the API answers display by
+    /// display (Metal), `None` where it cannot say, the layer then reading the displays the
+    /// listing gave. Off the image: when a surface is made.
+    fn drives_display(&self, _display: DisplayKey) -> Option<bool> {
+        None
+    }
 }

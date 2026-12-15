@@ -31,7 +31,7 @@ pub(super) fn own_allocation(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
     let (batch, report) = stage.encode_unserved(QueueRole::Main, &[&fill])?;
     let value = stage.submit(QueueRole::Main, batch, &[])?;
     stage.reach(QueueRole::Main, value)?;
-    if report.skipped[SkipReason::NotResidentYet as usize] == 1 && report.commands == 0 {
+    if report.skipped[SkipReason::NotResidentYet.rank()] == 1 && report.commands == 0 {
         return Ok(CaseOutcome::SkippedAndCounted {
             reason: SkipReason::NotResidentYet,
         });

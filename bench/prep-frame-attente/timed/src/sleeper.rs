@@ -9,7 +9,8 @@
 //! result as one JSON line, then ends. Between `start` and `stop`, the main thread is blocked on
 //! its input and the waiting thread is the only one to wake.
 
-use crate::NS_PER_SECOND;
+use crate::fields;
+use bench_runner::NANOS_PER_SECOND;
 use bench_runner::ParamsReader;
 use bench_runner::whole_nanos;
 use cpu_time::ProcessTime;
@@ -79,14 +80,14 @@ fn process_cpu() -> Result<Duration, String> {
 
 /// Runs the sleeping process; never returns before `stop` (or an error).
 pub fn run(r: &ParamsReader) -> Result<(), String> {
-    let period_ns = r.whole("period_ns")?;
+    let period_ns = r.whole(fields::PERIOD_NS)?;
     let counts = &COUNTS;
     // Detached: it waits until the process ends.
     thread::Builder::new()
         .name("waiting".into())
         .spawn(move || wait_forever(period_ns, counts))
         .map_err(|e| e.to_string())?;
-    say("ready")?;
+    say(fields::READY)?;
     let mut input = std::io::stdin().lock();
     let expect = |input: &mut _, word: &str| -> Result<(), String> {
         let got = line(input)?;
@@ -96,23 +97,23 @@ pub fn run(r: &ParamsReader) -> Result<(), String> {
             Err(format!("expected '{word}' on the input, read '{got}'"))
         }
     };
-    expect(&mut input, "start")?;
+    expect(&mut input, fields::START)?;
     let (cpu0, start) = (process_cpu()?, Instant::now());
     let (returns0, early0) = (
         counts.returns.load(Ordering::Relaxed),
         counts.early.load(Ordering::Relaxed),
     );
-    say("started")?;
-    expect(&mut input, "stop")?;
+    say(fields::STARTED)?;
+    expect(&mut input, fields::STOP)?;
     let (cpu1, wall) = (process_cpu()?, start.elapsed());
     let returns = counts.returns.load(Ordering::Relaxed) - returns0;
     let early = counts.early.load(Ordering::Relaxed) - early0;
     let seconds = wall.as_secs_f64();
     say(&json!({
-        "period_ns": period_ns,
+        fields::PERIOD_NS: period_ns,
         "wall_ns": whole_nanos(wall),
         "process_cpu_ns": whole_nanos(cpu1.saturating_sub(cpu0)),
-        "process_cpu_ns_per_second": cpu1.saturating_sub(cpu0).as_secs_f64() * NS_PER_SECOND as f64 / seconds,
+        fields::PROCESS_CPU_PER_SECOND: cpu1.saturating_sub(cpu0).as_secs_f64() * NANOS_PER_SECOND as f64 / seconds,
         "thread_returns": returns,
         "thread_returns_per_second": returns as f64 / seconds,
         "early_returns": early,

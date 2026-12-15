@@ -21,22 +21,25 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use conformity_check::layout::BENCH_FOLDER;
+use bench_runner::BENCH_FOLDER;
+use conformity_check::layout::RUST_EXTENSION;
 use conformity_check::toml_document::{Document, Value};
+use syn::visit::{self, Visit};
 
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
 use crate::error::{Error, Result};
 use crate::process::{self, say};
 use crate::workspace::{MANIFEST, METADATA_FORMAT_VERSION};
 
-/// The folder of the projects, relative to the root of the repository.
-const BENCH: &str = BENCH_FOLDER;
-/// The library of the machine side: a member of the workspace, checked by its steps.
-const MEMBER: &str = "bench/shared";
-/// Folders under `bench/` that hold no project: the build directories and the results.
-const NOT_PROJECTS: &[&str] = &["target", "resultats"];
-/// Where the builds of the check go, under the target directory of the root.
-pub(crate) const CHECK_TARGET: &str = "target/bench/check";
+/// The library of the machine side, a folder of [`BENCH_FOLDER`]: a member of the workspace,
+/// checked by its steps.
+const MEMBER: &str = "shared";
+/// The folder under `bench/` of the build directories, which holds no project; the results of
+/// the benches (`bench_runner::RESULTS`) hold none either.
+const BUILD_FOLDER: &str = crate::workspace::DEFAULT_BUILD_FOLDER;
+/// Where the builds of the check go, beside those of the benches, under the target directory of
+/// the root.
+pub(crate) const CHECK_TARGET: &str = t3dd_base::joined_text!(bench_runner::BENCH_TARGET, "/check");
 /// The configuration of cargo-deny at the root, whose licences each project is checked with.
 const DENY_CONFIGURATION: &str = "deny.toml";
 
@@ -125,7 +128,7 @@ pub fn chosen_projects(root: &Path, start: &Path, named: &[PathBuf]) -> Result<V
             .collect::<Result<_>>()?;
         if let Some(unknown) = wanted.iter().find(|folder| !projects.contains(folder)) {
             return Err(Error::Usage(format!(
-                "`{}` is not a project of {BENCH}/",
+                "`{}` is not a project of {BENCH_FOLDER}/",
                 unknown.display()
             )));
         }
@@ -200,6 +203,8 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
             return Ok(Outcome::Failed(failed));
         }
     };
+    // Read from the manifest and the sources: a bench refused here is still built and tested.
+    failed.extend(bench_refusals(project, &folder, &manifest)?);
     let mut refusals = lint_refusals(&declared_lints(root, &folder, &manifest)?, workspace_lints);
     // The members of its workspace are not projects of their own (`projects`): their lints
     // are read here, from their manifests, with no command more.
@@ -242,7 +247,7 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     }
     let target = root.join(CHECK_TARGET);
     let target = target.to_string_lossy();
-    let mut lints = cargo_in(
+    let mut lints = cargo_building_in(
         &folder,
         &[
             "clippy",
@@ -256,12 +261,10 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
             "warnings",
         ],
     );
-    lints.env("CARGO_BUILD_WARNINGS", "warn");
     if !succeeded(&mut lints)? {
         failed.push("lints".to_owned());
     }
-    let mut tests = cargo_in(&folder, &["test", "--locked", "--target-dir", &target]);
-    tests.env("CARGO_BUILD_WARNINGS", "warn");
+    let mut tests = cargo_building_in(&folder, &["test", "--locked", "--target-dir", &target]);
     if !succeeded(&mut tests)? {
         failed.push("tests".to_owned());
     }
@@ -288,6 +291,355 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     })
 }
 
+/// What `dev.bench.run` holds of a bench of `bench/` (a folder of its own whose program runs
+/// through the machine side), refused where the bench in `project`, in `folder`, its manifest
+/// `manifest`, does not hold it: its package named as its folder ([`name_refusal`]), and its own
+/// record of how it is launched written as the tool launches it ([`launch_refusal`]). Nothing for
+/// another project.
+fn bench_refusals(project: &Path, folder: &Path, manifest: &Document) -> Result<Vec<String>> {
+    if project.parent() != Some(Path::new(BENCH_FOLDER))
+        || !crate::bench_run::runs_through_the_machine_side(folder, manifest)
+    {
+        return Ok(Vec::new());
+    }
+    let package = manifest
+        .value(&["package", "name"])
+        .and_then(|name| name.as_text());
+    Ok(name_refusal(project, package)
+        .into_iter()
+        .chain(launch_refusal(project, folder))
+        .chain(card_refusal(project, folder))
+        .collect())
+}
+
+/// The refusal of the bench in `project`, in `folder`, one of whose sources gives `launch` of its
+/// `impl Bench` a body that is not the line of the tool for this bench: the bench writes its
+/// launch in its result, to be replayed, and a replay must build and run what `dev.bench.run`
+/// ran, whose line is `bench_runner::launch_line(<name>)`. By default `Bench::launch` is that
+/// line; a bench gives its own only to put words before it. Its body must end on the call
+/// `launch_line(<name>)`, alone or as the last argument of a `format!` whose text ends on the
+/// `{}` that takes it ([`ends_on_the_line`](Launches::ends_on_the_line)); `<name>` is the name of the folder, written as a
+/// text, as `self.name()` (which `bench_runner::main` holds equal to the package, and
+/// [`name_refusal`] the package to the folder), or as a constant of the same source that holds
+/// it. Words after the line, the line of another bench, or `launch_line` named without being
+/// called are refused. The sources are read as Rust by `syn`: the arguments of a `format!` are
+/// read as expressions; an `impl Bench` written inside a `macro_rules!` is not read (a bench has
+/// none). Every source is read before the verdict, which never hangs on the order the system
+/// lists them in: one that does not read, a folder among them that does not list, or a source
+/// that does not read as Rust is a refusal of the project, never a failure of the whole check; a
+/// link is not followed.
+fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
+    let name = project.file_name()?.to_string_lossy();
+    let mut unreadable: Option<String> = None;
+    let mut say_unreadable = |path: &Path, why: &dyn std::fmt::Display| {
+        unreadable
+            .get_or_insert_with(|| format!("sources: {} does not read: {why}", path.display()));
+    };
+    let mut found = false;
+    let mut pending = vec![folder.join(SOURCES)];
+    while let Some(place) = pending.pop() {
+        let entries = match fs::read_dir(&place) {
+            Ok(entries) => entries,
+            Err(error) => {
+                say_unreadable(&place, &error);
+                continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    say_unreadable(&place, &error);
+                    continue;
+                }
+            };
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => pending.push(path),
+                Ok(kind)
+                    if kind.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|extension| extension == RUST_EXTENSION) =>
+                {
+                    match fs::read_to_string(&path) {
+                        Ok(text) => match redefines_launch(&text, &name) {
+                            Ok(redefines) => found |= redefines,
+                            Err(error) => say_unreadable(&path, &error),
+                        },
+                        Err(error) => say_unreadable(&path, &error),
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => say_unreadable(&path, &error),
+            }
+        }
+    }
+    if unreadable.is_some() {
+        return unreadable;
+    }
+    found.then(|| {
+        format!(
+            "{LAUNCH_DIFFERS}: the bench gives {LAUNCH_METHOD} of its impl {BENCH_TRAIT} a line \
+             that does not end on {LAUNCH_LINE}(\"{name}\"), how the tool launches it, \"{}\"",
+            bench_runner::launch_line(&name)
+        )
+    })
+}
+
+/// Whether the Rust source `text` gives `launch` of an `impl Bench` a body that does not end on
+/// the line of the tool for the bench `name` ([`launch_refusal`]). An error when it does not read
+/// as Rust.
+fn redefines_launch(text: &str, name: &str) -> std::result::Result<bool, syn::Error> {
+    crate::math_api::with_rust_text(text, |file| {
+        let mut launches = Launches {
+            name,
+            constants: named_constants(file, name),
+            apart: false,
+        };
+        launches.visit_file(file);
+        launches.apart
+    })
+}
+
+/// The constants of a source that hold the text `name`, by their name.
+fn named_constants(file: &syn::File, name: &str) -> Vec<String> {
+    file.items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Const(constant) if is_text(&constant.expr, name) => {
+                Some(constant.ident.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `expr` is the text `name`, written as a literal.
+fn is_text(expr: &syn::Expr, name: &str) -> bool {
+    matches!(expr, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. }) if text.value() == name)
+}
+
+/// The `launch` of the `impl Bench` of a source, as `syn` reads it, for the bench `name` whose
+/// name the source's `constants` hold: `apart` when one does not end on its line.
+struct Launches<'a> {
+    name: &'a str,
+    constants: Vec<String>,
+    apart: bool,
+}
+
+impl Launches<'_> {
+    /// Whether `expr` names the bench: its text, `self.name()`, or a constant that holds it.
+    fn names_the_bench(&self, expr: &syn::Expr) -> bool {
+        match expr {
+            syn::Expr::MethodCall(call) => {
+                call.method == NAME_METHOD
+                    && call.args.is_empty()
+                    && matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("self"))
+            }
+            syn::Expr::Path(path) => path
+                .path
+                .get_ident()
+                .is_some_and(|ident| self.constants.iter().any(|c| ident == c)),
+            other => is_text(other, self.name),
+        }
+    }
+
+    /// Whether `expr` is the call `launch_line(<the bench>)`.
+    fn is_the_line(&self, expr: &syn::Expr) -> bool {
+        let syn::Expr::Call(call) = expr else {
+            return false;
+        };
+        let called = matches!(&*call.func, syn::Expr::Path(path)
+            if path.path.segments.last().is_some_and(|last| last.ident == LAUNCH_LINE));
+        called
+            && call.args.len() == 1
+            && call
+                .args
+                .first()
+                .is_some_and(|arg| self.names_the_bench(arg))
+    }
+
+    /// Whether the body is the line of the tool, and nothing else: one expression, without a
+    /// `return` anywhere that would give another line ([`Returns`]), the call alone or the last
+    /// argument of a `format!` whose text ends on the `{}` that takes it, each `{}` taking one
+    /// argument in turn.
+    fn ends_on_the_line(&self, block: &syn::Block) -> bool {
+        let [syn::Stmt::Expr(last, None)] = block.stmts.as_slice() else {
+            return false;
+        };
+        let mut returns = Returns { found: false };
+        returns.visit_expr(last);
+        if returns.found {
+            return false;
+        }
+        if self.is_the_line(last) {
+            return true;
+        }
+        let syn::Expr::Macro(called) = last else {
+            return false;
+        };
+        if !called.mac.path.is_ident(FORMAT_MACRO) {
+            return false;
+        }
+        let Ok(arguments) = called.mac.parse_body_with(
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+        ) else {
+            return false;
+        };
+        let mut arguments = arguments.into_iter();
+        let Some(syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(text),
+            ..
+        })) = arguments.next()
+        else {
+            return false;
+        };
+        let rest: Vec<syn::Expr> = arguments.collect();
+        // The arguments of the macro, which `syn` reads as tokens only: no `return` there either.
+        for argument in &rest {
+            returns.visit_expr(argument);
+        }
+        if returns.found {
+            return false;
+        }
+        let text = text.value();
+        // Each `{}` takes the next argument; no other place holder, escaped braces aside.
+        let bare = text.replace("{{", "").replace("}}", "");
+        let holders = bare.matches("{}").count();
+        holders == rest.len()
+            && !bare.replace("{}", "").contains(['{', '}'])
+            && bare.ends_with("{}")
+            && rest.last().is_some_and(|last| self.is_the_line(last))
+    }
+}
+
+/// Whether an expression holds a `return`.
+struct Returns {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for Returns {
+    fn visit_expr_return(&mut self, returned: &'ast syn::ExprReturn) {
+        self.found = true;
+        visit::visit_expr_return(self, returned);
+    }
+}
+
+impl<'ast> Visit<'ast> for Launches<'_> {
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let of_bench = item
+            .trait_
+            .as_ref()
+            .and_then(|(path, _)| path.segments.last())
+            .is_some_and(|last| last.ident == BENCH_TRAIT);
+        if of_bench {
+            for member in &item.items {
+                if let syn::ImplItem::Fn(method) = member
+                    && method.sig.ident == LAUNCH_METHOD
+                {
+                    self.apart |= !self.ends_on_the_line(&method.block);
+                }
+            }
+        }
+        visit::visit_item_impl(self, item);
+    }
+}
+
+/// The trait of a bench, its method that says how it is launched, and the line of the tool that
+/// method builds on (`bench_runner`).
+const BENCH_TRAIT: &str = "Bench";
+const LAUNCH_METHOD: &str = "launch";
+const LAUNCH_LINE: &str = "launch_line";
+const NAME_METHOD: &str = "name";
+
+/// The macro a bench writes words before the line of the tool with.
+const FORMAT_MACRO: &str = "format";
+
+/// The folder of the sources of a project, under its folder.
+const SOURCES: &str = "src";
+
+/// The kind of the refusal of a bench whose record of how it is launched is not built on the
+/// tool's.
+const LAUNCH_DIFFERS: &str = "bench-launch-differs";
+
+/// The refusal of the bench in `project` whose package, named `package` in its manifest, is not
+/// named as its folder: its program bears the name of its package, which a bench takes as its
+/// own (`bench_runner::main` refuses another), and `dev.bench.run` finds the lines it says of
+/// itself, and builds, by the name of its folder.
+fn name_refusal(project: &Path, package: Option<&str>) -> Option<String> {
+    let folder = project.file_name()?.to_string_lossy();
+    match package {
+        Some(name) if name == folder => None,
+        Some(name) => Some(format!(
+            "{NAME_DIFFERS}: the package of the bench is `{name}`, its folder `{folder}`"
+        )),
+        None => Some(format!(
+            "{NAME_DIFFERS}: the manifest of the bench names no package, its folder is `{folder}`"
+        )),
+    }
+}
+
+/// The kind of the refusal of a bench whose package is not named as its folder.
+const NAME_DIFFERS: &str = "bench-name-differs";
+
+/// The refusal of the bench in `project`, in `folder`, whose card (`README.md`) does not write
+/// its launch as the tool launches it: the card names the line at least once, and each launch it
+/// writes with the lock (`cargo run --locked`) goes on as `bench_runner::launch_line(<name>)`,
+/// the line of this bench, words before it allowed (settings). The text is read with its runs of
+/// blanks, its line breaks continued by `\` and its quotes of code as one blank: a line wrapped
+/// in the card is the same line. A launch written without the lock is a record of a run made
+/// before it, kept as it was. The one check of the card of every bench, beside its result's
+/// ([`launch_refusal`]). A card that does not read is refused.
+fn card_refusal(project: &Path, folder: &Path) -> Option<String> {
+    let name = project.file_name()?.to_string_lossy();
+    let path = folder.join(CARD);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) => {
+            return Some(format!(
+                "{CARD_DIFFERS}: {} does not read: {error}",
+                path.display()
+            ));
+        }
+    };
+    card_launch_refusal(&text, &name)
+}
+
+/// Why the card `text` of the bench `name` does not write its launch as the tool launches it
+/// ([`card_refusal`]), or `None`.
+fn card_launch_refusal(text: &str, name: &str) -> Option<String> {
+    let line = bench_runner::launch_line(name);
+    let flat = text
+        .replace("\\\n", " ")
+        .replace('`', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let named = flat.matches(line.as_str()).count();
+    let locked = flat.matches(LOCKED_LAUNCH).count();
+    if named == 0 {
+        return Some(format!(
+            "{CARD_DIFFERS}: the card never writes the launch \"{line}\""
+        ));
+    }
+    (locked != named).then(|| {
+        format!(
+            "{CARD_DIFFERS}: the card writes {locked} launches with the lock, {named} of them \
+             \"{line}\""
+        )
+    })
+}
+
+/// The card of a bench, in its folder.
+const CARD: &str = "README.md";
+
+/// The head of a launch written with the lock, in a card.
+const LOCKED_LAUNCH: &str = "cargo run --locked";
+
+/// The kind of the refusal of a bench whose card does not write its launch as the tool's.
+const CARD_DIFFERS: &str = "bench-card-launch-differs";
+
 /// Runs `command`, what it prints sent to the error stream (the standard output of the check
 /// is its answer); whether it succeeded.
 fn succeeded(command: &mut Command) -> Result<bool> {
@@ -303,6 +655,14 @@ fn succeeded(command: &mut Command) -> Result<bool> {
 fn cargo_in(folder: &Path, arguments: &[&str]) -> Command {
     let mut command = process::cargo();
     command.args(arguments).current_dir(folder);
+    command
+}
+
+/// `cargo` with `arguments`, run in `folder`, for a command that builds: the warnings of the
+/// path dependencies left as warnings, the project's own refused by its lints.
+fn cargo_building_in(folder: &Path, arguments: &[&str]) -> Command {
+    let mut command = cargo_in(folder, arguments);
+    command.env("CARGO_BUILD_WARNINGS", "warn");
     command
 }
 
@@ -326,7 +686,7 @@ fn deny_installed() -> Result<()> {
 }
 
 /// The folder of every project of `bench/`, relative to `root`, sorted: each folder that holds
-/// a manifest, but the member of the workspace, what [`NOT_PROJECTS`] names, and a member of
+/// a manifest, but the member of the workspace, the folders that hold no project, and a member of
 /// a workspace of `bench/` (its nearest manifest above is a `[workspace]` that lists it in its
 /// `members`), which the check of that workspace checks already.
 fn projects(root: &Path) -> Result<Vec<PathBuf>> {
@@ -408,11 +768,25 @@ fn toml(manifest: &str) -> Document {
     Document::read(manifest).unwrap_or_default()
 }
 
+/// Whether `folder`, relative to the root, is one under `bench/` that holds no project: a build
+/// directory, or the results of the benches.
+fn holds_no_project(folder: &Path) -> bool {
+    folder.file_name().is_some_and(|name| name == BUILD_FOLDER)
+        || folder == Path::new(bench_runner::RESULTS)
+}
+
+/// Whether `folder`, relative to the root, is the member of the workspace ([`MEMBER`] under
+/// [`BENCH_FOLDER`]).
+fn is_member(folder: &Path) -> bool {
+    folder.parent() == Some(Path::new(BENCH_FOLDER))
+        && folder.file_name().is_some_and(|name| name == MEMBER)
+}
+
 /// Every folder of `bench/` that holds a manifest, relative to `root`, sorted: but the member
-/// of the workspace and what [`NOT_PROJECTS`] names.
+/// of the workspace and the folders that hold no project ([`holds_no_project`]).
 fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    let mut pending = vec![PathBuf::from(BENCH)];
+    let mut pending = vec![PathBuf::from(BENCH_FOLDER)];
     while let Some(folder) = pending.pop() {
         let place = root.join(&folder);
         for entry in fs::read_dir(&place).map_err(Error::io("read directory", &place))? {
@@ -421,9 +795,9 @@ fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
                 .file_type()
                 .map_err(Error::io("inspect", entry.path()))?;
             let name = entry.file_name();
-            if kind.is_dir() && !NOT_PROJECTS.iter().any(|skipped| name == *skipped) {
+            if kind.is_dir() && !holds_no_project(&folder.join(&name)) {
                 pending.push(folder.join(&name));
-            } else if kind.is_file() && name == MANIFEST && folder != Path::new(MEMBER) {
+            } else if kind.is_file() && name == MANIFEST && !is_member(&folder) {
                 found.push(folder.clone());
             }
         }
@@ -434,6 +808,13 @@ fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
 
 /// `path` relative to `root`, its `.` and `..` resolved as written.
 fn relative_to(root: &Path, path: &Path) -> Result<PathBuf> {
+    plain_relative(root, path)
+        .ok_or_else(|| Error::Usage(format!("`{}` is not under the repository", path.display())))
+}
+
+/// `path` relative to `root`, its `.` and `..` resolved as written, without the file system;
+/// none when it lies outside.
+pub(crate) fn plain_relative(root: &Path, path: &Path) -> Option<PathBuf> {
     let mut plain = PathBuf::new();
     for component in path.components() {
         match component {
@@ -444,10 +825,7 @@ fn relative_to(root: &Path, path: &Path) -> Result<PathBuf> {
             other => plain.push(other),
         }
     }
-    plain
-        .strip_prefix(root)
-        .map(Path::to_path_buf)
-        .map_err(|_| Error::Usage(format!("`{}` is not under the repository", path.display())))
+    plain.strip_prefix(root).ok().map(Path::to_path_buf)
 }
 
 fn read(file: &Path) -> Result<String> {
@@ -582,6 +960,192 @@ mod tests {
     use super::*;
     use crate::test_support::TemporaryDirectory;
 
+    /// The check of a project of `bench/` refuses a bench whose package is not named as its
+    /// folder and whose `Bench::launch` is a line of its own, not built on the tool's
+    /// (`launch_line`), from its manifest and its sources, before anything is built; another
+    /// project is not held to it.
+    #[test]
+    fn the_check_of_a_project_holds_a_bench_to_its_name_and_its_launch() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-check-name");
+        root.write(
+            "bench/tiny/Cargo.toml",
+            &crate::test_support::package_manifest(
+                "other",
+                "[dependencies]\nbench-runner = { path = \"../shared\" }\n",
+            ),
+        );
+        let launch = bench_runner::launch_line("tiny");
+        root.write("bench/tiny/README.md", &format!("`{launch}`\n"));
+        let own = |body: &str| {
+            format!(
+                "struct Tiny;\nimpl bench_runner::Bench for Tiny {{\n    fn launch(&self) -> String \
+                 {{\n        {body}\n    }}\n}}\nfn main() {{}}\n"
+            )
+        };
+        root.write(
+            "bench/tiny/src/main.rs",
+            &own(&format!("\"{launch}\".to_owned()")),
+        );
+        let Outcome::Failed(failed) = check_project(root.path(), Path::new("bench/tiny"), &[])?
+        else {
+            panic!("a bench named otherwise than its folder fails");
+        };
+        for kind in [NAME_DIFFERS, LAUNCH_DIFFERS] {
+            assert!(
+                failed.iter().any(|refusal| refusal.starts_with(kind)),
+                "{kind}: {failed:?}"
+            );
+        }
+        let tiny = root.path().join("bench/tiny");
+        let refused_with = |code: &str| -> Result<bool> {
+            root.write("bench/tiny/src/main.rs", code);
+            Ok(launch_refusal(Path::new("bench/tiny"), &tiny).is_some())
+        };
+        // The launch of the trait, not redefined: taken; nor is a `launch` outside `impl Bench`.
+        assert!(!refused_with(
+            "struct Tiny;\nimpl bench_runner::Bench for Tiny {}\nfn main() {}\n"
+        )?);
+        assert!(!refused_with(
+            "struct Tiny;\nimpl Tiny {\n    fn launch(&self) -> &'static str {\n        \"x\"\n    }\n}\nfn main() {}\n"
+        )?);
+        // The line of the tool, alone or after words, the bench named by its text, by
+        // `self.name()` or by a constant of the source: taken.
+        assert!(!refused_with(&own("bench_runner::launch_line(\"tiny\")"))?);
+        assert!(!refused_with(&own(
+            "format!(\"X=1 {}\", bench_runner::launch_line(\"tiny\"))"
+        ))?);
+        assert!(!refused_with(&own(
+            "format!(\"{}{}\", \"X=1 \", launch_line(self.name()))"
+        ))?);
+        assert!(!refused_with(&format!(
+            "const NAME: &str = \"tiny\";\n{}",
+            own("format!(\"{}X=1 {}\", \"\", launch_line(NAME))")
+        ))?);
+        // Words after the line, the line of another bench, a constant of another, a text that
+        // does not end on the line, or the line named without being called: refused.
+        assert!(refused_with(&own(
+            "format!(\"{} --trial\", bench_runner::launch_line(\"tiny\"))"
+        ))?);
+        assert!(refused_with(&own(
+            "bench_runner::launch_line(\"prep-ecs\")"
+        ))?);
+        assert!(refused_with(&format!(
+            "const NAME: &str = \"prep-ecs\";\n{}",
+            own("launch_line(NAME)")
+        ))?);
+        assert!(refused_with(&own(
+            "format!(\"{}{}\", launch_line(\"tiny\"), \" X=1\")"
+        ))?);
+        assert!(refused_with(&own(
+            "let _ = bench_runner::launch_line;\n        String::new()"
+        ))?);
+        // Another line given back before it, by a statement or inside the expression: refused.
+        assert!(refused_with(&own(
+            "if true {\n            return String::new();\n        }\n        launch_line(\"tiny\")"
+        ))?);
+        assert!(refused_with(&own(
+            "format!(\"{}{}\", { return String::new(); }, launch_line(\"tiny\"))"
+        ))?);
+        // A line of its own, even the tool's written out, or the tool's named in a comment only:
+        // refused.
+        assert!(refused_with(&own(&format!("\"{launch}\".to_owned()")))?);
+        assert!(refused_with(&own("// launch_line\n        String::new()"))?);
+        // A source that does not read is a refusal of the project, not a failure of the check,
+        // even beside one that writes the launch: every source is read before the verdict.
+        root.write(
+            "bench/tiny/src/main.rs",
+            &format!("const LAUNCH: &str = \"{launch}\";\nfn main() {{}}\n"),
+        );
+        for broken in ["a_first.rs", "z_last.rs"] {
+            fs::write(tiny.join("src").join(broken), [0xff_u8, 0xfe])
+                .map_err(Error::io("write", tiny.join("src").join(broken)))?;
+            assert!(
+                launch_refusal(Path::new("bench/tiny"), &tiny)
+                    .is_some_and(|refusal| refusal.starts_with("sources:")),
+                "{broken}"
+            );
+            fs::remove_file(tiny.join("src").join(broken))
+                .map_err(Error::io("remove", tiny.join("src").join(broken)))?;
+        }
+        // Nor does a source that does not read as Rust.
+        root.write("bench/tiny/src/half.rs", "fn half( {");
+        assert!(
+            launch_refusal(Path::new("bench/tiny"), &tiny)
+                .is_some_and(|refusal| refusal.starts_with("sources:"))
+        );
+        // A folder of the sources that does not list: refused too.
+        let sealed = tiny.join("src").join("sealed");
+        fs::remove_file(tiny.join("src/half.rs"))
+            .map_err(Error::io("remove", tiny.join("src/half.rs")))?;
+        fs::create_dir(&sealed).map_err(Error::io("create directory", &sealed))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000))
+                .map_err(Error::io("seal", &sealed))?;
+            let refused = launch_refusal(Path::new("bench/tiny"), &tiny);
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755))
+                .map_err(Error::io("open", &sealed))?;
+            assert!(
+                refused.is_some_and(|refusal| refusal.starts_with("sources:")),
+                "a folder that does not list"
+            );
+        }
+        // A library is not a bench: nothing asked of it.
+        assert!(
+            bench_refusals(
+                Path::new("bench/shared-thing"),
+                &root.path().join("bench/absent"),
+                &toml("[package]\nname = \"x\"\n")
+            )?
+            .is_empty()
+        );
+        Ok(())
+    }
+
+    /// A card writes the launch of its bench, each launch with the lock being that line, words
+    /// before it allowed, a line wrapped the same line; a launch without the lock is a record.
+    #[test]
+    fn a_card_writes_the_launch_of_its_bench() {
+        let line = bench_runner::launch_line("tiny");
+        let wrapped = line.replacen(" --target-dir", " \\\n    --target-dir", 1);
+        let taken = format!(
+            "Run `{line} --trial`.\n\n```\nX=1 {wrapped} --output a.json\n```\n\
+             Ran before: `cargo run --manifest-path bench/tiny/Cargo.toml`.\n"
+        );
+        assert_eq!(card_launch_refusal(&taken, "tiny"), None);
+        // Never written, or a locked launch of another bench, or another folder of build.
+        assert!(card_launch_refusal("No launch.", "tiny").is_some());
+        let other = format!("`{line}`, then `{}`", bench_runner::launch_line("other"));
+        assert!(
+            card_launch_refusal(&other, "tiny")
+                .is_some_and(|refusal| refusal.starts_with(CARD_DIFFERS))
+        );
+        let elsewhere = format!(
+            "`{line}`, then `{}`",
+            line.replace(bench_runner::BENCH_TARGET, &format!("{BUILD_FOLDER}/x"))
+        );
+        assert!(card_launch_refusal(&elsewhere, "tiny").is_some());
+    }
+
+    /// A bench whose package is not named as its folder is refused, by kind and both names; one
+    /// whose package bears the name of its folder is not.
+    #[test]
+    fn a_bench_named_otherwise_than_its_folder_is_refused() {
+        let project = Path::new("bench/prep-ecs");
+        assert_eq!(name_refusal(project, Some("prep-ecs")), None);
+        assert!(name_refusal(project, None).is_some());
+        let refused = name_refusal(project, Some("prep-ecs-2"));
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|refusal| refusal.starts_with(NAME_DIFFERS)
+                    && refusal.contains("`prep-ecs-2`")
+                    && refusal.contains("`prep-ecs`")),
+            "{refused:?}"
+        );
+    }
+
     const WORKSPACE: &str = "[workspace]\nmembers = []\n\n[workspace.lints.rust]\n\
          unsafe_code = \"forbid\"\nmissing_docs = \"warn\"\n\n[workspace.lints.clippy]\n\
          all = { level = \"warn\", priority = -1 }\ndbg_macro = \"deny\"\n\n\
@@ -593,18 +1157,18 @@ mod tests {
          [lints.cargo]\nunused_dependencies = \"deny\"\n";
 
     /// A project of `bench/` named `name`, with its own workspace, `tables` and `lints`.
-    fn project(root: &TemporaryDirectory, name: &str, tables: &str, lints: &str) -> Result<()> {
+    fn project(root: &TemporaryDirectory, name: &str, tables: &str, lints: &str) {
         root.write(
             &format!("bench/{name}/Cargo.toml"),
             &format!(
                 "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
                  publish = false\n\n[workspace]\n\n{tables}\n{lints}"
             ),
-        )?;
+        );
         root.write(
             &format!("bench/{name}/src/main.rs"),
             "//! A project.\n\nfn main() {}\n",
-        )
+        );
     }
 
     fn outcome_of(root: &TemporaryDirectory, name: &str) -> Result<Outcome> {
@@ -653,14 +1217,14 @@ mod tests {
 
     #[test]
     fn a_member_takes_the_lints_of_its_workspace() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-inherited")?;
+        let root = TemporaryDirectory::create("bench-inherited");
         let workspace_of_leaves = FULL_LINTS.replace("[lints.", "[workspace.lints.");
         root.write(
             "bench/w/Cargo.toml",
             &format!("[workspace]\nmembers = [\"leaf\"]\n\n{workspace_of_leaves}"),
-        )?;
+        );
         let leaf = "[package]\nname = \"leaf\"\n\n[lints]\nworkspace = true\n";
-        root.write("bench/w/leaf/Cargo.toml", leaf)?;
+        root.write("bench/w/leaf/Cargo.toml", leaf);
         let expected = lints_of(&toml(FULL_LINTS), false);
         // The member, by its workspace; the root of the workspace, by what it gives.
         let member = declared_lints(root.path(), &root.path().join("bench/w/leaf"), &toml(leaf))?;
@@ -681,7 +1245,7 @@ mod tests {
     /// weaker lints than the workspace's fails its workspace.
     #[test]
     fn a_member_with_weaker_lints_fails_its_workspace() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-weak-member")?;
+        let root = TemporaryDirectory::create("bench-weak-member");
         let workspace_of_leaves = FULL_LINTS.replace("[lints.", "[workspace.lints.");
         root.write(
             "bench/w/Cargo.toml",
@@ -689,7 +1253,7 @@ mod tests {
                 "[workspace]\nresolver = \"3\"\nmembers = [\"good\", \"many/*\"]\n\n\
                  {workspace_of_leaves}"
             ),
-        )?;
+        );
         let member = |name: &str, lints: &str| {
             format!(
                 "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
@@ -698,10 +1262,10 @@ mod tests {
         };
         let inherits = "[lints]\nworkspace = true\n";
         let weaker = FULL_LINTS.replace("unsafe_code = \"forbid\"", "unsafe_code = \"allow\"");
-        root.write("bench/w/good/Cargo.toml", &member("good", inherits))?;
-        root.write("bench/w/many/weak/Cargo.toml", &member("weak", &weaker))?;
+        root.write("bench/w/good/Cargo.toml", &member("good", inherits));
+        root.write("bench/w/many/weak/Cargo.toml", &member("weak", &weaker));
         for name in ["good", "many/weak"] {
-            root.write(&format!("bench/w/{name}/src/lib.rs"), "//! A member.\n")?;
+            root.write(&format!("bench/w/{name}/src/lib.rs"), "//! A member.\n");
         }
         assert_eq!(
             member_folders(
@@ -731,13 +1295,13 @@ mod tests {
 
     #[test]
     fn a_project_without_its_lints_is_refused() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-lints")?;
+        let root = TemporaryDirectory::create("bench-lints");
         project(
             &root,
             "missing",
             "",
             "[lints.rust]\nunsafe_code = \"forbid\"\n",
-        )?;
+        );
         match outcome_of(&root, "missing")? {
             Outcome::Failed(why) => {
                 assert!(why.iter().any(|w| w.starts_with(LINT_MISSING)), "{why:?}");
@@ -750,12 +1314,12 @@ mod tests {
 
     #[test]
     fn a_project_without_its_link_is_not_verified() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-unlinked")?;
+        let root = TemporaryDirectory::create("bench-unlinked");
         // As the loops of prep-maths: the link, ignored by git, is no member of their
         // workspace.
         let tables = "exclude = [\"trillion3d-math\"]\n\n[dependencies]\n\
                       trillion3d-math = { path = \"trillion3d-math\" }\n";
-        project(&root, "unlinked", tables, FULL_LINTS)?;
+        project(&root, "unlinked", tables, FULL_LINTS);
         assert_eq!(
             outcome_of(&root, "unlinked")?,
             Outcome::Unverified("no link to trillion3d-math".to_owned())
@@ -765,9 +1329,9 @@ mod tests {
 
     #[test]
     fn a_project_whose_dependencies_cannot_be_read_fails() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-unreadable")?;
+        let root = TemporaryDirectory::create("bench-unreadable");
         let tables = "[dependencies]\nelsewhere = { path = \"../nowhere\" }\n";
-        project(&root, "unreadable", tables, FULL_LINTS)?;
+        project(&root, "unreadable", tables, FULL_LINTS);
         match outcome_of(&root, "unreadable")? {
             Outcome::Failed(why) => {
                 assert!(
@@ -783,12 +1347,12 @@ mod tests {
     /// A project whose manifest is not TOML fails, and says so (review of LT4, zone D).
     #[test]
     fn a_project_whose_manifest_is_not_toml_fails() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-not-toml")?;
-        root.write("bench/broken/Cargo.toml", "[package\nname = \"broken\"\n")?;
+        let root = TemporaryDirectory::create("bench-not-toml");
+        root.write("bench/broken/Cargo.toml", "[package\nname = \"broken\"\n");
         root.write(
             "bench/broken/src/main.rs",
             "//! A project.\n\nfn main() {}\n",
-        )?;
+        );
         match outcome_of(&root, "broken")? {
             Outcome::Failed(why) => {
                 assert!(
@@ -803,7 +1367,7 @@ mod tests {
 
     #[test]
     fn lists_the_projects_but_the_member_and_the_results() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-projects")?;
+        let root = TemporaryDirectory::create("bench-projects");
         for manifest in [
             "bench/one/Cargo.toml",
             "bench/one/inner/Cargo.toml",
@@ -816,14 +1380,14 @@ mod tests {
             "bench/w/leaves/many/x/Cargo.toml",
             "bench/w/leaves/a/deeper/Cargo.toml",
         ] {
-            root.write(manifest, "")?;
+            root.write(manifest, "");
         }
         // A workspace that lists its members, on several lines, one of them by a pattern.
         root.write(
             "bench/w/leaves/Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\n    \"a\", # the first\n    \"b\",\n    \
              \"many/*\",\n]\nexclude = [\"unlisted\"]\n",
-        )?;
+        );
         // Its members are checked with it, not once more on their own; a folder it does not
         // list, and one whose nearest manifest above is a member, are projects of their own.
         assert_eq!(

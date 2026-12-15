@@ -4,16 +4,16 @@
 //! once and replaced by the facts given; the registry of settings built with every set; the
 //! files read through the storage, then the command line; the registry frozen; its catalogue
 //! and its search; the values of layer 0 (memory, journal, names), so that the arenas of the
-//! scheduler are made with their policy; the scheduler; the registry of commands built (the
-//! handle of the scheduler, the place of the file of the player and the state of the host
-//! published) and frozen; the settings service; the values of the commands and the energy. A
+//! scheduler are made with their policy; the scheduler; the registry of commands built (the sets
+//! of the foundation, of the program and of the modules, in this order; the handle of the
+//! scheduler, the place of the file of the player and the state of the host published) and frozen;
+//! the settings service; the values of the commands and the energy. A
 //! start refused says its error, its code and its hint; nothing is served.
 
 pub mod arguments;
 pub mod error;
 pub mod facts;
 pub mod files;
-pub mod folders;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -26,27 +26,29 @@ use t3dd_settings::fact_names::{
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
 use t3dd_alloc::{MachineMemoryFacts, MemoryRuleFacts, PressureWatcher, read_machine_memory_facts};
 use t3dd_base::{
-    HostKind, HostProfile, MonotonicClock, NanoDuration, SessionSeed, ThreadStopwatch,
+    CodeList, HostKind, HostProfile, MonotonicClock, NanoDuration, SessionSeed, ThreadStopwatch,
+    TrackId,
 };
 use t3dd_collections::{ContentHash, drawn_bits, install_hash_seed, unseeded_tables};
 use t3dd_command::{
     BoundaryReads, CallSource, Capabilities, Effect, Grants, HostFacts as CommandHostFacts,
-    MAIN_TRACK, NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend,
-    StoragePath, StorageRoot,
+    NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend, StoragePath,
+    StorageRoot,
 };
 use t3dd_journal::{IdleWakerHold, hold_idle_waker};
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
     FileSettings, SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService,
 };
-use t3dd_settings::file::{FileLimits, UserFilePlace};
+use t3dd_settings::file::{FileLimits, SettingsFileError, UserFilePlace};
 use t3dd_settings::{
-    DeclIndex, DefaultContext, FactSet, FactValue, ParsedSettingsFile, RegistrySettings,
+    DeclIndex, DefaultContext, FactSet, FactValue, FileLayer, ParsedSettingsFile, RegistrySettings,
     SettingSetDecl, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
-    VersionOut, value_before_freeze,
+    Source, VersionOut, value_before_freeze,
 };
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
+use t3dd_user_folders::read_user_folders;
 
 use self::arguments::{Launched, project_folder, read_arguments};
 use self::error::EngineError;
@@ -56,21 +58,22 @@ use self::facts::{
 use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
 };
-use self::folders::read_user_folders;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
-use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, StopAsk};
+use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
+use crate::events::HostSorter;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
-    JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
+    FacadeTrack, JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
     forget_posted_drain, lot_rate,
 };
 use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
-use crate::settings::foundation::EngineSettings;
+use crate::settings::foundation::{EngineSettings, StopSettings};
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{command_sets, foundation, inscribe_every_set, memory_sets, resolved};
+use crate::signals::SignalWatch;
 use crate::tasks::{
     EnergyFollower, FIRST_SAME_LEVEL_RATIO, scheduler_config, start_scheduler,
     topology_after_freeze,
@@ -90,11 +93,50 @@ pub struct HostLaunch {
     pub arguments: Vec<String>,
     /// The sets of the crates the facade does not link (`mcp.*` for the settings host).
     pub sets: &'static [&'static SettingSetDecl],
+    /// The commands, the codes and the main track of the program; `ProgramCommands::NONE` brings
+    /// none (`docs/design/core.md` amendment 68).
+    pub program: ProgramCommands,
+}
+
+/// What the program of a host brings to the one registry of commands of its process
+/// (`docs/design/core.md` amendment 68 point 3): its sets of commands, inscribed after those of the
+/// foundation and before those of the modules; its lists of error codes, in the table of the codes
+/// of the host under its kind; and who holds the main track. Data of the launch, the structure of
+/// the program, not a behaviour: given as `sets` are.
+#[derive(Clone, Copy)]
+pub struct ProgramCommands {
+    /// The sets of commands of the program.
+    pub sets: &'static [&'static t3dd_command::CommandSet],
+    /// The lists of error codes of the program.
+    pub codes: &'static [&'static CodeList],
+    /// Who opens and serves the main track.
+    pub main_track: MainTrackHolder,
+}
+
+impl ProgramCommands {
+    /// Neither a set nor a code, the main track left to the facade: a host as it was before.
+    pub const NONE: Self = Self {
+        sets: &[],
+        codes: &[],
+        main_track: MainTrackHolder::Facade,
+    };
+}
+
+/// Who opens and serves the main track of a host without a conductor (amendment 68 point 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainTrackHolder {
+    /// The facade opens and serves the main track: a world without entities, on the thread of the
+    /// host.
+    Facade,
+    /// The program opens it before any server (`ServedBy::program_track_opener`), serves its
+    /// boundary on its own thread, and closes it before `serve` returns.
+    Program,
 }
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
 /// `EngineBuilder`: the modules present, in the order of the start, the directory of every
-/// module of the engine, the build mark, and the seed of the session when one is given.
+/// module of the engine, the build mark, the seed of the session when one is given, and the
+/// values the program offers its modules.
 pub(crate) struct ConductorLaunch {
     /// The modules present, in the order of the start.
     pub(crate) present: &'static [&'static PresentModule],
@@ -104,6 +146,58 @@ pub(crate) struct ConductorLaunch {
     pub(crate) mark: BuildMark,
     /// The seed of the session given by the program; none: `id.session_seed`, else the entropy.
     pub(crate) seed: Option<SessionSeed>,
+    /// The values the program offers the modules that take them, each under its name
+    /// (`EngineBuilder::host_offer`); none by default.
+    pub(crate) host_offers: Vec<(&'static str, Box<dyn core::any::Any + Send>)>,
+}
+
+impl ConductorLaunch {
+    /// The modules it runs, as the start declares them.
+    fn modules(&self) -> ModuleList {
+        ModuleList {
+            present: self.present,
+            directory: self.directory,
+        }
+    }
+}
+
+/// The modules a start declares (couture A): those present, in the order of the start, and the
+/// directory of every module of the engine.
+#[derive(Clone, Copy)]
+pub(crate) struct ModuleList {
+    /// The modules present, in the order of the start.
+    pub(crate) present: &'static [&'static PresentModule],
+    /// Every module of the engine.
+    pub(crate) directory: &'static [KnownModule],
+}
+
+/// The modules of a start, when it has some: declared only, in a host without a track (amendment
+/// 63), or run by the conductor of the host. One sequence of steps serves the three starts.
+#[derive(Clone, Copy)]
+enum StartModules<'a> {
+    /// Declared, never prepared nor served: their host is let go just after their sets are
+    /// inscribed, the setting each names as its `stop_wait` kept to be checked after the freeze.
+    Declared(ModuleList),
+    /// Run by the conductor of the host.
+    Run(&'a ConductorLaunch),
+}
+
+impl<'a> StartModules<'a> {
+    /// The modules the start declares.
+    fn list(self) -> ModuleList {
+        match self {
+            StartModules::Declared(list) => list,
+            StartModules::Run(conductor) => conductor.modules(),
+        }
+    }
+
+    /// What the conductor adds, when one runs them.
+    fn conductor(self) -> Option<&'a ConductorLaunch> {
+        match self {
+            StartModules::Declared(_) => None,
+            StartModules::Run(conductor) => Some(conductor),
+        }
+    }
 }
 
 /// A step of the start, marked when it is done, in the order it came: what `boot_order_holds`
@@ -119,7 +213,7 @@ pub enum BootStep {
     /// The registry of settings built with every set.
     SetsInscribed,
     /// The sets and the keys of the modules inscribed, their host born before the sets of the
-    /// engine: a host with a conductor only.
+    /// engine: a host given modules, with a conductor or declaring them only.
     ModulesDeclared,
     /// The files read.
     FilesRead,
@@ -296,6 +390,15 @@ impl Written<'_> {
             name,
         )
     }
+
+    /// The text the setting `name` takes from what is written so far, taken as it is: no copy
+    /// of its own; none when it is empty.
+    fn text(&self, name: &str) -> Option<Box<str>> {
+        match self.value(name) {
+            Some(SettingValue::Text(text)) if !text.is_empty() => Some(text),
+            _ => None,
+        }
+    }
 }
 
 /// The limits of a file of settings before the freeze, as the sources written so far set them
@@ -323,20 +426,42 @@ fn player_place(
     written: &Written<'_>,
     context: DefaultContext,
 ) -> Option<UserFilePlace> {
-    // The text the value holds, taken as it is: no copy of its own.
-    let text = |name| match written.value(name) {
-        Some(SettingValue::Text(text)) if !text.is_empty() => Some(text),
-        _ => None,
-    };
     if context.profile == HostProfile::ShippedGame {
-        let file = text("setting.user_file")?;
+        let file = written.text("setting.user_file")?;
         return StoragePath::new(StorageRoot::User, &file).map(UserFilePlace::at);
     }
     // Empty where the system gives no folder of configuration, or where an author says none:
     // no place.
-    let folder = text("setting.dev_user_dir")?;
+    let folder = written.text("setting.dev_user_dir")?;
     let identity = project.file_name()?.to_str()?;
     UserFilePlace::development(&folder, identity)
+}
+
+/// The place of the file for all the projects of the person: `setting.all_projects_file` under the
+/// root `user`, on a host that has that source (`Source::read_by`); none on any other host, or
+/// when the setting is empty (no such source: nothing read).
+fn all_projects_place(written: &Written<'_>, context: DefaultContext) -> Option<StoragePath> {
+    // A host that never reads the file says nothing of its setting.
+    if !Source::AllProjects.read_by(context.profile) {
+        return None;
+    }
+    // The text is the one the reader admitted: a place refused by the pattern of the setting
+    // never comes here (`--set` refuses the start with its argument, a line of a file of the
+    // session is refused at its place and the default holds, its file read).
+    let text = written.text("setting.all_projects_file")?;
+    t3dd_settings::commands::all_projects_file_of(context.profile, &text)
+}
+
+/// A refusal the start says of a file of settings.
+struct Refused {
+    /// The source its file feeds, when known.
+    layer: Option<FileLayer>,
+    /// Whether the whole file is refused, not one line of it.
+    whole: bool,
+    /// The file.
+    path: String,
+    /// Why.
+    why: String,
 }
 
 /// Applies `facts` to the registry, after its freeze: the derived defaults that read them
@@ -565,7 +690,7 @@ struct Frozen {
 /// after it.
 fn freeze(
     launch: &HostLaunch,
-    conductor: Option<&ConductorLaunch>,
+    with_modules: Option<StartModules<'_>>,
     storage_of: StorageOf,
     steps: &mut Vec<BootStep>,
 ) -> Result<Frozen, EngineError> {
@@ -588,8 +713,9 @@ fn freeze(
     steps.push(BootStep::FactsRead);
     // Couture A, its first half: the host of the modules born before the sets of the engine, so
     // that the keys of the families of its modules are declared once, with them.
-    let declared = conductor
-        .map(|conductor| run::born_before_freeze(conductor, clock))
+    let list = with_modules.map(StartModules::list);
+    let declared = list
+        .map(|list| run::born_before_freeze(list, clock))
         .transpose()?;
     let families = declared
         .as_ref()
@@ -607,7 +733,7 @@ fn freeze(
         Ok(()) | Err(t3dd_journal::JournalError::ChannelsAlreadyFrozen) => {}
         Err(refused) => return Err(error::part("the channels of the journal", &refused)),
     }
-    let directory = conductor.map_or(&[][..], |conductor| conductor.directory);
+    let directory = list.map_or(&[][..], |list| list.directory);
     let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
     inscribe_every_set(&mut builder, launch.sets, launch.profile, &families)?;
     steps.push(BootStep::SetsInscribed);
@@ -617,6 +743,19 @@ fn freeze(
         run::inscribe_modules(&mut builder, declared, launch.profile)?;
         steps.push(BootStep::ModulesDeclared);
     }
+    // Modules declared only serve the declarations: their host is let go here, nothing of them
+    // prepared nor served, only the setting each names as its `stop_wait` kept, checked after the
+    // freeze so that a fault of a manifest is said by a host that only declares it too (amendment
+    // 63 points 3 and 4). Those a conductor runs are born again after the freeze.
+    let (to_run, declared_waits) = match (declared, with_modules) {
+        (Some(declared), Some(StartModules::Run(conductor))) => {
+            (Some((declared, conductor)), Vec::new())
+        }
+        (Some(declared), Some(StartModules::Declared(_))) => {
+            (None, declared.stop_waits().collect())
+        }
+        _ => (None, Vec::new()),
+    };
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
@@ -637,6 +776,7 @@ fn freeze(
         profile: launch.profile,
     };
     let mut files = FilesRead::default();
+    let all_projects;
     let place = {
         let reader = Reader {
             storage: &*storage,
@@ -648,6 +788,22 @@ fn freeze(
         reader.check_project(&project)?;
         reader.project_files(&mut files);
         reader.session_files(&launched.read.files, &mut files);
+        // The file for all the projects, on a host that has that source: its place comes from
+        // the session, so it is known once the files of the session are read; it is read under
+        // the same limits, and the freeze ranks it under the project (docs/design/reglages.md,
+        // amendment 26, point 5).
+        all_projects = all_projects_place(
+            &Written {
+                launched: &launched,
+                files: &files.parsed,
+                index: builder.decl_index(),
+                facts: &machine.facts,
+            },
+            context,
+        );
+        if let Some(path) = &all_projects {
+            reader.all_projects_file(path, &mut files);
+        }
         let written = Written {
             launched: &launched,
             files: &files.parsed,
@@ -678,6 +834,14 @@ fn freeze(
         }
         place
     };
+    // The files refused whole, by their layer and their path as read: what the journal says of
+    // their faults (a file refused, not a line).
+    let whole_refused: Vec<(FileLayer, Box<str>)> = files
+        .parsed
+        .iter()
+        .filter(|parsed| parsed.whole_refused)
+        .map(|parsed| (parsed.origin.layer, parsed.origin.path.clone()))
+        .collect();
     for parsed in files.parsed {
         builder.add_source_file(parsed);
     }
@@ -688,35 +852,67 @@ fn freeze(
         .map_err(|refused| error::freeze("settings", &refused))?;
     steps.push(BootStep::SettingsFrozen);
     let file_settings = resolved::<FileSettings>(&registry, FileSettings::DECL);
-    let mut refused_files: Vec<(String, String)> = files.unreadable;
-    for (path, refused) in &report.file_errors {
+    // Each refusal with the source of its file, when known, and whether the whole file is
+    // refused or one line of it.
+    let mut refused_files: Vec<Refused> = files
+        .unreadable
+        .into_iter()
+        .map(|(layer, path, why)| Refused {
+            layer,
+            whole: true,
+            path,
+            why,
+        })
+        .collect();
+    for (path, layer, refused) in &report.file_errors {
+        let whole = whole_refused
+            .iter()
+            .any(|(held, file)| held == layer && file == path);
+        let layer = Some(*layer);
         // Each fault on its own line: the error, then each further fault of its sort.
         let mut said = |at: t3dd_settings::FilePosition, message: &str| {
-            refused_files.push((
-                path.to_string(),
-                format!(
+            refused_files.push(Refused {
+                layer,
+                whole,
+                path: path.to_string(),
+                why: format!(
                     "{}: line {}, column {}: {message}",
                     refused.code, at.line, at.column
                 ),
-            ));
+            });
         };
         said(refused.at, &refused.message);
         refused.write_further(&mut said);
     }
-    if let Some((path, why)) = refused_files.first() {
-        if file_settings.strict_files {
-            return Err(error::file(path, why));
-        }
-        for (path, why) in &refused_files {
-            // The standard output belongs to the server: what the start says goes to the
-            // standard error, and to the journal, which an agent reads.
-            eprintln!("warning: {path}: {why}");
+    // A fault of the file for all the projects never stops a start, strict or not: the CI never
+    // reads it, and a file of the person must not keep any of its projects from opening
+    // (docs/design/reglages.md, amendment 26, point 4). Known by its layer, never by its text.
+    if file_settings.strict_files
+        && let Some(refused) = refused_files
+            .iter()
+            .find(|refused| refused.layer != Some(FileLayer::AllProjects))
+    {
+        return Err(error::file(&refused.path, &refused.why));
+    }
+    for refused in &refused_files {
+        // The standard output belongs to the server: what the start says goes to the standard
+        // error, and to the journal, which an agent reads.
+        eprintln!("warning: {}: {}", refused.path, refused.why);
+        if refused.whole {
             t3dd_journal::journal!(
                 warn,
                 "engine",
                 "a file of settings is refused, the host starts without it: {}: {}",
-                path.clone(),
-                why.clone()
+                refused.path.clone(),
+                refused.why.clone()
+            );
+        } else {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "a line of a file of settings is refused, the host starts without it: {}: {}",
+                refused.path.clone(),
+                refused.why.clone()
             );
         }
     }
@@ -746,7 +942,7 @@ fn freeze(
         };
         let text = reader
             .text(&path)?
-            .ok_or_else(|| error::fact(format!("{path}: no such file")))?;
+            .ok_or_else(|| error::fact(SettingsFileError::not_found(&path).to_string()))?;
         let given = facts_of_text(&text, &path, registry.decl_index())?;
         machine.take_given(&given)?;
         let mut pushed = given;
@@ -782,13 +978,16 @@ fn freeze(
         steps.push(BootStep::TopologyReread);
     }
     let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
-    let modules = match (declared, conductor) {
-        (Some(declared), Some(conductor)) => {
-            let host = run::born_on_resolved(declared, conductor, &registry, clock)?;
+    // After the freeze: the unit of each `stop_wait` of the modules only declared checked; those a
+    // conductor runs check theirs, then are born again on the resolved values.
+    run::check_stop_waits(declared_waits, &registry)?;
+    let modules = match to_run {
+        Some((declared, conductor)) => {
+            let host = run::born_on_resolved(declared, conductor.modules(), &registry, clock)?;
             steps.push(BootStep::ModuleHostBorn);
             Some(host)
         }
-        _ => None,
+        None => None,
     };
     Ok(Frozen {
         clock,
@@ -813,20 +1012,47 @@ fn freeze(
 /// `setting.strict_files`, a fact given wrong, the folder of the project, the memory under the
 /// lowest budget, the scheduler; its code, its message and its hint.
 pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
-    start_on(launch, host_storage)
+    start_on(launch, None, host_storage)
+}
+
+/// The start of a host without a track given the declarations of the modules its program links
+/// (`docs/design/core.md` amendment 63): the steps of [`start`], the modules `present` declared
+/// before the freeze with the directory `directory` of every module of the engine — their sets,
+/// their sets of keys, `module.*.initial_state` with the default of each manifest, the channels of
+/// their journal —, never run. No module is prepared nor served, no thread is asked for them, and
+/// their commands are not inscribed: a value of their settings waits for the host that runs them.
+/// No build mark: nothing of a module that does not run is published.
+///
+/// # Errors
+///
+/// Those of [`start`], and the birth of the host of the modules refused: a requirement unknown or
+/// in a loop, a `declare` that failed, a name declared twice, the reserve too large;
+/// `module.stop_wait_unknown`, a module whose `stop_wait` names a setting not in milliseconds.
+pub fn start_declaring(
+    launch: HostLaunch,
+    present: &'static [&'static PresentModule],
+    directory: &'static [KnownModule],
+) -> Result<RunningHost, EngineError> {
+    start_on(
+        launch,
+        Some(ModuleList { present, directory }),
+        host_storage,
+    )
 }
 
 /// What makes the storage of a host on its roots: the one choice of its backend, made once and
 /// given to the reader of the files and to the registry of commands.
 pub(crate) type StorageOf = fn(Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBackend>;
 
-/// [`start`] on the storage `storage_of` makes: the native files for every host, another
-/// backend for a test of the crate.
+/// The start of a host without a track on the storage `storage_of` makes — the native files for
+/// every host, another backend for a test of the crate —, the modules `declared` given when it has
+/// some: declared only, never run.
 pub(crate) fn start_on(
     launch: HostLaunch,
+    declared: Option<ModuleList>,
     storage_of: StorageOf,
 ) -> Result<RunningHost, EngineError> {
-    let parts = start_parts(&launch, None, storage_of)?;
+    let parts = common_start(&launch, declared.map(StartModules::Declared), storage_of)?;
     without_track(launch, parts)
 }
 
@@ -865,15 +1091,37 @@ pub(crate) struct StartParts {
     /// The writing end of the board of the conductor, whose reading end is published: a host
     /// with a conductor only.
     pub(crate) status_board: Option<Box<StatusBoard>>,
+    /// The queue of the main thread, when a loop of the system takes it and the conductor runs on
+    /// a thread of its own (amendment 46): its door is published.
+    pub(crate) main_thread: Option<crate::run::MainThreadWait>,
+    /// The watch of the stop signals of the system, from now to the end of the stop.
+    pub(crate) signals: Option<SignalWatch>,
+}
+
+/// The start common to every host up to the values of the commands in force, for a host with the
+/// conductor `conductor`.
+pub(crate) fn start_parts(
+    launch: &HostLaunch,
+    conductor: &ConductorLaunch,
+    storage_of: StorageOf,
+) -> Result<StartParts, EngineError> {
+    // A conductor holds its tracks: refused before anything of the process is touched, before
+    // any thread (amendment 68 point 5).
+    if launch.program.main_track == MainTrackHolder::Program {
+        return Err(error::main_track_held());
+    }
+    common_start(launch, Some(StartModules::Run(conductor)), storage_of)
 }
 
 /// The start common to every host, in the order said at the head of this module, up to the
-/// values of the commands in force.
-pub(crate) fn start_parts(
+/// values of the commands in force: the modules `with_modules` declared before the freeze, and
+/// run when a conductor runs them.
+fn common_start(
     launch: &HostLaunch,
-    conductor: Option<&ConductorLaunch>,
+    with_modules: Option<StartModules<'_>>,
     storage_of: StorageOf,
 ) -> Result<StartParts, EngineError> {
+    let conductor = with_modules.and_then(StartModules::conductor);
     // Before anything of the process is touched: a second host while one runs is refused here.
     let journal_wake = hold_idle_waker(holder_name(launch.kind, launch.profile))
         .map_err(|refused| error::host_already_running(&refused))?;
@@ -889,7 +1137,7 @@ pub(crate) fn start_parts(
         registry,
         given_device_class,
         modules,
-    } = freeze(launch, conductor, storage_of, &mut steps)?;
+    } = freeze(launch, with_modules, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
         return Err(error::memory_too_small(
@@ -953,6 +1201,8 @@ pub(crate) fn start_parts(
     );
     let base_sets: &[&'static t3dd_command::CommandSet] = &[
         &t3dd_command::CORE_SET,
+        #[cfg(feature = "federation")]
+        &t3dd_command::FEDERATION_SET,
         &SETTING_COMMANDS,
         &TASK_SET,
         &HOST_SET,
@@ -960,30 +1210,59 @@ pub(crate) fn start_parts(
     ];
     // Couture B: a host with a conductor adds the commands of the loop, those of the host of the
     // modules and the sets of each module present, in the order of the start.
-    let module_sets = modules.iter().flat_map(|host| {
-        [
-            &t3dd_frame::commands::FRAME_SET,
-            &t3dd_module::commands::SET,
-        ]
-        .into_iter()
-        .chain(
-            host.declarations()
-                .flat_map(|(_, declared)| declared.command_sets().iter().copied()),
-        )
-    });
-    for set in base_sets.iter().copied().chain(module_sets) {
-        builder
-            .add_set(set)
-            .map_err(|refused| error::freeze("commands", &refused))?;
+    let module_sets = || {
+        modules.iter().flat_map(|host| {
+            [
+                &t3dd_frame::commands::FRAME_SET,
+                &t3dd_module::commands::SET,
+                &crate::engine_commands::tracks::TRACK_SET,
+            ]
+            .into_iter()
+            .map(|set| (set, NamedSet::Conductor))
+            .chain(
+                host.declarations()
+                    .flat_map(|(_, declared)| declared.command_sets().iter().copied())
+                    .map(|set| (set, NamedSet::of(set))),
+            )
+        })
+    };
+    // The sets of the program after those of the foundation and before those of the modules
+    // (amendment 68 point 4): one catalogue. A name declared twice, the program being one of the
+    // two, refuses the start with both sets named; any other, as the registry says it.
+    // Built again only by a refusal, which reads the sets before it: nothing kept when every set
+    // is inscribed.
+    let kind = launch.kind.as_str();
+    let named_sets = || {
+        base_sets
+            .iter()
+            .map(|set| (*set, NamedSet::of(set)))
+            .chain(
+                launch
+                    .program
+                    .sets
+                    .iter()
+                    .map(|set| (*set, NamedSet::Program(kind))),
+            )
+            .chain(module_sets())
+    };
+    for (rank, (set, named)) in named_sets().enumerate() {
+        builder.add_set(set).map_err(|refused| {
+            let inscribed: Vec<_> = named_sets().take(rank).collect();
+            set_refused(&refused, set, named, &inscribed)
+        })?;
     }
+    // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
+    // answers cannot hold the stop back (`commandes.md` amendment 67, `core.md` amendment 60).
+    builder.stop_command(STOP_COMMAND);
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.
     let code_table = CodeTable::build(
         FOUNDATION_LISTS,
+        (launch.kind, launch.program.codes),
         modules
             .iter()
             .flat_map(ModuleHost::declarations)
-            .map(|(module, declared)| (module, declared.codes())),
+            .map(|(module, declared)| (module, declared.code_lists())),
     )?;
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
     // One origin per host: the registry reads its deadlines on the clock of the freeze.
@@ -1012,13 +1291,35 @@ pub(crate) fn start_parts(
         published.push(Box::new(place));
     }
     // The reading ends a host with a conductor publishes: the board of its loop, the board of
-    // its modules, its build mark.
+    // its modules, its build mark; and the door of the main thread, when a loop of the system
+    // takes it (amendment 46).
+    let mut main_thread = None;
     let status_board = match (&modules, conductor) {
         (Some(host), Some(conductor)) => {
             let (board, reader) = StatusBoard::new();
             published.push(Box::new(reader));
             published.push(Box::new(host.board()));
+            // The births `world.track.open` asks: as many waiting as the table holds tracks,
+            // `frame.tracks.limit` as the conductor reads it when it is made.
+            let limit = resolved::<t3dd_frame::settings::FrameTracksSettings>(
+                &registry,
+                t3dd_frame::settings::FrameTracksSettings::DECL,
+            )
+            .limit;
+            published.push(Box::new(Arc::new(
+                crate::engine_commands::tracks::TrackAsks::new(
+                    host.board(),
+                    core::num::NonZeroUsize::new(usize::from(limit))
+                        .unwrap_or(core::num::NonZeroUsize::MIN),
+                ),
+            )));
             published.push(Box::new(conductor.mark));
+            if let Some((door, wait)) =
+                crate::run::takes_the_main_thread(launch.profile, host, &registry)
+            {
+                published.push(Box::new(door));
+                main_thread = Some(wait);
+            }
             Some(Box::new(board))
         }
         _ => None,
@@ -1034,6 +1335,11 @@ pub(crate) fn start_parts(
             .map_err(|refused| error::freeze("commands", &refused))?,
     );
     steps.push(BootStep::CommandsFrozen);
+    // The stop signals of the system ask the stop through the request just published.
+    let signals = SignalWatch::start(
+        &commands,
+        &resolved::<StopSettings>(&registry, StopSettings::DECL),
+    );
     // The numbers of the two sources of the host, from the registry, just after its freeze: the
     // saves of the files of the player first, then the agent of the server.
     let (saves_number, agent) = commands
@@ -1111,6 +1417,8 @@ pub(crate) fn start_parts(
         journal_wake,
         modules,
         status_board,
+        main_thread,
+        signals,
     })
 }
 
@@ -1144,17 +1452,14 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         journal_wake,
         modules: _,
         status_board: _,
+        main_thread: _,
+        signals,
     } = parts;
-    // The main track, without a world.
-    let main = commands
-        .open_track(MAIN_TRACK, &play)
-        .map_err(|refused| error::part("the main track", &refused))?;
-    let mut players = PlayerTable::new(&play)
-        .map_err(|refused| error::part("the table of the players", &refused))?;
-    let _local = players.add(true);
-    let world = ServiceOnlyWorld {
-        reads: BoundaryReads::new(&main),
-        players,
+    // The main track, without a world, when the facade holds it; the program opens its own
+    // otherwise, before any server (amendment 68 point 5).
+    let facade_track = match launch.program.main_track {
+        MainTrackHolder::Facade => Some(facade_main_track(&commands, &play)?),
+        MainTrackHolder::Program => None,
     };
     let resolved_sets: Vec<Box<dyn Reflect>> = launch
         .sets
@@ -1165,25 +1470,35 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
             copy
         })
         .collect();
+    // The one sorter of the events of the host, taken by its loop at its birth.
+    let sorter = HostSorter::taken(&commands)?;
     forget_posted_drain();
     let post_retry_us =
         resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
     let waker = Arc::new(LoopWaker::new(&state));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
-    // `task.topology.reread` wakes the loop, at rest too: its next lot posts the rereading.
+    // A stop asked from another thread than the loop's — a stop signal of the system — wakes it.
+    if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
+        ask.follow_service_loop(Arc::clone(&waker));
+    }
+    // The panics of the workers this loop reads, counted before the waker is given: none
+    // between the two is lost.
+    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
+    // `task.topology.reread` wakes the loop, at rest too: its next lot posts the rereading; a
+    // panic of a worker that stops the engine wakes it too, its next lot reads it.
     let asked = Arc::clone(&waker);
-    let _taken = scheduler.set_reread_waker(Box::new(move || asked.wake()));
+    let _taken = scheduler.set_host_waker(Box::new(move |_why| asked.wake()));
     // The journal wakes the loop of this host asleep, until its hold is let go.
     journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let service_loop = ServiceOnlyLoop {
         upkeep: crate::tasks::upkeep::SchedulerUpkeep::new(&commands, &scheduler, topology),
+        panics,
         commands,
         lent: Lent {
             service,
             scheduler: SchedulerHandle::new(&scheduler),
         },
-        world,
-        main,
+        facade_track,
         history: NoDocuments,
         tick: FIRST_STEP,
         global,
@@ -1210,6 +1525,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         flush: false,
         stop_due: None,
         active_since_poll: false,
+        signals,
+        sorter,
     };
     Ok(RunningHost {
         service_loop,
@@ -1224,6 +1541,27 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     })
 }
 
+/// The main track a facade holds: opened with the bounds `play`, its world without entities, its
+/// table of players with the local player.
+fn facade_main_track(
+    commands: &t3dd_command::Registry,
+    play: &t3dd_command::PlayLimits,
+) -> Result<FacadeTrack, EngineError> {
+    let main = commands
+        .open_track(TrackId::MAIN, play)
+        .map_err(|refused| error::part("the main track", &refused))?;
+    let mut players = PlayerTable::new(play)
+        .map_err(|refused| error::part("the table of the players", &refused))?;
+    let _local = players.add(true);
+    Ok(FacadeTrack {
+        world: ServiceOnlyWorld {
+            reads: BoundaryReads::new(&main),
+            players,
+        },
+        commands: main,
+    })
+}
+
 /// The name of the project a host runs, as the registry of commands says it (`session.info`, the
 /// announcement of the link): the last part of the path of its folder, what is no text in it
 /// replaced by the character of replacement, as the fingerprint reads the path; empty for a
@@ -1233,6 +1571,93 @@ fn project_name(project: &Path) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// A set of commands as a refusal of a name declared twice names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamedSet {
+    /// A set of the foundation.
+    Foundation,
+    /// A set a conductor brings: its loop, the host of the modules, the tracks.
+    Conductor,
+    /// The set of a module, by its module.
+    Module(&'static str),
+    /// A set of the program, by the kind of its host.
+    Program(&'static str),
+}
+
+impl NamedSet {
+    /// A set of the foundation or of a module, by its module.
+    fn of(set: &t3dd_command::CommandSet) -> Self {
+        set.module
+            .map_or(Self::Foundation, |module| Self::Module(module.0))
+    }
+}
+
+impl core::fmt::Display for NamedSet {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Foundation => f.write_str("the set of the foundation"),
+            Self::Conductor => f.write_str("the set of the conductor"),
+            Self::Module(module) => write!(f, "the set of the module {module}"),
+            Self::Program(kind) => write!(f, "the set of the program ({kind})"),
+        }
+    }
+}
+
+/// The refusal of `set` (`named`) by the registry, `inscribed` the sets before it: for a name
+/// declared twice (`command.name_duplicate`) where the program is one of the two, both sets named
+/// (amendment 68 point 4) — the first command of `set`, in its order, that a set before it or
+/// `set` itself declares already, as the registry reads them; « twice by » the one set when `set`
+/// declares it twice, or is passed twice —; a set of the program refused for another cause says
+/// it is the program's; any other refusal as the registry says it. The owner of a name is not
+/// kept in the registry: `t3dd_command` does not change, and the start, refused, reads the sets
+/// again here.
+fn set_refused(
+    refused: &t3dd_command::RegistrationError,
+    set: &t3dd_command::CommandSet,
+    named: NamedSet,
+    inscribed: &[(&t3dd_command::CommandSet, NamedSet)],
+) -> EngineError {
+    let held = (refused.code() == t3dd_command::codes::NAME_DUPLICATE)
+        .then(|| {
+            set.commands.iter().enumerate().find_map(|(rank, decl)| {
+                if set.commands[..rank]
+                    .iter()
+                    .any(|other| other.name == decl.name)
+                {
+                    // Twice in `set` itself.
+                    return Some((decl.name, None));
+                }
+                inscribed
+                    .iter()
+                    .find(|(before, _)| before.commands.iter().any(|other| other.name == decl.name))
+                    // The same set passed twice is the one set.
+                    .map(|&(before, named_before)| {
+                        (
+                            decl.name,
+                            (!(core::ptr::eq(before, set) && named_before == named))
+                                .then_some(named_before),
+                        )
+                    })
+            })
+        })
+        .flatten();
+    let program = matches!(named, NamedSet::Program(_));
+    match held {
+        Some((name, None)) if program => error::freeze(
+            "commands",
+            &format!("{refused}: the command {name} is declared twice by {named}"),
+        ),
+        Some((name, Some(before))) if program || matches!(before, NamedSet::Program(_)) => {
+            error::freeze(
+                "commands",
+                &format!("{refused}: the command {name} is declared by {before} and by {named}"),
+            )
+        }
+        _ if program => error::freeze("commands", &format!("{refused}: {named}")),
+        _ => error::freeze("commands", refused),
+    }
 }
 
 /// The fingerprint of the project: the head of the hash of its folder.

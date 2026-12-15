@@ -2,6 +2,8 @@
 //! set drawn from a seed, and the three forms of its time: whole ticks of the curve's rate,
 //! `f32` seconds and `f64` seconds (README.md, « Jeu de données »).
 
+use crate::fields;
+use crate::rate_text::{gcd, rate_parts};
 use bench_runner::SplitMix64;
 
 /// A rate, `num / den` frames per second, reduced; both at least 1. The text form is the one of
@@ -12,24 +14,12 @@ pub struct Rate {
     pub den: u32,
 }
 
-fn gcd(mut a: u32, mut b: u32) -> u32 {
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a
-}
-
 impl Rate {
     /// `num/den` or `num`, both whole numbers of one at least, reduced.
     pub fn parse(text: &str) -> Result<Rate, String> {
-        let (num, den) = text.split_once('/').unwrap_or((text, "1"));
-        let read = |part: &str| match part.trim().parse::<u32>() {
-            Ok(n) if n >= 1 => Ok(n),
-            _ => Err(format!(
-                "a rate is 'num/den' or 'num', whole numbers of one at least, not '{text}'"
-            )),
-        };
-        let (num, den) = (read(num)?, read(den)?);
+        let (num, den) = rate_parts(text).ok_or_else(|| {
+            format!("a rate is 'num/den' or 'num', whole numbers of one at least, not '{text}'")
+        })?;
         let common = gcd(num, den);
         Ok(Rate {
             num: num / common,
@@ -177,10 +167,10 @@ pub const KINDS: [Kind; 4] = [Kind::Step, Kind::Linear, Kind::Hermite, Kind::Bez
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
-            Kind::Step => "step",
-            Kind::Linear => "linear",
-            Kind::Hermite => "hermite",
-            Kind::Bezier => "bezier",
+            Kind::Step => fields::STEP,
+            Kind::Linear => fields::LINEAR,
+            Kind::Hermite => fields::HERMITE,
+            Kind::Bezier => fields::BEZIER,
         }
     }
 }
@@ -192,25 +182,22 @@ pub enum CaseKind {
     Mixed,
 }
 
-/// The name of the mixed case.
-pub const MIXED: &str = "mixed";
-
 impl CaseKind {
     pub fn parse(name: &str) -> Result<CaseKind, String> {
-        if name == MIXED {
+        if name == fields::MIXED {
             return Ok(CaseKind::Mixed);
         }
         KINDS
             .iter()
             .find(|k| k.name() == name)
             .map(|k| CaseKind::One(*k))
-            .ok_or_else(|| format!("unknown kind '{name}'"))
+            .ok_or_else(|| bench_runner::unknown(fields::KIND, name))
     }
 
     pub fn name(self) -> &'static str {
         match self {
             CaseKind::One(kind) => kind.name(),
-            CaseKind::Mixed => MIXED,
+            CaseKind::Mixed => fields::MIXED,
         }
     }
 }
@@ -242,7 +229,7 @@ pub fn data_ranges() -> serde_json::Value {
         [text(low), text(high)]
     };
     serde_json::json!({
-        "value": shown(VALUE_RANGE),
+        fields::VALUE: shown(VALUE_RANGE),
         "slope_per_second": shown(SLOPE_RANGE),
         "handle_share": shown(HANDLE_SHARE_RANGE),
         "handle_value": shown(HANDLE_VALUE_RANGE),

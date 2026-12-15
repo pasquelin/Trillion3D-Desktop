@@ -9,6 +9,7 @@
 //! sets.
 
 mod conductor;
+mod consumers;
 mod history;
 mod idle;
 mod publish;
@@ -18,7 +19,9 @@ pub use conductor::{
     FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings, FrameMailboxSettings,
     FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
     FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
+    OutputBoardSettings, SIM_RATE_SETTING, rate_within_bounds,
 };
+pub use consumers::{CONSUMER_CHANNELS_MOST, FrameChannelSettings, FrameConsumerSettings};
 pub use history::{
     FAMILY_KEYS, FrameInterpolationBlendSettings, FrameWaitHelperSettings, SETTING_SETS,
     declare_sets_to_show,

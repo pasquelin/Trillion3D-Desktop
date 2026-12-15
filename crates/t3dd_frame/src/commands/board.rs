@@ -16,13 +16,17 @@ use core::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use t3dd_base::{Nanos, TrackId};
+use arc_swap::ArcSwap;
+
+use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
+
+use words::{Words, WordsIn, WordsOut, fixed_records, in_words};
 
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::{ClockSourceKind, ClockSourceState};
 use crate::conductor::{
-    ConductorStatus, FrameConductor, LatenessReader, LotKind, MainServiceLoad, OutputId,
+    ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, ViewRunState,
     WaitMethod, WaitPrecision,
 };
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
@@ -36,68 +40,8 @@ const BOARD_RECORDS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(3);
 const CHUNK: usize = 256;
 
 /// Fixed (structure): the chunks of the table of the readers, enough for every number a track
-/// or a stage may have.
-const CHUNKS: usize = (u16::MAX as usize + 1) / CHUNK;
-
-/// Fixed (format): the word of an absent value. No step, instant, track or stage reaches it.
-const ABSENT: u64 = u64::MAX;
-
-/// The word of `value`, or `ABSENT`.
-fn opt(value: Option<u64>) -> u64 {
-    value.unwrap_or(ABSENT)
-}
-
-/// The value of `word`, unless it is `ABSENT`.
-fn read_opt(word: u64) -> Option<u64> {
-    (word != ABSENT).then_some(word)
-}
-
-/// Writes the words of a record, in their order.
-struct WordsOut<'a> {
-    out: &'a mut [u64],
-    at: usize,
-}
-
-impl WordsOut<'_> {
-    fn put(&mut self, word: u64) {
-        if let Some(slot) = self.out.get_mut(self.at) {
-            *slot = word;
-        }
-        self.at += 1;
-    }
-}
-
-/// Reads the words of a record back, in the order they were written.
-struct WordsIn<'a> {
-    words: &'a [u64],
-    at: usize,
-}
-
-impl WordsIn<'_> {
-    fn take(&mut self) -> u64 {
-        let word = self.words.get(self.at).copied().unwrap_or(ABSENT);
-        self.at += 1;
-        word
-    }
-
-    fn flag(&mut self) -> bool {
-        self.take() != 0
-    }
-
-    fn small(&mut self) -> u32 {
-        t3dd_base::noise::saturated_u32_of(self.take())
-    }
-
-    /// The number of a track or a stage.
-    fn number(&mut self) -> u16 {
-        u16::try_from(self.take()).unwrap_or(u16::MAX)
-    }
-
-    /// The number of a track or a stage, unless it is absent.
-    fn opt_number(&mut self) -> Option<u16> {
-        read_opt(self.take()).and_then(|word| u16::try_from(word).ok())
-    }
-}
+/// may have; the number of a stage has the same width.
+const CHUNKS: usize = TrackId::NUMBERS / CHUNK;
 
 /// What a track is to the others, as the board keeps it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,10 +56,15 @@ pub enum RoleWord {
     View,
 }
 
-impl RoleWord {
-    /// Fixed (structure): every role, in the order of their words.
-    const ALL: [Self; 4] = [Self::Authority, Self::Mirror, Self::Predicting, Self::View];
+// Every variant at its rank, the word the board keeps it as.
+t3dd_base::define_choice_table!(pub(crate) RoleWord {
+    Authority,
+    Mirror,
+    Predicting,
+    View
+} read);
 
+impl RoleWord {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -138,10 +87,14 @@ pub enum StateWord {
     Paused,
 }
 
-impl StateWord {
-    /// Fixed (structure): every state, in the order of their words.
-    const ALL: [Self; 3] = [Self::Awake, Self::Asleep, Self::Paused];
+// Every variant at its rank, the word the board keeps it as.
+t3dd_base::define_choice_table!(pub(crate) StateWord {
+    Awake,
+    Asleep,
+    Paused
+} read);
 
+impl StateWord {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -165,10 +118,15 @@ pub enum DueWord {
     NextBeat,
 }
 
-impl DueWord {
-    /// Fixed (structure): every cause, in the order of their words.
-    const ALL: [Self; 4] = [Self::At, Self::Now, Self::NextImage, Self::NextBeat];
+// Every variant at its rank, the word the board keeps it as.
+t3dd_base::define_choice_table!(pub(crate) DueWord {
+    At,
+    Now,
+    NextImage,
+    NextBeat
+} read);
 
+impl DueWord {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -180,49 +138,10 @@ impl DueWord {
     }
 }
 
-/// The variant of `all` numbered `word`, `absent` when the word names none.
-fn variant<T: Copy, const N: usize>(all: [T; N], word: u64, absent: T) -> T {
-    usize::try_from(word)
-        .ok()
-        .and_then(|rank| all.get(rank).copied())
-        .unwrap_or(absent)
+/// The word of a variant of rank `rank`, in a record of the board or in an event: its rank.
+pub(crate) const fn word_of(rank: usize) -> u64 {
+    rank as u64
 }
-
-/// The word of the variant `value` of `all`.
-fn rank_of<T: Copy + PartialEq, const N: usize>(all: [T; N], value: T) -> u64 {
-    all.iter()
-        .position(|&each| each == value)
-        .map_or(ABSENT, |rank| rank as u64)
-}
-
-/// Fixed (structure): every clock mode, in the order of their words.
-const CLOCK_MODES: [ClockMode; 4] = [
-    ClockMode::Realtime,
-    ClockMode::AsFastAsPossible,
-    ClockMode::Lockstep,
-    ClockMode::External,
-];
-
-/// Fixed (structure): every step mode, in the order of their words.
-const STEP_MODES: [StepMode; 2] = [StepMode::Fixed, StepMode::Variable];
-
-/// Fixed (structure): every way the conductor waits, in the order of their words.
-const WAIT_METHODS: [WaitMethod; 4] = [
-    WaitMethod::Park,
-    WaitMethod::ParkThenSpin,
-    WaitMethod::HelperSleep,
-    WaitMethod::FutexDeadline,
-];
-
-/// Fixed (structure): every kind of external source, in the order of their words.
-const SOURCE_KINDS: [ClockSourceKind; 6] = [
-    ClockSourceKind::Test,
-    ClockSourceKind::Genlock,
-    ClockSourceKind::Timecode,
-    ClockSourceKind::Ptp,
-    ClockSourceKind::XrRuntime,
-    ClockSourceKind::Audio,
-];
 
 /// The tracks and the output stages the conductor changed since the board last read them: a
 /// bit each, in sets reserved when a track or a stage is added, never in a cycle. Every place of
@@ -292,467 +211,463 @@ fn widen(set: &mut BitSet, bits: usize) {
     }
 }
 
-/// The state of one track, as its last cycle left it.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct TrackRecord {
-    /// Whether the track exists: a removed track leaves one record that says it is gone.
-    pub live: bool,
-    /// Its number.
-    pub track: u16,
-    /// The number of its interned name.
-    pub name: u32,
-    /// Its role.
-    pub role: RoleWord,
-    /// The track its role follows, if any.
-    pub authority: Option<u16>,
-    /// The group it pauses and resumes with, if any.
-    pub group: Option<u16>,
-    /// Whether it plays.
-    pub state: StateWord,
-    /// Asleep, the first step not played; paused, the first step it has not played.
-    pub state_tick: Option<u64>,
-    /// Asleep, the step it wakes at by itself, if one was asked.
-    pub wakes_at: Option<u64>,
-    /// Its next step.
-    pub next_tick: u64,
-    /// The simulated instant its next step starts at, in nanoseconds.
-    pub sim_ns: u64,
-    /// The numerator of its rate.
-    pub rate_num: u32,
-    /// The denominator of its rate.
-    pub rate_den: u32,
-    /// Fixed or variable steps.
-    pub step_mode: StepMode,
-    /// How its steps become due.
-    pub clock_mode: ClockMode,
-    /// The bits of its speed against real time.
-    pub speed_bits: u64,
-    /// The most steps one lot plays, in effect.
-    pub max_ticks_per_job: u32,
-    /// The most steps due and not begun before the rest is dropped, in effect.
-    pub max_backlog_ticks: u32,
-    /// The most steps published and not taken, in effect.
-    pub max_pending_ticks: u32,
-    /// In lockstep, the steps of one image, in effect.
-    pub lockstep_substeps: u32,
-    /// The times it dropped time.
-    pub drops: u64,
-    /// The steps it dropped.
-    pub dropped_ticks: u64,
-    /// The real time it dropped, in nanoseconds.
-    pub dropped_ns: u64,
-    /// The steps it played.
-    pub steps_played: u64,
-    /// The steps it skipped asleep.
-    pub steps_slept: u64,
-    /// The sleeps it asked in a mode of its clock that keeps it awake.
-    pub sleeps_held: u64,
-    /// The slots of its ring asked (`frame.pipeline.slots`).
-    pub slots_asked: u32,
-    /// The slots of its ring in effect.
-    pub slots: u32,
-    /// Whether a lot of it is in flight.
-    pub in_flight: bool,
-    /// Its lots of steps launched.
-    pub step_lots: u64,
-    /// Its lots of service launched.
-    pub service_lots: u64,
-    /// Its lots of steps the scheduler refused.
-    pub step_lots_refused: u64,
-    /// Its lots of service the scheduler refused.
-    pub service_lots_refused: u64,
-    /// How many entries wait in its dated queue.
-    pub dated: u32,
-    /// What its next step waits for.
-    pub due: DueWord,
-    /// The real instant its next step is due, when it is due at one.
-    pub due_at: Option<u64>,
-}
-
-impl FixedRecord for TrackRecord {
-    /// Fixed (format): the words of the record of a track, one per field.
-    const WORDS: usize = 36;
-    type Words = [u64; Self::WORDS];
-    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
-
-    fn to_words(&self, out: &mut [u64]) {
-        let mut out = WordsOut { out, at: 0 };
-        out.put(u64::from(self.live));
-        out.put(u64::from(self.track));
-        out.put(u64::from(self.name));
-        out.put(rank_of(RoleWord::ALL, self.role));
-        out.put(opt(self.authority.map(u64::from)));
-        out.put(opt(self.group.map(u64::from)));
-        out.put(rank_of(StateWord::ALL, self.state));
-        out.put(opt(self.state_tick));
-        out.put(opt(self.wakes_at));
-        out.put(self.next_tick);
-        out.put(self.sim_ns);
-        out.put(u64::from(self.rate_num));
-        out.put(u64::from(self.rate_den));
-        out.put(rank_of(STEP_MODES, self.step_mode));
-        out.put(rank_of(CLOCK_MODES, self.clock_mode));
-        out.put(self.speed_bits);
-        out.put(u64::from(self.max_ticks_per_job));
-        out.put(u64::from(self.max_backlog_ticks));
-        out.put(u64::from(self.max_pending_ticks));
-        out.put(u64::from(self.lockstep_substeps));
-        out.put(self.drops);
-        out.put(self.dropped_ticks);
-        out.put(self.dropped_ns);
-        out.put(self.steps_played);
-        out.put(self.steps_slept);
-        out.put(self.sleeps_held);
-        out.put(u64::from(self.slots_asked));
-        out.put(u64::from(self.slots));
-        out.put(u64::from(self.in_flight));
-        out.put(self.step_lots);
-        out.put(self.service_lots);
-        out.put(self.step_lots_refused);
-        out.put(self.service_lots_refused);
-        out.put(u64::from(self.dated));
-        out.put(rank_of(DueWord::ALL, self.due));
-        out.put(opt(self.due_at));
-    }
-
-    fn from_words(words: &[u64]) -> Self {
-        let mut words = WordsIn { words, at: 0 };
-        Self {
-            live: words.flag(),
-            track: words.number(),
-            name: words.small(),
-            role: variant(RoleWord::ALL, words.take(), RoleWord::Authority),
-            authority: words.opt_number(),
-            group: words.opt_number(),
-            state: variant(StateWord::ALL, words.take(), StateWord::Awake),
-            state_tick: read_opt(words.take()),
-            wakes_at: read_opt(words.take()),
-            next_tick: words.take(),
-            sim_ns: words.take(),
-            rate_num: words.small(),
-            rate_den: words.small(),
-            step_mode: variant(STEP_MODES, words.take(), StepMode::Fixed),
-            clock_mode: variant(CLOCK_MODES, words.take(), ClockMode::Realtime),
-            speed_bits: words.take(),
-            max_ticks_per_job: words.small(),
-            max_backlog_ticks: words.small(),
-            max_pending_ticks: words.small(),
-            lockstep_substeps: words.small(),
-            drops: words.take(),
-            dropped_ticks: words.take(),
-            dropped_ns: words.take(),
-            steps_played: words.take(),
-            steps_slept: words.take(),
-            sleeps_held: words.take(),
-            slots_asked: words.small(),
-            slots: words.small(),
-            in_flight: words.flag(),
-            step_lots: words.take(),
-            service_lots: words.take(),
-            step_lots_refused: words.take(),
-            service_lots_refused: words.take(),
-            dated: words.small(),
-            due: variant(DueWord::ALL, words.take(), DueWord::Now),
-            due_at: read_opt(words.take()),
-        }
+in_words! {
+    /// The state of one track, as its last cycle left it.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub struct TrackRecord {
+        /// Whether the track exists: a removed track leaves one record that says it is gone.
+        pub live: bool,
+        /// Its number.
+        pub track: u16,
+        /// The number of its interned name.
+        pub name: u32,
+        /// Its role.
+        pub role: RoleWord,
+        /// The track its role follows, if any.
+        pub authority: Option<u16>,
+        /// The group it pauses and resumes with, if any.
+        pub group: Option<u16>,
+        /// Whether it plays.
+        pub state: StateWord,
+        /// Where it is in its steps.
+        pub progress: TrackProgress,
+        /// Its rate, steps per second.
+        pub rate: Rate,
+        /// Fixed or variable steps.
+        pub step_mode: StepMode,
+        /// How its steps become due.
+        pub clock_mode: ClockMode,
+        /// The bits of its speed against real time.
+        pub speed_bits: u64,
+        /// Its limits in effect, its counts and its lots.
+        pub counts: TrackCounts,
+        /// What its next step waits for.
+        pub due: DueWord,
+        /// The real instant its next step is due, when it is due at one.
+        pub due_at: Option<u64>,
     }
 }
 
-/// The state of one output stage, as the last cycle left it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct OutputRecord {
-    /// Its number.
-    pub output: u16,
-    /// Whether it sets the phase of the simulation.
-    pub master: bool,
-    /// Its images launched.
-    pub images: u64,
-    /// Its images the scheduler refused.
-    pub images_refused: u64,
-    /// The steps it skipped to show newer ones.
-    pub steps_skipped: u64,
-    /// The time of its last image on the processor, in nanoseconds.
-    pub cpu_ns: u64,
-    /// The time of its last image on the graphics card, when the stage reported it.
-    pub gpu_ns: Option<u64>,
-    /// The time from the start of its image before the last to the start of its last one.
-    pub period_ns: u64,
-}
-
-impl FixedRecord for OutputRecord {
-    /// Fixed (format): the words of the record of an output stage, one per field.
-    const WORDS: usize = 8;
-    type Words = [u64; Self::WORDS];
-    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
-
-    fn to_words(&self, out: &mut [u64]) {
-        let mut out = WordsOut { out, at: 0 };
-        out.put(u64::from(self.output));
-        out.put(u64::from(self.master));
-        out.put(self.images);
-        out.put(self.images_refused);
-        out.put(self.steps_skipped);
-        out.put(self.cpu_ns);
-        out.put(opt(self.gpu_ns));
-        out.put(self.period_ns);
-    }
-
-    fn from_words(words: &[u64]) -> Self {
-        let mut words = WordsIn { words, at: 0 };
-        Self {
-            output: words.number(),
-            master: words.flag(),
-            images: words.take(),
-            images_refused: words.take(),
-            steps_skipped: words.take(),
-            cpu_ns: words.take(),
-            gpu_ns: read_opt(words.take()),
-            period_ns: words.take(),
-        }
+in_words! {
+    /// Where a track is in its steps: kept in its record, and flattened into the tracks of
+    /// `frame.status` and `frame.track.describe`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.track_progress", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct TrackProgress {
+        /// Asleep, the first step not played; paused, the first step it has not played.
+        pub state_tick: Option<u64>,
+        /// Asleep, the step it wakes at by itself, if one was asked.
+        pub wakes_at: Option<u64>,
+        /// Its next step.
+        pub next_tick: u64,
+        /// The simulated instant its next step starts at, in nanoseconds.
+        pub sim_time_ns: u64,
     }
 }
 
-/// The state of the conductor that a cycle seldom changes, as its last cycle left it: written
-/// only when it changed. What changes at each cycle is in `CycleCounts`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ConductorRecord {
-    /// Its lots refused by the scheduler, by kind (steps, service, image).
-    pub run_refused: [u64; LotKind::ALL.len()],
-    /// Its lots that failed, by kind.
-    pub stage_failed: [u64; LotKind::ALL.len()],
-    /// The cycles the main track's service lot was held back.
-    pub settings_held_back: u64,
-    /// The lots of no step launched for a paused track with settings to apply.
-    pub settings_only_lots: u64,
-    /// The sleeping tracks woken by settings.
-    pub woken_by_settings: u64,
-    /// The lots that found no slot of their track to write in.
-    pub slot_blocked: u64,
-    /// The lots held back by `max_pending_ticks`.
-    pub pending_blocked: u64,
-    /// The graphs of service the scheduler refused to install.
-    pub service_graphs_refused: u64,
-    /// The main track, if any.
-    pub main_track: Option<u16>,
-    /// The stage that sets the phase, if any.
-    pub phase_master: Option<u16>,
-    /// Whether the name of the phase master named no stage and the loop fell back.
-    pub master_fell_back: bool,
-    /// How it waits.
-    pub wait_method: WaitMethod,
-    /// The period of an image it aims at, in nanoseconds, if any.
-    pub frame_period_ns: Option<u64>,
-    /// The kind of the external source that drives the loop, if one does.
-    pub source: Option<ClockSourceKind>,
-    /// The numerator of the rate of its beats.
-    pub source_num: u32,
-    /// The denominator of the rate of its beats.
-    pub source_den: u32,
-    /// Whether the source is lost.
-    pub source_lost: bool,
-    /// The times it was lost.
-    pub source_losses: u64,
-    /// The times it came back.
-    pub source_restorations: u64,
-    /// The drains of the journal refused at rest, in the process.
-    pub drains_refused: u64,
-    /// The swaps of the game code done.
-    pub swaps: u64,
-    /// The swaps of the game code that failed.
-    pub swaps_failed: u64,
-    /// The swaps whose pause or photo passed its cap.
-    pub swaps_overran: u64,
-    /// The lots of service of the main track whose node S2 ended past the budget of the lot.
-    pub overran: u64,
-    /// What the last lot of service of the main track took up to the end of node S2, in
-    /// nanoseconds.
-    pub s2_ns: u64,
-    /// The times node S1 read the budget of the lot again in the copies of the main track.
-    pub budget_reads: u64,
-    /// The tracks born at node S2 and added.
-    pub births: u64,
-    /// The births refused: by the table, by node S2, or when added.
-    pub births_refused: u64,
-    /// The graphs of steps a lot of service bound that the scheduler refused to install.
-    pub step_graphs_refused: u64,
-    /// The reloads of the clock of a track put in place.
-    pub clock_reloads: u64,
-    /// The reloads of the clock of a track its world refused, waiting for its next lot of
-    /// service.
-    pub clock_reloads_refused: u64,
-    /// The cycles that found an image asked by the system.
-    pub system_image_requests: u64,
-    /// The requests of an image by the system that woke the conductor at rest: never in play,
-    /// so never on an ordinary cycle.
-    pub system_image_wakes: u64,
-    /// The lots of service of the main track that came back having done nothing.
-    pub service_lots_idle: u64,
-}
-
-impl FixedRecord for ConductorRecord {
-    /// Fixed (format): the words of the record of the conductor, one per field.
-    const WORDS: usize = 38;
-    type Words = [u64; Self::WORDS];
-    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
-
-    fn to_words(&self, out: &mut [u64]) {
-        let mut out = WordsOut { out, at: 0 };
-        for count in self.run_refused.iter().chain(&self.stage_failed) {
-            out.put(*count);
-        }
-        out.put(self.settings_held_back);
-        out.put(self.settings_only_lots);
-        out.put(self.woken_by_settings);
-        out.put(self.slot_blocked);
-        out.put(self.pending_blocked);
-        out.put(self.service_graphs_refused);
-        out.put(opt(self.main_track.map(u64::from)));
-        out.put(opt(self.phase_master.map(u64::from)));
-        out.put(u64::from(self.master_fell_back));
-        out.put(rank_of(WAIT_METHODS, self.wait_method));
-        out.put(opt(self.frame_period_ns));
-        out.put(
-            self.source
-                .map_or(ABSENT, |kind| rank_of(SOURCE_KINDS, kind)),
-        );
-        out.put(u64::from(self.source_num));
-        out.put(u64::from(self.source_den));
-        out.put(u64::from(self.source_lost));
-        out.put(self.source_losses);
-        out.put(self.source_restorations);
-        out.put(self.drains_refused);
-        out.put(self.swaps);
-        out.put(self.swaps_failed);
-        out.put(self.swaps_overran);
-        out.put(self.overran);
-        out.put(self.s2_ns);
-        out.put(self.budget_reads);
-        out.put(self.births);
-        out.put(self.births_refused);
-        out.put(self.step_graphs_refused);
-        out.put(self.clock_reloads);
-        out.put(self.clock_reloads_refused);
-        out.put(self.system_image_requests);
-        out.put(self.system_image_wakes);
-        out.put(self.service_lots_idle);
-    }
-
-    fn from_words(words: &[u64]) -> Self {
-        let mut words = WordsIn { words, at: 0 };
-        let mut run_refused = [0; LotKind::ALL.len()];
-        for count in &mut run_refused {
-            *count = words.take();
-        }
-        let mut stage_failed = [0; LotKind::ALL.len()];
-        for count in &mut stage_failed {
-            *count = words.take();
-        }
-        Self {
-            run_refused,
-            stage_failed,
-            settings_held_back: words.take(),
-            settings_only_lots: words.take(),
-            woken_by_settings: words.take(),
-            slot_blocked: words.take(),
-            pending_blocked: words.take(),
-            service_graphs_refused: words.take(),
-            main_track: words.opt_number(),
-            phase_master: words.opt_number(),
-            master_fell_back: words.flag(),
-            wait_method: variant(WAIT_METHODS, words.take(), WaitMethod::Park),
-            frame_period_ns: read_opt(words.take()),
-            source: read_opt(words.take())
-                .map(|word| variant(SOURCE_KINDS, word, ClockSourceKind::Test)),
-            source_num: words.small(),
-            source_den: words.small(),
-            source_lost: words.flag(),
-            source_losses: words.take(),
-            source_restorations: words.take(),
-            drains_refused: words.take(),
-            swaps: words.take(),
-            swaps_failed: words.take(),
-            swaps_overran: words.take(),
-            overran: words.take(),
-            s2_ns: words.take(),
-            budget_reads: words.take(),
-            births: words.take(),
-            births_refused: words.take(),
-            step_graphs_refused: words.take(),
-            clock_reloads: words.take(),
-            clock_reloads_refused: words.take(),
-            system_image_requests: words.take(),
-            system_image_wakes: words.take(),
-            service_lots_idle: words.take(),
-        }
+in_words! {
+    /// The limits in effect of a track, its counts and its lots: kept in its record, and flattened
+    /// into the tracks of `frame.status` and `frame.track.describe`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.track_counts", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct TrackCounts {
+        /// The most steps one lot plays, in effect: the setting, or its rule within its bounds.
+        pub max_ticks_per_job: u32,
+        /// The most steps due and not begun before the rest is dropped, in effect.
+        pub max_backlog_ticks: u32,
+        /// The most steps published and not yet shown, in effect.
+        pub max_pending_ticks: u32,
+        /// In lockstep, the steps of one image, in effect.
+        pub lockstep_substeps: u32,
+        /// The times it dropped time (`frame.time_dropped`).
+        pub drops: u64,
+        /// The steps it dropped.
+        pub dropped_ticks: u64,
+        /// The real time it dropped, in nanoseconds.
+        pub dropped_ns: u64,
+        /// The steps it played.
+        pub steps_played: u64,
+        /// The steps it skipped asleep, as if they were played.
+        pub steps_slept: u64,
+        /// The sleeps it asked in a mode of its clock that keeps it awake (lockstep, external,
+        /// a variable step).
+        pub sleeps_held: u64,
+        /// The slots of its ring asked (`frame.pipeline.slots`).
+        pub pipeline_slots_asked: u32,
+        /// The slots of its ring in effect: at least those its rate needs under the phase
+        /// master.
+        pub pipeline_slots: u32,
+        /// Whether a lot of it is in flight.
+        pub in_flight: bool,
+        /// Whether, in lockstep, it waits for an output stage: none is held, so it plays no step
+        /// and its game time stays still until a stage is added.
+        pub waits_for_output: bool,
+        /// Its lots of steps launched.
+        pub step_lots: u64,
+        /// Its lots of service launched.
+        pub service_lots: u64,
+        /// Its lots of steps the scheduler refused, tried again.
+        pub step_lots_refused: u64,
+        /// Its lots of service the scheduler refused, tried again.
+        pub service_lots_refused: u64,
+        /// How many entries wait in its dated queue.
+        pub dated_entries: u32,
     }
 }
 
-/// What changes at each cycle of the conductor, read apart from its record: written by plain
-/// relaxed stores, read without any agreement between them (counters that go up, but
-/// `in_flight`, a number of the moment, and two instants).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) struct CycleCounts {
-    /// The instant of the cycle.
-    pub(crate) now: u64,
-    /// The instant it sleeps until; none: until woken.
-    pub(crate) deadline: Option<u64>,
-    /// Its cycles.
-    pub(crate) cycles: u64,
-    /// Its wakes at a deadline.
-    pub(crate) wakes_at_deadline: u64,
-    /// Its wakes before a deadline.
-    pub(crate) wakes_woken: u64,
-    /// The lots in flight.
-    pub(crate) in_flight: u64,
-    /// The beats of the external source received.
-    pub(crate) source_beats: u64,
-    /// The sleeps skipped because a lot was already back, or, at rest, because the system had
-    /// asked for an image already: moved in play, by a lot back before the sleep.
-    pub(crate) sleeps_skipped: u64,
+in_words! {
+    /// The state of one output stage, as the last cycle left it.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct OutputRecord {
+        /// Whether a stage holds the place: a stage removed leaves one record that says it is gone.
+        pub live: bool,
+        /// Its number.
+        pub output: u16,
+        /// Its place, its group and whether it sets the phase.
+        pub place: OutputPlace,
+        /// Its images and their times.
+        pub images: OutputImages,
+        /// How it draws (`frame.output.redraw`), by the rank of its rule (`OutputRedraw::rank`).
+        pub redraw: u64,
+        /// Why its last image left (`ImageReason`, by its rank), if one did.
+        pub reason: Option<u64>,
+        /// When its last image left, on the clock of the engine.
+        pub last_image_ns: Option<u64>,
+        /// Since when it rests, if it does, on the clock of the engine.
+        pub rested_at_ns: Option<u64>,
+        /// A stage that may skip and does not rest: the instant after which it counts as hidden
+        /// if no image shows it before, on the clock of the engine.
+        pub hidden_after_ns: Option<u64>,
+    }
 }
 
-/// The words of `CycleCounts`, one each.
+in_words! {
+    /// The place of an output stage, its group and whether it sets the phase: kept in its record,
+    /// and flattened into the outputs of `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_place", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct OutputPlace {
+        /// The generation of its place: one higher for each stage that held it before.
+        pub generation: u32,
+        /// Whether it leaves: the lease of its module dropped, and it goes once its image is
+        /// home.
+        pub leaving: bool,
+        /// Its group of images, if it has one: the outputs of one graphics card, whose images
+        /// are never out together and leave in turn.
+        pub group: Option<u32>,
+        /// Whether it sets the phase of the simulation.
+        pub phase_master: bool,
+    }
+}
+
+in_words! {
+    /// The images of an output stage and their times: kept in its record, and flattened into the
+    /// outputs of `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_images", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct OutputImages {
+        /// Its images launched.
+        pub images: u64,
+        /// Its images the scheduler refused, tried again.
+        pub images_refused: u64,
+        /// The steps it skipped to show newer ones (`frame.output.steps_skipped`).
+        pub steps_skipped: u64,
+        /// The load of its last image, as the conductor publishes it.
+        #[reflect(flatten)]
+        pub load: FrameLoad,
+    }
+}
+
+in_words! {
+    /// The run of publications of one view on one track, as the last cycle left it (`frame.md`
+    /// amendment 38 point 15 (e)).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) struct ViewRecord {
+        /// The track.
+        pub(crate) track: u16,
+        /// The output stage of the view.
+        pub(crate) output: u16,
+        /// The state of its run.
+        pub(crate) state: ViewRunState,
+        /// The complete publications its run opened on.
+        pub(crate) completes: u64,
+    }
+}
+
+impl ViewRecord {
+    /// The record of a ring of a run not written yet: never read, a ring empty is read as none.
+    const EMPTY: Self = Self {
+        track: u16::MAX,
+        output: u16::MAX,
+        state: ViewRunState::Closed,
+        completes: 0,
+    };
+}
+
+fixed_records!(TrackRecord, OutputRecord, ViewRecord, ConductorRecord);
+
+in_words! {
+    /// The state of the conductor that a cycle seldom changes, as its last cycle left it: written
+    /// only when it changed. What changes at each cycle is in `CycleCounts`.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct ConductorRecord {
+        /// Its lots refused by the scheduler, by kind (steps, service, image).
+        pub run_refused: [u64; LotKind::ALL.len()],
+        /// Its lots that failed, by kind.
+        pub stage_failed: [u64; LotKind::ALL.len()],
+        /// What held its lots back, and the lots it launched for settings.
+        pub holds: ConductorHolds,
+        /// The main track, if any.
+        pub main_track: Option<u16>,
+        /// The stage that sets the phase, if any.
+        pub phase_master: Option<u16>,
+        /// Whether the name of the phase master named no stage and the loop fell back.
+        pub master_fell_back: bool,
+        /// How it waits.
+        pub wait_method: WaitMethod,
+        /// The period of an image it aims at, in nanoseconds, if any.
+        pub frame_period_ns: Option<u64>,
+        /// What the external source that drives the loop is, if one does: its kind, its rate,
+        /// whether it is lost.
+        pub source: Option<SourceStanding>,
+        /// The times it was lost and came back; none while no source drives the loop.
+        pub source_tally: SourceTally,
+        /// Its tallies: the journal, the main service, the births, the clocks, the images asked by
+        /// the system and the output stages.
+        pub tallies: ConductorTallies,
+    }
+}
+
+in_words! {
+    /// What held the lots of the conductor back, and the lots it launched for settings: held by
+    /// the conductor itself (`ConductorStatus`), kept in its record, and flattened into the
+    /// conductor of `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.conductor_holds", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct ConductorHolds {
+        /// The cycles the main track's lot of service was held back by a mailbox
+        /// (`frame.settings.held_back`).
+        pub settings_held_back: u64,
+        /// The lots of no step launched for a paused track with settings to apply.
+        pub settings_only_lots: u64,
+        /// The sleeping tracks woken by settings.
+        pub woken_by_settings: u64,
+        /// The lots that found no slot of their track to write in.
+        pub slot_blocked: u64,
+        /// The lots held back by `frame.pipeline.max_pending_ticks`.
+        pub pending_blocked: u64,
+        /// The graphs of service the scheduler refused to install.
+        pub service_graphs_refused: u64,
+    }
+}
+
+in_words! {
+    /// The counts of the main service, held by the main track: kept as written last while that
+    /// state is out in a lot of service; in the record of the conductor, and flattened into the
+    /// conductor of `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.main_service_counts", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct MainServiceCounts {
+        /// The swaps of the game code done.
+        pub swaps: u64,
+        /// The swaps of the game code that failed.
+        pub swaps_failed: u64,
+        /// The swaps whose pause or photo passed its cap (`frame.reload_overran`).
+        pub swaps_overran: u64,
+        /// The lots of service of the main track whose node S2 ended past the budget of the
+        /// lot.
+        pub overran: u64,
+        /// What the last lot of service of the main track took up to the end of node S2, in
+        /// nanoseconds.
+        pub s2_ns: u64,
+        /// The times node S1 read the budget of the lot again in the copies of the main track:
+        /// at its first lot, then only after a version was applied to them.
+        pub budget_reads: u64,
+    }
+}
+
+in_words! {
+    /// What the conductor counts as it goes: the births, the reloads of the clocks, the images
+    /// asked by the system, the lots of service for nothing and the output stages. Held by the
+    /// conductor itself (`ConductorStatus`), kept in its record, and flattened into the conductor
+    /// of `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.conductor_events", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct ConductorEvents {
+        /// The tracks born at node S2 and added.
+        pub births: u64,
+        /// The births refused: by the table, by node S2, or when added.
+        pub births_refused: u64,
+        /// The graphs of steps a lot of service bound that the scheduler refused to install:
+        /// the graph before stays.
+        pub step_graphs_refused: u64,
+        /// The reloads of the clock of a track put in place: its bounds, its steps per image
+        /// and the ring they ask, back with its lot of service.
+        pub clock_reloads: u64,
+        /// The reloads of the clock of a track its world refused, waiting for its next lot of
+        /// service.
+        pub clock_reloads_refused: u64,
+        /// The cycles that found an image asked by the system: a request, an image asked again
+        /// after the scheduler refused it, or an empty pass. Never a cycle without a request.
+        pub system_image_requests: u64,
+        /// The requests of an image by the system that woke it at rest; in play, a request
+        /// wakes nothing.
+        pub system_image_wakes: u64,
+        /// The lots of service of the main track that came back having done nothing: a source
+        /// of lots for nothing, the first of each series said in the journal.
+        pub service_lots_idle: u64,
+        /// The output stages added: before the loop, or at the request of a module through the
+        /// board of the outputs.
+        pub stages_added: u64,
+        /// The output stages removed: the lease of their module dropped, or the conductor
+        /// closed.
+        pub stages_removed: u64,
+    }
+}
+
+in_words! {
+    /// The tallies of the conductor its record keeps beside its state, flattened into the
+    /// conductor of `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.conductor_tallies", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct ConductorTallies {
+        /// The drains of the journal refused at rest, in the process: each woke the loop.
+        pub drains_refused: u64,
+        /// The counts of the main service.
+        #[reflect(flatten)]
+        pub main_service: MainServiceCounts,
+        /// The births, the clocks, the images asked by the system and the output stages.
+        #[reflect(flatten)]
+        pub events: ConductorEvents,
+        /// The requests of stages given back to their module: every case of answer or place of
+        /// the queue taken, or the conductor closed. The module asks again.
+        pub stage_requests_refused: u64,
+        /// The requests of stages whose lease dropped before the conductor applied them.
+        pub stage_requests_cancelled: u64,
+        /// The requests of stages in flight: deposited, and whose answer their module has not
+        /// read yet.
+        pub stage_requests_in_flight: u32,
+        /// The bound of the requests in flight (`frame.output.stage_requests_max`).
+        pub stage_requests_max: u32,
+        /// The cycles at which a stage due waited for the image of its group out: two outputs of
+        /// one graphics card, whose images leave in turn.
+        pub group_waits: u64,
+    }
+}
+
+in_words! {
+    /// What an external source is to the conductor apart from its beats and its losses: held by
+    /// its feed (`ClockSourceState`), and kept in the record of the conductor.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct SourceStanding {
+        /// What the source is.
+        pub kind: ClockSourceKind,
+        /// The rate of its beats.
+        pub cadence: Rate,
+        /// Whether it is lost: the tracks it drove run in real time.
+        pub lost: bool,
+    }
+}
+
+in_words! {
+    /// The times an external source was lost and came back: held by its feed
+    /// (`ClockSourceState`), kept in the record of the conductor, and flattened into the source of
+    /// `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.source_tally", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct SourceTally {
+        /// The times it was lost (`frame.clock_source_lost`).
+        pub losses: u64,
+        /// The times it came back (`frame.clock_source_restored`).
+        pub restorations: u64,
+    }
+}
+
+in_words! {
+    /// The cycles of the conductor, its wakes and the sleeps it skipped: held by the conductor
+    /// itself (`ConductorStatus`), taken whole into what its last cycle changed
+    /// (`ConductorCycle`), and flattened into the conductor of `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.cycle_tally", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct CycleTally {
+        /// Its cycles.
+        pub cycles: u64,
+        /// Its wakes at a deadline.
+        pub wakes_at_deadline: u64,
+        /// Its wakes before a deadline, by a lot that came back or a command.
+        pub wakes_woken: u64,
+        /// The sleeps it skipped because a lot was already back, or, at rest, because the
+        /// system had asked for an image already: a cycle followed at once.
+        pub sleeps_skipped: u64,
+    }
+}
+
+in_words! {
+    /// What the last cycle of the conductor changed at once: its instant, its sleep, its wakes and
+    /// its lots in flight. Read apart from its record, and flattened into the conductor of
+    /// `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.conductor_cycle", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct ConductorCycle {
+        /// The instant of its last cycle, in nanoseconds.
+        pub now_ns: u64,
+        /// The instant it sleeps until, in nanoseconds; none: until something wakes it.
+        pub deadline_ns: Option<u64>,
+        /// Its cycles, its wakes and the sleeps it skipped.
+        #[reflect(flatten)]
+        pub tally: CycleTally,
+        /// The lots in flight.
+        pub in_flight: u64,
+    }
+}
+
+in_words! {
+    /// What changes at each cycle of the conductor, read apart from its record: written by plain
+    /// relaxed stores, read without any agreement between them (counters that go up, but
+    /// `in_flight`, a number of the moment, and two instants).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub(crate) struct CycleCounts {
+        /// Its instant, its sleep, its wakes and its lots in flight.
+        pub(crate) conductor: ConductorCycle,
+        /// The beats of the external source received.
+        pub(crate) source_beats: u64,
+    }
+}
+
+/// The words of `CycleCounts`, in their order.
 #[derive(Debug, Default)]
 struct CycleWords {
-    now: AtomicU64,
-    deadline: AtomicU64,
-    cycles: AtomicU64,
-    wakes_at_deadline: AtomicU64,
-    wakes_woken: AtomicU64,
-    in_flight: AtomicU64,
-    source_beats: AtomicU64,
-    sleeps_skipped: AtomicU64,
+    words: [AtomicU64; CycleCounts::LEN],
 }
 
 impl CycleWords {
-    /// Writes `counts`: eight relaxed stores, no barrier.
+    /// Writes `counts`: a relaxed store a word, no barrier.
     fn store(&self, counts: &CycleCounts) {
-        self.now.store(counts.now, Ordering::Relaxed);
-        self.deadline.store(opt(counts.deadline), Ordering::Relaxed);
-        self.cycles.store(counts.cycles, Ordering::Relaxed);
-        self.wakes_at_deadline
-            .store(counts.wakes_at_deadline, Ordering::Relaxed);
-        self.wakes_woken
-            .store(counts.wakes_woken, Ordering::Relaxed);
-        self.in_flight.store(counts.in_flight, Ordering::Relaxed);
-        self.source_beats
-            .store(counts.source_beats, Ordering::Relaxed);
-        self.sleeps_skipped
-            .store(counts.sleeps_skipped, Ordering::Relaxed);
+        let mut words = [0; CycleCounts::LEN];
+        counts.put(&mut WordsOut::new(&mut words));
+        for (cell, word) in self.words.iter().zip(words) {
+            cell.store(word, Ordering::Relaxed);
+        }
     }
 
     /// Reads them, each on its own.
     fn load(&self) -> CycleCounts {
-        CycleCounts {
-            now: self.now.load(Ordering::Relaxed),
-            deadline: read_opt(self.deadline.load(Ordering::Relaxed)),
-            cycles: self.cycles.load(Ordering::Relaxed),
-            wakes_at_deadline: self.wakes_at_deadline.load(Ordering::Relaxed),
-            wakes_woken: self.wakes_woken.load(Ordering::Relaxed),
-            in_flight: self.in_flight.load(Ordering::Relaxed),
-            source_beats: self.source_beats.load(Ordering::Relaxed),
-            sleeps_skipped: self.sleeps_skipped.load(Ordering::Relaxed),
-        }
+        let words = self
+            .words
+            .each_ref()
+            .map(|cell| cell.load(Ordering::Relaxed));
+        CycleCounts::take(&mut WordsIn::new(&words))
     }
 }
 
@@ -803,6 +718,64 @@ impl<R: FixedRecord> ReaderTable<R> {
     }
 }
 
+/// The readers of the runs of the views, by track: chunks of `CHUNK` tracks, each made the first
+/// time one of its tracks has a view; each track a dense table, one reader per stage that may
+/// skip, by its rank among them, which holds the number of the stage in its record. The table
+/// of a track follows the stages there are: swapped whole when it grows, off the steady state,
+/// and read without a lock. Every track a number may give has its place.
+struct ViewTable {
+    chunks: Box<[OnceLock<ViewChunk>]>,
+}
+
+/// The tables of `CHUNK` tracks, each made the first time its track has a view.
+type ViewChunk = Box<[OnceLock<ArcSwap<Vec<RingReader<ViewRecord>>>>]>;
+
+impl ViewTable {
+    fn new() -> Self {
+        Self {
+            chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    /// Gives the track numbered `track` the readers `readers`, one per stage that may skip:
+    /// when its table grows or shrinks, off the steady state.
+    fn publish(&self, track: usize, readers: Vec<RingReader<ViewRecord>>) {
+        let Some(chunk) = self.chunks.get(track / CHUNK) else {
+            return;
+        };
+        let tracks = chunk.get_or_init(|| (0..CHUNK).map(|_| OnceLock::new()).collect());
+        if let Some(table) = tracks.get(track % CHUNK) {
+            table
+                .get_or_init(|| ArcSwap::from_pointee(Vec::new()))
+                .store(Arc::new(readers));
+        }
+    }
+
+    /// The newest record of every run, by track, then by rank.
+    fn newest(&self, mut visit: impl FnMut(ViewRecord)) {
+        for chunk in self.chunks.iter().filter_map(OnceLock::get) {
+            for table in chunk.iter().filter_map(OnceLock::get) {
+                for reader in table.load().iter() {
+                    if let Some(record) = newest(reader) {
+                        visit(record);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The readers every table holds: what the tests bound.
+    #[cfg(test)]
+    fn cells(&self) -> usize {
+        self.chunks
+            .iter()
+            .filter_map(OnceLock::get)
+            .flat_map(|chunk| chunk.iter().filter_map(OnceLock::get))
+            .map(|table| table.load().len())
+            .sum()
+    }
+}
+
 /// The newest record of `reader`: read again when the writer overwrote it meanwhile.
 fn newest<R: FixedRecord>(reader: &RingReader<R>) -> Option<R> {
     loop {
@@ -823,6 +796,8 @@ struct BoardShared {
     lateness: OnceLock<LatenessReader>,
     tracks: ReaderTable<TrackRecord>,
     outputs: ReaderTable<OutputRecord>,
+    /// The runs of the views, by track, then by stage.
+    views: ViewTable,
     /// The records of tracks the board built: what proves a track not touched costs no record.
     #[cfg(test)]
     built: AtomicU64,
@@ -877,6 +852,11 @@ impl StatusReader {
             .filter(|record| record.live)
     }
 
+    /// The newest record of the run of every view on every track it was seen on.
+    pub(crate) fn views(&self, visit: impl FnMut(ViewRecord)) {
+        self.shared.views.newest(visit);
+    }
+
     /// The newest record of every output stage, in the order of their numbers.
     pub(crate) fn outputs(&self, mut visit: impl FnMut(OutputRecord)) {
         let ControlFlow::<Infallible>::Continue(()) = self.shared.outputs.newest(|record| {
@@ -913,6 +893,9 @@ pub struct StatusBoard {
     wait_method: WaitMethod,
     tracks: Vec<Option<Written<TrackRecord>>>,
     outputs: Vec<Option<Written<OutputRecord>>>,
+    /// The rings of the runs of the views, by track, then by the rank of the stage among those
+    /// that may skip: as many as there are such stages.
+    views: Vec<Vec<Written<ViewRecord>>>,
 }
 
 impl StatusBoard {
@@ -925,6 +908,7 @@ impl StatusBoard {
             lateness: OnceLock::new(),
             tracks: ReaderTable::new(),
             outputs: ReaderTable::new(),
+            views: ViewTable::new(),
             #[cfg(test)]
             built: AtomicU64::new(0),
         });
@@ -939,6 +923,7 @@ impl StatusBoard {
                 wait_method: WaitMethod::Park,
                 tracks: Vec::new(),
                 outputs: Vec::new(),
+                views: Vec::new(),
             },
             reader,
         )
@@ -954,10 +939,9 @@ impl StatusBoard {
         now: Nanos,
         deadline: Option<Nanos>,
     ) {
-        let previous = self.service_counts();
         let service = conductor
             .main_service_load()
-            .map_or(previous, |load| ServiceCounts::of(load));
+            .map_or_else(|| self.service_counts(), |load| load.counts);
         let conductor = &*conductor;
         // Read once for the counts of the cycle and the record of the conductor.
         let status = conductor.status();
@@ -977,14 +961,17 @@ impl StatusBoard {
                     self.shared.built.fetch_add(1, Ordering::Relaxed);
                     let record = track_record(conductor, id, track);
                     write_at(&mut self.tracks, &self.shared.tracks, at, record);
+                    self.write_views(conductor, id, at);
                 }
                 // Removed: said once.
                 None => self.retire_track(at),
             }
         }
         for rank in marks.stages.iter() {
-            if let Some(record) = output_record(conductor, rank) {
-                write_at(&mut self.outputs, &self.shared.outputs, rank, record);
+            match output_record(conductor, rank) {
+                Some(record) => write_at(&mut self.outputs, &self.shared.outputs, rank, record),
+                // Its stage removed: said once.
+                None => self.retire_output(rank),
             }
         }
         #[cfg(debug_assertions)]
@@ -1028,6 +1015,19 @@ impl StatusBoard {
                 Some(track_record(conductor, id, track)),
                 "the track {at} changed and was not marked"
             );
+            for output in 0..conductor.stage_places() {
+                let written = conductor
+                    .skipping_stages()
+                    .iter()
+                    .position(|&stage| usize::from(stage) == output)
+                    .and_then(|rank| self.views.get(at)?.get(rank))
+                    .map(|written| written.last);
+                assert_eq!(
+                    written,
+                    view_record(conductor, id, output),
+                    "the run of the view {output} on the track {at} changed and was not marked"
+                );
+            }
         }
         for (at, written) in self.tracks.iter().enumerate() {
             let Some(written) = written else {
@@ -1041,31 +1041,84 @@ impl StatusBoard {
                 "the track {at} was removed and not marked"
             );
         }
-        for rank in 0..conductor.stage_count() {
+        for rank in 0..conductor.stage_places() {
             if marks.stages.contains(rank) {
                 continue;
             }
             let written = self.outputs.get(rank).and_then(Option::as_ref);
-            assert_eq!(
-                written.map(|written| written.last),
-                output_record(conductor, rank),
-                "the stage {rank} changed and was not marked"
-            );
+            let record = output_record(conductor, rank);
+            match record {
+                Some(_) => assert_eq!(
+                    written.map(|written| written.last),
+                    record,
+                    "the stage {rank} changed and was not marked"
+                ),
+                None => assert!(
+                    written.is_none_or(|written| !written.last.live),
+                    "the stage {rank} was removed and not marked"
+                ),
+            }
         }
     }
 
     /// The counts of the main service the board wrote last: the main track's state is not at
     /// home while its lot of service runs, and its counts are kept until it comes back.
-    fn service_counts(&self) -> ServiceCounts {
+    fn service_counts(&self) -> MainServiceCounts {
         self.conductor_last
-            .map_or_else(ServiceCounts::default, |record| ServiceCounts {
-                swaps: record.swaps,
-                swaps_failed: record.swaps_failed,
-                swaps_overran: record.swaps_overran,
-                overran: record.overran,
-                s2_ns: record.s2_ns,
-                budget_reads: record.budget_reads,
-            })
+            .as_ref()
+            .map(|record| record.tallies.main_service)
+            .unwrap_or_default()
+    }
+
+    /// Writes the run of each view on the track `id`, numbered `at`, whose record changed: the
+    /// place of a pair is given the first time it is seen, off the steady state.
+    fn write_views(&mut self, conductor: &FrameConductor, id: TrackId, at: usize) {
+        if self.views.len() <= at {
+            self.views.resize_with(at + 1, Vec::new);
+        }
+        let Some(rings) = self.views.get_mut(at) else {
+            return;
+        };
+        let skipping = conductor.skipping_stages();
+        if rings.len() != skipping.len() {
+            // The stages that may skip changed in number: the table of the track follows them,
+            // swapped whole, off the steady state.
+            rings.truncate(skipping.len());
+            for _ in rings.len()..skipping.len() {
+                rings.push(Written {
+                    ring: SequencedRing::new(BOARD_RECORDS),
+                    last: ViewRecord::EMPTY,
+                });
+            }
+            self.shared.views.publish(
+                at,
+                rings.iter().map(|written| written.ring.reader()).collect(),
+            );
+        }
+        for (written, &output) in rings.iter_mut().zip(skipping) {
+            let record = view_record(conductor, id, usize::from(output));
+            debug_assert!(
+                record.is_some(),
+                "the stage {output}, which may skip, has no run on the track {at}"
+            );
+            if let Some(record) = record {
+                written.write(record);
+            }
+        }
+    }
+
+    /// Writes once, for the stage numbered `at` that the board saw and the conductor no longer
+    /// holds, that it is gone.
+    fn retire_output(&mut self, at: usize) {
+        if let Some(written) = self.outputs.get_mut(at).and_then(Option::as_mut)
+            && written.last.live
+        {
+            let gone = OutputRecord {
+                live: false,
+                ..written.last
+            };
+            written.write(gone);
+        }
     }
 
     /// Writes once, for the track numbered `at` that the board saw and the table no longer
@@ -1109,7 +1162,7 @@ fn write_at<R: FixedRecord + PartialEq>(
 }
 
 /// The count of the kind `kind` in `counts`, kept in the order of `LotKind::rank`.
-pub(super) fn count_of(counts: &[u64], kind: LotKind) -> u64 {
+pub(crate) fn count_of(counts: &[u64], kind: LotKind) -> u64 {
     counts.get(kind.rank()).copied().unwrap_or_default()
 }
 
@@ -1138,10 +1191,6 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         Due::NextBeat => (DueWord::NextBeat, None),
     };
     let next = clock.next_tick();
-    let limits = clock.limits();
-    let dropped = clock.dropped();
-    let counts = conductor.track_counts(id).unwrap_or_default();
-    let narrow = |count: usize| t3dd_base::noise::saturated_u32(count);
     TrackRecord {
         live: true,
         track: id.to_raw(),
@@ -1150,33 +1199,17 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         authority,
         group: track.group().map(|group| group.to_raw()),
         state,
-        state_tick,
-        wakes_at,
-        next_tick: next.0,
-        sim_ns: tick_start(clock.anchor(), next).0,
-        rate_num: clock.rate().num(),
-        rate_den: clock.rate().den(),
+        progress: TrackProgress {
+            state_tick,
+            wakes_at,
+            next_tick: next.0,
+            sim_time_ns: tick_start(clock.anchor(), next).0,
+        },
+        rate: clock.rate(),
         step_mode: clock.step_mode(),
         clock_mode: clock.mode(),
         speed_bits: clock.real_anchor().speed.as_f64().to_bits(),
-        max_ticks_per_job: limits.max_ticks_per_job,
-        max_backlog_ticks: limits.max_backlog_ticks,
-        max_pending_ticks: limits.max_pending_ticks,
-        lockstep_substeps: clock.lockstep_substeps(),
-        drops: dropped.events,
-        dropped_ticks: dropped.ticks,
-        dropped_ns: dropped.real_ns,
-        steps_played: counts.steps,
-        steps_slept: track.steps_slept(),
-        sleeps_held: counts.sleeps_held,
-        slots_asked: narrow(counts.slots_asked),
-        slots: narrow(counts.slots),
-        in_flight: counts.in_flight,
-        step_lots: count_of(&counts.lots, LotKind::Step),
-        service_lots: count_of(&counts.lots, LotKind::Service),
-        step_lots_refused: count_of(&counts.refused, LotKind::Step),
-        service_lots_refused: count_of(&counts.refused, LotKind::Service),
-        dated: narrow(track.queue.len()),
+        counts: conductor.track_counts(id, track),
         due,
         due_at,
     }
@@ -1188,17 +1221,42 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     let output = OutputId(raw);
     let load = conductor.frame_load(output)?;
     let (images, images_refused) = conductor.output_images(output)?;
+    let drawing = conductor.output_drawing(output)?;
+    let (generation, leaving, group) = conductor.output_life(output)?;
     Some(OutputRecord {
+        live: true,
         output: raw,
-        master: conductor
-            .phase_master()
-            .is_some_and(|(master, _)| master == output),
-        images,
-        images_refused,
-        steps_skipped: conductor.steps_skipped(output).unwrap_or_default(),
-        cpu_ns: load.cpu_ns,
-        gpu_ns: load.gpu_ns,
-        period_ns: load.period_ns,
+        place: OutputPlace {
+            generation,
+            leaving,
+            group,
+            phase_master: conductor
+                .phase_master()
+                .is_some_and(|(master, _)| master == output),
+        },
+        images: OutputImages {
+            images,
+            images_refused,
+            steps_skipped: conductor.steps_skipped(output).unwrap_or_default(),
+            load,
+        },
+        redraw: word_of(drawing.redraw.rank()),
+        reason: drawing.reason.map(|reason| word_of(reason.rank())),
+        last_image_ns: drawing.last_image.map(|at| at.0),
+        rested_at_ns: drawing.rested_at.map(|at| at.0),
+        hidden_after_ns: drawing.hidden_after.map(|at| at.0),
+    })
+}
+
+/// The record of the run of the view of index `output` on the track `id` of `conductor`, if the
+/// stage may skip.
+fn view_record(conductor: &FrameConductor, id: TrackId, output: usize) -> Option<ViewRecord> {
+    let (state, completes) = conductor.view_run(id, output)?;
+    Some(ViewRecord {
+        track: id.to_raw(),
+        output: u16::try_from(output).ok()?,
+        state,
+        completes,
     })
 }
 
@@ -1212,40 +1270,15 @@ fn cycle_counts(
     deadline: Option<Nanos>,
 ) -> CycleCounts {
     CycleCounts {
-        now: now.0,
-        deadline: deadline.map(|at| at.0),
-        cycles: status.cycles,
-        wakes_at_deadline: status.wakes_at_deadline,
-        wakes_woken: status.wakes_woken,
-        in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
+        // The counts of the cycle are the conductor's own part (`ConductorStatus::tally`), taken
+        // whole with the instant, the sleep and the lots in flight, which it does not hold.
+        conductor: ConductorCycle {
+            now_ns: now.0,
+            deadline_ns: deadline.map(|at| at.0),
+            tally: status.tally,
+            in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
+        },
         source_beats: source.map_or(0, |state| state.beats),
-        sleeps_skipped: status.sleeps_skipped,
-    }
-}
-
-/// What the record of the conductor reads in the state of the main service, held by the main
-/// track: kept as written last while that state is out in a lot of service.
-#[derive(Clone, Copy, Default)]
-struct ServiceCounts {
-    swaps: u64,
-    swaps_failed: u64,
-    swaps_overran: u64,
-    overran: u64,
-    s2_ns: u64,
-    budget_reads: u64,
-}
-
-impl ServiceCounts {
-    /// The counts `load` holds.
-    fn of(load: &MainServiceLoad) -> Self {
-        Self {
-            swaps: load.swaps,
-            swaps_failed: load.swaps_failed,
-            swaps_overran: load.swaps_overran,
-            overran: load.overran,
-            s2_ns: load.s2_ns,
-            budget_reads: load.budget_reads,
-        }
     }
 }
 
@@ -1255,47 +1288,36 @@ fn conductor_record(
     conductor: &FrameConductor,
     status: &ConductorStatus,
     source: Option<ClockSourceState>,
-    service: ServiceCounts,
+    service: MainServiceCounts,
     wait_method: WaitMethod,
 ) -> ConductorRecord {
     let master = conductor.phase_master();
+    let requests = conductor.stage_request_counts();
     ConductorRecord {
         run_refused: status.run_refused,
         stage_failed: status.stage_failed,
-        settings_held_back: status.settings_held_back,
-        settings_only_lots: status.settings_only_lots,
-        woken_by_settings: status.woken_by_settings,
-        slot_blocked: status.slot_blocked,
-        pending_blocked: status.pending_blocked,
-        service_graphs_refused: status.service_graphs_refused,
+        holds: status.holds,
         main_track: conductor.main_track().map(TrackId::to_raw),
         phase_master: master.map(|(output, _)| output.0),
         master_fell_back: master.is_some_and(|(_, fell_back)| fell_back),
         wait_method,
         frame_period_ns: conductor.target_frame_period().map(|period| period.0),
-        source: source.map(|state| state.kind),
-        source_num: source.map_or(0, |state| state.cadence.num()),
-        source_den: source.map_or(0, |state| state.cadence.den()),
-        source_lost: source.is_some_and(|state| state.lost),
-        source_losses: source.map_or(0, |state| state.losses),
-        source_restorations: source.map_or(0, |state| state.restorations),
-        drains_refused: crate::idle::drains_refused(),
-        swaps: service.swaps,
-        swaps_failed: service.swaps_failed,
-        swaps_overran: service.swaps_overran,
-        overran: service.overran,
-        s2_ns: service.s2_ns,
-        budget_reads: service.budget_reads,
-        births: status.births,
-        births_refused: status.births_refused,
-        step_graphs_refused: status.step_graphs_refused,
-        clock_reloads: status.clock_reloads,
-        clock_reloads_refused: status.clock_reloads_refused,
-        system_image_requests: status.system_image_requests,
-        system_image_wakes: status.system_image_wakes,
-        service_lots_idle: status.service_lots_idle,
+        source: source.map(|state| state.standing),
+        source_tally: source.map(|state| state.tally).unwrap_or_default(),
+        tallies: ConductorTallies {
+            drains_refused: crate::idle::drains_refused(),
+            main_service: service,
+            events: status.events,
+            stage_requests_refused: requests.refused,
+            stage_requests_cancelled: requests.cancelled,
+            stage_requests_in_flight: requests.in_flight,
+            stage_requests_max: requests.bound,
+            group_waits: status.group_waits,
+        },
     }
 }
+
+pub(super) mod words;
 
 #[cfg(test)]
 mod tests;

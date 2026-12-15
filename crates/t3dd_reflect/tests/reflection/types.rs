@@ -68,7 +68,32 @@ const METERS_FIELDS: &[FieldDesc] = &[FieldDesc::of::<f32>("0")
 reflect_composite!(
     Meters,
     ValueKind::Composite,
-    TypeDesc::tuple("test.meters", 1, METERS_FIELDS, Some(boxed_default::<Meters>)),
+    TypeDesc::tuple(
+        core::any::TypeId::of::<Self>(),
+        "test.meters",
+        1,
+        METERS_FIELDS,
+        Some(boxed_default::<Meters>),
+    ),
+    [0 => 0]
+);
+
+/// A wrapper of a wrapper: the inner one meets the edge of a path a step after the outer.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Tall(pub Meters);
+
+const TALL_FIELDS: &[FieldDesc] = &[FieldDesc::of::<Meters>("0")];
+
+reflect_composite!(
+    Tall,
+    ValueKind::Composite,
+    TypeDesc::tuple(
+        core::any::TypeId::of::<Self>(),
+        "test.tall",
+        1,
+        TALL_FIELDS,
+        Some(boxed_default::<Tall>),
+    ),
     [0 => 0]
 );
 
@@ -83,7 +108,13 @@ const ITEM_FIELDS: &[FieldDesc] = &[FieldDesc::of::<u16>("count")];
 reflect_composite!(
     Item,
     ValueKind::Composite,
-    TypeDesc::structure("test.item", 1, ITEM_FIELDS, Some(boxed_default::<Item>)),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.item",
+        1,
+        ITEM_FIELDS,
+        Some(boxed_default::<Item>),
+    ),
     [0 => count]
 );
 
@@ -117,6 +148,7 @@ const SHAPE_VARIANTS: &[VariantDesc] = &[
 impl Reflected for Shape {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        core::any::TypeId::of::<Self>(),
         "test.shape",
         1,
         SHAPE_VARIANTS,
@@ -232,15 +264,21 @@ pub const SPAWN_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<Meters>("height"),
     FieldDesc::of::<[u8; 2]>("corners"),
     FieldDesc::of::<Vec<Item>>("items"),
-    FieldDesc::of::<u32>("locked").with_flags(FieldFlags::SAVED.union(FieldFlags::READ_ONLY)),
+    FieldDesc::of::<u32>("locked").with_flags(FieldFlags::SAVED.with(FieldFlags::READ_ONLY)),
 ];
 
 reflect_composite!(
     Spawn,
     ValueKind::Composite,
-    TypeDesc::structure("test.spawn", 2, SPAWN_FIELDS, Some(boxed_default::<Spawn>))
-        .with_aliases(&["test.old_spawn"])
-        .with_texts(&TypeTexts::documented("A spawner.")),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.spawn",
+        2,
+        SPAWN_FIELDS,
+        Some(boxed_default::<Spawn>),
+    )
+    .with_aliases(&["test.old_spawn"])
+    .with_texts(&TypeTexts::documented("A spawner.")),
     [
         0 => count, 1 => label, 2 => speed, 3 => enabled, 4 => tags, 5 => lift, 6 => shape,
         7 => scale, 8 => origin, 9 => height, 10 => corners, 11 => items, 12 => locked,
@@ -258,8 +296,14 @@ const LINK_FIELDS: &[FieldDesc] = &[FieldDesc::of::<f32>("strength")];
 reflect_composite!(
     Link,
     ValueKind::Relation,
-    TypeDesc::structure("test.link", 1, LINK_FIELDS, Some(boxed_default::<Link>))
-        .with_value_kind(ValueKind::Relation),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.link",
+        1,
+        LINK_FIELDS,
+        Some(boxed_default::<Link>),
+    )
+    .with_value_kind(ValueKind::Relation),
     [0 => strength]
 );
 
@@ -347,7 +391,13 @@ const KINDS_FIELDS: &[FieldDesc] = &[
 reflect_composite!(
     Kinds,
     ValueKind::Composite,
-    TypeDesc::structure("test.kinds", 1, KINDS_FIELDS, Some(boxed_default::<Kinds>)),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.kinds",
+        1,
+        KINDS_FIELDS,
+        Some(boxed_default::<Kinds>),
+    ),
     [
         0 => target, 1 => mesh, 2 => rate, 3 => at, 4 => source_format, 5 => mark, 6 => cell,
         7 => title, 8 => name, 9 => link, 10 => big, 11 => exact, 12 => stable, 13 => elapsed,
@@ -370,8 +420,47 @@ const NODE_FIELDS: &[FieldDesc] = &[
 reflect_composite!(
     Node,
     ValueKind::Composite,
-    TypeDesc::structure("test.node", 1, NODE_FIELDS, Some(boxed_default::<Node>)),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.node",
+        1,
+        NODE_FIELDS,
+        Some(boxed_default::<Node>),
+    ),
     [0 => value, 1 => children]
+);
+
+/// A recursive type whose fields bear bounds: a value at every depth, up to past the reach of
+/// a path, for the comparison of a value read and a value given typed. The wrapper comes after
+/// the enumeration and the optional value, so that they meet the edge first.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Branch {
+    pub level: u8,
+    pub shape: Shape,
+    pub cues: Option<Vec<Timecode>>,
+    pub height: Tall,
+    pub children: Vec<Branch>,
+}
+
+const BRANCH_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<u8>("level").with_range(NumericRange::Unsigned { min: 0, max: 10 }),
+    FieldDesc::of::<Shape>("shape"),
+    FieldDesc::of::<Option<Vec<Timecode>>>("cues"),
+    FieldDesc::of::<Tall>("height"),
+    FieldDesc::of::<Vec<Branch>>("children"),
+];
+
+reflect_composite!(
+    Branch,
+    ValueKind::Composite,
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.branch",
+        1,
+        BRANCH_FIELDS,
+        Some(boxed_default::<Branch>),
+    ),
+    [0 => level, 1 => shape, 2 => cues, 3 => height, 4 => children]
 );
 
 /// A list of references to entities, which have no starting value.
@@ -385,7 +474,13 @@ const HANDLES_FIELDS: &[FieldDesc] = &[FieldDesc::of::<Vec<RawHandle>>("targets"
 reflect_composite!(
     Handles,
     ValueKind::Composite,
-    TypeDesc::structure("test.handles", 1, HANDLES_FIELDS, Some(boxed_default::<Handles>)),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.handles",
+        1,
+        HANDLES_FIELDS,
+        Some(boxed_default::<Handles>),
+    ),
     [0 => targets]
 );
 
@@ -403,7 +498,13 @@ const FITS_FIELDS: &[FieldDesc] = &[FieldDesc::of::<SixLists>("lists")];
 reflect_composite!(
     FitsExactly,
     ValueKind::Composite,
-    TypeDesc::structure("test.fits_exactly", 1, FITS_FIELDS, Some(boxed_default::<FitsExactly>)),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.fits_exactly",
+        1,
+        FITS_FIELDS,
+        Some(boxed_default::<FitsExactly>),
+    ),
     [0 => lists]
 );
 
@@ -418,7 +519,13 @@ const TOO_DEEP_FIELDS: &[FieldDesc] = &[FieldDesc::of::<Vec<SixLists>>("lists")]
 reflect_composite!(
     TooDeep,
     ValueKind::Composite,
-    TypeDesc::structure("test.too_deep", 1, TOO_DEEP_FIELDS, Some(boxed_default::<TooDeep>)),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.too_deep",
+        1,
+        TOO_DEEP_FIELDS,
+        Some(boxed_default::<TooDeep>),
+    ),
     [0 => lists]
 );
 
@@ -438,8 +545,13 @@ const AIM_VARIANTS: &[VariantDesc] = &[
 
 impl Reflected for Aim {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc =
-        &TypeDesc::enumeration("test.aim", 1, AIM_VARIANTS, Some(boxed_default::<Aim>));
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        core::any::TypeId::of::<Self>(),
+        "test.aim",
+        1,
+        AIM_VARIANTS,
+        Some(boxed_default::<Aim>),
+    );
 }
 
 impl Reflect for Aim {
@@ -513,7 +625,7 @@ const PINNED_FIELDS: &[FieldDesc] = &[FieldDesc::of::<RawHandle>("target")];
 reflect_composite!(
     Pinned,
     ValueKind::Composite,
-    TypeDesc::structure("test.pinned", 1, PINNED_FIELDS, None),
+    TypeDesc::structure(core::any::TypeId::of::<Self>(), "test.pinned", 1, PINNED_FIELDS, None),
     [0 => target]
 );
 
@@ -526,7 +638,13 @@ const LIMIT_FIELDS: &[FieldDesc] = &[FieldDesc::of::<Option<u32>>("0")];
 reflect_composite!(
     Limit,
     ValueKind::Composite,
-    TypeDesc::tuple("test.limit", 1, LIMIT_FIELDS, Some(boxed_default::<Limit>)),
+    TypeDesc::tuple(
+        core::any::TypeId::of::<Self>(),
+        "test.limit",
+        1,
+        LIMIT_FIELDS,
+        Some(boxed_default::<Limit>),
+    ),
     [0 => 0]
 );
 
@@ -539,7 +657,13 @@ const TICKS_FIELDS: &[FieldDesc] = &[FieldDesc::of::<u64>("0")];
 reflect_composite!(
     Ticks,
     ValueKind::Composite,
-    TypeDesc::tuple("test.ticks", 1, TICKS_FIELDS, Some(boxed_default::<Ticks>)),
+    TypeDesc::tuple(
+        core::any::TypeId::of::<Self>(),
+        "test.ticks",
+        1,
+        TICKS_FIELDS,
+        Some(boxed_default::<Ticks>),
+    ),
     [0 => 0]
 );
 
@@ -563,7 +687,13 @@ const CUE_FIELDS: &[FieldDesc] = &[
 reflect_composite!(
     Cue,
     ValueKind::Composite,
-    TypeDesc::tuple("test.cue", 1, CUE_FIELDS, Some(boxed_default::<Cue>)),
+    TypeDesc::tuple(
+        core::any::TypeId::of::<Self>(),
+        "test.cue",
+        1,
+        CUE_FIELDS,
+        Some(boxed_default::<Cue>),
+    ),
     [0 => 0, 1 => 1]
 );
 
@@ -584,6 +714,7 @@ impl Reflected for TimecodePair {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: Some(2) };
     const ITEM_KIND: ValueKind = Timecode::VALUE_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "test.timecode_pair",
         Self::VALUE_KIND,
         TIMECODE_ITEM,
@@ -630,6 +761,84 @@ impl Reflect for TimecodePair {
     }
 }
 
+/// A list that gives its items to a walk alone, never by rank (as `SettingList` of the
+/// settings does): its items are checked by the one walk of the list.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct WalkedList(pub Vec<u16>);
+
+const WALKED_ITEM: &[FieldDesc] = &[FieldDesc::of::<u16>("item")];
+
+impl Reflected for WalkedList {
+    const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
+    const ITEM_KIND: ValueKind = u16::VALUE_KIND;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
+        "test.walked_list",
+        Self::VALUE_KIND,
+        WALKED_ITEM,
+        Some(boxed_default::<WalkedList>),
+    );
+}
+
+impl Reflect for WalkedList {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, _index: usize) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn field_mut(&mut self, _index: usize) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        self.clone_from(other);
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visitor.begin_list(self.0.len());
+        for item in &self.0 {
+            item.visit(visitor);
+        }
+        visitor.end_list();
+    }
+
+    fn item_count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
+        self.0.resize(count, 0);
+        Ok(())
+    }
+}
+
+/// A list given to a walk alone, its items bounded by its field.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Walked {
+    pub list: WalkedList,
+}
+
+pub const WALKED_FIELDS: &[FieldDesc] =
+    &[FieldDesc::of::<WalkedList>("list").with_range(NumericRange::Unsigned { min: 0, max: 10 })];
+
+reflect_composite!(
+    Walked,
+    ValueKind::Composite,
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.walked",
+        1,
+        WALKED_FIELDS,
+        Some(boxed_default::<Walked>),
+    ),
+    [0 => list]
+);
+
 /// A composite with a name, which a reading interns only at its end.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Labelled {
@@ -645,7 +854,13 @@ const LABELLED_FIELDS: &[FieldDesc] = &[
 reflect_composite!(
     Labelled,
     ValueKind::Composite,
-    TypeDesc::structure("test.labelled", 1, LABELLED_FIELDS, Some(boxed_default::<Labelled>)),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.labelled",
+        1,
+        LABELLED_FIELDS,
+        Some(boxed_default::<Labelled>),
+    ),
     [0 => count, 1 => name]
 );
 
@@ -747,7 +962,13 @@ pub const TRACK_FIELDS: &[FieldDesc] = &[
 reflect_composite!(
     Track,
     ValueKind::Composite,
-    TypeDesc::structure("test.track", 1, TRACK_FIELDS, Some(boxed_default::<Track>)),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.track",
+        1,
+        TRACK_FIELDS,
+        Some(boxed_default::<Track>),
+    ),
     [
         0 => points, 1 => label, 2 => format, 3 => cue, 4 => height, 5 => targets, 6 => focus,
         7 => gain, 8 => origin, 9 => ticks, 10 => aim, 11 => item, 12 => items, 13 => span,
@@ -779,7 +1000,13 @@ const FOUNDATION_FIELDS: &[FieldDesc] = &[
 reflect_composite!(
     Foundation,
     ValueKind::Composite,
-    TypeDesc::structure("test.foundation", 1, FOUNDATION_FIELDS, None),
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.foundation",
+        1,
+        FOUNDATION_FIELDS,
+        None,
+    ),
     [0 => space, 1 => spaces, 2 => light, 3 => tick, 4 => wait, 5 => key]
 );
 
@@ -793,6 +1020,10 @@ pub fn declared() -> Vec<&'static TypeDesc> {
         Kinds::TYPE_DESC,
         Link::TYPE_DESC,
         Node::TYPE_DESC,
+        Branch::TYPE_DESC,
+        Tall::TYPE_DESC,
+        WalkedList::TYPE_DESC,
+        Walked::TYPE_DESC,
         Handles::TYPE_DESC,
         FitsExactly::TYPE_DESC,
         Aim::TYPE_DESC,

@@ -1,10 +1,10 @@
 //! The registry: one owner, held by the conductor and moved into the settings task when work
-//! waits (`docs/design/reglages.md` §3.1, §3.10). Six sources, one rule of composition for the
+//! waits (`docs/design/reglages.md` §3.1, §3.10). Seven sources, one rule of composition for the
 //! profiles, the limits of the device, the derived defaults, the provenance, the versions.
 //!
 //! The values live densely: one resolved value per setting for the common context, and one
 //! per setting of each scope for each live world, output or user profile. A resolution walks
-//! at most twelve positions, then the limits. Nothing is done when nothing changes.
+//! at most fourteen positions, then the limits. Nothing is done when nothing changes.
 
 mod build;
 mod engine;
@@ -122,6 +122,9 @@ pub(crate) struct SetState {
     pub(crate) keys: Vec<Option<SettingKey>>,
     /// Every setting of the set, settings per key included.
     pub(crate) members: Vec<SettingKey>,
+    /// Its members whose default is a rule, in the order of the dependencies (a rule after
+    /// what it reads): what a dry run recomputes, ranked once at the freeze.
+    pub(crate) derived_members: Vec<SettingKey>,
     /// The running common values: what `current` gives, and where a write is checked.
     pub(crate) reference: Box<dyn SettingSetValue>,
     /// The fields of the reference changed by the last batch.
@@ -137,6 +140,7 @@ impl Clone for SetState {
             module: self.module,
             keys: self.keys.clone(),
             members: self.members.clone(),
+            derived_members: self.derived_members.clone(),
             reference: self.reference.clone_set(),
             changed: self.changed.clone(),
             scoped: self.scoped,
@@ -156,6 +160,18 @@ pub(crate) enum ContextName {
     Track(TrackId, Option<NameKey>),
     Output(NameKey),
     User(UserProfileId),
+}
+
+impl ContextName {
+    /// The layer of the own source of the context: the scene of a world, the file of a user
+    /// profile; an output has none, its entries are the session's.
+    pub(crate) fn own_layer(self) -> FileLayer {
+        match self {
+            Self::Track(track, _) => FileLayer::Scene(track),
+            Self::User(id) => FileLayer::UserProfile(id),
+            Self::Output(_) => FileLayer::Session,
+        }
+    }
 }
 
 /// A live world, output or user profile.
@@ -273,6 +289,15 @@ pub struct SettingsRegistry {
     /// store by key keeps no path. Made at the freeze, kept up to date at each swap of the
     /// session.
     pub(crate) session_list_files: Vec<(SettingKey, Box<str>)>,
+    /// The file of the person for all the projects (shown « Global »): empty on a host that
+    /// is not of development, or without the file (`docs/design/reglages.md`, amendment 26).
+    pub(crate) all_projects: SourceSnapshot,
+    /// The faults of the last reading of the file for all the projects, which never stop a
+    /// start: `setting.file.list` says them on its row.
+    pub(crate) all_projects_errors: Vec<crate::source::FileError>,
+    /// Whether the file for all the projects could not be read as settings at all, at its last
+    /// reading: its row says `unreadable`.
+    pub(crate) all_projects_unreadable: bool,
     pub(crate) project: SourceSnapshot,
     pub(crate) platforms: Vec<PlatformState>,
     /// The platforms that apply, by index, in the order of the project.
@@ -610,6 +635,7 @@ impl SettingsRegistry {
             clamped: resolved.clamped,
             derived_reads,
             module_on: self.module_on(info.set),
+            outweighing: self.outweighing(key, ctx, &resolved.value),
         })
     }
 
@@ -839,6 +865,15 @@ impl SettingsRegistry {
         if profile(Source::Platform, visit)
             || direct(Source::Project, false, self.project.get(key), visit)
             || profile(Source::Project, visit)
+            // The two positions of the file for all the projects, tried only for a setting that
+            // takes that source: no search in its snapshot otherwise.
+            || (sources.contains(Source::AllProjects)
+                && (direct(
+                    Source::AllProjects,
+                    false,
+                    self.all_projects.get(key),
+                    visit,
+                ) || profile(Source::AllProjects, visit)))
             || profile(Source::Declared, visit)
         {
             return;
@@ -858,13 +893,20 @@ impl SettingsRegistry {
         key: SettingKey,
         ctx: Ctx,
     ) -> Option<(Source, SettingKey, &profiles::ProfileEntry)> {
-        let selector = self.info(key)?.group_selector?;
+        let info = self.info(key)?;
+        let selector = info.group_selector?;
         let state = self.resolved_at(selector, self.ctx_for(selector, ctx))?;
         let SettingValue::Name(name) = state.value else {
             return None;
         };
+        // A profile the file for all the projects chooses gives no value to a setting that does
+        // not take that source (`docs/design/reglages.md`, amendment 49, point 15).
+        let source = state.position.source();
+        if source == Source::AllProjects && !info.decl.sources.contains(Source::AllProjects) {
+            return None;
+        }
         let entry = self.book.find(selector, name)?.get(key)?;
-        Some((state.position.source(), selector, entry))
+        Some((source, selector, entry))
     }
 
     /// What the profile chosen in common by the level of the group of `key` gives `key`, when
@@ -921,17 +963,28 @@ impl SettingsRegistry {
         ctx: Ctx,
         released: &mut Vec<SettingValue>,
     ) -> (SettingValue, bool) {
+        let lookup = LookupAt {
+            registry: self,
+            ctx,
+        };
+        self.derive_through(key, &lookup, released)
+    }
+
+    /// The default of `key` as [`Self::derive`] gives it, its rule reading the settings through
+    /// `lookup`: the resolved values, or, for a dry run, the values tried in their place.
+    pub(crate) fn derive_through(
+        &self,
+        key: SettingKey,
+        lookup: &dyn SettingLookup,
+        released: &mut Vec<SettingValue>,
+    ) -> (SettingValue, bool) {
         let Some(info) = self.info(key) else {
             return (SettingValue::Empty, false);
         };
         let DefaultRule::Derived { rule, reads } = info.decl.default else {
             return (info.declared.clone(), false);
         };
-        let lookup = LookupAt {
-            registry: self,
-            ctx,
-        };
-        let value = rule(&FactView::with_settings(&self.facts, reads, &lookup));
+        let value = rule(&FactView::with_settings(&self.facts, reads, lookup));
         if info.kind.check(&value).is_err() {
             release_into(value, released);
             return (info.declared.clone(), true);
@@ -972,6 +1025,23 @@ impl SettingsRegistry {
         ctx: Ctx,
         released: &mut Vec<SettingValue>,
     ) -> Resolved {
+        let lookup = LookupAt {
+            registry: self,
+            ctx,
+        };
+        self.resolve_through(key, ctx, &lookup, released)
+    }
+
+    /// Resolves `key` in `ctx` as [`Self::resolve`] does, a derived default (the declared one,
+    /// or an `auto` at any position) reading the settings through `lookup`: the resolved values,
+    /// or, for a dry run, the values tried in their place.
+    pub(crate) fn resolve_through(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        lookup: &dyn SettingLookup,
+        released: &mut Vec<SettingValue>,
+    ) -> Resolved {
         let limit = self.limit_of(key);
         let mut found: Option<(Position, SettingValue, bool)> = None;
         self.visit_candidates(key, ctx, &mut |position, candidate| {
@@ -980,7 +1050,9 @@ impl SettingsRegistry {
             }
             let (value, derived_clamped) = match candidate {
                 CandidateRef::Value(value, _) => (value.clone(), false),
-                CandidateRef::Auto(_) | CandidateRef::Default => self.derive(key, ctx, released),
+                CandidateRef::Auto(_) | CandidateRef::Default => {
+                    self.derive_through(key, lookup, released)
+                }
             };
             found = Some((position, value, derived_clamped));
             true
@@ -1152,6 +1224,10 @@ impl ImposedValues {
     }
 }
 
+/// The module that declares the settings of the registry and of its files: the foundation's
+/// domain `setting`, under which `SettingsBuilder::new` declares the registry's own set.
+pub const SETTING_MODULE: ModuleName = ModuleName("setting");
+
 /// The declaration of the settings of the registry itself: always present.
 pub(crate) fn own_set() -> &'static SettingSetDecl {
     RegistrySettings::DECL
@@ -1171,8 +1247,10 @@ enum ScopeSlot {
     User,
 }
 
+t3dd_base::define_choice_table!(pub(crate) ScopeSlot { Track, Output, User });
+
 /// The scopes with stores of their own: track, output, user.
-pub(crate) const COPIED_SCOPES: usize = ScopeSlot::User as usize + 1;
+pub(crate) const COPIED_SCOPES: usize = ScopeSlot::ALL.len();
 
 /// The rank of the stores of a scope: track, output, user; none for a global setting.
 pub(crate) const fn scope_rank(scope: Scope) -> Option<usize> {
@@ -1182,7 +1260,7 @@ pub(crate) const fn scope_rank(scope: Scope) -> Option<usize> {
         Scope::Output => ScopeSlot::Output,
         Scope::User => ScopeSlot::User,
     };
-    Some(slot as usize)
+    Some(slot.rank())
 }
 
 /// The key at a rank of the dense stores.

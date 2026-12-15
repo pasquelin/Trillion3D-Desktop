@@ -305,7 +305,7 @@ impl Document {
     /// Gives `slot` the component `value`, of a type of `types`: added, or in place of the one
     /// it has. Its bounds are checked, and, for a type that can hold a reference, its
     /// references read once, before anything changes: a reference deeper than a path can name
-    /// refuses the value (`reflect.path_too_long`), the document as it was, so that every walk
+    /// refuses the value (`ecs.reflect_path_too_long`), the document as it was, so that every walk
     /// of a value a document holds takes it (`walk::each_held_handle`); the identities the
     /// reading met are those the index of who refers to whom counts, without a second walk.
     /// The blocks of the same type kept as they were, and the unknown fields that lay inside
@@ -1621,27 +1621,17 @@ fn copy_within<T: Clone>(list: &mut Vec<T>, (start, end): (u32, u32)) -> (u32, u
 #[cfg(test)]
 pub(crate) mod tests {
     use t3dd_base::SessionSeed;
+    use t3dd_base::test_support::Outcome;
     use t3dd_ecs::test_support::types_of;
     use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role, TypeRegistry};
 
     use super::*;
     use crate::document::DocumentRead;
     use crate::document::read::DocumentLimits;
+    use crate::document::read::tests::Thing;
     use crate::format::SourceSpot;
     use crate::format::{ReadReport, RecordReader};
     use crate::migrate::MigrationRegistry;
-
-    /// A value of one number.
-    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-    #[reflect(name = "test.thing")]
-    struct Thing {
-        level: u32,
-    }
-
-    impl Component for Thing {
-        const DECL: &'static ComponentDecl =
-            &ComponentDecl::of_cloneable::<Thing>().with_role(Role::Authored);
-    }
 
     /// A value that names another object.
     #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
@@ -1666,10 +1656,7 @@ pub(crate) mod tests {
     }
 
     /// A document of `count` roots, each after the one before, keyed alike.
-    fn rooted(
-        count: u32,
-        seed: u64,
-    ) -> Result<(Document, IdSource, Vec<ObjectSlot>), Box<dyn std::error::Error>> {
+    fn rooted(count: u32, seed: u64) -> Outcome<(Document, IdSource, Vec<ObjectSlot>)> {
         named_roots(count, seed, None)
     }
 
@@ -1678,7 +1665,7 @@ pub(crate) mod tests {
         count: u32,
         seed: u64,
         name: Option<&str>,
-    ) -> Result<(Document, IdSource, Vec<ObjectSlot>), Box<dyn std::error::Error>> {
+    ) -> Outcome<(Document, IdSource, Vec<ObjectSlot>)> {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let mut ids = IdSource::new(SessionSeed(seed), 1)?;
         let mut roots = Vec::new();
@@ -1692,7 +1679,7 @@ pub(crate) mod tests {
     }
 
     /// A small document of one object, its value invalid and kept, of 4 KiB; its copy.
-    fn copied() -> Result<(Document, FrozenTypes, ObjectSlot), Box<dyn std::error::Error>> {
+    fn copied() -> Outcome<(Document, FrozenTypes, ObjectSlot)> {
         let large = "x".repeat(4096);
         let text = format!(
             "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[object.\"test.thing@1\"]\nlevel = \"{large}\"\n"
@@ -1719,7 +1706,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_removed_leaves_the_texts_it_shared_alive() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_copy_removed_leaves_the_texts_it_shared_alive() -> Outcome {
         let (mut document, types, copy) = copied()?;
         document.remove_subtree(copy, &types, &mut crate::document::Removed::default())?;
         // No compaction: the dead entry of the copy is still counted.
@@ -1728,8 +1715,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_given_a_new_value_leaves_the_texts_it_shared_alive()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_copy_given_a_new_value_leaves_the_texts_it_shared_alive() -> Outcome {
         let (mut document, types, copy) = copied()?;
         let mut replaced = Replaced::default();
         document.set_component(copy, &types, &Thing { level: 1 }, &mut replaced)?;
@@ -1747,7 +1733,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn at_one_any_dead_room_compacts() -> Result<(), DocumentError> {
+    fn at_one_any_dead_room_compacts() -> Outcome {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let slot =
             document.insert_object(StableId::from_parts(1, 2), None, None, Some("Start"), "a0")?;
@@ -1755,7 +1741,7 @@ pub(crate) mod tests {
         document.set_name(slot, Some("Name 0"))?;
         assert!(document.waste.texts > 0);
         // At 1, the total room may not pass the live room: any dead room is compacted.
-        document.set_compact_dead_factor(1);
+        document.set_compact_dead_factor(1)?;
         document.set_name(slot, Some("Name 1"))?;
         assert_eq!(document.waste.texts, 0);
         assert_eq!(document.name(slot), Some("Name 1"));
@@ -1763,11 +1749,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn at_four_a_document_keeps_up_to_four_times_its_content() -> Result<(), DocumentError> {
+    fn at_four_a_document_keeps_up_to_four_times_its_content() -> Outcome {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let slot =
             document.insert_object(StableId::from_parts(1, 2), None, None, Some("Start"), "a0")?;
-        document.set_compact_dead_factor(4);
+        document.set_compact_dead_factor(4)?;
         let mut name = String::new();
         let mut kept_past_twice = false;
         for rank in 0..1000_u32 {
@@ -1786,8 +1772,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_thousand_renames_of_a_copy_keep_the_texts_bounded()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_thousand_renames_of_a_copy_keep_the_texts_bounded() -> Outcome {
         let types = things()?;
         let (mut document, mut ids, roots) = named_roots(1, 56, Some("Start"))?;
         let source = *roots.first().ok_or("a root")?;
@@ -1818,8 +1803,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_removed_object_counts_the_texts_of_its_kept_blocks_dead()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_removed_object_counts_the_texts_of_its_kept_blocks_dead() -> Outcome {
         // Four objects, each with a block of a module absent; the first one's is large.
         let large = "x".repeat(4096);
         let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
@@ -1854,7 +1838,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_marks_only_its_own_records() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_copy_marks_only_its_own_records() -> Outcome {
         let types = things()?;
         let (mut document, mut ids, roots) = rooted(10_000, 42)?;
         let source = *roots.last().ok_or("an object")?;
@@ -1866,7 +1850,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_wasteful_buffer_is_compacted_alone() -> Result<(), Box<dyn std::error::Error>> {
+    fn one_wasteful_buffer_is_compacted_alone() -> Outcome {
         let types = things()?;
         let key = types.type_by_name("test.thing")?;
         let (mut document, _, roots) = named_roots(1, 49, Some("Named"))?;
@@ -1887,7 +1871,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn compacting_a_rare_buffer_walks_its_entries_only() -> Result<(), Box<dyn std::error::Error>> {
+    fn compacting_a_rare_buffer_walks_its_entries_only() -> Outcome {
         let types = things()?;
         // Named: their texts outweigh the block, which a compaction of the texts would walk.
         let (mut document, _, roots) = named_roots(50_000, 45, Some("Crate"))?;
@@ -1919,7 +1903,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_save_compacts_only_the_buffers_with_dead_room() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_save_compacts_only_the_buffers_with_dead_room() -> Outcome {
         let types = things()?;
         let (mut document, _, roots) = rooted(8, 46)?;
         for (level, &root) in (0..).zip(&roots) {
@@ -1947,7 +1931,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_references_are_compacted_on_their_own_count() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_references_are_compacted_on_their_own_count() -> Outcome {
         let types = things()?;
         let (mut document, _, roots) = rooted(1, 47)?;
         let slot = *roots.first().ok_or("a root")?;
@@ -1972,7 +1956,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_removal_walks_only_the_values_naming_it() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_removal_walks_only_the_values_naming_it() -> Outcome {
         let types = things()?;
         let (mut document, _, roots) = rooted(1_000, 48)?;
         let named = *roots.first().ok_or("a root")?;
@@ -2000,8 +1984,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn forgetting_the_values_naming_one_object_takes_steps_in_their_count()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn forgetting_the_values_naming_one_object_takes_steps_in_their_count() -> Outcome {
         let types = things()?;
         let (mut document, mut ids, roots) = rooted(2, 50)?;
         let target = *roots.first().ok_or("a root")?;
@@ -2037,7 +2020,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_removal_nothing_names_allocates_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_removal_nothing_names_allocates_nothing() -> Outcome {
         let types = things()?;
         let (mut document, mut ids, roots) = rooted(1, 51)?;
         let outside = *roots.first().ok_or("a root")?;
@@ -2086,7 +2069,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_renewal_takes_steps_in_the_size_of_its_run() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_renewal_takes_steps_in_the_size_of_its_run() -> Outcome {
         // Ten siblings of one key, then a thousand keyed apart: a renewal after the first
         // renews the ten, never walks the thousand.
         let (mut document, mut ids, roots) = rooted(10, 52)?;
@@ -2108,7 +2091,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_without_room_draws_no_identity() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_copy_without_room_draws_no_identity() -> Outcome {
         let types = things()?;
         // Two roots of one key: no key fits between them.
         let (mut document, mut ids, roots) = rooted(2, 53)?;
@@ -2133,7 +2116,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_move_right_after_itself_keeps_its_place() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_move_right_after_itself_keeps_its_place() -> Outcome {
         let (mut document, _, roots) = rooted(3, 54)?;
         let middle = *roots.get(1).ok_or("a root")?;
         document.set_parent(middle, None, Some(middle))?;
@@ -2143,7 +2126,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_duplicated_scene_taken_back_compacts_no_text() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_duplicated_scene_taken_back_compacts_no_text() -> Outcome {
         let types = things()?;
         // A scene made of names: copied whole, then the copies removed (an undo).
         let (mut document, mut ids, roots) = named_roots(1_000, 55, Some("A rather long name"))?;
@@ -2163,8 +2146,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_duplication_taken_back_counts_the_keys_of_its_copies_dead()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_duplication_taken_back_counts_the_keys_of_its_copies_dead() -> Outcome {
         let types = things()?;
         // Named roots duplicated, then the copies removed (an undo), three times: their names
         // are their sources', their keys were made for them and die with them.
@@ -2197,7 +2179,7 @@ pub(crate) mod tests {
         types: &FrozenTypes,
         value: impl FnOnce(RawHandle) -> T,
         target: impl FnOnce(&T) -> Option<RawHandle>,
-    ) -> Result<(Document, ObjectSlot, bool), Box<dyn std::error::Error>> {
+    ) -> Outcome<(Document, ObjectSlot, bool)> {
         let (mut document, mut ids, roots) = rooted(1, 61)?;
         let root = *roots.first().ok_or("a root")?;
         let child = document.insert_object(ids.next(), Some(root), None, None, "")?;
@@ -2222,8 +2204,7 @@ pub(crate) mod tests {
     /// for a type that holds a handle, no for a type of numbers; and a copy of a subtree, which
     /// reads it in the column, points the reference to the copy (amendment 23 point 2).
     #[test]
-    fn a_column_knows_from_the_freeze_whether_it_holds_references()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_column_knows_from_the_freeze_whether_it_holds_references() -> Outcome {
         let types = things()?;
         let (mut document, copy, names_its_copy) = copy_of_a_root_naming_its_child(
             &types,
@@ -2270,7 +2251,7 @@ pub(crate) mod tests {
     /// value enters the index of who refers to whom, and a retargeting finds and changes it
     /// (amendment 25 point 6).
     #[test]
-    fn an_entity_handle_field_is_seen_by_the_referrers() -> Result<(), Box<dyn std::error::Error>> {
+    fn an_entity_handle_field_is_seen_by_the_referrers() -> Outcome {
         let types = types_of(&[&HOLDERS])?;
         let (mut document, _, roots) = rooted(2, 63)?;
         let (holder, target) = (
@@ -2324,8 +2305,7 @@ pub(crate) mod tests {
     /// beside it, through the judged walk, and leaves the numbers as they were (amendment 23
     /// point 3).
     #[test]
-    fn a_subtree_copy_renumbers_a_handle_beside_a_list_of_numbers()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_subtree_copy_renumbers_a_handle_beside_a_list_of_numbers() -> Outcome {
         let types = types_of(&[&STRANDS])?;
         let samples: Vec<f32> = (0..STRAND_SAMPLES).map(f32::from).collect();
         let expected = samples.clone();
@@ -2392,8 +2372,7 @@ pub(crate) mod tests {
     /// down, 33 bytes, refused, the object without the component; 15 values down, 31 bytes,
     /// taken, and its reference counted in the index.
     #[test]
-    fn set_component_refuses_a_value_deeper_than_a_path() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn set_component_refuses_a_value_deeper_than_a_path() -> Outcome {
         let types = types_of(&[&CHAINED])?;
         let (mut document, _, roots) = rooted(2, 65)?;
         let (holder, target) = (
@@ -2429,8 +2408,7 @@ pub(crate) mod tests {
     /// values that name the same target (so that one of them comes first, in whatever order
     /// the index gives them), refuses the whole retargeting, and both still name the target.
     #[test]
-    fn a_retargeting_reads_every_value_before_it_writes_one()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_retargeting_reads_every_value_before_it_writes_one() -> Outcome {
         let types = types_of(&[&CHAINED])?;
         let (mut document, _, roots) = rooted(4, 66)?;
         let (first, deep, last, target) = (

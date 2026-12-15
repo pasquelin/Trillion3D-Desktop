@@ -3,14 +3,14 @@
 
 use t3dd_base::{ModuleName, is_dotted_name};
 use t3dd_reflect::ValueKind;
-use t3dd_settings::{DeclIndex, Lookup, SettingKey};
+use t3dd_settings::{DeclIndex, Lookup, ReloadTarget, SettingKey, TakesEffect};
 use t3dd_tasks::{NodeKind, NodeOrigin, NodeRank, NodeSpec};
 
 use crate::deferred::AuthorityCheck;
 use crate::entity::world::WorldId;
 use crate::query::AccessMode;
 use crate::registry::decl::{ComponentDecl, Role};
-use crate::registry::error::EcsError;
+use crate::registry::error::{EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
 use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::node::{EventReaders, StageNode, WriterCell};
@@ -85,10 +85,18 @@ impl ReachRule {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::NotCosmetic => {
-                "a system `cosmetic` writes, touches and destroys only types `cosmetic` (`ecs.cosmetic_write_refused`): declare the type `cosmetic`, or take it out of `touches` and `destroys_with`"
+                t3dd_base::joined_text!(
+                    "a system `cosmetic` writes, touches and destroys only types `cosmetic` (`",
+                    codes::COSMETIC_WRITE_REFUSED.as_str(),
+                    "`): declare the type `cosmetic`, or take it out of `touches` and `destroys_with`"
+                )
             }
             Self::NotDerived => {
-                "a system `derived` writes, touches and destroys only types of the role `derived` (`ecs.derived_write_refused`): declare the type `derived`, or take it out of `touches` and `destroys_with`"
+                t3dd_base::joined_text!(
+                    "a system `derived` writes, touches and destroys only types of the role `derived` (`",
+                    codes::DERIVED_WRITE_REFUSED.as_str(),
+                    "`): declare the type `derived`, or take it out of `touches` and `destroys_with`"
+                )
             }
         }
     }
@@ -150,7 +158,7 @@ pub struct SystemDecl {
     /// then the declaration is trusted.
     pub destroys_with: Option<&'static [&'static ComponentDecl]>,
     /// The key of the setting that gives the count of passes the system is compiled in
-    /// (`#[system(passes = "ecs.spatial.depth_passes")]`, docs/design/ecs.md amendment 27
+    /// (`#[system(passes = EcsSpatialSettings::DEPTH_PASSES_NAME)]`, docs/design/ecs.md amendment 27
     /// points 2 and 22 (b)): one node per pass, built with `SystemSetup::pass` from 0, in the
     /// order of the passes, without a part of the step, a budget nor a quota; the count read
     /// when the graph is compiled, a change of it compiling the graph again. `None`: one node.
@@ -174,6 +182,28 @@ const PASSES_UNKNOWN: &str =
 
 /// What `ecs.passes_refused` says of a setting that is not an integer with bounds.
 const PASSES_NOT_BOUNDED: &str = "the count of passes is an integer with bounds (`range(a..=b)`): a count without bounds would make a graph of any size";
+
+/// What `ecs.passes_refused` says of a setting whose new value does not take effect at a reload
+/// that compiles the graph of the step again (docs/design/ecs.md amendment 31 point 15).
+const PASSES_NOT_AT_A_RELOAD: &str = "the count of passes is read when the graph of the step is compiled: its setting takes effect at a reload that compiles the graph again (`takes_effect = reload(resource(\"step_graph\"))`, the module or the host), never at the next boundary, where its value would change and nothing with it";
+
+/// The reload of the graph of the steps of a world: what a setting read when that graph is
+/// compiled waits for (`takes_effect = reload(resource("step_graph"))`), and what node S3 of
+/// the host of the modules says reloaded once the graphs compiled with its new value are in
+/// force (docs/design/ecs.md amendment 55).
+pub const STEP_GRAPH_RELOAD: ReloadTarget = ReloadTarget::Resource("step_graph");
+
+/// Whether a new value of a setting taking effect `takes_effect` compiles the graph of the step
+/// again: a reload of the graph, of the module that owns the system, or of the host.
+fn recompiles_the_graph(takes_effect: TakesEffect) -> bool {
+    matches!(
+        takes_effect,
+        TakesEffect::Reload {
+            target: STEP_GRAPH_RELOAD | ReloadTarget::Module | ReloadTarget::Host,
+            ..
+        }
+    )
+}
 
 impl SystemDecl {
     /// Builds the system (`build`). `ecs.passes_refused` for a system in passes that is
@@ -203,26 +233,38 @@ impl SystemDecl {
         }
     }
 
+    /// The key of the setting of the passes of the system in `index`, found by its name or a
+    /// former one, not judged (`passes_setting` judges it): `None` for a system without passes
+    /// or a setting the index does not hold. Without allocating.
+    pub fn passes_key(&self, index: &DeclIndex) -> Option<SettingKey> {
+        match index.lookup(self.passes?) {
+            Lookup::Found { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+
     /// The setting of the passes of the system, judged in the index of the settings of the
     /// build: what the compiler of the graph of the step calls before it reads the count
     /// there (docs/design/ecs.md amendment 27 point 22 (b); `frame.md` point 71). `Ok(None)`
     /// for a system without passes; the key of the setting otherwise, found by its name or a
-    /// former one. `ecs.passes_refused` when the index holds no such setting, or one that is
-    /// not an integer with bounds. Out of a frame: it makes the starting value of the set to
-    /// read the reflection of its field.
+    /// former one. `ecs.passes_refused` when the index holds no such setting, one whose new
+    /// value does not take effect at a reload that compiles the graph again (amendment 31
+    /// point 15), or one that is not an integer with bounds. Out of a frame: it makes the
+    /// starting value of the set to read the reflection of its field.
     pub fn passes_setting(&self, index: &DeclIndex) -> Result<Option<SettingKey>, EcsError> {
         let Some(setting) = self.passes else {
             return Ok(None);
         };
         let refused = |reason| self.passes_refused(setting, reason);
-        let Lookup::Found { key, .. } = index.lookup(setting) else {
-            return Err(refused(PASSES_UNKNOWN));
-        };
+        let key = self.passes_key(index).ok_or(refused(PASSES_UNKNOWN))?;
         let (set, field) = index.location(key).ok_or(refused(PASSES_UNKNOWN))?;
-        let rank = set
+        let decl = set
             .settings
             .get(field.index())
-            .and_then(|decl| decl.path.first())
+            .ok_or(refused(PASSES_UNKNOWN))?;
+        let rank = decl
+            .path
+            .first()
             .and_then(|&rank| usize::try_from(rank).ok())
             .ok_or(refused(PASSES_UNKNOWN))?;
         let host = index.host().ok_or(refused(PASSES_UNKNOWN))?;
@@ -230,18 +272,40 @@ impl SystemDecl {
         let bounded = made.type_desc().fields.get(rank).is_some_and(|field| {
             matches!(field.value_kind, ValueKind::Int { .. }) && field.range.is_some()
         });
-        if bounded {
-            Ok(Some(key))
-        } else {
-            Err(refused(PASSES_NOT_BOUNDED))
+        if !bounded {
+            return Err(refused(PASSES_NOT_BOUNDED));
         }
+        if !recompiles_the_graph(decl.takes_effect) {
+            return Err(refused(PASSES_NOT_AT_A_RELOAD));
+        }
+        Ok(Some(key))
+    }
+}
+
+/// What the one that assembles a graph lends every building of its systems
+/// (`SystemSetup::with_host`): read by a parameter that knows it, never by the world. Its
+/// `Debug` says only whether one is lent.
+#[derive(Clone, Copy)]
+pub(crate) struct SetupHost<'a>(Option<&'a (dyn core::any::Any + Send + Sync)>);
+
+impl<'a> SetupHost<'a> {
+    /// What is lent, if anything.
+    pub(crate) fn get(self) -> Option<&'a (dyn core::any::Any + Send + Sync)> {
+        self.0
+    }
+}
+
+impl core::fmt::Debug for SetupHost<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.is_some() { "lent" } else { "none" })
     }
 }
 
 /// What the building of a system is told: the world its graph is compiled for, the types of
 /// that world, the place the node will take in the graph — its rank, which the compiler of
 /// the graph knows before it pushes the node (docs/design/ecs.md amendment 24 point 3) —, the
-/// pass of the step it is built for, and the graph it is in.
+/// pass of the step it is built for, the graph it is in, and what the one that assembles the
+/// graph lends its systems.
 #[derive(Clone, Copy, Debug)]
 pub struct SystemSetup<'a> {
     /// The world the graph is compiled for.
@@ -255,6 +319,12 @@ pub struct SystemSetup<'a> {
     /// pass, built with `pass` from 0 to n − 1, each at its own rank (amendment 24 point 4);
     /// 0 out of such a family.
     pub pass: u32,
+    /// The count of the passes of the step the system is compiled in: the value of the setting
+    /// a system declared in passes names, as the graph read it when it was compiled, or the
+    /// passes of its family of sub-steps; 1 otherwise (docs/design/ecs.md amendment 46 point
+    /// 1). What a system that shares its work between its passes reads, never the setting
+    /// itself, whose value may have changed since the graph was compiled.
+    pub passes: u32,
     /// Whether the graph is the resimulation of a track in the scope `marked` (a client, which
     /// replays the entities it marks `Predicted`): the queries of a system `predicted`, not
     /// `derived`, keep the rows of `Predicted`. False for every other graph, the resimulation
@@ -265,25 +335,35 @@ pub struct SystemSetup<'a> {
     /// authority (`BuiltSystem::authority_only`), and keeps the queries of a system
     /// `predicted`, not `derived`, to the rows of `Predicted`.
     pub authority: AuthorityCheck,
+    /// What the one that assembles the graph lends the building of each of its systems
+    /// (`with_host`, `NeedBuild::host`); none by default.
+    pub(crate) host: SetupHost<'a>,
 }
 
 impl<'a> SystemSetup<'a> {
     /// The setup of a node of rank `rank` of a graph of `world`, of types `types`: the pass 0
-    /// of the step, not a resimulation, a world that is its own authority.
+    /// of a step of one pass, not a resimulation, a world that is its own authority.
     pub const fn new(world: WorldId, types: &'a FrozenTypes, rank: NodeRank) -> Self {
         Self {
             world,
             types,
             rank,
             pass: 0,
+            passes: 1,
             resim: false,
             authority: AuthorityCheck::Off,
+            host: SetupHost(None),
         }
     }
 
     /// The same setup, for the pass `pass` of the step.
     pub const fn with_pass(self, pass: u32) -> Self {
         Self { pass, ..self }
+    }
+
+    /// The same setup, for a system compiled in `passes` passes of the step.
+    pub const fn with_passes(self, passes: u32) -> Self {
+        Self { passes, ..self }
     }
 
     /// The same setup, for the graph of a resimulation in the scope `marked` (`true`), or any
@@ -295,6 +375,16 @@ impl<'a> SystemSetup<'a> {
     /// The same setup, for a world of this mode of authority.
     pub const fn with_authority(self, authority: AuthorityCheck) -> Self {
         Self { authority, ..self }
+    }
+
+    /// The same setup, `host` lent to the building of each system: the one that assembles the
+    /// graph gives it to the parameters that know it (`NeedBuild::host`), which convert it;
+    /// the world never reads it.
+    pub const fn with_host(self, host: &'a (dyn core::any::Any + Send + Sync)) -> Self {
+        Self {
+            host: SetupHost(Some(host)),
+            ..self
+        }
     }
 }
 

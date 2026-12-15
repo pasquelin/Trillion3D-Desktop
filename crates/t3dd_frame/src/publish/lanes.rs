@@ -12,33 +12,203 @@
 //! A lane is never copied: the closing node of the step exchanges the case where the
 //! publication wrote against a lane of the slot (a vector and its account), and the case gets
 //! the lane's former buffer, with its capacity, for its next round. A slot grows a lane only past its
-//! highest mark, counted; it never shrinks but by `release_capacity`, off the frame.
+//! highest mark, counted; it never shrinks but by `release_capacity_keeping`, at the trim of the
+//! lot of service, on a worker.
 
 use core::ops::Range;
 
-use t3dd_alloc::FrameBuffer;
+use t3dd_alloc::{FrameBuffer, MemoryAccount};
 
 use super::channel::SlotChannels;
+use super::node::PublishCursor;
 use super::record::TransformRecord;
 use super::settings_copy::SlotSettings;
 use crate::clock::{RealAnchor, SimClock};
 use crate::ring::SlotStep;
 
+/// The lanes of `range` among `lanes`, none past the first `used`: the segment of a step, read in
+/// a slot or in the package a consumer took it into.
+#[inline]
+pub(crate) fn segment_of<T>(
+    lanes: &[FrameBuffer<T>],
+    used: usize,
+    range: Range<u32>,
+) -> &[FrameBuffer<T>] {
+    let end = (range.end as usize).min(used);
+    let start = (range.start as usize).min(end);
+    lanes.get(start..end).unwrap_or(&[])
+}
+
+/// One family of lanes of values `T` (`frame.md` amendment 57 point 8 (a)): the lanes in use, and
+/// those kept with their capacity past them. The one writing of a family: the transforms of a slot
+/// (`Lanes`), and the two families of each channel, its head and its blocks.
+pub(crate) struct LaneFamily<T> {
+    lanes: Vec<FrameBuffer<T>>,
+    used: usize,
+    grown: u64,
+}
+
+impl<T> Default for LaneFamily<T> {
+    fn default() -> Self {
+        Self {
+            lanes: Vec::new(),
+            used: 0,
+            grown: 0,
+        }
+    }
+}
+
+impl<T> LaneFamily<T> {
+    /// Exchanges `case` against the next lane of the family: the values of `case` become a lane
+    /// of the step under way, and `case` gets the former buffer of that lane, to be emptied before
+    /// its next writing. Past the highest mark of the family, a lane is made under the account of
+    /// `case`, counted (`grown`): one allocation, off the steady state. Three words moved, no value
+    /// copied.
+    #[inline]
+    pub(crate) fn exchange(&mut self, case: &mut FrameBuffer<T>) {
+        if self.used >= self.lanes.len() {
+            self.grow(case);
+        }
+        if let Some(lane) = self.lanes.get_mut(self.used) {
+            core::mem::swap(lane, case);
+            self.used += 1;
+        }
+    }
+
+    /// The cold path of `exchange`: one more lane than ever before, made with the capacity of
+    /// `case`, which it gets in the exchange: one allocation, and the case keeps its room, so
+    /// that the walk that fills it next never grows it again. The room past the need goes back
+    /// at the trim of the lot of service (`FrameSlot::release_capacity_keeping`, node S5). A
+    /// family whose lanes a consumer took for a shorter vector (`take_family`) while the slot
+    /// goes on gets empty lanes for the steps closed before, which it no longer holds.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, case: &FrameBuffer<T>) {
+        while self.lanes.len() < self.used {
+            self.lanes.push(FrameBuffer::new(case.account(), 0));
+            self.grown += 1;
+        }
+        self.lanes
+            .push(FrameBuffer::new(case.account(), case.capacity()));
+        self.grown += 1;
+    }
+
+    /// The last lane of the step whose lanes start at `start`, opened when the step holds none
+    /// yet: the next lane kept, emptied, or past the highest mark a lane made under `account`,
+    /// counted (`grown`). What a module that writes a channel by hand fills
+    /// (`SlotChannels::lane_mut`).
+    pub(crate) fn lane_of_step(
+        &mut self,
+        start: usize,
+        account: MemoryAccount,
+    ) -> Option<&mut FrameBuffer<T>> {
+        if self.used <= start {
+            if let Some(lane) = self.lanes.get_mut(self.used) {
+                lane.recycle();
+                self.used += 1;
+            } else {
+                // Past the highest mark: the lane made is empty already.
+                self.exchange(&mut FrameBuffer::new(account, 0));
+            }
+        }
+        self.used
+            .checked_sub(1)
+            .and_then(|at| self.lanes.get_mut(at))
+    }
+
+    /// Exchanges the vector of the lanes against `lanes`, the lanes of a slot before, emptied,
+    /// with their capacity (`frame.md` amendment 55 point 3 (a)): three words moved, whatever the
+    /// count of the lanes, no value copied. `used` and `grown` stay: `used` still says where the
+    /// segments of the steps closed end, until the slot is free again.
+    #[inline]
+    pub(crate) fn take_family(&mut self, lanes: &mut Vec<FrameBuffer<T>>) {
+        core::mem::swap(&mut self.lanes, lanes);
+    }
+
+    /// The lanes made past the highest mark since the family was made.
+    #[inline]
+    pub(crate) fn grown(&self) -> u64 {
+        self.grown
+    }
+
+    /// The lanes in use, every step together: where the segment of the step under way ends.
+    #[inline]
+    pub(crate) fn used(&self) -> u32 {
+        t3dd_base::noise::saturated_u32(self.used)
+    }
+
+    /// The lanes in use, every step together.
+    #[inline]
+    pub(crate) fn in_use(&self) -> &[FrameBuffer<T>] {
+        self.lanes.get(..self.used).unwrap_or(&self.lanes)
+    }
+
+    /// The lanes of `range`, a segment of the index: none past those in use.
+    #[inline]
+    pub(crate) fn segment(&self, range: Range<u32>) -> &[FrameBuffer<T>] {
+        segment_of(&self.lanes, self.used, range)
+    }
+
+    /// The bytes the room of its lanes holds.
+    pub(crate) fn bytes(&self) -> usize {
+        self.lanes
+            .iter()
+            .map(|lane| lane.capacity().saturating_mul(size_of::<T>()))
+            .sum()
+    }
+
+    /// Starts again empty, the lanes kept with their capacity.
+    #[inline]
+    pub(crate) fn restart(&mut self) {
+        self.used = 0;
+    }
+
+    /// Empties every lane and gives back its capacity above what `share` keeps; returns the
+    /// bytes given back. On a free slot, whose values no stage reads any more, at the trim of
+    /// the lot of service (node S5): the lanes stay, for the next lot. The buffers of a family
+    /// go round between the steps and the cases that write them (`exchange`): each lane the
+    /// last lot used keeps the share of the largest need among them, so that a lot of the same
+    /// shape grows none; a lane that lot did not use held an older lot only, and keeps nothing.
+    /// After a trim, every lane keeps the share of the largest room kept.
+    pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
+        let used = self.used.min(self.lanes.len());
+        // Only what the share reads: the need of the last lot, or the room kept; and what a lane
+        // out of that lot keeps.
+        let (kept, kept_past) = match share {
+            TrimShare::OfNeed { .. } => {
+                let need = self.lanes.iter().take(used).map(FrameBuffer::len).max();
+                (share.kept(need.unwrap_or(0), 0), 0)
+            }
+            TrimShare::OfRoom { .. } => {
+                let room = self.lanes.iter().map(FrameBuffer::capacity).max();
+                let kept = share.kept(0, room.unwrap_or(0));
+                (kept, kept)
+            }
+        };
+        self.restart();
+        let mut given = 0;
+        for (at, lane) in self.lanes.iter_mut().enumerate() {
+            let keep = if at < used { kept } else { kept_past };
+            lane.recycle();
+            given += lane.release_capacity(keep);
+        }
+        given
+    }
+}
+
 /// One family of lanes of a slot: the lanes in use, and those kept with their capacity past
 /// them.
 #[derive(Default)]
 pub struct Lanes {
-    lanes: Vec<FrameBuffer<TransformRecord>>,
-    used: usize,
-    grown: u64,
+    family: LaneFamily<TransformRecord>,
 }
 
 impl core::fmt::Debug for Lanes {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Lanes")
-            .field("lanes", &self.lanes.len())
-            .field("used", &self.used)
-            .field("grown", &self.grown)
+            .field("lanes", &self.family.lanes.len())
+            .field("used", &self.family.used)
+            .field("grown", &self.family.grown)
             .finish()
     }
 }
@@ -50,64 +220,41 @@ impl Lanes {
     /// under the account of `case`, counted (`grown`): one allocation, off the steady state.
     #[inline]
     pub fn exchange(&mut self, case: &mut FrameBuffer<TransformRecord>) {
-        if self.used == self.lanes.len() {
-            self.grow(case);
-        }
-        if let Some(lane) = self.lanes.get_mut(self.used) {
-            core::mem::swap(lane, case);
-            self.used += 1;
-        }
+        self.family.exchange(case);
     }
 
-    /// The cold path of `exchange`: one more lane than ever before, made with the capacity of
-    /// `case`, which it gets in the exchange: one allocation, and the case keeps its room, so
-    /// that the walk that fills it next never grows it again. The room past what is kept is to
-    /// go back off the frame (`FrameSlot::release_capacity`): the trim (node S5) is to call it;
-    /// it does not yet.
-    #[cold]
-    #[inline(never)]
-    fn grow(&mut self, case: &FrameBuffer<TransformRecord>) {
-        self.lanes
-            .push(FrameBuffer::new(case.account(), case.capacity()));
-        self.grown += 1;
+    /// Exchanges the vector of the lanes against `lanes` (`LaneFamily::take_family`).
+    #[inline]
+    pub(crate) fn take_family(&mut self, lanes: &mut Vec<FrameBuffer<TransformRecord>>) {
+        self.family.take_family(lanes);
     }
 
     /// The lanes made past the highest mark since the slot was made.
     pub fn grown(&self) -> u64 {
-        self.grown
+        self.family.grown()
     }
 
     /// The lanes in use, every step of the slot together: where the segment of the step under
     /// way ends.
     pub fn used(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.used)
+        self.family.used()
     }
 
     /// The lanes of `range`, a segment of the slot's index: none past those in use.
     pub fn segment(&self, range: Range<u32>) -> &[FrameBuffer<TransformRecord>] {
-        let end = (range.end as usize).min(self.used);
-        let start = (range.start as usize).min(end);
-        self.lanes.get(start..end).unwrap_or(&[])
+        self.family.segment(range)
     }
 
     /// Starts again empty, the lanes kept with their capacity.
     #[inline]
     fn restart(&mut self) {
-        self.used = 0;
+        self.family.restart();
     }
 
-    /// Empties every lane and gives back its capacity above `keep` records; returns the bytes
-    /// given back. Off the frame, on a slot at rest, whose records no stage reads any more:
-    /// the lanes stay, for the next lot. The trim (node S5) is to call it, through the slot;
-    /// it does not yet.
-    fn release_capacity(&mut self, keep: usize) -> usize {
-        self.restart();
-        let mut given = 0;
-        for lane in &mut self.lanes {
-            lane.recycle();
-            given += lane.release_capacity(keep);
-        }
-        given
+    /// Empties every lane and gives back its capacity above what `share` keeps
+    /// (`LaneFamily::release_capacity_keeping`); returns the bytes given back.
+    fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
+        self.family.release_capacity_keeping(share)
     }
 }
 
@@ -122,9 +269,48 @@ pub struct SlotPublication {
     sheared: u64,
     /// Whether the step under way is a complete publication.
     complete: bool,
+    /// The oldest cursor its steps that published published after (« never » for a complete
+    /// publication), and the version its last step that published published at: written by
+    /// the closing node of a step that publishes only (`frame.md` amendment 21 point 4 (b),
+    /// amendment 38 point 3). Each round goes on from the one before or from further back, so
+    /// the slot holds every change after `after` up to `through`.
+    after: Option<PublishCursor>,
+    through: Option<PublishCursor>,
     real: Option<RealAnchor>,
     channels: SlotChannels,
     settings: SlotSettings,
+    /// The resume node 1 noted last, with what the slot said before it (`take_back_resume`).
+    noted: Option<NotedResume>,
+    /// The consumer key that took the family of the transforms, 0 for none: the mark of the
+    /// family (`frame.md` amendment 55 point 5), set back to 0 when the slot is free again. The
+    /// marks of the channels are in their lanes.
+    transforms_taken_by: u32,
+    /// The consumer key the slot was lent to, its reserve short, 0 for none: a mark apart from
+    /// the taking, which the trim never reads, the lanes staying the slot's (`frame.md`
+    /// amendment 56).
+    transforms_lent_to: u32,
+}
+
+/// A resume node 1 noted in a slot (`SlotPublication::note_resumed`): the resume, the `after`
+/// and `through` the slot held before it, and the steps it held then. Taken back when the lot
+/// that carried it fails before it closes a step (`frame.md` amendment 38 point 15).
+#[derive(Clone, Copy, Debug)]
+struct NotedResume {
+    resume: PublishCursor,
+    after: Option<PublishCursor>,
+    through: Option<PublishCursor>,
+    steps: usize,
+}
+
+/// What closing a step in the lanes gives its entry of the slot's index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct StepClose {
+    /// Where its segments end.
+    pub(crate) ends: SegmentEnds,
+    /// Whether it is a complete publication.
+    pub(crate) complete: bool,
+    /// Whether it changed anything an image shows.
+    pub(crate) changed: bool,
 }
 
 /// The end of a step's segments in the two families of lanes, as the slot's index keeps it.
@@ -221,9 +407,49 @@ impl SlotPublication {
             sets: Lanes::default(),
             sheared: 0,
             complete: false,
+            after: None,
+            through: None,
+            noted: None,
             real: None,
             channels: SlotChannels::new(steps),
             settings: SlotSettings::default(),
+            transforms_taken_by: 0,
+            transforms_lent_to: 0,
+        }
+    }
+
+    /// Whether the key `key` took the family of the transforms of this slot, or had it lent.
+    #[inline]
+    pub(crate) fn transforms_had_by(&self, key: u32) -> bool {
+        self.transforms_taken_by == key || self.transforms_lent_to == key
+    }
+
+    /// Exchanges the vector of the lanes of the transforms against `lanes`, emptied, and notes
+    /// `key` took them (`Lanes::take_family`); a slot whose steps wrote no lane of them keeps
+    /// its vector, only marked.
+    #[inline]
+    pub(crate) fn take_transforms(
+        &mut self,
+        lanes: &mut Vec<FrameBuffer<TransformRecord>>,
+        key: u32,
+    ) {
+        self.transforms_taken_by = key;
+        if self.transforms.family.used != 0 {
+            self.transforms.take_family(lanes);
+        }
+    }
+
+    /// Marks what `taking` takes of the slot as lent to its key, nothing exchanged: a slot lent
+    /// to a consumer whose reserve was short (`frame.md` amendment 56), which a consumer of the
+    /// same key further on must not take again. A mark apart from the taking: the trim reads the
+    /// taking alone, the lanes of a slot lent staying its own, their need measured.
+    #[inline]
+    pub(crate) fn mark_lent(&mut self, taking: &super::consumer::Taking) {
+        if taking.placements {
+            self.transforms_lent_to = taking.key;
+        }
+        for rank in taking.channels.as_slice() {
+            self.channels.mark_lent(rank.raw(), taking.key);
         }
     }
 
@@ -266,6 +492,62 @@ impl SlotPublication {
         self.complete = true;
     }
 
+    /// Notes a step that publishes, after `after`, the cursor of its round, up to `through`: by
+    /// the closing node of a step, once its records are in the lanes. The slot keeps the oldest
+    /// `after` (`PublishCursor::merge`) and the last `through`.
+    #[inline]
+    pub(crate) fn note_published(&mut self, after: PublishCursor, through: PublishCursor) {
+        self.after = Some(PublishCursor::merge(self.after, after));
+        self.through = Some(through);
+    }
+
+    /// Notes a resume node 1 gave the publication at the first step of a lot, the slot holding
+    /// `steps` steps (`frame.md` amendment 38 point 2 (b)): merged into `after`, by
+    /// `PublishCursor::merge`, even when no step publishes after it; a slot with an `after` and
+    /// no `through` says that nothing it watches changed since `after`, up to its last step.
+    /// What the slot said before is kept, for `take_back_resume`. On the path of a resume only.
+    #[inline]
+    pub(crate) fn note_resumed(&mut self, resume: PublishCursor, steps: usize) {
+        self.noted = Some(NotedResume {
+            resume,
+            after: self.after,
+            through: self.through,
+            steps,
+        });
+        self.after = Some(PublishCursor::merge(self.after, resume));
+    }
+
+    /// The lot that carried the resume noted last failed, the slot holding `steps` steps: when
+    /// it closed none since, the resume says nothing true of the slot, which says again what it
+    /// said before; the resume is given back, for the next lot to carry (`frame.md` amendment
+    /// 38 point 15). None when no resume was noted, or a step closed since. On the path of a
+    /// fault only.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn take_back_resume(&mut self, steps: usize) -> Option<PublishCursor> {
+        let noted = self.noted.take()?;
+        if noted.steps != steps {
+            return None;
+        }
+        self.after = noted.after;
+        self.through = noted.through;
+        Some(noted.resume)
+    }
+
+    /// The oldest cursor the steps of the slot published after, or a resume noted: the slot
+    /// holds every change after it; none when none published nor resumed.
+    #[inline]
+    pub(crate) fn after(&self) -> Option<PublishCursor> {
+        self.after
+    }
+
+    /// The version the last step of the slot that published published at; none when none
+    /// published.
+    #[inline]
+    pub(crate) fn through(&self) -> Option<PublishCursor> {
+        self.through
+    }
+
     /// The real anchor of the lot under way, when the conductor gave it at its launch: each
     /// step closed keeps it in the slot's index.
     pub fn real_anchor(&self) -> Option<RealAnchor> {
@@ -301,16 +583,29 @@ impl SlotPublication {
     }
 
     /// Closes the step under way in the lanes: where its segments end, the end of its values
-    /// in each channel, and whether it is a complete publication. By the slot's index alone
+    /// in each channel, whether it is a complete publication, and whether it changed anything
+    /// an image shows: a complete publication, even without a record (amendment 38 point 8), a
+    /// segment of its own in either family of lanes (`before`, where the step before ended), a
+    /// value in a channel, or a set of settings of the render copied at its extraction
+    /// (`frame.md` amendment 22 point 10 (b)). By the slot's index alone
     /// (`FrameSlot::close_tick`).
     #[inline]
-    pub(crate) fn close_step(&mut self) -> (SegmentEnds, bool) {
-        self.channels.close_step();
+    pub(crate) fn close_step(&mut self, before: SegmentEnds) -> StepClose {
+        let wrote_channels = self.channels.close_step();
         let ends = SegmentEnds {
             transforms: self.transforms.used(),
             sets: self.sets.used(),
         };
-        (ends, core::mem::take(&mut self.complete))
+        // A complete publication changes what an image shows even without a record: its
+        // consumers replace their whole state of the track by it, an empty world included.
+        let complete = core::mem::take(&mut self.complete);
+        let copied = self.settings.take_copied_in_step();
+        let changed = complete || ends != before || wrote_channels || copied;
+        StepClose {
+            ends,
+            complete,
+            changed,
+        }
     }
 
     /// Starts again empty, when a lot of steps takes a free slot: the lanes kept with their
@@ -322,39 +617,120 @@ impl SlotPublication {
         self.sets.restart();
         self.sheared = 0;
         self.complete = false;
+        self.after = None;
+        self.through = None;
+        self.noted = None;
         self.real = None;
+        self.transforms_taken_by = 0;
+        self.transforms_lent_to = 0;
         self.channels.restart();
         if !keep_settings {
             self.settings.restart();
         }
     }
 
-    /// Empties the publication and gives back the capacity of each lane above `keep` records,
-    /// and of each lane of a channel above `keep` values; returns the bytes given back. Off
-    /// the frame, on a slot at rest: its lanes stay. The trim (node S5) is to call it, through
-    /// the slot; it does not yet.
-    pub(crate) fn release_capacity(&mut self, keep: usize) -> usize {
-        let given = self.transforms.release_capacity(keep)
-            + self.sets.release_capacity(keep)
-            + self.channels.release_capacity(keep);
+    /// Empties the publication and gives back the capacity of each lane, and of each lane of a
+    /// channel, above what `share` keeps of it; returns the bytes given back. On a free slot, at
+    /// the trim of the lot of service (node S5): its lanes stay.
+    pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
+        let transforms = if self.transforms_taken_by == 0 {
+            share
+        } else {
+            share.of_room()
+        };
+        let given = self.transforms.release_capacity_keeping(transforms)
+            + self.sets.release_capacity_keeping(share)
+            + self.channels.release_capacity_keeping(share);
         self.restart(false);
         given
     }
+}
+
+/// What a trim keeps of each lane of a free slot (`FrameSlot::release_capacity_keeping`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TrimShare {
+    /// The first trim since the last lot of the slot: `keep_permille` thousandths of its need,
+    /// what it held at that lot (for a family of lanes, the largest a lane of that lot held).
+    OfNeed {
+        /// The share kept, in thousandths.
+        keep_permille: u32,
+    },
+    /// A trim after another since the last lot of the slot, of a lower share: the lane is
+    /// empty and its room is at most `kept_permille` thousandths of its need; it keeps
+    /// `keep_permille` thousandths of that need, `keep_permille / kept_permille` of its room.
+    OfRoom {
+        /// The share kept, in thousandths.
+        keep_permille: u32,
+        /// The share the trim before kept, in thousandths: above `keep_permille`, so never 0.
+        kept_permille: u32,
+    },
+}
+
+impl TrimShare {
+    /// The same share, for lanes whose need the slot no longer holds: a consumer took their
+    /// records (`frame.md` amendment 55 point 14) and left lanes of another slot, emptied, with
+    /// their capacity. Their room stands for their need: they keep that share of it.
+    #[inline]
+    pub(crate) fn of_room(self) -> Self {
+        match self {
+            Self::OfNeed { keep_permille } => Self::OfRoom {
+                keep_permille,
+                kept_permille: u32::try_from(t3dd_base::PERMILLE).unwrap_or(u32::MAX),
+            },
+            room => room,
+        }
+    }
+
+    /// The values a lane keeps for a need of `held` values and a room of `room`. Rounded up, so
+    /// that a share kept above zero never keeps less than it asks.
+    pub(crate) fn kept(self, held: usize, room: usize) -> usize {
+        match self {
+            Self::OfNeed { keep_permille } => scaled(held, keep_permille, t3dd_base::PERMILLE),
+            Self::OfRoom {
+                keep_permille,
+                kept_permille,
+            } => scaled(room, keep_permille, u64::from(kept_permille)),
+        }
+    }
+}
+
+/// `count × numerator / denominator`, rounded up; the whole count for a denominator of 0.
+fn scaled(count: usize, numerator: u32, denominator: u64) -> usize {
+    if denominator == 0 {
+        return count;
+    }
+    // In 128 bits: a count of values times a share in thousandths never overflows.
+    let product = u128::try_from(count)
+        .unwrap_or(u128::MAX)
+        .saturating_mul(u128::from(numerator));
+    usize::try_from(product.div_ceil(u128::from(denominator))).unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]
 mod tests {
     use t3dd_alloc::declare_account;
 
-    use super::super::channel::ChannelDecls;
+    use t3dd_base::test_support::name_key;
+
+    use super::super::registry::ChannelRegistry;
     use super::*;
+    use crate::step::tests::trim::lanes_account;
+
+    /// A trim that keeps the whole need of each lane.
+    const OF_WHOLE_NEED: TrimShare = TrimShare::OfNeed {
+        keep_permille: 1_000,
+    };
 
     #[test]
     fn a_channel_swollen_by_a_peak_gives_its_capacity_back() {
         let Ok(account) = declare_account("test.frame.channel_release") else {
             panic!("an account");
         };
-        let Ok(bones) = ChannelDecls::new().declare::<u32>(account) else {
+        let Ok(bones) = ChannelRegistry::new(1).declare::<u32>(
+            name_key("bones"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ) else {
             panic!("a channel");
         };
         let mut publication = SlotPublication::new(2);
@@ -366,13 +742,126 @@ mod tests {
         }
         let peak = lane.capacity();
         assert!(peak >= 4_096);
-        assert!(publication.release_capacity(16) > 0);
+        // A last lot of 16 values after the peak: the lane keeps its need, never the peak.
+        lane.recycle();
+        for value in 0..16_u32 {
+            lane.push(value);
+        }
+        assert!(publication.release_capacity_keeping(OF_WHOLE_NEED) > 0);
         let Some(lane) = publication.channels_mut().lane_mut(bones) else {
             panic!("the lane stays");
         };
         assert!(lane.is_empty());
         assert!(lane.capacity() < peak, "the room of the peak goes back");
-        assert!(lane.capacity() >= 16, "what is kept stays");
-        assert_eq!(publication.release_capacity(16), 0);
+        assert!(lane.capacity() >= 16, "the need of the last lot stays");
+        // Its need is now nothing: a trim at 0 thousandths gives everything back.
+        assert!(publication.release_capacity_keeping(TrimShare::OfNeed { keep_permille: 0 }) > 0);
+        let Some(lane) = publication.channels_mut().lane_mut(bones) else {
+            panic!("the lane stays");
+        };
+        assert_eq!(lane.capacity(), 0);
+        assert_eq!(publication.release_capacity_keeping(OF_WHOLE_NEED), 0);
+    }
+
+    /// A lot of `lanes`: one step per count of `records`, each written in `case` then exchanged
+    /// against the next lane, as the closing node of a step does.
+    fn lot_of(lanes: &mut Lanes, case: &mut FrameBuffer<TransformRecord>, records: &[usize]) {
+        lanes.restart();
+        for &count in records {
+            case.recycle();
+            for _ in 0..count {
+                case.push(TransformRecord::default());
+            }
+            lanes.exchange(case);
+        }
+    }
+
+    /// A slot lent to a consumer keeps its lanes, their need measured: the mark of the loan is
+    /// never read by the trim, which gives back the room past that need (`frame.md` amendment
+    /// 56). A slot taken would keep a share of the room of the lanes it got instead.
+    #[test]
+    fn a_slot_lent_gives_its_memory_back() {
+        let mut publication = SlotPublication::new(2);
+        let mut case = FrameBuffer::new(lanes_account(), 256);
+        lot_of(&mut publication.transforms, &mut case, &[8]);
+        publication.mark_lent(&super::super::consumer::Taking {
+            key: 1,
+            placements: true,
+            channels: super::super::ChannelRanks::new(),
+        });
+        publication.release_capacity_keeping(TrimShare::OfNeed { keep_permille: 500 });
+        let room = publication
+            .transforms
+            .family
+            .lanes
+            .first()
+            .map_or(0, FrameBuffer::capacity);
+        assert!(room <= 8, "the room past the need given back: {room}");
+    }
+
+    /// A lane out of the last lot of the slot held only an older lot, a peak: a trim gives its
+    /// whole room back, never the length of that older lot.
+    #[test]
+    fn a_lane_out_of_the_last_lot_keeps_nothing() {
+        let mut lanes = Lanes::default();
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        lot_of(&mut lanes, &mut case, &[100; 9]);
+        for _ in 0..3 {
+            lot_of(&mut lanes, &mut case, &[100; 2]);
+        }
+        let past: usize = lanes.family.lanes[2..]
+            .iter()
+            .map(FrameBuffer::capacity)
+            .sum();
+        assert!(past >= 7 * 100);
+        let given = lanes.release_capacity_keeping(OF_WHOLE_NEED);
+        assert!(given >= past * size_of::<TransformRecord>(), "{given}");
+        assert!(
+            lanes.family.lanes[2..]
+                .iter()
+                .all(|lane| lane.capacity() == 0)
+        );
+        assert!(
+            lanes.family.lanes[..2]
+                .iter()
+                .all(|lane| lane.capacity() >= 100)
+        );
+    }
+
+    /// The buffers of a family go round between the steps and the parts of the publication:
+    /// after a trim that keeps the whole need, a lot of the same shape allocates nothing, even
+    /// when its lanes are of very different sizes.
+    #[test]
+    fn a_lot_of_the_same_shape_allocates_nothing_after_a_trim() {
+        let shape = [16, 4_096];
+        let mut lanes = Lanes::default();
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        for _ in 0..3 {
+            lot_of(&mut lanes, &mut case, &shape);
+        }
+        lanes.release_capacity_keeping(OF_WHOLE_NEED);
+        let counted = allocation_counter::measure(|| {
+            for _ in 0..3 {
+                lot_of(&mut lanes, &mut case, &shape);
+            }
+        });
+        assert_eq!(counted.count_total, 0);
+    }
+
+    #[test]
+    fn a_share_kept_never_falls_under_what_it_asks() {
+        let of_need = |keep_permille| TrimShare::OfNeed { keep_permille };
+        assert_eq!(of_need(1_000).kept(16, 4_096), 16);
+        assert_eq!(of_need(0).kept(16, 4_096), 0);
+        assert_eq!(of_need(500).kept(3, 4_096), 2);
+        assert_eq!(of_need(1).kept(1, 4_096), 1);
+        assert_eq!(of_need(1_000).kept(usize::MAX, 0), usize::MAX);
+        // After a trim at 800 thousandths, one at 400 keeps half the room kept.
+        let of_room = TrimShare::OfRoom {
+            keep_permille: 400,
+            kept_permille: 800,
+        };
+        assert_eq!(of_room.kept(0, 64), 32);
+        assert_eq!(of_room.kept(0, 3), 2);
     }
 }

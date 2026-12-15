@@ -1,10 +1,12 @@
 //! Part C: pools of generational handles, the libraries against the two witnesses in safe Rust
 //! (`pools.rs`).
 
-use crate::harness::{Histogram, Job, Params, Record, laid_out, split};
+use crate::fields;
+use crate::harness::{Histogram, Job, Record, laid_out, split};
 use crate::part_b::Obj;
 use crate::pools::{BlockPool, FlatPool, Handle};
 use crate::{Timing, with_words};
+use bench_runner::ParamsReader;
 use bench_runner::SplitMix64;
 use bench_runner::whole_nanos;
 use serde_json::json;
@@ -161,12 +163,12 @@ impl<const W: usize> Pool<Obj<W>> for BlockPool<Obj<W>> {
 }
 
 const CANDIDATES: [&str; 6] = [
-    "slotmap",
-    "slotmap-dense",
-    "slab",
-    "thunderdome",
-    "witness-flat",
-    "witness-blocks",
+    fields::SLOTMAP,
+    fields::SLOTMAP_DENSE,
+    fields::SLAB,
+    fields::THUNDERDOME,
+    fields::WITNESS_FLAT,
+    fields::WITNESS_BLOCKS,
 ];
 
 /// The operations of a sequence, in its order, as the metrics name them (ns per operation).
@@ -187,12 +189,12 @@ struct Orders {
 }
 
 /// The cases of part C, as one group.
-pub fn cases<'a>(p: &Params, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
-    let counts = p.sizes("c_counts")?;
-    let sizes = p.sizes("c_sizes")?;
-    let block_bytes = p.size("c_block_bytes")?;
+pub fn cases<'a>(p: &ParamsReader, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
+    let counts = p.counts(fields::C_COUNTS)?;
+    let sizes = p.counts(fields::C_SIZES)?;
+    let block_bytes = p.count(fields::C_BLOCK_BYTES)?;
     let reserved = counts.iter().copied().max().unwrap_or(0);
-    let seed = p.whole("seed")?;
+    let seed = p.whole(fields::SEED)?;
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
     for &n in &counts {
         let mut rng = SplitMix64::labelled(seed, &format!("part C orders {n}"));
@@ -202,7 +204,7 @@ pub fn cases<'a>(p: &Params, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)
         });
         for &bytes in &sizes {
             for candidate in CANDIDATES {
-                let params = json!({ "count": n, "bytes": bytes });
+                let params = json!({ fields::COUNT: n, fields::BYTES: bytes });
                 let shape = Shape {
                     n,
                     block_bytes,
@@ -211,23 +213,23 @@ pub fn cases<'a>(p: &Params, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)
                 let orders = orders.clone();
                 let job = with_words!(bytes / 8, W, {
                     match candidate {
-                        "slotmap" => job::<W, slotmap::SlotMap<slotmap::DefaultKey, Obj<W>>>(
+                        fields::SLOTMAP => job::<W, slotmap::SlotMap<slotmap::DefaultKey, Obj<W>>>(
                             shape, orders, timing,
                         ),
-                        "slotmap-dense" => job::<
+                        fields::SLOTMAP_DENSE => job::<
                             W,
                             slotmap::DenseSlotMap<slotmap::DefaultKey, Obj<W>>,
                         >(shape, orders, timing),
-                        "slab" => job::<W, slab::Slab<Obj<W>>>(shape, orders, timing),
-                        "thunderdome" => {
+                        fields::SLAB => job::<W, slab::Slab<Obj<W>>>(shape, orders, timing),
+                        fields::THUNDERDOME => {
                             job::<W, thunderdome::Arena<Obj<W>>>(shape, orders, timing)
                         }
-                        "witness-flat" => job::<W, FlatPool<Obj<W>>>(shape, orders, timing),
+                        fields::WITNESS_FLAT => job::<W, FlatPool<Obj<W>>>(shape, orders, timing),
                         _ => job::<W, BlockPool<Obj<W>>>(shape, orders, timing),
                     }
                 })?;
-                let mut record = Record::new("C", candidate, params);
-                if candidate == "witness-blocks" {
+                let mut record = Record::new(fields::C, candidate, params);
+                if candidate == fields::WITNESS_BLOCKS {
                     let probe = with_words!(bytes / 8, W, {
                         BlockPool::<Obj<W>>::new(block_bytes, reserved).slots_per_block()
                     })?;
@@ -304,15 +306,15 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
             record.samples(&metric, "ns", list);
             record.resolution(&metric, t.clock_step_ns / (f64::from(fewest) * count));
         }
-        record.samples("worst_insert_us", "us", &worst);
-        record.samples("worst_growing_insert_us", "us", &worst_growing);
-        for name in ["worst_insert_us", "worst_growing_insert_us"] {
+        record.samples(fields::WORST_INSERT_US, "us", &worst);
+        record.samples(fields::WORST_GROWING_INSERT_US, "us", &worst_growing);
+        for name in [fields::WORST_INSERT_US, fields::WORST_GROWING_INSERT_US] {
             record.resolution(name, t.clock_step_ns / 1e3);
         }
-        record.histogram("growing_insert_ns", &growing);
-        record.resolution("growing_insert_ns", t.clock_step_ns);
-        record.samples("growths_per_fill", "count", &growths);
-        record.samples("stale_handles_answered_after_reuse", "count", &answered);
+        record.histogram(fields::GROWING_INSERT_NS, &growing);
+        record.resolution(fields::GROWING_INSERT_NS, t.clock_step_ns);
+        record.samples(fields::GROWTHS_PER_FILL, fields::COUNT, &growths);
+        record.samples(fields::STALE_HANDLES_ANSWERED, fields::COUNT, &answered);
         Ok(())
     })
 }

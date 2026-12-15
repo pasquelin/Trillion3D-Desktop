@@ -2,18 +2,19 @@
 //! to the bit; only what changed; the shear; the exactness at 2⁴² units from the origin; a
 //! world whose authority is elsewhere; any count of workers.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::spatial::{
     ChildPlace, GlobalPlacement, PROPAGATE, Placement, PropagationCosts, PropagationForm,
 };
+use t3dd_ecs::test_support::placement_from_root;
 use t3dd_ecs::{AuthorityCheck, EcsError, SameBits, SystemSetup, World};
 use t3dd_math::{Mat3, Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
-    CHEAPER_BY_LEVELS, DIRTY_TREES, LEVELS, Outcome, all_exact, chain, exact, fan, forest, global,
-    move_leaves, place, placement, reacting, read, recursive, same_everywhere, spawn, spawn_group,
-    world,
+    CHEAPER_BY_LEVELS, DIRTY_TREES, LEVELS, all_exact, chain, exact, fan, forest, global,
+    move_leaves, place, placement, reacting, read, same_everywhere, spawn, spawn_group, world,
 };
 
 /// Builds the same forest in two worlds, one propagated by dirty trees, the other by levels;
@@ -42,7 +43,7 @@ fn propagation_forms_agree() -> Outcome {
         for &entity in &entities {
             let a = global(&mut by_dirty, entity)?;
             let b = global(&mut by_levels, entity)?;
-            let r = recursive(&mut by_dirty, entity)?;
+            let r = placement_from_root(&by_dirty, entity)?;
             assert!(a.same_bits(&b), "{entity:?}: {a:?} against {b:?}");
             assert!(a.same_bits(&r), "{entity:?}: {a:?} against {r:?}");
         }
@@ -327,9 +328,11 @@ fn the_calibration_gives_two_costs() -> Outcome {
 
 /// The same forest moved the same way, played in steps of a graph by a scheduler of 1 and of
 /// 8 workers, in series and by depths, the propagation in the phase `react`: the same global
-/// placements, to the bit, as alone. It proves the propagation in a step; it proves the
-/// cutting of the work among the workers only once the passes are on (`ecs-L7c`): until then
-/// the trees are one task.
+/// placements, to the bit, as alone. It proves the propagation in a step of the runner of these
+/// tests, which compiles it in one node, so the trees are one task here; compiled by the template
+/// of the step in the passes of `ecs.spatial.depth_passes`, the work cut among the participants
+/// is proven in a step of a conductor on 1 and 8 workers (`t3dd_frame`,
+/// `tests/l3b_cases/propagation_passes.rs`) and on the passes themselves (`src/spatial/tests.rs`).
 #[test]
 fn propagation_same_on_any_count_of_workers() -> Outcome {
     let mut seen: Vec<Vec<GlobalPlacement>> = Vec::new();

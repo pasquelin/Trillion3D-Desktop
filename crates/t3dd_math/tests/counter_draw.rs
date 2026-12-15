@@ -3,22 +3,18 @@
 //! the engine, shared by the world, the effects and the generation, and by the graphics
 //! card, which must find the same values.
 
-use std::error::Error;
 use std::thread;
 
 use t3dd_math::draw;
 
-type TestResult = Result<(), Box<dyn Error>>;
+use t3dd_base::Fnv;
+use t3dd_base::test_support::Outcome;
 
 /// The fixture: the published vectors, the first cases and the fold of every case.
 const FIXTURE: &str = include_str!("fixtures/counter_draw.txt");
 
 /// The number of keys and counters of the fixture.
 const CASES: u64 = 10_000;
-
-/// The start and the multiplier of the fold of every word (those of FNV-1a on 64 bits).
-const FOLD_START: u64 = 0xCBF2_9CE4_8422_2325;
-const FOLD_MULTIPLIER: u64 = 0x0000_0100_0000_01B3;
 
 /// Case `i` of the fixture: a key and a counter spread over all their bits.
 fn case(i: u64) -> (u64, u128) {
@@ -28,11 +24,11 @@ fn case(i: u64) -> (u64, u128) {
     (key, counter)
 }
 
-fn hex_u32(text: &str) -> Result<u32, Box<dyn Error>> {
+fn hex_u32(text: &str) -> Outcome<u32> {
     Ok(u32::from_str_radix(text, 16)?)
 }
 
-fn words(fields: &[&str]) -> Result<[u32; 4], Box<dyn Error>> {
+fn words(fields: &[&str]) -> Outcome<[u32; 4]> {
     match fields {
         [a, b, c, d] => Ok([hex_u32(a)?, hex_u32(b)?, hex_u32(c)?, hex_u32(d)?]),
         _ => Err(format!("four words expected, found {fields:?}").into()),
@@ -40,7 +36,7 @@ fn words(fields: &[&str]) -> Result<[u32; 4], Box<dyn Error>> {
 }
 
 #[test]
-fn counter_random_matches_fixture() -> TestResult {
+fn counter_random_matches_fixture() -> Outcome {
     let mut published = 0;
     let mut first_cases = 0;
     let mut digest = None;
@@ -71,14 +67,15 @@ fn counter_random_matches_fixture() -> TestResult {
     }
     assert_eq!(published, 3);
     assert!(first_cases > 0);
-    let mut fold = FOLD_START;
+    // The fold of every word: FNV-1a on 64 bits, each word mixed whole (the one of the engine).
+    let mut fold = Fnv::start();
     for i in 0..CASES {
         let (key, counter) = case(i);
         for w in draw::block(key, counter) {
-            fold = (fold ^ u64::from(w)).wrapping_mul(FOLD_MULTIPLIER);
+            fold = fold.whole(u64::from(w));
         }
     }
-    assert_eq!(Some(fold), digest);
+    assert_eq!(Some(fold.value()), digest);
     Ok(())
 }
 

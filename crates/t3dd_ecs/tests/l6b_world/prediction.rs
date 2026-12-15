@@ -4,6 +4,7 @@
 //! predicted there, those that only read see the whole world; and the filter of the engine
 //! takes no place of the author's.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{
     AuthorityCheck, Component, EcsError, Predicted, ReflectedValues, SystemSetup, TestWorld,
 };
@@ -12,13 +13,13 @@ use t3dd_tasks::NodeRank;
 use crate::runner::{Machine, Runner, Shape};
 use crate::support::{
     BUMP, Body, GAUGE, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Health,
-    Idle, MARK, OVERGAUGE, Outcome, Probe, Wall, create, duel, values,
+    Idle, MARK, OVERGAUGE, Probe, Wall, create, duel, values,
 };
 
 /// A world of four bodies predicted here, two whose switch `Predicted` is off (marked
 /// `Idle`), three players received with their health and without `Predicted`, and three walls
 /// of the scenery.
-fn scene() -> Result<TestWorld, Box<dyn std::error::Error>> {
+fn scene() -> Outcome<TestWorld> {
     let mut world = duel()?;
     let switch = world
         .types()
@@ -145,7 +146,7 @@ fn a_query_of_eight_filters_is_admitted_everywhere() -> Outcome {
 
 /// A world of two bodies predicted here, two whose switch `Predicted` is off and two received
 /// without it, each with the eight marks the filters of `GAUGE` test.
-fn gauged() -> Result<TestWorld, Box<dyn std::error::Error>> {
+fn gauged() -> Outcome<TestWorld> {
     let mut world = duel()?;
     let switch = world
         .types()
@@ -184,13 +185,13 @@ fn gauged_moved(world: &mut t3dd_ecs::World) -> Result<usize, EcsError> {
 
 #[test]
 fn a_query_of_eight_filters_is_walked_with_the_filter_of_the_engine() -> Outcome {
-    // On a client: the eight stores of the author and the switch of the engine are walked. The
-    // marks made with the entities, at the boundary the first run compares with, are no change:
-    // nothing moves.
+    // On a client: the eight stores of the author and the switch of the engine are walked. A
+    // first run sees every row (docs/design/ecs.md §3.7): the bodies predicted here move once,
+    // the others never.
     let mut remote = gauged()?;
     remote.set_authority_check(AuthorityCheck::Remote)?;
     remote.run(&GAUGE)?;
-    assert_eq!(gauged_moved(&mut remote)?, 0);
+    assert_eq!(gauged_moved(&mut remote)?, 2);
     let moved = |world: &mut t3dd_ecs::World| -> Result<Vec<f32>, EcsError> {
         Ok(values::<Body>(world)?
             .iter()
@@ -202,14 +203,14 @@ fn a_query_of_eight_filters_is_walked_with_the_filter_of_the_engine() -> Outcome
     // and the bodies predicted here move, the others never.
     remote.run(&MARK)?;
     remote.run(&GAUGE)?;
-    assert_eq!(moved(&mut remote)?, [1.0, 1.0]);
+    assert_eq!(moved(&mut remote)?, [2.0, 2.0]);
     // Nothing changed since: nothing moves.
     remote.run(&GAUGE)?;
-    assert_eq!(moved(&mut remote)?, [1.0, 1.0]);
+    assert_eq!(moved(&mut remote)?, [2.0, 2.0]);
     // Changed again: once more.
     remote.run(&MARK)?;
     remote.run(&GAUGE)?;
-    assert_eq!(moved(&mut remote)?, [2.0, 2.0]);
+    assert_eq!(moved(&mut remote)?, [3.0, 3.0]);
     // In the resimulation of a track in the scope `marked`, played by the graph of the step: the
     // same.
     let mut runner = Runner::start(0)?;

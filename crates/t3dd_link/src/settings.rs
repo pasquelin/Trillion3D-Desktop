@@ -12,12 +12,8 @@ use t3dd_command::{Effect, Grants};
 use t3dd_reflect::{Reflect, Reflected as _, value_as};
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
 use t3dd_settings::{
-    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingType,
-    SettingValue, Settings, choice_value,
+    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingValue, Settings,
 };
-
-/// Fixed (format): the folder of the engine under the folder of run of the user (§3.9.1).
-pub const ENGINE_SUBDIR: &str = "t3dd";
 
 /// Setting bound (link.socket_dir): the cell of a path of `t3dd_command`, in the width of a
 /// length.
@@ -121,50 +117,23 @@ pub enum LinkClass {
     External,
 }
 
-impl LinkClass {
-    /// The class of effect.
-    pub const fn effect(self) -> Effect {
-        match self {
-            Self::Observe => Effect::Observe,
-            Self::Control => Effect::Control,
-            Self::Edit => Effect::Edit,
-            Self::Persist => Effect::Persist,
-            Self::Destroy => Effect::Destroy,
-            Self::External => Effect::External,
-        }
+/// The choice of rank `rank` of `link.grants` or `link.terminal_grants` added to `grants`: the
+/// class of effect of that rank, then `admin`, then `approve` (the terminal's alone).
+const fn add_rank(grants: Grants, rank: usize) -> Grants {
+    match Effect::from_rank(rank) {
+        Some(effect) => grants.grant(effect),
+        None if rank == Effect::ALL.len() => grants.grant_admin(),
+        None => grants.grant_approve(),
     }
 }
 
-impl LinkScope {
-    /// The scope as a terminal holds it: the same, `approve` never among them.
-    const fn as_terminal(self) -> TerminalScope {
-        match self {
-            Self::Observe => TerminalScope::Observe,
-            Self::Control => TerminalScope::Control,
-            Self::Edit => TerminalScope::Edit,
-            Self::Persist => TerminalScope::Persist,
-            Self::Destroy => TerminalScope::Destroy,
-            Self::External => TerminalScope::External,
-            Self::Admin => TerminalScope::Admin,
-        }
-    }
-}
-
-impl TerminalScope {
-    /// The scope added to `grants`.
-    const fn add_to(self, grants: Grants) -> Grants {
-        match self {
-            Self::Observe => grants.grant(Effect::Observe),
-            Self::Control => grants.grant(Effect::Control),
-            Self::Edit => grants.grant(Effect::Edit),
-            Self::Persist => grants.grant(Effect::Persist),
-            Self::Destroy => grants.grant(Effect::Destroy),
-            Self::External => grants.grant(Effect::External),
-            Self::Admin => grants.grant_admin(),
-            Self::Approve => grants.grant_approve(),
-        }
-    }
-}
+// The choices of the three lists are the classes of effect, rank by rank, then `admin`, then
+// `approve`: the class of a choice is read by its rank in `Effect::ALL`, the one list of them.
+const _: () = assert!(
+    Effect::choices_are(LinkClass::TYPE_DESC.variants, &[])
+        && Effect::choices_are(LinkScope::TYPE_DESC.variants, &["admin"])
+        && Effect::choices_are(TerminalScope::TYPE_DESC.variants, &["admin", "approve"])
+);
 
 /// The count of the choices of a list, in 32 bits, from the list of its choices.
 const fn choices(count: usize) -> u32 {
@@ -227,26 +196,29 @@ impl ScopeWord {
     /// a terminal.
     pub(crate) fn grants(self, terminal: bool) -> Grants {
         let mut grants = Grants::NONE;
-        for class in self.choices::<LinkClass>(CONFIRM_CLASSES_AT) {
-            grants = grants.under_confirmation(class.effect());
+        // The choices of `link.confirm_classes` are the classes of effect, rank by rank.
+        for effect in self
+            .ranks(CONFIRM_CLASSES_AT, LINK_CLASS_CHOICES)
+            .filter_map(Effect::from_rank)
+        {
+            grants = grants.under_confirmation(effect);
         }
-        if terminal {
-            for scope in self.choices::<TerminalScope>(TERMINAL_GRANTS_AT) {
-                grants = scope.add_to(grants);
-            }
+        let (first, count) = if terminal {
+            (TERMINAL_GRANTS_AT, TERMINAL_SCOPE_CHOICES)
         } else {
-            for scope in self.choices::<LinkScope>(GRANTS_AT) {
-                grants = scope.as_terminal().add_to(grants);
-            }
+            (GRANTS_AT, LINK_SCOPE_CHOICES)
+        };
+        for rank in self.ranks(first, count) {
+            grants = add_rank(grants, rank);
         }
         grants
     }
 
-    /// The choices of the list whose first bit is `first`.
-    fn choices<T: SettingType>(self, first: u32) -> impl Iterator<Item = T> {
-        (0..LIST_BITS)
+    /// The ranks set among the first `count` bits of the list whose first bit is `first`.
+    fn ranks(self, first: u32, count: u32) -> impl Iterator<Item = usize> {
+        (0..count)
             .filter(move |rank| (self.0 >> (first + rank)) & 1 == 1)
-            .filter_map(|rank| T::from_value(&choice_value(usize::try_from(rank).ok()?)).ok())
+            .filter_map(|rank| usize::try_from(rank).ok())
     }
 }
 
@@ -261,7 +233,7 @@ fn list_bits(values: &[SettingValue], first: u32) -> u64 {
 }
 
 /// `link.socket_buffer_bytes`, as a refusal of the check of the set names it.
-const SOCKET_BUFFER_SETTING: &[&str] = &["link.socket_buffer_bytes"];
+const SOCKET_BUFFER_SETTING: &[&str] = &[LinkSettings::SOCKET_BUFFER_BYTES_NAME];
 
 /// Why a size of buffer between 1 byte and the least is refused.
 const SOCKET_BUFFER_HOLE: &str =
@@ -270,7 +242,7 @@ const SOCKET_BUFFER_HOLE: &str =
 /// `link.socket_dir`: `t3dd/` under the folder of run of the user; empty where the system
 /// gives none (the module then takes its fallback, §3.9.1).
 fn socket_dir(view: &FactView<'_>) -> SettingValue {
-    view.folder_under(USER_RUNTIME_DIR, ENGINE_SUBDIR)
+    view.folder_under(USER_RUNTIME_DIR, t3dd_user_folders::ENGINE_USER_FOLDER)
 }
 
 /// The check of the set (REG-6): a size of buffer is 0, or at least the least.
@@ -296,7 +268,7 @@ pub struct LinkSettings {
     /// The private folder of the socket, the announcement and the token; empty: the fallback
     /// of the system (§3.9.1).
     #[reflect(length(0..=PATH_BYTES_MOST))]
-    #[setting(default = derived(socket_dir, reads = ["os.user_runtime_dir"]),
+    #[setting(default = derived(socket_dir, reads = [USER_RUNTIME_DIR]),
               origin = "fact: os.user_runtime_dir: a folder of the user alone, for the time of a session",
               sources = "user", writer = author,
               takes_effect = reload(module, reason = "the socket, the announcement and the token are made in it when the module starts"))]
@@ -328,30 +300,13 @@ pub struct LinkSettings {
 
     /// The longest message read or written: a longer one read is refused `limit_exceeded`
     /// without being read; a longer answer is not written, its call refused
-    /// `link.answer_too_large`. Takes effect when the module starts again.
+    /// `command.answer_too_large`. Takes effect when the module starts again.
     #[reflect(range(MESSAGE_BYTES_LEAST..=MESSAGE_BYTES_MOST), unit = "bytes")]
     #[setting(default = 64 * MIB, machine = none,
               origin = "trillion3d: trillion3d-actions-et-mcp.md §6.3",
               sources = "project", writer = author,
               takes_effect = reload(module, reason = "the bound is written in the announcement every client reads when it attaches"))]
     pub(crate) max_message_bytes: u64,
-
-    /// The keys of request a source holds, in flight or kept with their answers: calling again
-    /// with one joins its call still in flight, or gives its answer kept, instead of applying
-    /// again; with every place in flight, a new key is refused `busy`.
-    #[reflect(range(0..=65536), unit = "count(keys)")]
-    #[setting(default = 256, machine = none,
-              origin = "reasoning: the calls an agent may have to call again after a cut, with room",
-              sources = "project", writer = author)]
-    pub(crate) request_keys_kept: u32,
-
-    /// Bytes the kept answers of one source may take: past it, the oldest go; an answer longer
-    /// than it is kept as its refusal, which says the call was applied.
-    #[reflect(range(MESSAGE_BYTES_LEAST..=MESSAGE_BYTES_MOST), unit = "bytes")]
-    #[setting(default = 16 * MIB, machine = none,
-              origin = "reasoning: the answers of the calls that write are the effective state after their application, of the order of a KiB; 256 keys of a page of the catalogue (64 KiB) make 16 MiB; at worst twice link.max_connections sources kept, living and gone",
-              sources = "project", writer = author)]
-    pub(crate) request_keys_bytes: u64,
 
     /// How long a client may leave an answer unread before its connection is cut, so that it
     /// holds no other.
@@ -434,16 +389,6 @@ impl LinkSettings {
     /// The longest message read or written.
     pub fn max_message_bytes(&self) -> u64 {
         self.max_message_bytes
-    }
-
-    /// The keys of request a connection keeps.
-    pub fn request_keys_kept(&self) -> u32 {
-        self.request_keys_kept
-    }
-
-    /// The bytes the answers kept under the keys of one source may take.
-    pub fn request_keys_bytes(&self) -> u64 {
-        self.request_keys_bytes
     }
 
     /// How long an answer may stay unread before the connection is cut.

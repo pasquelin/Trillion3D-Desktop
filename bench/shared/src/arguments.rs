@@ -2,40 +2,92 @@
 //! (the part to run), then `--name value` pairs, each name once; a value read as text, a number,
 //! a flag or a list; and a setting given and never read refused ([`Args::finish`]).
 
+use crate::list_items;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 
+/// What a word of a command line is to the reader of that line ([`read_words`]).
+pub(crate) enum WordKind {
+    /// It takes the word that follows it as its value.
+    Valued,
+    /// It stands alone, without a value.
+    Flag,
+}
+
+/// The words of a command line `words`, each with its value (empty for a flag), in the order
+/// given: `kind` says what each word is, or why it is refused; a valued word with no word after
+/// it, and a word given twice, are refused. The one rule of a command line of the timed
+/// programs, for [`Args`] and for `TimedLaunch`.
+pub(crate) fn read_words(
+    words: impl IntoIterator<Item = String>,
+    kind: &dyn Fn(&str) -> Result<WordKind, String>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut words = words.into_iter();
+    let mut given: Vec<(String, String)> = Vec::new();
+    while let Some(word) = words.next() {
+        let value = match kind(&word)? {
+            WordKind::Flag => String::new(),
+            WordKind::Valued => words
+                .next()
+                .ok_or_else(|| format!("{word} needs a value"))?,
+        };
+        if given.iter().any(|(seen, _)| *seen == word) {
+            return Err(format!("{word} given twice"));
+        }
+        given.push((word, value));
+    }
+    Ok(given)
+}
+
+/// The refusal of a launch that lacks the word `word` (`--params`), which it needs: one message
+/// for every timed program.
+pub(crate) fn needed(word: &str) -> String {
+    format!("{word} is needed")
+}
+
 /// The pairs `--name value` of `words`, each name once: refused, said by a text, when a word is
-/// not a `--name`, when a name has no value, or when a name is given twice.
+/// not a `--name`, when a name has no value, or when a name is given twice ([`read_words`]).
 fn named_values(
     words: impl IntoIterator<Item = String>,
 ) -> Result<HashMap<String, String>, String> {
-    let mut words = words.into_iter();
-    let mut values = HashMap::new();
-    while let Some(word) = words.next() {
-        let name = word
-            .strip_prefix("--")
-            .ok_or_else(|| format!("expected --<name>, read '{word}'"))?;
-        let value = words
-            .next()
-            .ok_or_else(|| format!("--{name} needs a value"))?;
-        if values.insert(name.to_owned(), value).is_some() {
-            return Err(format!("--{name} given twice"));
+    let pairs = read_words(words, &|word| {
+        if word.starts_with("--") {
+            Ok(WordKind::Valued)
+        } else {
+            Err(format!("expected --<name>, read '{word}'"))
         }
-    }
-    Ok(values)
+    })?;
+    Ok(pairs
+        .into_iter()
+        .map(|(word, value)| (word.strip_prefix("--").unwrap_or(&word).to_owned(), value))
+        .collect())
 }
 
-/// `text`, the value of `--name`, read as a `T`, the spaces around it left out.
-fn read_value<T: FromStr>(name: &str, text: &str) -> Result<T, String> {
+/// `text`, the value of `--name`, read as a `T`, the spaces around it left out: the one reading of
+/// a value of a command line of the timed programs, refused with the same message everywhere.
+pub fn read_value<T: FromStr>(name: &str, text: &str) -> Result<T, String> {
+    read_word_value(&format!("--{name}"), text)
+}
+
+/// `text`, the value of the word `word` written whole (`--name`), read as a `T`: [`read_value`],
+/// for `TimedLaunch`, which keeps its words with their dashes.
+pub(crate) fn read_word_value<T: FromStr>(word: &str, text: &str) -> Result<T, String> {
     text.trim()
         .parse()
-        .map_err(|_| format!("--{name}: cannot read '{text}'"))
+        .map_err(|_| format!("{word}: cannot read '{text}'"))
 }
 
 /// What a list holds when it holds nothing: the empty text, or this one, which a shell keeps.
 pub const EMPTY_LIST: &str = "-";
+
+/// The items of a list given on a command line ([`list_items`]): none when `text` is empty or
+/// [`EMPTY_LIST`], which only a command line admits.
+pub(crate) fn word_list(text: &str) -> impl Iterator<Item = &str> {
+    let trimmed = text.trim();
+    let empty = trimmed.is_empty() || trimmed == EMPTY_LIST;
+    list_items(text).filter(move |_| !empty)
+}
 
 /// The command line of a timed program: its mode, then its settings by name. Each setting read
 /// is marked: [`Args::finish`] refuses one given and never read, a setting the result would say
@@ -78,7 +130,7 @@ impl Args {
     /// The value of `--name`.
     pub fn text(&self, name: &str) -> Result<&str, String> {
         self.optional(name)
-            .ok_or_else(|| format!("--{name} is needed"))
+            .ok_or_else(|| needed(&format!("--{name}")))
     }
 
     /// The value of `--name`, read as a `T`.
@@ -98,20 +150,20 @@ impl Args {
     /// The value of `--name`, a list separated by commas, each item trimmed; empty when the value
     /// is empty or [`EMPTY_LIST`].
     pub fn list(&self, name: &str) -> Result<Vec<String>, String> {
-        Ok(items(self.text(name)?).map(str::to_owned).collect())
+        Ok(word_list(self.text(name)?).map(str::to_owned).collect())
     }
 
     /// The value of `--name`, a list separated by commas ([`Args::list`]), each item read as a
     /// `T`.
     pub fn values<T: FromStr>(&self, name: &str) -> Result<Vec<T>, String> {
         let text = self.text(name)?;
-        items(text).map(|item| read_value(name, item)).collect()
+        word_list(text).map(|item| read_value(name, item)).collect()
     }
 
     /// [`Args::values`], or `None` when `--name` is not given.
     pub fn optional_values<T: FromStr>(&self, name: &str) -> Result<Option<Vec<T>>, String> {
         self.optional(name)
-            .map(|text| items(text).map(|item| read_value(name, item)).collect())
+            .map(|text| word_list(text).map(|item| read_value(name, item)).collect())
             .transpose()
     }
 
@@ -130,12 +182,6 @@ impl Args {
         left.sort_unstable();
         Err(format!("settings given and not read: {}", left.join(", ")))
     }
-}
-
-/// The items of a list written `text`: none when it is empty or [`EMPTY_LIST`].
-fn items(text: &str) -> impl Iterator<Item = &str> {
-    let empty = text.trim().is_empty() || text.trim() == EMPTY_LIST;
-    text.split(',').map(str::trim).filter(move |_| !empty)
 }
 
 #[cfg(test)]
@@ -158,7 +204,17 @@ mod tests {
         assert!(read_value::<u32>("b", "two").is_err());
         assert!(named_values(words(&["--a"])).is_err());
         assert!(named_values(words(&["a", "1"])).is_err());
-        assert!(named_values(words(&["--a", "1", "--a", "2"])).is_err());
+        assert_eq!(
+            named_values(words(&["--a", "1", "--a", "2"])),
+            Err("--a given twice".to_owned())
+        );
+        assert_eq!(
+            named_values(words(&["--a"])),
+            Err("--a needs a value".to_owned())
+        );
+        // One pair of dashes taken off, never more: `----a` stays its own name.
+        let kept = named_values(words(&["--a", "1", "----a", "2"]));
+        assert!(kept.is_ok_and(|v| v.contains_key("a") && v.contains_key("--a")));
     }
 
     #[test]

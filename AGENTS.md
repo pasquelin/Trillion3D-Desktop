@@ -24,7 +24,7 @@ Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
 | # | Règle | Détail |
 |---|-------|--------|
 | 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : étude de recherche (DEC-140) → lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
-| 2 | **Toujours mieux qu'Unreal, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes, et dit par quelle mesure il fait mieux. Unreal est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md`, `05-criteres-chiffres.md` |
+| 2 | **Toujours mieux qu'Unreal, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes — **vérifiées sur internet à chaque design, amendement de méthode et lot qui écrit un algorithme (DEC-313)** —, et dit par quelle mesure il fait mieux. Unreal est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md`, `05-criteres-chiffres.md` |
 | 3 | **Tout est pilotable.** Toute action du moteur se joue depuis un terminal, par MCP et par UTCP. | `docs/regles/09-tout-pilotable.md` |
 | 4 | **Tout est réglable.** Rien n'est en dur : toute valeur a un défaut et se modifie. | `docs/regles/10-tout-reglable.md` |
 
@@ -96,7 +96,8 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | L'histoire close du projet | `docs/plan/ETAT-archive.md` (ne se lit qu'au besoin) |
 | Le plan et la ligne de conduite | `docs/plan/plan-action.md` |
 | Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11) |
-| Les décisions et les questions ouvertes | `docs/plan/decisions.md` |
+| Les décisions et les questions ouvertes (une ligne chacune) | `docs/plan/decisions.md` |
+| Le texte intégral des décisions, remplacées comprises | `docs/plan/decisions-archive.md` (ne se lit qu'au besoin) |
 | Les risques | `docs/plan/risques.md` |
 | Les règles | `docs/regles/` |
 | Ton rôle | `docs/agents/<role>.md` |

@@ -539,11 +539,6 @@ impl RuleField {
         Self::Facts,
     ];
 
-    /// Its bit in a `RuleFields`.
-    const fn bit(self) -> u32 {
-        1 << self as u32
-    }
-
     /// When a new value of the field takes effect.
     const fn moment(self) -> Moment {
         match self {
@@ -610,32 +605,10 @@ impl RuleField {
     }
 }
 
-/// One bit per field of `EcsRules` (`RuleField`): the fields a change of the rules touched.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct RuleFields(u32);
-
-impl RuleFields {
-    /// These fields and `field`.
-    #[must_use]
-    pub const fn with(self, field: RuleField) -> Self {
-        Self(self.0 | field.bit())
-    }
-
-    /// These fields but `field`.
-    #[must_use]
-    pub const fn without(self, field: RuleField) -> Self {
-        Self(self.0 & !field.bit())
-    }
-
-    /// Whether `field` is among these.
-    pub const fn contains(self, field: RuleField) -> bool {
-        self.0 & field.bit() != 0
-    }
-
-    /// Whether no field is.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
+t3dd_base::define_flags! {
+    /// One bit per field of `EcsRules` (`RuleField`): the fields a change of the rules touched.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct RuleFields(u32) of RuleField;
 }
 
 /// What a new version of the rules of a world changes, by the moment each change takes
@@ -727,7 +700,7 @@ pub(crate) fn small_page_rules() -> EcsRules {
 mod tests {
     use t3dd_base::{GIB, MIB};
 
-    use t3dd_settings::{ReloadTarget, TakesEffect};
+    use t3dd_settings::TakesEffect;
 
     use super::*;
     use crate::settings::{EcsAuthoritySettings, EcsDeferredSettings};
@@ -857,7 +830,7 @@ mod tests {
         assert!(matches!(
             rules.check(),
             Err(EcsError::RulesOutOfRange {
-                setting: "ecs.entity.max",
+                setting: EcsEntitySettings::MAX_NAME,
                 ..
             })
         ));
@@ -960,32 +933,47 @@ mod tests {
         let cases: [Case; 18] = [
             (
                 |r| r.chunk_target_bytes = Some(1),
-                ("ecs.chunk.target_bytes", 1.0, page, f64::from(1024 * KIB)),
+                (
+                    EcsChunkSettings::TARGET_BYTES_NAME,
+                    1.0,
+                    page,
+                    f64::from(1024 * KIB),
+                ),
             ),
             (
                 |r| r.entity_max = 3,
-                ("ecs.entity.max", 3.0, 1024.0, 4_294_901_759.0),
+                (EcsEntitySettings::MAX_NAME, 3.0, 1024.0, 4_294_901_759.0),
             ),
             (
                 |r| r.chunk_min_rows = 0,
-                ("ecs.chunk.min_rows", 0.0, 1.0, 65_536.0),
+                (EcsChunkSettings::MIN_ROWS_NAME, 0.0, 1.0, 65_536.0),
             ),
             (
                 |r| r.chunk_l1_fraction = 100.0,
-                ("ecs.chunk.l1_fraction", 100.0, 0.125, 4.0),
+                (EcsChunkSettings::L1_FRACTION_NAME, 100.0, 0.125, 4.0),
             ),
             (
                 |r| r.apply_batch_budget_fraction = f64::NAN,
-                ("ecs.apply.batch_budget_fraction", f64::NAN, 0.01, 1.0),
+                (
+                    EcsApplySettings::BATCH_BUDGET_FRACTION_NAME,
+                    f64::NAN,
+                    0.01,
+                    1.0,
+                ),
             ),
             (
                 |r| r.world_batch_rows_per_step = 0,
-                ("ecs.apply.world_batch_rows_per_step", 0.0, 1.0, 1_048_576.0),
+                (
+                    EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP_NAME,
+                    0.0,
+                    1.0,
+                    1_048_576.0,
+                ),
             ),
             (
                 |r| r.world_batch_bytes_per_step = u64::MAX,
                 (
-                    "ecs.apply.world_batch_bytes_per_step",
+                    EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP_NAME,
                     t3dd_base::noise::real(u64::MAX),
                     4096.0,
                     1_073_741_824.0,
@@ -993,19 +981,29 @@ mod tests {
             ),
             (
                 |r| r.log_max_bytes = 0,
-                ("ecs.log.max_bytes", 0.0, 1_048_576.0, 4_294_967_296.0),
+                (
+                    EcsLogSettings::MAX_BYTES_NAME,
+                    0.0,
+                    1_048_576.0,
+                    4_294_967_296.0,
+                ),
             ),
             (
                 |r| r.log_retained_ticks = Some(1),
-                ("ecs.log.retained_ticks", 1.0, 2.0, 65_536.0),
+                (EcsLogSettings::RETAINED_TICKS_NAME, 1.0, 2.0, 65_536.0),
             ),
             (
                 |r| r.archetype_warn_tail_fraction = 0.0,
-                ("ecs.archetype.warn_tail_fraction", 0.0, 0.05, 1.0),
+                (
+                    EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
+                    0.0,
+                    0.05,
+                    1.0,
+                ),
             ),
             (
                 |r| r.events_retention_steps = 99,
-                ("ecs.events.retention_steps", 99.0, 1.0, 16.0),
+                (EcsEventsSettings::RETENTION_STEPS_NAME, 99.0, 1.0, 16.0),
             ),
             // The fewest rows above the most: refused with the range the most leaves them.
             (
@@ -1013,13 +1011,13 @@ mod tests {
                     r.chunk_min_rows = 4096;
                     r.chunk_max_rows = 1024;
                 },
-                ("ecs.chunk.min_rows", 4096.0, 1.0, 1024.0),
+                (EcsChunkSettings::MIN_ROWS_NAME, 4096.0, 1.0, 1024.0),
             ),
             // The six fields left, each past its range: a line taken out of `check` fails here.
             (
                 |r| r.chunk_max_rows = u32::MAX,
                 (
-                    "ecs.chunk.max_rows",
+                    EcsChunkSettings::MAX_ROWS_NAME,
                     f64::from(u32::MAX),
                     f64::from(*EcsChunkSettings::MAX_ROWS_RANGE.start()),
                     f64::from(*EcsChunkSettings::MAX_ROWS_RANGE.end()),
@@ -1028,7 +1026,7 @@ mod tests {
             (
                 |r| r.chunk_spare_per_column = u32::MAX,
                 (
-                    "ecs.chunk.spare_per_column",
+                    EcsChunkSettings::SPARE_PER_COLUMN_NAME,
                     f64::from(u32::MAX),
                     f64::from(*EcsChunkSettings::SPARE_PER_COLUMN_RANGE.start()),
                     f64::from(*EcsChunkSettings::SPARE_PER_COLUMN_RANGE.end()),
@@ -1037,7 +1035,7 @@ mod tests {
             (
                 |r| r.chunk_unread_l1d_bytes = u32::MIN,
                 (
-                    "ecs.chunk.unread_l1d_bytes",
+                    EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
                     f64::from(u32::MIN),
                     f64::from(*EcsChunkSettings::UNREAD_L1D_BYTES_RANGE.start()),
                     f64::from(*EcsChunkSettings::UNREAD_L1D_BYTES_RANGE.end()),
@@ -1046,7 +1044,7 @@ mod tests {
             (
                 |r| r.entity_block_entries = u32::MIN,
                 (
-                    "ecs.entity.block_entries",
+                    EcsEntitySettings::BLOCK_ENTRIES_NAME,
                     f64::from(u32::MIN),
                     f64::from(*EcsEntitySettings::BLOCK_ENTRIES_RANGE.start()),
                     f64::from(*EcsEntitySettings::BLOCK_ENTRIES_RANGE.end()),
@@ -1055,7 +1053,7 @@ mod tests {
             (
                 |r| r.log_retained_backlog_factor = u32::MAX,
                 (
-                    "ecs.log.retained_backlog_factor",
+                    EcsLogSettings::RETAINED_BACKLOG_FACTOR_NAME,
                     f64::from(u32::MAX),
                     f64::from(*EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE.start()),
                     f64::from(*EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE.end()),
@@ -1069,7 +1067,7 @@ mod tests {
                             .saturating_add(1);
                 },
                 (
-                    "ecs.archetype.warn_tail_min_bytes",
+                    EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_NAME,
                     t3dd_base::noise::real(
                         EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE
                             .end()
@@ -1396,8 +1394,7 @@ mod tests {
         })
     }
 
-    /// `RuleField::ALL` holds every field once, in the order of `EcsRules`, and each has its
-    /// bit in the mask of a `RuleFields`.
+    /// `RuleField::ALL` holds every field once, in the order of `EcsRules`.
     #[test]
     fn every_field_of_the_rules_is_listed_in_order() {
         // `EcsRules` unpacked whole, without `..`, in the order of `next_field`: a field added
@@ -1423,21 +1420,13 @@ mod tests {
             authority_check: _,
             facts: _,
         } = EcsRules::with_rules(unread_cache_facts());
-        let mut chain = vec![RuleField::ChunkTargetBytes];
-        while let Some(next) = chain.last().copied().and_then(next_field) {
-            chain.push(next);
-        }
-        assert_eq!(RuleField::ALL, &chain[..]);
-        for (rank, field) in RuleField::ALL.iter().enumerate() {
-            assert_eq!(*field as usize, rank, "{field:?}");
-        }
-        assert!(u32::try_from(RuleField::ALL.len()).is_ok_and(|count| count <= u32::BITS));
-        let mut mask = 0_u32;
-        for field in RuleField::ALL {
-            assert_eq!(mask & field.bit(), 0, "{field:?}");
-            mask |= field.bit();
-        }
-        assert_eq!(mask.count_ones() as usize, RuleField::ALL.len());
+        // The rank of each field and its bit in a `RuleFields` are checked by the compilation
+        // (`define_flags!`): the chain checks the list is whole.
+        t3dd_base::test_support::lists_every_variant(
+            RuleField::ChunkTargetBytes,
+            RuleField::ALL,
+            next_field,
+        );
     }
 
     /// The fields taken « at the reload » are those whose setting is declared `reload`: of
@@ -1451,7 +1440,7 @@ mod tests {
             let decl = setting.decl().ok_or("a setting of the rules is declared")?;
             let reloaded = match decl.takes_effect {
                 TakesEffect::Reload {
-                    target: ReloadTarget::Resource("step_graph"),
+                    target: crate::STEP_GRAPH_RELOAD,
                     ..
                 } => Some(Moment::AtGraphReload),
                 TakesEffect::Reload { .. } => Some(Moment::AtReload),
@@ -1482,21 +1471,21 @@ mod tests {
         new.entity_max = 1024;
         new.facts.step_nanos = 1;
         let applied = RulesApplied::between(&old, &new);
-        let now = RuleFields::default()
+        let now = RuleFields::NONE
             .with(RuleField::ChunkSparePerColumn)
             .with(RuleField::Facts);
         assert_eq!(applied.now, now);
         assert_eq!(
             applied.next_step,
-            RuleFields::default().with(RuleField::WorldBatchRowsPerStep)
+            RuleFields::NONE.with(RuleField::WorldBatchRowsPerStep)
         );
         assert_eq!(
             applied.new_archetypes,
-            RuleFields::default().with(RuleField::ChunkMinRows)
+            RuleFields::NONE.with(RuleField::ChunkMinRows)
         );
         assert_eq!(
             applied.at_reload,
-            RuleFields::default().with(RuleField::EntityMax)
+            RuleFields::NONE.with(RuleField::EntityMax)
         );
         // A real compared by its bits: the same value is no change, NaN included.
         let mut same = old;

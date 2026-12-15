@@ -27,6 +27,8 @@
 mod cases;
 mod data;
 mod exact;
+mod fields;
+mod group;
 mod kernel;
 mod model;
 
@@ -38,10 +40,6 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-
-/// The widest group of elements a structure-of-arrays loop takes at once: every size is a
-/// multiple of it, and holds at least two groups.
-const WIDEST_GROUP: usize = 8;
 
 struct Params {
     variant: String,
@@ -60,93 +58,77 @@ struct Params {
     loops: Vec<&'static model::Loop>,
 }
 
-fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, String> {
-    text.trim()
-        .parse()
-        .map_err(|_| format!("{name}: cannot read '{text}'"))
-}
-
 /// The arguments, or `None` for `--describe`.
 fn params() -> Result<Option<Params>, String> {
-    let mut args = std::env::args().skip(1);
-    let mut given: Vec<(String, String)> = Vec::new();
-    let mut exactness = false;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--describe" => return Ok(None),
-            "--exactness" => exactness = true,
-            "--variant" | "--timed" | "--sizes" | "--samples" | "--sample-ms" | "--warmup-ms"
-            | "--seed" | "--order-seed" | "--output" | "--loops" => {
-                let value = args.next().ok_or(format!("{arg} needs a value"))?;
-                given.push((arg, value));
-            }
-            _ => {
-                return Err(format!(
-                    "unknown argument '{arg}'; see the head of src/main.rs"
-                ));
-            }
-        }
+    let line = bench_runner::TimedLaunch::read_with_flags(
+        &[
+            fields::VARIANT_OPTION,
+            fields::TIMED_OPTION,
+            fields::SIZES_OPTION,
+            fields::SAMPLES_OPTION,
+            fields::SAMPLE_MS_OPTION,
+            fields::WARMUP_MS_OPTION,
+            fields::SEED_OPTION,
+            fields::ORDER_SEED_OPTION,
+            bench_runner::OUTPUT_OPTION,
+            fields::LOOPS_OPTION,
+        ],
+        &[fields::EXACTNESS_OPTION],
+    )?;
+    if line.describes() {
+        return Ok(None);
     }
-    let get = |name: &str| {
-        given
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .ok_or(format!("{name} is required"))
-    };
-    let timed = get("--timed")?;
-    let mut sizes: Vec<usize> = get("--sizes")?
-        .split(',')
-        .map(|s| number("--sizes", s))
-        .collect::<Result<_, _>>()?;
+    let timed = line.text(fields::TIMED_OPTION)?;
+    let mut sizes = line.counts(fields::SIZES_OPTION)?;
     sizes.sort_unstable();
     sizes.dedup();
+    // A count of elements past 64 bits, which no machine holds, is refused with the rest.
     if sizes.is_empty()
         || sizes
             .iter()
-            .any(|n| *n < 2 * WIDEST_GROUP || n % WIDEST_GROUP != 0)
+            .map(|&n| u64::try_from(n).unwrap_or(u64::MAX))
+            .any(|n| n < 2 * group::WIDEST_GROUP || n % group::WIDEST_GROUP != 0)
     {
-        return Err(format!(
-            "every size must be a multiple of {WIDEST_GROUP}, at least {}",
-            2 * WIDEST_GROUP
-        ));
+        return Err(group::sizes_rule());
     }
-    let samples = number("--samples", &get("--samples")?)?;
-    let sample_ms: u64 = number("--sample-ms", &get("--sample-ms")?)?;
-    let warmup_ms: u64 = number("--warmup-ms", &get("--warmup-ms")?)?;
+    let samples = line.count(fields::SAMPLES_OPTION)?;
+    let sample_ms = line.whole(fields::SAMPLE_MS_OPTION)?;
+    let warmup_ms = line.whole(fields::WARMUP_MS_OPTION)?;
     if samples == 0 || sample_ms == 0 || warmup_ms == 0 {
         return Err("--samples, --sample-ms and --warmup-ms must be at least 1".into());
     }
-    let loops = match given.iter().find(|(k, _)| k == "--loops") {
+    let loops = match line.given(fields::LOOPS_OPTION) {
         None => LOOPS.iter().collect(),
-        Some((_, list)) => chosen_loops(list)?,
+        Some(_) => chosen_loops(&line.texts(fields::LOOPS_OPTION)?)?,
     };
     Ok(Some(Params {
-        variant: get("--variant")?,
-        timed: Timed::parse(&timed).ok_or(format!("--timed: unknown '{timed}'"))?,
+        variant: line.text(fields::VARIANT_OPTION)?.to_owned(),
+        timed: Timed::parse(timed).ok_or(format!("--timed: unknown '{timed}'"))?,
         sizes,
         samples,
         sample_ms,
         warmup_ms,
-        seed: number("--seed", &get("--seed")?)?,
-        order_seed: number("--order-seed", &get("--order-seed")?)?,
-        output: get("--output")?.into(),
-        exactness,
+        seed: line.whole(fields::SEED_OPTION)?,
+        order_seed: line.whole(fields::ORDER_SEED_OPTION)?,
+        output: line.text(bench_runner::OUTPUT_OPTION)?.into(),
+        exactness: line.flag(fields::EXACTNESS_OPTION),
         loops,
     }))
 }
 
-/// The loops named in `list`, separated by commas, in the order of [`LOOPS`]: an unknown name is
-/// refused, a name given twice kept once.
-fn chosen_loops(list: &str) -> Result<Vec<&'static model::Loop>, String> {
-    let names: Vec<&str> = list.split(',').map(str::trim).collect();
+/// The loops named in `names`, in the order of [`LOOPS`]: none, or an unknown name, is refused; a
+/// name given twice kept once.
+fn chosen_loops(names: &[&str]) -> Result<Vec<&'static model::Loop>, String> {
+    if names.is_empty() {
+        return Err("--loops: no loop named".to_owned());
+    }
     if let Some(unknown) = names
         .iter()
         .find(|n| !LOOPS.iter().any(|lp| lp.name == **n))
     {
         return Err(format!(
-            "--loops: unknown loop '{unknown}'; known: {}",
-            LOOPS.map(|lp| lp.name).join(", ")
+            "--loops: {}",
+            bench_runner::unknown_among("loop", unknown, &LOOPS.map(|lp| lp.name).join(", "))
         ));
     }
     Ok(LOOPS.iter().filter(|lp| names.contains(&lp.name)).collect())
@@ -160,19 +142,11 @@ fn main() -> ExitCode {
         }
         Some(p) => run(&p),
     });
-    match outcome {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => {
-            eprintln!(
-                "prep-maths-kernels: a loop failed its result check; see `check_failed` in the output"
-            );
-            ExitCode::FAILURE
-        }
-        Err(message) => {
-            eprintln!("prep-maths-kernels: {message}");
-            ExitCode::from(2)
-        }
-    }
+    bench_runner::checked_program_exit(
+        env!("CARGO_PKG_NAME"),
+        "a loop failed its result check; see `check_failed` in the output",
+        outcome,
+    )
 }
 
 /// What the bench learns of one case over every size.
@@ -269,27 +243,27 @@ fn run(p: &Params) -> Result<bool, String> {
     }
     let passed = records.iter().all(|r| r.check_failed.is_empty());
     let result = json!({
-        "variant": p.variant,
+        fields::VARIANT: p.variant,
         "compiled": compiled(),
         "params": {
-            "sizes": p.sizes,
-            "samples": p.samples,
-            "sample_ms": p.sample_ms,
-            "warmup_ms": p.warmup_ms,
-            "seed": p.seed,
+            fields::SIZES: p.sizes,
+            fields::SAMPLES: p.samples,
+            fields::SAMPLE_MS: p.sample_ms,
+            fields::WARMUP_MS: p.warmup_ms,
+            fields::SEED: p.seed,
             "order_seed": p.order_seed,
-            "timed": p.timed.name(),
+            fields::TIMED: p.timed.name(),
             "exactness_measured_at": p.exactness.then_some(largest),
-            "loops": p.loops.iter().map(|lp| lp.name).collect::<Vec<_>>(),
+            fields::LOOPS: p.loops.iter().map(|lp| lp.name).collect::<Vec<_>>(),
         },
-        "coverage": coverage,
-        "protocol": data::protocol(),
-        "cases": records.into_iter().map(|r| {
+        fields::COVERAGE: coverage,
+        fields::PROTOCOL: data::protocol(),
+        fields::CASES: records.into_iter().map(|r| {
             let mut out = r.case_meta;
-            out["id"] = json!(r.id);
-            out["timings"] = json!(r.timings);
+            out[fields::ID] = json!(r.id);
+            out[fields::TIMINGS] = json!(r.timings);
             out["exactness"] = json!(r.exactness);
-            out["check_failed"] = json!(r.check_failed);
+            out[fields::CHECK_FAILED] = json!(r.check_failed);
             out
         }).collect::<Vec<_>>(),
     });
@@ -312,9 +286,9 @@ fn provided(case: &Case) -> Value {
 
 fn meta(case: &Case, timed: Timed) -> Value {
     json!({
-        "op": case.op,
-        "precision": case.precision.name(),
-        "candidate": case.candidate.name(),
+        fields::OP: case.op,
+        fields::PRECISION: case.precision.name(),
+        fields::CANDIDATE: case.candidate.name(),
         "form": case.form,
         "layout": case.layout.name(),
         "provided": provided(case),
@@ -339,9 +313,9 @@ fn loop_coverage(lp: &model::Loop, records: &[Record]) -> Result<Vec<Value>, Str
                 )
                 .collect();
             let mut cell = json!({
-                "op": lp.name,
-                "precision": precision.name(),
-                "candidate": candidate.name(),
+                fields::OP: lp.name,
+                fields::PRECISION: precision.name(),
+                fields::CANDIDATE: candidate.name(),
             });
             match (forms.is_empty(), lp.absent_reason(precision, candidate)) {
                 (false, None) => cell["forms"] = json!(forms),
@@ -368,38 +342,25 @@ fn loop_coverage(lp: &model::Loop, records: &[Record]) -> Result<Vec<Value>, Str
 
 /// The CPU features this build was compiled for, and its options: proof of the level asked for.
 fn compiled() -> Value {
-    json!({
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "fp16": cfg!(target_feature = "fp16"),
-            "dotprod": cfg!(target_feature = "dotprod"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-        "glam_scalar_math": cfg!(feature = "glam-scalar"),
-        "debug_assertions": cfg!(debug_assertions),
-    })
+    let mut compiled = bench_runner::build_description();
+    compiled["target_features"]["fp16"] = json!(cfg!(target_feature = "fp16"));
+    compiled["target_features"]["dotprod"] = json!(cfg!(target_feature = "dotprod"));
+    compiled[fields::GLAM_SCALAR_MATH] = json!(cfg!(feature = "glam-scalar"));
+    compiled
 }
 
-/// Passes per sample. The warm-up runs batches of passes, doubling, each batch cut so that it
-/// ends near the end of the warm-up at the pace measured so far: the warm-up lasts its setting
-/// plus at most one pass (the warm-up is at least 1 ms: its end is never at zero). A sample then
-/// runs as many passes as fill its least duration at the warm-up's pace.
+/// Passes per sample. The warm-up (`timing::warm_up_runs`, its first pass counted) runs batches
+/// of passes, doubling, each batch cut so that it ends near the end of the warm-up at the pace
+/// measured so far: the warm-up lasts its setting plus at most one pass (the warm-up is at least
+/// 1 ms: its end is never at zero). A sample then runs as many passes as fill its least duration
+/// at the warm-up's pace.
 fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
-    let start = Instant::now();
-    let (mut done, mut batch) = (0u64, 1u64);
-    loop {
-        kernel.run(batch);
-        done += batch;
-        let elapsed = start.elapsed();
-        if elapsed >= warmup {
-            break;
-        }
-        let per_pass = elapsed.as_secs_f64() / done as f64;
-        batch = timing::next_batch(batch, warmup.saturating_sub(elapsed), per_pass);
-    }
-    let per_pass = start.elapsed().as_secs_f64() / done as f64;
-    timing::passes_per_sample(sample, per_pass)
+    let warmed = timing::warm_up_runs(
+        &mut |batch| kernel.run(batch),
+        warmup,
+        timing::ColdPass::Counted,
+    );
+    timing::passes_per_sample(sample, warmed.pace)
 }
 
 /// The samples of the timed cases, indexed by case: `None` for a case not timed here.
@@ -441,12 +402,12 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
     for (((i, kernel), s), passes) in timed.into_iter().zip(samples).zip(passes) {
         let (read, written) = kernel.bytes();
         timings[i] = Some(json!({
-            "n": n,
-            "passes_per_sample": passes,
+            fields::N: n,
+            fields::PASSES_PER_SAMPLE: passes,
             "bytes_read_per_pass": read,
             "bytes_written_per_pass": written,
             "padding_bytes_per_pass": kernel.padding(),
-            "samples_ns_per_element": s,
+            fields::SAMPLES_NS_PER_ELEMENT: s,
         }));
     }
     timings
@@ -458,10 +419,12 @@ mod tests {
 
     #[test]
     fn loops_are_chosen_by_name_in_the_order_of_the_demand() {
-        let names = |list| chosen_loops(list).map(|l| l.iter().map(|lp| lp.name).collect());
-        assert_eq!(names("M4-rotate"), Ok(vec!["M4-rotate"]));
-        assert_eq!(names("M8, M1,M8"), Ok(vec!["M1", "M8"]));
-        assert!(names("M4").is_err());
-        assert!(names("").is_err());
+        let names =
+            |list: &[&str]| chosen_loops(list).map(|l| l.iter().map(|lp| lp.name).collect());
+        assert_eq!(names(&["M4-rotate"]), Ok(vec!["M4-rotate"]));
+        assert_eq!(names(&["M8", "M1", "M8"]), Ok(vec!["M1", "M8"]));
+        assert!(names(&["M4"]).is_err());
+        assert!(names(&[]).is_err());
+        assert!(names(&[""]).is_err());
     }
 }

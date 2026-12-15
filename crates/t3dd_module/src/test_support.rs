@@ -1,22 +1,20 @@
 //! What the tests of this crate and of the crates whose module runs on a host of the tests share,
 //! and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids
-//! shared between crates): the values of a host of the tests, the entry of the generated list of
-//! a module, the types the modules of a host declare, and the preparation of its modules, each
-//! written once.
+//! shared between crates): the values of a host of the tests, the types the modules of a host
+//! declare, and the preparation of its modules, each written once; and the threads of their own
+//! of the modules of a host of the tests (core.md amendment 69). The entry of a module in a list
+//! of the tests is `PresentModule::new`, which the crate ships (core.md amendment 77).
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
 
-use t3dd_base::{EngineError, HostSet, ModuleName, MonotonicClock, NanoDuration};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_command::Registry;
 use t3dd_ecs::TypeRegistry;
 use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::Scheduler;
 
-use crate::{
-    FINGERPRINT_PART_BYTES, InitialState, LoadFingerprint, ModuleDefinition, ModuleHost,
-    ModuleHostValues, ModuleStateSettings, PrepareInputs, PresentModule,
-};
+use crate::{ModuleHost, ModuleHostValues, ModuleStateSettings, PrepareInputs};
 
 /// Fixed (structure): the records of the history of a host of the tests.
 const HISTORY_RECORDS: usize = 256;
@@ -24,6 +22,13 @@ const HISTORY_RECORDS: usize = 256;
 const INSTALL_BUDGET_FRACTION: f64 = 0.25;
 /// Fixed (structure): past this, the preparation of a module of the tests is said slow.
 const PREPARE_WARN: NanoDuration = NanoDuration(100_000_000);
+/// Fixed (structure): the works of the background a module of a host of the tests holds at once,
+/// the default the facade declares for `module.background_per_module`.
+const TEST_BACKGROUND_PER_MODULE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
+
+/// Fixed (structure): the threads of their own the modules of a host of the tests may take, far
+/// more than a test starts.
+pub const TEST_DEDICATED_THREADS: usize = 8;
 
 /// The values of a host of the tests, its switches, outcomes and reasons kept at the defaults the
 /// host declares (a count past what `usize` holds saturates); at most `max_dedicated_threads`
@@ -39,36 +44,7 @@ pub fn host_values(max_dedicated_threads: usize) -> ModuleHostValues {
         switch_requests_per_module: declared.switch_requests_per_module,
         switch_outcomes_kept: NonZeroUsize::new(outcomes).unwrap_or(NonZeroUsize::MIN),
         blocked_reasons_kept: usize::try_from(declared.blocked_reasons_kept).unwrap_or(usize::MAX),
-    }
-}
-
-/// The entry of the generated list for `module`, named `name`, requiring `requires`, on the
-/// hosts `hosts`: on from the start, in development and shipped, never reloaded, its fingerprint
-/// empty.
-pub const fn present_module(
-    name: &'static str,
-    requires: &'static [&'static str],
-    hosts: HostSet,
-    module: &'static dyn ModuleDefinition,
-) -> PresentModule {
-    PresentModule {
-        name: ModuleName(name),
-        extra_domains: &[],
-        requires,
-        hosts,
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
-        module,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; FINGERPRINT_PART_BYTES],
-            build_options: [0; FINGERPRINT_PART_BYTES],
-            api_catalog: [0; FINGERPRINT_PART_BYTES],
-        },
+        background_per_module: TEST_BACKGROUND_PER_MODULE,
     }
 }
 
@@ -113,7 +89,19 @@ pub fn prepare(
             )
         },
         &mut |_| {},
+        // No attachment of its own to play the work on: it sleeps until each outcome.
+        &mut || false,
     )?;
     host.attach_commands(Arc::clone(commands));
     Ok(())
+}
+
+/// What node S3 does in a lot of the main track that came without the host whose board is
+/// `board`, lent `settings`: the sets changed and the waits for a new graph of steps noted for
+/// the first lot that lends the host (a fault of the facade, played by the tests).
+pub fn lot_without_host(
+    board: &crate::ModuleBoard,
+    settings: &mut t3dd_settings::commands::SettingsService,
+) {
+    board.take_missed(Some(settings));
 }

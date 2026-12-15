@@ -2,11 +2,12 @@
 //! settings, the scene, the network and the inspector of the editor.
 //!
 //! Work package P1, lots L2 and L2b. Design: `docs/design/ecs.md` (§3.14, §4, §14; amendments 2
-//! to 14, §15; the marks of trust and of paths, amendments 8 and 13).
+//! to 14 and 66, §15; the marks of trust and of paths, amendments 8 and 13).
 //!
 //! The derivation writes what a person would write by hand with the constructors of
 //! `t3dd_reflect` (`TypeDesc::structure`, `FieldDesc::of`, `with_*`), so that a derived
-//! descriptor is equal to its twin written by hand; and the `Reflect` of the type, a `match`
+//! descriptor keeps the same contract (the name, the version, the shape) as its twin written
+//! by hand, the two describing two types; and the `Reflect` of the type, a `match`
 //! on the rank of each field, in safe Rust. `t3dd_reflect` re-exports it: a crate that
 //! derives depends on `t3dd_reflect` alone, which the expansion names. A type without
 //! parameter only: its descriptor is one static description.
@@ -35,10 +36,11 @@
 //! its type, none when one has neither. Only a structure whose every field has a `default`
 //! shows its starting value in its descriptor.
 //!
-//! On a field: `rename = "…"`, `alias("…", …)`, `skip`, `default` or `default = expr`,
-//! `range(a..=b)`, `length(a..=b)`, `pattern = "…"` (the subset of `t3dd_reflect`),
-//! `unit = "…"` (the closed list; a count is `count(<noun>)`), `color_space = "…"`,
-//! `replicate = bool`, `saved = bool`, `read_only`, `quantize = "domain.setting"`,
+//! On a field: `rename = "…"`, `alias("…", …)`, `skip`, `flatten`, `default` or
+//! `default = expr`, `range(a..=b)`, `length(a..=b)`, `pattern = "…"` (the subset of
+//! `t3dd_reflect`), `unit = "…"` (the closed list; a count is `count(<noun>)`),
+//! `color_space = "…"`, `replicate = bool`, `saved = bool`, `read_only`,
+//! `quantize = "domain.setting"`,
 //! `text_key`, `timecode(format = "24000/1001", drop_frame = false)` or
 //! `timecode(format_field = "…")`, `untrusted` or `trusted`, `path`, and `editor(title,
 //! category, group, order, display, hidden, multi_edit)`. A reference to an entity, a link
@@ -56,6 +58,17 @@
 //! text the engine writes itself; a file path, refused in an argument of a game action. A
 //! text is `untrusted` or `trusted`, never both. On a list or an optional value, the mark
 //! holds for its items.
+//!
+//! `flatten` puts the fields of the field's type among those of its owner, by their own names
+//! and in their order, where the field stands (docs/design/ecs.md, amendment 66): the
+//! descriptor of the owner lists them, its walk gives them, its reader reads them, as if the
+//! owner wrote each one itself. Its type is a structure of named fields; beside `flatten`, a
+//! field takes only `default`, and neither a field by rank nor a field of a variant is
+//! flattened. The descriptors are joined at compile time, once per type; a rank reaches its
+//! field by a comparison and a subtraction per part before it, never a search. A name or a
+//! former name of the owner's fields met again among the fields flattened, or two flattened
+//! fields that share one, is refused at compile time, where the fields of the types flattened
+//! are known.
 //!
 //! On a variant: `rename = "…"`, `alias("…", …)`, `editor(title = "…")`. A variant is named
 //! by its name in `snake_case`, a run of capitals making one word (`HDRPq` is `hdr_pq`). Two

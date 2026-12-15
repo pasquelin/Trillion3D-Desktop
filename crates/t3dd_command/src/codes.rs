@@ -48,6 +48,14 @@ t3dd_base::error_codes! {
     pub PATH_NOT_TEXT = "command.path_not_text";
     /// No person confirmed the call within `confirmation.ttl_ms`.
     pub CONFIRMATION_EXPIRED = "command.confirmation_expired";
+    /// The call was applied, and its answer is too long, in three cases: too long to be sent,
+    /// past the bound of a message of its host (`link.max_message_bytes`), where it is not
+    /// written; too long to be kept under its key of request, past `command.request_keys_bytes`,
+    /// where a call again by that key reads this refusal and never applies again; or, on the side
+    /// of a client of the link, a message received past the bound its host announced, where the
+    /// call may have been applied. Not worth retrying: its result is read again in smaller parts,
+    /// under the bound the refusal says.
+    pub ANSWER_TOO_LARGE = "command.answer_too_large";
     /// Warning: a resume record cannot be read; its temporaries are kept.
     pub RECORD_UNREADABLE = "persist.record_unreadable";
     /// Internal: a handler stopped on an operation of storage that answers later; its job
@@ -59,6 +67,9 @@ t3dd_base::error_codes! {
     /// The preparation of a prepared command answered `pending` alone: a preparation answers
     /// for good (`done`, `unchanged`) or starts a job, never leaves its call without an answer.
     pub PREPARED_ANSWER_INVALID = "command.prepared_answer_invalid";
+    /// Internal: a handler noted that its end is an event (`ControlCtx::end_on_event`) for a
+    /// command that declares no `ending`, or where the gate does not wait for it.
+    pub ENDING_UNDECLARED = "command.ending_undeclared";
     /// A command of global scope sent by a system.
     pub NOT_SENDABLE_FROM_SYSTEM = "command.not_sendable_from_system";
     /// A defect of the engine.
@@ -145,15 +156,42 @@ t3dd_base::error_codes! {
     pub SCRIPT_LINE_INVALID = "script.line_invalid";
     /// A checkpoint of a job whose fingerprints do not match any more.
     pub CHECKPOINT_STALE = "job.checkpoint_stale";
+    /// The call of a provider outside the host passed its deadline: the tree of its processes is
+    /// stopped; the setting of the deadline is named (docs/design/commandes.md, amendment 87
+    /// point B8).
+    pub PROVIDER_TIMED_OUT = "command.provider_timed_out";
+    /// A provider outside the host gave no output that reads (its program missing or not built,
+    /// an output that is no envelope nor catalogue), or a thread of its transport fell: the end of
+    /// its error output, bounded, comes with it, not to trust.
+    pub PROVIDER_FAILED = "command.provider_failed";
 }
 
 t3dd_base::error_codes! {
     list LINK_CODES;
     /// Fixed (format): the code of a call whose link to the host broke
-    /// (docs/design/commandes.md §3.5.3), owned by the module `link`, not by this crate
-    /// (outside `ALL` and `LIST`): written here, where the envelope of that refusal is made,
-    /// the module living above this crate.
+    /// (docs/design/commandes.md §3.5.3), written here, where the envelope of that refusal is
+    /// made (outside `ALL` and `LIST`). Any host may give it, the module `link` present or not:
+    /// the table of the codes of every host holds it, under the one owner `link`; the module
+    /// `link` does not declare it again.
     pub LINK_INTERRUPTED = "link.interrupted";
+}
+
+/// Fixed (format): the one owner of [`LINK_CODES`] in the table of the codes of every host, the
+/// module `link`, which this crate does not see: the module takes this constant as its name
+/// (`t3dd_link::MODULE_NAME`), so that the name is written once.
+pub const LINK_CODES_OWNER: t3dd_base::ModuleName = t3dd_base::ModuleName("link");
+
+t3dd_base::error_codes! {
+    list MODULE_CODES;
+    /// A module present misses what it needs to run — a fact, a device: it waits, blocked,
+    /// until it can be prepared again; the error says what it misses. Written here, where the
+    /// gate refuses a command of a module blocked (outside `ALL` and `LIST`); the domain
+    /// `module` names it (`t3dd_module::codes::BLOCKED`).
+    pub MODULE_BLOCKED = "module.blocked";
+    /// A module asked on starts — it is prepared, then installed —: its state is not in the
+    /// world yet. Called again once `module.started` said it, the command goes. Written here,
+    /// where the gate refuses a command of a module that starts (outside `ALL` and `LIST`).
+    pub MODULE_STARTING = "module.starting";
 }
 
 /// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
@@ -162,6 +200,8 @@ pub static GENERAL: &[&ErrorCode] = &[
     &UNKNOWN_COMMAND,
     &MODULE_ABSENT,
     &MODULE_OFF,
+    &MODULE_BLOCKED,
+    &MODULE_STARTING,
     &INVALID_ARGUMENTS,
     &UNAVAILABLE,
     &UNSUPPORTED_IN_MODE,
@@ -177,9 +217,35 @@ pub static GENERAL: &[&ErrorCode] = &[
     &CANCELLED,
     &LIMIT_EXCEEDED,
     &IO_FAILED,
+    &PROVIDER_TIMED_OUT,
+    &PROVIDER_FAILED,
     &NOT_SENDABLE_FROM_SYSTEM,
     &INTERNAL,
 ];
+
+/// The codes of a call refused, which end a program with the status of a refusal.
+const REFUSED_CODES: &[ErrorCode] = &[
+    PERMISSION_DENIED,
+    NEEDS_CONFIRMATION,
+    UNAVAILABLE,
+    UNSUPPORTED_IN_MODE,
+    MODULE_OFF,
+    MODULE_ABSENT,
+];
+
+/// The exit status (docs/design/commandes.md §3.12.1) of a program that ends on a failure of
+/// `code`: a command line not understood (an unknown command, arguments refused), a call refused,
+/// or else a failure. The one rule of the terminal and of the tooling; the terminal adds the
+/// status of the link, for its own codes.
+pub fn failure_exit_status(code: &str) -> u8 {
+    if code == UNKNOWN_COMMAND.as_str() || code == INVALID_ARGUMENTS.as_str() {
+        t3dd_base::exit_status::USAGE
+    } else if REFUSED_CODES.iter().any(|refused| refused.as_str() == code) {
+        t3dd_base::exit_status::REFUSED
+    } else {
+        t3dd_base::exit_status::FAILED
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -28,6 +28,15 @@ requires = []
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
+# The self-test (`--self-test`, docs/design/editeur.md, step 4b and amendment 16, point 10): its
+# script, its orders, what it reads at each image (the essay of the calls log among them) and the
+# option of the command line that starts it live only in a build that turns it on
+# (`cargo run --release -p t3dd_editor --features self-test -- --self-test`), never in the editor
+# shipped; no dependency, no `default`, turns it on. It turns on the aids of the controls the
+# self-test reads (`t3dd_controls/self-test`).
+[features]
+self-test = ["t3dd_controls/self-test"]
+
 # The program the editor is launched by: `cargo run -p t3dd_editor`.
 [[bin]]
 name = "t3dd-editor"
@@ -38,13 +47,15 @@ path = "src/main.rs"
 arc-swap = { workspace = true }
 winit = { workspace = true }
 raw-window-handle = { workspace = true }
+# The module `window`, on every system: its sets of settings, which the window of settings shows
+# (engine_settings.rs); on macOS, the plan of the place of the buttons of the system the bridge
+# follows, out of full screen and in it: the editor computes no place, it hands this plan to the
+# bridge (presentation.md 16.16 (c)).
+t3dd_platform = { path = "../t3dd_platform" }
 
-# The bridge exists only on the Apple systems that have Metal; the preview runs on macOS alone.
+# The bridge exists only on the Apple systems that have Metal; the editor runs on macOS alone.
 [target.'cfg(target_os = "macos")'.dependencies]
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
-# The plan of the place of the buttons of the system the bridge follows, out of full screen and in
-# it: the editor computes no place, it hands this plan to the bridge (presentation.md 16.16 (c)).
-t3dd_platform = { path = "../t3dd_platform" }
 # The menus in the bar of menus of the system (Apache-2.0 or MIT; on macOS through `objc2`, which
 # `winit` already takes).
 muda = { workspace = true }
@@ -90,12 +101,27 @@ t3dd_module = { path = "../t3dd_module" }
 t3dd_gpu = { path = "../t3dd_gpu" }
 t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
+# The sets of settings of the render graph, which the window of settings shows (engine_settings.rs).
+t3dd_render_graph = { path = "../t3dd_render_graph" }
+# The settings of the presentation (`present.*`), shown on the page of the rendering.
+t3dd_present = { path = "../t3dd_present" }
 t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
+# The reader of the schema of the settings the host gives (`setting.get_schema`, JSON Schema
+# 2020-12), read once at the opening of the window (docs/design/editeur-reglages.md, amendment 1
+# point 3); already in the tree of the editor through `t3dd_command` and `t3dd_reflect`.
+serde_json = { workspace = true }
 # The controls of the interface, each written once (DEC-265): its fields, lists, menus, tabs, their
 # drawing, their text and icons (docs/design/editeur.md §3.2, lot E1b).
 t3dd_controls = { path = "../t3dd_controls" }
+# The zones of the profiler (docs/design/editeur.md §5): the layer, the view, each band, the copy
+# into the ring and the presentation; compiled to nothing without its option `instrumentation`
+# (`cargo build -p t3dd_editor --features t3dd_profiling/instrumentation`).
+t3dd_profiling = { path = "../t3dd_profiling" }
 
 [dev-dependencies]
+# For the tests only: the settings `project.*` of the tools of a project, which no host links,
+# pinned with every other public name of the engine (`engine_settings/declared_names_tests.rs`).
+t3dd_project_settings = { path = "../t3dd_project_settings" }
 # For the tests only: the wait for a fact of the test kit, bounded (`test_support::until_within`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already
@@ -111,6 +137,11 @@ allocation-counter = { workspace = true }
 # read an aid are built with the debug assertions only (`cargo test`), and a `cargo test --release`
 # builds the others, the measures among them.
 t3dd_controls = { path = "../t3dd_controls", features = ["test-support"] }
+
+# For the tests only, on macOS, where the tests of the editor run: the time of a processor of a
+# thread (`test_kit::thread_work_ms`), through the safe interface of `rustix`, a key of the workspace.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustix = { workspace = true }
 
 [lints]
 workspace = true

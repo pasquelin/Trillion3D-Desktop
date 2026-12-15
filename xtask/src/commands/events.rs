@@ -9,18 +9,18 @@
 use std::cell::RefCell;
 use std::io::Write;
 
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{
-    EVENT_PAYLOAD_WORDS, EventSorter, InvocationId, MAIN_TRACK, Registry, SourceId, SubscriptionId,
-    TopicDecl,
+    EVENT_PAYLOAD_WORDS, EventPayload, EventSorter, InvocationId, Registry, SourceId,
+    SubscriptionId, TopicDecl,
 };
 
 /// The topics of the tooling, with the types of their payloads.
 #[t3dd_command::command_set]
 pub mod topics {
     use super::{
-        BenchWaitingPayload, CheckStepPayload, CoverageStepPayload, ProjectDonePayload,
-        TrialDonePayload,
+        BenchEndedPayload, BenchStartedPayload, BenchWaitingPayload, CheckStepPayload,
+        CoverageStepPayload, ProjectDonePayload, TestShadersSealedPayload, TrialDonePayload,
     };
 
     /// A timed build of a build-time measure passed its check.
@@ -30,6 +30,14 @@ pub mod topics {
     /// A series waits for a quiet machine: the load of the other programs is over its limit.
     #[event_topic(name = "dev.bench.waiting")]
     pub type BenchWaiting = BenchWaitingPayload;
+
+    /// A bench run saw the machine free: the bench is built and runs.
+    #[event_topic(name = "dev.bench.started")]
+    pub type BenchStarted = BenchStartedPayload;
+
+    /// The bench of a run ended.
+    #[event_topic(name = "dev.bench.ended")]
+    pub type BenchEnded = BenchEndedPayload;
 
     /// A project of `bench/` was checked.
     #[event_topic(name = "dev.bench.project_done")]
@@ -44,6 +52,10 @@ pub mod topics {
     /// The points: the test, the games, the constants of settings, the report.
     #[event_topic(name = "dev.settings_coverage.step_done")]
     pub type CoverageStepDone = CoverageStepPayload;
+
+    /// The test shaders were sealed, or the seal said why it compiled nothing.
+    #[event_topic(name = "dev.test_shaders.sealed")]
+    pub type TestShadersSealed = TestShadersSealedPayload;
 }
 
 /// The payload of `dev.build_time.trial_done`.
@@ -72,6 +84,26 @@ pub struct BenchWaitingPayload {
     pub load_percent: u64,
     /// The load limit, in percent of one core.
     pub limit_percent: u64,
+}
+
+/// The payload of `dev.bench.started`.
+#[t3dd_command::command_result]
+#[reflect(name = "dev.bench_started_payload", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BenchStartedPayload {
+    /// 1 a trial, 0 a measure.
+    pub trial: u64,
+}
+
+/// The payload of `dev.bench.ended`.
+#[t3dd_command::command_result]
+#[reflect(name = "dev.bench_ended_payload", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BenchEndedPayload {
+    /// The exit status of the bench, on 32 bits read unsigned; 2^64 - 1 when a signal stopped
+    /// it; 2^64 - 2 when its end is not known (Cargo did not start, its output could not be read
+    /// or passed on, or it could not be waited for).
+    pub status: u64,
 }
 
 /// The payload of `dev.bench.project_done`.
@@ -110,9 +142,31 @@ pub struct CheckStepPayload {
 pub struct CoverageStepPayload {
     /// The point: 1 the test, 2 the games, 3 the constants of settings, 4 the report.
     pub point: u64,
+    /// The number of points, 4.
+    pub points: u64,
     /// 1 passed, 0 failed, 2 not run (the point of the games, until a game is read: the
     /// result says why; the point of the report, when the call writes none).
     pub passed: u64,
+}
+
+/// The payload of `dev.test_shaders.sealed`.
+#[t3dd_command::command_result]
+#[reflect(name = "dev.test_shaders_sealed_payload", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TestShadersSealedPayload {
+    /// The artifacts of the package.
+    pub artifacts: u64,
+    /// 1 the package was made again, 0 it was kept as it was or nothing was compiled.
+    pub resealed: u64,
+    /// The first number of the version of `slangc` (its year), 0 when it did not run.
+    pub slangc_year: u64,
+    /// The second number of the version of `slangc` (its release), 0 when it has none.
+    pub slangc_release: u64,
+    /// The third number of the version of `slangc` (its patch), 0 when it has none.
+    pub slangc_patch: u64,
+    /// Why nothing was compiled: 0 the package is made, 1 the system has no Metal, 2 `slangc`
+    /// was not found.
+    pub skipped: u64,
 }
 
 /// What a call follows of the events of its registry.
@@ -184,7 +238,7 @@ pub fn word(count: usize) -> u64 {
 }
 
 /// The words of a payload, in the order of its fields, the others zero.
-fn words<const N: usize>(fields: [u64; N]) -> [u64; EVENT_PAYLOAD_WORDS] {
+fn words<const N: usize>(fields: [u64; N]) -> EventPayload {
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     for (word, field) in words.iter_mut().zip(fields) {
         *word = field;
@@ -201,7 +255,7 @@ pub fn announce<const N: usize>(
     fields: [u64; N],
 ) {
     if let Some(id) = registry.topic(topic.name) {
-        registry.emit(id, MAIN_TRACK, TickIndex(0), invocation, words(fields));
+        registry.emit(id, TrackId::MAIN, TickIndex(0), invocation, words(fields));
     }
     render(registry);
 }

@@ -27,11 +27,13 @@
 //! it against; whether that run comes before or after the mix is drawn, once per mix, from a
 //! sequence of its own derived from the same seed.
 
+use crate::fields::{self, FRAME};
+use crate::mixes::{FRAME_ALONE, MIX_BACKGROUND, MIX_UTILITY};
 use crate::platform::{self, Class};
 use crate::stats::{clock_step, summary, to_u64, two_groups};
 use crate::throttle;
 use bench_runner::arguments::Args;
-use bench_runner::{SplitMix64, quantile};
+use bench_runner::{MEDIAN, P10, SplitMix64, quantile};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::Barrier;
@@ -40,11 +42,7 @@ use std::time::{Duration, Instant};
 
 /// The mixes, by name: frame threads with service threads in the utility class, and with
 /// service threads in the background class.
-const MIXES: [&str; 2] = ["mix-utility", "mix-background"];
-/// The run of the frame threads alone next to a mix, against which the mix is read.
-const FRAME_ALONE: &str = "frame-alone";
-/// The role of the frame threads of a mix.
-const FRAME: &str = "frame";
+const MIXES: [&str; 2] = [MIX_UTILITY, MIX_BACKGROUND];
 /// What the seed of the order is mixed with (exclusive or) to seed the sides of the frame-alone
 /// runs: a sequence apart from the shuffle of the modes. Any number but zero would do; part of
 /// what the order is, not a setting (README.md, « Ce qui n'est pas un réglage »).
@@ -54,9 +52,9 @@ const SIDES_SEED: u64 = 0x5DE5_0FA1_0E5E_5EED;
 /// compute images at a pace, the service threads beside them in a class: by name, the class
 /// posed first, and whether it switches (`idle` while an image computes, `economy` otherwise).
 const SERVICE_KINDS: [(&str, Class, bool); 3] = [
-    ("economy", Class::Utility, false),
-    ("idle", Class::Background, false),
-    ("idle-while-imaging", Class::Utility, true),
+    (fields::ECONOMY, Class::Utility, false),
+    (fields::IDLE, Class::Background, false),
+    (fields::IDLE_WHILE_IMAGING, Class::Utility, true),
 ];
 
 /// The service series asked: which, and the pace of the images.
@@ -69,7 +67,7 @@ impl ServiceSeries {
     /// The series of `--service-series`, when given, with `--image-period-us` and
     /// `--imaging-share` (the part of a period an image computes).
     fn read(args: &Args) -> Result<Option<ServiceSeries>, String> {
-        let Some(kinds) = args.optional_values::<String>("service-series")? else {
+        let Some(kinds) = args.optional_values::<String>(fields::SERVICE_SERIES_OPTION)? else {
             return Ok(None);
         };
         for kind in &kinds {
@@ -77,8 +75,8 @@ impl ServiceSeries {
                 return Err(format!("unknown service series '{kind}'"));
             }
         }
-        let period = Duration::from_micros(args.value("image-period-us")?);
-        let share: f64 = args.value("imaging-share")?;
+        let period = Duration::from_micros(args.value(fields::IMAGE_PERIOD_US)?);
+        let share: f64 = args.value(fields::IMAGING_SHARE)?;
         if period.is_zero() || !(share > 0.0 && share < 1.0) {
             return Err("--image-period-us must be positive, --imaging-share within (0, 1)".into());
         }
@@ -108,18 +106,20 @@ enum Kernel {
 impl Kernel {
     fn name(self) -> &'static str {
         match self {
-            Kernel::Chain => "chain",
-            Kernel::Throughput => "throughput",
+            Kernel::Chain => fields::CHAIN,
+            Kernel::Throughput => fields::THROUGHPUT,
         }
     }
 
     fn named(name: &str) -> Result<Option<Kernel>, String> {
         match name {
-            "chain" => Ok(Some(Kernel::Chain)),
-            "throughput" => Ok(Some(Kernel::Throughput)),
-            "auto" => Ok(None),
-            other => Err(format!(
-                "unknown kernel '{other}'; known: chain, throughput, auto"
+            fields::CHAIN => Ok(Some(Kernel::Chain)),
+            fields::THROUGHPUT => Ok(Some(Kernel::Throughput)),
+            bench_runner::DERIVED => Ok(None),
+            other => Err(bench_runner::unknown_among(
+                fields::KERNEL,
+                other,
+                &format!("chain, throughput, {}", bench_runner::DERIVED),
             )),
         }
     }
@@ -191,29 +191,29 @@ impl References {
 }
 
 pub fn run(args: &Args) -> Result<Value, String> {
-    let modes: Vec<String> = args.values("modes")?;
+    let modes: Vec<String> = args.values(fields::MODES)?;
     let modes = modes
         .iter()
         .map(|m| Class::named(m))
         .collect::<Result<Vec<_>, _>>()?;
-    let threads: Vec<usize> = args.values("threads")?;
-    let mixes: Vec<String> = args.values("mixes")?;
+    let threads: Vec<usize> = args.values(fields::THREADS)?;
+    let mixes: Vec<String> = args.values(fields::MIXES)?;
     for mix in &mixes {
         if !MIXES.contains(&mix.as_str()) {
-            return Err(format!("unknown mix '{mix}'; known: {}", MIXES.join(", ")));
+            return Err(bench_runner::unknown_among("mix", mix, &MIXES.join(", ")));
         }
     }
-    let beside_mixes = args.flag("frame-alone-beside-mixes")?;
-    let frame_threads: usize = args.value("mix-frame-threads")?;
-    let service_threads: usize = args.value("mix-service-threads")?;
-    let asked_kernel = Kernel::named(args.text("kernel")?)?;
+    let beside_mixes = args.flag(fields::FRAME_ALONE_BESIDE_MIXES)?;
+    let frame_threads: usize = args.value(fields::MIX_FRAME_THREADS)?;
+    let service_threads: usize = args.value(fields::MIX_SERVICE_THREADS)?;
+    let asked_kernel = Kernel::named(args.text(fields::KERNEL)?)?;
     let mut shape = Shape {
         kernel: asked_kernel.unwrap_or(Kernel::Chain),
-        warmup: Duration::from_millis(args.value("warmup-ms")?),
-        measure: Duration::from_millis(args.value("measure-ms")?),
-        slice: Duration::from_micros(args.value("slice-us")?),
-        chunk: args.value("chunk")?,
-        interrupt_factor: args.value("interrupt-factor")?,
+        warmup: Duration::from_millis(args.value(fields::WARMUP_MS)?),
+        measure: Duration::from_millis(args.value(fields::MEASURE_MS)?),
+        slice: Duration::from_micros(args.value(fields::SLICE_US_OPTION)?),
+        chunk: args.value(fields::CHUNK)?,
+        interrupt_factor: args.value(fields::INTERRUPT_FACTOR)?,
     };
     if shape.chunk == 0 || shape.slice.is_zero() || shape.measure < shape.slice {
         return Err("chunk and slice must be positive, the measure at least a slice".into());
@@ -224,19 +224,19 @@ pub fn run(args: &Args) -> Result<Value, String> {
                 .into(),
         );
     }
-    let pause = Duration::from_millis(args.value("pause-ms")?);
+    let pause = Duration::from_millis(args.value(fields::PAUSE_MS)?);
     let service_series = ServiceSeries::read(args)?;
     let probe_settings = throttle::Settings::read(args)?;
     let probe_given = throttle::given(args)?;
     let probe_ratio = throttle::given_ratio(args)?;
-    let calibrate = args.flag("calibrate")?;
-    let calibration_ms: u64 = args.value("calibration-ms")?;
-    let least_separation: f64 = args.value("least-separation")?;
-    let saturation_threads: usize = args.value("saturation-threads")?;
-    let seed: u64 = args.value("seed")?;
+    let calibrate = args.flag(fields::CALIBRATE)?;
+    let calibration_ms: u64 = args.value(fields::CALIBRATION_MS)?;
+    let least_separation: f64 = args.value(fields::LEAST_SEPARATION)?;
+    let saturation_threads: usize = args.value(fields::SATURATION_THREADS)?;
+    let seed: u64 = args.value(fields::SEED)?;
     // The step of the clock, read once: a gap of speed under what it lets one read is no gap.
     let clock_step = clock_step();
-    let given = match args.optional_values::<f64>("references")?.as_deref() {
+    let given = match args.optional_values::<f64>(fields::REFERENCES)?.as_deref() {
         None => None,
         Some(&[performance, efficiency]) => Some(References {
             performance,
@@ -252,7 +252,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     let mut calibrations = Vec::new();
     let mut references: Vec<References> = Vec::new();
     // Whether this run's calibration separates the references (none asked: null), and why not.
-    let mut calibration = json!({ "operative": null, "why": null });
+    let mut calibration = json!({ fields::OPERATIVE: null, fields::WHY: null });
     if calibrate {
         let kernels: &[Kernel] = match asked_kernel {
             Some(Kernel::Chain) => &[Kernel::Chain],
@@ -283,12 +283,12 @@ pub fn run(args: &Args) -> Result<Value, String> {
             let separation = p / e;
             let operative = separation >= least_separation;
             calibrations.push(json!({
-                "kernel": kernel.name(),
-                "method": if saturated == 0 { "lone threads (the demand's)" } else { "saturated" },
-                "figures": figures,
+                fields::KERNEL: kernel.name(),
+                fields::METHOD: if saturated == 0 { "lone threads (the demand's)" } else { "saturated" },
+                fields::FIGURES: figures,
                 "separation": separation,
                 "least_separation": least_separation,
-                "operative": operative,
+                fields::OPERATIVE: operative,
             }));
             if operative {
                 kept = Some((kernel, p, e));
@@ -306,24 +306,24 @@ pub fn run(args: &Args) -> Result<Value, String> {
                     efficiency: e,
                     source: "this run's calibration",
                 });
-                calibration["operative"] = json!(true);
+                calibration[fields::OPERATIVE] = json!(true);
             }
             // The references given still class the slices (E2): the series run, and the
             // result says the calibration of the day did not separate.
             None if given.is_some() => {
                 calibration = json!({
-                    "operative": false,
-                    "why": format!("{not_separated}; the series are classed by the references given only"),
+                    fields::OPERATIVE: false,
+                    fields::WHY: format!("{not_separated}; the series are classed by the references given only"),
                 });
             }
             None => {
                 let why = format!("{not_separated}; part A stops here");
                 return Ok(json!({
-                    "calibrations": calibrations,
-                    "calibration": { "operative": false, "why": why },
-                    "method_operative": false,
-                    "why": why,
-                    "runs": [],
+                    fields::CALIBRATIONS: calibrations,
+                    "calibration": { fields::OPERATIVE: false, fields::WHY: why },
+                    fields::METHOD_OPERATIVE: false,
+                    fields::WHY: why,
+                    fields::RUNS: [],
                 }));
             }
         }
@@ -346,7 +346,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     let mut runs = Vec::new();
     for (n, mode) in series {
         std::thread::sleep(pause);
-        let group = run_group(&[("thread", mode, n)], shape);
+        let group = run_group(&[(fields::THREAD, mode, n)], shape);
         runs.push(describe(mode.name(), n, &group, &references, &shape));
     }
     // The side of each mix's frame-alone run: one draw per mix, only when that run is asked,
@@ -356,7 +356,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     for mix in &mixes {
         let alone_after = beside_mixes && frame_alone_after(&mut sides);
         let service = match mix.as_str() {
-            "mix-utility" => Class::Utility,
+            MIX_UTILITY => Class::Utility,
             _ => Class::Background,
         };
         let mut steps = vec![(mix.as_str(), true)];
@@ -366,14 +366,14 @@ pub fn run(args: &Args) -> Result<Value, String> {
         for (mode, with_service) in steps {
             let mut groups = vec![(FRAME, Class::Interactive, frame_threads)];
             if with_service {
-                groups.push(("service", service, service_threads));
+                groups.push((fields::SERVICE, service, service_threads));
             }
             std::thread::sleep(pause);
             let group = run_group(&groups, shape);
             let asked: usize = groups.iter().map(|(_, _, n)| n).sum();
             let mut run = describe(mode, asked, &group, &references, &shape);
             if !with_service {
-                run["beside"] = json!(mix);
+                run[fields::BESIDE] = json!(mix);
                 run["side"] = json!(if alone_after { "after" } else { "before" });
             }
             mix_order.push(mode);
@@ -392,7 +392,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
             let groups = [
                 (FRAME, Class::Interactive, frame_threads, Pace::Frame),
                 (
-                    "service",
+                    fields::SERVICE,
                     class,
                     service_threads,
                     Pace::Service { switching },
@@ -410,7 +410,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
             // The conductor's failed pose counts with those of the threads it paces.
             if let Some(failures) = ran.conductor_failures {
                 run["conductor_pose_failures"] = json!(failures);
-                run["pose_failures"] = json!(pose_failures(ran.threads.iter()) + failures);
+                run[fields::POSE_FAILURES] = json!(pose_failures(ran.threads.iter()) + failures);
             }
             // The images the conductor skipped, late: published, read by no rule.
             run["conductor_images_skipped"] = json!(ran.images_skipped);
@@ -427,7 +427,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
                 "asked": series.imaging.busy.as_secs_f64() / series.imaging.period.as_secs_f64(),
                 "measured_by_frame_thread": summary(&mut computed),
             });
-            run["service_series"] = json!(name);
+            run[fields::SERVICE_SERIES] = json!(name);
             service_order.push(name);
             runs.push(run);
         }
@@ -441,65 +441,65 @@ pub fn run(args: &Args) -> Result<Value, String> {
         )
     });
     Ok(json!({
-        "service_series": service_series.as_ref().map(|s| json!({
+        fields::SERVICE_SERIES: service_series.as_ref().map(|s| json!({
             "kinds": s.kinds,
-            "order": service_order,
+            fields::ORDER: service_order,
             "period_us": to_u64(s.imaging.period.as_micros()),
             "imaging_us": to_u64(s.imaging.busy.as_micros()),
-            "reading": "a conductor thread raises the atomic flag « an image computes » at the start of each period and lowers it after imaging_us, the end of the computing part published as it raises it; the frame threads compute while it is up, beginning no slice that would end past that end, and sleep until the next image otherwise; the service threads spin all the time, each slice a task taken: economy in the utility class, idle in the background class, idle-while-imaging posing at each take the background class if an image computes and the utility class otherwise, only when its class must change (each switch timed, class_switch_cost_ns, and counted, class_switches_per_second; a failed one a failed pose)",
+            fields::READING: format!("a conductor thread raises the atomic flag « an image computes » at the start of each period and lowers it after imaging_us, the end of the computing part published as it raises it; the frame threads compute while it is up, beginning no slice that would end past that end, and sleep until the next image otherwise; the service threads spin all the time, each slice a task taken: economy in the utility class, idle in the background class, idle-while-imaging posing at each take the background class if an image computes and the utility class otherwise, only when its class must change (each switch timed, class_switch_cost_ns, and counted, {}; a failed one a failed pose)", fields::CLASS_SWITCHES_PER_SECOND),
         })),
-        "speed_probe": speed_probe,
-        "clock_step": clock_step,
+        fields::SPEED_PROBE: speed_probe,
+        fields::CLOCK_STEP: clock_step,
         // The asked duration of a slice: with the step, what turns a speed into steps of the clock.
-        "slice_us": to_u64(shape.slice.as_micros()),
+        fields::SLICE_US: to_u64(shape.slice.as_micros()),
         // The slice in steps of the clock: what one step weighs in a slice, the resolution of a speed.
-        "slice_in_clock_steps": clock_step["step_ns"].as_f64().map(|step| shape.slice.as_secs_f64() * 1e9 / step),
-        "calibrations": calibrations,
+        fields::SLICE_IN_CLOCK_STEPS: clock_step[fields::STEP_NS].as_f64().map(|step| shape.slice.as_secs_f64() * 1e9 / step),
+        fields::CALIBRATIONS: calibrations,
         "calibration": calibration,
-        "kernel_used": shape.kernel.name(),
+        fields::KERNEL_USED: shape.kernel.name(),
         "throughput_lanes": LANES,
-        "chain": { "multiplier": CHAIN_MULTIPLIER, "addend": CHAIN_ADDEND, "start": CHAIN_START },
-        "order_seed": seed,
-        "order": "the series of the modes in the order they ran (drawn from the seed), then the mixes in the order asked, each with its frame-alone run (beside) before or after it, the side drawn once per mix from a sequence of its own derived from the seed",
+        fields::CHAIN: { "multiplier": CHAIN_MULTIPLIER, "addend": CHAIN_ADDEND, fields::START: CHAIN_START },
+        fields::ORDER_SEED: seed,
+        fields::ORDER: "the series of the modes in the order they ran (drawn from the seed), then the mixes in the order asked, each with its frame-alone run (beside) before or after it, the side drawn once per mix from a sequence of its own derived from the seed",
         "mix_order": mix_order,
-        "method_operative": true,
-        "references": references.iter().map(|r| json!({
+        fields::METHOD_OPERATIVE: true,
+        fields::REFERENCES: references.iter().map(|r| json!({
             "performance_iterations_per_second": r.performance,
             "efficiency_iterations_per_second": r.efficiency,
             "source": r.source,
         })).collect::<Vec<_>>(),
         "classification_rule": "a slice is classed by the nearer of the two reference speeds (absolute difference); a slice longer than interrupt_factor times the asked duration is interrupted and not classed",
-        "process_class_of_main_thread": bench_runner::thread_class(),
-        "runs": runs,
+        fields::PROCESS_CLASS_OF_MAIN_THREAD: bench_runner::thread_class(),
+        fields::RUNS: runs,
     }))
 }
 
 /// The two references with `shape`: their figures, then the median speed of each.
 fn calibrate_with(shape: Shape, pause: Duration) -> (Value, f64, f64) {
-    let fast = run_group(&[("reference", Class::Interactive, 1)], shape);
+    let fast = run_group(&[(fields::REFERENCE, Class::Interactive, 1)], shape);
     std::thread::sleep(pause);
-    let slow = run_group(&[("reference", Class::Background, 1)], shape);
+    let slow = run_group(&[(fields::REFERENCE, Class::Background, 1)], shape);
     let mut fast_rates = uninterrupted_rates(&fast, &shape);
     let mut slow_rates = uninterrupted_rates(&slow, &shape);
     // `summary` sorts the rates, which the medians read.
     let (fast_summary, slow_summary) = (summary(&mut fast_rates), summary(&mut slow_rates));
-    let (p, e) = (quantile(&fast_rates, 0.5), quantile(&slow_rates, 0.5));
+    let (p, e) = (quantile(&fast_rates, MEDIAN), quantile(&slow_rates, MEDIAN));
     let read = |group: &[ThreadRun]| {
         group
             .first()
             .map_or(json!([]), |t| json!([t.class_at_start, t.class_at_end]))
     };
     let figures = json!({
-        "pose_failures": platform::pose_failures(fast.iter().chain(&slow).map(|t| &t.posed)),
-        "performance_reference": {
-            "class_asked": "interactive",
+        fields::POSE_FAILURES: platform::pose_failures(fast.iter().chain(&slow).map(|t| &t.posed)),
+        fields::PERFORMANCE_REFERENCE: {
+            "class_asked": fields::INTERACTIVE,
             "class_read": read(&fast),
-            "iterations_per_second": fast_summary,
+            fields::ITERATIONS_PER_SECOND: fast_summary,
         },
-        "efficiency_reference": {
-            "class_asked": "background",
+        fields::EFFICIENCY_REFERENCE: {
+            "class_asked": fields::BACKGROUND,
             "class_read": read(&slow),
-            "iterations_per_second": slow_summary,
+            fields::ITERATIONS_PER_SECOND: slow_summary,
         },
     });
     (figures, p, e)
@@ -512,21 +512,21 @@ fn calibrate_with(shape: Shape, pause: Duration) -> (Value, f64, f64) {
 /// efficiency one. For a machine where a lone background thread does not stay on the
 /// efficiency cores.
 fn calibrate_saturated(shape: Shape, threads: usize) -> (Value, f64, f64) {
-    let group = run_group(&[("reference", Class::Interactive, threads)], shape);
+    let group = run_group(&[(fields::REFERENCE, Class::Interactive, threads)], shape);
     let mut rates = uninterrupted_rates(&group, &shape);
     rates.sort_by(f64::total_cmp);
     let cut = two_groups(&rates);
     let share = cut as f64 / rates.len().max(1) as f64;
     let (slower, faster) = rates.split_at_mut(cut);
     let (slow, fast) = (summary(slower), summary(faster));
-    let (p, e) = (quantile(faster, 0.5), quantile(slower, 0.5));
+    let (p, e) = (quantile(faster, MEDIAN), quantile(slower, MEDIAN));
     let figures = json!({
-        "threads": threads,
-        "pose_failures": platform::pose_failures(group.iter().map(|t| &t.posed)),
-        "classes_read_at_end": group.iter().map(|t| t.class_at_end).collect::<Vec<_>>(),
+        fields::THREADS: threads,
+        fields::POSE_FAILURES: platform::pose_failures(group.iter().map(|t| &t.posed)),
+        fields::CLASSES_READ_AT_END: group.iter().map(|t| t.class_at_end).collect::<Vec<_>>(),
         "slower_group_share_of_slices": share,
-        "performance_reference": { "iterations_per_second": fast },
-        "efficiency_reference": { "iterations_per_second": slow },
+        fields::PERFORMANCE_REFERENCE: { fields::ITERATIONS_PER_SECOND: fast },
+        fields::EFFICIENCY_REFERENCE: { fields::ITERATIONS_PER_SECOND: slow },
     });
     (figures, p, e)
 }
@@ -973,7 +973,7 @@ fn thread_figures(
     let mut rates: Vec<f64> = thread.slices.iter().map(|s| rate(*s)).collect();
     // `summary` sorts the rates, which the two quantiles read.
     let speeds = summary(&mut rates);
-    let (p10, p50) = (quantile(&rates, 0.10), quantile(&rates, 0.50));
+    let (p10, p50) = (quantile(&rates, P10), quantile(&rates, MEDIAN));
     let interrupted_slices = thread
         .slices
         .iter()
@@ -986,10 +986,10 @@ fn thread_figures(
             let (performance, share) = performance_share(&kinds);
             let migrations = kinds.windows(2).filter(|w| w[0] != w[1]).count();
             json!({
-                "references": r.source,
+                fields::REFERENCES: r.source,
                 "classed_slices": kinds.len(),
                 "performance_slices": performance,
-                "performance_share": share,
+                fields::PERFORMANCE_SHARE: share,
                 "apparent_migrations": migrations,
             })
         })
@@ -997,14 +997,14 @@ fn thread_figures(
     let figures = json!({
         "role": thread.role,
         "class_asked": thread.class.name(),
-        "posed": thread.posed,
+        fields::POSED: thread.posed,
         "class_read_at_start": thread.class_at_start,
         "class_read_at_end": thread.class_at_end,
         "slices": thread.slices.len(),
         "interrupted_slices": interrupted_slices,
         "slices_per_second": thread.slices.len() as f64 / shape.measure.as_secs_f64(),
-        "iterations_per_second": speeds,
-        "classification": classed,
+        fields::ITERATIONS_PER_SECOND: speeds,
+        fields::CLASSIFICATION: classed,
     });
     (figures, p10, p50)
 }
@@ -1053,17 +1053,17 @@ fn describe(
             .fold(f64::INFINITY, f64::min);
         // `summary` sorts the pooled speeds, which the median reads.
         let pooled_summary = summary(&mut pooled);
-        let pooled_median = (!pooled.is_empty()).then(|| quantile(&pooled, 0.5));
+        let pooled_median = (!pooled.is_empty()).then(|| quantile(&pooled, MEDIAN));
         let shares: Vec<Value> = references
             .iter()
             .map(|r| {
                 let kinds = classify(members.iter().flat_map(|t| t.slices.iter()), r, shape);
                 let (_, share) = performance_share(&kinds);
                 json!({
-                    "references": r.source,
+                    fields::REFERENCES: r.source,
                     "classed_slices": kinds.len(),
-                    "performance_share": share,
-                    "pooled_median_is_performance": pooled_median.map(|m| r.is_performance(m)),
+                    fields::PERFORMANCE_SHARE: share,
+                    fields::POOLED_MEDIAN_IS_PERFORMANCE: pooled_median.map(|m| r.is_performance(m)),
                 })
             })
             .collect();
@@ -1080,30 +1080,30 @@ fn describe(
         roles.insert(
             role.to_owned(),
             json!({
-                "threads": members.len(),
-                "pooled_iterations_per_second": pooled_summary,
-                "thread_p10_iterations_per_second": summary(&mut thread_p10),
-                "thread_p50_iterations_per_second": summary(&mut thread_p50),
-                "thread_iterations_per_second_of_the_measure": summary(&mut progress),
-                "least_slices_per_second": least_progress,
+                fields::THREADS: members.len(),
+                fields::POOLED_ITERATIONS_PER_SECOND: pooled_summary,
+                fields::THREAD_P10_ITERATIONS_PER_SECOND: summary(&mut thread_p10),
+                fields::THREAD_P50_ITERATIONS_PER_SECOND: summary(&mut thread_p50),
+                fields::THREAD_ITERATIONS_PER_SECOND: summary(&mut progress),
+                fields::LEAST_SLICES_PER_SECOND: least_progress,
                 "class_switches": class_switches,
-                "class_switches_per_second": class_switches as f64 / measure_s,
-                "class_switch_cost_ns": summary(
+                fields::CLASS_SWITCHES_PER_SECOND: class_switches as f64 / measure_s,
+                fields::CLASS_SWITCH_COST_NS: summary(
                     &mut members.iter().flat_map(|t| t.switch_costs_ns.iter().copied()).collect::<Vec<_>>()
                 ),
-                "pose_failures": pose_failures(members.iter().copied()),
-                "classes_read_at_start": classes_at_start,
-                "classes_read_at_end": classes_at_end,
-                "classification": shares,
+                fields::POSE_FAILURES: pose_failures(members.iter().copied()),
+                fields::CLASSES_READ_AT_START: classes_at_start,
+                fields::CLASSES_READ_AT_END: classes_at_end,
+                fields::CLASSIFICATION: shares,
             }),
         );
     }
     let per_thread: Vec<Value> = figures.into_iter().map(|f| f.0).collect();
     json!({
-        "mode": mode,
-        "threads": n,
-        "pose_failures": pose_failures(group.iter()),
-        "roles": roles,
+        fields::MODE: mode,
+        fields::THREADS: n,
+        fields::POSE_FAILURES: pose_failures(group.iter()),
+        fields::ROLES: roles,
         "per_thread": per_thread,
     })
 }

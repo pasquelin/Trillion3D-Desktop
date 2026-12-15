@@ -6,7 +6,7 @@
 //!
 //! Nothing is allocated: the path is read in place, each piece handed over as soon as it is read.
 
-use crate::numbers::{BACKWARD_F32, HALVES_F32, TWICE_F32};
+use crate::numbers::{BACKWARD_F32, HALF, TWICE_F32};
 
 /// Fixed (math): the coordinates of a point of the plane, x and y.
 const PLANE: usize = 2;
@@ -164,10 +164,7 @@ impl<F: FnMut(Piece)> Pen<F> {
         }
         let (sin, cos) = turn.to_radians().sin_cos();
         // The middle of the chord, in the axes of the ellipse.
-        let half = [
-            (from[0] - to[0]) / HALVES_F32,
-            (from[1] - to[1]) / HALVES_F32,
-        ];
+        let half = [(from[0] - to[0]) * HALF, (from[1] - to[1]) * HALF];
         let x = cos * half[0] + sin * half[1];
         let y = -sin * half[0] + cos * half[1];
         // Radii too small to join the ends grow until they just do.
@@ -183,8 +180,8 @@ impl<F: FnMut(Piece)> Pen<F> {
         let share = side * ((rx2 * ry2 - spread) / spread).max(0.0).sqrt();
         let (cx, cy) = (share * rx * y / ry, -share * ry * x / rx);
         let center = [
-            cos * cx - sin * cy + (from[0] + to[0]) / HALVES_F32,
-            sin * cx + cos * cy + (from[1] + to[1]) / HALVES_F32,
+            cos * cx - sin * cy + (from[0] + to[0]) * HALF,
+            sin * cx + cos * cy + (from[1] + to[1]) * HALF,
         ];
         let first = [(x - cx) / rx, (y - cy) / ry];
         let last = [(-x - cx) / rx, (-y - cy) / ry];

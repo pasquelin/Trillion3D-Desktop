@@ -2,7 +2,7 @@
 //! every allocation of the process. One test only, so that no other test allocates while
 //! its window is open.
 
-use std::error::Error;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::{
@@ -14,7 +14,7 @@ use t3dd_base::NanoDuration;
 t3dd_alloc::install_counting_allocator!();
 
 #[test]
-fn a_warm_frame_allocates_nothing_and_moves_no_counter() -> Result<(), Box<dyn Error>> {
+fn a_warm_frame_allocates_nothing_and_moves_no_counter() -> Outcome {
     let account = declare_account("test.counting.frame")?;
     let policy = ArenaPolicy {
         retention: ArenaRetention::Keep,

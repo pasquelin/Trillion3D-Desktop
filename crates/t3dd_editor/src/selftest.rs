@@ -1,4 +1,4 @@
-//! The self-test (`--self-test`): the preview changes its own window, through the window
+//! The self-test (`--self-test`): the editor changes its own window, through the window
 //! library, as a person would by hand, and checks what it shows. Several rounds of sizes (smaller,
 //! larger, odd in points, very small, back to the start), then minimized and restored, hidden and
 //! shown. Then, through the very functions the events of the mouse and of the keys call, with
@@ -17,7 +17,7 @@
 //! Cmd+Q. Every action goes through the engine's registry of commands: the log says
 //! each command and its answer, and the step checks it.
 //!
-//! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
+//! It fails, and the editor ends with a code other than 0, when: an image is composed or presented
 //! at another size than the window's; a size asked is not reached in time, or the surface stays
 //! behind the images composed more than a few images; the surface gives no image more than a few
 //! times in a row; an image is presented while the window is hidden; the loop
@@ -25,18 +25,22 @@
 //! a zone spills over the image or two overlap, at any size; a click does not do what its button
 //! says, or does something when released off it; or the bridge refuses anything.
 //!
-//! It checks the images the preview composes, not what the screen shows: while another window
+//! It checks the images the editor composes, not what the screen shows: while another window
 //! covers this one, the system asks it no drawing and gives it no image to present, so the loop
 //! composes each image itself and does not present it; the test checks it all the same. Only a
 //! window minimized or hidden composes nothing.
 //!
-//! This module decides, from values; the loop of events applies its orders and reports to it.
+//! This module decides, from values; the loop of events applies its orders and reports to it
+//! (`app/self_test_loop.rs`). Both live only in a build that turns on the feature `self-test`
+//! (`cargo run --release -p t3dd_editor --features self-test -- --self-test`): the editor shipped
+//! holds none of the self-test, neither its script, nor its orders, nor what it reads.
 
 use std::time::{Duration, Instant};
 
 use winit::dpi::{LogicalSize, PhysicalSize, Size};
 use winit::keyboard::{KeyCode, ModifiersState};
 
+use crate::app::OpenGesture;
 use crate::command::Action;
 use crate::config::CaptureSeen;
 use crate::editor_windows::Part;
@@ -47,8 +51,9 @@ use crate::panels::{
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
 };
 use crate::picker::PickerSeen;
-use crate::sample_data::{LANGUAGE_SETTING, PageId};
+use crate::sample_data::PageId;
 use crate::session::{PanelId, WindowKind};
+use crate::settings::{EditorSettings, NavigationSettings};
 use crate::shell::Row;
 use crate::surfaces::Owner;
 use crate::ui::{Edge, Hit, Look};
@@ -130,9 +135,6 @@ const BACKSPACE_KEYS: (Key, Mods) = (Key::Backspace, Mods::NONE);
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
 
-/// The setting of the key of the boost of a flight.
-const BOOST_KEY_SETTING: &str = "editor.navigation.boost_key";
-
 /// Fixed (format): its choice Option, by its rank among the choices, as the window writes it
 /// (Shift first, then Option).
 const BOOST_KEY_OPTION: &str = "1";
@@ -187,8 +189,6 @@ pub(crate) enum Gesture {
     Wheel(f32),
     /// Clicks the row of this rank among those the tree shows: its entity is to be chosen.
     ChooseRow(usize),
-    /// Clicks in the view where the box nearest the eye is seen: it is to be chosen.
-    ChooseNearest,
     /// Presses on the axis x of the entity chosen, drags along it, releases.
     DragAxis,
     /// Clicks the field of the position on this axis, types these words, presses Enter.
@@ -240,29 +240,13 @@ pub(crate) enum Gesture {
     PressInSurface(usize),
     /// Releases the press over the line of this rank of the list open in its surface.
     ReleaseInSurface(usize),
-    /// Clicks the swatch of the field of the colour of the entity chosen: its picker opens.
-    Swatch,
-    /// Clicks the middle of this piece of the main window, as the mouse would.
-    ClickPiece(Hit),
     /// Clicks the row of the panel of the history just above the one the scene stands on.
     HistoryBack,
     /// Presses the « + » of the line of the collections of the file browser.
     NewCollection,
-    /// Presses the order of the bar of a collection of this place: its menu opens.
-    BarMenu(u8),
-    /// Clicks the list of the categories at the end of the bar of the panel of things to place.
-    Categories,
-    /// Clicks the item of this place of this bar of tools over the view.
-    ClickTool(Bar, usize),
     /// The application passes to the background (another comes in front), as the system says
     /// it: no window of the editor has the focus.
     Leave,
-    /// Presses along the band of the tabs of the documents, from its start, until a press closes
-    /// the tab under it (its button of closing).
-    CloseTab,
-    /// Clicks the family of the recent documents, first in the column of the library of the
-    /// welcome, then presses twice the tile of the recent document of this place: it opens.
-    OpenRecent(usize),
     /// Presses the capture of this place of the shortcut of this action in the window of
     /// settings, then this combination, if one is given.
     Shortcut(Action, usize, Option<(Key, Mods)>),
@@ -278,6 +262,8 @@ pub(crate) enum Gesture {
     ClosePickerBySystem,
     /// Drags the handle of this edge between the zones by this many pixels across and down.
     DragEdge(Edge, f64, f64),
+    /// Plays this gesture `--open` plays too (the same gesture, written once).
+    Open(OpenGesture),
 }
 
 /// A gesture of the camera a drag in the view plays (`navigation.rs`, profile `studio`).
@@ -339,6 +325,8 @@ pub(crate) enum Target {
 /// What the loop of events saw as it presented an image.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Seen {
+    /// What the essay of the calls log reads at this image ([`kept_without_command`]).
+    pub(crate) kept: KeptSeen,
     pub(crate) composed: PhysicalSize<u32>,
     /// The size the layer of the surface took, behind the one composed while it is lent for it.
     pub(crate) surface: PhysicalSize<u32>,
@@ -388,6 +376,9 @@ pub(crate) struct Seen {
     /// The language of the window, and the one it opened in.
     pub(crate) language: Language,
     pub(crate) opening_language: Language,
+    /// Whether the key of the boost the session holds is Option (`editor.navigation.boost_key`, as
+    /// the host of the engine gave it back).
+    pub(crate) boost_option: bool,
     /// The words of the first line of each form of the panels, by its place (empty when that
     /// line holds no words).
     pub(crate) typed: Vec<String>,
@@ -474,6 +465,9 @@ enum Expect {
     Folder(usize),
     /// Images in this language; in the language of the opening.
     Language(Language),
+    /// The key of the boost the session holds is Option, or is not: a setting of the engine
+    /// written by the host and given back to the editor.
+    Boost(bool),
     OpeningLanguage,
     /// Images of the view, the world still, all the same: the view is noted.
     ViewNoted,
@@ -526,8 +520,31 @@ enum Expect {
     PickerClosed(usize),
     /// Images after the window was given this shape of the pointer.
     Pointer(t3dd_controls::widgets::Cursor),
-    /// The preview asked to quit.
+    /// The editor asked to quit.
     Quit,
+}
+
+/// What the essay of the calls log reads at an image (docs/design/editeur.md, amendment 16,
+/// point 2): whether what the editor keeps, or the edits of the world, changed since the image
+/// before; how many calls the boundaries applied meanwhile, which the calls log of the session
+/// holds; whether a gesture given up at the start of the making of a world was put back; and
+/// whether a world asked by a command came from its thread (the end of that command: its
+/// entities carried over, the entity chosen following its new handle).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct KeptSeen {
+    pub(crate) moved: bool,
+    pub(crate) calls: u32,
+    pub(crate) given_back: bool,
+    pub(crate) world_made: bool,
+}
+
+/// What is wrong at an image the essay reads, if anything: what the editor keeps (or the world)
+/// changed with no call applied since the image before. **The one exception**: a gesture given
+/// up at the start of the making of a world, put back on the world without a command (amendment
+/// 1, point 1 (a); lifted at the step 6).
+pub(crate) fn kept_without_command(seen: KeptSeen) -> Option<&'static str> {
+    (seen.moved && seen.calls == 0 && !seen.given_back && !seen.world_made)
+        .then_some("what the editor keeps changed with no command in the calls log")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -633,7 +650,7 @@ impl SelfTest {
             // A button of a rail: pointed at, held, released; its panel opens, then closes.
             step(pointed, Expect::Look(log_open, Look::Hovered)),
             // What its tooltip says is ready for the system (the tooltips are the system's here:
-            // the preview draws none).
+            // the editor draws none).
             step(pointed, Expect::Tip(true)),
             step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
             step(Gesture::Release, Expect::Panel(PanelId::Log, true)),
@@ -722,7 +739,7 @@ impl SelfTest {
             step(key(KeyCode::Delete), Expect::Entities(entities)),
             // Chosen by the tree, by the view; nothing chosen by Escape.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
-            step(Gesture::ChooseNearest, Expect::Chosen),
+            step(Gesture::Open(OpenGesture::ChooseNearest), Expect::Chosen),
             // The camera, by the gestures of the profile `studio`: S out of a flight moves
             // nothing (the tool of a size is not in the engine); the left button walks, Option and
             // the left button orbit, the middle slides, Option and the right bring closer, the
@@ -755,15 +772,15 @@ impl SelfTest {
             // Option the key of the boost: a press of the left button during a flight starts no
             // orbit (which would take the flight and end it at its release): the flight goes on.
             step(
-                Gesture::Setting(BOOST_KEY_SETTING, Some(BOOST_KEY_OPTION)),
-                Expect::Played("preview.setting.set"),
+                Gesture::Setting(NavigationSettings::BOOST_KEY_NAME, Some(BOOST_KEY_OPTION)),
+                Expect::Boost(true),
             ),
             step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
             step(Gesture::PressInFlight, Expect::ViewChanged),
             step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
             step(
-                Gesture::Setting(BOOST_KEY_SETTING, None),
-                Expect::Played("preview.setting.clear"),
+                Gesture::Setting(NavigationSettings::BOOST_KEY_NAME, None),
+                Expect::Boost(false),
             ),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
             // The pointer off the view, as when the view was noted: a handle of the box chosen
@@ -773,11 +790,11 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewBack),
             // The tools; the box moved along an axis and coloured, each undone.
             step(
-                Gesture::ClickTool(Bar::Column, view_tools::CHOOSE),
+                Gesture::Open(OpenGesture::ClickTool(Bar::Column, view_tools::CHOOSE)),
                 Expect::Tool(false),
             ),
             step(
-                Gesture::ClickTool(Bar::Column, view_tools::MOVE),
+                Gesture::Open(OpenGesture::ClickTool(Bar::Column, view_tools::MOVE)),
                 Expect::Tool(true),
             ),
             // The bars over the view changed with the tool: the view noted again.
@@ -787,22 +804,22 @@ impl SelfTest {
             // The bars of tools: a list of the bar opens in a window of its own, a line chosen in
             // it is kept, Escape closes it; the modes of the tool that adds: the box added, undone.
             step(
-                Gesture::ClickTool(Bar::Row, view_tools::SPEED),
+                Gesture::Open(OpenGesture::ClickTool(Bar::Row, view_tools::SPEED)),
                 Expect::Surface(Some(Owner::Tools(Bar::Row))),
             ),
             step(Gesture::ChooseInSurface(0), Expect::Speed(0)),
             step(
-                Gesture::ClickTool(Bar::Row, view_tools::SPEED),
+                Gesture::Open(OpenGesture::ClickTool(Bar::Row, view_tools::SPEED)),
                 Expect::Surface(Some(Owner::Tools(Bar::Row))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
-                Gesture::ClickTool(Bar::Column, view_tools::ADD_SHAPE),
+                Gesture::Open(OpenGesture::ClickTool(Bar::Column, view_tools::ADD_SHAPE)),
                 Expect::Surface(Some(Owner::Tools(Bar::Column))),
             ),
             step(Gesture::ChooseInSurface(0), Expect::Entities(entities + 1)),
             step(command(KeyCode::KeyZ), Expect::Entities(entities)),
-            step(Gesture::ChooseNearest, Expect::Chosen),
+            step(Gesture::Open(OpenGesture::ChooseNearest), Expect::Chosen),
             // The colour typed in its field: the tree closed, for the properties to show it.
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
@@ -818,7 +835,7 @@ impl SelfTest {
             // the editor leaves open; the box follows the colour as it is dragged; validated, the
             // colour is one step of undo, which Undo of the menu Edit takes back.
             step(
-                Gesture::Swatch,
+                Gesture::Open(OpenGesture::Swatch),
                 Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
@@ -851,7 +868,7 @@ impl SelfTest {
             ),
             // Opened again, Escape gives it up: the colour before, no step.
             step(
-                Gesture::Swatch,
+                Gesture::Open(OpenGesture::Swatch),
                 Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
@@ -859,7 +876,7 @@ impl SelfTest {
             step(Gesture::Point(Target::Away), Expect::ViewBack),
             // The button of the system of its window keeps the colour, as validating does.
             step(
-                Gesture::Swatch,
+                Gesture::Open(OpenGesture::Swatch),
                 Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
@@ -867,7 +884,7 @@ impl SelfTest {
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             // What it sets goes away (nothing chosen): it closes, the colour kept in one step.
             step(
-                Gesture::Swatch,
+                Gesture::Open(OpenGesture::Swatch),
                 Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
@@ -875,14 +892,14 @@ impl SelfTest {
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
                 Expect::PickerClosed(1),
             ),
-            step(Gesture::ChooseNearest, Expect::Chosen),
+            step(Gesture::Open(OpenGesture::ChooseNearest), Expect::Chosen),
             // The pointer off the view, as when it was noted: the handle under it would be lit.
             step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             // One picker at a time: the one of the accent of the settings opened closes the one
             // of the box, its colour kept; given up, the settings close with nothing waiting.
             step(
-                Gesture::Swatch,
+                Gesture::Open(OpenGesture::Swatch),
                 Expect::Picker(Some(PickerSeen::Properties(0))),
             ),
             step(Gesture::DragPicker, Expect::ViewChanged),
@@ -911,7 +928,7 @@ impl SelfTest {
             // The name of the entity typed in the properties, by its command; undone.
             step(
                 Gesture::EntityName("Lampe"),
-                Expect::Played("preview.entity_name.set"),
+                Expect::Played("editor.entity_name.set"),
             ),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             // The line of the position: moved, its reset puts it back to the origin in one step
@@ -920,7 +937,7 @@ impl SelfTest {
             step(Gesture::Field(0, "2"), Expect::ViewChanged),
             step(
                 Gesture::PositionLine(LinePart::Reset),
-                Expect::Played("preview.entity.move"),
+                Expect::Played("editor.entity.move"),
             ),
             step(command(KeyCode::KeyZ), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
@@ -942,7 +959,7 @@ impl SelfTest {
             // Enter validated the search and left it (as a field of the main window ends its
             // edit): a click on it takes the keys again.
             step(
-                Gesture::ClickPiece(Hit::Bar(BAR_SCENE)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Bar(BAR_SCENE))),
                 Expect::Focus(Hit::Bar(BAR_SCENE)),
             ),
             step(command(KeyCode::KeyA), Expect::Rows(LIGHT_ROWS)),
@@ -951,7 +968,7 @@ impl SelfTest {
             // Tab passes to the next field typed in of the same panel: from the search of the
             // properties, to the name of the entity chosen, then to its position.
             step(
-                Gesture::ClickPiece(Hit::Search(properties_search)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Search(properties_search))),
                 Expect::Focus(Hit::Search(properties_search)),
             ),
             step(key(KeyCode::Tab), Expect::Focus(Hit::EntityName)),
@@ -1001,7 +1018,7 @@ impl SelfTest {
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(
                 Gesture::Click(Action::Settings(true)),
-                Expect::Played("preview.settings.open"),
+                Expect::Played("editor.settings.open"),
             ),
             step(Gesture::CloseSettingsBySystem, Expect::Settings(false)),
             // A value waiting for Apply: closing asks first, by an alert of the system; Enter
@@ -1202,25 +1219,19 @@ impl SelfTest {
             // The language applied changes the window, and « System » gives the first back: the
             // setting written by its own name and its code, as OK in the window sends it.
             step(
-                Gesture::Setting(LANGUAGE_SETTING, Some(Language::English.code())),
+                Gesture::Setting(
+                    EditorSettings::LANGUAGE_NAME,
+                    Some(Language::English.code()),
+                ),
                 Expect::Language(Language::English),
             ),
             step(
-                Gesture::Setting(LANGUAGE_SETTING, Some(Language::German.code())),
+                Gesture::Setting(EditorSettings::LANGUAGE_NAME, Some(Language::German.code())),
                 Expect::Language(Language::German),
             ),
             step(
-                Gesture::Setting(LANGUAGE_SETTING, None),
+                Gesture::Setting(EditorSettings::LANGUAGE_NAME, None),
                 Expect::OpeningLanguage,
-            ),
-            // Where the values of the window go, written by its command.
-            step(
-                Gesture::Setting("settings.scope", Some("1")),
-                Expect::Played("preview.setting.set"),
-            ),
-            step(
-                Gesture::Setting("settings.scope", None),
-                Expect::Played("preview.setting.clear"),
             ),
             // The panels that take a zone in turn: each opened by its rail closes the one before;
             // the panels of the opening given back.
@@ -1231,18 +1242,18 @@ impl SelfTest {
             // A list of a panel opens in a window of its own; a line chosen in it is written by
             // the command of the settings.
             step(
-                Gesture::ClickPiece(Hit::List(1)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(1))),
                 Expect::Surface(Some(Owner::List(1))),
             ),
             step(
                 Gesture::ChooseInSurface(THIRD),
-                Expect::Played("preview.setting.set"),
+                Expect::Played("editor.sample.set"),
             ),
             // The list gives the keys back at Escape; then nothing chosen.
             step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
                 key(KeyCode::Escape),
-                Expect::Played("preview.selection.clear"),
+                Expect::Played("editor.selection.clear"),
             ),
             // The quality took the place of the properties: they are given back.
             step(
@@ -1255,7 +1266,7 @@ impl SelfTest {
                 Expect::Panel(PanelId::GameSetup, true),
             ),
             step(
-                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GAME_VIEW))),
                 Expect::Surface(None),
             ),
             step(
@@ -1268,7 +1279,7 @@ impl SelfTest {
             ),
             // The family of the generation: its list opens, a line chosen in it is kept.
             step(
-                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_FAMILY))),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
             ),
             step(Gesture::ChooseInSurface(1), Expect::List(GEN_FAMILY, 1)),
@@ -1278,7 +1289,7 @@ impl SelfTest {
             // A list open is closed by a press away in the view, and when the application passes
             // to the background.
             step(
-                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_FAMILY))),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
             ),
             step(
@@ -1288,14 +1299,14 @@ impl SelfTest {
             step(Gesture::Press, Expect::Surface(None)),
             step(Gesture::Release, Expect::Surface(None)),
             step(
-                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_FAMILY))),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
             ),
             step(Gesture::Leave, Expect::Surface(None)),
             // The order of the tree, in the menu of the bar of the tree: one chosen is kept;
             // Escape closes the menu.
             step(
-                Gesture::BarMenu(BAR_SCENE),
+                Gesture::Open(OpenGesture::BarMenu(BAR_SCENE)),
                 Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
             ),
             step(
@@ -1303,7 +1314,7 @@ impl SelfTest {
                 Expect::List(SCENE_ORDER, THIRD),
             ),
             step(
-                Gesture::BarMenu(BAR_SCENE),
+                Gesture::Open(OpenGesture::BarMenu(BAR_SCENE)),
                 Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
@@ -1314,14 +1325,14 @@ impl SelfTest {
             ),
             // The list of the models opens, with its search, in a window of its own.
             step(
-                Gesture::ClickPiece(Hit::Model),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Model)),
                 Expect::Surface(Some(Owner::Model)),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
             // A model is taken at the release of the press on its line, as in any list: pressed,
             // the list stays open on the model before.
             step(
-                Gesture::ClickPiece(Hit::Model),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Model)),
                 Expect::Surface(Some(Owner::Model)),
             ),
             step(Gesture::PressInSurface(THIRD), Expect::Model(0, true)),
@@ -1332,12 +1343,12 @@ impl SelfTest {
             // The family of the generation, then what it makes: another family, its first
             // operation.
             step(
-                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_FAMILY))),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
             ),
             step(Gesture::ChooseInSurface(1), Expect::List(GEN_FAMILY, 1)),
             step(
-                Gesture::ClickPiece(Hit::List(GEN_OPERATION)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_OPERATION))),
                 Expect::Surface(Some(Owner::List(GEN_OPERATION))),
             ),
             step(
@@ -1345,12 +1356,12 @@ impl SelfTest {
                 Expect::List(GEN_OPERATION, THIRD),
             ),
             step(
-                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_FAMILY))),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
             ),
             step(Gesture::ChooseInSurface(0), Expect::List(GEN_OPERATION, 0)),
             step(
-                Gesture::ClickPiece(Hit::List(GEN_OPERATION)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_OPERATION))),
                 Expect::Surface(Some(Owner::List(GEN_OPERATION))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
@@ -1377,9 +1388,9 @@ impl SelfTest {
             // and a press on a handle takes it.
             step(
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
-                Expect::Played("preview.selection.clear"),
+                Expect::Played("editor.selection.clear"),
             ),
-            step(Gesture::ChooseNearest, Expect::Chosen),
+            step(Gesture::Open(OpenGesture::ChooseNearest), Expect::Chosen),
             step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(
@@ -1390,17 +1401,17 @@ impl SelfTest {
             // Forgetting the history asks first, in an alert of the system: refused, nothing is
             // forgotten; agreed, the history is cleared.
             step(
-                Gesture::ClickPiece(Hit::Act(Action::ClearHistory)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Act(Action::ClearHistory))),
                 Expect::Dialog(true),
             ),
             step(Gesture::DialogButton(1), Expect::Dialog(false)),
             step(
-                Gesture::ClickPiece(Hit::Act(Action::ClearHistory)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Act(Action::ClearHistory))),
                 Expect::Dialog(true),
             ),
             step(
                 Gesture::DialogButton(0),
-                Expect::Played("preview.history.clear"),
+                Expect::Played("editor.history.clear"),
             ),
             step(
                 Gesture::Click(Action::Panel(PanelId::History, false)),
@@ -1413,7 +1424,7 @@ impl SelfTest {
             // The chooser of the project: its menu, a new project asked by it (the window of a
             // new document), closed by its button of the system; the menu closed by Escape.
             step(
-                Gesture::ClickPiece(Hit::Project),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Project)),
                 Expect::Surface(Some(Owner::Project)),
             ),
             // A line of the menu of the project by its place among its lines and rules: the
@@ -1429,7 +1440,7 @@ impl SelfTest {
             // « Ouvrir un projet » is greyed (the engine opens no other project yet): a click on
             // it opens no box and leaves the menu open, which Escape closes.
             step(
-                Gesture::ClickPiece(Hit::Project),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Project)),
                 Expect::Surface(Some(Owner::Project)),
             ),
             step(Gesture::ChooseInSurface(SIXTH), Expect::Picking(false)),
@@ -1438,46 +1449,58 @@ impl SelfTest {
             // shows while nothing is chosen: the box of the history let go.
             step(
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
-                Expect::Played("preview.selection.clear"),
+                Expect::Played("editor.selection.clear"),
             ),
-            // The line of the sky is greyed whole: the preview cannot apply it yet. Pointed at, its
+            // The line of the sky is greyed whole: the editor cannot apply it yet. Pointed at, its
             // bubble shows once the pointer has rested its delay, and says why first; a click on
             // it opens nothing.
             step(
                 Gesture::Point(Target::Over(Hit::Asset(0))),
                 Expect::BubbleWhy,
             ),
-            step(Gesture::ClickPiece(Hit::Asset(0)), Expect::Surface(None)),
+            step(
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Asset(0))),
+                Expect::Surface(None),
+            ),
             // The « + » of the collections makes one.
             step(Gesture::NewCollection, Expect::Collections(1)),
             // The order of the file browser, in its menu: from Z, then from A again.
             step(
-                Gesture::BarMenu(BAR_FILES),
+                Gesture::Open(OpenGesture::BarMenu(BAR_FILES)),
                 Expect::Surface(Some(Owner::Bar(BAR_FILES))),
             ),
             step(
                 Gesture::ChooseInSurface(1),
-                Expect::Played("preview.sort.set"),
+                Expect::Played("editor.sort.set"),
             ),
             step(
-                Gesture::BarMenu(BAR_FILES),
+                Gesture::Open(OpenGesture::BarMenu(BAR_FILES)),
                 Expect::Surface(Some(Owner::Bar(BAR_FILES))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
             // The list of the categories of the panel of things to place: one chosen, then all.
-            step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
+            step(
+                Gesture::Open(OpenGesture::Categories),
+                Expect::Surface(Some(Owner::Shelves)),
+            ),
             step(Gesture::ChooseInSurface(THIRD), Expect::Category(Some(1))),
-            step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
+            step(
+                Gesture::Open(OpenGesture::Categories),
+                Expect::Surface(Some(Owner::Shelves)),
+            ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
-            step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
+            step(
+                Gesture::Open(OpenGesture::Categories),
+                Expect::Surface(Some(Owner::Shelves)),
+            ),
             step(Gesture::ChooseInSurface(0), Expect::Category(None)),
             // The panel of things to place: searched, its line found taken with Enter places it;
             // undone.
             step(
                 Gesture::Place("Cube"),
-                Expect::Played("preview.entity.create"),
+                Expect::Played("editor.entity.create"),
             ),
-            step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
+            step(command(KeyCode::KeyZ), Expect::Played("editor.edit.undo")),
             // A list open closes at a press on its own field, and does not open again; a press
             // elsewhere closes it and acts there (the drawer of the file browser). The list of
             // the family of the generation, its panel shown for it, then the things to place again.
@@ -1488,19 +1511,19 @@ impl SelfTest {
                 Expect::Panel(PanelId::Generation, true),
             ),
             step(
-                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_FAMILY))),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
             ),
             step(
-                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_FAMILY))),
                 Expect::Surface(None),
             ),
             step(
-                Gesture::ClickPiece(Hit::Project),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Project)),
                 Expect::Surface(Some(Owner::Project)),
             ),
             step(
-                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::List(GEN_FAMILY))),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
             ),
             step(
@@ -1520,16 +1543,20 @@ impl SelfTest {
             // over the bar, in a window of its own; Escape closes it; a press on the face again
             // too.
             step(
-                Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_JOBS)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Status(crate::ui::STATUS_JOBS))),
                 Expect::Surface(Some(Owner::Status(crate::ui::STATUS_JOBS))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
-                Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_ACTIVITY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Status(
+                    crate::ui::STATUS_ACTIVITY,
+                ))),
                 Expect::Surface(Some(Owner::Status(crate::ui::STATUS_ACTIVITY))),
             ),
             step(
-                Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_ACTIVITY)),
+                Gesture::Open(OpenGesture::ClickPiece(Hit::Status(
+                    crate::ui::STATUS_ACTIVITY,
+                ))),
                 Expect::Surface(None),
             ),
             // The handles between the zones: the right column and the low band dragged wider.
@@ -1544,10 +1571,22 @@ impl SelfTest {
             // The documents: the tab of the scene closed shows the welcome; a recent material
             // opened from the family of the recent documents of its library shows its editor,
             // closed shows the welcome again, whose scene opened the same way shows the view.
-            step(Gesture::CloseTab, Expect::Document(None, 0)),
-            step(Gesture::OpenRecent(1), Expect::Document(Some(1), 1)),
-            step(Gesture::CloseTab, Expect::Document(None, 0)),
-            step(Gesture::OpenRecent(0), Expect::Document(Some(0), 1)),
+            step(
+                Gesture::Open(OpenGesture::CloseTab),
+                Expect::Document(None, 0),
+            ),
+            step(
+                Gesture::Open(OpenGesture::OpenRecent(1)),
+                Expect::Document(Some(1), 1),
+            ),
+            step(
+                Gesture::Open(OpenGesture::CloseTab),
+                Expect::Document(None, 0),
+            ),
+            step(
+                Gesture::Open(OpenGesture::OpenRecent(0)),
+                Expect::Document(Some(0), 1),
+            ),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {
@@ -1596,7 +1635,7 @@ impl SelfTest {
         }
     }
 
-    /// The preview is closing: the step that waits for it is done; any other fails.
+    /// The editor is closing: the step that waits for it is done; any other fails.
     pub(crate) fn done(&self) -> bool {
         self.step >= self.steps.len()
             || matches!(
@@ -1692,7 +1731,7 @@ impl SelfTest {
             Expect::Quit | Expect::Shown if !self.turned(showing, elapsed) => {
                 Next::WaitUntil(self.since + SETTLE_TIMEOUT)
             }
-            Expect::Quit => Next::Failed("Cmd+Q did not close the preview".to_owned()),
+            Expect::Quit => Next::Failed("Cmd+Q did not close the editor".to_owned()),
             Expect::Shown if self.held == 0 => {
                 Next::Failed("the images did not come back once the window showed".to_owned())
             }
@@ -1723,6 +1762,11 @@ impl SelfTest {
     /// An image composed (presented, or not presented because the window is covered), and what
     /// the loop of events saw as it was made.
     pub(crate) fn composed(&mut self, seen: &Seen) {
+        // Every gesture of the script is a command: what is kept changes in the calls log alone.
+        if let Some(why) = kept_without_command(seen.kept) {
+            self.fail(format!("{why}, at the step {:?}", self.progress()));
+            return;
+        }
         let (composed, surface, window) = (seen.composed, seen.surface, seen.window);
         if composed != window {
             self.fail(format!(
@@ -1787,7 +1831,7 @@ impl SelfTest {
                 }
                 seen.paused == paused
             }
-            Expect::Panel(panel, shown) => seen.panels[panel.index()] == shown,
+            Expect::Panel(panel, shown) => seen.panels[panel.rank()] == shown,
             Expect::Tool(moving) => seen.tool_moves == moving,
             Expect::Chosen => self.to_choose.is_some() && seen.chosen == self.to_choose,
             Expect::Calm => {
@@ -1806,7 +1850,7 @@ impl SelfTest {
             Expect::Rows(rows) => seen.rows == rows,
             Expect::Settings(open) => seen.settings == open,
             Expect::Dialog(open) => seen.dialog == open,
-            Expect::Window(kind, open) => seen.windows[kind.index()] == open,
+            Expect::Window(kind, open) => seen.windows[kind.rank()] == open,
             Expect::Module(place, on) => seen.modules.get(place) == Some(&on),
             Expect::Kind(kind) => seen.kind == Some(kind),
             Expect::Folder(folder) => seen.folder == Some(folder),
@@ -1862,6 +1906,7 @@ impl SelfTest {
                     .is_some_and(|(text, refused)| !refused && text.starts_with(name))
             }
             Expect::Language(language) => seen.language == language,
+            Expect::Boost(option) => seen.boost_option == option,
             Expect::OpeningLanguage => seen.language == seen.opening_language,
             Expect::ViewNoted => {
                 let Some(view) = seen.view.filter(|_| !seen.moving) else {
@@ -1929,8 +1974,56 @@ mod tests {
 
     const START: PhysicalSize<u32> = PhysicalSize::new(2560, 1600);
 
+    /// Every gesture of the self-test is a command (docs/design/editeur.md, amendment 16, point
+    /// 2): at each image the self-test composes, what the editor keeps, or the edits of the world,
+    /// changed with no call applied since the image before fails it, naming the step; a change
+    /// that came with a call, a world made by its command coming from its thread, and the one
+    /// exception (a gesture given up at the start of the making of a world, put back without a
+    /// command, amendment 1 point 1 (a)) pass. The self-test in its window reads it at each
+    /// image of its script.
+    #[test]
+    fn every_gesture_of_the_self_test_is_a_command_in_the_calls_log() {
+        let still = KeptSeen::default();
+        let moved = KeptSeen {
+            moved: true,
+            ..still
+        };
+        assert_eq!(kept_without_command(still), None, "nothing changed");
+        assert!(
+            kept_without_command(moved).is_some(),
+            "changed without a call"
+        );
+        let by_a_call = KeptSeen { calls: 1, ..moved };
+        assert_eq!(kept_without_command(by_a_call), None);
+        let made = KeptSeen {
+            world_made: true,
+            ..moved
+        };
+        assert_eq!(
+            kept_without_command(made),
+            None,
+            "the end of the command of a world"
+        );
+        let given_back = KeptSeen {
+            given_back: true,
+            ..moved
+        };
+        assert_eq!(kept_without_command(given_back), None, "the one exception");
+        // The self-test fails at an image that shows it, naming the step.
+        let now = Instant::now();
+        let mut test = SelfTest::new(START, 1.0, 0, now);
+        let mut seen = seen_at(START);
+        seen.kept = moved;
+        test.composed(&seen);
+        assert!(
+            matches!(test.next(now, true), Next::Failed(why) if why.contains("calls log")),
+            "failed, saying why"
+        );
+    }
+
     fn seen_at(window: PhysicalSize<u32>) -> Seen {
         Seen {
+            kept: KeptSeen::default(),
             composed: START,
             surface: START,
             no_image_run: 0,
@@ -1962,6 +2055,7 @@ mod tests {
             folder: None,
             language: Language::French,
             opening_language: Language::French,
+            boost_option: false,
             typed: Vec::new(),
             focus: None,
             library: (0, None),
@@ -1992,7 +2086,9 @@ mod tests {
     #[test]
     fn each_setting_the_steps_apply_is_taken_by_the_session() {
         let test = SelfTest::new(START, 2.0, 5, Instant::now());
-        let (_host, mut session) = crate::test_kit::opened(0);
+        let mut turn = crate::test_kit::host_turn();
+        let (settings, mut link) = turn.settings();
+        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
         let mut applied = 0_usize;
         for step in &test.steps {
             let Order::Gesture(Gesture::Setting(name, value)) = step.order else {
@@ -2003,9 +2099,13 @@ mod tests {
                 None => session.reset_setting(name),
             };
             assert_eq!(taken, Ok(()), "{name} {value:?}");
-            if name == BOOST_KEY_SETTING && value.is_some() {
-                let followed = session.settings.followed().navigation.now().boost_key;
-                assert_eq!(followed, crate::settings::BoostKey::Alt, "Option chosen");
+            if name == NavigationSettings::BOOST_KEY_NAME && value.is_some() {
+                let chosen = crate::test_kit::until(|| {
+                    session.serve_settings(&mut link);
+                    session.settings.followed().navigation.now().boost_key
+                        == crate::settings::BoostKey::Alt
+                });
+                assert!(chosen, "Option chosen");
             }
             applied += 1;
         }

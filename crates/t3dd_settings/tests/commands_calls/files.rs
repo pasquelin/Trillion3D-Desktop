@@ -2,11 +2,13 @@
 //! amendment 16, point 8): prepared at S2 with the compiler of the profiles, written by a job,
 //! applied at S2.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_command::Status;
 use t3dd_settings::codes;
 use t3dd_settings::commands::forms::FileWritten;
 
-use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, queued, value};
+use crate::host::{Host, Start, project_path, queued, value};
+use t3dd_settings::PROJECT_FILE;
 
 /// The project file the tests start from.
 const PROJECT: &str =
@@ -24,7 +26,7 @@ fn project_set_edits_the_file_and_applies_it() -> Outcome {
     );
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     let written = envelope.result_as::<FileWritten>().ok_or("the files")?;
-    assert_eq!(written.files, ["project:settings/project.toml"]);
+    assert_eq!(written.files, [crate::host::project_file_text()]);
     let text = host.file(&project_path(PROJECT_FILE)).ok_or("the file")?;
     // The form of the file kept: its comment, its line.
     assert!(text.contains("# The count of the project."), "{text}");

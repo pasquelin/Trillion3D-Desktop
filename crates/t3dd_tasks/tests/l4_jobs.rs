@@ -7,12 +7,12 @@
 //! its worker.
 
 mod bound;
+mod held;
 mod image_period;
 mod journal_lines;
 mod l4_common;
 mod l4_holds;
 mod poll;
-mod released;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -23,8 +23,8 @@ use t3dd_command::test_support::local_person;
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
-use released::Released;
-use t3dd_base::{HasErrorCode, HostKind, HostSet, KnownModule, ModuleName, NanoDuration};
+use t3dd_base::test_support::{Lift, held_until};
+use t3dd_base::{HasErrorCode, HostSet, KnownModule, ModuleName, NanoDuration};
 use t3dd_command::{
     CallRequest, CallSource, CommandSettingsValues, JobPriority, JobReport, JobStep, Registry,
     RegistryBuilder, Status, command_set,
@@ -140,7 +140,7 @@ static WATCH_STEPS: AtomicU64 = AtomicU64::new(0);
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("demo"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and of `demo`, run by the jobs of `scheduler`.
@@ -193,10 +193,7 @@ fn command_job_never_on_frame_worker() {
         assert!(until(|| COMMAND_STEPS.iter().all(|steps| steps
             .load(Ordering::Acquire)
             >= COMMAND_STEPS_EACH)));
-        let families = COMMAND_FAMILIES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let families = families_of(&COMMAND_FAMILIES);
         assert!(
             families.iter().all(|family| *family == "service"),
             "a step of a job of a command ran elsewhere: {families:?}"
@@ -212,7 +209,7 @@ fn registry_gone_drops_its_jobs() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         // The worker of service busy: the job of the command waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let registry = registry(&scheduler)?;
@@ -221,7 +218,7 @@ fn registry_gone_drops_its_jobs() {
         assert_eq!(scheduler.status().jobs.in_use, 1);
         drop(source);
         drop(registry);
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         assert!(until(|| scheduler.status().jobs.registry_gone == 1));
         assert_eq!(scheduler.status().jobs.in_use, 0);
@@ -289,6 +286,7 @@ fn traits(priority: JobPriority) -> JobTraits {
     JobTraits {
         priority,
         blocking: false,
+        indivisible: false,
     }
 }
 
@@ -304,10 +302,7 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
         assert!(until(
             || spawner.job_state(handle) == SteppedJobState::Finished
         ));
-        let families = families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let families = families_of(&families);
         assert!(
             families.iter().all(|family| *family == "service"),
             "a frame worker took a step while a run was open: {families:?}"
@@ -316,17 +311,14 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
         // Between two runs, the frame workers take steps too: the worker of service held,
         // they alone run this one.
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
         let (job, ran, families) = steps(50);
         spawner.spawn_job(job, traits(JobPriority::Normal))?;
         let ended = until(|| ran.load(Ordering::Acquire) == 50);
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
-        let families = families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let families = families_of(&families);
         assert!(ended, "the frame workers took no step between two runs");
         assert!(
             families.iter().all(|family| *family == "frame"),
@@ -343,7 +335,7 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         // Every worker busy: the job waits for its first step. The service first: on one
         // level it helps the frame, and would take the task of frame held.
         let service = hold(&scheduler, Band::Service, &release)?;
@@ -351,7 +343,7 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         let (job, ran, _) = steps(10);
         let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
         assert!(spawner.cancel_job(handle));
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(
             || scheduler.is_finished(frame) && scheduler.is_finished(service)
         ));
@@ -366,6 +358,9 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         assert!(until(|| matches!(
             spawner.job_state(handle),
             SteppedJobState::Running {
+                stage: Some("test.steps"),
+                ..
+            } | SteppedJobState::Queued {
                 stage: Some("test.steps"),
                 ..
             }
@@ -498,6 +493,7 @@ fn blocking_write_never_runs_on_a_frame_worker() {
         let blocking = TaskTraits {
             blocking: true,
             family: None,
+            ..TaskTraits::default()
         };
         let mut handles = Vec::new();
         for _ in 0..STEPS_OF_FRAME {
@@ -526,16 +522,14 @@ fn blocking_write_never_runs_on_a_frame_worker() {
             JobTraits {
                 priority: JobPriority::Normal,
                 blocking: true,
+                indivisible: false,
             },
         )?;
         assert!(until(|| handles
             .iter()
             .all(|handle| scheduler.is_finished(*handle))));
         assert!(until(|| ran.load(Ordering::Acquire) == 100));
-        let all = BLOCKING_FAMILIES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let all = families_of(&BLOCKING_FAMILIES);
         assert_eq!(all.len(), 1_100);
         assert!(
             all.iter().all(|family| *family == "service"),
@@ -564,7 +558,7 @@ fn overflowed_token_comes_back() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         // The one worker of service busy: the steps wait on the shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let mut counts = Vec::new();
@@ -577,7 +571,7 @@ fn overflowed_token_comes_back() {
             scheduler.status().jobs.overflowed >= u64::from(OVERFLOWED),
             "no token was refused"
         );
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         assert!(
             until(|| counts.iter().all(|ran| ran.load(Ordering::Acquire) == 3)),
@@ -599,7 +593,7 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
         assert_eq!(scheduler.status().jobs.stepped_places, least);
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
         for _ in 0..least {
             spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
@@ -610,7 +604,7 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
                 .map(drop),
             Err(TaskError::JobTableFull)
         );
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         assert!(until(|| scheduler.status().jobs.in_use == 0));
         spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
@@ -739,12 +733,10 @@ struct GatedSteps {
 impl SteppedJob for GatedSteps {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
         if !self.inside.swap(true, Ordering::AcqRel) {
-            let gate = &self.gate;
-            let _gated = t3dd_base::test_support::until_within(
-                Duration::from_secs(10),
-                Duration::from_millis(1),
-                &mut || gate.load(Ordering::Acquire),
-            );
+            // Opened by the guard of the test (`Lift`), whatever way it ends; at most the
+            // bound of a whole test, as a last resort: never by itself before the test saw what
+            // it must.
+            held_until(&self.gate);
         }
         self.families
             .lock()
@@ -774,6 +766,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
+        let opened = Lift::releasing(&gate);
         let ran = Arc::new(AtomicU64::new(0));
         let families = Arc::new(Mutex::new(Vec::new()));
         scheduler.job_spawner().spawn_job(
@@ -787,6 +780,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
             JobTraits {
                 priority: JobPriority::Normal,
                 blocking: true,
+                indivisible: false,
             },
         )?;
         assert!(until(|| inside.load(Ordering::Acquire)));
@@ -794,7 +788,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
         // after.
         config.service_workers = Count::Set(0);
         scheduler.apply(&config, &topology)?;
-        gate.store(true, Ordering::Release);
+        drop(opened);
         assert!(until(|| ran.load(Ordering::Acquire) >= 1));
         // The frame worker woken by work of its own looks at what it may take after.
         let frame_task =
@@ -911,7 +905,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         // The worker of service busy: the first step of the job waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let (job, ran, families) = steps(5);
@@ -920,11 +914,12 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
             JobTraits {
                 priority: JobPriority::Normal,
                 blocking: true,
+                indivisible: false,
             },
         )?;
         config.service_workers = Count::Set(0);
         scheduler.apply(&config, &topology)?;
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
@@ -938,10 +933,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
             "a blocking step was left for the workers of service gone"
         );
         // Every step ran on the attached participant: none was taken before the service went.
-        let families = families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let families = families_of(&families);
         assert!(
             families.len() == 5 && families.iter().all(|family| *family == "other"),
             "{families:?}"
@@ -977,7 +969,7 @@ fn a_setting_outside_its_range_is_refused_with_it() {
     assert_eq!(
         refused,
         Err(TaskError::SettingOutOfRange {
-            setting: "task.job_slots",
+            setting: TaskSettings::JOB_SLOTS_NAME,
             value: SettingNumber::Whole(u64::from(below)),
             lowest: SettingNumber::Whole(u64::from(*range.start())),
             highest: SettingNumber::Whole(u64::from(*range.end())),
@@ -1056,14 +1048,19 @@ const PANICKED: SteppedJobState = SteppedJobState::Failed {
     code: t3dd_tasks::codes::JOB_PANICKED,
 };
 
-/// The end of the job of `handle`, once it reads other than `Running`; `None` when it never
-/// did within the wait.
+/// The end of the job of `handle`, once it reads other than `Queued`, `Running` or `Paused`;
+/// `None` when it never did within the wait.
 fn end_of(spawner: &JobSpawner, handle: JobHandle) -> Option<SteppedJobState> {
     let mut seen = None;
     let ended = until(|| {
         let now = spawner.job_state(handle);
         seen = Some(now);
-        !matches!(now, SteppedJobState::Running { .. })
+        !matches!(
+            now,
+            SteppedJobState::Queued { .. }
+                | SteppedJobState::Running { .. }
+                | SteppedJobState::Paused { .. }
+        )
     });
     seen.filter(|_| ended)
 }
@@ -1236,6 +1233,487 @@ fn a_panicking_command_job_answers_its_caller() {
         }
         assert_eq!(scheduler.status().live_workers, 1);
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The traits of an indivisible job in steps of `priority` (`ordonnanceur.md` amendment 70).
+fn indivisible(priority: JobPriority) -> JobTraits {
+    JobTraits {
+        indivisible: true,
+        ..traits(priority)
+    }
+}
+
+/// The families that ran the steps of a job of the tests.
+fn families_of(families: &Mutex<Vec<&'static str>>) -> Vec<&'static str> {
+    families
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// An indivisible job of `priority`, posted between two runs while the one worker of service is
+/// held: the frame workers take the steps of a job that gives way — the proof they look at the
+/// shelf of steps —, never its own; let go, the worker of service plays it.
+fn indivisible_waits_for_the_service(priority: JobPriority) -> Result<(), TaskError> {
+    let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 1), &one_level(4))?;
+    let spawner = scheduler.job_spawner();
+    let release = Arc::new(AtomicBool::new(false));
+    let released = Lift::releasing(&release);
+    let busy = hold(&scheduler, Band::Service, &release)?;
+    let (whole, whole_ran, whole_families) = steps(1);
+    let whole_handle = spawner.spawn_job(whole, indivisible(priority))?;
+    // A job that gives way, posted after it: the frame workers play it between two runs.
+    let (cut, cut_ran, cut_families) = steps(20);
+    spawner.spawn_job(cut, traits(JobPriority::Normal))?;
+    assert!(until(|| cut_ran.load(Ordering::Acquire) == 20));
+    assert!(
+        families_of(&cut_families)
+            .iter()
+            .all(|family| *family == "frame"),
+        "the frame workers did not take the shelf of steps"
+    );
+    assert_eq!(
+        whole_ran.load(Ordering::Acquire),
+        0,
+        "an indivisible step ran on a frame worker"
+    );
+    drop(released);
+    assert!(until(|| scheduler.is_finished(busy)));
+    assert!(until(
+        || spawner.job_state(whole_handle) == SteppedJobState::Finished
+    ));
+    assert_eq!(families_of(&whole_families), ["service"]);
+    Ok(())
+}
+
+/// An indivisible job never runs on a frame worker (amendment 70 point 1): its step goes to the
+/// shelf of the indivisible steps of the band `Deferred` (`core.md` amendment 88 point 1), never to
+/// the shelf of steps the frame workers take between two runs.
+#[test]
+fn an_indivisible_job_never_runs_on_a_frame_worker() {
+    within(|| indivisible_waits_for_the_service(JobPriority::Normal))
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// An indivisible job of priority `Interactive` without a waited worker goes to the shelf of the
+/// indivisible steps of the band `Deferred` (amendment 70 point 1, `core.md` amendment 88 point 1),
+/// never back to the shelf of steps.
+#[test]
+fn an_indivisible_interactive_job_without_waited_worker_goes_to_the_deferred_band() {
+    within(|| indivisible_waits_for_the_service(JobPriority::Interactive))
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Without a worker of service, the attached participant takes an indivisible step only while
+/// no run of a frame band is open (amendment 70 point 1): during a run its pump leaves it — and
+/// takes the rest of the band `Deferred` —; the run closed, the pump plays it.
+#[test]
+fn an_indivisible_job_without_service_worker_waits_for_no_open_run() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 0), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        scheduler.open_frame_run();
+        let (job, ran, families) = steps(1);
+        let handle = spawner.spawn_job(job, indivisible(JobPriority::Normal))?;
+        // The rest of the band `Deferred` is never held back by it (`core.md` amendment 88): a
+        // task posted on its global shelf by a thread outside runs during the run.
+        let deferred = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    scheduler.spawn_boxed(Band::Deferred, TaskTraits::default(), Box::new(|_| {}))
+                })
+                .join()
+        })
+        .map_err(|_| TaskError::Stopping)??;
+        for _ in 0..20 {
+            assert!(me.pump(NanoDuration(1_000_000)).is_ok());
+        }
+        assert!(
+            scheduler.is_finished(deferred),
+            "a task of the band Deferred waited behind an indivisible step"
+        );
+        assert_eq!(
+            ran.load(Ordering::Acquire),
+            0,
+            "the attached participant took an indivisible step during an open run"
+        );
+        scheduler.close_frame_run();
+        let ended = until(|| {
+            assert!(me.pump(NanoDuration(5_000_000)).is_ok());
+            spawner.job_state(handle) == SteppedJobState::Finished
+        });
+        drop(me);
+        assert!(ended, "the indivisible job never ended once the run closed");
+        assert_eq!(families_of(&families), ["other"]);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// An indivisible step is not counted against the budget of a step (amendment 70 point 1): it
+/// never runs on a frame worker, whose start of stages the budget guards. A job that gives way
+/// with the same step is counted.
+#[test]
+fn an_indivisible_step_is_not_counted_as_overrun() {
+    within(|| {
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        // A period known: the budget of a step is a part of it.
+        config.initial_frame_period = Some(image_period::IMAGE_PERIOD);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        // A step longer than a whole period: past any budget of a step.
+        let work = Duration::from_millis(10);
+        let (job, ran, _) = working_steps(1, work);
+        spawner.spawn_job(job, indivisible(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) == 1));
+        assert!(until(|| scheduler.status().jobs.in_use == 0));
+        assert_eq!(scheduler.status().jobs.step_overruns, 0);
+        let (job, ran, _) = working_steps(1, work);
+        spawner.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) == 1));
+        assert!(until(|| scheduler.status().jobs.in_use == 0));
+        assert_eq!(scheduler.status().jobs.step_overruns, 1);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// `TaskOpener` posts, cancels and reads a job in steps as `JobSpawner` does (amendment 70 point
+/// 2): the same function, the same errors; once its stop is written, the post is refused
+/// `task.stopping`, the cancel answers false and the state reads the end written — `Finished`
+/// when none is; a step under way would still read `Running`.
+#[test]
+fn task_opener_spawns_jobs_like_the_spawner() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let opener = scheduler.task_opener();
+        let (job, ran, _) = steps(5);
+        let handle = opener.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) == 5));
+        assert!(until(
+            || opener.job_state(handle) == SteppedJobState::Finished
+        ));
+        assert_eq!(
+            scheduler.job_spawner().job_state(handle),
+            SteppedJobState::Finished
+        );
+        // Cancelled while it runs, as by the spawner.
+        let (job, ran, _) = steps(1_000_000);
+        let handle = opener.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) > 3));
+        assert!(opener.cancel_job(handle));
+        assert!(until(
+            || opener.job_state(handle) == SteppedJobState::Cancelled
+        ));
+        assert!(!opener.cancel_job(handle));
+        // A spawner keeps the shared state alive past the stop, so the reads below meet the
+        // stop written, not the state gone: the end written reads as written, by both.
+        let spawner = scheduler.job_spawner();
+        drop(scheduler);
+        let (job, _, _) = steps(1);
+        assert_eq!(
+            opener
+                .spawn_job(job, traits(JobPriority::Normal))
+                .map(drop)
+                .map_err(|error| error.code()),
+            Err(t3dd_tasks::codes::STOPPING)
+        );
+        assert!(!opener.cancel_job(handle));
+        assert_eq!(opener.job_state(handle), SteppedJobState::Cancelled);
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Cancelled);
+        drop(spawner);
+        // Without a worker of service, a blocking job is refused as by the spawner.
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 0), &one_level(4))?;
+        let (job, _, _) = steps(1);
+        let blocking = JobTraits {
+            blocking: true,
+            ..traits(JobPriority::Normal)
+        };
+        assert_eq!(
+            scheduler
+                .task_opener()
+                .spawn_job(job, blocking)
+                .map(drop)
+                .map_err(|error| error.code()),
+            Err(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER)
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Once the stop is written, a job the stop let go — still running when it came — reads
+/// `Finished` by the spawner and by the opener, never its last phase for ever; a cancel answers
+/// false.
+#[test]
+fn a_job_let_go_by_the_stop_reads_finished() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let opener = scheduler.task_opener();
+        let (job, ran, _) = steps(1_000_000);
+        let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) > 3));
+        drop(scheduler);
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Finished);
+        assert_eq!(opener.job_state(handle), SteppedJobState::Finished);
+        assert!(!spawner.cancel_job(handle));
+        assert!(!opener.cancel_job(handle));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job in steps whose one step holds until `gate` opens, then notes whether it reads its cancel
+/// and answers `Done` if `done`, `Continue` otherwise.
+struct StepThroughTheStop {
+    inside: Arc<AtomicBool>,
+    gate: Arc<AtomicBool>,
+    saw_cancel: Arc<AtomicBool>,
+    done: bool,
+}
+
+impl SteppedJob for StepThroughTheStop {
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        self.inside.store(true, Ordering::Release);
+        held_until(&self.gate);
+        self.saw_cancel.store(ctx.is_cancelled(), Ordering::Release);
+        if self.done {
+            JobStep::Done
+        } else {
+            JobStep::Continue
+        }
+    }
+}
+
+/// A stop written by a task, which waits for no worker, while a step runs: the job still reads
+/// `Running` until its step ends; a cancel then answers false yet is told, and the step reads
+/// it; the job ends `Cancelled` if its step answers `Done`, and reads `Finished` if it answers
+/// `Continue`, let go by the stop.
+fn a_step_under_way_through_a_stop_written_by_a_task(done: bool) {
+    within(move || {
+        let scheduler = Arc::new(Scheduler::start(
+            &SchedulerConfig::for_tests(1, 1),
+            &one_level(4),
+        )?);
+        let spawner = scheduler.job_spawner();
+        let opener = scheduler.task_opener();
+        let (inside, gate, saw_cancel) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let opened = Lift::releasing(&gate);
+        let handle = spawner.spawn_job(
+            Box::new(StepThroughTheStop {
+                inside: Arc::clone(&inside),
+                gate: Arc::clone(&gate),
+                saw_cancel: Arc::clone(&saw_cancel),
+                done,
+            }),
+            traits(JobPriority::Normal),
+        )?;
+        assert!(until(|| inside.load(Ordering::Acquire)));
+        // The stop by a task, which the test thread or the worker of frame runs, whichever
+        // takes it first.
+        let mut me = scheduler.attach_current_thread(
+            AttachedRole::Participant("stopper"),
+            CoreOccupancy::Sleeping,
+        )?;
+        let stopper = Arc::clone(&scheduler);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let noted = Arc::clone(&stopped);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                let _ = stopper.stop_here();
+                noted.store(true, Ordering::Release);
+            }),
+        )?;
+        assert!(until(|| {
+            assert!(
+                me.pump(NanoDuration(u64::MAX)).is_ok(),
+                "the pump was refused"
+            );
+            stopped.load(Ordering::Acquire)
+        }));
+        drop(me);
+        assert!(matches!(
+            spawner.job_state(handle),
+            SteppedJobState::Running { .. }
+        ));
+        assert!(matches!(
+            opener.job_state(handle),
+            SteppedJobState::Running { .. }
+        ));
+        assert!(!spawner.cancel_job(handle), "the stop let every job go");
+        drop(opened);
+        let end = if done {
+            SteppedJobState::Cancelled
+        } else {
+            SteppedJobState::Finished
+        };
+        assert!(
+            until(|| spawner.job_state(handle) == end),
+            "{:?}",
+            spawner.job_state(handle)
+        );
+        assert_eq!(opener.job_state(handle), end);
+        assert!(
+            saw_cancel.load(Ordering::Acquire),
+            "the step never read its cancel"
+        );
+        drop(scheduler);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn a_step_that_ends_through_a_stop_written_by_a_task_ends_cancelled() {
+    a_step_under_way_through_a_stop_written_by_a_task(true);
+}
+
+#[test]
+fn a_step_that_goes_on_through_a_stop_written_by_a_task_reads_finished() {
+    a_step_under_way_through_a_stop_written_by_a_task(false);
+}
+
+/// A job in steps that holds its step until `gate` opens, noting it entered.
+struct HeldStep {
+    inside: Arc<AtomicBool>,
+    gate: Arc<AtomicBool>,
+}
+
+impl SteppedJob for HeldStep {
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        ctx.publish_progress(0.25, "test.held");
+        self.inside.store(true, Ordering::Release);
+        held_until(&self.gate);
+        JobStep::Done
+    }
+}
+
+/// `job_state` says where a job is (amendment 70 point 3): `Queued` while its token waits,
+/// `Running` while its step runs, `Paused` while energy holds it, with its progress.
+#[test]
+fn job_state_says_queued_and_paused() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        // Queued: the worker of service held and a run open, nobody takes its step.
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        scheduler.open_frame_run();
+        let (inside, gate) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let opened = Lift::releasing(&gate);
+        let handle = spawner.spawn_job(
+            Box::new(HeldStep {
+                inside: Arc::clone(&inside),
+                gate: Arc::clone(&gate),
+            }),
+            traits(JobPriority::Normal),
+        )?;
+        assert_eq!(
+            spawner.job_state(handle),
+            SteppedJobState::Queued {
+                permille: 0,
+                stage: None
+            }
+        );
+        drop(released);
+        assert!(until(|| scheduler.is_finished(busy)));
+        // Running: its step holds the worker of service.
+        assert!(until(|| inside.load(Ordering::Acquire)));
+        assert_eq!(
+            spawner.job_state(handle),
+            SteppedJobState::Running {
+                permille: 250,
+                stage: Some("test.held")
+            }
+        );
+        drop(opened);
+        assert!(until(
+            || spawner.job_state(handle) == SteppedJobState::Finished
+        ));
+        scheduler.close_frame_run();
+        // Paused: a job of priority `Background` while hot.
+        let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
+        let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
+        assert!(until(|| ran.load(Ordering::Acquire) >= 3));
+        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        assert!(until(|| matches!(
+            spawner.job_state(handle),
+            SteppedJobState::Paused {
+                permille: 500,
+                stage: Some("test.steps")
+            }
+        )));
+        assert!(spawner.cancel_job(handle));
+        scheduler.set_energy_state(&energy(ThermalLevel::Cool));
+        assert!(until(
+            || spawner.job_state(handle) == SteppedJobState::Cancelled
+        ));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job paused for energy when the stop comes reads `Finished` after it — no end is written
+/// for it, and the stop let it go —; a cancel after the stop answers false, takes it out of its
+/// pause without posting it, and the count of the paused jobs reads it gone.
+#[test]
+fn a_job_paused_at_the_stop_reads_finished_and_leaves_the_paused_count() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
+        let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
+        assert!(until(|| ran.load(Ordering::Acquire) >= 3));
+        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        assert!(until(|| matches!(
+            spawner.job_state(handle),
+            SteppedJobState::Paused { .. }
+        )));
+        assert_eq!(scheduler.status().jobs.paused, 1);
+        let _ = scheduler.stop_here();
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Finished);
+        assert!(!spawner.cancel_job(handle), "the stop let every job go");
+        assert_eq!(
+            scheduler.status().jobs.paused,
+            0,
+            "the cancel left it counted"
+        );
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Finished);
+        assert!(!spawner.cancel_job(handle));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Without a worker of service no waited worker starts, however many are asked
+/// (`ordonnanceur.md` amendment 42): the promise « `Interactive`: the waited workers first » has
+/// no waited worker to keep there, and an indivisible step a person waits for goes to the shelf of
+/// the indivisible steps, which an attached participant takes between two runs (`core.md`
+/// amendment 88 point 1). The premise the routing stands on, kept.
+#[test]
+fn no_waited_worker_lives_without_a_worker_of_service() {
+    within(|| {
+        let mut config = SchedulerConfig::for_tests(1, 0);
+        config.waited_workers = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let counts = scheduler.worker_counts();
+        assert_eq!((counts.service, counts.waited), (0, 0));
+        Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }

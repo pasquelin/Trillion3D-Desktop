@@ -101,14 +101,17 @@ pub const DEFAULT_ALLOCATOR: AllocatorChoice = AllocatorChoice::Auto;
 /// engine is designed for, so that no rule "per GiB" overcommits.
 pub const DEFAULT_UNREAD_TOTAL_BYTES: u64 = 2 * GIB;
 
-/// What an arena keeps after its stage (`memory.arena.retention`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum ArenaRetention {
-    /// `keep`: the arena keeps its largest chunk; it shrinks only on a trim request.
-    Keep,
-    /// `high_water`: the arena also shrinks by itself, to its recent high-water mark, when
-    /// a window of `memory.arena.high_water_window_s` ends.
-    HighWater,
+t3dd_base::define_choice_table! {
+    /// What an arena keeps after its stage (`memory.arena.retention`).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum ArenaRetention {
+        /// `keep`: the arena keeps its largest chunk; it shrinks only on a trim request.
+        Keep,
+        /// `high_water`: the arena also shrinks by itself, to its recent high-water mark, when
+        /// a window of `memory.arena.high_water_window_s` ends.
+        HighWater,
+    }
+    read docs
 }
 
 impl ArenaRetention {
@@ -121,15 +124,18 @@ impl ArenaRetention {
     }
 }
 
-/// From which pressure level the caches are trimmed (`memory.trim.on_pressure`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum TrimOnPressure {
-    /// `never`.
-    Never,
-    /// `warning`: from the warning level.
-    Warning,
-    /// `critical`: at the critical level only.
-    Critical,
+t3dd_base::define_choice_table! {
+    /// From which pressure level the caches are trimmed (`memory.trim.on_pressure`).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum TrimOnPressure {
+        /// `never`.
+        Never,
+        /// `warning`: from the warning level.
+        Warning,
+        /// `critical`: at the critical level only.
+        Critical,
+    }
+    read docs
 }
 
 impl TrimOnPressure {
@@ -143,16 +149,19 @@ impl TrimOnPressure {
     }
 }
 
-/// When the global allocator is asked to give its memory back to the system
-/// (`memory.release.on`), through the release nudge.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum ReleaseOn {
-    /// `never`: nothing is forced; the scope `allocator` of a trim is refused.
-    Never,
-    /// `trim`: the scope `allocator` joins every trim, asked or set off by pressure.
-    Trim,
-    /// `trim_and_rest`: also when the loop goes to rest.
-    TrimAndRest,
+t3dd_base::define_choice_table! {
+    /// When the global allocator is asked to give its memory back to the system
+    /// (`memory.release.on`), through the release nudge.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum ReleaseOn {
+        /// `never`: nothing is forced; the scope `allocator` of a trim is refused.
+        Never,
+        /// `trim`: the scope `allocator` joins every trim, asked or set off by pressure.
+        Trim,
+        /// `trim_and_rest`: also when the loop goes to rest.
+        TrimAndRest,
+    }
+    read docs
 }
 
 impl ReleaseOn {
@@ -171,15 +180,21 @@ impl ReleaseOn {
     }
 }
 
-/// What is written once at load by the thread that will use it (`memory.prefault`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Prefault {
-    /// `off`.
-    Off,
-    /// `arenas`: each worker writes its arena's first chunk.
-    Arenas,
-    /// `arenas_and_pools`: arenas, the first blocks of pools and the direct buffers.
-    ArenasAndPools,
+t3dd_base::define_choice_table! {
+    /// What is written once at load by the thread that will use it (`memory.prefault`). Its
+    /// `Default` is the choice of every system the rule does not turn off (`prefault_rule`): the
+    /// value a set of settings holds before the rule of its system is read.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub enum Prefault {
+        /// `off`.
+        Off,
+        /// `arenas`: each worker writes its arena's first chunk.
+        Arenas,
+        /// `arenas_and_pools`: arenas, the first blocks of pools and the direct buffers.
+        #[default]
+        ArenasAndPools,
+    }
+    read byte docs
 }
 
 impl Prefault {
@@ -203,15 +218,18 @@ impl Prefault {
     }
 }
 
-/// Whether huge pages are asked for (`memory.huge_pages`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum HugePages {
-    /// `off`.
-    Off,
-    /// `on`: on Linux, advice on the direct buffers; on Windows, the large pages of the
-    /// allocator, set by what launches the process, for its own memory (a direct buffer is
-    /// refused with its reason); refused with its reason elsewhere.
-    On,
+t3dd_base::define_choice_table! {
+    /// Whether huge pages are asked for (`memory.huge_pages`).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum HugePages {
+        /// `off`.
+        Off,
+        /// `on`: on Linux, advice on the direct buffers; on Windows, the large pages of the
+        /// allocator, set by what launches the process, for its own memory (a direct buffer is
+        /// refused with its reason); refused with its reason elsewhere.
+        On,
+    }
+    read docs
 }
 
 impl HugePages {
@@ -460,7 +478,7 @@ mod in_force {
     /// `memory.arena.high_water_window_s`, in nanoseconds.
     pub(super) static ARENA_WINDOW_NS: AtomicU64 =
         AtomicU64::new(DEFAULT_ARENA_HIGH_WATER_WINDOW.0);
-    /// `memory.prefault`, through `prefault_code`; `PREFAULT_BY_RULE` until a value is
+    /// `memory.prefault`, through `Prefault::byte`; `PREFAULT_BY_RULE` until a value is
     /// applied.
     pub(super) static PREFAULT: AtomicU8 = AtomicU8::new(PREFAULT_BY_RULE);
     /// `memory.block.direct_min_bytes`, through `direct_min_code`.
@@ -488,40 +506,13 @@ mod in_force {
     /// byte under it; no block reaches either.
     const DIRECT_MIN_LARGEST_BYTES: u64 = DIRECT_MIN_NEVER - 1;
 
-    /// Fixed (structure): the code of each choice of `memory.prefault` in the byte `PREFAULT`
-    /// holds; `PREFAULT_BY_RULE` stays apart from them.
-    #[repr(u8)]
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum PrefaultCode {
-        /// `off`.
-        Off = 0,
-        /// `arenas`.
-        Arenas = 1,
-        /// `arenas_and_pools`.
-        ArenasAndPools = 2,
-    }
+    // Every rank of `Prefault` fits the byte, under `PREFAULT_BY_RULE`.
+    const _: () = assert!(Prefault::ALL.len() <= PREFAULT_BY_RULE as usize);
 
-    /// `memory.prefault` as `PREFAULT` holds it.
-    pub(super) const fn prefault_code(prefault: Prefault) -> u8 {
-        match prefault {
-            Prefault::Off => PrefaultCode::Off as u8,
-            Prefault::Arenas => PrefaultCode::Arenas as u8,
-            Prefault::ArenasAndPools => PrefaultCode::ArenasAndPools as u8,
-        }
-    }
-
-    /// What `PREFAULT` holds, as `memory.prefault`: the rule on this system for any other
-    /// code (`PREFAULT_BY_RULE`).
+    /// What `PREFAULT` holds, as `memory.prefault`: its byte (`Prefault::byte`), read back by
+    /// `Prefault::from_byte`; the rule on this system for any other code (`PREFAULT_BY_RULE`).
     pub(super) fn prefault_from_code(code: u8) -> Prefault {
-        if code == PrefaultCode::Off as u8 {
-            Prefault::Off
-        } else if code == PrefaultCode::Arenas as u8 {
-            Prefault::Arenas
-        } else if code == PrefaultCode::ArenasAndPools as u8 {
-            Prefault::ArenasAndPools
-        } else {
-            rules::prefault_rule(std::env::consts::OS)
-        }
+        Prefault::from_byte(code).unwrap_or_else(|| rules::prefault_rule(std::env::consts::OS))
     }
 
     /// `memory.block.direct_min_bytes` as `DIRECT_MIN_BYTES` holds it: `DIRECT_MIN_NEVER`
@@ -560,7 +551,7 @@ pub fn apply_memory_settings(values: &MemorySettingsValues) {
         Ordering::Relaxed,
     );
     in_force::ARENA_WINDOW_NS.store(values.arena_high_water_window.0, Ordering::Relaxed);
-    in_force::PREFAULT.store(in_force::prefault_code(values.prefault), Ordering::Relaxed);
+    in_force::PREFAULT.store(values.prefault.byte(), Ordering::Relaxed);
     in_force::DIRECT_MIN_BYTES.store(
         in_force::direct_min_code(values.direct_min_bytes),
         Ordering::Relaxed,
@@ -611,6 +602,43 @@ pub fn direct_buffer_policy_in_force() -> DirectBufferPolicy {
         prefault: prefault_in_force().covers_pools(),
         page_bytes: page_in_force(),
     }
+}
+
+/// The names of the settings and facts this crate names, which the facade declares (this crate
+/// lies below the settings): its refusals cite them, and the check of the pressure names the
+/// settings it refuses. The facade checks at compile time that each of its declarations of a
+/// setting holds the same name, and `t3dd_settings` (`fact.rs`) checks the fact
+/// `MEMORY_RETURNS_TO_SYSTEM` against its own, so that a reader here takes this constant, never
+/// a copy.
+pub mod names {
+    /// `memory.pool.default_overflow`.
+    pub const MEMORY_POOL_DEFAULT_OVERFLOW: &str = "memory.pool.default_overflow";
+    /// `memory.pool.layout`.
+    pub const MEMORY_POOL_LAYOUT: &str = "memory.pool.layout";
+    /// `memory.pool.max_bytes`.
+    pub const MEMORY_POOL_MAX_BYTES: &str = "memory.pool.max_bytes";
+    /// `memory.pressure.available_critical_bytes`.
+    pub const MEMORY_PRESSURE_AVAILABLE_CRITICAL_BYTES: &str =
+        "memory.pressure.available_critical_bytes";
+    /// `memory.pressure.available_warning_bytes`.
+    pub const MEMORY_PRESSURE_AVAILABLE_WARNING_BYTES: &str =
+        "memory.pressure.available_warning_bytes";
+    /// `memory.pressure.idle_backoff_factor`.
+    pub const MEMORY_PRESSURE_IDLE_BACKOFF_FACTOR: &str = "memory.pressure.idle_backoff_factor";
+    /// `memory.pressure.idle_poll_max_ms`.
+    pub const MEMORY_PRESSURE_IDLE_POLL_MAX_MS: &str = "memory.pressure.idle_poll_max_ms";
+    /// `memory.pressure.poll_interval_ms`.
+    pub const MEMORY_PRESSURE_POLL_INTERVAL_MS: &str = "memory.pressure.poll_interval_ms";
+    /// `memory.pressure.psi_critical_percent`.
+    pub const MEMORY_PRESSURE_PSI_CRITICAL_PERCENT: &str = "memory.pressure.psi_critical_percent";
+    /// `memory.pressure.psi_warning_percent`.
+    pub const MEMORY_PRESSURE_PSI_WARNING_PERCENT: &str = "memory.pressure.psi_warning_percent";
+    /// `memory.release.on`.
+    pub const MEMORY_RELEASE_ON: &str = "memory.release.on";
+    /// The fact `memory.returns_to_system`.
+    pub const MEMORY_RETURNS_TO_SYSTEM: &str = "memory.returns_to_system";
+    /// `memory.unread_total_bytes`.
+    pub const MEMORY_UNREAD_TOTAL_BYTES: &str = "memory.unread_total_bytes";
 }
 
 #[cfg(test)]
@@ -687,14 +715,12 @@ mod tests {
 
     #[test]
     fn every_choice_of_prefault_keeps_its_code() {
-        for prefault in [Prefault::Off, Prefault::Arenas, Prefault::ArenasAndPools] {
-            let code = in_force::prefault_code(prefault);
+        // The code of each choice is its rank among them; any other code is the rule.
+        for (rank, prefault) in Prefault::ALL.into_iter().enumerate() {
+            let code = prefault.byte();
+            assert_eq!(usize::from(code), rank, "{prefault:?}");
             assert_eq!(in_force::prefault_from_code(code), prefault, "{prefault:?}");
         }
-        // The numbers written, as the byte holds them; any other code is the rule.
-        assert_eq!(in_force::prefault_code(Prefault::Off), 0);
-        assert_eq!(in_force::prefault_code(Prefault::Arenas), 1);
-        assert_eq!(in_force::prefault_code(Prefault::ArenasAndPools), 2);
         assert_eq!(
             in_force::prefault_from_code(u8::MAX),
             rules::prefault_rule(std::env::consts::OS)

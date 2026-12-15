@@ -12,6 +12,61 @@ publish.workspace = true
 chantier = "P1"
 couche = 5
 design = "docs/design/commandes.md"
+# The tool `t3dd`, never in a game (docs/design/commandes.md §3.1, §3.2).
+kind = "tool"
+# t3dd_mcp is public: the tool serves MCP through the trait of that crate (`McpHost`), which
+# `ToolHost` implements. t3dd_command is public: an envelope and a code of a command cross the
+# surface of the crate.
+public-deps = ["t3dd_mcp", "t3dd_command"]
+
+# The program the tool is run by: `t3dd`, the terminal, the bridge of MCP, the server.
+[[bin]]
+name = "t3dd"
+path = "src/main.rs"
+
+# The tool t3dd (docs/design/commandes.md §3.1, §3.12): a host of the kind `tool`, started by the
+# facade like any host that is never a game, whose registry holds the commands of the tool
+# (`host.*`, `utcp.*`) and the federation of the providers outside it (`dev`, amendment 87); the
+# client of the link to reach a host; the servers of MCP (on `rmcp`, pinned in the workspace) and
+# the manual of UTCP; the tree of the terminal built at run time by `clap`, from the catalogue;
+# the executor `tokio` that `rmcp` needs, `current_thread`, with the standard input and output.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_command = { path = "../t3dd_command", features = ["federation"] }
+t3dd_engine = { path = "../t3dd_engine", features = ["federation"] }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_link = { path = "../t3dd_link" }
+t3dd_mcp = { path = "../t3dd_mcp" }
+t3dd_process_transport = { path = "../t3dd_process_transport" }
+t3dd_project_settings = { path = "../t3dd_project_settings" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+# The folder of the engine in the folders of the person (its cache, the announcements it reads).
+t3dd_user_folders = { path = "../t3dd_user_folders" }
+t3dd_utcp = { path = "../t3dd_utcp" }
+clap = { workspace = true }
+# The HTTP server of the tool (§3.9.1, §10): `hyper` 1 and its glue to `tokio`, HTTP/1.1 only.
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-std"] }
+
+# For the tests only: the folder of a test removed at its end, and the outcome of a test; the
+# launch of a host of a test, its folders of the user given as facts.
+[dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_engine = { path = "../t3dd_engine", features = ["federation", "test-support"] }
+# The modules of the tests of the surfaces and their three compositions (C-8).
+t3dd_command = { path = "../t3dd_command", features = ["federation", "test-support"] }
+
+# The stop signals of the system, read beside those the facade reads, so that the tool closes its
+# gates and stops the trees of its federated calls before it ends (core.md amendment 74 point 14).
+[target.'cfg(unix)'.dependencies]
+signal-hook = { workspace = true }
+# The group of a host launched through a launcher (`cargo run`): read to recognise the host
+# (`getpgid`), and stopped whole (`kill_process_group`); `t3dd_process_transport` holds the tree
+# of a call and kills it when the call ends, while a host launched outlives the tool.
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

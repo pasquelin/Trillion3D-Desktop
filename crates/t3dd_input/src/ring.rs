@@ -13,7 +13,10 @@ use std::sync::Arc;
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{NS_PER_MS, Nanos};
-use t3dd_collections::{BitSet, BoundedQueue, NameId, SpscConsumer, SpscRing};
+use t3dd_collections::{
+    AtomicBitSet, BitSet, BoundedQueue, NameId, SpscConsumer, SpscRing, WordOnes,
+};
+use t3dd_math::PAIR_PARTS;
 use t3dd_module::{ServiceRequester, TopicEmitter};
 
 use crate::board::injected_axis_word;
@@ -25,22 +28,8 @@ use crate::devices::{
 };
 use crate::inject::{InjectionPort, InputError};
 use crate::producer::{ENGINE_PRODUCERS, PLATFORM_PRODUCERS_MOST, ProducerKind};
-use crate::record::{
-    InputKind, InputRecord, NO_WINDOW, PAIR, RecordFlags, TouchPhase, text_pieces,
-};
+use crate::record::{InputKind, InputRecord, NO_WINDOW, RecordFlags, TouchPhase, text_pieces};
 use crate::settings::Background;
-
-/// The places of the bits set in `bits`, lowest first.
-#[inline]
-pub(crate) fn set_bits(mut bits: u64) -> impl Iterator<Item = usize> {
-    core::iter::from_fn(move || {
-        (bits != 0).then(|| {
-            let bit = usize::try_from(bits.trailing_zeros()).unwrap_or(BITS_PER_WORD);
-            bits &= bits - 1;
-            bit
-        })
-    })
-}
 
 /// A count of slots as the counters keep it.
 #[inline]
@@ -509,7 +498,7 @@ enum Place {
 /// by the ring only when an end does not fit, read by the boundary only when the ring
 /// overflowed: nothing on the path of an event.
 struct FingerEnds {
-    due: Box<[AtomicU64]>,
+    due: AtomicBitSet,
     devices: Box<[AtomicU32]>,
 }
 
@@ -517,19 +506,9 @@ impl FingerEnds {
     /// The words of `places` places.
     fn new(places: usize) -> Self {
         Self {
-            due: (0..places.div_ceil(BITS_PER_WORD))
-                .map(|_| AtomicU64::new(0))
-                .collect(),
+            due: AtomicBitSet::with_capacity(places),
             devices: (0..places).map(|_| AtomicU32::new(0)).collect(),
         }
-    }
-
-    /// The word of `place` and its bit.
-    fn bit_of(&self, place: usize) -> (Option<&AtomicU64>, u64) {
-        (
-            self.due.get(place / BITS_PER_WORD),
-            1_u64 << (place % BITS_PER_WORD),
-        )
     }
 
     /// The end of the finger of `place`, of `device`, did not fit: its device written, then
@@ -538,18 +517,13 @@ impl FingerEnds {
         if let Some(kept) = self.devices.get(place) {
             kept.store(device, Ordering::Relaxed);
         }
-        if let (Some(word), bit) = self.bit_of(place) {
-            word.fetch_or(bit, Ordering::Release);
-        }
+        self.due.raise(place, Ordering::Release);
     }
 
     /// Whether the boundary gave the end of `place` back (acquire): read by the ring only for
     /// a place it knows due.
     fn given_back(&self, place: usize) -> bool {
-        match self.bit_of(place) {
-            (Some(word), bit) => word.load(Ordering::Acquire) & bit == 0,
-            (None, _) => true,
-        }
+        !self.due.is_up(place, Ordering::Acquire)
     }
 
     /// Hands over a synthetic cancel for each end due, at `now`, for no window; one of a
@@ -563,13 +537,12 @@ impl FingerEnds {
         report: &mut DrainReport,
         visit: &mut dyn FnMut(&InputRecord),
     ) {
-        for (word_at, word) in self.due.iter().enumerate() {
+        for (word_at, word) in self.due.words().iter().enumerate() {
             let bits = word.load(Ordering::Acquire);
             if bits == 0 {
                 continue;
             }
-            for bit in set_bits(bits) {
-                let place = word_at * BITS_PER_WORD + bit;
+            for place in WordOnes::new(bits, word_at * BITS_PER_WORD) {
                 let device = self
                     .devices
                     .get(place)
@@ -581,7 +554,7 @@ impl FingerEnds {
                             NO_WINDOW,
                             code,
                             TouchPhase::Cancel,
-                            [0.0; PAIR],
+                            [0.0; PAIR_PARTS],
                             None,
                         );
                         record.at_ns = now.0;
@@ -592,7 +565,7 @@ impl FingerEnds {
                     _ => report.dropped += 1,
                 }
             }
-            word.fetch_and(!bits, Ordering::Release);
+            word.lower(bits, Ordering::Release);
         }
     }
 }
@@ -627,7 +600,7 @@ impl ProducerRing {
     /// them. One atomic load.
     #[inline]
     pub fn served_natively(&self, kind: InputKind) -> bool {
-        self.shared.board.native_kinds() & kind.bit() != 0
+        self.shared.board.native_kinds().contains(kind)
     }
 
     /// Takes a slot for a device seen arriving, readies its slot, and writes its attach
@@ -735,7 +708,7 @@ impl ProducerRing {
         device: AttachedDevice,
         window: u32,
         kind: InputKind,
-        delta: [f64; PAIR],
+        delta: [f64; PAIR_PARTS],
         time: EventTime,
     ) -> Written {
         if let Some(refused) = self.refuse(device) {
@@ -768,7 +741,7 @@ impl ProducerRing {
         window: u32,
         finger: u64,
         phase: TouchPhase,
-        position: [f64; PAIR],
+        position: [f64; PAIR_PARTS],
         pressure: Option<f32>,
         time: EventTime,
     ) -> Written {
@@ -1019,7 +992,7 @@ impl ProducerRing {
                 window,
                 code,
                 TouchPhase::Cancel,
-                [0.0; PAIR],
+                [0.0; PAIR_PARTS],
                 None,
             );
             cancelled.note(self.end_finger(place, record, at, flags));
@@ -1041,8 +1014,9 @@ impl ProducerRing {
     ) -> Released {
         let mut released = Released::default();
         for word in 0..self.shared.board.held_words_per_slot() {
-            for bit in set_bits(self.shared.board.held_bits(slot, word)) {
-                let Ok(code) = u16::try_from(word * BITS_PER_WORD + bit) else {
+            let held = self.shared.board.held_bits(slot, word);
+            for number in WordOnes::new(held, word * BITS_PER_WORD) {
+                let Ok(code) = u16::try_from(number) else {
                     continue;
                 };
                 self.shared.board.set_held(slot, code, false);
@@ -1623,11 +1597,8 @@ impl InputRings {
     /// The word of `held` and the bit of `code` on `slot`.
     #[inline]
     fn held_place(&self, slot: usize, code: u16) -> (usize, u64) {
-        let words = self.shared.board.held_words_per_slot();
-        (
-            slot * words + usize::from(code) / BITS_PER_WORD,
-            1_u64 << (usize::from(code) % BITS_PER_WORD),
-        )
+        let (word, bit) = t3dd_collections::bit_place(usize::from(code));
+        (slot * self.shared.board.held_words_per_slot() + word, bit)
     }
 
     /// Whether the records said `code` of `slot` held.
@@ -1747,7 +1718,7 @@ impl InputRings {
             let first = word * BITS_PER_WORD;
             let said = self.held[slot * words + word];
             let board = self.shared.board.held_bits(slot, word);
-            for bit in set_bits(said ^ board) {
+            for bit in WordOnes::new(said ^ board, 0) {
                 let Ok(code) = u16::try_from(first + bit) else {
                     continue;
                 };
@@ -1769,6 +1740,7 @@ impl InputRings {
 mod tests {
     use core::num::{NonZeroU16, NonZeroUsize};
     use std::sync::Arc;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::Nanos;
     use t3dd_collections::intern;
@@ -1785,7 +1757,7 @@ mod tests {
         InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES, TouchPhase,
     };
     use crate::settings::Background;
-    use crate::test_support::{Outcome, drained};
+    use crate::test_support::drained;
 
     /// Rings of `records` records over a board of four slots.
     fn rings(records: usize, max_skew_ms: u32) -> Outcome<InputRings> {

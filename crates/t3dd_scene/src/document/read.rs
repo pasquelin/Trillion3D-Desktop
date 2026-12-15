@@ -4,6 +4,8 @@
 //! hierarchy built and what an opening says: identities twice, references to absent objects,
 //! a path where the identity of an asset is due, a literal text in a screen.
 
+use core::ops::Range;
+
 use t3dd_base::{ErrorCode, FieldPath, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes, ReferenceJudgments};
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind, is_text_key};
@@ -19,14 +21,14 @@ use crate::document::walk::each_held_handle;
 use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, to_u32};
-use crate::format::syntax::{DocumentFormat, SourceTree, TreeWriter};
+use crate::format::syntax::{Blocks, DocumentFormat, SourceTree, TreeWriter};
 use crate::format::{
     CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
     ReadContext, ReadReport, RecordReader, RecordSink, Remarks, SceneError, SourceSpot,
 };
 use crate::identity::is_order_key;
 use crate::migrate::MigrationRegistry;
-use crate::settings::{SceneDocumentSettings, SceneSourceKeySettings};
+use crate::settings::{SceneDocumentSettings, SceneSourceKeySettings, SettingOutOfRange};
 
 /// The keys an object record holds whole: an object with these keys only, uncommented, keeps
 /// nothing by syntax.
@@ -44,10 +46,31 @@ const UI_SCREEN: &str = "ui_screen";
 pub struct DocumentLimits {
     /// The longest key of source an object holds, in bytes (`scene.source_key.max_bytes`): a
     /// longer one is kept and said.
-    pub source_key_max_bytes: u32,
+    source_key_max_bytes: u32,
 }
 
 impl DocumentLimits {
+    /// The bound `source_key_max_bytes`, given by hand.
+    ///
+    /// # Errors
+    ///
+    /// A value out of the range its setting declares (`setting.out_of_range`).
+    pub fn new(source_key_max_bytes: u32) -> Result<Self, SettingOutOfRange> {
+        SettingOutOfRange::check(
+            SceneSourceKeySettings::MAX_BYTES,
+            source_key_max_bytes,
+            &SceneSourceKeySettings::MAX_BYTES_RANGE,
+        )?;
+        Ok(Self {
+            source_key_max_bytes,
+        })
+    }
+
+    /// The longest key of source an object holds, in bytes.
+    pub fn source_key_max_bytes(&self) -> u32 {
+        self.source_key_max_bytes
+    }
+
     /// The bounds `settings` give.
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
         Self::of(&settings.source_key)
@@ -89,45 +112,79 @@ impl Document {
         reader: &mut RecordReader,
         report: &mut ReadReport,
     ) -> Result<DocumentFormat, SceneError> {
+        let mut reading = DocumentReading::new();
         self.clear();
-        let mut references = core::mem::take(&mut self.references);
-        let mut builder = Builder {
-            document: self,
-            types: context.types,
-            limits: context.limits,
-            open: NONE,
-            parents: Vec::new(),
-            spots: Vec::new(),
-            started: (0, 0, 0),
-            last_object: None,
-            refused: Vec::new(),
-            remarks: Remarks::new(),
-        };
-        let mut read_context = ReadContext {
-            types: context.types,
-            migrations: context.migrations,
-            entities: &mut references,
-        };
-        let read = reader.read(text, &mut read_context, &mut builder, report);
-        let Builder {
-            parents,
-            spots,
-            refused,
-            remarks,
-            ..
-        } = builder;
-        self.references = references;
-        let format = read?;
+        let format = self.with_builder(&mut reading, context, |builder, read_context| {
+            reader.read(text, read_context, builder, report)
+        })?;
+        self.finish_reading(&mut reading, context, report);
+        Ok(format)
+    }
+
+    /// Begins a reading in pieces (docs/design/scene.md §3.12, amendment 27): the document
+    /// emptied, then the header of `text`, cut into `blocks` (`format::syntax::cut_blocks`),
+    /// read into it. The blocks of the objects follow by `read_blocks`, as many at a time as
+    /// the caller wants, in the order of the file; `finish_reading` ends it. The same reading
+    /// as `read`, cut where the caller yields.
+    ///
+    /// # Errors
+    ///
+    /// A format the engine cannot read, or a text of 4 GiB or more (`FileTooLarge`, as `read`
+    /// refuses it): nothing more is read.
+    pub fn begin_reading(
+        &mut self,
+        (text, blocks): (&str, &Blocks),
+        reading: &mut DocumentReading,
+        context: &DocumentRead<'_>,
+        (reader, report): (&mut RecordReader, &mut ReadReport),
+    ) -> Result<DocumentFormat, SceneError> {
+        if u32::try_from(text.len()).is_err() {
+            return Err(SceneError::FileTooLarge);
+        }
+        reading.clear();
+        self.clear();
+        self.with_builder(reading, context, |builder, read_context| {
+            reader.read_head(text, blocks, read_context, builder, report)
+        })
+    }
+
+    /// Reads the blocks `blocks` of `text`, a document of `format`, the next ones of the
+    /// reading begun by `begin_reading`. A block that cannot be read is kept whole and said.
+    ///
+    /// # Errors
+    ///
+    /// A block of a game save more recent than the game: the reading stops.
+    pub fn read_blocks(
+        &mut self,
+        (text, blocks, format): (&str, &[Range<usize>], DocumentFormat),
+        reading: &mut DocumentReading,
+        context: &DocumentRead<'_>,
+        (reader, report): (&mut RecordReader, &mut ReadReport),
+    ) -> Result<(), SceneError> {
+        self.with_builder(reading, context, |builder, read_context| {
+            reader.read_objects(text, blocks, format, read_context, builder, report)
+        })
+    }
+
+    /// Ends a reading in pieces once every block is read: the values a column refused kept
+    /// as blocks, the hierarchy built, who refers to whom indexed, and what an opening says
+    /// given to `report`. `reading` is emptied, its room kept for the next one.
+    pub fn finish_reading(
+        &mut self,
+        reading: &mut DocumentReading,
+        context: &DocumentRead<'_>,
+        report: &mut ReadReport,
+    ) {
         // A value its column refused is kept as a block, in canonical text: never lost.
         let references = core::mem::take(&mut self.references);
-        for (at, value, spot) in refused {
+        for (at, value, spot) in reading.refused.drain(..) {
             self.keep_refused_value(at, &*value, spot, &references);
         }
         self.references = references;
         let mut finish = Finish {
-            parents: &parents,
-            spots: &spots,
-            remarks,
+            parents: &reading.parents,
+            spots: &reading.spots,
+            remarks: core::mem::take(&mut reading.remarks),
         };
         finish.hierarchy(self);
         // Who refers to whom, kept from here by each change.
@@ -139,15 +196,39 @@ impl Document {
                 .remarks
                 .add(remark.code, remark.spot, finish.remarks.subject(remark));
         }
-        Ok(format)
+        reading.remarks = finish.remarks;
+        reading.clear();
+    }
+
+    /// Runs `read` with a builder of the document over `reading`, the references of the
+    /// document lent to the reader as the handles of the objects being filled.
+    fn with_builder<T>(
+        &mut self,
+        reading: &mut DocumentReading,
+        context: &DocumentRead<'_>,
+        read: impl FnOnce(&mut Builder<'_>, &mut ReadContext<'_>) -> T,
+    ) -> T {
+        let mut references = core::mem::take(&mut self.references);
+        let mut builder = Builder {
+            document: self,
+            types: context.types,
+            limits: context.limits,
+            reading,
+        };
+        let mut read_context = ReadContext {
+            types: context.types,
+            migrations: context.migrations,
+            entities: &mut references,
+        };
+        let outcome = read(&mut builder, &mut read_context);
+        self.references = references;
+        outcome
     }
 }
 
-/// The sink of the records of one reading.
-struct Builder<'d> {
-    document: &'d mut Document,
-    types: &'d FrozenTypes,
-    limits: DocumentLimits,
+/// What a reading of a document carries from one piece to the next: where it is, and what
+/// it checks once every object is in. Its room is kept from one reading to the next.
+pub struct DocumentReading {
     /// The record of the object being read; `NONE` between objects.
     open: u32,
     /// The parent each record names in its file.
@@ -162,6 +243,46 @@ struct Builder<'d> {
     /// blocks once the references of the reading are known.
     refused: Vec<(u32, Box<dyn Reflect>, SourceSpot)>,
     remarks: Remarks,
+}
+
+impl DocumentReading {
+    /// A reading not begun.
+    pub fn new() -> Self {
+        Self {
+            open: NONE,
+            parents: Vec::new(),
+            spots: Vec::new(),
+            started: (0, 0, 0),
+            last_object: None,
+            refused: Vec::new(),
+            remarks: Remarks::new(),
+        }
+    }
+
+    /// Forgets where the last reading was, keeping the room.
+    fn clear(&mut self) {
+        self.open = NONE;
+        self.parents.clear();
+        self.spots.clear();
+        self.started = (0, 0, 0);
+        self.last_object = None;
+        self.refused.clear();
+        self.remarks.clear();
+    }
+}
+
+impl Default for DocumentReading {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The sink of the records of one reading.
+struct Builder<'d> {
+    document: &'d mut Document,
+    types: &'d FrozenTypes,
+    limits: DocumentLimits,
+    reading: &'d mut DocumentReading,
 }
 
 impl RecordSink for Builder<'_> {
@@ -194,7 +315,11 @@ impl RecordSink for Builder<'_> {
         match document.index.get(&head.id).copied() {
             Some(first) => {
                 flags |= flag::DUPLICATE;
-                let first_line = self.spots.get(first as usize).map_or(0, |spot| spot.line);
+                let first_line = self
+                    .reading
+                    .spots
+                    .get(first as usize)
+                    .map_or(0, |spot| spot.line);
                 if let Some(record) = document.records.get_mut(first as usize) {
                     record.flags |= flag::DUPLICATE;
                 }
@@ -203,7 +328,8 @@ impl RecordSink for Builder<'_> {
                     "{}, first at line {first_line}",
                     id_text(head.id, &mut text)
                 );
-                self.remarks
+                self.reading
+                    .remarks
                     .add(codes::OBJECT_ID_DUPLICATE, head.spot, &subject);
             }
             None => {
@@ -228,8 +354,9 @@ impl RecordSink for Builder<'_> {
         };
         if !is_order_key(head.order) {
             // Kept as it is; a sibling still finds a key next to it, by its bytes.
-            self.remarks
-                .add(format_codes::VALUE_INVALID, head.spot, "order");
+            self.reading
+                .remarks
+                .add(codes::ORDER_KEY_UNUSUAL, head.spot, "order");
         }
         let order = document.store_text(head.order);
         let links = to_u32(document.links.len());
@@ -248,16 +375,17 @@ impl RecordSink for Builder<'_> {
             generation: core::num::NonZeroU32::MIN,
             flags,
         });
-        self.parents.push(head.parent);
-        self.spots.push(head.spot);
+        self.reading.parents.push(head.parent);
+        self.reading.spots.push(head.spot);
         if let Some(key) = head.source_key {
             let range = document.store_text(key);
             if let Some(aux) = document.aux_mut(at) {
                 aux.source_key = Some(range);
             }
             if key.len() > self.limits.source_key_max_bytes as usize {
-                self.remarks
-                    .add(format_codes::VALUE_INVALID, head.spot, "source_key");
+                self.reading
+                    .remarks
+                    .add(codes::SOURCE_KEY_TOO_LONG, head.spot, "source_key");
             }
         }
         if let Some(object) = tree.objects().first()
@@ -280,9 +408,9 @@ impl RecordSink for Builder<'_> {
             let range = document.store_text(comment);
             document.tail.push(range);
         }
-        self.last_object = Some(head.id);
-        self.open = at;
-        self.started = (
+        self.reading.last_object = Some(head.id);
+        self.reading.open = at;
+        self.reading.started = (
             to_u32(document.kept.len()),
             to_u32(document.unknown.len()),
             to_u32(document.comments.len()),
@@ -291,7 +419,7 @@ impl RecordSink for Builder<'_> {
     }
 
     fn component(&mut self, key: ComponentKey, value: &dyn Reflect) -> Result<(), SceneError> {
-        let open = self.open;
+        let open = self.reading.open;
         let pushed = self
             .document
             .column_mut(self.types, key)
@@ -316,8 +444,13 @@ impl RecordSink for Builder<'_> {
                 // said, and the value kept as a block, never lost. Its copy is written once
                 // the references of the reading are known; a type without a starting value
                 // is written at once, with none.
-                let spot = self.spots.get(open as usize).copied().unwrap_or_default();
-                self.remarks.add(
+                let spot = self
+                    .reading
+                    .spots
+                    .get(open as usize)
+                    .copied()
+                    .unwrap_or_default();
+                self.reading.remarks.add(
                     format_codes::VALUE_INVALID,
                     spot,
                     value.type_desc().stable_name,
@@ -327,7 +460,7 @@ impl RecordSink for Builder<'_> {
                     copy.set_from(value).ok().map(|()| copy)
                 });
                 match copy {
-                    Some(copy) => self.refused.push((open, copy, spot)),
+                    Some(copy) => self.reading.refused.push((open, copy, spot)),
                     None => {
                         self.document
                             .keep_refused_value(open, value, spot, &NoEntities);
@@ -349,10 +482,10 @@ impl RecordSink for Builder<'_> {
             text,
             spot: block.spot,
         };
-        if self.open == NONE {
+        if self.reading.open == NONE {
             document.loose.push(LooseBlock {
                 block: entry,
-                after: self.last_object,
+                after: self.reading.last_object,
             });
         } else {
             document.kept.push(entry);
@@ -361,20 +494,20 @@ impl RecordSink for Builder<'_> {
 
     fn end_object(&mut self) {
         let document = &mut *self.document;
-        let (kept, unknown, comments) = self.started;
+        let (kept, unknown, comments) = self.reading.started;
         let ends = (
             to_u32(document.kept.len()),
             to_u32(document.unknown.len()),
             to_u32(document.comments.len()),
         );
         if ends != (kept, unknown, comments)
-            && let Some(aux) = document.aux_mut(self.open)
+            && let Some(aux) = document.aux_mut(self.reading.open)
         {
             aux.kept = (kept, ends.0);
             aux.unknown = (unknown, ends.1);
             aux.comments = (comments, ends.2);
         }
-        self.open = NONE;
+        self.reading.open = NONE;
     }
 
     fn unknown_field(&mut self, component: ComponentKey, path: &FieldPath, name: &str, text: &str) {
@@ -792,18 +925,19 @@ fn count_descendants(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use t3dd_base::test_support::Outcome;
     use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role};
 
     use super::*;
     use crate::document::DocumentWriter;
     use crate::format::RecordReader;
 
-    /// A value of one number.
+    /// A value of one number: a component of the tests of the documents, written once.
     #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
     #[reflect(name = "test.thing")]
-    struct Thing {
-        level: u32,
+    pub(crate) struct Thing {
+        pub(crate) level: u32,
     }
 
     impl Component for Thing {
@@ -816,7 +950,7 @@ mod tests {
         components: &[Thing::DECL],
     };
 
-    fn opened(text: &str) -> Result<Document, Box<dyn std::error::Error>> {
+    fn opened(text: &str) -> Outcome<Document> {
         let types = t3dd_ecs::test_support::types_of(&[&THINGS])?;
         let migrations = MigrationRegistry::new();
         let context = DocumentRead {
@@ -831,8 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_its_column_refuses_is_kept_and_written_back()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_value_its_column_refuses_is_kept_and_written_back() -> Outcome {
         let head = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
         let whole = format!("{head}\n[object.\"test.thing@1\"]\nlevel = 3\n");
         let mut written = String::new();
@@ -853,14 +986,14 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_key_of_source_follows_its_setting() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_longest_key_of_source_follows_its_setting() -> Outcome {
         let types = t3dd_ecs::test_support::types_of(&[&THINGS])?;
         let migrations = MigrationRegistry::new();
         let key = "k".repeat(20);
         let text = format!(
             "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nsource_key = \"{key}\"\n"
         );
-        let said = |limits: DocumentLimits| -> Result<usize, Box<dyn std::error::Error>> {
+        let said = |limits: DocumentLimits| -> Outcome<usize> {
             let context = DocumentRead {
                 types: &types,
                 migrations: &migrations,
@@ -874,7 +1007,7 @@ mod tests {
                 .remarks
                 .list()
                 .iter()
-                .filter(|remark| remark.code == format_codes::VALUE_INVALID)
+                .filter(|remark| remark.code == codes::SOURCE_KEY_TOO_LONG)
                 .count())
         };
         assert_eq!(said(DocumentLimits::default())?, 0);

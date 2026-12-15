@@ -4,10 +4,12 @@
 //! slice, then the reset of what holds them. Every thread is in the same frame: barriers open
 //! and close it, as a frame of the engine would.
 
+use crate::fields;
 use crate::global::{self, Count};
-use crate::harness::{Job, OwnLine, Params, Record, difference_mib, own_lines, split};
+use crate::harness::{Job, OwnLine, Record, difference_mib, own_lines, split};
 use crate::platform::memory;
 use crate::{Timing, with_words};
+use bench_runner::ParamsReader;
 use serde_json::json;
 use std::hint::black_box;
 use std::sync::{Barrier, PoisonError, RwLock};
@@ -53,32 +55,35 @@ impl Frames {
 }
 
 const CANDIDATES: [&str; 7] = [
-    "bumpalo",
-    "bumpalo-herd",
-    "bump-scope",
-    "bump-scope-pool",
-    "blink-alloc",
-    "heap-box",
-    "kept-capacity",
+    fields::BUMPALO,
+    fields::BUMPALO_HERD,
+    fields::BUMP_SCOPE,
+    fields::BUMP_SCOPE_POOL,
+    fields::BLINK_ALLOC,
+    fields::HEAP_BOX,
+    fields::KEPT_CAPACITY,
 ];
 
 /// The lengths of the slices of a frame, in bytes: the small ones, then the large one.
-fn slice_lengths(p: &Params) -> Result<Vec<usize>, String> {
-    let small = p.size("b_small_slices")?;
-    let (low, high) = (p.size("b_small_slice_min")?, p.size("b_small_slice_max")?);
+fn slice_lengths(p: &ParamsReader) -> Result<Vec<usize>, String> {
+    let small = p.count(fields::B_SMALL_SLICES)?;
+    let (low, high) = (
+        p.count(fields::B_SMALL_SLICE_MIN)?,
+        p.count(fields::B_SMALL_SLICE_MAX)?,
+    );
     if low > high {
         return Err("b_small_slice_min is above b_small_slice_max".into());
     }
     let mut slices: Vec<usize> = (0..small)
         .map(|j| low + (high - low) * j / small.saturating_sub(1).max(1))
         .collect();
-    slices.push(p.size("b_large_slice")?);
+    slices.push(p.count(fields::B_LARGE_SLICE)?);
     Ok(slices)
 }
 
 /// The bytes every slice of part B is copied from, as long as the longest slice: made once per
 /// launch, before any frame, and lent to every case.
-pub fn source(p: &Params) -> Result<Vec<u8>, String> {
+pub fn source(p: &ParamsReader) -> Result<Vec<u8>, String> {
     let longest = slice_lengths(p)?.into_iter().max().unwrap_or(0);
     // Non-zero bytes, so that no page of a copy can stay a page of zeros.
     Ok((0..longest).map(|i| (i % 255 + 1) as u8).collect())
@@ -87,7 +92,7 @@ pub fn source(p: &Params) -> Result<Vec<u8>, String> {
 /// The cases of part B, as one group: every candidate at every count, size and thread count,
 /// their slices copied from `source` ([`source`]).
 pub fn cases<'a>(
-    p: &Params,
+    p: &ParamsReader,
     timing: &'a Timing,
     source: &'a [u8],
     counting: bool,
@@ -97,21 +102,21 @@ pub fn cases<'a>(
         return Err("part B: a slice is longer than the source of the slices".into());
     }
     let frames = Frames {
-        per_run: p.size(if counting {
-            "b_count_frames"
+        per_run: p.count(if counting {
+            fields::B_COUNT_FRAMES
         } else {
-            "b_frames"
+            fields::B_FRAMES
         })?,
-        warmup: p.size("b_warmup_frames")?,
-        per_sample: p.size("b_frames_per_reset_sample")?.max(1),
+        warmup: p.count(fields::B_WARMUP_FRAMES)?,
+        per_sample: p.count(fields::B_FRAMES_PER_RESET_SAMPLE)?.max(1),
     };
-    let (sizes, thread_counts) = (p.sizes("b_sizes")?, p.sizes("b_threads")?);
+    let (sizes, thread_counts) = (p.counts(fields::B_SIZES)?, p.counts(fields::B_THREADS)?);
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
-    for &objects in &p.sizes("b_counts")? {
+    for &objects in &p.counts(fields::B_COUNTS)? {
         for &bytes in &sizes {
             for &threads in &thread_counts {
                 for candidate in CANDIDATES {
-                    let params = json!({ "objects": objects, "bytes": bytes, "threads": threads });
+                    let params = json!({ "objects": objects, fields::BYTES: bytes, fields::THREADS: threads });
                     let plan = Plan {
                         objects,
                         slices: slices.clone(),
@@ -120,7 +125,7 @@ pub fn cases<'a>(
                     let job = with_words!(bytes / 8, W, {
                         job::<W>(candidate, plan, threads, frames, timing)
                     })?;
-                    out.push((Record::new("B", candidate, params), job));
+                    out.push((Record::new(fields::B, candidate, params), job));
                 }
             }
         }
@@ -154,7 +159,7 @@ fn job<'a, const W: usize>(
             frames,
         };
         let outcome = match candidate {
-            "bumpalo" => run.drive(
+            fields::BUMPALO => run.drive(
                 (),
                 false,
                 (0..threads).map(|_| bumpalo::Bump::new()).collect(),
@@ -176,7 +181,7 @@ fn job<'a, const W: usize>(
                 |_| {},
                 |bump| bump.reset(),
             ),
-            "bumpalo-herd" => run.drive(
+            fields::BUMPALO_HERD => run.drive(
                 bumpalo_herd::Herd::new(),
                 true,
                 vec![(); threads],
@@ -204,7 +209,7 @@ fn job<'a, const W: usize>(
                 bumpalo_herd::Herd::reset,
                 |()| {},
             ),
-            "bump-scope" => run.drive(
+            fields::BUMP_SCOPE => run.drive(
                 (),
                 false,
                 (0..threads)
@@ -228,7 +233,7 @@ fn job<'a, const W: usize>(
                 |_| {},
                 |bump| bump.reset(),
             ),
-            "bump-scope-pool" => run.drive(
+            fields::BUMP_SCOPE_POOL => run.drive(
                 bump_scope::BumpPool::<bump_scope::alloc::Global>::new(),
                 true,
                 vec![(); threads],
@@ -256,7 +261,7 @@ fn job<'a, const W: usize>(
                 bump_scope::BumpPool::reset,
                 |()| {},
             ),
-            "blink-alloc" => run.drive(
+            fields::BLINK_ALLOC => run.drive(
                 blink_alloc::SyncBlinkAlloc::new(),
                 true,
                 vec![(); threads],
@@ -284,7 +289,7 @@ fn job<'a, const W: usize>(
                 blink_alloc::SyncBlinkAlloc::reset,
                 |()| {},
             ),
-            "heap-box" => run.drive(
+            fields::HEAP_BOX => run.drive(
                 (),
                 false,
                 (0..threads)
@@ -311,7 +316,7 @@ fn job<'a, const W: usize>(
                     slices.clear();
                 },
             ),
-            "kept-capacity" => run.drive(
+            fields::KEPT_CAPACITY => run.drive(
                 (),
                 false,
                 (0..threads)
@@ -384,50 +389,50 @@ impl Outcome {
         step: f64,
     ) {
         // Each a timing of the objects of one thread in one frame, and of its slices.
-        record.samples("ns_per_object", "ns", &self.ns_per_object);
-        record.resolution("ns_per_object", step / plan.objects.max(1) as f64);
-        record.samples("slices_us_per_frame", "us", &self.slices_us);
-        record.resolution("slices_us_per_frame", step / 1e3);
-        record.samples("reset_us_per_frame", "us", &self.reset_us);
+        record.samples(fields::NS_PER_OBJECT, "ns", &self.ns_per_object);
+        record.resolution(fields::NS_PER_OBJECT, step / plan.objects.max(1) as f64);
+        record.samples(fields::SLICES_US_PER_FRAME, "us", &self.slices_us);
+        record.resolution(fields::SLICES_US_PER_FRAME, step / 1e3);
+        record.samples(fields::RESET_US_PER_FRAME, "us", &self.reset_us);
         // A sample adds up the durations of its frames, each a whole number of steps.
         let summed = step / 1e3 / frames.per_sample_made() as f64;
-        record.resolution("reset_us_per_frame", summed);
+        record.resolution(fields::RESET_US_PER_FRAME, summed);
         if self.shared_reset {
-            record.samples(
-                "member_take_and_give_back_us_per_frame",
-                "us",
-                &self.member_us,
-            );
-            record.resolution("member_take_and_give_back_us_per_frame", summed);
+            record.samples(fields::MEMBER_TAKE_AND_GIVE_BACK, "us", &self.member_us);
+            record.resolution(fields::MEMBER_TAKE_AND_GIVE_BACK, summed);
         }
         if !self.allocations.is_empty() {
             record.samples(
-                "global_allocations_per_frame",
+                fields::GLOBAL_ALLOCATIONS_PER_FRAME,
                 "allocations",
                 &self.allocations,
             );
         }
         if !self.bytes.is_empty() {
-            record.samples("global_bytes_per_frame", "bytes", &self.bytes);
+            record.samples(fields::GLOBAL_BYTES_PER_FRAME, fields::BYTES, &self.bytes);
         }
         record.samples(
-            "footprint_kept_after_reset_mib",
+            fields::FOOTPRINT_KEPT_AFTER_RESET,
             "MiB",
             &[self.footprint_kept_mib],
         );
         record.samples(
-            "resident_kept_after_reset_mib",
+            fields::RESIDENT_KEPT_AFTER_RESET,
             "MiB",
             &[self.resident_kept_mib],
         );
         if let Some(live) = self.live_bytes_kept {
-            record.samples("live_bytes_kept_after_reset", "bytes", &[live as f64]);
+            record.samples(
+                fields::LIVE_BYTES_KEPT_AFTER_RESET,
+                fields::BYTES,
+                &[live as f64],
+            );
         }
         if round == 0 {
             record.note(json!({
                 "reset": if self.shared_reset { "shared, by one thread" } else { "per thread" },
                 "counter": global::COUNTER,
-                "candidate": candidate,
+                fields::CANDIDATE: candidate,
             }));
         }
         // The frames of a round are split between the rounds: so may be those of a sample.

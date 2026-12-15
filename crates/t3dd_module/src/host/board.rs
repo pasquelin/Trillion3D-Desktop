@@ -13,22 +13,36 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroUsize;
+use std::sync::OnceLock;
 
-use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
-use t3dd_collections::{BoundedQueue, NameId, RingReader};
-use t3dd_ecs::AuthorityCheck;
+use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, Nanos, TrackId};
+use t3dd_collections::{AtomicBitSet, BoundedQueue, NameId, RingReader, WORD_BITS, WordOnes};
+use t3dd_command::{ModuleWait, SourceId};
+use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
+use t3dd_settings::ReloadTarget;
 use t3dd_settings::commands::SettingsService;
+use t3dd_tasks::TaskOpener;
 
 use super::history::{ChangeCause, ModuleChange};
+use super::module_reload::{ReloadFlags, every_target};
 use super::recipe::GraphRecipe;
+use super::serve::drop_caught;
 use super::switch_outcomes::{
     OutcomeHead, OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
 };
-use super::switch_queue::{Deposit, Hardware, PlaceRead, PlaceUse, SwitchQueue};
+use super::switch_queue::{
+    Deposit, HELD_OUTCOME_WORDS, Hardware, PlaceRead, PlaceState, PlaceUse, SwitchQueue,
+};
+use crate::background::{BackgroundShelf, BackgroundTicket, Ended, look_at_ends_on};
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
+use crate::depot::Depot;
 use crate::facts::{FactBoard, FactBox};
+use crate::loading::{
+    HoldWords, LoadingDepotRow, LoadingHoldRow, LoadingPhase, LoadingReport, LoadingWindow,
+    already_open,
+};
 use crate::state::ModuleState;
 
 /// The state of a module, as one byte: its place in `StateByte::ALL`.
@@ -42,22 +56,18 @@ pub(crate) enum StateByte {
     Blocked,
 }
 
-impl StateByte {
-    /// Fixed (structure): every state, at the place of its byte.
-    const ALL: [Self; 5] = [
-        Self::Off,
-        Self::Starting,
-        Self::On,
-        Self::Stopping,
-        Self::Blocked,
-    ];
+t3dd_base::define_choice_table!(pub(crate) StateByte {
+    Off,
+    Starting,
+    On,
+    Stopping,
+    Blocked
+} read byte);
 
+impl StateByte {
     /// The byte read back; a byte no state writes reads off.
     fn of(byte: u8) -> Self {
-        Self::ALL
-            .get(usize::from(byte))
-            .copied()
-            .unwrap_or(Self::Off)
+        Self::from_byte(byte).unwrap_or(Self::Off)
     }
 
     /// As a state of a module, blocked by `capability`.
@@ -80,6 +90,11 @@ pub(crate) struct DeclaredNames {
     pub(crate) settings: Vec<&'static str>,
     pub(crate) channels: Vec<&'static str>,
     pub(crate) accounts: Vec<DeclaredAccount>,
+    /// Its error codes, list after list: what the commands name a failure of the module by.
+    pub(crate) codes: Vec<&'static t3dd_base::ErrorCode>,
+    /// The depots of loading it posts in, and those it takes from.
+    pub(crate) depots_posted: Vec<&'static str>,
+    pub(crate) depots_taken: Vec<&'static str>,
 }
 
 impl DeclaredNames {
@@ -107,6 +122,9 @@ impl DeclaredNames {
                 .map(|channel| channel.name)
                 .collect(),
             accounts: declarations.accounts().to_vec(),
+            codes: declarations.codes().to_vec(),
+            depots_posted: declarations.depots_posted().to_vec(),
+            depots_taken: declarations.depots_taken().to_vec(),
         }
     }
 }
@@ -136,6 +154,12 @@ pub(crate) struct BoardEntry {
     /// and at the end of a life and the beginning of the next, so that no life is served for
     /// the one before.
     service: AtomicBool,
+    /// Whether ends of its works of the background wait to be taken: raised by a work that
+    /// ended (`ModuleBoard::request_ends`) or by the publication of its state on; cleared by node
+    /// S3 just before it takes them, and at the end of a life and the beginning of the next. Apart
+    /// from its service: node S3 calls its `serve` after its ends only when one was handed or its
+    /// service was asked (`docs/design/core.md` amendment 88 point 8).
+    ends: AtomicBool,
     /// What it misses while it waits blocked, a pair kept without a lock: the number of the
     /// interned name of the capability, plus one — 0 for none, or for a name the table of
     /// names refused —, and the head of the hash of that name, which its preparation computed.
@@ -152,6 +176,14 @@ pub(crate) struct BoardEntry {
     /// The dues of service it gave already passed at the end of their service, each served one
     /// gap later (`module.service_min_gap_us`): written by the host, read by `module.status`.
     dues_in_past: AtomicU64,
+    /// The targets its settings take effect at the reload of, and whether it said each reloaded
+    /// (`ModuleOpener::say_reloaded`, `docs/design/core.md` amendment 52).
+    pub(crate) reloads: ReloadFlags,
+    /// The shelf of its works of the background (`docs/design/core.md` amendment 86), made at its
+    /// first post and never again: a module that posts none pays an empty cell.
+    pub(crate) background: OnceLock<BackgroundShelf>,
+    /// Its hold and its watch of the window of loading (`docs/design/core.md` amendment 90).
+    pub(crate) loading: HoldWords,
 }
 
 /// What a module waiting blocked misses, as the commands read it.
@@ -165,13 +197,15 @@ pub(crate) struct BlockedBy {
 
 impl BoardEntry {
     /// A module off, asked off: `present`, of `rank`, which requires and is required by the
-    /// modules at the places given, declares `declared` and gives the facts `gives`.
+    /// modules at the places given, declares `declared`, gives the facts `gives`, and whose
+    /// settings take effect at the reload of the targets of `reloads`.
     pub(crate) fn new(
         present: &'static PresentModule,
         rank: u32,
         links: (Vec<usize>, Vec<usize>),
         declared: DeclaredNames,
         gives: Vec<&'static str>,
+        reloads: ReloadFlags,
     ) -> Self {
         let (requires, required_by) = links;
         Self {
@@ -182,15 +216,19 @@ impl BoardEntry {
             required_by,
             declared,
             facts: FactBox::new(gives),
-            state: AtomicU8::new(StateByte::Off as u8),
+            state: AtomicU8::new(StateByte::Off.byte()),
             asked_on: AtomicBool::new(false),
             mark: AtomicU64::new(0),
             alive: AtomicU32::new(0),
             service: AtomicBool::new(false),
+            ends: AtomicBool::new(false),
             blocked: SequencedPair::new(),
             last_cause: AtomicU8::new(0),
             due: AtomicU64::new(0),
             dues_in_past: AtomicU64::new(0),
+            reloads,
+            background: OnceLock::new(),
+            loading: HoldWords::default(),
         }
     }
 
@@ -241,6 +279,19 @@ impl BoardEntry {
         self.blocked.write(word, head);
     }
 
+    /// Tells the gate of the commands of `commands` what it does in the state `byte`: starting,
+    /// blocked with the name of what it misses — written before its state says blocked —, or
+    /// nothing. The gate refuses its commands with `module.starting`, `module.blocked` and that
+    /// name, or `module_off`. A few stores, at a change of its state only.
+    pub(crate) fn tell_gate(&self, commands: &t3dd_command::Registry, byte: StateByte) {
+        let wait = match byte {
+            StateByte::Starting => ModuleWait::Starting,
+            StateByte::Blocked => ModuleWait::Blocked(missing_name(self.blocked.read().0)),
+            StateByte::Off | StateByte::On | StateByte::Stopping => ModuleWait::Nothing,
+        };
+        commands.set_module_waiting(self.name.0, wait);
+    }
+
     /// Forgets what it missed: at its unblocking, or at the end of its life, once its state no
     /// longer says blocked.
     pub(crate) fn clear_blocked(&self) {
@@ -261,11 +312,7 @@ impl BoardEntry {
                 core::hint::spin_loop();
                 continue;
             }
-            let capability = word
-                .checked_sub(1)
-                .and_then(|raw| u32::try_from(raw).ok())
-                .and_then(NameId::from_raw)
-                .map(NameId::text);
+            let capability = missing_name(word).map(NameId::text);
             return (byte, Some(BlockedBy { capability, head }));
         }
     }
@@ -298,15 +345,37 @@ impl BoardEntry {
         self.service.store(true, Ordering::Release);
     }
 
+    /// Whether ends of its works of the background were said to wait: one atomic load.
+    pub(crate) fn ends_asked(&self) -> bool {
+        self.ends.load(Ordering::Acquire)
+    }
+
+    /// Takes the flag of its ends: whether it was up.
+    pub(crate) fn take_ends_asked(&self) -> bool {
+        self.ends.swap(false, Ordering::AcqRel)
+    }
+
+    /// The number of its living life, 0 for none: one atomic load.
+    pub(crate) fn living(&self) -> u32 {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    /// Whether its living life holds the window of loading.
+    pub(crate) fn holds_loading(&self) -> bool {
+        self.loading.holds(self.living())
+    }
+
     /// Whether the life `instance` is the living one: one atomic load.
     pub(crate) fn lives(&self, instance: u32) -> bool {
-        instance != 0 && self.alive.load(Ordering::Acquire) == instance
+        instance != 0 && self.living() == instance
     }
 
     /// Makes `instance` the living life: its handles open and publish. Its flag of service
     /// starts down: a request of the life before, which crossed its end, serves nothing here.
     pub(crate) fn begin_life(&self, instance: u32) {
         self.service.store(false, Ordering::Release);
+        self.ends.store(false, Ordering::Release);
+        self.reloads.clear();
         self.alive.store(instance, Ordering::Release);
     }
 
@@ -321,6 +390,8 @@ impl BoardEntry {
         self.alive.store(0, Ordering::Release);
         fence(Ordering::SeqCst);
         self.service.store(false, Ordering::Release);
+        self.ends.store(false, Ordering::Release);
+        self.reloads.clear();
         self.clear_blocked();
         self.facts.empty();
     }
@@ -333,14 +404,25 @@ impl BoardEntry {
     /// Publishes its state, by the host alone: released, so that a reader that sees the state
     /// sees what the host did before. A state other than blocked forgets what it missed, after
     /// the state is written: a reader never sees it blocked by nothing. A state off forgets the
-    /// due of its service too: the board may outlive a host dropped without its stop.
+    /// due of its service too: the board may outlive a host dropped without its stop. A state on
+    /// — whatever its cause: an installation, a stop refused, any later way — looks, after a
+    /// barrier, at the ends of its works of the background, and raises the flag of its ends when
+    /// one waits: facing a work that ends (its end pushed, a barrier, the state read), one of the two
+    /// sees the other (`docs/design/core.md` amendment 86 point 5 (c)). Every state on is
+    /// published at node S3, whose pass serves the flags raised after it: no wake here.
     pub(crate) fn publish(&self, byte: StateByte) {
-        self.state.store(byte as u8, Ordering::Release);
+        self.state.store(byte.byte(), Ordering::Release);
         if byte != StateByte::Blocked {
             self.clear_blocked();
         }
         if byte == StateByte::Off {
             self.set_due(None);
+        }
+        if byte == StateByte::On {
+            look_at_ends_on(
+                || self.background.get(),
+                || self.ends.store(true, Ordering::Release),
+            );
         }
     }
 
@@ -365,48 +447,41 @@ impl BoardEntry {
     }
 }
 
-/// What waits on the board, as one word: the facade reads it in one atomic load
-/// (`ModuleBoard::demand`), and clears a bit before it empties what the bit says is ready, so
-/// that nothing is lost.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct ModuleDemand(u8);
+t3dd_base::define_flags! {
+    /// What waits on the board, as one word: the facade reads it in one atomic load
+    /// (`ModuleBoard::demand`), and clears a bit before it empties what the bit says is ready, so
+    /// that nothing is lost.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct ModuleDemand(u8) {
+        /// Node S3 has work: a switch asked, a preparation ended, a service asked, graphs in
+        /// force.
+        WORK,
+        /// A module published facts the registry has not taken yet.
+        FACTS,
+        /// A recipe of graphs waits for the facade (`ModuleBoard::take_recipe`).
+        RECIPE_READY,
+        /// The trim of the modules stopped between two modules: the next lot goes on from there.
+        TRIM_LEFT,
+        /// A compilation of the graphs posted its result.
+        COMPILED,
+        /// Values of the settings of the scheduler wait to be applied.
+        TASK_VALUES,
+        /// A track was asked to be born or removed (`world.track.open`, `world.track.close`),
+        /// or a world being born was prepared: the lot of the main track carries it
+        /// (`docs/design/core.md` amendment 59).
+        TRACKS,
+    }
+}
 
 impl ModuleDemand {
-    /// Nothing waits.
-    pub const NONE: Self = Self(0);
-    /// Node S3 has work: a switch asked, a preparation ended, a service asked, graphs in force.
-    pub const WORK: Self = Self(1);
-    /// A module published facts the registry has not taken yet.
-    pub const FACTS: Self = Self(1 << 1);
-    /// A recipe of graphs waits for the facade (`ModuleBoard::take_recipe`).
-    pub const RECIPE_READY: Self = Self(1 << 2);
-    /// The trim of the modules stopped between two modules: the next lot goes on from there.
-    pub const TRIM_LEFT: Self = Self(1 << 3);
-    /// A compilation of the graphs posted its result.
-    pub const COMPILED: Self = Self(1 << 4);
-    /// Values of the settings of the scheduler wait to be applied.
-    pub const TASK_VALUES: Self = Self(1 << 5);
     /// The bits the facade turns into a lot (`ServiceSource::pending`): only they wake the
     /// conductor. `RECIPE_READY` and `TASK_VALUES` are raised in a lot or as it comes back,
     /// and read by that return: they never wake alone, and never keep a wake from coming.
-    pub const ASKS_A_LOT: Self =
-        Self(Self::WORK.0 | Self::FACTS.0 | Self::TRIM_LEFT.0 | Self::COMPILED.0);
-
-    /// Whether nothing waits.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// Whether every bit of `other` is set.
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// Both sets of bits.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
+    pub const ASKS_A_LOT: Self = Self::WORK
+        .with(Self::FACTS)
+        .with(Self::TRIM_LEFT)
+        .with(Self::COMPILED)
+        .with(Self::TRACKS);
 }
 
 /// What `module.status` reads of the host, kept on the board: written at a change only.
@@ -417,6 +492,12 @@ pub(crate) struct HostCounts {
     /// Whether sets taken without the host are still to be told, and how many lots took some.
     pub(crate) settings_missed: AtomicBool,
     pub(crate) missed_lots: AtomicU64,
+    /// Whether a lot without the host said waits for a new graph of steps, still to be read
+    /// again in the registry (`ModuleHost::take_graph_waits`).
+    pub(crate) graph_waits_missed: AtomicBool,
+    /// Whether a lot without the host said waits for a target of a module, still to be told
+    /// from the registry (`ModuleHost::tell_every_wait`).
+    pub(crate) module_waits_missed: AtomicBool,
     /// The steps of modules that lasted past the share of their lot.
     pub(crate) overran: AtomicU64,
     /// The drops of values the modules made that panicked as the host dropped them, caught.
@@ -437,6 +518,18 @@ pub(crate) struct HostCounts {
     /// the high half, and the lots it carried them over, in the low half: one word, written at
     /// each carry (`ModuleBoard::authority_carried`), so that a reader never mixes two carries.
     authority_carried: AtomicU64,
+    /// The works of the background the modules posted (`docs/design/core.md` amendment 86): those
+    /// taken by the scheduler.
+    pub(crate) background_posted: AtomicU64,
+    /// The posts refused: past `module.background_per_module`, by the scheduler, or by a life
+    /// that ended.
+    pub(crate) background_refused: AtomicU64,
+    /// The works whose end node S3 handed as interrupted.
+    pub(crate) background_interrupted: AtomicU64,
+    /// The ends of a life that ended, or let go, whose case was given back without a word.
+    pub(crate) background_dropped: AtomicU64,
+    /// The ends put back for the next lot because the lock of their case was held.
+    pub(crate) background_retried: AtomicU64,
 }
 
 /// Fixed (structure): the bit of the word of sequence of a pair that says it is being written;
@@ -530,6 +623,36 @@ impl HostCounts {
 /// (`ModuleHost::launch_recipe`): as many as the facade may give back at once.
 const RECIPES_MADE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
+/// Fixed (format): no recipe in its place.
+const READY_NONE: u64 = 0;
+/// Fixed (format): a recipe of the main world in its place.
+const READY_MAIN: u64 = 1;
+/// Fixed (format): a recipe of the world of a track in its place, the track added.
+const READY_TRACK: u64 = 2;
+/// Fixed (format): the bits of the world in the word of the recipe in its place, below the fill
+/// of the recipe: the world of a track takes at most `READY_TRACK` plus the largest track, a
+/// track being a `u16`; two bits more than a track holds.
+const READY_WORLD_BITS: u32 = u16::BITS + 2;
+const _: () = assert!(
+    READY_TRACK + (1 << u16::BITS) <= 1 << READY_WORLD_BITS,
+    "the word of the world of every track fits below the fill of the recipe"
+);
+/// Fixed (format): the mask of the world in that word.
+const READY_WORLD_MASK: u64 = (1 << READY_WORLD_BITS) - 1;
+
+/// The word of the world of a recipe.
+fn world_word(track: Option<TrackId>) -> u64 {
+    track.map_or(READY_MAIN, |track| {
+        READY_TRACK.saturating_add(u64::from(track.to_raw()))
+    })
+}
+
+/// The word of `recipe` in its place: its fill and its world, so that the facade that takes a
+/// recipe empties the place only while it names that very recipe.
+fn ready_word(recipe: &GraphRecipe) -> u64 {
+    (recipe.id.0 << READY_WORLD_BITS) | world_word(recipe.track)
+}
+
 /// Fixed (format): the byte of the mode of authority `off`; 0 is no mode.
 const AUTHORITY_OFF_BYTE: u8 = 1;
 /// Fixed (format): the byte of the mode of authority `remote`.
@@ -585,7 +708,17 @@ pub struct ModuleBoard {
     /// Whether node S3 waits for a recipe given back, both being out: only then does a recipe
     /// given back wake it.
     recipe_awaited: AtomicBool,
+    /// The word of the recipe in its place (`ready_word`: its fill and its world; `READY_NONE`
+    /// for none), and whether node S3 waits for that place, holding a recipe of another world
+    /// due: the facade that takes it wakes node S3 (`docs/design/core.md` amendment 54).
+    ready_world: AtomicU64,
+    place_awaited: AtomicBool,
     pub(crate) counts: HostCounts,
+    /// The distinct targets the settings of the modules take effect at the reload of, which
+    /// node S3 reads the waits of, and whether a module said one reloaded since node S3 last
+    /// pushed them (`docs/design/core.md` amendment 52).
+    pub(crate) reload_targets: Box<[ReloadTarget]>,
+    reloads_said: AtomicBool,
     /// The queue of the switches asked, which the host alone takes: none without a module
     /// present.
     pub(crate) switches: Option<SwitchQueue<Hardware>>,
@@ -593,6 +726,34 @@ pub struct ModuleBoard {
     outcomes: RingReader<OutcomeRecord>,
     /// The reasons of the blocks, each kept once, read by their rank.
     pub(crate) reasons: ReasonTable,
+    /// The removals of tracks asked (`world.track.close`) and not ended, one bit per number of
+    /// a track, made once with the board: a bit stays up until the removal ends, removed or
+    /// refused (`track_close_ended`), so that a track asked twice is removed, and answered, once.
+    track_closes: AtomicBitSet,
+    /// The removals asked that the facade has not taken yet, one bit per number of a track.
+    closes_new: AtomicBitSet,
+    /// Whether a removal was asked since the facade last took them: none, nothing is walked.
+    closes_waiting: AtomicBool,
+    /// What the shelves of the works of the background are made with.
+    pub(crate) background: BackgroundValues,
+    /// The opener of the scheduler of the host, given with it: what `module.background.list`
+    /// reads the state of a job by, and `module.background.cancel` cancels it.
+    pub(crate) tasks: OnceLock<TaskOpener>,
+    /// Raised once the host is gone: an end pushed from then on is dropped by its pusher, or by
+    /// the close, whichever sees the other (`ModuleBoard::close_background`).
+    background_closed: AtomicBool,
+    /// The window of loading (`docs/design/core.md` amendment 90).
+    pub(crate) loading: LoadingWindow,
+    /// The depots of loading the modules declared, by name, made once with the board.
+    pub(crate) depots: Box<[Depot]>,
+}
+
+/// What the shelves of the works of the background of the modules are made with: the cases of a
+/// shelf (`module.background_per_module`) and the clock of the engine, which dates each post.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackgroundValues {
+    pub(crate) per_module: NonZeroUsize,
+    pub(crate) clock: MonotonicClock,
 }
 
 /// What a board is made with besides its modules: the queue of the switches, the reader of the
@@ -610,13 +771,17 @@ impl ModuleBoard {
         directory: &'static [KnownModule],
         entries: Vec<BoardEntry>,
         history: RingReader<ModuleChange>,
-        switch: SwitchBoard,
+        (switch, background): (SwitchBoard, BackgroundValues),
     ) -> Self {
+        let reload_targets = every_target(entries.iter().map(|entry| &entry.reloads));
+        let depots = depots_of(&entries);
         Self {
             switches: switch.switches,
             outcomes: switch.outcomes,
             reasons: switch.reasons,
             directory,
+            reload_targets,
+            reloads_said: AtomicBool::new(false),
             entries,
             demand: AtomicU8::new(0),
             lent: AtomicBool::new(false),
@@ -628,8 +793,177 @@ impl ModuleBoard {
             recipe_back: BoundedQueue::new(RECIPES_MADE),
             recipes_closed: AtomicBool::new(false),
             recipe_awaited: AtomicBool::new(false),
+            ready_world: AtomicU64::new(READY_NONE),
+            place_awaited: AtomicBool::new(false),
             counts: HostCounts::default(),
+            track_closes: AtomicBitSet::with_capacity(TrackId::NUMBERS),
+            closes_new: AtomicBitSet::with_capacity(TrackId::NUMBERS),
+            closes_waiting: AtomicBool::new(false),
+            background,
+            tasks: OnceLock::new(),
+            background_closed: AtomicBool::new(false),
+            loading: LoadingWindow::new(),
+            depots,
         }
+    }
+
+    /// The shelf of the works of the background of the module at `place`, made at its first
+    /// post — out of an image: a post allocates its box already.
+    pub(crate) fn shelf_made(&self, place: usize) -> Option<&BackgroundShelf> {
+        let entry = self.entries.get(place)?;
+        Some(
+            entry
+                .background
+                .get_or_init(|| BackgroundShelf::new(self.background.per_module)),
+        )
+    }
+
+    /// The name of the module at `place`; empty for a place no module holds.
+    pub(crate) fn name_at(&self, place: usize) -> ModuleName {
+        self.entries
+            .get(place)
+            .map_or(ModuleName(""), |entry| entry.name)
+    }
+
+    /// The entry of the module at `place` and its shelf, once it posted: two loads.
+    pub(crate) fn shelf(&self, place: usize) -> Option<(&BoardEntry, &BackgroundShelf)> {
+        let entry = self.entries.get(place)?;
+        Some((entry, entry.background.get()?))
+    }
+
+    /// Cancels the work of the background of `ticket`, posted by the life `instance` of the
+    /// module at `place`: its flag raised under the lock of its case, then its job cancelled in
+    /// the scheduler by `opener`. Whether the ticket was still held — false once its end was
+    /// handed, or for a ticket of another life.
+    pub(crate) fn cancel_background(
+        &self,
+        place: usize,
+        ticket: BackgroundTicket,
+        instance: u32,
+        opener: Option<&TaskOpener>,
+    ) -> bool {
+        let Some(job) = self
+            .shelf(place)
+            .and_then(|(_, shelf)| shelf.cancel(ticket, instance))
+        else {
+            return false;
+        };
+        if let Some(opener) = opener {
+            opener.cancel_job(job);
+        }
+        true
+    }
+
+    /// Ends the works of the background of every life of the module at `place` but its living
+    /// one, after the revocation of the life that ended and the emptying of the box of its facts
+    /// (`docs/design/core.md` amendment 86 point 6 (c)): each work of such a life cancelled in the
+    /// scheduler by `opener`, then their ends waiting dropped caught, their cases given back.
+    /// Never a wait: a case a list or a cancel holds is left — whether one was: the host tries
+    /// again at its next pass, which covers every life left at once.
+    pub(crate) fn end_life_works(&self, place: usize, opener: Option<&TaskOpener>) -> bool {
+        let Some((entry, shelf)) = self.shelf(place) else {
+            return false;
+        };
+        shelf.end_lives(
+            entry.living(),
+            |job| {
+                if let Some(opener) = opener {
+                    opener.cancel_job(job);
+                }
+            },
+            |ended| self.drop_end(entry.name, ended),
+        )
+    }
+
+    /// Drops an end of the module `name` without handing it, caught, and counts it.
+    pub(crate) fn drop_end(&self, name: ModuleName, ended: Ended) {
+        self.counts
+            .background_dropped
+            .fetch_add(1, Ordering::Relaxed);
+        drop_caught(&self.counts, name, ended);
+    }
+
+    /// Whether the host is gone, after the push of an end: read after the barrier of that push.
+    pub(crate) fn background_closed(&self) -> bool {
+        self.background_closed.load(Ordering::SeqCst)
+    }
+
+    /// The host is gone: no end is handed any more. The flag raised, then each work still held
+    /// cancelled — its flag raised, its job cancelled in the scheduler —, so that a work running
+    /// ends soon after rather than run on; then, after a barrier, every end waiting on every
+    /// shelf dropped caught; an end pushed after, its pusher reads the flag after its own barrier
+    /// and drops it (`BackgroundShelf::push_end_unless_closed`): what a work holds never stays on
+    /// the board, even a handle that holds the board itself. The module is handed none of these
+    /// ends: no `background_done` after its host is gone (`core.md` amendment 88 point 5).
+    pub(crate) fn close_background(&self) {
+        self.background_closed.store(true, Ordering::SeqCst);
+        let tasks = self.tasks.get();
+        for place in 0..self.entries.len() {
+            if let Some((entry, shelf)) = self.shelf(place) {
+                shelf.cancel_all(|job| {
+                    if let Some(tasks) = tasks {
+                        tasks.cancel_job(job);
+                    }
+                });
+                shelf.drop_ends_after_close(|ended| self.drop_end(entry.name, ended));
+            }
+        }
+    }
+
+    /// Asks the track `track` to be removed (`world.track.close`): whether it was not asked
+    /// already, its removal not ended; the conductor woken for a new one. A few atomic writes,
+    /// nothing allocated.
+    pub fn ask_track_close(&self, track: TrackId) -> bool {
+        let number = usize::from(track.to_raw());
+        if self.track_closes.raise(number, Ordering::SeqCst) {
+            return false;
+        }
+        self.hand_track_close(number);
+        true
+    }
+
+    /// The removal of `track`, taken by the facade, came back neither accepted nor refused (a lot
+    /// that never reached the conductor's look at it): handed again to the next take, never left
+    /// asked for ever. It stays asked meanwhile.
+    pub fn track_close_again(&self, track: TrackId) {
+        self.hand_track_close(usize::from(track.to_raw()));
+    }
+
+    /// Hands the removal of the track `number` to the next take, the conductor woken.
+    fn hand_track_close(&self, number: usize) {
+        let _ = self.closes_new.raise(number, Ordering::SeqCst);
+        self.closes_waiting.store(true, Ordering::SeqCst);
+        self.raise(ModuleDemand::TRACKS);
+    }
+
+    /// Takes each removal of a track asked since the last take, `each` told the track, among the
+    /// first `places` numbers of tracks — no track lives past `frame.tracks.limit`, and a removal
+    /// past it is refused by its command. Nothing walked when none was asked; otherwise the words
+    /// of those places only.
+    pub fn take_track_closes(&self, places: usize, each: &mut dyn FnMut(TrackId)) {
+        if !self.closes_waiting.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let words = self.closes_new.words();
+        let walked = &words[..places.div_ceil(WORD_BITS).min(words.len())];
+        for (at, word) in walked.iter().enumerate() {
+            if word.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            for number in WordOnes::new(word.take(Ordering::SeqCst), at * WORD_BITS) {
+                if let Ok(raw) = u16::try_from(number) {
+                    each(TrackId::from_raw(raw));
+                }
+            }
+        }
+    }
+
+    /// The removal of `track` ended, the track removed or the removal refused: it may be asked
+    /// again.
+    pub fn track_close_ended(&self, track: TrackId) {
+        let _ = self
+            .track_closes
+            .lower(usize::from(track.to_raw()), Ordering::SeqCst);
     }
 
     /// What waits on the board: one atomic load, what the facade reads at each cycle of the
@@ -656,8 +990,11 @@ impl ModuleBoard {
     /// that read sees the bit and launches the lot.
     pub fn raise(&self, bits: ModuleDemand) {
         let before = self.demand.fetch_or(bits.0, Ordering::SeqCst);
-        let asks = ModuleDemand::ASKS_A_LOT.0;
-        if bits.0 & asks != 0 && before & asks == 0 && !self.lent.load(Ordering::SeqCst) {
+        let asks = ModuleDemand::ASKS_A_LOT;
+        if bits.intersects(asks)
+            && !ModuleDemand(before).intersects(asks)
+            && !self.lent.load(Ordering::SeqCst)
+        {
             self.wake_conductor();
         }
     }
@@ -672,7 +1009,7 @@ impl ModuleBoard {
     /// Clears the bits `bits` of the word of demand: whether any was up. The facade clears a
     /// bit before it empties what the bit says is ready.
     pub fn take(&self, bits: ModuleDemand) -> bool {
-        self.demand.fetch_and(!bits.0, Ordering::SeqCst) & bits.0 != 0
+        ModuleDemand(self.demand.fetch_and(!bits.0, Ordering::SeqCst)).intersects(bits)
     }
 
     /// Says node S3 has work; the conductor is woken only when the word was empty.
@@ -707,7 +1044,31 @@ impl ModuleBoard {
     /// than the generation in force; it never has two sets of graphs in flight.
     pub fn take_recipe(&self) -> Option<GraphRecipe> {
         self.take(ModuleDemand::RECIPE_READY);
-        self.recipe_ready.pop()
+        let taken = self.recipe_ready.pop()?;
+        // Emptied only while it names the recipe taken: a newer recipe node S3 posted meanwhile
+        // keeps its place.
+        self.place_emptied(ready_word(&taken));
+        Some(taken)
+    }
+
+    /// The place, which named the recipe of the word `word`, is empty — unless a newer recipe
+    /// took it meanwhile —; node S3, which kept a recipe of another world due for it, is woken.
+    /// Paired with the fence of `place_takes`: either node S3 sees the place empty, or this sees
+    /// it waiting.
+    fn place_emptied(&self, word: u64) {
+        let _newer = self.ready_world.compare_exchange(
+            word,
+            READY_NONE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        fence(Ordering::SeqCst);
+        // Read first: the swap only when node S3 waits.
+        if self.place_awaited.load(Ordering::Relaxed)
+            && self.place_awaited.swap(false, Ordering::AcqRel)
+        {
+            self.wake();
+        }
     }
 
     /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is woken when it
@@ -809,10 +1170,32 @@ impl ModuleBoard {
         authority_of_byte(self.counts.authority_waited.load(Ordering::Acquire))
     }
 
-    /// Puts `recipe` in its place for the facade, and gives back the one the facade had not
-    /// taken yet, if any: the newer wins.
+    /// Whether the place of the recipe takes a recipe of the world of `track` (`None`: the main
+    /// world): empty, or holding an older recipe of that world, which the newer replaces. When
+    /// it holds a recipe of another world, node S3 is woken once the facade takes it.
+    pub(crate) fn place_takes(&self, track: Option<TrackId>) -> bool {
+        let takes =
+            |ready: u64| ready == READY_NONE || ready & READY_WORLD_MASK == world_word(track);
+        if takes(self.ready_world.load(Ordering::Acquire)) {
+            return true;
+        }
+        self.place_awaited.store(true, Ordering::Relaxed);
+        // Paired with the fence of `place_emptied`: the facade may have taken it meanwhile;
+        // looked at again, so that no wake is lost.
+        fence(Ordering::SeqCst);
+        if takes(self.ready_world.load(Ordering::Relaxed)) {
+            self.place_awaited.store(false, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+
+    /// Puts `recipe` in its place for the facade, and gives back the one of its world the
+    /// facade had not taken yet, if any: the newer wins. Node S3 asks `place_takes` first.
     pub(crate) fn post_recipe(&self, recipe: GraphRecipe) -> Option<GraphRecipe> {
         let older = self.recipe_ready.pop();
+        self.ready_world
+            .store(ready_word(&recipe), Ordering::Release);
         drop(self.recipe_ready.push(recipe));
         self.raise(ModuleDemand::RECIPE_READY);
         older
@@ -827,6 +1210,27 @@ impl ModuleBoard {
     /// that ended. One atomic load (the life), one atomic store (the flag of the module), one
     /// atomic or (the flag of work), and a wake of the conductor only when the word was empty.
     pub(crate) fn request_service(&self, place: usize, instance: u32) {
+        self.request_flags(place, instance, (true, false));
+    }
+
+    /// Asks the service of whatever life lives at `place`: nothing when none does.
+    pub(crate) fn request_living_service(&self, place: usize) {
+        if let Some(entry) = self.entries.get(place) {
+            self.request_service(place, entry.living());
+        }
+    }
+
+    /// Says that ends of the works of the background of the life `instance` of the module at
+    /// `place` wait: its flag of ends raised and the conductor woken, as a request of service does
+    /// (`request_service`); nothing for a life that ended.
+    pub(crate) fn request_ends(&self, place: usize, instance: u32) {
+        self.request_flags(place, instance, (false, true));
+    }
+
+    /// Raises, for the life `instance` of the module at `place`, its flag of service
+    /// (`service`) and its flag of ends (`ends`), then wakes the conductor once; nothing for a
+    /// life that ended.
+    pub(crate) fn request_flags(&self, place: usize, instance: u32, (service, ends): (bool, bool)) {
         let Some(entry) = self.entries.get(place) else {
             return;
         };
@@ -834,23 +1238,90 @@ impl ModuleBoard {
             return;
         }
         // Released by the or of the word of demand that follows, which node S3 acquires
-        // before it takes the flag.
-        entry.service.store(true, Ordering::Release);
+        // before it takes the flags.
+        if service {
+            entry.service.store(true, Ordering::Release);
+        }
+        if ends {
+            entry.ends.store(true, Ordering::Release);
+        }
         self.wake();
+    }
+
+    /// Notes that the life `instance` of the module at `place` made `target` again with the
+    /// values that waited for it (`ModuleOpener::say_reloaded`): whether it is noted — the life
+    /// living, the target one of the module's. The life is read again once noted: a life that
+    /// ended meanwhile takes its word back. Two atomic loads, a walk of the targets of the
+    /// module, two atomic stores and a wake only when the word of demand was empty.
+    pub(crate) fn say_reloaded(&self, place: usize, instance: u32, target: ReloadTarget) -> bool {
+        let Some(entry) = self.entries.get(place) else {
+            return false;
+        };
+        if !entry.lives(instance) || !entry.reloads.say(target, instance) {
+            return false;
+        }
+        if !entry.lives(instance) {
+            entry.reloads.unsay(target, instance);
+            return false;
+        }
+        // Released by the or of the word of demand that follows, which node S3 acquires before
+        // it takes the flag.
+        self.reloads_said.store(true, Ordering::Release);
+        self.wake();
+        true
+    }
+
+    /// Takes the flag of the targets said reloaded: whether one was. At rest, one load.
+    pub(crate) fn take_reloads_said(&self) -> bool {
+        self.reloads_said.load(Ordering::Relaxed) && self.reloads_said.swap(false, Ordering::AcqRel)
+    }
+
+    /// Raises the flag of the targets said again, and wakes the host: a target the queue of the
+    /// settings refused waits for the next lot.
+    pub(crate) fn reloads_said_again(&self) {
+        self.reloads_said.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// Whether a value of a setting of a module began, changed or ended to wait in the lot of
+    /// `settings`, for one of the targets of the modules; at rest, the reads of as many empty
+    /// lists.
+    pub(crate) fn module_waits_moved(&self, settings: &SettingsService) -> bool {
+        self.reload_targets
+            .iter()
+            .any(|&target| !settings.pending_common_reloads(target).is_empty())
     }
 
     /// What node S3 does in a lot of the main track that came without the host: counted, and
     /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
-    /// set, every field marked — at the first lot that lends the host. A few atomic writes, off
-    /// the steady state: a fault of the facade.
+    /// set, every field marked — at the first lot that lends the host; the waits for a new graph
+    /// of steps the lot said, of any world or common, are noted apart: that lot compares each
+    /// world the host holds to its last graph built (`docs/design/core.md` amendment 54 point
+    /// 4), so that a set changed alone compiles no graph, and a wait of one world no graph of
+    /// another. A few atomic writes, off the steady state: a fault of the facade.
     pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
         let counts = &self.counts;
         // Counts that `module.status` reads alone: nothing is ordered by them.
         counts.not_lent.fetch_add(1, Ordering::Relaxed);
-        if let Some(settings) = settings
-            && !settings.take_changed_sets().is_empty()
-        {
+        let Some(settings) = settings else {
+            return;
+        };
+        let changed = !settings.take_changed_sets().is_empty();
+        if changed {
             counts.settings_missed.store(true, Ordering::Release);
+        }
+        let graph_waits = !settings.pending_reloads(STEP_GRAPH_RELOAD).is_empty()
+            || !settings
+                .pending_common_reloads(STEP_GRAPH_RELOAD)
+                .is_empty();
+        if graph_waits {
+            counts.graph_waits_missed.store(true, Ordering::Release);
+        }
+        let module_waits = self.module_waits_moved(settings);
+        if module_waits {
+            counts.module_waits_missed.store(true, Ordering::Release);
+        }
+        if changed || graph_waits || module_waits {
             counts.missed_lots.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -899,6 +1370,24 @@ impl ModuleBoard {
     /// there yet), `module.host_stopped` (the host stopped, or was dropped),
     /// `module.switches_busy` (every place of the reserve is held).
     pub fn request(&self, name: &str, switch: Switch) -> Result<SwitchDeposit<'_>, EngineError> {
+        // A direct caller names its invocation by its number alone: a live source.
+        let source = SourceId::from_word(switch.invocation >> u32::BITS);
+        self.request_from(name, switch, source)
+    }
+
+    /// `request`, for an invocation of the source `source`, whose turn of replay the number of
+    /// the invocation does not carry: the event that answers it carries the whole invocation,
+    /// so that the wait of a call replayed ends on it, as a live one. What a command deposits.
+    ///
+    /// # Errors
+    ///
+    /// Those of `request`.
+    pub fn request_from(
+        &self,
+        name: &str,
+        switch: Switch,
+        source: SourceId,
+    ) -> Result<SwitchDeposit<'_>, EngineError> {
         let place = self.checked_place(name, switch)?;
         let kind = switch.sense.kind();
         let (Some(switches), Ok(module)) = (&self.switches, u32::try_from(place)) else {
@@ -916,7 +1405,7 @@ impl ModuleBoard {
             admin: switch.admin,
         }
         .word();
-        match switches.deposit(taken, switch.invocation, word) {
+        match switches.deposit(taken, (switch.invocation, source.to_word()), word) {
             Deposit::RefusedClosed => Err(host_stopped(name)),
             Deposit::Queued => {
                 self.wake();
@@ -956,6 +1445,31 @@ impl ModuleBoard {
         if let Some(switches) = &self.switches {
             switches.reader_gone(PlaceUse::of_word(noted));
         }
+    }
+
+    /// Whether the host answered the request whose receipt was handed as `noted`: its place,
+    /// held until its wait ends, says answered at the use of the receipt. One load,
+    /// sequentially consistent: the wait reads it after its own fence.
+    pub(crate) fn switch_answered(&self, noted: u64) -> bool {
+        let used = PlaceUse::of_word(noted);
+        self.switches.as_ref().is_some_and(|switches| {
+            switches
+                .word_of(used)
+                .is_some_and(|word| word.is(used.count, PlaceState::Answered))
+        })
+    }
+
+    /// The outcome of the request whose receipt was handed as `noted`, its bits written into
+    /// `named` (⌈N/64⌉ words), once the host answered it; `None` before. Read in its place,
+    /// which the wait holds until it ends: never in the ring.
+    pub(crate) fn switch_outcome(
+        &self,
+        noted: u64,
+        named: &mut [u64],
+    ) -> Option<[u64; HELD_OUTCOME_WORDS]> {
+        let switches = self.switches.as_ref()?;
+        self.switch_answered(noted)
+            .then(|| switches.outcome_of(PlaceUse::of_word(noted), named))
     }
 
     /// The reader of the ring of the outcomes, which the host alone writes at each answer.
@@ -1205,6 +1719,13 @@ impl ModuleBoard {
     }
 }
 
+/// The name a word of what a module blocked misses holds: its raw number plus one, 0 for none.
+fn missing_name(word: u64) -> Option<NameId> {
+    word.checked_sub(1)
+        .and_then(|raw| u32::try_from(raw).ok())
+        .and_then(NameId::from_raw)
+}
+
 /// What a switch of a module asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Switch {
@@ -1292,7 +1813,7 @@ pub(crate) enum SwitchFound {
     /// when that head does not read back.
     Answered {
         module: u32,
-        held: [u64; super::switch_queue::HELD_OUTCOME_WORDS],
+        held: [u64; HELD_OUTCOME_WORDS],
     },
     /// Neither in the places nor in the ring, with the records the ring lost.
     NotFound { lost: u64 },
@@ -1352,7 +1873,11 @@ pub(crate) fn list_busy(name: &str, off: bool) -> EngineError {
     EngineError::new(
         codes::SWITCHES_BUSY,
         t3dd_base::message!(
-            "the switch of the module {module} is refused: as many switches {sense} as module.switch_requests_per_module allows wait on it already",
+            t3dd_base::joined_text!(
+                "the switch of the module {module} is refused: as many switches {sense} as ",
+                crate::settings::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME,
+                " allows wait on it already"
+            ),
             module = name,
             sense = if off { "off" } else { "on" };
             hint = "try again once the module has finished switching"
@@ -1394,27 +1919,251 @@ pub(crate) fn required_refused(name: &str, by: &[&str]) -> EngineError {
     )
 }
 
+/// The depots the modules of `entries` declared, each name once, in the order of the first
+/// module that names it: its taker and its posters by their places. A taker declared twice is
+/// refused before the board is made (`check_names`).
+fn depots_of(entries: &[BoardEntry]) -> Box<[Depot]> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for entry in entries {
+        for &name in entry
+            .declared
+            .depots_posted
+            .iter()
+            .chain(&entry.declared.depots_taken)
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let taker = entries
+                .iter()
+                .position(|entry| entry.declared.depots_taken.contains(&name));
+            let posters = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.declared.depots_posted.contains(&name))
+                .map(|(place, _)| place)
+                .collect();
+            Depot::new(name, taker, posters)
+        })
+        .collect()
+}
+
+impl ModuleBoard {
+    /// Opens a window of loading of `kind`, for `reason`, which the journal says
+    /// (`docs/design/core.md` amendment 90 point 2 (a)): its number. Every module that watches or
+    /// holds the window is woken, and so is the service point of the host, which says the window
+    /// open. From any thread; a few atomic operations and a walk of the modules present.
+    ///
+    /// # Errors
+    ///
+    /// `engine.loading_already_open` while a window is open.
+    pub fn open_loading(
+        &self,
+        reason: &str,
+        kind: t3dd_tasks::WindowKind,
+    ) -> Result<u64, EngineError> {
+        let now = self.background.clock.now();
+        let epoch = self.loading.open_next(kind, now).map_err(already_open)?;
+        t3dd_journal::journal!(
+            info,
+            "module",
+            "the window of loading {} opens: {}",
+            epoch,
+            reason
+        );
+        self.wake_loading_followers();
+        self.wake();
+        Ok(epoch)
+    }
+
+    /// Where the window of loading is: one atomic load.
+    pub fn loading_phase(&self) -> LoadingPhase {
+        self.loading.phase()
+    }
+
+    /// The window of loading, each hold and each depot, as `engine.loading.status` says them. Off
+    /// every image: it allocates its lists.
+    pub fn loading_report(&self) -> LoadingReport {
+        let phase = self.loading.phase();
+        let since = if self.loading.never_opened() {
+            t3dd_base::NanoDuration(0)
+        } else {
+            self.background
+                .clock
+                .now()
+                .saturating_since(self.loading.changed_at())
+        };
+        let holds = self
+            .entries
+            .iter()
+            .filter(|entry| entry.holds_loading())
+            .map(|entry| LoadingHoldRow {
+                module: entry.name,
+                done: entry.loading.done_epoch(),
+                pending: entry.loading.pending(),
+            })
+            .collect();
+        let depots = self
+            .depots
+            .iter()
+            .map(|depot| LoadingDepotRow {
+                name: depot.name,
+                posters: depot
+                    .posters
+                    .iter()
+                    .map(|&place| self.name_at(place))
+                    .collect(),
+                taker: depot.taker.map(|place| self.name_at(place)),
+                taken: depot.taker_life() != 0,
+                waiting: u64::try_from(depot.waiting()).unwrap_or(u64::MAX),
+                full: depot.full_count(),
+                foreign: depot.foreign_count(),
+            })
+            .collect();
+        LoadingReport {
+            phase,
+            kind: self.loading.kind(),
+            since,
+            holds,
+            depots,
+        }
+    }
+
+    /// Something of the window moved: its flag raised, then the service point of the host asked.
+    pub(crate) fn loading_moved(&self) {
+        self.loading.raise_moved();
+        self.wake();
+    }
+
+    /// Asks the service of every module whose living life watches or holds the window: at its
+    /// opening and its closing.
+    pub(crate) fn wake_loading_followers(&self) {
+        for (place, entry) in self.entries.iter().enumerate() {
+            let living = entry.living();
+            if entry.loading.follows(living) {
+                self.request_service(place, living);
+            }
+        }
+    }
+
+    /// Asks the service of the taker of each depot the module at `place` posts in, when it runs:
+    /// at each `done` of that module, the takers that waited for it are woken.
+    pub(crate) fn wake_takers_of(&self, place: usize) {
+        if self
+            .entries
+            .get(place)
+            .is_none_or(|entry| entry.declared.depots_posted.is_empty())
+        {
+            return;
+        }
+        for depot in self.depots.iter() {
+            if let Some(taker) = depot.taker
+                && depot.posters.contains(&place)
+            {
+                self.request_living_service(taker);
+            }
+        }
+    }
+
+    /// The life `instance` of the module at `place` starts taking from each depot it takes from,
+    /// each with `slots` places: the posters post for it from now on. Each poster is woken: it
+    /// reads the new life of its taker at its service, and posts again every value it keeps
+    /// living, even when nothing else asks it. A depot a take of an earlier life still takes from
+    /// owes the start, made by `finish_owed_starts` once that take ended. At its installation, by
+    /// the host.
+    pub(crate) fn start_taking(&self, place: usize, instance: u32, slots: NonZeroUsize) {
+        let name = self.name_at(place);
+        for depot in self.depots.iter() {
+            if depot.taker == Some(place)
+                && depot.start_taker(instance, slots, &mut |value| {
+                    drop_caught(&self.counts, name, value);
+                })
+            {
+                self.wake_posters(depot);
+            }
+        }
+    }
+
+    /// Makes each start of a taker owed whose takes of an earlier life ended, its posters woken:
+    /// at each service point that reads the window. A walk of the depots, nothing allocated.
+    pub(crate) fn finish_owed_starts(&self) {
+        for depot in self.depots.iter() {
+            let Some(place) = depot.taker.filter(|_| depot.start_is_owed()) else {
+                continue;
+            };
+            let name = self.name_at(place);
+            if depot.finish_owed(&mut |value| drop_caught(&self.counts, name, value)) {
+                self.wake_posters(depot);
+            }
+        }
+    }
+
+    /// Asks the service of each poster of `depot`.
+    fn wake_posters(&self, depot: &Depot) {
+        for &poster in &depot.posters {
+            self.request_living_service(poster);
+        }
+    }
+
+    /// The life `instance` of the module at `place` ended: it holds and watches nothing any more,
+    /// takes from no depot — the values left in them dropped —, and the host reads the window
+    /// again when it held it; nothing is asked otherwise.
+    pub(crate) fn loading_life_ended(&self, place: usize, instance: u32) {
+        let Some(entry) = self.entries.get(place) else {
+            return;
+        };
+        let held = entry.loading.end_life();
+        for depot in self.depots.iter() {
+            if depot.taker == Some(place) {
+                depot.end_taker(instance, &mut |value| {
+                    drop_caught(&self.counts, entry.name, value);
+                });
+            }
+        }
+        if held {
+            self.loading_moved();
+        }
+    }
+
+    /// Drops, caught, every value left in the depots of loading: as the host goes.
+    pub(crate) fn drop_depot_values(&self) {
+        for depot in self.depots.iter() {
+            let name = depot
+                .taker
+                .map_or(ModuleName(""), |place| self.name_at(place));
+            depot.drop_every_left(&mut |value| drop_caught(&self.counts, name, value));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::num::NonZeroUsize;
 
-    use t3dd_base::{HostKind, HostProfile, ModuleName};
+    use t3dd_base::test_support::{Lift, Outcome};
+    use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
     use t3dd_collections::SequencedRing;
 
     use super::{BoardEntry, DeclaredNames, ModuleBoard, ModuleDemand};
-    use crate::commands::{name_head, status_of};
+    use crate::commands::status_of;
     use crate::contract::{PresentModule, RunningModule};
     use crate::host::test_kit::{
-        NeverPrepared, empty_commands, host_values, present_module, test_world,
+        NeverPrepared, empty_commands, host_values, present_switched, test_world,
     };
+    use t3dd_collections::name_head;
 
     /// A module that is never prepared and declares nothing: the board alone is under test.
     static UNPREPARED: NeverPrepared = NeverPrepared {
         declare: |_declared| {},
     };
 
-    static PRESENT: PresentModule = present_module("waiting_part", &[], &UNPREPARED, true);
+    static PRESENT: PresentModule = present_switched("waiting_part", &[], &UNPREPARED, true);
 
     /// The ranks of the sets the core is told of, shared with the test.
     struct ToldRanks(std::sync::Arc<std::sync::Mutex<Vec<usize>>>);
@@ -1455,8 +2204,7 @@ mod tests {
     /// sides of a diamond and its bottom, never a module aside — in room the declaration
     /// reserved: nothing allocated, as at a panic.
     #[test]
-    fn a_failed_start_fails_its_dependents_without_allocation()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_failed_start_fails_its_dependents_without_allocation() -> Outcome {
         let mut host = crate::host::ModuleHost::declare(
             &[
                 &DIAMOND_TOP,
@@ -1483,6 +2231,7 @@ mod tests {
             .ok_or("the top is present")?;
         let counted = allocation_counter::measure(|| {
             host.fail_start(top, crate::codes::REQUIREMENT_FAILED, None, None);
+            host.want_another_set();
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
         let mut still_asked: Vec<&str> = host
@@ -1498,30 +2247,8 @@ mod tests {
     }
 
     /// A system of the tests, never built: only its node is under test.
-    static IDLE_SYSTEM: t3dd_ecs::SystemDecl = t3dd_ecs::SystemDecl {
-        name: "systemic.idle",
-        module: "systemic",
-        build: never_built,
-        exclusive: false,
-        always: false,
-        order: &[],
-        phase: None,
-        classes: t3dd_ecs::SystemClasses {
-            predicted: false,
-            cosmetic: false,
-            derived: false,
-        },
-        family: None,
-        touches: None,
-        destroys_with: None,
-        passes: None,
-    };
-
-    fn never_built(
-        _setup: &t3dd_ecs::SystemSetup<'_>,
-    ) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
-        Err(t3dd_ecs::EcsError::Busy)
-    }
+    static IDLE_SYSTEM: t3dd_ecs::SystemDecl =
+        t3dd_ecs::test_support::system_by_hand(("systemic.idle", "systemic"), false, None, None);
 
     /// What a module running of the tests was told of its sets: the calls, and whether each
     /// marked every field.
@@ -1546,7 +2273,7 @@ mod tests {
     }
 
     impl RunningModule for Noting {
-        fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+        crate::trims_nothing!();
 
         fn settings_changed(
             &mut self,
@@ -1561,7 +2288,7 @@ mod tests {
             }
         }
 
-        fn stop(self: Box<Self>, _context: &mut crate::output::StopContext<'_>) {}
+        crate::stops_nothing!();
     }
 
     /// Gives the host the module at `place` running `running`, as its installation leaves it:
@@ -1623,33 +2350,37 @@ mod tests {
 
     /// Fixed (structure): the invocation and the source of the write of the test.
     const WRITE_INVOCATION: u64 = 1;
-    const SAVES_SOURCE: u32 = 7;
 
     /// The settings service of the keeper: the sets `module.*` and `keeper.*`.
-    fn keeper_service()
-    -> Result<t3dd_settings::commands::SettingsService, Box<dyn std::error::Error>> {
+    fn keeper_service() -> Outcome<t3dd_settings::commands::SettingsService> {
+        settings_service(|builder| {
+            // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
+            builder.declare_keys("modules", &[]);
+            builder.add_set(
+                ModuleName("module"),
+                crate::settings::ModuleStateSettings::DECL,
+            )?;
+            builder.add_set(ModuleName("keeper"), KeeperSettings::DECL)?;
+            Ok(())
+        })
+    }
+
+    /// A settings service of the sets `declare` adds, its writes from the source of the saves.
+    fn settings_service(
+        declare: impl FnOnce(&mut t3dd_settings::SettingsBuilder) -> Outcome,
+    ) -> Outcome<t3dd_settings::commands::SettingsService> {
         let mut builder =
             t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
-        builder.declare_keys("modules", &[]);
-        builder.add_set(
-            ModuleName("module"),
-            crate::settings::ModuleStateSettings::DECL,
-        )?;
-        builder.add_set(ModuleName("keeper"), KeeperSettings::DECL)?;
+        declare(&mut builder)?;
         let (registry, _) = builder.freeze()?;
-        let compiler = registry.profile_compiler();
-        Ok(t3dd_settings::commands::SettingsService::new(
+        Ok(t3dd_settings::test_support::test_settings_service(
             registry,
-            compiler,
-            t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
+            t3dd_settings::test_support::TEST_SAVES_SOURCE,
         ))
     }
 
     /// The host of the keeper, its module running and telling `told` of its sets.
-    fn keeper_host(
-        told: &'static SetsTold,
-    ) -> Result<crate::host::ModuleHost, Box<dyn std::error::Error>> {
+    fn keeper_host(told: &'static SetsTold) -> Outcome<crate::host::ModuleHost> {
         let mut host = crate::host::ModuleHost::declare(
             &[&KEEPER_PRESENT],
             &[],
@@ -1668,18 +2399,14 @@ mod tests {
         board: &ModuleBoard,
         grace_ms: u64,
     ) {
-        use t3dd_settings::{EntryValue, SettingTarget, SettingValue, SettingsEntry, Source};
-
-        service.apply(
-            WRITE_INVOCATION,
-            SettingsEntry::Write(t3dd_settings::WriteRequest {
-                target: SettingTarget::Name(Box::from("module.thread_stop_grace_ms")),
-                value: EntryValue::Value(SettingValue::Unsigned(grace_ms)),
-                source: Source::Session,
-                dry_run: false,
-            }),
-        );
-        service.close_pass(commands);
+        if let Err(said) = t3dd_settings::test_support::write_in_session(
+            service,
+            commands,
+            crate::ModuleStateSettings::THREAD_STOP_GRACE_MS_NAME,
+            t3dd_settings::SettingValue::Unsigned(grace_ms),
+        ) {
+            panic!("the write of the pass was refused: {said}");
+        }
         board.take_missed(Some(service));
     }
 
@@ -1687,7 +2414,7 @@ mod tests {
     /// taken, so that no pass piles up, and counted; the first service of the host that is lent
     /// the registry tells the core of every set.
     #[test]
-    fn a_lot_without_the_host_loses_no_set() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_lot_without_the_host_loses_no_set() -> Outcome {
         let commands = empty_commands()?;
         let mut service = keeper_service()?;
         let mut host = keeper_host(&KEEPER_TOLD)?;
@@ -1702,8 +2429,9 @@ mod tests {
         assert_eq!(counts.not_lent.load(Ordering::Acquire), 1);
         let mut world = test_world()?;
         let mut ctx = crate::contract::ServiceContext {
-            track: t3dd_base::TrackId::from_raw(0),
+            track: TrackId::MAIN,
             world: &mut world,
+            output: None,
         };
         let set_count = service.registry().set_count();
         host.serve(
@@ -1727,6 +2455,123 @@ mod tests {
         Ok(())
     }
 
+    /// A wait for a new graph of steps said by a lot of the main track that came without the
+    /// host is noted missed, of the main world or of another: the first lot that lends the host
+    /// compares each world it holds to its last graph built, so that only a world whose graph
+    /// changes is compiled again (`docs/design/core.md` amendment 54 point 4).
+    #[test]
+    fn a_missed_wait_of_any_world_is_noted() -> Outcome {
+        use t3dd_ecs::AuthorityCheck;
+        use t3dd_ecs::settings::EcsAuthoritySettings;
+        use t3dd_settings::{Address, SettingType, TrackName};
+
+        let commands = empty_commands()?;
+        let mut service = settings_service(|builder| {
+            builder.add_set(t3dd_ecs::MODULE_NAME, EcsAuthoritySettings::DECL)?;
+            Ok(())
+        })?;
+        let (main, other) = (TrackId::MAIN, super::TrackId::from_raw(1));
+        for track in [main, other] {
+            let _copies = service.registry_mut().track_born(track, None, None);
+        }
+        let host = crate::host::ModuleHost::declare(
+            &[],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let board = host.board();
+        let counts = &board.counts;
+        let mut lot = |at: u64, track| {
+            service.begin_lot(t3dd_base::Nanos(at), &commands);
+            service.apply(
+                WRITE_INVOCATION,
+                t3dd_settings::test_support::session_write(
+                    EcsAuthoritySettings::CHECK,
+                    Address::Track(TrackName::Id(track)),
+                    AuthorityCheck::Remote.to_value(),
+                ),
+            );
+            service.close_pass(&commands);
+            board.take_missed(Some(&mut service));
+        };
+        for (at, track) in [(1, other), (2, main)] {
+            counts.graph_waits_missed.store(false, Ordering::Release);
+            lot(at, track);
+            assert!(
+                counts.graph_waits_missed.load(Ordering::Acquire),
+                "the wait of the track {} is noted",
+                track.to_raw()
+            );
+        }
+        Ok(())
+    }
+
+    /// The settings of the module of the tests whose lanes wait for its pool.
+    #[derive(Clone, Debug, PartialEq, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+    #[reflect(name = "pooler.settings", version = 1, default)]
+    #[settings(domain = "pooler", group = none)]
+    pub(crate) struct PoolerSettings {
+        /// The lanes of the pool of the tests.
+        #[reflect(range(1..=64), unit = "none")]
+        #[setting(default = 8, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author,
+                  takes_effect = reload(resource("pool"), reason = "the pool is made with them"))]
+        pub(crate) lanes: u32,
+    }
+
+    /// A module never prepared whose lanes wait for its pool.
+    static POOLER: NeverPrepared = NeverPrepared {
+        declare: |declared| declared.settings(PoolerSettings::DECL),
+    };
+    static POOLER_PRESENT: PresentModule = PresentModule {
+        name: ModuleName("pooler"),
+        module: &POOLER,
+        ..PRESENT
+    };
+
+    /// A value of a module that begins to wait for one of its targets, said by a lot of the main
+    /// track that came without the host, is noted missed, to be told from the registry at the
+    /// first lot that lends the host (`docs/design/core.md` amendment 52 point 5 (c)); a lot
+    /// that says no such wait notes nothing. Fault seen failing: `take_missed` that reads the
+    /// waits for a new graph of steps only.
+    #[test]
+    fn a_missed_wait_of_a_module_target_is_noted() -> Outcome {
+        let commands = empty_commands()?;
+        let mut service = settings_service(|builder| {
+            builder.add_set(ModuleName("pooler"), PoolerSettings::DECL)?;
+            Ok(())
+        })?;
+        let host = crate::host::ModuleHost::declare(
+            &[&POOLER_PRESENT],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let board = host.board();
+        assert_eq!(
+            &*board.reload_targets,
+            [super::ReloadTarget::Resource("pool")]
+        );
+        service.begin_lot(t3dd_base::Nanos(1), &commands);
+        service.close_pass(&commands);
+        board.take_missed(Some(&mut service));
+        assert!(!board.counts.module_waits_missed.load(Ordering::Acquire));
+        service.begin_lot(t3dd_base::Nanos(2), &commands);
+        service.apply(
+            WRITE_INVOCATION,
+            t3dd_settings::test_support::session_write(
+                PoolerSettings::LANES,
+                t3dd_settings::Address::Common,
+                t3dd_settings::SettingValue::Unsigned(12),
+            ),
+        );
+        service.close_pass(&commands);
+        board.take_missed(Some(&mut service));
+        assert!(board.counts.module_waits_missed.load(Ordering::Acquire));
+        Ok(())
+    }
+
     static MISSED_TOLD: SetsTold = SetsTold::new();
 
     /// The margin the second missed pass writes, in milliseconds: not the first one.
@@ -1736,15 +2581,16 @@ mod tests {
     /// and allocates nothing: the fields it marks were made when the host declared the module.
     /// Measured on the second missed pass, once a first has warmed what the service fills.
     #[test]
-    fn a_missed_pass_allocates_no_field_bits() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_missed_pass_allocates_no_field_bits() -> Outcome {
         let commands = empty_commands()?;
         let mut service = keeper_service()?;
         let mut host = keeper_host(&MISSED_TOLD)?;
         let board = host.board();
         let mut world = test_world()?;
         let mut ctx = crate::contract::ServiceContext {
-            track: t3dd_base::TrackId::from_raw(0),
+            track: TrackId::MAIN,
             world: &mut world,
+            output: None,
         };
         let mut counts = Vec::new();
         for grace_ms in [WRITTEN_GRACE_MS, SECOND_GRACE_MS] {
@@ -1777,7 +2623,7 @@ mod tests {
     /// presence the recipe gives each node of the module — the one the node of the compiled
     /// graph shares — reads absent once node S3 stopped it, present before.
     #[test]
-    fn stopped_module_node_plans_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    fn stopped_module_node_plans_nothing() -> Outcome {
         let mut host = crate::host::ModuleHost::declare(
             &[&SYSTEMIC_PRESENT],
             &[],
@@ -1817,8 +2663,9 @@ mod tests {
         };
         drop(host.board.request("systemic", off)?);
         let mut ctx = crate::contract::ServiceContext {
-            track: t3dd_base::TrackId::from_raw(0),
+            track: TrackId::MAIN,
             world: &mut world,
+            output: None,
         };
         let report = host.serve(
             &mut ctx,
@@ -1836,22 +2683,12 @@ mod tests {
     /// of the engine.
     const READS: u64 = 2_000;
 
-    /// Sets its flag as it drops: the reader is done, even when an assertion failed.
-    struct DoneOnDrop<'a>(&'a AtomicBool);
-
-    impl Drop for DoneOnDrop<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-
     /// One thread writes, in a loop, what a blocked module misses and the last refusal of the
-    /// graphs, without a lock or an allocation, from the moment the reader started until it has
-    /// read `module.status` `READS` times: no read gives a capability whose name and head are
+    /// graphs, without a lock or an allocation, until the reader has read `module.status`
+    /// `READS` times, or is done: no read gives a capability whose name and head are
     /// not of the same one written, nor a code with the generation of another refusal.
     #[test]
-    fn blocked_capability_and_last_refusal_read_while_they_change()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn blocked_capability_and_last_refusal_read_while_they_change() -> Outcome {
         let history = SequencedRing::new(NonZeroUsize::MIN);
         let entry = BoardEntry::new(
             &PRESENT,
@@ -1859,6 +2696,7 @@ mod tests {
             (Vec::new(), Vec::new()),
             DeclaredNames::default(),
             Vec::new(),
+            super::ReloadFlags::of(&super::ModuleDeclarations::default()),
         );
         let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
         let switch = super::SwitchBoard {
@@ -1866,7 +2704,7 @@ mod tests {
             outcomes: ring.reader(),
             reasons: super::ReasonTable::new(1),
         };
-        let board = ModuleBoard::new(&[], vec![entry], history.reader(), switch);
+        let board = ModuleBoard::new(&[], vec![entry], history.reader(), (switch, background()));
         let registry = empty_commands()?;
         let capabilities = [
             (
@@ -1888,7 +2726,6 @@ mod tests {
             (3_u64, crate::codes::GRAPHS_REFUSED.as_str()),
             (8_u64, crate::codes::PANICKED.as_str()),
         ];
-        let started = AtomicBool::new(false);
         let done = AtomicBool::new(false);
         let reads = AtomicU64::new(0);
         std::thread::scope(|scope| {
@@ -1896,9 +2733,6 @@ mod tests {
                 let Some(entry) = board.entries.first() else {
                     return 1;
                 };
-                while !started.load(Ordering::Acquire) && !done.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
                 let counted = allocation_counter::measure(|| {
                     let mut turn = 0_u64;
                     while reads.load(Ordering::Acquire) < READS && !done.load(Ordering::Acquire) {
@@ -1912,8 +2746,8 @@ mod tests {
                 });
                 counted.count_total
             });
-            let reader_done = DoneOnDrop(&done);
-            started.store(true, Ordering::Release);
+            // Raised as the reader ends, an assertion failed or not: the writer stops.
+            let reader_done = Lift::releasing(&done);
             while reads.load(Ordering::Acquire) < READS {
                 let status = status_of(&board, &registry);
                 for blocked in &status.blocked {
@@ -1950,12 +2784,46 @@ mod tests {
             outcomes: ring.reader(),
             reasons: super::ReasonTable::new(1),
         };
-        ModuleBoard::new(&[], Vec::new(), history.reader(), switch)
+        ModuleBoard::new(&[], Vec::new(), history.reader(), (switch, background()))
+    }
+
+    /// What the shelves of a board of the tests are made with.
+    fn background() -> super::BackgroundValues {
+        super::BackgroundValues {
+            per_module: NonZeroUsize::MIN,
+            clock: t3dd_base::MonotonicClock::start(),
+        }
     }
 
     /// The wakes `board` sent.
     fn wakes(board: &ModuleBoard) -> u64 {
         board.facts.wakes_called.load(Ordering::SeqCst)
+    }
+
+    /// The facade that took a recipe empties the place only while it still names that recipe:
+    /// a newer recipe node S3 posted between the take and the emptying keeps its place, so that
+    /// it is compiled (`docs/design/core.md` amendment 54 point 3). Node S3 waiting for the place
+    /// is woken. Before, the place was said empty whatever it held, and the newer recipe was
+    /// replaced as if of another world, never compiled.
+    #[test]
+    fn a_take_empties_only_the_place_of_its_recipe() {
+        let board = counted_board();
+        let (taken, newer) = (
+            (1 << super::READY_WORLD_BITS) | super::READY_MAIN,
+            (2 << super::READY_WORLD_BITS) | super::READY_MAIN,
+        );
+        board.ready_world.store(newer, Ordering::SeqCst);
+        board.place_awaited.store(true, Ordering::SeqCst);
+        let before = wakes(&board);
+        board.place_emptied(taken);
+        assert_eq!(
+            board.ready_world.load(Ordering::SeqCst),
+            newer,
+            "the newer recipe keeps its place"
+        );
+        assert!(wakes(&board) > before, "node S3 waiting is woken");
+        board.place_emptied(newer);
+        assert_eq!(board.ready_world.load(Ordering::SeqCst), super::READY_NONE);
     }
 
     /// A bit raised while the host is lent wakes nobody; the same, once the host is back and
@@ -1992,5 +2860,34 @@ mod tests {
         let lost = super::blocked_refused("waiting_part", None, 7).to_string();
         assert!(lost.contains("whose name was not kept"), "{lost}");
         assert!(lost.contains("being 7; the journal names it"), "{lost}");
+    }
+
+    /// The removals asked are taken once each, by a walk of the places of the table only, and
+    /// only when one was asked since the last take; a removal stays asked until it ends
+    /// (`docs/design/core.md` amendment 59).
+    #[test]
+    fn removals_asked_are_taken_once_within_the_places() {
+        let board = counted_board();
+        let taken = |places: usize| {
+            let mut tracks = Vec::new();
+            board.take_track_closes(places, &mut |track| tracks.push(track.to_raw()));
+            tracks
+        };
+        assert!(board.ask_track_close(super::TrackId::from_raw(3)));
+        assert!(
+            !board.ask_track_close(super::TrackId::from_raw(3)),
+            "not ended"
+        );
+        assert_eq!(taken(64), vec![3]);
+        assert!(taken(64).is_empty(), "taken once");
+        // Past the places of the table: never walked.
+        assert!(board.ask_track_close(super::TrackId::from_raw(200)));
+        assert!(taken(64).is_empty(), "past the places");
+        board.track_close_ended(super::TrackId::from_raw(3));
+        assert!(
+            board.ask_track_close(super::TrackId::from_raw(3)),
+            "ended: asked again"
+        );
+        assert_eq!(taken(64), vec![3]);
     }
 }

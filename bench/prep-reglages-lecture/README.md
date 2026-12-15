@@ -13,7 +13,7 @@ copie publiée y est **modélisée** : un champ ordinaire d'une structure, comme
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; la preuve chiffrée de T-REG-5 (MUST) ; la contribution de `reglages.md` à C-2 (aucune allocation par passe) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-reglages-lecture.json` avec les réglages par défaut ; dès qu'un réglage de la mesure diffère de son défaut, le résultat prend un autre nom (« Réglages », « Variantes ») ; sorties brutes (journal du build, un JSON par nombre de lecteurs et toutes ses passes) dans `bench/resultats/brut/prep-reglages-lecture/<date>/`, ignoré par git |
 | **Durée** | **non mesurée** : estimée à une dizaine de minutes sur une machine calme, jusqu'à une vingtaine avec l'attente d'une machine calme (voir « Durée ») |
 

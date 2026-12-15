@@ -35,8 +35,7 @@ const LEAST_QUOTA: u32 = 1;
 
 /// Fixed (format): why a system that takes `StepQuota` without being a member of a family is
 /// refused when it is built; the error of the step that meets it says it whole.
-const QUOTA_WANTS_A_FAMILY: &str =
-    "it takes a `StepQuota`, which only a member of a family takes (`family = \"…\"`)";
+const QUOTA_WANTS_A_FAMILY: &str = "it takes a `StepQuota`, which only a member of a family takes: declare the system in a family (family = \"…\"), or take the quota away";
 
 /// The units of a step whose budget is `budget_ns`, for units of a mean duration `mean_ns`:
 /// as many as the budget holds, at least `LEAST_QUOTA`; `LEAST_QUOTA` while no duration was
@@ -821,6 +820,7 @@ impl<'w> SystemNeed for StepQuota<'w> {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU32;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::{MonotonicClock, NameKey, Rate, TickIndex};
     use t3dd_ecs::system;
@@ -830,9 +830,10 @@ mod tests {
     };
 
     use crate::clock::{SimClock, SimInstant};
-    use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
+    use crate::family::{Families, FamilyCadence, StepQuota};
     use crate::step::tests::world;
     use crate::step::{StepSystem, StepTarget, StepTemplate};
+    use crate::test_support::declare_test_family;
 
     /// The nominal step of the test, at 120 steps a second.
     const STEP_NS: u64 = 8_333_333;
@@ -863,17 +864,15 @@ mod tests {
     }
 
     /// One family `name` of `cadence`.
-    fn one(name: &str, cadence: FamilyCadence) -> Result<Families, Box<dyn std::error::Error>> {
+    fn one(name: &str, cadence: FamilyCadence) -> Outcome<Families> {
         let mut families = Families::new();
-        families.declare(SystemFamily {
-            name: NameKey::new(name)?,
+        declare_test_family(
+            &mut families,
+            t3dd_base::ModuleName("frame_test"),
+            NameKey::new(name)?,
             cadence,
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("frame_test"),
-                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
-            passes: None,
-        })?;
+            None,
+        )?;
         Ok(families)
     }
 
@@ -901,7 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn the_quota_is_shared_in_the_order_of_the_ranks() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_quota_is_shared_in_the_order_of_the_ranks() -> Outcome {
         let families = one(
             "physics_solve",
             FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
@@ -932,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_passes_redo_the_share() -> Result<(), Box<dyn std::error::Error>> {
+    fn changed_passes_redo_the_share() -> Outcome {
         let families = one(
             "physics_solve",
             FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
@@ -960,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn lowered_passes_share_every_pass() -> Result<(), Box<dyn std::error::Error>> {
+    fn lowered_passes_share_every_pass() -> Outcome {
         let families = one(
             "physics_solve",
             FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
@@ -980,11 +979,11 @@ mod tests {
     }
 
     #[test]
-    fn quota_weight_moves_the_mean() -> Result<(), Box<dyn std::error::Error>> {
+    fn quota_weight_moves_the_mean() -> Outcome {
         let families = one("crowd", FamilyCadence::EveryStep)?;
         let nodes = [layout(2, 1, 1)];
         let probe = world(0)?;
-        let mean_after = |weight: f64| -> Result<f64, Box<dyn std::error::Error>> {
+        let mean_after = |weight: f64| -> Outcome<f64> {
             let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start(), &probe);
             steps.weight = weight;
             // A first measure of 1 000 ns a unit, then one of 3 000 ns.
@@ -1037,7 +1036,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_family_opens_at_its_cadence() -> Result<(), Box<dyn std::error::Error>> {
+    fn rate_family_opens_at_its_cadence() -> Outcome {
         // A family at 10 openings a second, over steps of 120 a second: open at the steps that
         // hold an instant of its rate, the first of each twelve.
         let rate = Rate::whole(10);
@@ -1082,8 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn single_pass_family_shares_its_quota_among_its_members()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn single_pass_family_shares_its_quota_among_its_members() -> Outcome {
         let systems = [&SINGLE_A, &SINGLE_B, &SINGLE_C].map(|decl| StepSystem {
             decl,
             presence: None,
@@ -1124,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn quota_outside_a_family_says_why_at_assembly() -> Result<(), Box<dyn std::error::Error>> {
+    fn quota_outside_a_family_says_why_at_assembly() -> Outcome {
         let probe = world(0)?;
         let systems = [StepSystem {
             decl: &LONELY,
@@ -1139,6 +1137,18 @@ mod tests {
         let text = error.to_string();
         assert!(
             text.contains("frame_test.lonely") && text.contains("only a member of a family"),
+            "{text}"
+        );
+        // The reason carries its remedy, the hint of every refusal of a declaration sends to it.
+        assert!(
+            text.contains(
+                "declare the system in a family (family = \"…\"), or take the quota away"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            error.message.template().hint,
+            Some("the reason says what to change"),
             "{text}"
         );
         Ok(())

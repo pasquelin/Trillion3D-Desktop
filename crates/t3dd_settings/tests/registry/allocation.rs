@@ -5,6 +5,7 @@
 
 use t3dd_base::{ColorSpace, HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_reflect::Reflect;
+use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, CombinationError, EntryValue, FileLayer, ImposedValues,
     ParsedSettingsFile, ProfileDef, PublishTarget, PublishedCopies, SettingList, SettingRef,
@@ -15,7 +16,8 @@ use t3dd_settings::{
 
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET};
 use crate::{builder, entry, file, file_origin, freeze, key, names, position, under};
-use t3dd_settings::test_support::{interned, name_key, session_write};
+use t3dd_base::test_support::name_key;
+use t3dd_settings::test_support::{ChainSettings, interned, session_write};
 
 /// A stride an authority imposes on a world, under a cap: a set with a check that the value
 /// imposed passes each round.
@@ -103,7 +105,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         let mut parsed = file(
             &probe,
             FileLayer::Project,
-            "settings/project.toml",
+            PROJECT_FILE,
             &[
                 ("frame.catchup_span_ms", SettingValue::Unsigned(span)),
                 (
@@ -148,11 +150,15 @@ fn settings_task_allocates_nothing_in_steady_state() {
                 0,
             )],
             at: position(0),
+            inline: None,
         })
         .collect();
     let mut second = builder(HostProfile::Development);
     if let Err(error) = second.add_set(ModuleName("stride"), StrideSettings::DECL) {
         panic!("the stride is declared: {error}");
+    }
+    if let Err(error) = second.add_set(ModuleName("cx"), ChainSettings::DECL) {
+        panic!("the chain is declared: {error}");
     }
     let stride = key(second.decl_index(), "stride.rate");
     for parsed in [project(1), platform(1.0), user(1.0), profiles] {
@@ -165,7 +171,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         prepare_source(&SourceSnapshot::default(), platform(1.0)).snapshot,
         prepare_source(&SourceSnapshot::default(), user(1.0)).snapshot,
     ];
-    let tracks = [TrackId::from_raw(0), TrackId::from_raw(1)];
+    let tracks = [TrackId::MAIN, TrackId::from_raw(1)];
     let mut worlds: Vec<PublishedCopies> = tracks
         .iter()
         .zip(["main", "preview"])
@@ -255,6 +261,17 @@ fn settings_task_allocates_nothing_in_steady_state() {
         };
         tried.dry_run = true;
         batch.push(step, SettingsEntry::Write(tried));
+        // A dry run of a setting two derived defaults of its set read, one through the other,
+        // judged in place: both recomputed on the value tried, in a buffer the judgment keeps.
+        let SettingsEntry::Write(mut tried) = session_write(
+            ChainSettings::TOP,
+            Address::Common,
+            SettingValue::Unsigned(4 + parity),
+        ) else {
+            panic!("a write");
+        };
+        tried.dry_run = true;
+        batch.push(step, SettingsEntry::Write(tried));
         // A switch of profile, a color space a project names, a clear by constant.
         let odd = usize::from(parity == 1);
         batch.push(
@@ -298,12 +315,13 @@ fn settings_task_allocates_nothing_in_steady_state() {
             assert_eq!(
                 (task.count_total, task.count_current),
                 (0, 0),
-                "round {step}: the task allocates and frees nothing for scalars, two dry runs, \
-                 clears, profiles, color spaces, files and a value imposed"
+                "round {step}: the task allocates and frees nothing for scalars, three dry runs \
+                 (one that recomputes derived defaults), clears, profiles, color spaces, files \
+                 and a value imposed"
             );
             assert_eq!(step_1c, 0, "round {step}: step 1c allocates nothing");
         }
-        assert_eq!(out.replies.len(), 11);
+        assert_eq!(out.replies.len(), 12);
         assert!(all_done(out), "{:?}", out.replies);
         // The profile chosen reached the main world: low gives two cascades, high three.
         let Some(shadow) = worlds[0].get(&SHADOW_SET) else {
@@ -469,7 +487,7 @@ fn a_session_import_of_a_list_allocates_nothing_in_the_task() {
 #[test]
 fn nothing_changes_nothing_is_done() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TrackId::MAIN, None, None);
     let mut batch = SettingsBatch::new();
     let mut out = VersionOut::new();
     for _ in 0..3 {
@@ -521,7 +539,7 @@ fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_tas
         panic!("the label is declared: {error}");
     }
     let mut registry = freeze(start);
-    let born = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    let born = registry.track_born(TrackId::MAIN, Some(name_key("main")), None);
     assert!(born.refused().is_empty(), "{:?}", born.refused());
     let mut batch = SettingsBatch::new();
     let mut out = VersionOut::new();

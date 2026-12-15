@@ -11,16 +11,19 @@ mod l3_common;
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use core::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use l3_common::{
-    Harness, LIMIT, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues,
-    one_level, par, small_queues, step_end, track, within,
+    Harness, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues, one_level,
+    par, small_queues, step_end, track, within,
 };
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::ErrorCode;
-use t3dd_base::test_support::Draws;
+use t3dd_base::test_support::{
+    Draws, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, half_below, until_within,
+};
 use t3dd_tasks::{
     Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,
     NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, TaskContext, TaskFault, TaskKind,
@@ -139,8 +142,7 @@ fn a_graph_in_steady_state_allocates_nothing() {
 /// The track of the test of rafales: what each graph checks of the others.
 static IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 static OVERLAPPED: AtomicBool = AtomicBool::new(false);
-static LAST_VERSION: AtomicU64 = AtomicU64::new(u64::MAX);
-static VERSION_FELL: AtomicBool = AtomicBool::new(false);
+static VERSIONS: l3_common::Versions = l3_common::Versions::new();
 
 /// The first node of a step of any of the three graphs: the lot opens at its first step;
 /// its version is above every version seen before.
@@ -153,13 +155,13 @@ fn opens(ctx: &TaskContext<'_>, input: &mut dyn t3dd_tasks::RunInput) -> Exclusi
         }
         track.end_at = Some(0);
     }
-    see(ctx.version());
+    VERSIONS.see(ctx.version());
     ExclusiveOutcome::Continue
 }
 
 /// The final node of any of the three graphs: the step counted; the lot closes at its end.
 fn closes(ctx: &TaskContext<'_>, input: &mut dyn t3dd_tasks::RunInput) -> ExclusiveOutcome {
-    see(ctx.version());
+    VERSIONS.see(ctx.version());
     let track = track(input);
     track.step += 1;
     if track.step < track.until {
@@ -168,13 +170,6 @@ fn closes(ctx: &TaskContext<'_>, input: &mut dyn t3dd_tasks::RunInput) -> Exclus
     track.end_at = None;
     IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
     ExclusiveOutcome::Finish
-}
-
-fn see(version: u64) {
-    let before = LAST_VERSION.swap(version, Ordering::AcqRel);
-    if before != u64::MAX && before >= version {
-        VERSION_FELL.store(true, Ordering::Release);
-    }
 }
 
 /// A graph of the track: its first node, `systems` parallel nodes that check no other lot
@@ -261,7 +256,10 @@ fn burst_rearms_and_never_overlaps() {
         };
         let mut back = alone.lot(slot, Band::Urgent, base, input);
         assert_eq!(back.outcome, RunOutcome::Done);
-        assert!(started.elapsed() < LIMIT);
+        assert!(
+            started.elapsed() < ALONE_PLAYS_WITHIN,
+            "the test thread alone waited for a worker"
+        );
         let _ = back_track(&mut back);
         (allocated, played, expected)
     });
@@ -269,16 +267,20 @@ fn burst_rearms_and_never_overlaps() {
         !OVERLAPPED.load(Ordering::Acquire),
         "two lots of the track were in flight"
     );
-    assert!(
-        !VERSION_FELL.load(Ordering::Acquire),
-        "a version went down across the rafales"
-    );
+    assert!(!VERSIONS.fell(), "a version went down across the rafales");
     assert_eq!(played, expected, "steps played");
     assert_eq!(
         allocated, 0,
         "bytes allocated by the rafales in steady state"
     );
 }
+
+/// Fixed (test): the time under which the test thread, alone with no worker, played the lot of
+/// the rafales by itself, and did not wait for a worker that never comes until the bound of the
+/// wait of the lot (`TEST_WAIT_LIMIT`, in `Harness::lot`): half of that bound, far above what the
+/// lot takes on a loaded machine, and far below the bound. A threshold of what the test measures,
+/// not a bound of a wait.
+const ALONE_PLAYS_WITHIN: Duration = half_below(TEST_WAIT_LIMIT);
 
 /// The workers of frame of the test of the first run.
 const FRAME: u32 = 3;
@@ -315,17 +317,23 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         // batch until every other took one, so that none runs it all alone, however a loaded
         // machine hands out its cores.
         let seen = Arc::new(AtomicU64::new(0));
+        // The instant the lot of the new graph starts, taken once by the test: every node waits
+        // until one deadline, the bound of an inner wait from that instant, and not that bound
+        // each, so that participants that never come let the lot end before the wait of the
+        // test around it (`Harness::lot`), and the message read is the test's own. Read without
+        // an allocation: the window counts the lot.
+        let lot_began = Arc::new(OnceLock::<Instant>::new());
         let mut nodes: Vec<NodeSpec> = (0..32)
             .map(|_| {
-                let seen = Arc::clone(&seen);
+                let (seen, lot_began) = (Arc::clone(&seen), Arc::clone(&lot_began));
                 par("wide", BLOCKS, move |ctx, _| {
                     seen.fetch_or(1 << ctx.participant().0, Ordering::AcqRel);
-                    let started = Instant::now();
-                    while seen.load(Ordering::Acquire).count_ones() < FRAME + 1
-                        && started.elapsed() < LIMIT
-                    {
-                        std::thread::yield_now();
-                    }
+                    let left = lot_began.get().map_or(Duration::ZERO, |began| {
+                        TEST_INNER_WAIT_LIMIT.saturating_sub(began.elapsed())
+                    });
+                    let _met = until_within(left, Duration::ZERO, &mut || {
+                        seen.load(Ordering::Acquire).count_ones() > FRAME
+                    });
                 })
             })
             .collect();
@@ -336,6 +344,7 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         for _ in 0..20 {
             lot(&mut harness, small);
         }
+        assert!(lot_began.set(Instant::now()).is_ok(), "the lot began once");
         let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
         lot(&mut harness, wide);
         let allocated = window.allocated_bytes();

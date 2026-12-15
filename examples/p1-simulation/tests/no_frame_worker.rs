@@ -12,14 +12,14 @@ use std::time::Duration;
 use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
-use self::common::{Folder, Served, ask_stop, present, run_to_its_stop, started};
+use self::common::{Folder, Served, ask_stop, nothing_at_stop, present, run_to_its_stop, started};
 
 /// Fixed (test): the services of the main track played before the stop is asked, one per image.
 const SERVICES: u32 = 8;
 
 /// Fixed (test): the longest the run may take, far above what eight images take on a loaded
 /// machine; past it, the loop is held and the test fails.
-const BOUND: Duration = Duration::from_secs(60);
+const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// The services the module of the test was given.
 static SERVED_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -32,7 +32,7 @@ fn count_then_stop(commands: &Registry) {
 }
 
 /// The module of the test.
-static SERVED: Served = Served(count_then_stop);
+static SERVED: Served = Served(count_then_stop, nothing_at_stop);
 
 /// Its entry.
 static ENTRY: PresentModule = present(&SERVED);

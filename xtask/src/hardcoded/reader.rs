@@ -40,12 +40,13 @@
 //! refused unless the list admits it.
 
 use proc_macro2::{Delimiter, Group, Ident, LineColumn, Spacing, TokenStream, TokenTree};
+use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, BinOp, Expr, ExprLit, ImplItem, Item, Lit, Macro, Meta, Pat, Token, TraitItem, Type,
-    TypeArray, UnOp,
+    Attribute, BinOp, Expr, ExprLit, ImplItem, Item, ItemMod, Lit, Macro, Meta, Pat, Token,
+    TraitItem, Type, TypeArray, UnOp,
 };
 
 use crate::crate_graph::test_support::TEST_SUPPORT;
@@ -407,42 +408,101 @@ fn masks(op: &BinOp) -> bool {
     )
 }
 
-/// Whether the configuration `meta` holds only in a build of tests: `test`; `all(…)` with one
-/// such element; or `any(…)` with one such element, whose others each are one too, or open
-/// the aids of the tests a crate shares with other crates ([`opens_shared_test_aids`]). Those
-/// aids are code of tests: no build shipped holds them (docs/regles/07-conventions-rust.md,
-/// « Les aides d'essai partagées entre crates »).
-fn requires_test(meta: &Meta) -> bool {
+/// The attribute of a condition: `#[cfg(<condition>)]`.
+const CONDITION_ATTRIBUTE: &str = "cfg";
+
+/// The term of a condition true when all its terms are.
+const TERM_ALL: &str = "all";
+
+/// The term of a condition true when one of its terms is.
+const TERM_ANY: &str = "any";
+
+/// The term of a condition that names a feature.
+const TERM_FEATURE: &str = "feature";
+
+/// The attribute of a test, and the term of a condition true in a build of the tests.
+const TERM_TEST: &str = "test";
+
+/// The term of a condition true with the debug assertions.
+const TERM_DEBUG_ASSERTIONS: &str = "debug_assertions";
+
+/// Whether one of `attrs` is a condition that holds only when a term `needed` accepts holds
+/// ([`holds_only_with`]). The one reader of the conditions of the tooling: the code of tests
+/// here ([`test_only`]), a barrier of the tests in the rule of the sources of the crate graph.
+pub(crate) fn conditioned_only_with(
+    attrs: &[Attribute],
+    needed: &dyn Fn(&Meta) -> bool,
+    spare: &dyn Fn(&Meta) -> bool,
+) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident(CONDITION_ATTRIBUTE)
+            && attr
+                .parse_args::<Meta>()
+                .is_ok_and(|meta| holds_only_with(&meta, needed, spare))
+    })
+}
+
+/// Whether the condition `meta` holds only when a term `needed` accepts holds: such a term;
+/// `all(…)` with one such term; or `any(…)` with one such term, whose other terms each are one
+/// too or one `spare` accepts. A condition that does not read holds anywhere.
+fn holds_only_with(
+    meta: &Meta,
+    needed: &dyn Fn(&Meta) -> bool,
+    spare: &dyn Fn(&Meta) -> bool,
+) -> bool {
+    let only = |term: &Meta| holds_only_with(term, needed, spare);
     match meta {
-        Meta::Path(path) => path.is_ident("test"),
-        Meta::List(list) if list.path.is_ident("all") => list
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .is_ok_and(|inner| inner.iter().any(requires_test)),
-        Meta::List(list) if list.path.is_ident("any") => list
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .is_ok_and(|inner| {
-                inner.iter().any(requires_test)
-                    && inner
-                        .iter()
-                        .all(|element| requires_test(element) || opens_shared_test_aids(element))
-            }),
-        _ => false,
+        Meta::List(list) if list.path.is_ident(TERM_ALL) => {
+            condition_terms(list).is_some_and(|terms| terms.iter().any(only))
+        }
+        Meta::List(list) if list.path.is_ident(TERM_ANY) => {
+            condition_terms(list).is_some_and(|terms| {
+                terms.iter().any(only) && terms.iter().all(|term| only(term) || spare(term))
+            })
+        }
+        other => needed(other),
     }
+}
+
+/// The terms of `all(…)` or `any(…)`; `None` when they do not read.
+fn condition_terms(list: &syn::MetaList) -> Option<Punctuated<Meta, Token![,]>> {
+    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        .ok()
+}
+
+/// The feature the term `meta` names: `feature = "<name>"`.
+pub(crate) fn feature_named(meta: &Meta) -> Option<String> {
+    match meta {
+        Meta::NameValue(pair) if pair.path.is_ident(TERM_FEATURE) => match &pair.value {
+            Expr::Lit(ExprLit {
+                lit: Lit::Str(name),
+                ..
+            }) => Some(name.value()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `meta` is the term `test`, true in a build of the tests.
+pub(crate) fn is_test_term(meta: &Meta) -> bool {
+    matches!(meta, Meta::Path(path) if path.is_ident(TERM_TEST))
 }
 
 /// Whether the element `meta` of an `any(test, …)` is the branch that opens the aids of the
 /// tests a crate shares with other crates: its two barriers,
 /// `all(feature = "test-support", debug_assertions)`, in either order and nothing else; or
 /// `feature = "test-support"` alone, the form of the exceptions the rule names (the review of
-/// conformity, not this check, holds that only they write it).
+/// conformity, not this check, holds that only they write it). Those aids are code of tests: no
+/// build shipped holds them (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées
+/// entre crates »).
 fn opens_shared_test_aids(meta: &Meta) -> bool {
     match meta {
         Meta::NameValue(_) => is_test_support_feature(meta),
-        Meta::List(list) if list.path.is_ident("all") => list
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .is_ok_and(|inner| {
+        Meta::List(list) if list.path.is_ident(TERM_ALL) => {
+            condition_terms(list).is_some_and(|inner| {
                 let barrier = |meta: &Meta| {
-                    matches!(meta, Meta::Path(path) if path.is_ident("debug_assertions"))
+                    matches!(meta, Meta::Path(path) if path.is_ident(TERM_DEBUG_ASSERTIONS))
                 };
                 let mut items = inner.iter();
                 match (items.next(), items.next(), items.next()) {
@@ -452,35 +512,50 @@ fn opens_shared_test_aids(meta: &Meta) -> bool {
                     }
                     _ => false,
                 }
-            }),
+            })
+        }
         _ => false,
     }
 }
 
 /// Whether `meta` is exactly `feature = "test-support"`.
 fn is_test_support_feature(meta: &Meta) -> bool {
-    match meta {
-        Meta::NameValue(pair) => {
-            pair.path.is_ident("feature")
-                && matches!(
-                    &pair.value,
-                    Expr::Lit(ExprLit { lit: Lit::Str(name), .. }) if name.value() == TEST_SUPPORT
-                )
-        }
-        _ => false,
-    }
+    feature_named(meta).is_some_and(|name| name == TEST_SUPPORT)
 }
 
 /// Whether `attrs` make their item code of tests: `#[test]`, or a `cfg` that holds only in a
-/// build of tests, the aids of the tests shared between crates among it.
+/// build of tests: `test`; `all(…)` with one such term; or `any(…)` with one such term, whose
+/// others each are one too, or open the aids of the tests a crate shares with other crates
+/// ([`opens_shared_test_aids`]).
 pub fn test_only(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path().is_ident("test")
-            || (attr.path().is_ident("cfg")
-                && attr
-                    .parse_args::<Meta>()
-                    .is_ok_and(|meta| requires_test(&meta)))
+    attrs.iter().any(|attr| attr.path().is_ident(TERM_TEST))
+        || conditioned_only_with(attrs, &is_test_term, &opens_shared_test_aids)
+}
+
+/// The module of tests `module`, inside the inline modules `within`, as the walk of the modules
+/// leaves it out ([`super::walk_modules`]), its file and its folder never opened: its name, and
+/// the path its `#[path]` gives. One declared in another file (`#[cfg(test)] mod tests;`); one
+/// written inline that declares, at any depth, a module in another file
+/// (`#[cfg(test)] mod tests { mod helpers; }`), whose folder holds that file; `None` for one
+/// written inline whole, which has no file of its own. The one writing of a module of tests the
+/// walk leaves out.
+pub(crate) fn left_out_test_module(module: &ItemMod, within: &[String]) -> Option<TestModule> {
+    declares_a_file(module).then(|| TestModule {
+        within: within.to_vec(),
+        name: module.ident.unraw().to_string(),
+        path: path_attribute(&module.attrs),
     })
+}
+
+/// Whether `module` is declared in another file, or written inline with such a module among its
+/// items, at any depth.
+fn declares_a_file(module: &ItemMod) -> bool {
+    match &module.content {
+        None => true,
+        Some((_, items)) => items
+            .iter()
+            .any(|item| matches!(item, Item::Mod(inner) if declares_a_file(inner))),
+    }
 }
 
 /// The text of the documentation of `attrs`, its lines joined.
@@ -545,12 +620,36 @@ fn negated(value: Option<i128>) -> Option<i128> {
     value.and_then(i128::checked_neg)
 }
 
-/// The path of the attribute `#[path = "…"]` among `attrs`.
-fn path_attribute(attrs: &[Attribute]) -> Option<String> {
-    attrs.iter().find_map(|attr| match &attr.meta {
-        Meta::NameValue(pair) if pair.path.is_ident("path") => text_of(&pair.value),
+/// Fixed (format): the attribute that gives a module the file of its code, `#[path = "…"]`.
+pub(crate) const PATH_ATTRIBUTE: &str = "path";
+
+/// Fixed (format): the attribute that gives other attributes under a condition,
+/// `#[cfg_attr(<condition>, …)]`.
+pub(crate) const CONDITIONAL_ATTRIBUTE: &str = "cfg_attr";
+
+/// The path of the attribute `#[path = "…"]` among `attrs`, written plainly or under
+/// `#[cfg_attr(<condition>, …)]`, at any depth.
+pub(crate) fn path_attribute(attrs: &[Attribute]) -> Option<String> {
+    attrs.iter().find_map(|attr| path_in(&attr.meta))
+}
+
+/// The path the attribute `meta` gives, plainly or under `cfg_attr`.
+fn path_in(meta: &Meta) -> Option<String> {
+    match meta {
+        Meta::NameValue(pair) if named(&pair.path, PATH_ATTRIBUTE) => text_of(&pair.value),
+        Meta::List(list) if named(&list.path, CONDITIONAL_ATTRIBUTE) => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .ok()?
+            .iter()
+            .skip(1)
+            .find_map(path_in),
         _ => None,
-    })
+    }
+}
+
+/// Whether `path` is the single name `name`, written raw (`r#…`) or not.
+fn named(path: &syn::Path, name: &str) -> bool {
+    path.get_ident().is_some_and(|ident| ident.unraw() == name)
 }
 
 /// The text `expr` writes, when it is a literal text.
@@ -996,16 +1095,12 @@ impl<'ast> Visit<'ast> for Reader<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         match item {
             Item::Mod(module) if test_only(&module.attrs) => {
-                if module.content.is_none() {
-                    self.read.test_modules.push(TestModule {
-                        within: self.within.clone(),
-                        name: module.ident.to_string(),
-                        path: path_attribute(&module.attrs),
-                    });
-                }
+                self.read
+                    .test_modules
+                    .extend(left_out_test_module(module, &self.within));
             }
             Item::Mod(module) if module.content.is_some() => {
-                self.within.push(module.ident.to_string());
+                self.within.push(module.ident.unraw().to_string());
                 visit::visit_item(self, item);
                 self.within.pop();
             }

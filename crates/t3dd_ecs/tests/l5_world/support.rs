@@ -4,11 +4,9 @@
 
 #[path = "../common/mix.rs"]
 mod mix;
-#[path = "../common/read_value.rs"]
-mod read_value;
 pub use crate::rows_rules::rules;
 pub use mix::mix;
-pub use read_value::read;
+pub use t3dd_ecs::test_support::reflected;
 pub use t3dd_ecs::test_support::type_key;
 
 use t3dd_ecs::test_support::give;
@@ -20,9 +18,6 @@ use t3dd_ecs::{
     StableIdentity, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
-
-/// The result of a test that may fail on an error.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// A place, of the role `authored`: marked by row.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
@@ -155,30 +150,21 @@ impl Component for Heavy {
 }
 
 impl Component for Holds {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of_cloneable::<Holds>().with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::Remove,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Holds>().with_relation(
+        RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+    );
 }
 
 impl Component for PartOf {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of_cloneable::<PartOf>().with_relation(RelationDecl {
-            targets: RelationTargets::One,
-            on_target_destroyed: OnTargetDestroyed::DestroySource,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<PartOf>().with_relation(
+        RelationDecl::unordered(RelationTargets::One, OnTargetDestroyed::DestroySource),
+    );
 }
 
 impl Component for Remembers {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of_cloneable::<Remembers>().with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::KeepDangling,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Remembers>().with_relation(
+        RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::KeepDangling),
+    );
 }
 
 impl Component for ChildOf {

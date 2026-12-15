@@ -190,6 +190,13 @@ jobs:
       # on a machine that has one (docs/design/workspace.md, amendment 20, point 5).
       - name: Allocation of the boundary crates and their realizations
         run: tools/check.sh bridge-alloc
+      # The sealed tests of drawing, which read the package of the test shaders the tooling seals
+      # (docs/design/workspace.md, amendment 49, point 6): macOS only, the one system with Metal.
+      # The hosted machines have no slangc nor graphics card: the step says why and passes; the
+      # proof is held by the full check on the machine of measure.
+      - name: Sealed tests of drawing
+        if: runner.os == 'macOS'
+        run: tools/check.sh sealed-draw
       # With every feature on, the profiler records on demand: this step lints and tests
       # its full recording, through the `instrumentation` feature of the example, which
       # turns on the profiler's and runs the example's test of the exchange with a profiler
@@ -319,6 +326,17 @@ jobs:
       # the release profile Cargo.toml imposes compiles. Its duration is not a measure.
       - name: Build, release profile
         run: tools/check.sh release
+      # No test and no aid of the tests in a shipped program, the test pattern excepted: the
+      # graph of each, then the files its own analysis in the release profile read, each
+      # program alone, without making code. The job has no cache, so both costs are paid cold:
+      # the build of `xtask` (about 2 min) and the analysis (2 min 35 s), about 4 min 30 s on
+      # the measuring machine of the moment (not a measure), likely more on a machine of the CI.
+      - name: Nothing of the tests in a shipped program
+        run: tools/check.sh shipped-build
+      # The tests in an optimised build with the debug assertions, behind which the test aids
+      # sit: the build of `cargo test --profile test-optimized`. Same job, no cache either.
+      - name: Check, tests in the optimised profile
+        run: tools/check.sh test-optimized
 
   build-time:
     name: Build-time tool, end to end (${{ matrix.os }})

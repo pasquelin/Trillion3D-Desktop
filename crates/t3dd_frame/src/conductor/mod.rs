@@ -8,12 +8,15 @@
 //! The conductor only decides. At each wake it reads the clock once, takes back the lots
 //! that came back (by a queue without lock), launches for each track at home its lot of
 //! service if one waits, or at most one lot of steps if steps are due, launches an image for
-//! each output stage due with something new to show, and sleeps until its next deadline. It
+//! each output stage due with something new to show, and sleeps until its next deadline. It adds
+//! and removes the stages the modules ask through the board of the outputs, between two cycles. It
 //! touches a world, a slot or a graph only to move it; it allocates nothing in a steady
 //! state; its work is a few comparisons and moves per track and per stage. Everything else
 //! runs in a lot, on the workers.
 
+mod activity;
 mod config;
+mod consumers;
 mod cycle;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod futex;
@@ -29,11 +32,19 @@ mod service;
 mod waiter;
 mod waiter_choice;
 
+pub(crate) use activity::CaseView;
+pub(crate) use activity::StageActivityView;
+pub use activity::{
+    ActivityHold, ActivityKey, ActivityReleaser, OutputActivity, OutputBoard, StageLease,
+    StageRequest, StageState,
+};
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
+pub(crate) use consumers::ConsumerListed;
+pub use consumers::{ConsumerLease, ConsumerState, LateFiller};
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
-    TrackGraphs, TrackSlots,
+    OutputDrawing, TrackGraphs, TrackSlots, ViewRunState,
 };
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use futex::FutexDeadlineWaiter;
@@ -44,10 +55,15 @@ pub use lot::{
     ClockReload, ImageInput, LotBudget, MainServiceLoad, ServiceLoad, SleepRequest, TrackLot,
 };
 pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};
-pub use output::{FrameLoad, ImageReport, ImageRequest, LoadLimit, OutputId, OutputStage};
+pub use output::{
+    FrameLoad, ImageGroup, ImageReason, ImageReport, ImageRequest, LoadLimit, OutputId,
+    OutputRedraw, OutputStage,
+};
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use request::ImageRequestHandle;
-pub use service::{NoServices, RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
+pub use service::{
+    NoServices, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
+};
 pub use waiter::{
     ConductorWaiter, LatenessReader, LatenessWindow, ParkWaiter, WaitMethod, WaitPrecision,
     WakeCause, WakeHandle,
@@ -64,6 +80,19 @@ pub mod codes {
         pub WRONG_DRIVE = "frame.wrong_drive";
         /// No output stage has this identifier.
         pub UNKNOWN_OUTPUT = "frame.unknown_output";
+        /// Every place of activity of an output stage is taken
+        /// (`frame.output.activity_holders_max`): the module draws by its requests.
+        pub ACTIVITY_HOLDERS_FULL = "frame.activity_holders_full";
+        /// The board of the outputs counts no more module: the activity of a module it never
+        /// saw is refused.
+        pub ACTIVITY_MODULES_FULL = "frame.activity_modules_full";
+        /// The module already holds a place of activity of the output stage under this holder.
+        pub ACTIVITY_HOLDER_TAKEN = "frame.activity_holder_taken";
+        /// No taken place of activity of the output stage has this holder of this module.
+        pub UNKNOWN_ACTIVITY_HOLDER = "frame.unknown_activity_holder";
+        /// The board of the outputs given to a conductor wakes another thread than its wait: it is
+        /// made with the wake of the wait of that conductor (`ConductorWaiter::wake_handle`).
+        pub BOARD_OF_ANOTHER_WAIT = "frame.board_of_another_wait";
         /// The scheduler refused what the conductor asked at its start or when a track or a
         /// stage was added: a slot of graph, an installation, the port, a thread.
         pub SCHEDULER_REFUSED = "frame.scheduler_refused";
@@ -71,6 +100,18 @@ pub mod codes {
         /// (`futex_deadline` outside Linux and Android): the start fails, never another wait
         /// taken in its place.
         pub WAIT_METHOD_UNAVAILABLE = "frame.wait_method_unavailable";
+        /// Every one of the 65 536 places of an output stage is held: the stage a module asked is
+        /// refused, nothing of it kept.
+        pub OUTPUT_PLACES_FULL = "frame.output_places_full";
+        /// The conductor closed: the stage a module asked is refused, and every stage it held
+        /// left.
+        pub CONDUCTOR_CLOSED = "frame.conductor_closed";
+        /// The board of the outputs given to a conductor was served by another one already: a
+        /// board is made for one conductor, its desk closed with it.
+        pub BOARD_SERVED = "frame.board_served";
+        /// The main track is never removed: it carries the service of the settings and the
+        /// global commands.
+        pub MAIN_TRACK_REMOVED = "frame.main_track_removed";
     }
 }
 
@@ -116,6 +157,51 @@ pub(crate) mod errors {
             message!(
                 "this conductor is not driven this way: a host calls run_one_image, an owner calls run"
             ),
+        )
+    }
+
+    /// A board of the outputs made with another wake than the conductor's wait.
+    pub(crate) fn board_of_another_wait() -> FrameError {
+        EngineError::new(
+            codes::BOARD_OF_ANOTHER_WAIT,
+            message!("the board of the outputs wakes another wait than the conductor's: a request would never wake it";
+                     hint = "make the board with the wake of the wait the conductor is made with"),
+        )
+    }
+
+    /// Every place of a stage held.
+    pub(crate) fn output_places_full() -> FrameError {
+        EngineError::new(
+            codes::OUTPUT_PLACES_FULL,
+            message!("every one of the 65 536 places of an output stage is held: the stage is refused";
+                     hint = "read the stages, and remove those no longer shown"; hint_command = "frame.status"),
+        )
+    }
+
+    /// A board another conductor served.
+    pub(crate) fn board_served() -> FrameError {
+        EngineError::new(
+            codes::BOARD_SERVED,
+            message!("the board of the outputs was served by another conductor already: its requests are closed for good";
+                     hint = "make a board for each conductor, before it, on the thread that leads it"),
+        )
+    }
+
+    /// A removal of the main track.
+    pub(crate) fn main_track_removed(track: t3dd_base::TrackId) -> FrameError {
+        EngineError::new(
+            codes::MAIN_TRACK_REMOVED,
+            message!("the track {track} is the main track: it is never removed", track = track;
+                     hint = "remove a track born after it"; hint_command = "frame.status"),
+        )
+    }
+
+    /// A removal of a track the table does not hold.
+    pub(crate) fn removed_track_unknown(track: t3dd_base::TrackId) -> FrameError {
+        EngineError::new(
+            crate::track::codes::UNKNOWN_TRACK,
+            message!("no track {track} to remove", track = track;
+                     hint = "read the tracks"; hint_command = "frame.status"),
         )
     }
 

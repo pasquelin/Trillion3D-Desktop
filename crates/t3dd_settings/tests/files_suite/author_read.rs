@@ -2,9 +2,10 @@
 //! of a value, one error per wrong entry with its line and column, unknown names, platforms.
 
 use crate::common::{effective, errors_at, index, origin, own, platform, project, registry};
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, Rate};
 use t3dd_settings::file::parse_settings_file;
-use t3dd_settings::test_support::{name_key, setting_key};
+use t3dd_settings::test_support::setting_key;
 use t3dd_settings::{
     Address, ConditionTest, EntryValue, FactValue, FileCondition, FileLayer, FileLimit,
     FilePosition, SettingValue, codes,
@@ -218,12 +219,12 @@ os = "macos"
         parsed.conditions,
         [
             FileCondition {
-                fact: Box::from("os"),
+                fact: Box::from(t3dd_settings::fact_names::OS),
                 test: ConditionTest::Equals(FactValue::Text(Box::from("macos"))),
                 at: FilePosition { line: 4, column: 1 },
             },
             FileCondition {
-                fact: Box::from("memory.allowed_bytes"),
+                fact: Box::from(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES),
                 test: ConditionTest::Within {
                     min: None,
                     max: Some(17_179_869_184.0),
@@ -343,7 +344,7 @@ fn an_author_file_refuses_by_build_then_by_source() {
     );
     assert_eq!(
         &*parsed.errors[1].message,
-        "`shadow.label` takes no value from the session: it comes from project, user"
+        "`shadow.label` takes no value from the session: it comes from all_projects, project, user"
     );
     assert_eq!(parsed.values.len(), 1);
 }

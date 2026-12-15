@@ -7,8 +7,8 @@
 
 use std::path::Path;
 
-use t3dd_base::{EngineError, HostKind, MessageTemplate};
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+use t3dd_base::{EngineError, HostKind, InitialState, MessageTemplate};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, value};
 
 use crate::build_mark::DESCRIPTIONS_OPTION;
 use crate::codes;
@@ -44,7 +44,7 @@ const MODULE_KIND: &str = "module";
 const ADMIN_SCOPE: &str = "admin";
 
 /// The keys of the catalogue and of a module's manifest.
-mod key {
+pub(crate) mod key {
     pub const FORMAT: &str = "format";
     pub const EDITION: &str = "edition";
     pub const DESCRIPTIONS_OPTION: &str = "descriptions-option";
@@ -71,8 +71,15 @@ mod key {
     pub const SWITCH_SCOPE: &str = "switch-scope";
     pub const RELOADABLE: &str = "reloadable";
     pub const KIND: &str = "kind";
+    pub const METADATA: &str = "metadata";
     pub const PROJECT_TABLE: &str = "t3dd";
+    /// Only in the module table of a game: the path, in the game's crate, of the `static`
+    /// that implements `ModuleDefinition` (docs/design/core.md, amendment 49, point 4).
+    pub const DEFINITION: &str = "definition";
 }
+
+/// Fixed (format): how a refusal of the module table of a game's manifest names that table.
+pub(crate) const GAME_MODULE_TABLE: &str = "[package.metadata.t3dd.module]";
 
 /// A crate of the engine that a game names, and where it lives in the engine's repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +121,7 @@ pub struct CatalogModule {
     /// The facts without which it is blocked.
     pub needs: Vec<String>,
     /// Whether it is on at the launch, by the profile of the launch.
-    pub initial_state: CatalogInitialState,
+    pub initial_state: InitialState,
     /// Whether a new project takes it.
     pub active_by_default: bool,
     /// The mark it takes when a project takes it without saying one.
@@ -128,20 +135,10 @@ pub struct CatalogModule {
     pub offers_descriptions: bool,
 }
 
-/// Whether a module is switched on at the launch, in development and in a shipped game: the
-/// key `initial-state` of its manifest, which every module gives: it has no default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CatalogInitialState {
-    /// On in development (and in a host without a window).
-    pub development: bool,
-    /// On in a shipped game.
-    pub shipped: bool,
-}
-
 impl CatalogModule {
     /// The domains of commands it owns: its name, then its other domains.
     pub fn domains(&self) -> impl Iterator<Item = &str> {
-        core::iter::once(self.name.as_str()).chain(self.extra_domains.iter().map(String::as_str))
+        core::iter::once(self.name.as_str()).chain(strs(&self.extra_domains))
     }
 
     /// Whether it may live in `host` on the system `platform`.
@@ -276,6 +273,28 @@ impl ModuleCatalog {
             .and_then(|at| self.engine_crates.get(at))
     }
 
+    /// This catalogue with the module a game declares in its own manifest among its modules,
+    /// in the order of their names: what the generated list, `project.module.check` and
+    /// `project.module.check_presence` read, so that they see it as any module. The reading
+    /// of the game's manifest already refused a name taken and a requirement unknown, so the
+    /// catalogue holds together. A copy, not a view: every reader takes a catalogue and its
+    /// modules as one slice in the order of their names (the start order, the marks, the
+    /// list of the window, the directory written); the copy, a few dozen entries, is made
+    /// once per command, which reads the game's manifest from the disk anyway.
+    pub(crate) fn with_game_module(&self, module: &CatalogModule) -> Self {
+        let mut extended = self.clone();
+        let at = extended
+            .modules
+            .partition_point(|known| known.name < module.name);
+        extended.modules.insert(at, module.clone());
+        extended
+    }
+
+    /// The first module `module` requires that this catalogue does not hold.
+    pub(crate) fn unknown_requirement<'m>(&self, module: &'m CatalogModule) -> Option<&'m str> {
+        strs(&module.requires).find(|required| self.module(required).is_none())
+    }
+
     /// Reads a catalogue written by [`ModuleCatalog::to_text`].
     pub fn parse(written: &str) -> Result<Self, EngineError> {
         let document: DocumentMut = written
@@ -308,7 +327,10 @@ impl ModuleCatalog {
             None => String::new(),
         };
         for table in tables(&document, key::ENGINE_CRATE)? {
-            let fields = TomlFields { table };
+            let fields = TomlFields {
+                table,
+                manifest: None,
+            };
             catalog.engine_crates.push(EngineCrate {
                 name: fields.required(key::ENGINE_CRATE, key::NAME)?,
                 path: fields.required(key::ENGINE_CRATE, key::PATH)?,
@@ -316,7 +338,10 @@ impl ModuleCatalog {
             });
         }
         for table in tables(&document, key::MODULE)? {
-            let fields = TomlFields { table };
+            let fields = TomlFields {
+                table,
+                manifest: None,
+            };
             let place = fields.place();
             let identity = Identity {
                 crate_name: fields.required(&place, key::CRATE)?,
@@ -385,7 +410,7 @@ impl ModuleCatalog {
                 });
             }
             let Some(project) = package
-                .get("metadata")
+                .get(key::METADATA)
                 .and_then(|metadata| metadata.get(key::PROJECT_TABLE))
             else {
                 continue;
@@ -448,11 +473,7 @@ impl ModuleCatalog {
             }
         }
         for module in &self.modules {
-            if let Some(missing) = module
-                .requires
-                .iter()
-                .find(|required| self.module(required).is_none())
-            {
+            if let Some(missing) = self.unknown_requirement(module) {
                 return Err(invalid(
                     &format!("module {}", module.name),
                     &format!("it requires \"{missing}\", which no crate carries"),
@@ -531,7 +552,7 @@ fn list<'t>(texts: impl Iterator<Item = &'t str>) -> Item {
 }
 
 /// The texts of `list`, borrowed.
-fn strs(list: &[String]) -> impl Iterator<Item = &str> {
+pub(crate) fn strs(list: &[String]) -> impl Iterator<Item = &str> {
     list.iter().map(String::as_str)
 }
 
@@ -540,8 +561,9 @@ fn host_strs(hosts: &[HostKind]) -> impl Iterator<Item = &'static str> {
     hosts.iter().map(|host| host.as_str())
 }
 
-/// Appends `parts` to `text`, `,` between them, then an end of line.
-fn push_line<'t>(text: &mut String, parts: impl Iterator<Item = &'t str>) {
+/// Appends `parts` to `text`, `,` between them, then an end of line: the one writing of a line
+/// of a hashed text, for the catalogue and for the graph of the packages.
+pub(crate) fn push_line<'t>(text: &mut String, parts: impl Iterator<Item = &'t str>) {
     for (at, part) in parts.enumerate() {
         if at > 0 {
             text.push(',');
@@ -563,13 +585,13 @@ fn tables<'a>(document: &'a DocumentMut, name: &str) -> Result<Vec<&'a Table>, E
 }
 
 /// What a module's entry says, besides its module table.
-struct Identity {
-    crate_name: String,
-    path: String,
-    version: String,
-    description: String,
-    work_package: String,
-    offers_descriptions: bool,
+pub(crate) struct Identity {
+    pub crate_name: String,
+    pub path: String,
+    pub version: String,
+    pub description: String,
+    pub work_package: String,
+    pub offers_descriptions: bool,
 }
 
 /// Whether `name` can name a module: one segment of a name of the engine,
@@ -602,6 +624,8 @@ trait Fields {
     fn flag(&self, key: &str) -> Result<Option<bool>, EngineError>;
     /// The text at `field` of the table at `key`; none when either is absent.
     fn entry(&self, key: &str, field: &str) -> Result<Option<String>, EngineError>;
+    /// The refusal of these values for `reason`.
+    fn refused(&self, reason: &str) -> EngineError;
 }
 
 /// The text of a state at the launch.
@@ -609,30 +633,21 @@ fn state_text(on: bool) -> &'static str {
     if on { STATE_ON } else { STATE_OFF }
 }
 
-/// The state at the launch of the module at `place`, from its `initial-state`: refused when
+/// The state at the launch of the module of `fields`, from its `initial-state`: refused when
 /// it lacks, or when a profile says neither `on` nor `off`.
-fn read_initial_state(
-    fields: &dyn Fields,
-    place: &str,
-) -> Result<CatalogInitialState, EngineError> {
+fn read_initial_state(fields: &dyn Fields) -> Result<InitialState, EngineError> {
     let state = |profile: &str| -> Result<bool, EngineError> {
         match fields.entry(key::INITIAL_STATE, profile)?.as_deref() {
             Some(STATE_ON) => Ok(true),
             Some(STATE_OFF) => Ok(false),
-            Some(other) => Err(invalid(
-                place,
-                &format!(
-                    "`{}.{profile}` is `{other}`, not `{STATE_ON}` or `{STATE_OFF}`",
-                    key::INITIAL_STATE
-                ),
-            )),
-            None => Err(invalid(
-                place,
-                &format!("no `{}.{profile}`", key::INITIAL_STATE),
-            )),
+            Some(other) => Err(fields.refused(&format!(
+                "`{}.{profile}` is `{other}`, not `{STATE_ON}` or `{STATE_OFF}`",
+                key::INITIAL_STATE
+            ))),
+            None => Err(fields.refused(&format!("no `{}.{profile}`", key::INITIAL_STATE))),
         }
     };
-    Ok(CatalogInitialState {
+    Ok(InitialState {
         development: state(key::DEVELOPMENT)?,
         shipped: state(key::SHIPPED)?,
     })
@@ -640,42 +655,32 @@ fn read_initial_state(
 
 /// Reads a module from its table.
 fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule, EngineError> {
-    let place = fields.place();
     let name = fields
         .text(key::NAME)?
-        .ok_or_else(|| invalid(&place, "a module without a name"))?;
+        .ok_or_else(|| fields.refused("a module without a name"))?;
     if !is_listed_module_name(&name) {
-        return Err(invalid(
-            &place,
-            &format!(
-                "the name \"{name}\" is not lower snake case ([a-z][a-z0-9_]*, without \"__\")"
-            ),
-        ));
+        return Err(fields.refused(&format!(
+            "the name \"{name}\" is not lower snake case ([a-z][a-z0-9_]*, without \"__\")"
+        )));
     }
     if !is_package_name(&identity.crate_name) {
-        return Err(invalid(
-            &place,
-            &format!("\"{}\" cannot name a crate", identity.crate_name),
-        ));
+        return Err(fields.refused(&format!("\"{}\" cannot name a crate", identity.crate_name)));
     }
     let mut hosts = Vec::new();
     for host in fields.texts(key::HOSTS)? {
         let host = HostKind::parse(&host)
-            .map_err(|_| invalid(&place, &format!("unknown host `{host}`")))?;
+            .map_err(|_| fields.refused(&format!("unknown host `{host}`")))?;
         if !hosts.contains(&host) {
             hosts.push(host);
         }
     }
-    hosts.sort_by_key(|host| HostKind::ALL.iter().position(|known| known == host));
+    hosts.sort_by_key(|host| host.rank());
     let default_only_in = match fields.text(key::DEFAULT_ONLY_IN)? {
         Some(mark) => OnlyIn::parse(&mark).map_err(|_| {
-            invalid(
-                &place,
-                &format!(
-                    "`{}` is `{mark}`, not `all`, `test` or `development`",
-                    key::DEFAULT_ONLY_IN
-                ),
-            )
+            fields.refused(&format!(
+                "`{}` is `{mark}`, not `all`, `test` or `development`",
+                key::DEFAULT_ONLY_IN
+            ))
         })?,
         None => OnlyIn::All,
     };
@@ -683,13 +688,10 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
         None => false,
         Some(scope) if scope == ADMIN_SCOPE => true,
         Some(other) => {
-            return Err(invalid(
-                &place,
-                &format!(
-                    "`{}` is `{other}`, expected `{ADMIN_SCOPE}`",
-                    key::SWITCH_SCOPE
-                ),
-            ));
+            return Err(fields.refused(&format!(
+                "`{}` is `{other}`, expected `{ADMIN_SCOPE}`",
+                key::SWITCH_SCOPE
+            )));
         }
     };
     let sorted = |key: &str| -> Result<Vec<String>, EngineError> {
@@ -705,10 +707,9 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
         .iter()
         .find(|domain| !t3dd_base::is_name_segment(domain))
     {
-        return Err(invalid(
-            &place,
-            &format!("the domain \"{domain}\" is not lower snake case ([a-z][a-z0-9_]*)"),
-        ));
+        return Err(fields.refused(&format!(
+            "the domain \"{domain}\" is not lower snake case ([a-z][a-z0-9_]*)"
+        )));
     }
     Ok(CatalogModule {
         name,
@@ -720,11 +721,12 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
         hosts,
         platforms: sorted(key::PLATFORMS)?,
         extra_domains,
-        // A required name that is not a module's is refused when the catalogue is settled.
+        // A required name that is not a module's is refused when the catalogue is settled,
+        // and by the reading of a game's manifest for the module of the game.
         requires: sorted(key::REQUIRES)?,
         provides: sorted(key::PROVIDES)?,
         needs: sorted(key::NEEDS)?,
-        initial_state: read_initial_state(fields, &place)?,
+        initial_state: read_initial_state(fields)?,
         active_by_default: fields.flag(key::ACTIVE_BY_DEFAULT)?.unwrap_or(false),
         default_only_in,
         switch_needs_admin,
@@ -733,9 +735,93 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
     })
 }
 
-/// A table of the catalogue.
+/// Reads the module a game declares in its own manifest at `manifest`, from its module table
+/// `table`, by the reader of the modules of the engine (docs/design/core.md, amendment 49,
+/// point 4); gives it with its definition, the path of its `static` in the game's crate. A
+/// refusal is one of the manifest of the game, which the author mends there.
+pub(crate) fn read_game_module(
+    table: &dyn TableLike,
+    manifest: &Path,
+    identity: Identity,
+) -> Result<(CatalogModule, String), EngineError> {
+    let fields = TomlFields {
+        table,
+        manifest: Some(manifest),
+    };
+    // A key no module table has is a mistake of the author: said, never skipped.
+    if let Some((unknown, _)) = table
+        .iter()
+        .find(|(name, _)| !GAME_MODULE_KEYS.contains(name))
+    {
+        return Err(fields.refused(&format!("unknown key `{unknown}`")));
+    }
+    let module = read_module(&fields, identity)?;
+    let definition = fields.text(key::DEFINITION)?.ok_or_else(|| {
+        fields.refused(&format!(
+            "a module of the game without `{}`",
+            key::DEFINITION
+        ))
+    })?;
+    if !is_item_path(&definition) {
+        return Err(fields.refused(&format!(
+            "`{}` is \"{definition}\", not a path of Rust from the root of the game's crate: names separated by `::`, written without `crate::`, none of them a word Rust keeps (`crate`, `self`, `fn`, …)",
+            key::DEFINITION
+        )));
+    }
+    Ok((module, definition))
+}
+
+/// Fixed (format): the keys the module table of a game's manifest may hold: those of the module
+/// table of a crate of the engine, and its definition; without the two that say how a
+/// project takes a module of the engine (`active-by-default`, `default-only-in`), since the
+/// game's own module is never taken: it is in every output of the game.
+const GAME_MODULE_KEYS: [&str; 11] = [
+    key::NAME,
+    key::EXTRA_DOMAINS,
+    key::HOSTS,
+    key::PLATFORMS,
+    key::REQUIRES,
+    key::INITIAL_STATE,
+    key::SWITCH_SCOPE,
+    key::PROVIDES,
+    key::NEEDS,
+    key::RELOADABLE,
+    key::DEFINITION,
+];
+
+/// Fixed (format): what separates the names of a path of Rust.
+pub(crate) const PATH_SEPARATOR: &str = "::";
+
+/// Fixed (format): the words Rust keeps, which no name of an item takes: its strict keywords
+/// (`crate`, `self`, `super` and `Self` among them, which the generated list could not write
+/// after `crate::`), those reserved for later, and `_`
+/// (https://doc.rust-lang.org/reference/keywords.html, edition 2024).
+const RESERVED_WORDS: &[&str] = &[
+    "_", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod",
+    "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait",
+    "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final",
+    "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try",
+];
+
+/// Whether `path` is a path of Rust relative to the root of a crate: names
+/// (`[A-Za-z_][A-Za-z0-9_]*`, never a word Rust keeps) separated by `::`. The generated list
+/// writes it into the game's code after `crate::`.
+fn is_item_path(path: &str) -> bool {
+    path.split(PATH_SEPARATOR).all(|name| {
+        !RESERVED_WORDS.contains(&name)
+            && name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    })
+}
+
+/// A module table: an entry of the catalogue, or the module table of a game's manifest.
 struct TomlFields<'a> {
-    table: &'a Table,
+    table: &'a dyn TableLike,
+    /// The manifest of the game the table is read from; none for the catalogue.
+    manifest: Option<&'a Path>,
 }
 
 impl TomlFields<'_> {
@@ -755,37 +841,24 @@ impl Fields for TomlFields<'_> {
     }
 
     fn text(&self, key: &str) -> Result<Option<String>, EngineError> {
-        match self.table.get(key) {
-            None => Ok(None),
-            Some(item) => item
-                .as_str()
-                .map(|found| Some(found.to_owned()))
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a text"))),
-        }
+        let found = self
+            .table
+            .get(key)
+            .map(|item| item.as_str().map(str::to_owned));
+        converted(self, key, found, "a text")
     }
 
     fn texts(&self, key: &str) -> Result<Vec<String>, EngineError> {
-        let Some(item) = self.table.get(key) else {
-            return Ok(Vec::new());
-        };
-        item.as_array()
-            .and_then(|array| {
-                array
-                    .iter()
-                    .map(|element| element.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<String>>>()
-            })
-            .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a list of texts")))
+        let found = self.table.get(key).map(|item| {
+            item.as_array()
+                .and_then(|array| owned_texts(array.iter().map(toml_edit::Value::as_str)))
+        });
+        converted(self, key, found, "a list of texts").map(Option::unwrap_or_default)
     }
 
     fn flag(&self, key: &str) -> Result<Option<bool>, EngineError> {
-        match self.table.get(key) {
-            None => Ok(None),
-            Some(item) => item
-                .as_bool()
-                .map(Some)
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a boolean"))),
-        }
+        let found = self.table.get(key).map(Item::as_bool);
+        converted(self, key, found, "a boolean")
     }
 
     fn entry(&self, key: &str, field: &str) -> Result<Option<String>, EngineError> {
@@ -793,14 +866,20 @@ impl Fields for TomlFields<'_> {
             return Ok(None);
         };
         let Some(table) = item.as_table_like() else {
-            return Err(invalid(&self.place(), &format!("`{key}` is not a table")));
+            return Err(self.refused(&format!("`{key}` is not a table")));
         };
-        match table.get(field) {
-            None => Ok(None),
-            Some(found) => found
-                .as_str()
-                .map(|text| Some(text.to_owned()))
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}.{field}` is not a text"))),
+        let found = table
+            .get(field)
+            .map(|found| found.as_str().map(str::to_owned));
+        converted(self, format_args!("{key}.{field}"), found, "a text")
+    }
+
+    fn refused(&self, reason: &str) -> EngineError {
+        match self.manifest {
+            Some(at) => {
+                crate::game_manifest::invalid(at, &format!("{GAME_MODULE_TABLE}: {reason}"))
+            }
+            None => invalid(&self.place(), reason),
         }
     }
 }
@@ -811,60 +890,78 @@ struct JsonFields<'a> {
     place: &'a str,
 }
 
+impl JsonFields<'_> {
+    /// The value of `key`; none when absent or `null`.
+    fn given(&self, key: &str) -> Option<&serde_json::Value> {
+        given(self.object, key)
+    }
+}
+
+/// The value of `key` in `object`; none when absent or `null`.
+fn given<'v>(object: &'v serde_json::Value, key: &str) -> Option<&'v serde_json::Value> {
+    object.get(key).filter(|value| !value.is_null())
+}
+
+/// A field `key` of `fields` read as `what`: `found` is none when the field is absent (or
+/// `null`, for the JSON reader), and holds none when it is there but of another kind, refused
+/// by `fields`. The key and the place are only written out for a refusal.
+fn converted<T>(
+    fields: &dyn Fields,
+    key: impl std::fmt::Display,
+    found: Option<Option<T>>,
+    what: &str,
+) -> Result<Option<T>, EngineError> {
+    match found {
+        None => Ok(None),
+        Some(Some(value)) => Ok(Some(value)),
+        Some(None) => Err(fields.refused(&format!("`{key}` is not {what}"))),
+    }
+}
+
+/// The texts of `items`, when every item is a text.
+fn owned_texts<'v>(items: impl Iterator<Item = Option<&'v str>>) -> Option<Vec<String>> {
+    items.map(|item| item.map(str::to_owned)).collect()
+}
+
 impl Fields for JsonFields<'_> {
     fn place(&self) -> String {
         format!("crate {}", self.place)
     }
 
     fn text(&self, key: &str) -> Result<Option<String>, EngineError> {
-        match self.object.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(found) => found
-                .as_str()
-                .map(|found| Some(found.to_owned()))
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a text"))),
-        }
+        let found = self
+            .given(key)
+            .map(|value| value.as_str().map(str::to_owned));
+        converted(self, key, found, "a text")
     }
 
     fn texts(&self, key: &str) -> Result<Vec<String>, EngineError> {
-        match self.object.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(Vec::new()),
-            Some(found) => found
+        let found = self.given(key).map(|value| {
+            value
                 .as_array()
-                .and_then(|array| {
-                    array
-                        .iter()
-                        .map(|element| element.as_str().map(str::to_owned))
-                        .collect::<Option<Vec<String>>>()
-                })
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a list of texts"))),
-        }
+                .and_then(|array| owned_texts(array.iter().map(serde_json::Value::as_str)))
+        });
+        converted(self, key, found, "a list of texts").map(Option::unwrap_or_default)
     }
 
     fn flag(&self, key: &str) -> Result<Option<bool>, EngineError> {
-        match self.object.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(found) => found
-                .as_bool()
-                .map(Some)
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a boolean"))),
-        }
+        let found = self.given(key).map(serde_json::Value::as_bool);
+        converted(self, key, found, "a boolean")
     }
 
     fn entry(&self, key: &str, field: &str) -> Result<Option<String>, EngineError> {
-        match self.object.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::Object(table)) => match table.get(field) {
-                None | Some(serde_json::Value::Null) => Ok(None),
-                Some(found) => found
-                    .as_str()
-                    .map(|text| Some(text.to_owned()))
-                    .ok_or_else(|| {
-                        invalid(&self.place(), &format!("`{key}.{field}` is not a text"))
-                    }),
-            },
-            Some(_) => Err(invalid(&self.place(), &format!("`{key}` is not a table"))),
+        match self.given(key) {
+            None => Ok(None),
+            Some(table @ serde_json::Value::Object(_)) => {
+                let found = given(table, field).map(|found| found.as_str().map(str::to_owned));
+                converted(self, format_args!("{key}.{field}"), found, "a text")
+            }
+            Some(_) => Err(self.refused(&format!("`{key}` is not a table"))),
         }
+    }
+
+    fn refused(&self, reason: &str) -> EngineError {
+        invalid(&self.place(), reason)
     }
 }
 
@@ -945,7 +1042,7 @@ pub(crate) mod tests {
                 .collect(),
             provides: Vec::new(),
             needs: Vec::new(),
-            initial_state: CatalogInitialState {
+            initial_state: InitialState {
                 development: true,
                 shipped: true,
             },
@@ -1039,7 +1136,7 @@ pub(crate) mod tests {
         let Some(first) = catalog.modules.first_mut() else {
             panic!("the sample has modules");
         };
-        first.initial_state = CatalogInitialState {
+        first.initial_state = InitialState {
             development: true,
             shipped: false,
         };
@@ -1050,7 +1147,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             read.modules.first().map(|module| module.initial_state),
-            Some(CatalogInitialState {
+            Some(InitialState {
                 development: true,
                 shipped: false,
             })

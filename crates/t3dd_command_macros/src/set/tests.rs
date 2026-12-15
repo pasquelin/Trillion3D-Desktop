@@ -166,12 +166,12 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         },
     )?;
     for part in [
-        "const DECL : & 'static :: t3dd_command :: CommandDecl = { static DECL : :: t3dd_command :: CommandDecl = :: t3dd_command :: CommandDecl {",
+        "const DECL : & 'static :: t3dd_command :: CommandDecl = { static __T3DD_DECL : :: t3dd_command :: CommandDecl = :: t3dd_command :: CommandDecl {",
         "title : \"demo.step_title\"",
         "details : \"Answers the step reached;\\none step at least.\"",
         "examples : & [:: t3dd_command :: Example { args : r#\"{\"steps\": 1}\"# , result : :: core :: option :: Option :: Some (r#\"{\"tick\": 1}\"#) }]",
         "errors : & [& codes :: NOT_PAUSED]",
-        "requires : :: t3dd_command :: Capabilities :: NONE . union (:: t3dd_command :: Capabilities :: GPU) . union (:: t3dd_command :: Capabilities :: DOCUMENT_OPEN)",
+        "requires : :: t3dd_command :: Capabilities :: NONE . with (:: t3dd_command :: Capabilities :: GPU) . with (:: t3dd_command :: Capabilities :: DOCUMENT_OPEN)",
         "when_module_off : :: t3dd_command :: WhenModuleOff :: Allow",
         "admin : true",
         "idempotent : true",
@@ -188,7 +188,7 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         "enum StepCommand { }",
         "impl :: t3dd_command :: TypedCommand for StepCommand { type Args = StepArgs ; type Result = StepDone ;",
         // The static in a scope of its own: its address the identity, no name to meet.
-        ":: t3dd_command :: Entry :: Control (__t3dd_run_step) ,) } ; & DECL } ; }",
+        ":: t3dd_command :: Entry :: Control (__t3dd_run_step) ,) } ; & __T3DD_DECL } ; }",
         "pub const REF : :: t3dd_command :: CommandRef = :: t3dd_command :: CommandRef :: new (\"demo.sim.step\")",
         "impl :: t3dd_command :: SystemSendable for StepCommand { }",
         "* out = step (args , ctx) ? ; :: core :: result :: Result :: Ok (:: t3dd_command :: Applied :: Done)",
@@ -232,6 +232,117 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
 }
 
 #[test]
+fn a_module_declared_elsewhere_is_named_by_its_path() -> Result<(), String> {
+    let code = written(
+        quote!(module = crate::MODULE_NAME),
+        quote! {
+            mod commands {
+                /// The demo stepped.
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    // The constant itself, never a copy of its text; checked as a name written in the set.
+    holds(
+        &code,
+        "module : :: core :: option :: Option :: Some (crate :: MODULE_NAME) ,",
+    )?;
+    holds(
+        &code,
+        ":: t3dd_command :: __macro_support :: is_name_segment ((crate :: MODULE_NAME) . 0)",
+    )?;
+    holds(
+        &code,
+        "The commands and topics of the module that `crate::MODULE_NAME` names: what",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_declared_elsewhere_is_named_by_its_path() -> Result<(), String> {
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                /// The demo stepped.
+                #[event_topic(name = crate::STEPPED_TOPIC)]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    // The constant itself, never a copy of its text; checked by the rule of the registry.
+    holds(&code, "name : crate :: STEPPED_TOPIC ,")?;
+    holds(
+        &code,
+        ":: t3dd_command :: grammar :: check_topic_name (crate :: STEPPED_TOPIC) . is_ok ()",
+    )?;
+    holds(
+        &code,
+        "The topic that `crate::STEPPED_TOPIC` names: The demo stepped.",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_named_by_a_path_is_compared_to_the_others_at_compile_time() -> Result<(), String> {
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                /// The demo started.
+                #[event_topic(name = "demo.started")]
+                pub type SimStarted = NoResult;
+
+                /// The demo stepped.
+                #[event_topic(name = crate::STEPPED_TOPIC)]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    holds(
+        &code,
+        ":: t3dd_command :: grammar :: same_text (crate :: STEPPED_TOPIC . as_bytes () , \"demo.started\" . as_bytes ())",
+    )?;
+    holds(
+        &code,
+        "the topics `demo.started` and `crate::STEPPED_TOPIC` have the same name",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_name_neither_text_nor_path_is_refused_by_its_form() -> Result<(), String> {
+    let text = refused(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                /// The demo stepped.
+                #[event_topic(name = 3)]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    holds(&text, "or `name = <path of the constant of its name>`")?;
+    Ok(())
+}
+
+#[test]
+fn a_module_neither_text_nor_path_is_refused_by_its_form() -> Result<(), String> {
+    let text = refused(
+        quote!(module = 3),
+        quote! {
+            mod commands {}
+        },
+    )?;
+    holds(
+        &text,
+        "`module` takes the name of the module or the path of its constant",
+    )?;
+    Ok(())
+}
+
+#[test]
 fn foundation_set_has_no_module() -> Result<(), String> {
     let code = written(
         TokenStream::new(),
@@ -250,6 +361,83 @@ fn foundation_set_has_no_module() -> Result<(), String> {
     // Without a command, no helper answers a value of another type, and no verb is checked.
     lacks(&code, "__t3dd_types_mismatch")?;
     lacks(&code, "is_verb")?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_without_a_type_carries_the_words_of_an_event() -> Result<(), String> {
+    let code = written(
+        TokenStream::new(),
+        quote! {
+            mod commands {
+                /// A job moved forward.
+                #[event_topic(name = "job.progress")]
+                pub(crate) type JobProgress;
+
+                /// Not a topic: left to the compiler, which refuses it.
+                type Plain;
+            }
+        },
+    )?;
+    holds(&code, "type Plain ;")?;
+    lacks(&code, "type Plain =")?;
+    holds(
+        &code,
+        "# [doc = r\" A job moved forward.\"] pub (crate) type JobProgress = :: t3dd_command :: EventWords ;",
+    )?;
+    holds(
+        &code,
+        "pub (crate) static JOB_PROGRESS : :: t3dd_command :: TopicDecl = :: t3dd_command :: TopicDecl { name : \"job.progress\" , summary : \"A job moved forward.\" , payload : < JobProgress as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , }",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_without_a_type_the_set_cannot_read_is_refused() -> Result<(), String> {
+    let topic = "`#[event_topic]` marks a type alias of the payload of the topic: \
+                 `pub type JobProgress;` for the words of an event, \
+                 `pub type JobProgress = ProgressPayload;` for another type; an alias written \
+                 without its type has no parameter, no bound and no `where`";
+    let posed = "a mark of the set (`#[command]`, `#[plan]`, `#[event_topic]`) is not posed by \
+                 `#[cfg_attr(…)]`";
+    let cases = [
+        (
+            quote! {
+                #[event_topic(name = "job.progress")]
+                pub type JobProgress<T>;
+            },
+            topic,
+        ),
+        (
+            quote! {
+                #[event_topic(name = "job.progress")]
+                pub type JobProgress: Clone;
+            },
+            topic,
+        ),
+        (
+            quote! {
+                #[event_topic(name = "job.progress")]
+                pub type JobProgress where Self: Sized;
+            },
+            topic,
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "demo", event_topic(name = "job.progress"))]
+                pub type JobProgress;
+            },
+            posed,
+        ),
+    ];
+    for (items, text) in cases {
+        let refusals = refused(TokenStream::new(), quote!(mod commands { #items }))?;
+        holds(&refusals, text)?;
+        // Refused, the alias stays without its mark: nothing else fails with it.
+        let code = command_set(TokenStream::new(), quote!(mod commands { #items }))
+            .map_err(|error| error.to_string())?;
+        lacks(&refusals_of(code)?.1, "# [event_topic")?;
+    }
     Ok(())
 }
 
@@ -960,6 +1148,11 @@ fn keys_stand_in_their_place() -> Result<(), String> {
              command `demo.sim.step` is `control`",
         ),
         (
+            quote!(connection_state),
+            "`connection_state` says that an `observe` command opens or ends a state of its own \
+             connection; the command `demo.sim.step` is `control`",
+        ),
+        (
             quote!(rate = 3 per second),
             "`rate` is the quota of a game action: the command `demo.sim.step` is not `play = input`",
         ),
@@ -1398,7 +1591,7 @@ fn refused_set_says_only_its_refusals() -> Result<(), String> {
     )?;
     lacks(&rest, "# [command")?;
     lacks(&rest, "# [plan]")?;
-    lacks(&rest, "static DECL")?;
+    lacks(&rest, "static __T3DD_DECL")?;
     lacks(&rest, "static SET")?;
     Ok(())
 }
@@ -1655,8 +1848,8 @@ fn raw_capability_is_read_as_its_word() -> Result<(), String> {
     )?;
     holds(
         &code,
-        "requires : :: t3dd_command :: Capabilities :: NONE . union (:: t3dd_command :: \
-         Capabilities :: GPU) . union (:: t3dd_command :: Capabilities :: WINDOW)",
+        "requires : :: t3dd_command :: Capabilities :: NONE . with (:: t3dd_command :: \
+         Capabilities :: GPU) . with (:: t3dd_command :: Capabilities :: WINDOW)",
     )?;
     Ok(())
 }
@@ -1773,6 +1966,30 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
                 }
             },
             "`trusted` says how far a text of a result is to be trusted",
+        ),
+        (
+            Role::Args,
+            TokenStream::new(),
+            quote! {
+                pub struct Drag {
+                    pub x: f64,
+                    #[reflect(skip)]
+                    pub cache: u32,
+                }
+            },
+            "`skip` leaves a field out of the walk; the arguments of `Drag` are kept from one \
+             call to the next",
+        ),
+        (
+            Role::Result,
+            TokenStream::new(),
+            quote! {
+                pub enum Seen {
+                    Value(#[reflect(skip)] u32),
+                }
+            },
+            "`skip` leaves a field out of the walk; the result of `Seen` is kept from one call \
+             to the next",
         ),
     ] {
         let text = typed(role, arguments, item).err().ok_or("accepted")?;
@@ -2043,11 +2260,11 @@ fn functions_apart_by_case_alone_have_declarations_apart() -> Result<(), String>
             }
         },
     )?;
-    // Each static lives in the value of its own `DECL`: no name of the module holds it.
+    // Each static lives in the value of its own `__T3DD_DECL`: no name of the module holds it.
     holds(&code, "for StepACommand")?;
     holds(&code, "for StepaCommand")?;
     lacks(&code, "__T3DD_COMMAND")?;
-    if compact(&code).matches("staticDECL:").count() != 2 {
+    if compact(&code).matches("static__T3DD_DECL:").count() != 2 {
         return Err(format!("two scoped statics expected: {code}"));
     }
     Ok(())
@@ -2134,4 +2351,112 @@ fn condition_is_read_whatever_its_predicate_and_its_item() -> Result<(), String>
 #[test]
 fn path_of_the_support_is_said_once() {
     assert_eq!(compact(&reflect_crate().to_string()), MACRO_SUPPORT);
+}
+
+#[test]
+fn a_switch_names_its_module_and_an_end_its_topics() -> Result<(), String> {
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                scope = global,
+                switches_module = "name",
+                ending(
+                    done = "demo.sim.stepped",
+                    failed = "demo.sim.stuck",
+                    answer = STEP_ANSWER,
+                    after_pending = "demo.sim.get_outcome"
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    for part in [
+        "switches_module : :: core :: option :: Option :: Some (\"name\")",
+        "ending : :: core :: option :: Option :: Some (& __T3DD_ENDING)",
+        "static __T3DD_ENDING : :: t3dd_command :: EndingDecl = :: t3dd_command :: EndingDecl { done : \"demo.sim.stepped\" , failed : :: core :: option :: Option :: Some (\"demo.sim.stuck\") , answer : & STEP_ANSWER , after_pending : \"demo.sim.get_outcome\" , }",
+        ":: t3dd_command :: __macro_support :: has_field (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \"name\")",
+        "the command `demo.sim.step` switches the module its argument `name` names",
+    ] {
+        holds(&code, part)?;
+    }
+    // An end that cannot fail says no topic of failure.
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                scope = global,
+                ending(
+                    done = "demo.sim.stepped",
+                    answer = STEP_ANSWER,
+                    after_pending = "demo.sim.get_outcome"
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&code, "failed : :: core :: option :: Option :: None")?;
+    lacks(&code, "switches_module")?;
+    // Played at a boundary, the gate would not see its answer: refused.
+    let refusal = refused(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                ending(
+                    done = "demo.sim.stepped",
+                    answer = STEP_ANSWER,
+                    after_pending = "demo.sim.get_outcome"
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&refusal, "the end of `demo.sim.step` is an event")?;
+    // Of the scope of a track, though played at once: the request it deposits is the host's,
+    // of no track; refused.
+    let refusal = refused(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                ending(
+                    done = "demo.sim.stepped",
+                    answer = STEP_ANSWER,
+                    after_pending = "demo.sim.get_outcome"
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&refusal, "a global control command played at once")?;
+    // An end that does not say how it is answered: refused.
+    let refusal = refused(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                ending(done = "demo.sim.stepped"),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&refusal, "an end by an event says its topic")?;
+    Ok(())
 }

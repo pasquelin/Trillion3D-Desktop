@@ -1,0 +1,965 @@
+//! The gate as the surfaces of the tool see it (docs/design/commandes.md §3.1, §3.9.2, §3.12;
+//! amendment 27 point 2; amendment 43 point 9): [`ToolHost`] serves the commands of the tool's
+//! domains by its own registry, and relays every other one to the host it is attached to. The
+//! catalogue the surfaces read is the merge of the two, made once per pair of generations.
+//!
+//! **Who judges the scopes.** A call to the tool's registry goes through the gate of the
+//! registry with the source of its surface (a local source of the scopes of the surface, or the
+//! gate of MCP of `mcp.grants`): the registry judges it, a call by name, each step of a batch and
+//! each line of a script too, and answers `needs_confirmation` for a class under confirmation. A
+//! relayed call is judged here, before anything is sent, since the link carries no scope asked
+//! by its client: the command it reaches and every command it holds — through each call by name,
+//! each step of a batch, each line of a script given in its text — by the catalogue of the host;
+//! a command of no class known is refused; a class under confirmation answers
+//! `needs_confirmation`, which a person confirms by calling the command from a terminal attached
+//! to the host (the link does not carry a confirmation of a surface of the tool).
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use t3dd_base::MessageTemplate;
+use t3dd_command::grammar::{domain_of, is_tool_domain};
+use t3dd_command::{
+    CALL_BY_NAME, CatalogCommand, CommandError, Effect, Envelope, InvocationId, RUN_BATCH,
+    Registry, Script, ScriptLine, codes, take_catalog_commands,
+};
+use t3dd_link::{ClientCall, LinkError};
+use t3dd_mcp::{HostCall, McpHost, McpSettings};
+use t3dd_settings::SettingSetDecl;
+use t3dd_utcp::{UtcpSettings, refusal_of};
+
+use crate::codes::HOST_UNREACHABLE;
+use crate::commands::locked;
+use crate::local_gate::LiveGrants;
+use crate::remote::RemoteHost;
+use crate::settings::{CliSettings, HttpSettings};
+use crate::terminal::COMMANDS_KEY;
+
+/// Fixed (format): the command that replays a script, whose lines the tool judges.
+const SCRIPT_RUN: &str = "script.run";
+/// Fixed (format): the fields of the arguments of a call by name, of a step of a batch and of a
+/// line of a script: the command, its arguments.
+const NAME_FIELD: &str = "name";
+/// Fixed (format): see [`NAME_FIELD`].
+const ARGS_FIELD: &str = "args";
+/// Fixed (format): the field of the steps of `command.run_batch`.
+const STEPS_FIELD: &str = "steps";
+/// Fixed (format): the field of `script.run` that holds its text.
+const SCRIPT_FIELD: &str = "script";
+/// Fixed (format): the field of `script.run` that names it by its path.
+const PATH_FIELD: &str = "path";
+/// Fixed (format): the fields of the commands `setting.*` that name settings: one, several, a
+/// beginning.
+const SETTING_NAME_FIELDS: [&str; 3] = ["name", "names", "prefix"];
+/// Fixed (format): the domain of the commands of the settings.
+const SETTING_DOMAIN: &str = "setting";
+/// Fixed (structure): the sets of the settings the tool holds itself, whose domains its commands
+/// `setting.*` read and write even with a host attached: those of its surfaces, read from their
+/// declarations.
+const TOOL_SURFACE_SETS: [&SettingSetDecl; 4] = [
+    CliSettings::DECL,
+    HttpSettings::DECL,
+    UtcpSettings::DECL,
+    McpSettings::DECL,
+];
+
+/// Where a call goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// The tool's registry.
+    Tool,
+    /// The host the tool is attached to.
+    Host,
+}
+
+/// What a relayed command asks of the scopes of its caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asks {
+    effect: Effect,
+    admin: bool,
+}
+
+/// The catalogue of today, merged, and what the scopes of a relayed call are read against.
+struct Merged {
+    /// The pair of generations it was made for: the tool's, the host's.
+    generations: (u64, u64),
+    /// When it was made.
+    made_at: Instant,
+    /// Whether the catalogue of the host could not be read: kept, the tool's commands alone,
+    /// until `cli.catalog_retry_ms` has passed.
+    host_unread: bool,
+    /// The catalogue, as JSON.
+    bytes: Vec<u8>,
+    /// What each command asks.
+    asks: HashMap<String, Asks>,
+}
+
+impl Merged {
+    /// Whether it is read again for the generations `generations`: at once for a new
+    /// generation; for a catalogue of the host it could not read, or one read again for a name
+    /// it lacks (`again`), once `retry` has passed since it was made.
+    fn to_read_again(&self, generations: (u64, u64), retry: Duration, again: bool) -> bool {
+        let waited = self.made_at.elapsed() >= retry;
+        self.generations != generations || (waited && (self.host_unread || again))
+    }
+}
+
+/// The gate of the tool: its registry, and the host it is attached to.
+pub(crate) struct ToolHost {
+    /// The gate of the registry of the tool, with the source of the surface.
+    local: Box<dyn McpHost>,
+    /// The registry of the tool: what writes the envelopes of the refusals made here.
+    registry: Arc<Registry>,
+    /// The host the tool is attached to.
+    remote: Option<RemoteHost>,
+    /// Where the catalogues of hosts are kept, by their fingerprints.
+    cache: Option<std::path::PathBuf>,
+    /// The scopes of the surface, judged here for what is relayed; `None`: those the link gives
+    /// (a terminal, whose person the host knows by the greeting).
+    surface_grants: Option<LiveGrants>,
+    /// How long a catalogue of the host that could not be read is not read again.
+    catalog_retry: Duration,
+    /// Without a host: the refusal said for a command no registry of the tool knows.
+    no_host: Option<CommandError>,
+    merged: Mutex<Option<Arc<Merged>>>,
+}
+
+impl std::fmt::Debug for ToolHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolHost")
+            .field("remote", &self.remote)
+            .field(
+                "surface_grants",
+                &self.surface_grants.as_ref().map(|grants| grants()),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// The refusal of a call whose class is not granted to the surface.
+static NOT_GRANTED: MessageTemplate = MessageTemplate::checked(
+    "{command} is of the class {effect}, not granted to this connection",
+    &["command", "effect"],
+    Some("grant the class by the scopes of the surface (mcp.grants, http.grants) or by --grant"),
+    Some("setting.get"),
+);
+
+/// The answer of a relayed call whose class waits for a person.
+static TO_CONFIRM: MessageTemplate = MessageTemplate::checked(
+    "{command} is of the class {effect}, which waits for a person on this connection",
+    &["command", "effect"],
+    Some(
+        "a person calls it from a terminal attached to the host (`t3dd --attach <pid> call <command>`), which asks the confirmation there",
+    ),
+    Some("host.list"),
+);
+
+/// The refusal of a relayed call reserved to `admin`.
+static NOT_ADMIN: MessageTemplate = MessageTemplate::checked(
+    "{command} is reserved to admin, not granted to this connection",
+    &["command"],
+    Some(
+        "grant admin by the scopes of the surface (mcp.grants, http.grants), or call it from a terminal",
+    ),
+    Some("setting.get"),
+);
+
+/// The refusal of a relayed call of no class known.
+static NO_CLASS: MessageTemplate = MessageTemplate::checked(
+    "{command} is in no catalogue the tool reads: its class is not known, and nothing is sent",
+    &["command"],
+    Some("`command.list` says the commands of the host"),
+    Some("command.list"),
+);
+
+/// The refusal of a script named by its path, whose calls the tool cannot read.
+static SCRIPT_UNREAD: MessageTemplate = MessageTemplate::checked(
+    "the script {path} is read by the host: the tool cannot judge its calls by the scopes of this connection",
+    &["path"],
+    Some("give the text of the script in the field script"),
+    None,
+);
+
+/// The refusal of a script the tool cannot read, whose calls it cannot judge.
+static SCRIPT_NOT_READ: MessageTemplate = MessageTemplate::checked(
+    "the script given to script.run is not read, so its calls cannot be judged: {why}",
+    &["why"],
+    Some("give a script t3dd.script.v1: its header, then one call per line"),
+    None,
+);
+
+/// The refusal of a call with no answer in time.
+static NO_ANSWER: MessageTemplate = MessageTemplate::checked(
+    "the host gave no answer to {command} within cli.call_timeout_ms; it may still apply it",
+    &["command"],
+    Some("read the state before calling again, or raise cli.call_timeout_ms"),
+    Some("job.list"),
+);
+
+/// The refusal of a call longer than the host reads.
+static TOO_LONG: MessageTemplate = MessageTemplate::checked(
+    "the call of {command} is {bytes} bytes, past the {most} bytes the host reads: nothing was sent",
+    &["command", "bytes", "most"],
+    Some("make its arguments smaller, or raise link.max_message_bytes of the host"),
+    None,
+);
+
+/// The refusal of a host that refused the call.
+static REFUSED: MessageTemplate = MessageTemplate::checked(
+    t3dd_base::joined_text!(
+        "the host refused {command}: {code}",
+        t3dd_base::CODE_SEPARATOR,
+        "{message}"
+    ),
+    &["command", "code", "message"],
+    None,
+    None,
+);
+
+/// The refusal of a host not reached.
+static LOST: MessageTemplate = MessageTemplate::checked(
+    "the host is not reached for {command}: {why}",
+    &["command", "why"],
+    Some("`t3dd hosts` says which hosts answer"),
+    Some("host.list"),
+);
+
+/// The command a call reaches, through each `command.call` it names, and its arguments: its own
+/// name and arguments for any other call. The arguments are read only for a command whose
+/// arguments say where it goes or what it holds (`command.call`, `command.run_batch`,
+/// `script.run`, `setting.*`): null for any other, which nothing here reads.
+fn reached(name: &str, args: &str) -> (String, Value) {
+    let read =
+        matches!(name, CALL_BY_NAME | RUN_BATCH | SCRIPT_RUN) || domain_of(name) == SETTING_DOMAIN;
+    let value = if read {
+        serde_json::from_str::<Value>(args).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    reached_value(name.to_owned(), value)
+}
+
+/// [`reached`] on arguments read already.
+fn reached_value(mut name: String, mut args: Value) -> (String, Value) {
+    while name == CALL_BY_NAME {
+        let Some(inner) = args.get(NAME_FIELD).and_then(Value::as_str) else {
+            break;
+        };
+        let inner = inner.to_owned();
+        args = args
+            .get_mut(ARGS_FIELD)
+            .map(Value::take)
+            .unwrap_or_default();
+        name = inner;
+    }
+    (name, args)
+}
+
+/// Whether the command `name` with `args` reads or writes only settings of the tool's surfaces:
+/// a command `setting.*` whose every name and beginning is of [`TOOL_SETTING_DOMAINS`].
+fn tool_setting_call(name: &str, args: &Value) -> bool {
+    if domain_of(name) != SETTING_DOMAIN {
+        return false;
+    }
+    let mut named = SETTING_NAME_FIELDS
+        .iter()
+        .filter_map(|field| args.get(*field))
+        .flat_map(|value| match value {
+            Value::String(text) => vec![text.as_str()],
+            Value::Array(texts) => texts.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        })
+        .peekable();
+    named.peek().is_some()
+        && named.all(|setting| {
+            let domain = domain_of(setting);
+            TOOL_SURFACE_SETS.iter().any(|set| set.domain == domain)
+        })
+}
+
+/// Every command `name` with `args` reaches: itself, and what it holds — the command of a call
+/// by name, each step of a batch, each line of a script given in its text —, each again.
+///
+/// # Errors
+///
+/// A script named by its path: its calls cannot be read here.
+fn reached_names(name: &str, args: &Value, names: &mut Vec<String>) -> Result<(), CommandError> {
+    names.push(name.to_owned());
+    let inner = |name: &str, args: &Value, names: &mut Vec<String>| {
+        // The arguments of a step or a line may be given as a text of JSON.
+        match args {
+            Value::String(text) => reached_names_in_text(name, text, names),
+            other => reached_names(name, other, names),
+        }
+    };
+    match name {
+        CALL_BY_NAME => {
+            if let Some(called) = args.get(NAME_FIELD).and_then(Value::as_str) {
+                let called_args = args.get(ARGS_FIELD).unwrap_or(&Value::Null);
+                inner(called, called_args, names)?;
+            }
+        }
+        RUN_BATCH => {
+            for step in args
+                .get(STEPS_FIELD)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(called) = step.get(NAME_FIELD).and_then(Value::as_str) {
+                    inner(called, step.get(ARGS_FIELD).unwrap_or(&Value::Null), names)?;
+                }
+            }
+        }
+        SCRIPT_RUN => {
+            let text = args
+                .get(SCRIPT_FIELD)
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let path = args
+                .get(PATH_FIELD)
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if text.is_empty() && !path.is_empty() {
+                return Err(refusal_of(
+                    codes::PERMISSION_DENIED,
+                    &SCRIPT_UNREAD,
+                    vec![("path", path.to_owned())],
+                ));
+            }
+            // A script the tool cannot read is refused here, never relayed unjudged.
+            let script = Script::parse(text).map_err(|why| {
+                refusal_of(
+                    codes::INVALID_ARGUMENTS,
+                    &SCRIPT_NOT_READ,
+                    vec![("why", why.to_string())],
+                )
+            })?;
+            for line in &script.lines {
+                if let ScriptLine::Call(call) = line {
+                    reached_names_in_text(&call.name, &call.args, names)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// [`reached_names`] on arguments given as a text of JSON; a text that is not JSON holds nothing.
+fn reached_names_in_text(
+    name: &str,
+    args: &str,
+    names: &mut Vec<String>,
+) -> Result<(), CommandError> {
+    let read = serde_json::from_str::<Value>(args).unwrap_or(Value::Null);
+    reached_names(name, &read, names)
+}
+
+impl ToolHost {
+    /// The gate of the tool over `local`, the gate of its registry `registry` with the source of
+    /// the surface, attached to `remote` when given; the scopes `surface_grants` judged for what
+    /// is relayed, when the surface is narrower than the link; the catalogues of hosts kept and
+    /// read again as `cli` says (`cli.catalog_cache_dir`, `cli.catalog_retry_ms`). Without a
+    /// host, a command no registry of the tool knows is refused by `no_host` (`host.none`, which
+    /// says how to reach a host).
+    pub(crate) fn new(
+        local: Box<dyn McpHost>,
+        registry: Arc<Registry>,
+        remote: Option<RemoteHost>,
+        surface_grants: Option<LiveGrants>,
+        cli: &CliSettings,
+        no_host: Option<CommandError>,
+    ) -> Self {
+        Self {
+            local,
+            registry,
+            remote,
+            cache: cli.catalog_cache_dir(),
+            surface_grants,
+            catalog_retry: cli.catalog_retry(),
+            no_host,
+            merged: Mutex::new(None),
+        }
+    }
+
+    /// The host the tool is attached to.
+    pub(crate) fn remote(&self) -> Option<&RemoteHost> {
+        self.remote.as_ref()
+    }
+
+    /// Cuts every relayed call in flight, and every one after: what the tool does when it stops.
+    pub(crate) fn close(&self) {
+        if let Some(remote) = &self.remote {
+            remote.cut();
+        }
+    }
+
+    /// Where a call of the command `called` with `called_args` goes (what [`reached`] reads):
+    /// the tool's registry for a command of the tool's domains (`host`, `http`, `utcp`, `mcp`,
+    /// `cli`, `project`, and the provider `dev`), for a command `setting.*` of the settings of the
+    /// tool's surfaces, or when the tool is attached to no host; the host otherwise. A call by name
+    /// goes where the command it names goes.
+    fn route_of(&self, called: &str, called_args: &Value) -> Route {
+        if self.remote.is_none()
+            || is_tool_domain(domain_of(called))
+            || tool_setting_call(called, called_args)
+        {
+            Route::Tool
+        } else {
+            Route::Host
+        }
+    }
+
+    /// `call` sent where it goes, and where that is: the registry that answered it, for
+    /// `job.wait`. Its arguments are read once.
+    pub(crate) fn call_routed(&self, call: &HostCall<'_>) -> (Route, Vec<u8>) {
+        self.call_routed_with(call, &|call| self.local.call(call))
+    }
+
+    /// [`Self::call_routed`], a call the tool's registry answers given to `local` (the terminal:
+    /// its gate, which asks a person the confirmation).
+    pub(crate) fn call_routed_with(
+        &self,
+        call: &HostCall<'_>,
+        local: &dyn Fn(&HostCall<'_>) -> Vec<u8>,
+    ) -> (Route, Vec<u8>) {
+        // No host and no refusal for one: the gate of the registry answers, nothing is read here.
+        if self.remote.is_none() && self.no_host.is_none() {
+            return (Route::Tool, local(call));
+        }
+        let (called, called_args) = reached(call.name, call.args);
+        let route = self.route_of(&called, &called_args);
+        let answer = self
+            .answered_here(route, call, &called, &called_args)
+            .unwrap_or_else(|| local(call));
+        (route, answer)
+    }
+
+    /// The catalogue of today, merged when a generation changed, or read again when `again` and
+    /// it was made longer ago than `cli.catalog_retry_ms`. A catalogue of the host that could not
+    /// be read is kept, with the tool's commands alone, until that wait has passed (C11). The lock is never held
+    /// while the host is asked: two calls that find it stale at once may both merge, and the last
+    /// one is kept.
+    fn merged(&self, again: bool) -> Arc<Merged> {
+        let generations = (
+            self.local.generation(),
+            self.remote.as_ref().map_or(0, RemoteHost::generation),
+        );
+        if let Some(today) = locked(&self.merged).as_ref()
+            && !today.to_read_again(generations, self.catalog_retry, again)
+        {
+            return Arc::clone(today);
+        }
+        let local = self.local.catalog();
+        let made = match &self.remote {
+            None => merge(local, None, generations),
+            Some(remote) => match remote.catalog(self.cache.as_deref()) {
+                Ok(host) => merge(local, Some(&host), generations),
+                Err(error) => {
+                    t3dd_journal::journal!(
+                        warn,
+                        crate::CHANNEL,
+                        "the catalogue of the host is not read ({}): the tool lists its own commands only, and reads it again after cli.catalog_retry_ms",
+                        error.to_string().as_str()
+                    );
+                    Merged {
+                        host_unread: true,
+                        ..merge(local, None, generations)
+                    }
+                }
+            },
+        };
+        let made = Arc::new(made);
+        *locked(&self.merged) = Some(Arc::clone(&made));
+        made
+    }
+
+    /// What `name` asks of its caller, as the catalogue `merged` says it; the catalogue read
+    /// again once when it names no such command (a command the host added since it was read),
+    /// and kept in `merged` for the next names.
+    fn asks(&self, merged: &mut Arc<Merged>, name: &str) -> Option<Asks> {
+        if let Some(asks) = merged.asks.get(name) {
+            return Some(*asks);
+        }
+        *merged = self.merged(true);
+        merged.asks.get(name).copied()
+    }
+
+    /// The envelope of a call cut by the link or by a stop of the tool: `link.interrupted`.
+    pub(crate) fn interrupted(&self) -> Vec<u8> {
+        Envelope::link_interrupted(InvocationId::NONE)
+            .to_json(&self.registry)
+            .into_bytes()
+    }
+
+    /// The envelope of a refusal made by the tool, of no call.
+    pub(crate) fn refused(&self, error: CommandError) -> Vec<u8> {
+        refusal_envelope(&self.registry, error)
+    }
+
+    /// The refusal of a relayed call of `name` with `args` by the scopes of the surface, when they
+    /// do not admit it or a command it holds.
+    fn judged(&self, name: &str, args: &Value) -> Result<(), CommandError> {
+        let Some(grants) = self.surface_grants.as_ref().map(|grants| grants()) else {
+            return Ok(());
+        };
+        let mut names = Vec::new();
+        reached_names(name, args, &mut names)?;
+        let mut merged = self.merged(false);
+        for called in names {
+            let Some(asks) = self.asks(&mut merged, &called) else {
+                return Err(refusal_of(
+                    codes::PERMISSION_DENIED,
+                    &NO_CLASS,
+                    vec![("command", called)],
+                ));
+            };
+            let effect = asks.effect.as_str().to_owned();
+            match grants.admits(asks.effect) {
+                Some(false) => {}
+                Some(true) => {
+                    return Err(refusal_of(
+                        codes::NEEDS_CONFIRMATION,
+                        &TO_CONFIRM,
+                        vec![("command", called), ("effect", effect)],
+                    ));
+                }
+                None => {
+                    return Err(refusal_of(
+                        codes::PERMISSION_DENIED,
+                        &NOT_GRANTED,
+                        vec![("command", called), ("effect", effect)],
+                    ));
+                }
+            }
+            if asks.admin && !grants.admin() {
+                return Err(refusal_of(
+                    codes::PERMISSION_DENIED,
+                    &NOT_ADMIN,
+                    vec![("command", called)],
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Relays `call` to `remote`, judged first by the scopes of the surface through the command
+    /// `called` it reaches, with `called_args`. A call its client cancelled before it is sent is
+    /// never sent, and answers nothing; once sent, its job is cancelled by `job.cancel`, which the
+    /// server of MCP calls and which is relayed as any call.
+    fn relay(
+        &self,
+        remote: &RemoteHost,
+        call: &HostCall<'_>,
+        called: &str,
+        called_args: &Value,
+    ) -> Vec<u8> {
+        if let Err(refused) = self.judged(called, called_args) {
+            return self.refused(refused);
+        }
+        if call
+            .cancelled
+            .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Vec::new();
+        }
+        match remote.call(&ClientCall::new(call.name, call.args)) {
+            Ok(envelope) => envelope,
+            Err(error) => self.link_failed(called, error),
+        }
+    }
+
+    /// The envelope of a call the link did not carry to its answer.
+    fn link_failed(&self, command: &str, error: LinkError) -> Vec<u8> {
+        let command = command.to_owned();
+        let error = match error {
+            LinkError::Interrupted => return self.interrupted(),
+            LinkError::TimedOut => {
+                refusal_of(codes::TIMEOUT, &NO_ANSWER, vec![("command", command)])
+            }
+            LinkError::TooLarge { bytes, most } => refusal_of(
+                codes::LIMIT_EXCEEDED,
+                &TOO_LONG,
+                vec![
+                    ("command", command),
+                    ("bytes", bytes.to_string()),
+                    ("most", most.to_string()),
+                ],
+            ),
+            LinkError::Refused { code, message } => refusal_of(
+                codes::REFUSED_BY_HOST,
+                &REFUSED,
+                vec![("command", command), ("code", code), ("message", message)],
+            ),
+            other => refusal_of(
+                HOST_UNREACHABLE,
+                &LOST,
+                vec![("command", command), ("why", other.to_string())],
+            ),
+        };
+        self.refused(error)
+    }
+
+    /// Without a host, the refusal of a call of the command `called`, which no registry of the
+    /// tool knows.
+    fn without_its_host(&self, called: &str) -> Option<Vec<u8>> {
+        let refusal = self.no_host.as_ref()?;
+        (!is_tool_domain(domain_of(called)) && self.asks(&mut self.merged(false), called).is_none())
+            .then(|| self.refused(refusal.clone()))
+    }
+
+    /// The answer of `call` made here, `route` saying where it goes, through the command `called`
+    /// it reaches with `called_args`: relayed to the host, or refused without a host; `None` for
+    /// a call the gate of the tool's registry answers.
+    fn answered_here(
+        &self,
+        route: Route,
+        call: &HostCall<'_>,
+        called: &str,
+        called_args: &Value,
+    ) -> Option<Vec<u8>> {
+        match (route, &self.remote) {
+            (Route::Host, Some(remote)) => Some(self.relay(remote, call, called, called_args)),
+            _ => self.without_its_host(called),
+        }
+    }
+
+    /// `call` sent where `route` says: the registry that answered a call before, for `job.wait`.
+    pub(crate) fn call_on(&self, route: Route, call: &HostCall<'_>) -> Vec<u8> {
+        let (called, called_args) = reached(call.name, call.args);
+        self.answered_here(route, call, &called, &called_args)
+            .unwrap_or_else(|| self.local.call(call))
+    }
+}
+
+/// The envelope of a refusal made by the tool, of no call, written by `registry`.
+pub(crate) fn refusal_envelope(registry: &Registry, error: CommandError) -> Vec<u8> {
+    let mut envelope = Envelope::link_interrupted(InvocationId::NONE);
+    envelope.error = Some(error);
+    envelope.to_json(registry).into_bytes()
+}
+
+/// The catalogue of the host `host` with the commands of the tool's domains of `local` in place of
+/// its own of those domains — `local` alone without a host —, and what each command asks of its
+/// caller. A catalogue that cannot be read gives the other alone.
+fn merge(local: Vec<u8>, host: Option<&[u8]>, generations: (u64, u64)) -> Merged {
+    let commands_of = |bytes: &[u8]| -> Option<(Value, Vec<Value>)> {
+        let mut catalog = serde_json::from_slice::<Value>(bytes).ok()?;
+        let commands = take_catalog_commands(&mut catalog)?;
+        Some((catalog, commands))
+    };
+    let tool_command = |command: &Value| is_tool_domain(domain_of(name_of(command)));
+    let made_at = Instant::now();
+    let Some((local_catalog, local_commands)) = commands_of(&local) else {
+        return Merged {
+            generations,
+            made_at,
+            host_unread: false,
+            bytes: local,
+            asks: HashMap::new(),
+        };
+    };
+    let (mut catalog, commands, from_host) = match host.and_then(commands_of) {
+        Some((catalog, host_commands)) => {
+            let commands: Vec<Value> = host_commands
+                .into_iter()
+                .filter(|command| !tool_command(command))
+                .chain(local_commands.into_iter().filter(tool_command))
+                .collect();
+            (catalog, commands, true)
+        }
+        None => (local_catalog, local_commands, false),
+    };
+    let asks = asks_of(&commands);
+    let bytes = if from_host {
+        catalog[COMMANDS_KEY] = Value::Array(commands);
+        serde_json::to_vec(&catalog).unwrap_or(local)
+    } else {
+        local
+    };
+    Merged {
+        generations,
+        made_at,
+        host_unread: false,
+        bytes,
+        asks,
+    }
+}
+
+/// The name of a command of a catalogue.
+fn name_of(command: &Value) -> &str {
+    CatalogCommand::name_of(command).unwrap_or_default()
+}
+
+/// What each command of `commands` asks of its caller: its class, and `admin`.
+fn asks_of(commands: &[Value]) -> HashMap<String, Asks> {
+    commands
+        .iter()
+        .filter_map(|command| {
+            let read = CatalogCommand::read(command);
+            let effect = read.effect.and_then(Effect::parse)?;
+            Some((
+                read.name.unwrap_or_default().to_owned(),
+                Asks {
+                    effect,
+                    admin: read.admin,
+                },
+            ))
+        })
+        .collect()
+}
+
+impl McpHost for ToolHost {
+    fn generation(&self) -> u64 {
+        self.local
+            .generation()
+            .wrapping_add(self.remote.as_ref().map_or(0, RemoteHost::generation))
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        self.merged(false).bytes.clone()
+    }
+
+    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+        self.call_routed(call).1
+    }
+
+    fn call_value(&self, call: &HostCall<'_>) -> Value {
+        if self.remote.is_none() && self.no_host.is_none() {
+            return self.local.call_value(call);
+        }
+        let (called, called_args) = reached(call.name, call.args);
+        let route = self.route_of(&called, &called_args);
+        match self.answered_here(route, call, &called, &called_args) {
+            Some(answer) => serde_json::from_slice(&answer).unwrap_or(Value::Null),
+            None => self.local.call_value(call),
+        }
+    }
+
+    fn call_cancelled(&self, cancelled: &AtomicBool) {
+        self.local.call_cancelled(cancelled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_command::Grants;
+
+    use super::*;
+
+    const LOCAL: &str = r#"{"format":"t3dd.catalog.v1","commands":[
+        {"name":"session.info","effect":"observe"},
+        {"name":"host.list","effect":"observe"}]}"#;
+    const HOST: &str = r#"{"format":"t3dd.catalog.v1","fingerprint":"f","commands":[
+        {"name":"session.info","effect":"observe"},
+        {"name":"frame.step","effect":"control"},
+        {"name":"command.call","effect":"observe"},
+        {"name":"command.run_batch","effect":"edit"},
+        {"name":"script.run","effect":"edit"},
+        {"name":"scene.clear","effect":"destroy"},
+        {"name":"link.connection.close","effect":"control","admin":true}]}"#;
+
+    /// The merge keeps the host's commands and adds the tool's domains, each once.
+    #[test]
+    fn the_catalogue_merges_the_host_and_the_tool() -> Result<(), serde_json::Error> {
+        let merged = merge(LOCAL.as_bytes().to_vec(), Some(HOST.as_bytes()), (1, 2));
+        let read: Value = serde_json::from_slice(&merged.bytes)?;
+        let names: Vec<&str> = read[COMMANDS_KEY]
+            .as_array()
+            .map(|commands| {
+                commands
+                    .iter()
+                    .filter_map(CatalogCommand::name_of)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            names,
+            [
+                "session.info",
+                "frame.step",
+                "command.call",
+                "command.run_batch",
+                "script.run",
+                "scene.clear",
+                "link.connection.close",
+                "host.list"
+            ]
+        );
+        assert_eq!(read["fingerprint"], "f");
+        assert_eq!(
+            merged.asks.get("frame.step"),
+            Some(&Asks {
+                effect: Effect::Control,
+                admin: false
+            })
+        );
+        assert_eq!(
+            merged
+                .asks
+                .get("link.connection.close")
+                .map(|asks| asks.admin),
+            Some(true)
+        );
+        Ok(())
+    }
+
+    /// A catalogue of the host that cannot be read leaves the tool's alone.
+    #[test]
+    fn an_unreadable_catalogue_of_the_host_leaves_the_tools() {
+        let merged = merge(LOCAL.as_bytes().to_vec(), Some(b"not json"), (1, 2));
+        assert_eq!(merged.bytes.as_slice(), LOCAL.as_bytes());
+        assert_eq!(merged.asks.len(), 2, "the tool's own commands are read");
+    }
+
+    /// A catalogue of the host it could not read is not read again at each call, only once
+    /// `cli.catalog_retry_ms` has passed; a new generation is read at once (C11, C4).
+    #[test]
+    fn a_catalogue_unread_waits_before_it_is_read_again() {
+        let unread = Merged {
+            host_unread: true,
+            ..merge(LOCAL.as_bytes().to_vec(), None, (1, 2))
+        };
+        let long = Duration::from_secs(3_600);
+        assert!(!unread.to_read_again((1, 2), long, false));
+        assert!(!unread.to_read_again((1, 2), long, true));
+        assert!(unread.to_read_again((1, 3), long, false));
+        assert!(unread.to_read_again((1, 2), Duration::ZERO, false));
+        let read = merge(LOCAL.as_bytes().to_vec(), None, (1, 2));
+        assert!(!read.to_read_again((1, 2), Duration::ZERO, false));
+        assert!(read.to_read_again((1, 2), Duration::ZERO, true));
+    }
+
+    /// Every command a relayed call holds is reached: a call by name of a call by name, the steps
+    /// of a batch, the lines of a script given in its text (C2).
+    #[test]
+    fn every_command_a_call_holds_is_reached() -> Result<(), CommandError> {
+        let mut names = Vec::new();
+        let args = serde_json::json!({
+            "name": "command.run_batch",
+            "args": {"steps": [
+                {"name": "frame.step", "args": {}},
+                {"name": "command.call", "args": {"name": "scene.clear", "args": {}}},
+            ]},
+        });
+        reached_names(CALL_BY_NAME, &args, &mut names)?;
+        assert_eq!(
+            names,
+            [
+                "command.call",
+                "command.run_batch",
+                "frame.step",
+                "command.call",
+                "scene.clear"
+            ]
+        );
+        let script = serde_json::json!({
+            "script": "{\"format\":\"t3dd.script.v1\",\"seed\":\"0123456789abcdef\"}\n{\"call\":\"scene.clear\",\"args\":{}}\n"
+        });
+        let mut lines = Vec::new();
+        reached_names(SCRIPT_RUN, &script, &mut lines)?;
+        assert!(lines.iter().any(|name| name == "scene.clear"), "{lines:?}");
+        let by_path = serde_json::json!({ "path": "project:a.jsonl" });
+        assert!(reached_names(SCRIPT_RUN, &by_path, &mut Vec::new()).is_err());
+        // A script the tool cannot read is refused, never relayed unjudged.
+        let unread = serde_json::json!({ "script": "not a script" });
+        assert_eq!(
+            reached_names(SCRIPT_RUN, &unread, &mut Vec::new())
+                .err()
+                .map(|error| error.code()),
+            Some(codes::INVALID_ARGUMENTS)
+        );
+        Ok(())
+    }
+
+    /// A gate of tests that answers every call `done`.
+    struct Done;
+
+    impl McpHost for Done {
+        fn generation(&self) -> u64 {
+            1
+        }
+        fn catalog(&self) -> Vec<u8> {
+            LOCAL.as_bytes().to_vec()
+        }
+        fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
+            br#"{"format":"t3dd.result.v1","status":"done"}"#.to_vec()
+        }
+    }
+
+    /// The code of the error of a relayed call judged by `grants`, with `HOST` as the catalogue
+    /// of the host.
+    fn judged_code(grants: Grants, name: &str, args: &Value) -> Result<Option<String>, String> {
+        let registry = Arc::new(t3dd_command::test_support::surface_modules::registry(
+            &[],
+            None,
+        )?);
+        let host = ToolHost::new(
+            Box::new(Done),
+            registry,
+            None,
+            Some(Arc::new(move || grants)),
+            &CliSettings::default(),
+            None,
+        );
+        *locked(&host.merged) = Some(Arc::new(merge(
+            LOCAL.as_bytes().to_vec(),
+            Some(HOST.as_bytes()),
+            (1, 0),
+        )));
+        Ok(host
+            .judged(name, args)
+            .err()
+            .map(|error| error.code().as_str().to_owned()))
+    }
+
+    /// A read-only surface cannot reach a command of another class by a call by name, a batch
+    /// or a script; a class under confirmation asks for a person, never a refusal; a command of
+    /// no class known is refused (C2, C3, C4).
+    #[test]
+    fn a_relayed_call_is_judged_through_what_it_holds() -> Result<(), String> {
+        let read_only = Grants::NONE
+            .grant(Effect::Observe)
+            .under_confirmation(Effect::Destroy);
+        let nested =
+            serde_json::json!({"name": "command.call", "args": {"name": "frame.step", "args": {}}});
+        assert_eq!(
+            judged_code(read_only, CALL_BY_NAME, &nested)?.as_deref(),
+            Some("command.permission_denied")
+        );
+        let batch = serde_json::json!({"steps": [{"name": "scene.clear", "args": {}}]});
+        let edit = read_only.grant(Effect::Edit);
+        assert_eq!(
+            judged_code(edit, RUN_BATCH, &batch)?.as_deref(),
+            Some("command.needs_confirmation")
+        );
+        assert_eq!(
+            judged_code(read_only, "no.such.command", &Value::Null)?.as_deref(),
+            Some("command.permission_denied")
+        );
+        assert_eq!(judged_code(read_only, "session.info", &Value::Null)?, None);
+        Ok(())
+    }
+
+    /// The settings of the tool's surfaces are read by the tool, whatever host it is attached
+    /// to; any other setting by the host.
+    #[test]
+    fn the_settings_of_the_surfaces_stay_with_the_tool() {
+        let names = serde_json::json!({"names": ["mcp.grants", "cli.output"]});
+        assert!(tool_setting_call("setting.get", &names));
+        let mixed = serde_json::json!({"names": ["mcp.grants", "frame.rate"]});
+        assert!(!tool_setting_call("setting.get", &mixed));
+        let one = serde_json::json!({"name": "http.port", "value": "0"});
+        assert!(tool_setting_call("setting.set", &one));
+        assert!(!tool_setting_call("setting.list", &Value::Null));
+        let (name, args) = reached(
+            CALL_BY_NAME,
+            r#"{"name":"setting.set","args":{"name":"utcp.templates","value":"[]"}}"#,
+        );
+        assert!(tool_setting_call(&name, &args));
+    }
+}

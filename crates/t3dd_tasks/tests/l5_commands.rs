@@ -9,15 +9,17 @@ mod l5_events;
 mod l5_graphs;
 mod poll;
 mod probe_nudge;
+mod wait;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
+use t3dd_base::test_support::{Lift, held_until};
 use t3dd_base::{HostKind, ModuleName, NanoDuration};
-use t3dd_command::test_support::listen;
-use t3dd_command::{CallRequest, Plan, Registry, SourceId, Status, codes as command_codes};
+use t3dd_command::test_support::{TEST_LISTENER, call_now, listen, local_person as source};
+use t3dd_command::{CallRequest, Envelope, Plan, Registry, Status, codes as command_codes};
 use t3dd_tasks::test_support::DOES_NOTHING;
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
@@ -32,12 +34,20 @@ use t3dd_topology::{
     ThreadClass, TopologyDescription, TopologyFact,
 };
 
-use l5_calls::{call, result, source};
-use l5_common::bound::{LIMIT, within};
+use l5_calls::result;
+use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
-use l5_events::{name_head, payloads};
+use l5_events::payloads;
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
+use t3dd_collections::name_head;
 use t3dd_tasks::test_support::test_config;
+use wait::until;
+
+/// Makes `request` as a person granted every class, without the scope `admin`: a command
+/// of reading declared `admin` by mistake is refused here; the envelope, at once.
+fn call(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
+    call_now(registry, &mut source(false), request)
+}
 
 /// The topology of `description`.
 fn given(description: TopologyDescription) -> CpuTopology {
@@ -49,13 +59,8 @@ fn given(description: TopologyDescription) -> CpuTopology {
 
 /// Makes `request` as a person granted the scope `admin` too, what `task.system.resume`
 /// asks; the envelope, at once.
-fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<t3dd_command::Envelope> {
-    t3dd_command::test_support::call_now(registry, &mut source(true), request)
-}
-
-/// Waits until `done`, at most `LIMIT` (`poll`): whether it came.
-fn until(done: impl FnMut() -> bool) -> bool {
-    poll::until_within(LIMIT, done)
+fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
+    call_now(registry, &mut source(true), request)
 }
 
 /// The shared nudge (`probe_nudge`), waiting under the bound of this file.
@@ -228,7 +233,7 @@ fn absent_facts_are_reported() {
             named("cpu.units_allocated_elsewhere").as_deref(),
             Some("the system gives no allocation flags: every unit counts as free")
         );
-        assert!(named("power.low_power_mode").is_some());
+        assert!(named(t3dd_settings::fact_names::POWER_LOW_POWER_MODE).is_some());
         // The participants of the measure of the ratio are counted by logical processor, and
         // it is said.
         assert!(!topology.hardware_threads_told);
@@ -504,7 +509,7 @@ fn suspended_system_listed_and_resumed() {
         );
         let args = format!("{{\"slot\":\"{}\"}}", listed.slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
-        assert!(graph.nodes[0].suspended);
+        assert!(graph.nodes[0].activity.suspended);
         assert_eq!(graph.nodes[0].origin, "system");
         // A dry run names it and changes nothing.
         let resume = r#"{"system":"test.failing"}"#;
@@ -526,7 +531,7 @@ fn suspended_system_listed_and_resumed() {
         assert_eq!(resumed.status, Status::Done, "{:?}", resumed.error);
         assert!(scheduler.suspended_systems().is_empty());
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
-        assert!(!graph.nodes[0].suspended);
+        assert!(!graph.nodes[0].activity.suspended);
         // It runs again, panics again, and is listed again.
         run_once(&mut me, slot);
         assert_eq!(scheduler.suspended_systems().len(), 1);
@@ -560,12 +565,21 @@ fn worker_list_tells_asleep_from_awake() {
             "{:?}",
             listed().workers
         );
-        // The attached thread, awake in its own code, without a task.
+        // Every worker made what it keeps (amendment 53); an attached thread says nothing of it.
         let workers = listed().workers;
+        assert!(
+            workers
+                .iter()
+                .filter(|worker| worker.role != "attached")
+                .all(|worker| worker.provisioned == Some(true)),
+            "{workers:?}"
+        );
+        // The attached thread, awake in its own code, without a task.
         let Some(attached) = workers.iter().find(|worker| worker.role == "attached") else {
             panic!("the attached thread is listed: {workers:?}");
         };
         assert_eq!(attached.state, "idle");
+        assert_eq!(attached.provisioned, None);
         drop(me);
     });
 }
@@ -665,7 +679,7 @@ fn throttle_events_follow_the_fact() {
     let (_topics, _sorter) = listen(
         &registry,
         &["task.throttled", "task.unthrottled"],
-        SourceId::live(3),
+        TEST_LISTENER,
     )
     .unwrap_or_else(|error| panic!("{error}"));
     let mut events = ThrottleEvents::new(&registry);
@@ -840,9 +854,8 @@ fn realtime_audio_refusal_is_visible() {
     within(|| {
         let scheduler = start(&test_config(), &one_level(2));
         let registry = registry(Some(&scheduler));
-        let (heard, mut sorter) =
-            listen(&registry, &["task.thread.class_refused"], SourceId::live(9))
-                .unwrap_or_else(|error| panic!("the refusals of a class heard: {error}"));
+        let (heard, mut sorter) = listen(&registry, &["task.thread.class_refused"], TEST_LISTENER)
+            .unwrap_or_else(|error| panic!("the refusals of a class heard: {error}"));
         let topic = heard[0];
         let mut events = TaskEvents::new(&registry, &scheduler);
         let thread = match scheduler.spawn_dedicated(
@@ -850,6 +863,7 @@ fn realtime_audio_refusal_is_visible() {
                 name: "test-sound",
                 role: DedicatedRole::Peripheral { clock: false },
                 class: Some(ThreadClass::RealtimeAudio),
+                waited: false,
                 stack_bytes: None,
                 occupancy: CoreOccupancy::DuringFrame,
             },
@@ -951,7 +965,7 @@ fn state_topics_follow_the_scheduler() {
                 "task.graph.installed",
                 "task.system_suspended",
             ],
-            SourceId::live(11),
+            TEST_LISTENER,
         )
         .unwrap_or_else(|error| panic!("the topics of the scheduler heard: {error}"));
         let mut events = TaskEvents::new(&registry, &scheduler);
@@ -1092,20 +1106,47 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
         assert!(graph.node_timing);
         let (blocks, whole) = (&graph.nodes[0], &graph.nodes[1]);
         // The plan of the last run.
-        assert_eq!((blocks.plan_blocks, blocks.plan_rows), (4, Some(400)));
-        assert!(blocks.batch_blocks >= 1, "{blocks:?}");
-        assert!(blocks.last_batches >= 1, "{blocks:?}");
-        assert_eq!((whole.plan_blocks, whole.plan_rows), (0, None));
+        assert_eq!(
+            (blocks.activity.plan_blocks, blocks.activity.plan_rows),
+            (4, Some(400))
+        );
+        assert!(blocks.activity.batch_blocks >= 1, "{blocks:?}");
+        assert!(blocks.activity.last_batches >= 1, "{blocks:?}");
+        assert_eq!(
+            (whole.activity.plan_blocks, whole.activity.plan_rows),
+            (0, None)
+        );
         // The time of each node, an exclusive one too: at least what it slept.
         let least = NanoDuration::from_duration(NODE_TAKES).0;
         assert!(
-            blocks.last_run_ns.is_some_and(|took| took >= least),
+            blocks
+                .activity
+                .last_run_ns
+                .is_some_and(|took| took >= least),
             "{blocks:?}"
         );
         assert!(
-            whole.last_run_ns.is_some_and(|took| took >= least),
+            whole.activity.last_run_ns.is_some_and(|took| took >= least),
             "{whole:?}"
         );
+        // The counts of each node since the compilation: one step run, none skipped, its time
+        // summed; nothing switched off.
+        for node in &graph.nodes {
+            assert_eq!(
+                (
+                    node.activity.runs,
+                    node.activity.skips,
+                    node.activity.switched_off
+                ),
+                (1, 0, false),
+                "{node:?}"
+            );
+            assert_eq!(
+                node.activity.total_ns, node.activity.last_run_ns,
+                "{node:?}"
+            );
+        }
+        let total_before = whole.activity.total_ns;
         // Off: no time, the plan still said.
         config.graph.node_timing = false;
         if let Err(error) = scheduler.apply(&config, &one_level(4)) {
@@ -1115,11 +1156,29 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         assert!(!graph.node_timing);
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_none()),
             "{:?}",
             graph.nodes
         );
-        assert_eq!(graph.nodes[0].plan_blocks, 4);
+        assert_eq!(graph.nodes[0].activity.plan_blocks, 4);
+        // A run not timed adds no time to the sum; switched off, a node says so at once.
+        assert_eq!(graph.nodes[1].activity.total_ns, total_before);
+        let blocks_rank = t3dd_tasks::NodeRank(graph.nodes[0].rank);
+        assert_eq!(scheduler.switch_system(slot, blocks_rank, false), Ok(true));
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        let blocks = &graph.nodes[0];
+        assert_eq!(
+            (
+                blocks.activity.runs,
+                blocks.activity.skips,
+                blocks.activity.switched_off
+            ),
+            (2, 0, true),
+            "{blocks:?}"
+        );
         drop(me);
     });
 }
@@ -1157,21 +1216,28 @@ fn a_system_suspended_shows_no_plan_of_a_run_gone() {
         run_once(&mut me, slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         let node = &graph.nodes[0];
-        assert!(node.suspended);
-        assert_eq!((node.plan_blocks, node.plan_rows), (4, Some(400)));
+        assert!(node.activity.suspended);
+        assert_eq!(
+            (node.activity.plan_blocks, node.activity.plan_rows),
+            (4, Some(400))
+        );
         // Suspended, the next run plans nothing: no plan, no rows, no batch.
         run_once(&mut me, slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         let node = &graph.nodes[0];
         assert_eq!(
-            (node.plan_blocks, node.plan_rows, node.batch_blocks),
+            (
+                node.activity.plan_blocks,
+                node.activity.plan_rows,
+                node.activity.batch_blocks
+            ),
             (0, None, 0),
             "{node:?}"
         );
         // Timed (on by default), it ran nothing: no batch, a time of 0.
         assert!(graph.node_timing);
         assert_eq!(
-            (node.last_batches, node.last_run_ns),
+            (node.activity.last_batches, node.activity.last_run_ns),
             (0, Some(0)),
             "{node:?}"
         );
@@ -1199,8 +1265,9 @@ impl ExclusiveTask for Held {
         let hold = &self.0;
         if hold.armed.swap(false, Ordering::AcqRel) {
             hold.held.store(true, Ordering::Release);
-            // Let go by the test, or at `LIMIT`: the test then fails on its own.
-            until(|| hold.released.load(Ordering::Acquire));
+            // Let go by the guard of the test, whatever way it ends; at most the bound of a
+            // whole test, as a last resort.
+            held_until(&hold.released);
         }
         std::thread::sleep(NODE_TAKES);
         Ok(ExclusiveOutcome::Continue)
@@ -1245,6 +1312,7 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
             hold.armed.store(true, Ordering::Release);
             hold.held.store(false, Ordering::Release);
             hold.released.store(false, Ordering::Release);
+            let released = Lift::releasing(&hold.released);
             let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
                 Ok(ticket) => ticket,
                 Err(error) => panic!("the run starts: {error}"),
@@ -1257,7 +1325,7 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
             if let Err(error) = scheduler.apply(&config, &one_level(4)) {
                 panic!("{error}");
             }
-            hold.released.store(true, Ordering::Release);
+            drop(released);
             assert!(matches!(
                 me.wait(ticket),
                 Ok(RunWait::Finished(RunOutcome::Done))
@@ -1268,7 +1336,10 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         let graph = toggled(false, true);
         assert_eq!((graph.node_timing, graph.last_run_timed), (true, false));
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_none()),
             "{:?}",
             graph.nodes
         );
@@ -1277,7 +1348,10 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         // The setting now off, the last run timed: the answer says both.
         assert_eq!((graph.node_timing, graph.last_run_timed), (false, true));
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_some()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_some()),
             "{:?}",
             graph.nodes
         );
@@ -1285,7 +1359,10 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         run_once(&mut me, slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_none()),
             "{:?}",
             graph.nodes
         );
@@ -1347,7 +1424,11 @@ fn plan_of(registry: &Registry, args: &str, rank: usize) -> (u32, Option<u32>, u
     let Some(node) = graph.nodes.get(rank) else {
         panic!("the node {rank}: {:?}", graph.nodes);
     };
-    (node.plan_blocks, node.plan_rows, node.batch_blocks)
+    (
+        node.activity.plan_blocks,
+        node.activity.plan_rows,
+        node.activity.batch_blocks,
+    )
 }
 
 #[test]
@@ -1500,10 +1581,17 @@ fn a_plan_of_a_step_gone_is_not_shown_after_a_panic_in_the_next() {
         run_once(&mut me, slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         let node = &graph.nodes[0];
-        assert!(node.suspended, "{node:?}");
-        assert!(node.last_batches >= 1, "the first step ran: {node:?}");
+        assert!(node.activity.suspended, "{node:?}");
+        assert!(
+            node.activity.last_batches >= 1,
+            "the first step ran: {node:?}"
+        );
         assert_eq!(
-            (node.plan_blocks, node.plan_rows, node.batch_blocks),
+            (
+                node.activity.plan_blocks,
+                node.activity.plan_rows,
+                node.activity.batch_blocks
+            ),
             (0, None, 0),
             "no plan of the first step: {node:?}"
         );
@@ -1543,7 +1631,10 @@ fn a_graph_installed_again_is_not_said_timed_before_it_runs() {
         install(&scheduler, slot, timed());
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_none()),
             "{:?}",
             graph.nodes
         );

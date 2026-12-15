@@ -6,6 +6,7 @@
 //! graph and rank, none left behind by a graph compiled again (amendment 24 point 11); the
 //! deadlines of the old graph forgotten with its types when a new graph is bound.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
@@ -16,8 +17,8 @@ use t3dd_tasks::{GraphSpec, NodeRank};
 
 use crate::runner::{Machine, Runner, bound_to, compile, refused_by};
 use crate::support::{
-    ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Outcome, Position, SPAWN, STEER, Speed, WRAP, Wrapped,
-    flock, open_step, page_rules, readers, wrapped,
+    ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Position, SPAWN, STEER, Speed, WRAP, Wrapped, flock,
+    open_step, page_rules, readers, wrapped,
 };
 
 /// The shares of the storage held by nodes of `world`.
@@ -172,11 +173,8 @@ fn prepare_refused_while_binding_open() -> Outcome {
 /// A step of three nodes in which the node of rank 1 writes every place (`Position`) or every
 /// speed (`Speed`); whether the step's write summary of `graph` says the step wrote.
 fn step_writing(world: &mut World, speed: bool, graph: GraphSlot) -> Result<bool, EcsError> {
-    let start = world.version().0 + 1;
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + 3),
-    };
+    let step = VersionRange::after(world.version(), 3);
+    let start = step.start.0;
     world.open_step(step, crate::track::next(world))?;
     world.enter_node(WorldVersion(start + 1))?;
     if speed {

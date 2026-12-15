@@ -97,18 +97,30 @@ pub struct TickIndex(pub u64);
 /// without depending on the frame loop, which gives tracks their meaning and hands out
 /// their identifiers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct TrackId(u16);
+pub struct TrackId(TrackNumber);
+
+/// The integer of the number of a track, written once: the count of numbers follows from it.
+type TrackNumber = u16;
 
 impl TrackId {
+    /// Fixed (structure): how many numbers a track may take, one per value of its integer. A
+    /// table indexed by the number of a track holds this many places, and no track is ever
+    /// past it.
+    pub const NUMBERS: usize = 1 << TrackNumber::BITS;
+
+    /// The main track: the first a host opens, the one that accepts the global commands. The one
+    /// writing of its number (core.md amendment 69 point 8).
+    pub const MAIN: Self = Self(0);
+
     /// A track from its number, as handed out by the frame loop.
     #[inline]
-    pub const fn from_raw(raw: u16) -> Self {
+    pub const fn from_raw(raw: TrackNumber) -> Self {
         Self(raw)
     }
 
     /// The number of the track.
     #[inline]
-    pub const fn to_raw(self) -> u16 {
+    pub const fn to_raw(self) -> TrackNumber {
         self.0
     }
 }
@@ -359,5 +371,12 @@ mod tests {
         assert_eq!(TrackId::from_raw(u16::MAX).to_string(), "65535");
         assert_eq!(SECONDS_PER_DAY, 86_400);
         assert_eq!(signed(NS_PER_SECOND), 1_000_000_000);
+    }
+
+    #[test]
+    fn every_number_of_a_track_is_under_the_count() {
+        let last = usize::from(TrackId::from_raw(u16::MAX).to_raw());
+        assert_eq!(TrackId::NUMBERS, last + 1);
+        assert_eq!(TrackId::NUMBERS, 65_536);
     }
 }

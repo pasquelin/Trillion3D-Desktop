@@ -10,7 +10,7 @@ use super::choice::Choice;
 use super::{Event, Intent, Key, Look, Rect};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::{Cut, Style, Text};
 
 /// The words of a crumb: the small text.
@@ -117,7 +117,7 @@ impl Crumbs {
                 canvas,
                 Icon::ChevronRight,
                 x + look.gap,
-                rect.y + (rect.h - side) / HALVES,
+                rect.centred_y(side),
                 side,
                 look.muted,
             );

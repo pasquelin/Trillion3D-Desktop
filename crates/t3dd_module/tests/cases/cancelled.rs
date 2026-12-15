@@ -3,9 +3,11 @@
 //! that no pass played gets its answer: `switch_races.rs`.)
 
 use super::common::{
-    CAUSE_FAILURE, Heard, Latch, Latched, Outcome, TRACK, UNCHANGED, ask, closed, head_of, history,
-    present, said_host, scheduler, serve_only, until, world,
+    CAUSE_FAILURE, Heard, Latch, Latched, UNCHANGED, ask, closed, head_of, history, present,
+    said_host, scheduler, serve_only, until, world,
 };
+use t3dd_base::TrackId;
+use t3dd_base::test_support::Outcome;
 use t3dd_module::{ChangeCause, PresentModule, ServiceContext, codes};
 
 static STOPPED_LATCH: Latch = Latch::new();
@@ -26,8 +28,9 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
     let (mut host, commands) = said_host(&[&P_STOPPED], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let place = u32::try_from(host.board().place_of("held_back").ok_or("the module")?)?;
     ask(&host, "held_back", true, 41)?;
@@ -37,7 +40,7 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
     let mut heard = Heard::of(&commands, &["module.stopped"])?;
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    stopped_latch.open();
+    drop(stopped_latch);
     assert_eq!(history(&host).last(), Some(&(place, ChangeCause::Failure)));
     let said: Vec<[u64; 2]> = heard
         .said(&commands)

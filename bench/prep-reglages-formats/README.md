@@ -10,7 +10,7 @@ aucune logique du moteur et n'entre dans aucune crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; les choix marqués `[à mesurer : banc préparatoire prep-reglages-formats]` dans `reglages.md` (§3.11, §8, §10) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-reglages-formats.json` ; sorties brutes (logs des builds, un JSON par lancement du programme mesuré, les relevés de F7) dans `bench/resultats/brut/prep-reglages-formats/<date>/`, ignoré par git |
 | **Durée** | mesurée sur `4979a19`, la machine pas au repos : 1 034 s de lancement (`seconds.run`, environ 17 min), plus 462 s de builds, de pause et d'attente (`seconds.build_cooldown_and_wait`), soit environ 25 min ; voir « Durée » |
 
@@ -316,13 +316,13 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   La partie « machine » (verrou, refus, pause, attente, conditions, JSON) est celle de
   `bench/shared/`, inchangée ; le dossier de travail en vient aussi désormais : son choix,
   son contrôle hors du dépôt et le dossier de lancement avec son nettoyage
-  (`given_folder`, `bench_folder`, `RunFolder` : voir sa fiche, « Le dossier de travail hors
+  (`bench_folder`, `RunFolder` : voir sa fiche, « Le dossier de travail hors
   du dépôt »). Chaque projet porte les lints du workspace
   (`unsafe_code = "forbid"`) ; son `Cargo.lock` est committé.
 - **Build du programme mesuré.** Profil `release` du moteur redit dans `work/Cargo.toml`, ses
   clés redites à chaque build par `--config` (toutes, `strip = "symbols"` compris : F6 lit
   une taille, que `strip` change), comme `prep-maths` ; niveau
-  `apple-m2` par `--config 'target.aarch64-apple-darwin.rustflags=[…"target-cpu=apple-m2"]'`,
+  `apple-m2` par `--config 'target."<hôte>".rustflags=[…"target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`),
   jamais `RUSTFLAGS`. Sans instrumentation (DEC-094). **Trois builds**, chacun dans son dossier
   (`target/bench/prep-reglages-formats-work/<build>`), tous avec `--no-default-features` :
   `base` (`simd`), `kdl-span` (`simd`, `kdl-span` : l'option `span` de `kdl` change ses types
@@ -330,8 +330,12 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   `no-simd` (aucune option, pour information). Le build `kdl-span` chronomètre `toml_edit` à
   côté de `kdl`, pour que les deux se comparent dans un même processus ; les témoins ne
   tournent que dans `base` et `no-simd`. Chaque build dit pour quoi il a été compilé
-  (`describe` : option `span`, option `simd` du `toml_parser`, extensions de l'M2, aucune
-  assertion de débogage), et la commande le vérifie.
+  (`--describe` : option `span`, option `simd` du `toml_parser`, extensions du niveau `apple-m2`,
+  aucune assertion de débogage ; le programme lit sa ligne comme tout programme mesuré, par
+  `TimedLaunch` de `bench/shared/` : `--part loads|measure|faults`, `--params`, `--folder`,
+  `--output`, un mot inconnu ou donné deux fois refusé, et écrit `loads` et `measure` dans la
+  forme commune `compiled`, `params`, `result`, dont la commande lit `result` : le résultat du
+  banc garde ses champs), et la commande le vérifie : le contrôle commun par niveau de processeur (`CpuLevel::check_release_described` de `bench/shared/`) : chaque extension que le programme décrit, active exactement quand le compilateur l'active à ce niveau sur cette machine, lue et jamais supposée (DEC-148), un niveau qui demanderait une extension absente de la machine refusé avant tout build ; puis ses options.
 - **Build du programme minimal (F5, F6).** Dans le dossier de travail, hors du dépôt : la
   commande y copie `minimal/` avec le `rust-toolchain.toml` et le `.cargo/config.toml` de la
   racine, pour qu'il se construise comme le moteur (toolchain 1.100.0, DEC-118 ; la demande
@@ -454,7 +458,7 @@ Depuis la racine, sur un commit, l'arbre propre :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --
+  cargo run --locked --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --
 ```
 
 Un autre banc, l'outil de temps de build (`xtask`) ou un programme

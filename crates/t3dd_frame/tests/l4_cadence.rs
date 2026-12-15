@@ -4,13 +4,6 @@
 //! allocation, the instant an image shows; and the rules of a stage, read from its own copies
 //! when a version changed them.
 
-/// The entry of a file of the project, shared with the tests of the graph of a step.
-#[expect(
-    dead_code,
-    reason = "the host and the commands of the tests of the graph of a step, shared whole: this program writes a file of the project only"
-)]
-#[path = "l3_cases/commands.rs"]
-mod commands;
 #[expect(
     dead_code,
     reason = "the helpers of the conductor's tests, shared whole: this program uses their registry of settings only"
@@ -21,6 +14,7 @@ mod l4_common;
 use core::num::NonZeroU32;
 
 use t3dd_alloc::FrameBuffer;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_frame::cadence::{
     CadenceCase, CadenceInputs, CadenceLock, DelayMeter, DelayRules, OutputCadence, StageRules,
@@ -37,9 +31,10 @@ use t3dd_settings::{
     PublishTarget, PublishedCopies, SettingValue, SettingsPublisher, SettingsVersion,
 };
 
-use l2_common::facts::session_write;
-use l2_common::settings::{TrialSettings, key};
-use l4_common::{TRACK, account, close_step, member_record};
+use l2_common::facts::named_session_write;
+use l2_common::settings::TrialSettings;
+use l4_common::{account, close_step, member_record};
+use t3dd_base::TrackId;
 
 /// The period of a display at `hz` images per second, in nanoseconds, rounded.
 fn period(hz: f64) -> u64 {
@@ -301,7 +296,7 @@ const TAKEN_NS: u64 = 1_500_000;
 /// The slot of the one step `tick`, under the real anchor of the tests, holding the record of
 /// one entity of the set the processor interpolates, written in `case`.
 fn slot_of_step(tick: u64, case: &mut FrameBuffer<TransformRecord>) -> FrameSlot {
-    let mut slot = FrameSlot::new(TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     slot.restart(TickIndex(tick));
     slot.publication_mut().set_real_anchor(anchor());
     let record = member_record(0, 0, [0.0; 3], Quat::IDENTITY);
@@ -435,7 +430,7 @@ impl Stage {
         }
         let mut stage = Self {
             cadence,
-            interpolation: CpuInterpolation::new(TRACK, account(), 1, 4),
+            interpolation: CpuInterpolation::new(TrackId::MAIN, account(), 1, 4),
             case: FrameBuffer::new(account(), 1),
             out: FrameBuffer::new(account(), 1),
             next: 0,
@@ -595,7 +590,7 @@ fn step_clock(tick: u64) -> SimClock {
 
 #[test]
 fn each_step_keeps_the_anchor_of_its_lot() {
-    let mut slot = FrameSlot::new(TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     slot.restart(TickIndex(0));
     // A lot of one step under one anchor; a second lot adds its step under another.
     let first = anchor();
@@ -632,13 +627,13 @@ fn cadence_allocates_nothing_once_warm() {
     let mut still = registry.output_born("hall");
     still.clear_changed();
     let quantile = (
-        "frame.interpolation.delay_quantile_permille",
+        FrameInterpolationSettings::DELAY_QUANTILE_PERMILLE_NAME,
         SettingValue::Unsigned(900),
     );
     let mut version = project(&mut registry, &[quantile]);
     assert!(image_start(&mut changed, &mut version, "wall"));
     let stage = StageRules::default();
-    let mut slot = FrameSlot::new(TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     let displays = [
         inputs(120.0, InterpolationMode::Auto),
         inputs(144.0, InterpolationMode::Auto),
@@ -672,7 +667,7 @@ fn cadence_allocates_nothing_once_warm() {
 /// it, if any, is applied: whether it held one.
 fn image_start(copies: &mut PublishedCopies, version: &mut SettingsVersion, name: &str) -> bool {
     copies.clear_changed();
-    let Some(mut delta) = version.take_delta(PublishTarget::Output(key(name))) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Output(name_key(name))) else {
         return false;
     };
     copies.apply_delta(&mut delta);
@@ -681,10 +676,8 @@ fn image_start(copies: &mut PublishedCopies, version: &mut SettingsVersion, name
 
 /// The version the file of the project holding `values` makes: a file swapped in whole.
 fn project(registry: &mut TrialSettings, values: &[(&str, SettingValue)]) -> SettingsVersion {
-    let written = registry.apply_with(|index, made| {
-        let values = values.iter().map(|(name, value)| (*name, value.clone()));
-        commands::project_writes(index, values, made)
-    });
+    let written = registry
+        .apply_with(|index, made| t3dd_settings::test_support::project_swap(index, values, made));
     match written {
         Ok(version) => version,
         Err(replies) => panic!("a version of the project: {replies}"),
@@ -707,39 +700,39 @@ fn stage_rules_read_their_output_copies() {
     // version for each stage, read at its next image, each setting under its own name.
     let nine = [
         (
-            "frame.interpolation.mode",
+            FrameInterpolationSettings::MODE_NAME,
             SettingValue::Choice(InterpolationMode::Extrapolate as u16),
         ),
         (
-            "frame.interpolation.delay_window_ticks",
+            FrameInterpolationSettings::DELAY_WINDOW_TICKS_NAME,
             SettingValue::Unsigned(64),
         ),
         (
-            "frame.interpolation.delay_quantile_permille",
+            FrameInterpolationSettings::DELAY_QUANTILE_PERMILLE_NAME,
             SettingValue::Unsigned(900),
         ),
         (
-            "frame.interpolation.delay_margin_fraction",
+            FrameInterpolationSettings::DELAY_MARGIN_FRACTION_NAME,
             SettingValue::Unsigned(8),
         ),
         (
-            "frame.interpolation.delay_slew_fraction",
+            FrameInterpolationSettings::DELAY_SLEW_FRACTION_NAME,
             SettingValue::Unsigned(32),
         ),
         (
-            "frame.interpolation.starved_raise_fraction",
+            FrameInterpolationSettings::STARVED_RAISE_FRACTION_NAME,
             SettingValue::Unsigned(4),
         ),
         (
-            "frame.interpolation.extrapolate_max_ticks",
+            FrameInterpolationSettings::EXTRAPOLATE_MAX_TICKS_NAME,
             SettingValue::Unsigned(3),
         ),
         (
-            "frame.cadence.lock",
+            FrameCadenceSettings::LOCK_NAME,
             SettingValue::Choice(CadenceLock::Off as u16),
         ),
         (
-            "frame.cadence.lock_tolerance_ppm",
+            FrameCadenceSettings::LOCK_TOLERANCE_PPM_NAME,
             SettingValue::Unsigned(500),
         ),
     ];
@@ -788,8 +781,8 @@ fn stage_rules_read_their_output_copies() {
     }
     // A write to one stage, in the session: only its rules change.
     let latest = SettingValue::Choice(InterpolationMode::Latest as u16);
-    let written =
-        registry.apply_with(|_, _| session_write("frame.interpolation.mode@output:wall", latest));
+    let written = registry
+        .apply_with(|_, _| named_session_write("frame.interpolation.mode@output:wall", latest));
     let mut one = match written {
         Ok(version) => version,
         Err(replies) => panic!("a version for the wall: {replies}"),

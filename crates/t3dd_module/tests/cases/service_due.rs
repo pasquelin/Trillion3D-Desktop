@@ -6,13 +6,13 @@
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    KeptOpener, Outcome, SPENT_LOT, TRACK, closed, commands, install_launch, journal_lines_after,
-    launch_target, prepared_host, present, result, said_host, scheduler, serve, serve_in,
-    switch_and_serve, until, world,
+    KeptOpener, SPENT_LOT, closed, commands, install_launch, journal_lines_after, launch_target,
+    prepared_host, present, result, said_host, scheduler, serve, serve_in, switch_and_serve, until,
+    world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
@@ -24,8 +24,8 @@ use t3dd_frame::step::StepTemplate;
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_module::commands::{DueEntry, HostStatus};
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    ChangeCause, ModuleDefinition, ModuleHost, ModuleOpener, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext,
 };
 use t3dd_tasks::test_support::FinishingNode;
 use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, Scheduler};
@@ -112,9 +112,7 @@ pub(super) struct Timed {
 }
 
 impl ModuleDefinition for Timed {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -145,17 +143,11 @@ struct TimedRunning {
 }
 
 impl PreparedModule for TimedRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for TimedRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         self.seen.served.fetch_add(1, Ordering::Relaxed);
@@ -180,7 +172,7 @@ impl RunningModule for TimedRunning {
         self.due
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The dues `module.status` says, as pairs of the module and the instant.
@@ -219,8 +211,9 @@ fn a_module_is_served_again_at_its_due() -> Outcome {
     let mut host = prepared_host(&[&P_AGAIN], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     AGAIN_SEEN.give(1);
@@ -246,8 +239,9 @@ fn a_module_is_served_again_at_its_due() -> Outcome {
     let scheduler = super::common::scheduler()?;
     let mut host = prepared_host(&[&P_CUT_FIRST, &P_CUT_SECOND], true, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let seen = [&CUT_FIRST_SEEN, &CUT_SECOND_SEEN];
@@ -290,8 +284,9 @@ fn a_due_is_served_once() -> Outcome {
     let mut host = prepared_host(&[&P_ONCE], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     ONCE_SEEN.give(1);
@@ -342,8 +337,9 @@ fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
     let mut host = prepared_host(&[&P_HELD, &P_SERVED], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     HELD_SEEN.give(1);
@@ -420,8 +416,9 @@ fn a_due_dies_with_its_life() -> Outcome {
     let mut host = prepared_host(&[&P_ENDED], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     ENDED_SEEN.give(1);
@@ -441,8 +438,9 @@ fn a_due_dies_with_its_life() -> Outcome {
     let scheduler = super::common::scheduler()?;
     let (mut host, said) = said_host(&[&P_STOPPED], true, &scheduler)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     STOPPED_SEEN.give(1);
@@ -460,8 +458,9 @@ fn a_due_dies_with_its_life() -> Outcome {
     let scheduler = super::common::scheduler()?;
     let (mut host, said) = said_host(&[&P_DROPPED], true, &scheduler)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     DROPPED_SEEN.give(1);
@@ -495,8 +494,9 @@ fn module_status_says_each_due() -> Outcome {
     let (mut host, said) = said_host(&[&P_STATUS], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(dues_said(&said)?, [], "no due before a service");
@@ -623,7 +623,7 @@ fn the_service_node_writes_the_modules_due() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_LENT], true, &scheduler, &commands)?;
-    let track_world = world()?;
+    let mut track_world = world()?;
     let recipe = host.launch_recipe(launch_target(&track_world)?, 0)?;
     let service = recipe
         .compile(
@@ -634,13 +634,14 @@ fn the_service_node_writes_the_modules_due() -> Outcome {
         )?
         .service
         .ok_or("the graph of service")?
-        .bind()
+        .bind(&mut track_world)
         .map_err(|refused| refused.error)?;
     host.board().give_recipe_back(recipe);
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     LENT_SEEN.give(1);

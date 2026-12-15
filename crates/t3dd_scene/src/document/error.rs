@@ -50,8 +50,21 @@ pub mod codes {
         pub PARENT_HELD_BY_DOCUMENT = "scene.parent_held_by_document"
     );
 
-    /// Every code of the document.
+    t3dd_base::error_code!(
+        /// An order key read outside the alphabet `0-9A-Za-z`: kept as it is, a sibling still
+        /// finds a key next to it; a warning, never an error of the reading.
+        pub ORDER_KEY_UNUSUAL = "scene.order_key_unusual"
+    );
+    t3dd_base::error_code!(
+        /// A key of source longer than `scene.source_key.max_bytes`: kept as it is; a warning,
+        /// never an error of the reading.
+        pub SOURCE_KEY_TOO_LONG = "scene.source_key_too_long"
+    );
+
+    /// Every code of the documents.
     pub static ALL: &[&ErrorCode] = &[
+        &ORDER_KEY_UNUSUAL,
+        &SOURCE_KEY_TOO_LONG,
         &OBJECT_ID_DUPLICATE,
         &REFERENCE_DANGLING,
         &LITERAL_TEXT_REFUSED,
@@ -116,7 +129,8 @@ impl HasErrorCode for DocumentError {
 
 impl fmt::Display for DocumentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: ", self.code())?;
+        f.write_str(self.code().as_str())?;
+        f.write_str(t3dd_base::CODE_SEPARATOR)?;
         match self {
             Self::Stale => f.write_str("the object was removed from the document"),
             Self::IdTaken(id) => write!(f, "the identity {id} is already an object"),

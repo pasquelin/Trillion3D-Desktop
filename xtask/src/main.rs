@@ -4,7 +4,8 @@
 //!   build directory, after a one-line change in a leaf crate, when nothing changed, and the
 //!   first build of a working tree just made; `dev.build_time.run_series` runs one measure
 //!   alone on a quiet machine and writes it with the conditions it ran in.
-//! - `dev.bench.check` checks the projects of `bench/`, outside the workspace.
+//! - `dev.bench.check` checks the projects of `bench/`, outside the workspace; `dev.bench.run`
+//!   runs one of them with the settings of its machine side resolved.
 //! - `dev.crate_graph.check` verifies the rules the crates keep between them: layers without
 //!   cycles, nothing taken from a path where no member lives, what the manifests declare
 //!   about modules, features tied to platforms, refused and reserved dependencies, the
@@ -12,6 +13,10 @@
 //! - `dev.features.list` gives the features permitted on a system; `dev.target.check`
 //!   compiles crates for the phone and web targets.
 //! - `dev.math_api.check` and `dev.math_usage.measure` read the maths crate and its users.
+//! - `dev.shipped_build.check` proves that no shipped program holds a test or an aid of the
+//!   tests, the test pattern excepted.
+//! - `dev.test_shaders.generate` compiles the test shaders and signs their table with the key of
+//!   development of the machine, for the tests of drawing.
 //! - `dev.check.run` runs the steps of `tools/check.sh`; `dev.ignored_test.run` runs one
 //!   ignored test alone; `dev.crate_skeleton.create` makes the crates of the table not made
 //!   yet.
@@ -24,6 +29,7 @@
 //! `cargo build`, the build it times, leaves it out.
 
 mod bench_projects;
+mod bench_run;
 mod build_settings;
 mod build_time;
 mod commands;
@@ -40,6 +46,8 @@ mod provenance;
 mod rust_text;
 mod settings;
 mod settings_coverage;
+mod shipped_build;
+mod test_shaders;
 #[cfg(test)]
 mod test_support;
 mod workspace;
@@ -48,7 +56,7 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use crate::error::EXIT_USAGE;
+use t3dd_base::exit_status;
 
 fn main() -> ExitCode {
     let mut arguments = Vec::new();
@@ -63,7 +71,7 @@ fn main() -> ExitCode {
                     argument.display()
                 )
                 .is_ok();
-                return ExitCode::from(EXIT_USAGE);
+                return ExitCode::from(exit_status::USAGE);
             }
         }
     }

@@ -11,7 +11,7 @@ use t3dd_frame::step::{
     StepVariant, codes,
 };
 use t3dd_frame::track::{FrameError, TrackState};
-use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
+use t3dd_settings::{PublishTarget, SettingValue};
 use t3dd_tasks::{ExclusiveOutcome, ModulePresence, NodeKind, NodeSpec, TaskFault};
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,7 @@ use super::trial::{
     BREAK, BREAKER, BROKE, FIRST, Mark, SECOND, SENDER, STRAY, THIRD, TestSettings, add_track,
     add_track_of, assemble, core, order, ran, trial_world,
 };
-use crate::l2_common::settings::{TRIAL_TRACK_SET, TrialSettings};
+use crate::l2_common::settings::{TrialSettings, TrialTrack, world_value};
 use crate::l2_common::{MODULE, Rig, STEP_120, locked, wait_for, within};
 use t3dd_tasks::test_support::exclusive_task;
 
@@ -123,13 +123,16 @@ fn empty_variant_adds_no_node() {
         let world = trial_world();
         let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
         // The graph of the default variant is the graph of the template, node for node: two
-        // nodes of its own, the systems, the two points of application; no node for a hook.
+        // nodes of its own, the systems the world brings itself (the propagation of the
+        // placement, in every world), the systems, the two points of application; no node for
+        // a hook.
         let ordinary = node_names(&assemble(&world, &systems, StepVariant::default()));
         let points = ordinary
             .iter()
             .filter(|name| name.starts_with("ecs.apply."))
             .count();
-        assert_eq!(ordinary.len(), 2 + systems.len() + points);
+        let foundation = t3dd_ecs::foundation_systems().len();
+        assert_eq!(ordinary.len(), 2 + foundation + systems.len() + points);
         // A side node is the variant's: placed beside the publication, before the closing node.
         let side = NodeSpec::new(
             "trial.side",
@@ -155,9 +158,7 @@ fn paused_run_never_opens_step() {
         let copies = settings.track_born(track, "paused");
         let lot = rig.home_lot(track);
         assert!(lot.world.install_settings(copies).is_ok());
-        let Some(mut version) = settings.write("trial.track.weight@paused", 9) else {
-            panic!("a version");
-        };
+        let mut version = settings.written("trial.track.weight@paused", 9);
         let Some(delta) = version.take_delta(PublishTarget::Track(track)) else {
             panic!("a buffer for the track");
         };
@@ -166,18 +167,16 @@ fn paused_run_never_opens_step() {
         rig.settle(start);
         // A lot of no step applied the version, and the step was never opened: no system ran,
         // the world came back out of a step, the track still paused at its step 0.
-        assert_eq!(rig.conductor.status().settings_only_lots, 1);
+        assert_eq!(rig.conductor.status().holds.settings_only_lots, 1);
         assert!(order(world).is_empty());
         let lot = rig.home_lot(track);
         assert!(lot.world.step().is_none());
         assert!(lot.mailbox.is_empty());
         assert_eq!(lot.returns.len(), 1);
-        let mut value = SettingValue::Empty;
-        let read = lot.world.with_settings(&TRIAL_TRACK_SET, &mut |copy, _| {
-            value = copy.read(FieldIndex(0));
-        });
-        assert!(matches!(read, Ok(true)));
-        assert_eq!(value, SettingValue::Unsigned(9));
+        assert_eq!(
+            world_value(&lot.world, TrialTrack::WEIGHT),
+            Some(SettingValue::Unsigned(9))
+        );
         assert!(matches!(
             rig.conductor.tracks().get(track).map(|sim| sim.state),
             Some(TrackState::Paused { at: TickIndex(0) })
@@ -302,7 +301,7 @@ fn failed_step_gives_systems_back_their_state() {
             assert!(made.is_ok());
         }
         let start = rig.conductor.time();
-        // Step 0: the first run of the reader starts its cursor, nothing changed since.
+        // Step 0: the first run of the reader sees every row (docs/design/ecs.md §3.7).
         rig.settle(start);
         // Step 1: the marks written are seen, then the step fails after the last point of
         // application.
@@ -320,7 +319,7 @@ fn failed_step_gives_systems_back_their_state() {
             sim.resume(next);
         }
         rig.settle(next);
-        assert_eq!(locked(&SEEN_CHANGED).clone(), vec![0, 3, 3]);
+        assert_eq!(locked(&SEEN_CHANGED).clone(), vec![3, 3, 3]);
         assert_eq!(rig.conductor.track_steps(track), Some(2));
     });
 }
@@ -381,7 +380,7 @@ fn lot_without_step_feeds_no_action() {
         );
         // Paused: a version of the settings waits, which a lot of no step applies; that lot
         // feeds nothing.
-        let mut settings = TestSettings::new(&[("trial", &TRIAL_TRACK_SET)]);
+        let mut settings = TestSettings::new(&[("trial", TrialTrack::DECL)]);
         settings.born(&mut rig, track, "fed");
         settings.write(
             &mut rig,
@@ -393,12 +392,11 @@ fn lot_without_step_feeds_no_action() {
         for step in 0..3 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        let lot = rig.home_lot(track);
-        let mut weight = SettingValue::Empty;
-        let _ = lot.world.with_settings(&TRIAL_TRACK_SET, &mut |copy, _| {
-            weight = copy.read(t3dd_settings::FieldIndex(0));
-        });
-        assert_eq!(weight, SettingValue::Unsigned(7), "a lot of no step ran");
+        assert_eq!(
+            world_value(&rig.home_lot(track).world, TrialTrack::WEIGHT),
+            Some(SettingValue::Unsigned(7)),
+            "a lot of no step ran"
+        );
         assert!(locked(&FED).is_empty());
         // Running: each step opened is fed once, at its own step.
         let later = start.saturating_add(NanoDuration(3 * STEP_120));

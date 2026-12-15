@@ -80,8 +80,7 @@ fn read(source: &str) -> String {
     }
     body.push_str(rest);
     body.lines()
-        .map(str::trim_start)
-        .filter(|line| !line.starts_with("//"))
+        .filter(|line| !t3dd_base::test_support::is_comment_line(line))
         .flat_map(|line| line.chars().filter(|one| !one.is_whitespace()))
         .collect()
 }
@@ -529,15 +528,15 @@ fn argument<'a>(attribute: &'a str, head: &str, key: &str) -> Option<&'a str> {
 
 #[test]
 fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
-    let inscribed = match crate::engine_settings::inscribed() {
-        Ok(inscribed) => inscribed,
+    let carried = match crate::engine_settings::linked_sets() {
+        Ok(carried) => carried,
         Err(message) => panic!("{message}"),
     };
     // The registry's own settings: its builder declares them itself, before any set inscribed.
     let own = t3dd_settings::RegistrySettings::DECL.type_name;
     let named = |name: &str| {
         name == own
-            || inscribed.sets.iter().any(|(_, set)| set.type_name == name)
+            || carried.iter().any(|set| set.type_name == name)
             || crate::engine_settings::LEFT_OUT
                 .iter()
                 .any(|(left, _)| *left == name)
@@ -583,15 +582,56 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
         .collect();
     assert!(
         missing.is_empty(),
-        "sets of the engine the editor neither inscribes nor leaves out with a reason \
-         (engine_settings::inscribed, engine_settings::LEFT_OUT): {missing:?}"
+        "sets of the engine the host of the editor neither carries nor leaves out with a reason \
+         (engine_settings::linked_sets, engine_settings::LEFT_OUT): {missing:?}"
     );
-    // Each set left out is still declared: one inscribed since leaves the list.
-    for (left, _) in crate::engine_settings::LEFT_OUT {
+    // Each set left out is still declared: one inscribed since leaves the list. A set left out
+    // because the editor does not take the option `federation` of the facade is left out for
+    // nothing only once the manifest of the editor asks for that option itself: the option lit
+    // by the unification of a build of several crates (every option at once) is not the
+    // editor's (docs/design/commandes.md, amendment 92 point 37).
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let manifest = match std::fs::read_to_string(&manifest) {
+        Ok(manifest) => manifest,
+        Err(error) => panic!("{}: {error}", manifest.display()),
+    };
+    let takes_federation = asks_federation_of_the_facade(&manifest);
+    for (left, why) in crate::engine_settings::LEFT_OUT {
         let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));
-        let inscribed = inscribed.sets.iter().any(|(_, set)| set.type_name == left);
-        assert!(still && !inscribed, "{left} is left out for nothing");
+        let carried = carried.iter().any(|set| set.type_name == left);
+        let for_nothing = if why == crate::engine_settings::FEDERATION_LEFT_OUT {
+            takes_federation
+        } else {
+            carried
+        };
+        assert!(still && !for_nothing, "{left} is left out for nothing");
     }
+}
+
+/// Whether the manifest `manifest` of the editor asks the facade for its option `federation`:
+/// on the line of its dependency on `t3dd_engine`, or by a feature that names
+/// `t3dd_engine/federation`. Comments aside.
+fn asks_federation_of_the_facade(manifest: &str) -> bool {
+    manifest
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default())
+        .any(|line| {
+            line.contains("t3dd_engine/federation")
+                || (line.trim_start().starts_with("t3dd_engine") && line.contains("\"federation\""))
+        })
+}
+
+#[test]
+fn the_guard_reads_whether_the_editor_asks_for_the_federation() {
+    assert!(!asks_federation_of_the_facade(
+        "t3dd_engine = { path = \"../t3dd_engine\" }\n# t3dd_engine/federation later\n"
+    ));
+    assert!(asks_federation_of_the_facade(
+        "t3dd_engine = { path = \"../t3dd_engine\", features = [\"federation\"] }\n"
+    ));
+    assert!(asks_federation_of_the_facade(
+        "[features]\nfederation = [\"t3dd_engine/federation\"]\n"
+    ));
 }
 
 #[test]
@@ -639,7 +679,11 @@ fn the_third_guard_fails_on_a_file_it_cannot_read() {
 
 /// The files whose texts are not the words of the window, each with its reason: the guard of the
 /// texts shown reads every other source of the editor.
-const TEXTS_ASIDE: [(&str, &str); 7] = [
+const TEXTS_ASIDE: [(&str, &str); 8] = [
+    (
+        "settings_target/tests.rs",
+        "the tests of where the window keeps a value: the files of settings they write",
+    ),
     (
         "selftest.rs",
         "the self-test: what it reports goes to the terminal",
@@ -672,7 +716,15 @@ const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
-const TEXTS_NOT_SHOWN: [(&str, &str); 17] = [
+const TEXTS_NOT_SHOWN: [(&str, &str); 20] = [
+    (
+        "trillion3d-editor-recent-projects 1",
+        "a file: the first line of the file of the projects opened, what it is and its version",
+    ),
+    (
+        "trillion3d-editor-shortcuts 2",
+        "a file: the first line of the file of the shortcuts, what it is and its version",
+    ),
     (
         "the swarm moves",
         "the journal of the events: why the view is drawn image after image",
@@ -687,7 +739,7 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 17] = [
     ),
     (
         "trillion3d-editor-shortcuts 1",
-        "a file: the first line of the file of the shortcuts, what it is and its version",
+        "a file: the first line of the file of the shortcuts of the version before, still read",
     ),
     (
         "Library/Application Support",
@@ -721,6 +773,10 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 17] = [
     ),
     (
         "the shortcuts",
+        "the terminal: what a file that does not read held",
+    ),
+    (
+        "the recent projects",
         "the terminal: what a file that does not read held",
     ),
     (

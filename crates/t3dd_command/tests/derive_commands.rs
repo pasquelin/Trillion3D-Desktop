@@ -3,18 +3,16 @@
 //! through the gate and sent by a system; the reload of its module; and the proof that a call
 //! through the code the expansion writes allocates nothing.
 
-use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName};
-use t3dd_base::{TickIndex, TrackId};
+use t3dd_base::{HostSet, IdSource, KnownModule, ModuleName};
 use t3dd_command::HostFacts;
-use t3dd_command::test_support::{OneResource, local_person, test_registry_builder};
+use t3dd_command::test_support::{CountingSink, OneResource, local_person, test_registry_after};
 use t3dd_command::{
-    CallRequest, CommandId, CommandRef, Effect, Entry, JobPriority, NoDocuments, NoResult, Phase,
-    PlayInput, PlayKind, Registry, Resumable, Scope, SentCommandSink, Status, StepSink,
-    SystemSendable, TypedCommand, UndoKind, codes,
+    CallRequest, CommandRef, CommandSet, Effect, Entry, JobPriority, NoResult, Phase, PlayInput,
+    PlayKind, Registry, Resumable, Scope, Status, SystemSendable, TypedCommand, UndoKind, codes,
 };
 use t3dd_command::{command_args, command_result, command_set};
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The arguments of the walk of a player: two numbers, `Copy`, a game action's.
 #[command_args]
@@ -251,25 +249,23 @@ static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("demo"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("quiet"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("files"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
 ];
 
 #[test]
 fn prepared_commands_enter_the_registry() -> Outcome {
-    let mut builder = test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&files::SET)?;
-    let registry = builder.freeze()?;
+    let registry = test_registry_after(DIRECTORY, &[&files::SET], None)?;
     let save = registry
         .decl(
             registry
@@ -296,9 +292,7 @@ fn prepared_commands_enter_the_registry() -> Outcome {
 
 #[test]
 fn private_set_enters_the_registry() -> Outcome {
-    let mut builder = test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&quiet::SET)?;
-    let registry = builder.freeze()?;
+    let registry = test_registry_after(DIRECTORY, &[&quiet::SET], None)?;
     let rename = registry
         .decl(registry.find("quiet.name.set").ok_or("quiet.name.set")?)
         .ok_or("decl")?;
@@ -309,19 +303,13 @@ fn private_set_enters_the_registry() -> Outcome {
 }
 
 /// A registry of the foundation, with the set of `demo` when `with_demo`, after `previous`.
-fn registry(
-    with_demo: bool,
-    previous: Option<&Registry>,
-) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder = test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&t3dd_command::CORE_SET)?;
-    if with_demo {
-        builder.add_set(&demo::SET)?;
-    }
-    if let Some(previous) = previous {
-        builder.after(previous);
-    }
-    Ok(builder.freeze()?)
+fn registry(with_demo: bool, previous: Option<&Registry>) -> Result<Registry, String> {
+    let sets: &[&'static CommandSet] = if with_demo {
+        &[&t3dd_command::CORE_SET, &demo::SET]
+    } else {
+        &[&t3dd_command::CORE_SET]
+    };
+    test_registry_after(DIRECTORY, sets, previous)
 }
 
 #[test]
@@ -422,65 +410,14 @@ fn gate_calls_the_typed_handler() -> Outcome {
 /// A world of the tests: one state.
 type TestWorld = OneResource<DemoState>;
 
-/// What a system's commands report: counted, never stored.
-struct Sink<'r> {
-    registry: &'r Registry,
-    steps: NoDocuments,
-    ids: IdSource,
-    rank: u32,
-    done: u32,
-    unchanged: u32,
-    failed: u32,
-}
-
-impl SentCommandSink for Sink<'_> {
-    fn registry(&self) -> &Registry {
-        self.registry
-    }
-
-    fn tick(&self) -> TickIndex {
-        TickIndex(1)
-    }
-
-    fn track(&self) -> TrackId {
-        TrackId::from_raw(0)
-    }
-
-    fn steps(&mut self) -> &mut dyn StepSink {
-        &mut self.steps
-    }
-
-    fn ids(&mut self) -> &mut IdSource {
-        &mut self.ids
-    }
-
-    fn next_rank(&mut self) -> u32 {
-        self.rank += 1;
-        self.rank
-    }
-
-    fn record(&mut self, _command: CommandId, status: Status) {
-        match status {
-            Status::Done => self.done += 1,
-            Status::Unchanged => self.unchanged += 1,
-            _ => self.failed += 1,
-        }
-    }
-}
-
 #[test]
 fn call_through_the_expansion_allocates_nothing() -> Outcome {
     let registry = registry(true, None)?;
     let mut world = TestWorld::default();
-    let mut sink = Sink {
-        registry: &registry,
-        steps: NoDocuments,
-        ids: IdSource::new(HostFacts::for_tests().session_seed, 0)?,
-        rank: 0,
-        done: 0,
-        unchanged: 0,
-        failed: 0,
-    };
+    let mut sink = CountingSink::new(
+        &registry,
+        IdSource::new(HostFacts::for_tests().session_seed, 0)?,
+    );
     let walk = WalkArgs { x: 0.5, y: -1.0 };
     let counter = CounterArgs { value: 7 };
     // Warm: the first call of each path, then counted.

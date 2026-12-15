@@ -10,8 +10,10 @@
 //! call left (the token, the message, the flag) without waiting. The mechanisms take turns in
 //! rounds shuffled from the seed; each round has a conductor thread of its own.
 
+use crate::fields;
 use crate::stats;
-use crate::{Line, NS_PER_US, load};
+use crate::{Line, load};
+use bench_runner::NANOS_PER_MICRO;
 use bench_runner::whole_nanos;
 use bench_runner::{ParamsReader, SplitMix64};
 use serde_json::{Value, json};
@@ -43,12 +45,12 @@ enum Mechanism {
 
 fn mechanism(id: &str) -> Result<Mechanism, String> {
     match id {
-        "B1" => Ok(Mechanism::Unpark),
-        "B2" => Ok(Mechanism::Channel),
-        "B3" => Ok(Mechanism::Condvar),
-        "B1F" => Ok(Mechanism::FlaggedUnpark),
-        "B1F-store" => Ok(Mechanism::FlagStore),
-        _ => Err(format!("unknown wake '{id}'")),
+        fields::B1 => Ok(Mechanism::Unpark),
+        fields::B2 => Ok(Mechanism::Channel),
+        fields::B3 => Ok(Mechanism::Condvar),
+        fields::B1F => Ok(Mechanism::FlaggedUnpark),
+        fields::B1F_STORE => Ok(Mechanism::FlagStore),
+        _ => Err(bench_runner::unknown(fields::WAKE, id)),
     }
 }
 
@@ -274,13 +276,13 @@ struct Params {
     /// The changes of the clock whose mean step gives the step of the clock.
     tick_changes: u64,
     /// The share of the cheapest calls, in percent, whose mean Q-W3 reads (`lowest_mean`).
-    kept_percent: usize,
+    kept_percent: u64,
     seed: u64,
 }
 
 fn params(r: &ParamsReader) -> Result<Params, String> {
     let mechanisms = r
-        .texts("mechanisms")?
+        .texts(fields::MECHANISMS)?
         .into_iter()
         .map(|id| mechanism(&id).map(|m| (id, m)))
         .collect::<Result<Vec<_>, _>>()?;
@@ -293,30 +295,29 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
     };
     let p = Params {
         mechanisms,
-        waker_states: states("waker_states", ["idle", "computing"])?,
-        conductor_states: states("conductor_states", ["asleep", "awake"])?,
-        wakes: r.whole("wakes")?,
-        round_wakes: r.whole("round_wakes")?,
-        warmup_wakes: r.whole("warmup_wakes")?,
-        settle: Duration::from_micros(r.whole("settle_us")?),
-        channel_capacity: usize::try_from(r.whole("channel_capacity")?)
-            .map_err(|e| e.to_string())?,
-        timeout: Duration::from_millis(r.whole("timeout_ms")?),
-        clock_pairs: r.whole("clock_pairs")?,
-        tick_changes: r.whole("tick_changes")?,
-        kept_percent: usize::try_from(r.whole("kept_percent")?).map_err(|e| e.to_string())?,
-        seed: r.whole("seed")?,
+        waker_states: states(fields::WAKER_STATES, [fields::IDLE, fields::COMPUTING])?,
+        conductor_states: states(fields::CONDUCTOR_STATES, [fields::ASLEEP, fields::AWAKE])?,
+        wakes: r.whole(fields::WAKES)?,
+        round_wakes: r.whole(fields::ROUND_WAKES)?,
+        warmup_wakes: r.whole(fields::WARMUP_WAKES)?,
+        settle: r.micros(fields::SETTLE_US)?,
+        channel_capacity: r.count(fields::CHANNEL_CAPACITY)?,
+        timeout: r.millis(fields::TIMEOUT_MS)?,
+        clock_pairs: r.whole(fields::CLOCK_PAIRS)?,
+        tick_changes: r.whole(fields::TICK_CHANGES)?,
+        kept_percent: r.whole(fields::KEPT_PERCENT)?,
+        seed: r.whole(fields::SEED)?,
     };
     if p.mechanisms.is_empty() || p.wakes == 0 || p.round_wakes == 0 || p.channel_capacity == 0 {
         return Err(
             "part B needs mechanisms, wakes, round wakes and a channel of one at least".into(),
         );
     }
-    if !(1..=stats::WHOLE_PERCENT).contains(&p.kept_percent) {
+    if !(1..=bench_runner::WHOLE_PERCENT).contains(&p.kept_percent) {
         return Err(format!(
             "part B: kept_percent is {}, not a share of 1 to {} %",
             p.kept_percent,
-            stats::WHOLE_PERCENT
+            bench_runner::WHOLE_PERCENT
         ));
     }
     Ok(p)
@@ -448,7 +449,7 @@ fn latencies_read(mechanism: Mechanism, awake: bool) -> bool {
 }
 
 /// The quantile read of each round's latencies: its p99.
-const ROUND_QUANTILE: f64 = 0.99;
+const ROUND_QUANTILE: f64 = bench_runner::P99;
 
 /// The p99 of the latencies of each round (`frame.md` amendment 32 point 3, the entry of the
 /// rule of the latency of B1F against B1): each round's latencies sorted apart, its p99 decided by
@@ -481,8 +482,8 @@ fn latency_p99_per_round(latencies: &[u64], round_ends: &[usize]) -> Value {
     }
     let mut sorted = p99s.clone();
     sorted.sort_unstable_by(f64::total_cmp);
-    let (median, iqr) = stats::median_iqr(&sorted);
-    json!({ "rounds": p99s.len(), "median": median, "iqr": iqr, "p99s": p99s })
+    let (median, iqr) = bench_runner::median_iqr(&sorted);
+    json!({ "rounds": p99s.len(), "median": median, fields::IQR: iqr, "p99s": p99s })
 }
 
 pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
@@ -493,7 +494,10 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let tick = bench_runner::clock_step_ns(p.tick_changes);
     for waker_state in &p.waker_states {
         for conductor_state in &p.conductor_states {
-            let (computing, awake) = (waker_state == "computing", conductor_state == "awake");
+            let (computing, awake) = (
+                waker_state == fields::COMPUTING,
+                conductor_state == fields::AWAKE,
+            );
             eprintln!("B: waker {waker_state}, conductor {conductor_state}");
             let mut all: Vec<Series> = p
                 .mechanisms
@@ -517,8 +521,8 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                     Value::Null
                 };
                 raw.push(json!({
-                    "wake": id, "waker": waker_state, "conductor": conductor_state,
-                    "latency_ns": s.seen.latencies, "cost_ns": s.costs,
+                    fields::WAKE: id, fields::WAKER: waker_state, fields::CONDUCTOR: conductor_state,
+                    fields::LATENCY_NS: s.seen.latencies, "cost_ns": s.costs,
                 }));
                 let cost = stats::durations(&mut s.costs);
                 let clock_pairs_ns = stats::durations(&mut s.clock_pairs_ns);
@@ -533,17 +537,17 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                 let lowest_corrected = stats::lowest_mean(&s.costs, p.kept_percent)
                     - stats::lowest_mean(&s.clock_pairs_ns, p.kept_percent);
                 out.push(json!({
-                    "wake": id,
-                    "waker": waker_state,
-                    "conductor": conductor_state,
-                    "wakes": s.costs.len(),
+                    fields::WAKE: id,
+                    fields::WAKER: waker_state,
+                    fields::CONDUCTOR: conductor_state,
+                    fields::WAKES: s.costs.len(),
                     "rounds": s.rounds,
-                    "latency_ns": if latencies_read { stats::durations(&mut s.seen.latencies) } else { Value::Null },
-                    "latency_p99_per_round": per_round,
-                    "waker_cost_ns": cost,
+                    fields::LATENCY_NS: if latencies_read { stats::durations(&mut s.seen.latencies) } else { Value::Null },
+                    fields::LATENCY_P99_PER_ROUND: per_round,
+                    fields::WAKER_COST_NS: cost,
                     "clock_pair_ns": clock_pairs_ns,
-                    "waker_cost_mean_less_clock_ns": corrected,
-                    "waker_cost_lowest_mean_less_clock_ns": lowest_corrected,
+                    fields::WAKER_COST_MEAN: corrected,
+                    fields::WAKER_COST_LOWEST_MEAN: lowest_corrected,
                     "wakes_refused": s.refused,
                     "spurious_returns": s.seen.spurious,
                     "issued_before_waiting": s.seen.issued_before_waiting,
@@ -553,12 +557,12 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     }
     Ok((
         json!({
-            "settle_us": whole_nanos(p.settle) / NS_PER_US,
-            "channel_capacity": p.channel_capacity,
-            "clock_tick_ns": tick,
-            "kept_percent": p.kept_percent,
-            "load_rounds_per_look": load::ROUNDS_PER_LOOK,
-            "series": out,
+            fields::SETTLE_US: whole_nanos(p.settle) / NANOS_PER_MICRO,
+            fields::CHANNEL_CAPACITY: p.channel_capacity,
+            fields::CLOCK_TICK_NS: tick,
+            fields::KEPT_PERCENT: p.kept_percent,
+            "load_rounds_per_look": bench_runner::ROUNDS_PER_LOOK,
+            fields::SERIES: out,
         }),
         json!(raw),
     ))
@@ -703,10 +707,10 @@ mod tests {
                     "channel_capacity": 1, "timeout_ms": 1, "clock_pairs": 1, "tick_changes": 1,
                     "kept_percent": kept, "seed": 0 })
         };
-        assert!(params(&ParamsReader(&with(99))).is_ok());
-        assert!(params(&ParamsReader(&with(100))).is_ok());
-        assert!(params(&ParamsReader(&with(0))).is_err());
-        assert!(params(&ParamsReader(&with(101))).is_err());
+        assert!(params(&ParamsReader::new(&with(99))).is_ok());
+        assert!(params(&ParamsReader::new(&with(100))).is_ok());
+        assert!(params(&ParamsReader::new(&with(0))).is_err());
+        assert!(params(&ParamsReader::new(&with(101))).is_err());
     }
 
     /// B1F-store keeps no latency: its series reserves none, as a conductor awake.
@@ -735,6 +739,6 @@ mod tests {
     fn unknown_names_are_refused() {
         assert!(mechanism("B4").is_err());
         let v = json!({ "mechanisms": ["B1"], "waker_states": ["busy"], "conductor_states": ["asleep"] });
-        assert!(params(&ParamsReader(&v)).is_err());
+        assert!(params(&ParamsReader::new(&v)).is_err());
     }
 }

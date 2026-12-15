@@ -238,7 +238,7 @@ impl ColumnHead {
                     canvas,
                     icon,
                     end + look.gap / HALVES,
-                    rect.y + (rect.h - side) / HALVES,
+                    rect.centred_y(side),
                     side,
                     ink,
                 );

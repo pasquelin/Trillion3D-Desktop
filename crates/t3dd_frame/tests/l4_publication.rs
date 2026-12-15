@@ -37,33 +37,35 @@ mod trial;
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::FrameBuffer;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
 use t3dd_frame::clock::RealAnchor;
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{FrameSettings, OutputBoard, WakeHandle};
 use t3dd_frame::publish::{
-    ChannelDecls, CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction,
-    SlotSettings, TransformRecord, copy_saturation_threads, flags,
+    CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction, SlotSettings,
+    TransformRecord, copy_saturation_threads, flags,
 };
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::settings::{
     COPY_SATURATION_FACT, FrameCadenceSettings, FramePublishProbeSettings, FramePublishSettings,
-    PUBLISH_SETS, publish_threads,
+    OutputBoardSettings, PUBLISH_SETS, publish_threads,
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{
-    CpuLevel, DefaultRule, FactSet, FactValue, FactView, FieldIndex, PublishTarget, SettingSetDecl,
+    CpuLevel, DefaultRule, FactSet, FactValue, FactView, PublishTarget, SettingSetDecl,
     SettingValue,
 };
 use t3dd_tasks::ExclusiveOutcome;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
-use l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, TrialSettings, key};
+use l2_common::settings::{TrialOutput, TrialSettings, TrialTrack};
 use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
-use l4_common::{TRACK, account};
+use l4_common::account;
+use t3dd_base::TrackId;
 
 /// The length of a step of the tests of a slot alone, in nanoseconds: ten, the steps no
 /// clock reads.
@@ -72,7 +74,7 @@ const STEP_NS: u64 = 10;
 #[test]
 fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     let account = account();
-    let mut slot = FrameSlot::new(TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     let mut case = FrameBuffer::new(account, 0);
     let fill = |slot: &mut FrameSlot, case: &mut FrameBuffer<TransformRecord>, first: u64| {
         slot.restart(TickIndex(first));
@@ -123,15 +125,16 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
         .map(|record| record.instance)
         .collect();
     assert_eq!(first_rows, [0, 100, 200, 0, 100, 200]);
-    // At rest, the capacity above what is kept goes back; the lanes stay for the next lot.
-    assert!(slot.release_capacity(10) > 0);
-    assert_eq!(slot.release_capacity(10), 0);
+    // At rest, a trim at 0 thousandths of the need gives the room back; the lanes stay for the
+    // next lot.
+    assert!(slot.release_capacity_keeping(0) > 0);
+    assert_eq!(slot.release_capacity_keeping(0), 0);
     assert_eq!(slot.steps().len(), 0);
     fill(&mut slot, &mut case, 1_000);
     assert_eq!(slot.publication().transforms().grown(), grown);
     // A lane made past the highest mark is made with the room of the case it takes, not with
     // the records it holds then: the case gets that room back in the exchange.
-    let mut fresh = FrameSlot::new(TRACK, 4);
+    let mut fresh = FrameSlot::new(TrackId::MAIN, 4);
     fresh.restart(TickIndex(0));
     let mut roomy = FrameBuffer::new(account, 1_000);
     for row in 0..100_u32 {
@@ -155,19 +158,19 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
 fn weight(settings: &SlotSettings, rank: usize) -> Option<SettingValue> {
     settings
         .advanced(rank)
-        .map(|(_, copy)| copy.read(FieldIndex(0)))
+        .map(|(_, copy)| copy.read(TrialTrack::WEIGHT.field))
 }
 
 #[test]
 fn render_settings_are_copied_only_when_their_version_advanced() {
     let mut registry = TrialSettings::new();
     let mut world = l2_common::world();
-    let copies = registry.track_born(TRACK, "l4_world");
+    let copies = registry.track_born(TrackId::MAIN, "l4_world");
     assert!(world.install_settings(copies).is_ok());
     // The preparation reads the two sets of the world, and one the world does not read.
     let mut extraction = SettingsExtraction::new(&[
-        &TRIAL_TRACK_SET,
-        &TRIAL_OUTPUT_SET,
+        TrialTrack::DECL,
+        TrialOutput::DECL,
         FrameCadenceSettings::DECL,
     ]);
     let mut first = SlotSettings::default();
@@ -195,10 +198,8 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
         variable_step: false,
     };
     assert!(world.open_step(step, time).is_ok());
-    let Some(mut version) = registry.write("trial.track.weight@l4_world", 7) else {
-        panic!("a version");
-    };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TRACK)) else {
+    let mut version = registry.written("trial.track.weight@l4_world", 7);
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::MAIN)) else {
         panic!("a buffer for the track");
     };
     assert!(world.apply_settings_delta(&mut delta).is_ok());
@@ -246,12 +247,28 @@ fn display_sets_are_switches_of_the_world() {
 #[test]
 fn a_channel_reads_each_step_apart() {
     let account = account();
-    let mut decls = ChannelDecls::new();
-    let (Ok(lights), Ok(bones)) = (decls.declare::<u32>(account), decls.declare::<u64>(account))
-    else {
+    let board = OutputBoard::new(
+        WakeHandle::of_current_thread(),
+        t3dd_base::MonotonicClock::start(),
+        0,
+        &OutputBoardSettings::default(),
+    );
+    let channels = board.channels();
+    let (Ok(lights), Ok(bones)) = (
+        channels.declare::<u32>(
+            name_key("lights"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
+        channels.declare::<u64>(
+            name_key("bones"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
+    ) else {
         panic!("two channels");
     };
-    let mut slot = FrameSlot::new(TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     let write = |slot: &mut FrameSlot, values: &[u32]| {
         if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(lights) {
             for &value in values {
@@ -273,8 +290,16 @@ fn a_channel_reads_each_step_apart() {
         .steps()
         .map(|step| {
             (
-                channels.of_step(lights, step.rank).to_vec(),
-                channels.of_step(bones, step.rank).to_vec(),
+                channels
+                    .of_step(lights, step.rank)
+                    .values()
+                    .copied()
+                    .collect(),
+                channels
+                    .of_step(bones, step.rank)
+                    .values()
+                    .copied()
+                    .collect(),
             )
         })
         .collect();
@@ -282,14 +307,20 @@ fn a_channel_reads_each_step_apart() {
         by_step,
         [(vec![1, 2], vec![]), (vec![], vec![]), (vec![3], vec![9])]
     );
-    assert_eq!(channels.lane(lights), [1, 2, 3]);
+    assert!(channels.lane(lights).values().copied().eq([1, 2, 3]));
     // Started again, nothing of the former steps is read; the lanes keep their capacity.
     slot.restart(TickIndex(3));
     let alloc = allocation_counter::measure(|| {
         for round in 0..1_000_u32 {
             write(&mut slot, &[round]);
             assert!(slot.close_tick(l4_common::step_clock(3, STEP_NS)).is_ok());
-            assert_eq!(slot.publication().channels().of_step(lights, 0), [round]);
+            assert!(
+                slot.publication()
+                    .channels()
+                    .of_step(lights, 0)
+                    .values()
+                    .eq([round].iter())
+            );
             slot.restart(TickIndex(3));
         }
     });
@@ -300,11 +331,11 @@ fn a_channel_reads_each_step_apart() {
 fn a_skipped_slot_still_gives_its_settings() {
     let mut registry = TrialSettings::new();
     let mut world = l2_common::world();
-    let copies = registry.track_born(TRACK, "l4_skip");
+    let copies = registry.track_born(TrackId::MAIN, "l4_skip");
     assert!(world.install_settings(copies).is_ok());
-    let mut extraction = SettingsExtraction::new(&[&TRIAL_TRACK_SET]);
+    let mut extraction = SettingsExtraction::new(&[TrialTrack::DECL]);
     // The phase master, then a stage that may skip steps.
-    let Ok(mut ring) = FrameRing::new(TRACK, 4, 4, RingOrder::new(2, 1)) else {
+    let Ok(mut ring) = FrameRing::new(TrackId::MAIN, 4, 4, RingOrder::new(2, 1)) else {
         panic!("a ring");
     };
     // Two lots: the first copies the set, the second has nothing new.
@@ -318,7 +349,7 @@ fn a_skipped_slot_still_gives_its_settings() {
             slot.close_tick(l4_common::step_clock(first, STEP_NS))
                 .is_ok()
         );
-        ring.publish(slot);
+        ring.publish(slot, &[]);
     }
     // The master reads both; the stage that skips takes the newest only.
     let mut read = Vec::new();
@@ -327,7 +358,7 @@ fn a_skipped_slot_still_gives_its_settings() {
         Ok(())
     });
     for slot in read.drain(..) {
-        ring.read_by(slot, 0);
+        ring.read_by(slot, 0, &[]);
     }
     let skipped = ring.take_for_image(1, |slot| {
         read.push(slot);
@@ -367,7 +398,7 @@ fn copy_saturation_is_the_first_count_without_gain() {
 /// The levels of a machine whose fastest has `fast` units the process may use, of `most`.
 fn levels(fast: u32, most: u32) -> FactValue {
     let level = |name: &str, available, max| CpuLevel {
-        name: t3dd_base::NameKey::new(name).unwrap_or_else(|_| panic!("a level name")),
+        name: name_key(name),
         available,
         max,
         l1d_bytes: 65_536,
@@ -388,17 +419,17 @@ fn publish_threads_default_read_at_start() {
     // The saturation measured: it bounds the threads.
     let measured = FactSet::new()
         .with(COPY_SATURATION_FACT, FactValue::Unsigned(5))
-        .with("cpu.levels", levels(8, 8));
+        .with(t3dd_settings::fact_names::CPU_LEVELS, levels(8, 8));
     assert_eq!(derived(&measured), SettingValue::Unsigned(5));
     // Absent, until it is measured: the units of the fastest level.
-    let unmeasured = FactSet::new().with("cpu.levels", levels(8, 8));
+    let unmeasured = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(8, 8));
     assert_eq!(derived(&unmeasured), SettingValue::Unsigned(8));
     // The process may use none of the fastest cores (an affinity, a quota): the next level
     // in use bounds the threads, never the one it may not use.
-    let kept_off = FactSet::new().with("cpu.levels", levels(0, 8));
+    let kept_off = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(0, 8));
     assert_eq!(derived(&kept_off), SettingValue::Unsigned(4));
     // Fewer units permitted than the level has: those permitted.
-    let quota = FactSet::new().with("cpu.levels", levels(3, 8));
+    let quota = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(3, 8));
     assert_eq!(derived(&quota), SettingValue::Unsigned(3));
     // Both bounded by the frame workers, never all of them by principle when the bound is
     // lower; at least one on a machine that says nothing.
@@ -434,12 +465,11 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     types.declare(&DRIFT_TYPES);
     types.declare_resources(&STEP_RESOURCES);
     let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
-    assert!(world.keep_hierarchy().is_ok());
     // A world that publishes holds the copy of `frame.publish`, as a host that inscribes the
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
         PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-    let copies = TrialSettings::of(&sets).track_born(TRACK, "l4_views");
+    let copies = TrialSettings::of(&sets).track_born(TrackId::MAIN, "l4_views");
     assert!(world.install_settings(copies).is_ok());
     for at in 0..DRIFTERS {
         let placed = Placement {
@@ -483,11 +513,10 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
             }
             Ok(ExclusiveOutcome::Finish)
         });
-        let slot = rig.install(graph);
-        let mut stage = TestStage::new(slot, 120, start);
+        let mut stage = TestStage::new(graph, 120, start);
         stage.every_step = true;
         stage.catch_up = true;
-        let _ = rig.add_stage(key(&format!("view_{view}")), stage);
+        let _ = rig.add_stage(name_key(&format!("view_{view}")), stage);
     }
     for ms in 0..VIEW_MS {
         rig.settle(start.saturating_add(NanoDuration(ms * MS)));

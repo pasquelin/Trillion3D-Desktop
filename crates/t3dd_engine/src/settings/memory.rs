@@ -1,8 +1,9 @@
 //! The settings `memory.*` (docs/design/core.md §9): declared here for
 //! `t3dd_alloc`, which cannot see the registry, each default and each bound named by the
 //! constant of the crate that reads it, a bound the crate neither reads nor checks written
-//! once here. One set per domain; the closed choices are ours,
-//! turned into the types of `t3dd_alloc` when the values are handed over.
+//! once here. One set per domain; a closed choice is the type of `t3dd_alloc` itself, whose
+//! setting form `t3dd_settings` and `t3dd_reflect` write, save the scope of a trim set off by
+//! pressure, which offers fewer scopes than a trim asked.
 
 use core::time::Duration;
 use t3dd_settings::fact_names::{DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, OS};
@@ -90,126 +91,6 @@ pub const DIRECT_FLOOR_LOWEST: u64 = 4 * KIB;
 
 // ----- the closed choices -----------------------------------------------------------------
 
-/// What an arena keeps after its stage (`memory.arena.retention`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.retention_choice")]
-pub enum RetentionChoice {
-    /// The arena keeps its largest chunk; it shrinks only on a trim request.
-    #[default]
-    Keep,
-    /// It also shrinks by itself to its recent high-water mark at the end of a window.
-    HighWater,
-}
-
-impl RetentionChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(retention: ArenaRetention) -> Self {
-        match retention {
-            ArenaRetention::Keep => Self::Keep,
-            ArenaRetention::HighWater => Self::HighWater,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn retention(self) -> ArenaRetention {
-        match self {
-            Self::Keep => ArenaRetention::Keep,
-            Self::HighWater => ArenaRetention::HighWater,
-        }
-    }
-}
-
-/// What a pool does when it is full (`memory.pool.default_overflow`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.overflow_choice")]
-pub enum OverflowChoice {
-    /// The insertion is refused.
-    Refuse,
-    /// The pool grows and the overflow is counted.
-    #[default]
-    GrowAndReport,
-}
-
-impl OverflowChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(overflow: PoolOverflow) -> Self {
-        match overflow {
-            PoolOverflow::Refuse => Self::Refuse,
-            PoolOverflow::GrowAndReport => Self::GrowAndReport,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn overflow(self) -> PoolOverflow {
-        match self {
-            Self::Refuse => PoolOverflow::Refuse,
-            Self::GrowAndReport => PoolOverflow::GrowAndReport,
-        }
-    }
-}
-
-/// How a pool lays its slots out (`memory.pool.layout`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.layout_choice")]
-pub enum LayoutChoice {
-    /// Blocks that grow without moving an object.
-    #[default]
-    Blocks,
-    /// One flat run, its capacity fixed at load.
-    Flat,
-}
-
-impl LayoutChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(layout: PoolLayout) -> Self {
-        match layout {
-            PoolLayout::Blocks => Self::Blocks,
-            PoolLayout::Flat => Self::Flat,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn layout(self) -> PoolLayout {
-        match self {
-            Self::Blocks => PoolLayout::Blocks,
-            Self::Flat => PoolLayout::Flat,
-        }
-    }
-}
-
-/// From which pressure the caches are trimmed (`memory.trim.on_pressure`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.trim_from_choice")]
-pub enum TrimFromChoice {
-    /// Never.
-    Never,
-    /// From the warning level.
-    #[default]
-    Warning,
-    /// At the critical level only.
-    Critical,
-}
-
-impl TrimFromChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(from: TrimOnPressure) -> Self {
-        match from {
-            TrimOnPressure::Never => Self::Never,
-            TrimOnPressure::Warning => Self::Warning,
-            TrimOnPressure::Critical => Self::Critical,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn on_pressure(self) -> TrimOnPressure {
-        match self {
-            Self::Never => TrimOnPressure::Never,
-            Self::Warning => TrimOnPressure::Warning,
-            Self::Critical => TrimOnPressure::Critical,
-        }
-    }
-}
-
 /// What a trim set off by pressure gives back (`memory.trim.scope_on_pressure`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "memory.trim_scope_choice")]
@@ -247,138 +128,6 @@ impl TrimScopeChoice {
     }
 }
 
-/// When the allocator is asked to give its memory back (`memory.release.on`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.release_choice")]
-pub enum ReleaseChoice {
-    /// Nothing is forced.
-    #[default]
-    Never,
-    /// With every trim.
-    Trim,
-    /// With every trim, and when the loop goes to rest.
-    TrimAndRest,
-}
-
-impl ReleaseChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(release: ReleaseOn) -> Self {
-        match release {
-            ReleaseOn::Never => Self::Never,
-            ReleaseOn::Trim => Self::Trim,
-            ReleaseOn::TrimAndRest => Self::TrimAndRest,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn release(self) -> ReleaseOn {
-        match self {
-            Self::Never => ReleaseOn::Never,
-            Self::Trim => ReleaseOn::Trim,
-            Self::TrimAndRest => ReleaseOn::TrimAndRest,
-        }
-    }
-}
-
-/// What is written once at load by the thread that will use it (`memory.prefault`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.prefault_choice")]
-pub enum PrefaultChoice {
-    /// Nothing.
-    Off,
-    /// The first chunk of each arena.
-    Arenas,
-    /// The arenas, the first blocks of the pools and the direct buffers.
-    #[default]
-    ArenasAndPools,
-}
-
-impl PrefaultChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(prefault: Prefault) -> Self {
-        match prefault {
-            Prefault::Off => Self::Off,
-            Prefault::Arenas => Self::Arenas,
-            Prefault::ArenasAndPools => Self::ArenasAndPools,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn prefault(self) -> Prefault {
-        match self {
-            Self::Off => Prefault::Off,
-            Self::Arenas => Prefault::Arenas,
-            Self::ArenasAndPools => Prefault::ArenasAndPools,
-        }
-    }
-}
-
-/// Whether huge pages are asked for (`memory.huge_pages`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.huge_pages_choice")]
-pub enum HugePagesChoice {
-    /// No.
-    #[default]
-    Off,
-    /// Yes, where the system has them.
-    On,
-}
-
-impl HugePagesChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(huge: HugePages) -> Self {
-        match huge {
-            HugePages::Off => Self::Off,
-            HugePages::On => Self::On,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn huge_pages(self) -> HugePages {
-        match self {
-            Self::Off => HugePages::Off,
-            Self::On => HugePages::On,
-        }
-    }
-}
-
-/// The global allocator chosen at build time (`memory.allocator`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.allocator_choice")]
-pub enum AllocatorSetting {
-    /// The system's on phones and tablets, mimalloc 3 elsewhere.
-    #[default]
-    Auto,
-    /// Mimalloc 3.
-    Mimalloc,
-    /// Mimalloc 2.
-    MimallocV2,
-    /// The system's allocator.
-    System,
-}
-
-impl AllocatorSetting {
-    /// The choice of `t3dd_alloc`.
-    const fn of(choice: AllocatorChoice) -> Self {
-        match choice {
-            AllocatorChoice::Auto => Self::Auto,
-            AllocatorChoice::Mimalloc => Self::Mimalloc,
-            AllocatorChoice::MimallocV2 => Self::MimallocV2,
-            AllocatorChoice::System => Self::System,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn choice(self) -> AllocatorChoice {
-        match self {
-            Self::Auto => AllocatorChoice::Auto,
-            Self::Mimalloc => AllocatorChoice::Mimalloc,
-            Self::MimallocV2 => AllocatorChoice::MimallocV2,
-            Self::System => AllocatorChoice::System,
-        }
-    }
-}
-
 // ----- the rules ---------------------------------------------------------------------------
 
 /// The page the facts give, or the most cautious page where they give none.
@@ -409,7 +158,7 @@ pub(crate) fn whole_32(view: &FactView<'_>, name: &str, fallback: u32) -> u32 {
 fn arena_initial_bytes(view: &FactView<'_>) -> SettingValue {
     let pages = whole_32(
         view,
-        "memory.arena.initial_pages",
+        MemoryArenaSettings::INITIAL_PAGES_NAME,
         DEFAULT_ARENA_INITIAL_PAGES,
     );
     SettingValue::Unsigned(rules::arena_initial_rule(page_of(view), pages))
@@ -419,7 +168,7 @@ fn arena_initial_bytes(view: &FactView<'_>) -> SettingValue {
 fn pool_block_bytes(view: &FactView<'_>) -> SettingValue {
     let pages = whole_32(
         view,
-        "memory.pool.default_block_pages",
+        MemoryPoolSettings::DEFAULT_BLOCK_PAGES_NAME,
         DEFAULT_POOL_DEFAULT_BLOCK_PAGES,
     );
     SettingValue::Unsigned(rules::pool_block_rule(page_of(view), pages))
@@ -427,7 +176,7 @@ fn pool_block_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.pool.max_bytes`: the memory budget.
 fn pool_max_bytes(view: &FactView<'_>) -> SettingValue {
-    let budget = whole(view, "memory.budget_bytes").unwrap_or(BUDGET_BYTES_LOWEST);
+    let budget = whole(view, MemorySettings::BUDGET_BYTES_NAME).unwrap_or(BUDGET_BYTES_LOWEST);
     SettingValue::Unsigned(rules::pool_max_rule(budget))
 }
 
@@ -435,12 +184,12 @@ fn pool_max_bytes(view: &FactView<'_>) -> SettingValue {
 fn nudge_delay_ms(view: &FactView<'_>) -> SettingValue {
     let purge = whole_32(
         view,
-        "memory.allocator.purge_delay_ms",
+        MemoryAllocatorSettings::PURGE_DELAY_MS_NAME,
         alloc::DEFAULT_ALLOCATOR_PURGE_DELAY_MS,
     );
     let margin = whole_32(
         view,
-        "memory.release.nudge_delay_margin_ms",
+        MemoryReleaseSettings::NUDGE_DELAY_MARGIN_MS_NAME,
         DEFAULT_NUDGE_DELAY_MARGIN_MS,
     );
     SettingValue::Unsigned(u64::from(rules::nudge_delay_rule(purge, margin)))
@@ -455,10 +204,16 @@ pub(crate) fn allowed_of(view: &FactView<'_>) -> u64 {
 
 /// `memory.pressure.available_warning_bytes`: the smaller of its ceiling and its share.
 fn warning_bytes(view: &FactView<'_>) -> SettingValue {
-    let fraction = real(view, "memory.pressure.available_warning_fraction")
-        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION);
-    let cap = whole(view, "memory.pressure.available_warning_cap_bytes")
-        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES);
+    let fraction = real(
+        view,
+        MemoryPressureSettings::AVAILABLE_WARNING_FRACTION_NAME,
+    )
+    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION);
+    let cap = whole(
+        view,
+        MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES_NAME,
+    )
+    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES);
     SettingValue::Unsigned(rules::pressure_warning_rule(
         allowed_of(view),
         fraction,
@@ -468,10 +223,16 @@ fn warning_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.pressure.available_critical_bytes`: the smaller of its ceiling and its share.
 fn critical_bytes(view: &FactView<'_>) -> SettingValue {
-    let fraction = real(view, "memory.pressure.available_critical_fraction")
-        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_FRACTION);
-    let cap = whole(view, "memory.pressure.available_critical_cap_bytes")
-        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_CAP_BYTES);
+    let fraction = real(
+        view,
+        MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
+    )
+    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_FRACTION);
+    let cap = whole(
+        view,
+        MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
+    )
+    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_CAP_BYTES);
     SettingValue::Unsigned(rules::pressure_critical_rule(
         allowed_of(view),
         fraction,
@@ -483,10 +244,10 @@ fn critical_bytes(view: &FactView<'_>) -> SettingValue {
 fn direct_min_bytes(view: &FactView<'_>) -> SettingValue {
     let pages = whole_32(
         view,
-        "memory.block.direct_min_pages",
+        MemoryBlockSettings::DIRECT_MIN_PAGES_NAME,
         DEFAULT_DIRECT_MIN_PAGES,
     );
-    let floor = whole(view, "memory.block.direct_min_floor_bytes")
+    let floor = whole(view, MemoryBlockSettings::DIRECT_MIN_FLOOR_BYTES_NAME)
         .unwrap_or(DEFAULT_DIRECT_MIN_FLOOR_BYTES);
     match rules::direct_block_rule(page_of(view), pages, floor) {
         DirectMinBytes::Bytes(bytes) => SettingValue::Unsigned(bytes),
@@ -498,7 +259,7 @@ fn direct_min_bytes(view: &FactView<'_>) -> SettingValue {
 /// absent names no system.
 fn prefault(view: &FactView<'_>) -> SettingValue {
     let os = view.text(OS).unwrap_or_default();
-    PrefaultChoice::of(rules::prefault_rule(os)).to_value()
+    rules::prefault_rule(os).to_value()
 }
 
 /// The class of the device the facts give; `None` where they give none.
@@ -518,7 +279,7 @@ fn class_cap(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.budget_bytes`: the smaller of the allowed memory and the cap of its class.
 fn budget_bytes(view: &FactView<'_>) -> SettingValue {
-    let cap = whole(view, "memory.budget.class_cap_bytes");
+    let cap = whole(view, MemoryBudgetSettings::CLASS_CAP_BYTES_NAME);
     SettingValue::Unsigned(rules::memory_budget_rule(allowed_of(view), cap))
 }
 
@@ -550,7 +311,7 @@ pub struct MemoryArenaSettings {
     /// The first chunk of a task arena: `initial_pages` pages read.
     #[reflect(range(FALLBACK_PAGE_BYTES..=BLOCK_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(arena_initial_bytes,
-                                reads = ["memory.page_bytes", "memory.arena.initial_pages"]),
+                                reads = [MEMORY_PAGE_BYTES, MemoryArenaSettings::INITIAL_PAGES_NAME]),
               origin = "fact: memory.page_bytes: the arena grows by itself afterwards, the start only spares its first growths",
               sources = "project, session", writer = author,
               takes_effect = reload(resource("arenas"), reason = "an arena takes its first chunk when its worker is made"))]
@@ -566,10 +327,10 @@ pub struct MemoryArenaSettings {
     pub initial_pages: u32,
 
     /// What an arena keeps after its stage.
-    #[setting(default = RetentionChoice::of(alloc::DEFAULT_ARENA_RETENTION), machine = none,
+    #[setting(default = alloc::DEFAULT_ARENA_RETENTION, machine = none,
               origin = "reasoning: nothing shrinks unless asked",
               sources = "project, session", writer = author)]
-    pub retention: RetentionChoice,
+    pub retention: ArenaRetention,
 
     /// The window of the high-water mark an arena shrinks to.
     #[reflect(range(HIGH_WATER_WINDOW_S_LOWEST..=HIGH_WATER_WINDOW_S_HIGHEST), unit = "s")]
@@ -586,24 +347,24 @@ pub struct MemoryArenaSettings {
 #[settings(domain = "memory.pool", group = none, check = pool_valid)]
 pub struct MemoryPoolSettings {
     /// What a full pool does.
-    #[setting(default = OverflowChoice::of(alloc::DEFAULT_POOL_OVERFLOW), machine = none,
+    #[setting(default = alloc::DEFAULT_POOL_OVERFLOW, machine = none,
               origin = "reasoning: an overflow shows in the counts and the journal without breaking the game, and moves nothing",
               sources = "project, session", writer = author)]
-    pub default_overflow: OverflowChoice,
+    pub default_overflow: PoolOverflow,
 
     /// How a pool lays its slots out; `flat` asks `default_overflow = refuse`. One value for
     /// every pool for now: the pools come with the modules, which give this setting
     /// its key, one value per pool.
-    #[setting(default = LayoutChoice::of(alloc::DEFAULT_POOL_LAYOUT), machine = none,
+    #[setting(default = alloc::DEFAULT_POOL_LAYOUT, machine = none,
               origin = "measure: bench/resultats/P1/prep-memoire.json (Q-C2: blocks grow without a peak)",
               sources = "project", writer = author,
               takes_effect = reload(resource("pools"), reason = "a pool is laid out when it is made"))]
-    pub layout: LayoutChoice,
+    pub layout: PoolLayout,
 
     /// The block of a pool: `default_block_pages` pages read.
     #[reflect(range(FALLBACK_PAGE_BYTES..=POOL_BLOCK_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(pool_block_bytes,
-                                reads = ["memory.page_bytes", "memory.pool.default_block_pages"]),
+                                reads = [MEMORY_PAGE_BYTES, MemoryPoolSettings::DEFAULT_BLOCK_PAGES_NAME]),
               origin = "fact: memory.page_bytes",
               sources = "project", writer = author,
               takes_effect = reload(resource("pools"), reason = "a pool takes its blocks when it is made"))]
@@ -629,7 +390,7 @@ pub struct MemoryPoolSettings {
     /// The most bytes of a pool: the memory budget. One value for every pool for now: the pools
     /// come with the modules, which give this setting its key, one value per pool.
     #[reflect(range(POOL_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
-    #[setting(default = derived(pool_max_bytes, reads = ["memory.budget_bytes"]),
+    #[setting(default = derived(pool_max_bytes, reads = [MemorySettings::BUDGET_BYTES_NAME]),
               origin = "reasoning: no cap in the code; past it the process would be past what it may use",
               sources = "project, session", writer = author)]
     pub max_bytes: u64,
@@ -639,10 +400,17 @@ pub struct MemoryPoolSettings {
 fn pool_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let layout = set.read(MemoryPoolSettings::LAYOUT.field);
     let overflow = set.read(MemoryPoolSettings::DEFAULT_OVERFLOW.field);
-    if layout == LayoutChoice::Flat.to_value() && overflow != OverflowChoice::Refuse.to_value() {
+    if layout == PoolLayout::Flat.to_value() && overflow != PoolOverflow::Refuse.to_value() {
         return Err(CombinationError {
-            settings: &["memory.pool.layout", "memory.pool.default_overflow"],
-            reason: "a flat pool cannot grow: set memory.pool.default_overflow to refuse",
+            settings: &[
+                MemoryPoolSettings::LAYOUT_NAME,
+                MemoryPoolSettings::DEFAULT_OVERFLOW_NAME,
+            ],
+            reason: t3dd_base::joined_text!(
+                "a flat pool cannot grow: set ",
+                MemoryPoolSettings::DEFAULT_OVERFLOW_NAME,
+                " to refuse"
+            ),
         });
     }
     let block = set
@@ -653,7 +421,10 @@ fn pool_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         && most < block
     {
         return Err(CombinationError {
-            settings: &["memory.pool.max_bytes", "memory.pool.default_block_bytes"],
+            settings: &[
+                MemoryPoolSettings::MAX_BYTES_NAME,
+                MemoryPoolSettings::DEFAULT_BLOCK_BYTES_NAME,
+            ],
             reason: "a pool holds at least its first block",
         });
     }
@@ -666,10 +437,10 @@ fn pool_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 #[settings(domain = "memory.trim", group = none)]
 pub struct MemoryTrimSettings {
     /// From which pressure the caches are trimmed.
-    #[setting(default = TrimFromChoice::of(alloc::DEFAULT_TRIM_ON_PRESSURE), machine = none,
+    #[setting(default = alloc::DEFAULT_TRIM_ON_PRESSURE, machine = none,
               origin = "reasoning: give back before the system's critical alert",
               sources = "project, user, session", writer = author)]
-    pub on_pressure: TrimFromChoice,
+    pub on_pressure: TrimOnPressure,
 
     /// What a trim set off by pressure gives back.
     #[setting(default = TrimScopeChoice::of(alloc::DEFAULT_TRIM_SCOPE_ON_PRESSURE),
@@ -685,10 +456,10 @@ pub struct MemoryTrimSettings {
 #[settings(domain = "memory.release", group = none)]
 pub struct MemoryReleaseSettings {
     /// When the allocator is asked to give its memory back.
-    #[setting(default = ReleaseChoice::of(alloc::DEFAULT_RELEASE_ON), machine = none,
+    #[setting(default = alloc::DEFAULT_RELEASE_ON, machine = none,
               origin = "reasoning: nothing is forced until a way of giving the memory back is chosen by its measure",
               sources = "project, session", writer = author)]
-    pub on: ReleaseChoice,
+    pub on: ReleaseOn,
 
     /// The block the nudge takes and gives back.
     #[reflect(range(NUDGE_BYTES_LOWEST..=BLOCK_BYTES_HIGHEST), unit = "bytes")]
@@ -700,8 +471,8 @@ pub struct MemoryReleaseSettings {
     /// The delay of the nudge: the purge delay plus its margin.
     #[reflect(range(DELAY_MS_LOWEST..=DELAY_MS_HIGHEST), unit = "ms")]
     #[setting(default = derived(nudge_delay_ms,
-                                reads = ["memory.allocator.purge_delay_ms",
-                                         "memory.release.nudge_delay_margin_ms"]),
+                                reads = [MemoryAllocatorSettings::PURGE_DELAY_MS_NAME,
+                                         MemoryReleaseSettings::NUDGE_DELAY_MARGIN_MS_NAME]),
               origin = "reasoning: the purge leaves only once its delay has passed",
               sources = "project, session", writer = author)]
     pub nudge_delay_ms: u32,
@@ -777,9 +548,9 @@ pub struct MemoryPressureSettings {
     /// then warns as long as the available memory stays at or under it.
     #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(warning_bytes,
-                                reads = ["memory.allowed_bytes",
-                                         "memory.pressure.available_warning_fraction",
-                                         "memory.pressure.available_warning_cap_bytes"]),
+                                reads = [MEMORY_ALLOWED_BYTES,
+                                         MemoryPressureSettings::AVAILABLE_WARNING_FRACTION_NAME,
+                                         MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
               sources = "project, session", writer = author)]
     pub available_warning_bytes: u64,
@@ -787,9 +558,9 @@ pub struct MemoryPressureSettings {
     /// The available memory under which pressure is critical (Windows; Linux without PSI).
     #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(critical_bytes,
-                                reads = ["memory.allowed_bytes",
-                                         "memory.pressure.available_critical_fraction",
-                                         "memory.pressure.available_critical_cap_bytes"]),
+                                reads = [MEMORY_ALLOWED_BYTES,
+                                         MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
+                                         MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
               sources = "project, session", writer = author)]
     pub available_critical_bytes: u64,
@@ -846,8 +617,8 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     if pressure.available_critical_fraction > pressure.available_warning_fraction {
         return Err(CombinationError {
             settings: &[
-                "memory.pressure.available_critical_fraction",
-                "memory.pressure.available_warning_fraction",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
+                MemoryPressureSettings::AVAILABLE_WARNING_FRACTION_NAME,
             ],
             reason: "the critical share is at most the share of the warning",
         });
@@ -855,8 +626,8 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     if pressure.available_critical_cap_bytes > pressure.available_warning_cap_bytes {
         return Err(CombinationError {
             settings: &[
-                "memory.pressure.available_critical_cap_bytes",
-                "memory.pressure.available_warning_cap_bytes",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
+                MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES_NAME,
             ],
             reason: "the critical ceiling is at most the ceiling of the warning",
         });
@@ -888,8 +659,8 @@ pub struct MemoryBlockSettings {
     /// never.
     #[reflect(range(FALLBACK_PAGE_BYTES..=BLOCK_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(direct_min_bytes,
-                                reads = ["memory.page_bytes", "memory.block.direct_min_pages",
-                                         "memory.block.direct_min_floor_bytes"]),
+                                reads = [MEMORY_PAGE_BYTES, MemoryBlockSettings::DIRECT_MIN_PAGES_NAME,
+                                         MemoryBlockSettings::DIRECT_MIN_FLOOR_BYTES_NAME]),
               origin = "to_measure: B3 of core.md §6.7",
               sources = "project, session", writer = author,
               takes_effect = reload(resource("direct_buffers"), reason = "a buffer is placed when it is made"))]
@@ -924,7 +695,7 @@ pub struct MemoryBudgetSettings {
     /// allowed memory is taken as written, neither brought back nor refused, and changes
     /// nothing: the budget takes the smaller of the two.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
-    #[setting(default = derived(class_cap, reads = ["device.class"]),
+    #[setting(default = derived(class_cap, reads = [DEVICE_CLASS]),
               origin = "fact: device.class: a phone or a browser stops the largest process first",
               sources = "project, platform", writer = author)]
     pub class_cap_bytes: Option<u64>,
@@ -937,26 +708,26 @@ pub struct MemoryBudgetSettings {
 #[settings(domain = "memory", group = none)]
 pub struct MemorySettings {
     /// What is written once at load by the thread that will use it.
-    #[setting(default = derived(prefault, reads = ["os"]),
+    #[setting(default = derived(prefault, reads = [OS]),
               origin = "to_measure: B2 of core.md §6.7, platform by platform",
               sources = "project, platform, session", writer = author,
               takes_effect = reload(resource("arenas"), reason = "an arena and a pool are written when they are made"))]
-    pub prefault: PrefaultChoice,
+    pub prefault: Prefault,
 
     /// Whether huge pages are asked for. A change takes effect when the host starts again, on
     /// every system.
-    #[setting(default = HugePagesChoice::of(alloc::DEFAULT_HUGE_PAGES), machine = none,
+    #[setting(default = alloc::DEFAULT_HUGE_PAGES, machine = none,
               origin = "reasoning: off by decision of the maintainer (DEC-154)",
               sources = "project, platform", writer = author,
               takes_effect = reload(host, reason = "the large pages are posed before the launch"))]
-    pub huge_pages: HugePagesChoice,
+    pub huge_pages: HugePages,
 
     /// The memory budget: the smaller of the allowed memory and the cap of the class. A value
     /// past the allowed memory is taken as written, neither brought back nor refused: the
     /// ceiling of a pool (`memory.pool.max_bytes`) follows it.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(budget_bytes,
-                                reads = ["memory.allowed_bytes", "memory.budget.class_cap_bytes"]),
+                                reads = [MEMORY_ALLOWED_BYTES, MemoryBudgetSettings::CLASS_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
               sources = "project, platform, session", writer = author)]
     pub budget_bytes: u64,
@@ -970,11 +741,11 @@ pub struct MemorySettings {
     pub unread_total_bytes: u64,
 
     /// The global allocator of the build.
-    #[setting(default = AllocatorSetting::of(alloc::DEFAULT_ALLOCATOR), machine = none,
+    #[setting(default = alloc::DEFAULT_ALLOCATOR, machine = none,
               origin = "reasoning: the memory protections of the phones (DEC-153)",
               writer = author,
               takes_effect = build(reason = "the global allocator is chosen when the program is built"))]
-    pub allocator: AllocatorSetting,
+    pub allocator: AllocatorChoice,
 }
 
 /// Every set `memory.*`, in the order the facade inscribes them.
@@ -1021,14 +792,14 @@ impl MemorySets {
             arena_initial_bytes: self.arena.initial_bytes,
             arena_retention: self.arena_retention(),
             arena_high_water_window: self.arena_window(),
-            pool_default_overflow: self.pool.default_overflow.overflow(),
-            pool_layout: self.pool.layout.layout(),
+            pool_default_overflow: self.pool.default_overflow,
+            pool_layout: self.pool.layout,
             pool_default_block_bytes: self.pool.default_block_bytes,
             pool_min_slots_per_block: self.pool.min_slots_per_block,
             pool_max_bytes: self.pool.max_bytes,
-            trim_on_pressure: self.trim.on_pressure.on_pressure(),
+            trim_on_pressure: self.trim.on_pressure,
             trim_scope_on_pressure: self.trim.scope_on_pressure.scope(),
-            release_on: self.release.on.release(),
+            release_on: self.release.on,
             allocator_purge_delay_ms: self.allocator.purge_delay_ms,
             release_nudge_bytes: self.release.nudge_bytes,
             release_nudge_delay_ms: self.release.nudge_delay_ms,
@@ -1043,11 +814,11 @@ impl MemorySets {
                 .block
                 .direct_min_bytes
                 .map_or(DirectMinBytes::Never, DirectMinBytes::Bytes),
-            prefault: self.memory.prefault.prefault(),
-            huge_pages: self.memory.huge_pages.huge_pages(),
+            prefault: self.memory.prefault,
+            huge_pages: self.memory.huge_pages,
             budget_class_cap_bytes: self.budget.class_cap_bytes,
             budget_bytes: self.memory.budget_bytes,
-            allocator: self.memory.allocator.choice(),
+            allocator: self.memory.allocator,
             unread_total_bytes: self.memory.unread_total_bytes,
         }
     }
@@ -1059,8 +830,30 @@ impl MemorySets {
 
     /// The retention of the arenas, for the scheduler.
     pub fn arena_retention(&self) -> ArenaRetention {
-        self.arena.retention.retention()
+        self.arena.retention
     }
+}
+
+// The names `t3dd_alloc` gives the settings declared here that it names (its refusals, the
+// check of the pressure), each beside the name of its declaration.
+t3dd_base::named_below! {
+    MemoryPoolSettings::DEFAULT_OVERFLOW_NAME => alloc::names::MEMORY_POOL_DEFAULT_OVERFLOW,
+    MemoryPoolSettings::LAYOUT_NAME => alloc::names::MEMORY_POOL_LAYOUT,
+    MemoryPoolSettings::MAX_BYTES_NAME => alloc::names::MEMORY_POOL_MAX_BYTES,
+    MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME
+        => alloc::names::MEMORY_PRESSURE_AVAILABLE_CRITICAL_BYTES,
+    MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME
+        => alloc::names::MEMORY_PRESSURE_AVAILABLE_WARNING_BYTES,
+    MemoryPressureSettings::IDLE_BACKOFF_FACTOR_NAME
+        => alloc::names::MEMORY_PRESSURE_IDLE_BACKOFF_FACTOR,
+    MemoryPressureSettings::IDLE_POLL_MAX_MS_NAME => alloc::names::MEMORY_PRESSURE_IDLE_POLL_MAX_MS,
+    MemoryPressureSettings::POLL_INTERVAL_MS_NAME => alloc::names::MEMORY_PRESSURE_POLL_INTERVAL_MS,
+    MemoryPressureSettings::PSI_CRITICAL_PERCENT_NAME
+        => alloc::names::MEMORY_PRESSURE_PSI_CRITICAL_PERCENT,
+    MemoryPressureSettings::PSI_WARNING_PERCENT_NAME
+        => alloc::names::MEMORY_PRESSURE_PSI_WARNING_PERCENT,
+    MemoryReleaseSettings::ON_NAME => alloc::names::MEMORY_RELEASE_ON,
+    MemorySettings::UNREAD_TOTAL_BYTES_NAME => alloc::names::MEMORY_UNREAD_TOTAL_BYTES,
 }
 
 #[cfg(test)]
@@ -1094,7 +887,7 @@ mod tests {
             DirectMinBytes::Never => None,
         };
         sets.memory.budget_bytes = defaults.budget_bytes;
-        sets.memory.prefault = PrefaultChoice::of(defaults.prefault);
+        sets.memory.prefault = defaults.prefault;
         sets.budget.class_cap_bytes = defaults.budget_class_cap_bytes;
         assert_eq!(sets.values(&facts()), defaults);
         let window = Duration::from_nanos(sets.arena_window().0).as_secs_f64();
@@ -1104,11 +897,11 @@ mod tests {
     #[test]
     fn a_flat_pool_needs_refuse() {
         let mut pool = MemoryPoolSettings {
-            layout: LayoutChoice::Flat,
+            layout: PoolLayout::Flat,
             ..MemoryPoolSettings::default()
         };
         assert!(pool_valid(&pool).is_err());
-        pool.default_overflow = OverflowChoice::Refuse;
+        pool.default_overflow = PoolOverflow::Refuse;
         assert!(pool_valid(&pool).is_ok());
         pool.max_bytes = pool.default_block_bytes - 1;
         assert!(pool_valid(&pool).is_err());
@@ -1134,42 +927,42 @@ mod tests {
                     idle_poll_max_ms: default().poll_interval_ms - 1,
                     ..default()
                 },
-                "memory.pressure.idle_poll_max_ms",
+                MemoryPressureSettings::IDLE_POLL_MAX_MS_NAME,
             ),
             (
                 MemoryPressureSettings {
                     poll_interval_ms: alloc::PRESSURE_POLL_INTERVAL_MS_LOWEST - 1,
                     ..default()
                 },
-                "memory.pressure.poll_interval_ms",
+                MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
             ),
             (
                 MemoryPressureSettings {
                     psi_critical_percent: alloc::PSI_CRITICAL_PERCENT_HIGHEST * 2.0,
                     ..default()
                 },
-                "memory.pressure.psi_critical_percent",
+                MemoryPressureSettings::PSI_CRITICAL_PERCENT_NAME,
             ),
             (
                 MemoryPressureSettings {
                     available_critical_bytes: default().available_warning_bytes + 1,
                     ..default()
                 },
-                "memory.pressure.available_critical_bytes",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
             ),
             (
                 MemoryPressureSettings {
                     available_critical_fraction: default().available_warning_fraction * 2.0,
                     ..default()
                 },
-                "memory.pressure.available_critical_fraction",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
             ),
             (
                 MemoryPressureSettings {
                     available_critical_cap_bytes: default().available_warning_cap_bytes + 1,
                     ..default()
                 },
-                "memory.pressure.available_critical_cap_bytes",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
             ),
         ];
         for (pressure, setting) in cases {

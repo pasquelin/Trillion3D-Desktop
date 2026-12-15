@@ -1,15 +1,17 @@
 //! The search of a text in the journal, which the tests of the conductor, of the sleep and of
 //! the boundary share, on the channel `frame`.
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_journal::test_support::{count_after, settle_within};
-
-use super::INNER_LIMIT;
 
 /// The records of the channel `channel` of the journal numbered past `after` that hold `text`,
 /// once every record written before this call is in its history (`t3dd_journal::test_support`,
 /// the one search the tests share). Waits for drains, never for a time, but the bound.
 pub fn journal_lines_after(after: u64, channel: &str, text: &str) -> usize {
-    assert!(settle_within(INNER_LIMIT), "the journal was never drained");
+    assert!(
+        settle_within(TEST_WAIT_LIMIT),
+        "the journal was never drained"
+    );
     count_after(after, Some(channel), text).0
 }
 

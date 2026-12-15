@@ -2,15 +2,28 @@
 //! published, as a person or an agent calls them: what they read, the plans of the switches,
 //! and their refusals.
 
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
 use super::common::{
-    Gate, Log, Outcome, TRACK, Witness, ask, board_registry, call, closed, prepare_and_attach,
-    present, result, said_host, scheduler, serve, serve_until, values, witness, world,
+    Gate, Log, Witness, ask, board_registry, call, closed, command_settings, host_facts,
+    prepare_and_attach, prepared_host, present, result, said_host, scheduler, serve, serve_until,
+    switch_and_serve, values, witness, world,
 };
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
-use t3dd_command::{CallRequest, Plan, Registry};
-use t3dd_ecs::AuthorityCheck;
-use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList, Switched};
-use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
+use t3dd_base::test_support::Outcome;
+use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
+use t3dd_command::test_support::{ResourceList, TestServiceLot};
+use t3dd_command::{
+    CallRequest, CallSource, CallTicket, CommandSet, Envelope, Plan, Registry, RegistryBuilder,
+    Status,
+};
+use t3dd_ecs::{AuthorityCheck, World};
+use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList};
+use t3dd_module::{
+    ChangeCause, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
+    codes,
+};
 
 static LOG: Log = Log::new();
 static CORE: Witness = witness("core_part", &LOG);
@@ -154,12 +167,14 @@ fn module_status_reads_the_host() -> Outcome {
     let before: HostStatus = result(&registry, "module.status", "{}")?;
     assert_eq!(before, HostStatus::default());
     ask(&host, "top_part", true, 4)?;
-    // The pass applies the request: the generation wanted rises once; no scheduler is given,
-    // so the switch-on fails there, which asks no other generation.
+    // The pass applies the request: the generation wanted rises; no scheduler is given, so the
+    // switch-on fails there, which asks a set without it: the generation wanted rises again
+    // (`docs/design/core.md` amendment 51 point 3b (d)).
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     serve(&mut host, &mut ctx);
     host.graphs_in_force(1);
@@ -176,78 +191,101 @@ fn module_status_reads_the_host() -> Outcome {
             status.authority_refused,
             status.in_flight,
         ),
-        (1, 1, 2, "module.graphs_refused", "remote", false, false)
+        (2, 1, 2, "module.graphs_refused", "remote", false, false)
     );
     drop(registry);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
-/// A switch of a module whose switch needs the scope `admin` is refused on the thread of the
-/// command, by `module.enable`, by `module.disable` and by their dry runs: the refusal names the
-/// module, and nothing is deposited. A module that needs no scope is deposited, answered done
-/// with its invocation. (The cascade over a dependent that needs `admin` is refused by the host
-/// at its pass: `a_cascade_without_admin_never_stops_an_admin_dependent`.)
+/// A switch of a module whose switch needs the scope `admin` carries the scope of its caller into
+/// its request. By a caller without it, it is refused on the thread of the command, by
+/// `module.enable`, by `module.disable` and by their dry runs: the refusal names the module, and
+/// nothing is deposited. By a caller that holds it (the interface), it is deposited, answered done
+/// with its invocation, as a module that needs no scope is for any caller. (The gate refuses the
+/// first before the command runs once the facade gives it the modules whose switch needs `admin`:
+/// `switching_an_admin_module_needs_admin`. The cascade over a dependent that needs `admin` is
+/// refused by the host at its pass: `a_cascade_without_admin_never_stops_an_admin_dependent`.)
 #[test]
-fn switching_an_admin_module_is_refused_for_now() -> Outcome {
+fn switching_an_admin_module_follows_the_scope_of_its_caller() -> Outcome {
     let host = ModuleHost::declare(
         &[&P_CORE, &P_GUARD],
         GUARDED_DIRECTORY,
         values(),
         MonotonicClock::start(),
     )?;
-    let mut gate = Gate::open(board_registry(&host, GUARDED_DIRECTORY)?)?;
-    let refused = |gate: &mut Gate, name: &str, args: &str, dry_run: bool| -> Outcome {
-        let envelope = gate.answer(CallRequest {
-            dry_run,
-            ..CallRequest::json(name, args)
-        })?;
-        assert_eq!(
-            envelope.error_code(),
-            Some(t3dd_command::codes::PERMISSION_DENIED),
-            "{name} {args}, dry run {dry_run}"
-        );
-        let text = envelope
-            .error
-            .as_ref()
-            .map(|error| error.0.to_string())
-            .unwrap_or_default();
-        assert!(text.contains("guard_part"), "{text}");
-        assert!(text.contains("admin"), "{text}");
-        Ok(())
-    };
+    let registry = board_registry(&host, GUARDED_DIRECTORY)?;
+    let mut lot = TestServiceLot::open(&registry)?;
+    let mut lent = ResourceList::default();
+    // An agent of every class, without `admin`; the interface, which holds it.
+    let mut agent = super::endings::agent();
+    let mut interface = CallSource::interface(3);
+    let mut answers = t3dd_command::test_support::KeptAnswers::default();
+    let mut answer =
+        |source: &mut CallSource, request: CallRequest<'_>| -> Outcome<Box<Envelope>> {
+            let invocation = match registry.call(source, request) {
+                CallTicket::Ready(envelope) => return Ok(envelope),
+                CallTicket::Queued(invocation) => invocation,
+            };
+            for _ in 0..SWITCH_LOTS {
+                lot.run(&registry, &mut lent);
+                if let Some(envelope) = answers.take(&registry, invocation) {
+                    return Ok(envelope);
+                }
+            }
+            Err("a switch answers within a few service lots".into())
+        };
     for dry_run in [true, false] {
-        refused(
-            &mut gate,
-            "module.enable",
-            r#"{"name":"guard_part"}"#,
-            dry_run,
-        )?;
-        refused(
-            &mut gate,
-            "module.disable",
-            r#"{"name":"guard_part","cascade":false}"#,
-            dry_run,
-        )?;
+        for (name, args) in [
+            ("module.enable", r#"{"name":"guard_part"}"#),
+            ("module.disable", r#"{"name":"guard_part","cascade":false}"#),
+        ] {
+            let request = CallRequest::json(name, args);
+            let envelope = answer(
+                &mut agent,
+                if dry_run { request.dry_run() } else { request },
+            )?;
+            assert_eq!(
+                envelope.error_code(),
+                Some(t3dd_command::codes::PERMISSION_DENIED),
+                "{name} {args}, dry run {dry_run}"
+            );
+            let text = envelope
+                .error
+                .as_ref()
+                .map(|error| error.0.to_string())
+                .unwrap_or_default();
+            assert!(text.contains("guard_part"), "{text}");
+            assert!(text.contains("admin"), "{text}");
+        }
     }
     // Nothing was deposited: a deposit would have given the host work.
     assert!(!host.board().pending(), "a refused switch was deposited");
-    // A module that needs no scope is deposited: done at once, with the number of its
-    // invocation, which `module.get_switch_outcome` takes; the host decides it at its pass.
-    let switched = gate.answer(CallRequest::json(
-        "module.enable",
-        r#"{"name":"core_part"}"#,
-    ))?;
-    let answer = switched
-        .result_as::<Switched>()
-        .ok_or("the answer of a switch")?;
-    assert!(answer.modules.is_empty(), "{answer:?}");
-    assert_ne!(answer.invocation, 0, "{answer:?}");
-    assert!(host.board().pending(), "the deposit gave the host its work");
-    drop(gate);
+    // A module that needs no scope is deposited for the agent, and the module that needs it for
+    // the interface: the host never serves here, so each wait ends `pending`, naming the command
+    // that reads its outcome by the number of its invocation.
+    for (source, module) in [(&mut agent, "core_part"), (&mut interface, "guard_part")] {
+        let args = format!("{{\"name\":\"{module}\"}}");
+        let switched = answer(source, CallRequest::json("module.enable", &args))?;
+        assert_eq!(switched.status, Status::Pending, "{switched:?}");
+        assert_eq!(
+            switched.after_pending,
+            Some("module.get_switch_outcome"),
+            "{switched:?}"
+        );
+    }
+    assert!(
+        host.board().pending(),
+        "the deposits gave the host its work"
+    );
+    drop(lot);
+    drop(registry);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
+
+/// Fixed (structure): the service lots a switch is answered within in this test.
+const SWITCH_LOTS: u32 = 4;
 
 /// Each example the commands `module.*` give is accepted by the gate as it is written: called
 /// through it, none is refused for its arguments.
@@ -316,8 +354,9 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
     // The dry run reads the state the host published: its pass applies the request first.
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     serve(&mut host, &mut ctx);
     let refused = gate.answer(
@@ -417,8 +456,9 @@ fn module_describe_says_the_last_cause() -> Outcome {
     let (mut host, commands) = said_host(&[&P_CAUSED], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let cause = |commands| -> Outcome<String> {
         let described: ModuleDescription =
@@ -438,6 +478,144 @@ fn module_describe_says_the_last_cause() -> Outcome {
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// What the module of the gate read of its own flag at the gate of the commands: not read yet.
+const GATE_UNREAD: u8 = 0;
+/// See `GATE_UNREAD`: the gate said it off.
+const GATE_OFF: u8 = 1;
+/// See `GATE_UNREAD`: the gate said it on.
+const GATE_ON: u8 = 2;
+
+/// The registry of the commands the module of the gate reads its flag in, set by the test.
+static GATED_COMMANDS: OnceLock<Arc<Registry>> = OnceLock::new();
+/// What its installation read of its flag.
+static GATED_AT_INSTALL: AtomicU8 = AtomicU8::new(GATE_UNREAD);
+/// What the removal of its state read of its flag.
+static GATED_AT_REMOVAL: AtomicU8 = AtomicU8::new(GATE_UNREAD);
+/// How many times its state was taken out of the world.
+static GATED_REMOVED: AtomicUsize = AtomicUsize::new(0);
+
+/// The set of commands of the module of the gate: no command, its domain known to the registry.
+static GATED_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gated")),
+    commands: &[],
+    topics: &[],
+};
+
+/// What the gate says of the module `gated` now.
+fn gate_word() -> u8 {
+    match GATED_COMMANDS
+        .get()
+        .and_then(|commands| commands.module_on("gated"))
+    {
+        Some(true) => GATE_ON,
+        Some(false) => GATE_OFF,
+        None => GATE_UNREAD,
+    }
+}
+
+/// The removal of the state of the module of the gate: it reads the flag as its state goes.
+fn remove_gated(_world: &mut World) -> bool {
+    GATED_AT_REMOVAL.store(gate_word(), Ordering::Relaxed);
+    GATED_REMOVED.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// A module whose installation reads its own flag at the gate, and whose state, left to the
+/// host at its stop, reads it as the host takes it out.
+struct Gated;
+
+impl ModuleDefinition for Gated {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        super::common::declaring(|declared| {
+            declared.commands(&GATED_SET);
+        })
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Gated))
+    }
+}
+
+impl PreparedModule for Gated {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        GATED_AT_INSTALL.store(gate_word(), Ordering::Relaxed);
+        output.resource(HeldResource {
+            name: "gated",
+            remove: remove_gated,
+        });
+        Ok(self)
+    }
+}
+
+impl RunningModule for Gated {
+    t3dd_module::trims_nothing!();
+
+    // It leaves its state: the host takes it out.
+    t3dd_module::stops_nothing!();
+}
+
+static GATED: Gated = Gated;
+static P_GATED: PresentModule = present("gated", &[], &GATED);
+
+/// The flag the gate of the commands reads for a module follows the state of the module: down
+/// at the start for a module taken and not installed; still down while its installation runs;
+/// up once installed; still up while the host takes its state out at its stop; down after, its
+/// state gone.
+#[test]
+fn gate_says_off_only_after_the_state_is_gone() -> Outcome {
+    let scheduler = scheduler()?;
+    let settings = command_settings();
+    let mut builder = RegistryBuilder::new(&[], &settings, host_facts());
+    builder.add_set(&GATED_SET)?;
+    let commands = Arc::new(builder.freeze()?);
+    GATED_COMMANDS
+        .set(Arc::clone(&commands))
+        .map_err(|_| "the registry of the gate is set once")?;
+    assert_eq!(commands.module_on("gated"), Some(true), "born up");
+    let mut host = prepared_host(&[&P_GATED], false, &scheduler, &commands)?;
+    assert_eq!(
+        commands.module_on("gated"),
+        Some(false),
+        "a module taken and not installed is off at the gate"
+    );
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    switch_and_serve(&mut host, &mut ctx, "gated", true)?;
+    assert_eq!(
+        GATED_AT_INSTALL.load(Ordering::Relaxed),
+        GATE_OFF,
+        "off while it is installed"
+    );
+    assert_eq!(commands.module_on("gated"), Some(true));
+    switch_and_serve(&mut host, &mut ctx, "gated", false)?;
+    assert_eq!(
+        GATED_REMOVED.load(Ordering::Relaxed),
+        1,
+        "the host took its state out"
+    );
+    assert_eq!(
+        GATED_AT_REMOVAL.load(Ordering::Relaxed),
+        GATE_ON,
+        "on while its state goes"
+    );
+    assert_eq!(commands.module_on("gated"), Some(false));
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
 }

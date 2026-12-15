@@ -9,62 +9,43 @@
 //! outside it, so Cargo resolves and builds it offline.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::AllocatorChoice;
 use t3dd_base::{EngineError, HostKind};
 use t3dd_project::{
     CreateReport, GitProgram, ModuleCatalog, NewProject, Project, ProjectSettings, ProjectWriter,
-    RustTools, VcsSettings,
+    RustTools, SceneTypeScanner, VcsSettings,
 };
 
-/// The outcome of a test: a failure says what went wrong.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::TestFolder;
 
 /// The toolchain of the repository, written beside the engine and the games of a test so
 /// that Cargo and the compiler there are the repository's.
 const TOOLCHAIN_FILE: &str = include_str!("../../../../rust-toolchain.toml");
 
-/// Tells test directories apart within one process.
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
-/// A directory of the system's temporary directory, removed with what it holds when
-/// dropped.
+/// A directory of the system's temporary directory, holding the toolchain of the repository,
+/// removed with what it holds when dropped.
 pub struct TestDirectory {
-    path: PathBuf,
+    folder: TestFolder,
 }
 
 impl TestDirectory {
-    /// A new, empty directory of the system's temporary directory, named after `label`.
+    /// A new directory of the system's temporary directory, named after `label`.
     pub fn new(label: &str) -> std::io::Result<Self> {
         Self::new_in(&std::env::temp_dir(), label)
     }
 
-    /// A new, empty directory of `base`, named after `label`.
+    /// A new directory of `base`, named after `label`.
     pub fn new_in(base: &Path, label: &str) -> std::io::Result<Self> {
-        let path = base.join(format!(
-            "t3dd-project-{label}-{}-{}",
-            std::process::id(),
-            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        ));
-        if path.exists() {
-            std::fs::remove_dir_all(&path)?;
-        }
-        std::fs::create_dir_all(&path)?;
-        std::fs::write(path.join("rust-toolchain.toml"), TOOLCHAIN_FILE)?;
-        Ok(Self { path })
+        let folder = TestFolder::new_in(base, &format!("t3dd-project-{label}"));
+        std::fs::write(folder.path().join("rust-toolchain.toml"), TOOLCHAIN_FILE)?;
+        Ok(Self { folder })
     }
 
     /// Its path.
     pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        // Leaving it behind is the worst that happens: nothing to report from a drop.
-        let _ = std::fs::remove_dir_all(&self.path);
+        self.folder.path()
     }
 }
 
@@ -99,6 +80,19 @@ impl ProjectWriter for DiskWriter {
     }
 }
 
+/// Reads the types of the scenes of the tests: one `type = <name>` per line.
+pub struct TypeLines;
+
+impl SceneTypeScanner for TypeLines {
+    fn types_used(&self, bytes: &[u8]) -> Result<Vec<String>, EngineError> {
+        Ok(String::from_utf8_lossy(bytes)
+            .lines()
+            .filter_map(|line| line.strip_prefix("type = "))
+            .map(str::to_owned)
+            .collect())
+    }
+}
+
 /// The programs of the toolchain this test is built with.
 pub fn tools() -> RustTools {
     RustTools {
@@ -108,14 +102,17 @@ pub fn tools() -> RustTools {
 }
 
 /// A crate of the engine of the tests: its manifest's extra tables and its library.
-struct FixtureCrate {
-    name: &'static str,
-    manifest: &'static str,
-    library: &'static str,
+pub struct FixtureCrate {
+    /// Its name.
+    pub name: &'static str,
+    /// The tables of its manifest after `[package]`.
+    pub manifest: &'static str,
+    /// Its library.
+    pub library: &'static str,
 }
 
 /// The library of a module crate: the definition the generated list points to.
-const MODULE_LIBRARY: &str = "//! A module of the tests.\n\n/// Its definition.\npub struct Definition;\n\nimpl t3dd_module::ModuleDefinition for Definition {}\n\n/// What the generated list points to.\npub static MODULE: Definition = Definition;\n";
+pub const MODULE_LIBRARY: &str = "//! A module of the tests.\n\n/// Its definition.\npub struct Definition;\n\nimpl t3dd_module::ModuleDefinition for Definition {}\n\n/// What the generated list points to.\npub static MODULE: Definition = Definition;\n";
 
 /// The crates of the engine of the tests.
 const FIXTURE_CRATES: &[FixtureCrate] = &[
@@ -195,18 +192,23 @@ pub fn write_engine(root: &Path, edition: &str) -> std::io::Result<()> {
         ),
     )?;
     for fixture in FIXTURE_CRATES {
-        let directory = root.join("crates").join(fixture.name);
-        std::fs::create_dir_all(directory.join("src"))?;
-        std::fs::write(
-            directory.join("Cargo.toml"),
-            format!(
-                "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition.workspace = true\ndescription = \"The {} of the tests.\"\n\n{}",
-                fixture.name, fixture.name, fixture.manifest
-            ),
-        )?;
-        std::fs::write(directory.join("src/lib.rs"), fixture.library)?;
+        write_crate(root, fixture)?;
     }
     Ok(())
+}
+
+/// Writes the crate `fixture` in the engine of the tests at `root`.
+fn write_crate(root: &Path, fixture: &FixtureCrate) -> std::io::Result<()> {
+    let directory = root.join("crates").join(fixture.name);
+    std::fs::create_dir_all(directory.join("src"))?;
+    std::fs::write(
+        directory.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition.workspace = true\ndescription = \"The {} of the tests.\"\n\n{}",
+            fixture.name, fixture.name, fixture.manifest
+        ),
+    )?;
+    std::fs::write(directory.join("src/lib.rs"), fixture.library)
 }
 
 /// A test directory with the engine of the tests in `engine/` and its catalogue.
@@ -229,23 +231,39 @@ pub struct Fixture {
 
 impl Fixture {
     /// Writes the engine and exports its catalogue, in the system's temporary directory.
-    pub fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(label: &str) -> Outcome<Self> {
         Self::in_directory(TestDirectory::new(label)?)
     }
 
     /// Writes the engine and exports its catalogue, in `directory`.
-    pub fn in_directory(directory: TestDirectory) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn in_directory(directory: TestDirectory) -> Outcome<Self> {
         Self::of_edition(directory, ENGINE_EDITION)
     }
 
     /// Writes the engine, written in the edition `edition`, and exports its catalogue, in
     /// `directory`.
-    pub fn of_edition(
+    pub fn of_edition(directory: TestDirectory, edition: &str) -> Outcome<Self> {
+        Self::of_edition_with(directory, edition, &[])
+    }
+
+    /// Writes the engine with the crates `more` besides its own, and exports its catalogue,
+    /// in the system's temporary directory.
+    pub fn with_crates(label: &str, more: &[FixtureCrate]) -> Outcome<Self> {
+        Self::of_edition_with(TestDirectory::new(label)?, ENGINE_EDITION, more)
+    }
+
+    /// Writes the engine, written in the edition `edition`, with the crates `more` besides
+    /// its own, and exports its catalogue, in `directory`.
+    fn of_edition_with(
         directory: TestDirectory,
         edition: &str,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+        more: &[FixtureCrate],
+    ) -> Outcome<Self> {
         let engine = directory.path().join("engine");
         write_engine(&engine, edition)?;
+        for fixture in more {
+            write_crate(&engine, fixture)?;
+        }
         let tools = tools();
         let mut writer = DiskWriter::default();
         let catalog_file = directory.path().join("modules.toml");
@@ -320,12 +338,27 @@ impl Fixture {
         modules: Option<&[&str]>,
     ) -> Result<(PathBuf, CreateReport), EngineError> {
         let settings = VcsSettings::default();
-        let game = self.new_project(name, modules, Some(false));
-        let report = game.create(
+        self.create_game_for_git(
+            name,
+            modules,
+            Some(false),
             &settings,
             &GitProgram::new(&settings),
-            &mut DiskWriter::default(),
-        )?;
+        )
+    }
+
+    /// Creates the game `name` with `modules` (those a new game takes when none), prepared for
+    /// git as `vcs` and `settings` say, through `git`.
+    pub fn create_game_for_git(
+        &self,
+        name: &str,
+        modules: Option<&[&str]>,
+        vcs: Option<bool>,
+        settings: &VcsSettings,
+        git: &GitProgram,
+    ) -> Result<(PathBuf, CreateReport), EngineError> {
+        let game = self.new_project(name, modules, vcs);
+        let report = game.create(settings, git, &mut DiskWriter::default())?;
         Ok((game.path, report))
     }
 }

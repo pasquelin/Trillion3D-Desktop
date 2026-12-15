@@ -3,9 +3,14 @@
 //! host — the start common to every host, then the conductor, its attachment, its service hooks,
 //! the modules and the first image —; [`Engine::run`] runs the conductor on the calling thread
 //! until a stop is asked; [`Engine::stop`] stops the host in order, and an [`Engine`] dropped
-//! without it does the same.
+//! without it does the same. When a loop of the system takes the main thread (the module
+//! `window`, amendment 25 point 24, amendment 46), the conductor runs on a thread of its own and
+//! [`Engine::run`] gives the calling thread to that loop ([`main_thread`]).
 
+mod births;
 mod costs;
+mod loading;
+mod main_thread;
 mod modules;
 mod pressure;
 pub(crate) mod role;
@@ -18,20 +23,24 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::{EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TrackId};
+use t3dd_base::{ArgValue, EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TrackId};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_frame::conductor::{ConductorStatus, FrameConductor};
+use t3dd_frame::track::FrameError;
 use t3dd_journal::IdleWakerHold;
 use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
-use t3dd_tasks::Scheduler;
+use t3dd_tasks::{Scheduler, codes as scheduler_codes};
 
-pub(crate) use modules::{DeclaredModules, born_before_freeze, born_on_resolved, inscribe_modules};
+pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
+pub(crate) use modules::{
+    DeclaredModules, born_before_freeze, born_on_resolved, check_stop_waits, inscribe_modules,
+};
 pub(crate) use world::{main_rate, step_period};
 
 use self::source::FacadeServices;
 use crate::boot::files::host_storage;
-use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
 use crate::engine_commands::StopAsk;
 use crate::stop::{StopReport, finish};
 
@@ -43,6 +52,80 @@ pub(crate) fn put_last<T>(queue: &BoundedQueue<T>, value: T) {
         let _ = queue.push(refused);
     }
 }
+
+/// What the facade does while it waits on work of the service it posted — the preparations of
+/// the start, the pump of the scheduler and the application of `task.*` at the stop —: one slice
+/// of the work of the service played on the attachment of `conductor`, so that the wait never
+/// hangs on a worker of the service the system keeps off the cores for its class; whether it
+/// played any task. A refusal is said once, `waiting` naming the wait: a refusal that holds for
+/// good (`refused_for_good`) ends the help, and the wait sleeps until the work ends, as before;
+/// any other is tried again at the next call.
+pub(crate) fn helping<'a>(
+    conductor: &'a mut FrameConductor,
+    scheduler: &'a Scheduler,
+    waiting: &'static str,
+) -> impl FnMut() -> bool + 'a {
+    helping_by(move || conductor.help_service(scheduler), waiting)
+}
+
+/// `helping`, one slice of help played by `help`.
+fn helping_by(
+    mut help: impl FnMut() -> Result<bool, FrameError>,
+    waiting: &'static str,
+) -> impl FnMut() -> bool {
+    let (mut told, mut ended) = (false, false);
+    move || {
+        if ended {
+            return false;
+        }
+        match help() {
+            Ok(played) => played,
+            Err(error) => {
+                ended = refused_for_good(&error);
+                if !told {
+                    told = true;
+                    t3dd_journal::journal!(
+                        warn,
+                        "engine",
+                        "{} without playing the work of the service: {}",
+                        waiting,
+                        error.to_string()
+                    );
+                }
+                false
+            }
+        }
+    }
+}
+
+/// Whether the scheduler refused the help for good: by the code its refusal carries in the
+/// detail `code`, the calling thread runs a task (`task.wait_inside_task`) or is a worker
+/// (`task.wait_on_worker`) — what the thread of the facade is never changes. Any other refusal
+/// (`task.too_many_threads`, a place of attached thread taken for a while…) may pass.
+fn refused_for_good(error: &FrameError) -> bool {
+    let Some(args) = error.message.args() else {
+        return false;
+    };
+    let Some(at) = error
+        .message
+        .template()
+        .names
+        .iter()
+        .position(|name| *name == REFUSAL_DETAIL)
+    else {
+        return false;
+    };
+    matches!(
+        args.value(at),
+        Some(ArgValue::Text { text, .. })
+            if text == scheduler_codes::WAIT_INSIDE_TASK.as_str()
+                || text == scheduler_codes::WAIT_ON_WORKER.as_str()
+    )
+}
+
+/// Fixed (format): the name of the detail of a refusal of the frame loop that carries the code
+/// of the scheduler.
+const REFUSAL_DETAIL: &str = "code";
 
 /// Fixed (format): the build mark of a program that names no module.
 const NO_MARK: BuildMark = BuildMark("");
@@ -63,12 +146,14 @@ impl EngineBuilder {
                 profile,
                 arguments: std::env::args().skip(1).collect(),
                 sets: &[],
+                program: ProgramCommands::NONE,
             },
             conductor: ConductorLaunch {
                 present: &[],
                 directory: &[],
                 mark: NO_MARK,
                 seed: None,
+                host_offers: Vec::new(),
             },
         }
     }
@@ -104,15 +189,67 @@ impl EngineBuilder {
         self
     }
 
+    /// The commands and the codes of the program (`docs/design/core.md` amendment 68): its sets
+    /// inscribed after those of the foundation and before those of the modules, its codes in the
+    /// table of the host. The start refuses `MainTrackHolder::Program` (`engine.main_track_held`),
+    /// before any thread: a conductor holds its tracks. `ProgramCommands::NONE` by default.
+    #[must_use]
+    pub fn program(mut self, program: ProgramCommands) -> Self {
+        self.launch.program = program;
+        self
+    }
+
+    /// Offers `value` under the name `name` to the modules that take it
+    /// (`ModuleDeclarations::takes_from_host`): a console gives its makers of input producers so
+    /// (`input.producer_makers`). The host of the modules holds it as long as the engine; a
+    /// module takes it at each of its preparations, and a value never offered is absent to it
+    /// (`module.offer_absent`), never a failure. None by default.
+    #[must_use]
+    pub fn host_offer(mut self, name: &'static str, value: Box<dyn core::any::Any + Send>) -> Self {
+        self.conductor.host_offers.push((name, value));
+        self
+    }
+
     /// Starts the host: the steps 1 to 8 of the start (§3.7).
     ///
     /// # Errors
     ///
     /// A refusal of the common start (its code, its message and its hint), a module whose
     /// declaration or preparation failed, the conductor or its main track refused.
-    pub fn start(self) -> Result<Engine, EngineError> {
-        let parts = start_parts(&self.launch, Some(&self.conductor), host_storage)?;
-        start::with_conductor(parts)
+    pub fn start(mut self) -> Result<Engine, EngineError> {
+        let mut parts = start_parts(&self.launch, &self.conductor, host_storage)?;
+        // The values the program offers, given the host of the modules before any preparation.
+        if let Some(host) = parts.modules.as_mut() {
+            for (name, value) in self.conductor.host_offers.drain(..) {
+                host.host_offer(name, value);
+            }
+        }
+        let side = match parts.main_thread.take() {
+            None => EngineSide::Here(Box::new(start::with_conductor(parts)?)),
+            Some(wait) => EngineSide::Away(Box::new(main_thread::start_away(parts, wait)?)),
+        };
+        Ok(Engine { side })
+    }
+
+    /// The whole life of a program that runs the engine: starts it, runs its conductor until a
+    /// stop is asked, then stops it in order; the code the process ends with. A refusal of the
+    /// start, or a run that failed, is said on the standard error (`error_text`) and ends the
+    /// process on a failure, the engine stopped first when it had started. Written once for every
+    /// program of the engine.
+    pub fn run_to_exit(self) -> ExitCode {
+        let mut engine = match self.start() {
+            Ok(engine) => engine,
+            Err(refused) => {
+                eprintln!("{}", crate::error_text(&refused));
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Err(failed) = engine.run() {
+            eprintln!("{}", crate::error_text(&failed));
+            let _report = engine.stop();
+            return ExitCode::FAILURE;
+        }
+        engine.stop().exit_code()
     }
 }
 
@@ -123,6 +260,9 @@ pub enum ExitCause {
     Asked,
     /// A panic stopped the engine in order (`engine.stopped_on_panic`).
     StoppedOnPanic,
+    /// The loop of the system's events, given the main thread, left on a fault, and the engine
+    /// stopped (amendment 46): the run gives the fault.
+    LoopFailed,
 }
 
 /// What a run or the stop of an engine says.
@@ -137,19 +277,30 @@ pub struct ExitReport {
 }
 
 impl ExitCause {
-    /// The code the process ends with: success for a stop asked, failure for a stop on a panic.
+    /// The code the process ends with: success for a stop asked, failure for a stop on a panic or
+    /// a loop of the main thread that left on a fault.
     pub(crate) fn exit_code(self) -> ExitCode {
         match self {
             Self::Asked => ExitCode::SUCCESS,
-            Self::StoppedOnPanic => ExitCode::FAILURE,
+            Self::StoppedOnPanic | Self::LoopFailed => ExitCode::FAILURE,
         }
     }
 }
 
 impl ExitReport {
-    /// The code the process ends with: success for a stop asked, failure for a stop on a panic.
+    /// The code the process ends with: success for a stop asked, failure for a stop on a panic or
+    /// a loop of the main thread that left on a fault.
     pub fn exit_code(&self) -> ExitCode {
         self.cause.exit_code()
+    }
+
+    /// What a run that ended on `cause` says: nothing of a stop.
+    pub(crate) fn of_run(cause: ExitCause) -> Self {
+        Self {
+            cause,
+            stop: None,
+            conductor: None,
+        }
     }
 }
 
@@ -161,46 +312,119 @@ struct Running {
     commands: Arc<Registry>,
 }
 
-/// A host that runs a conductor, started.
+/// A host that runs a conductor, started: its conductor on the calling thread, or on a thread of
+/// its own when a loop of the system takes the main thread.
 pub struct Engine {
+    side: EngineSide,
+}
+
+/// Where the conductor of an engine runs.
+enum EngineSide {
+    /// On the thread that started the engine.
+    Here(Box<LocalEngine>),
+    /// On a thread of its own; the calling thread goes to the loop of the system.
+    Away(Box<main_thread::AwayEngine>),
+}
+
+impl Engine {
+    /// Runs the conductor until a stop is asked; gives the cause. When the conductor runs on a
+    /// thread of its own, the calling thread runs the loop a module gave it meanwhile, and the stop
+    /// of the host is done before the run returns, the loop still running while the modules stop
+    /// (amendment 46).
+    ///
+    /// # Errors
+    ///
+    /// A cycle of the conductor failed (`frame.lockstep_needs_output`); the thread of the conductor
+    /// ended on a panic (`engine.conductor_panicked`); the loop of the main thread left on a fault
+    /// while the run of the conductor ended well: that fault, with its own code, and the stop then
+    /// gives the cause `ExitCause::LoopFailed`.
+    pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+        match &mut self.side {
+            EngineSide::Here(engine) => engine.run(),
+            EngineSide::Away(engine) => engine.run(),
+        }
+    }
+
+    /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
+    /// report of the stop and the last counts of the conductor.
+    pub fn stop(self) -> ExitReport {
+        match self.side {
+            EngineSide::Here(engine) => (*engine).stop(),
+            EngineSide::Away(engine) => (*engine).stop(),
+        }
+    }
+}
+
+/// A host whose conductor runs on the thread that holds it.
+pub(crate) struct LocalEngine {
     running: Option<Running>,
     main: TrackId,
     /// Whether the journal writes a file the stop closes.
     journal_file: Arc<AtomicBool>,
+    /// When another thread closes the file of the journal (the main thread, once its loop left,
+    /// amendment 46): the stop leaves it open and writes here whether the journal writes one.
+    journal_closed_by: Option<Arc<AtomicBool>>,
     /// The cause of the last run, as the request of the stop carried it.
     cause: ExitCause,
+    /// Whether the last run ended on a panic it told: false from the start of each run, and
+    /// after a run that failed, which takes no request.
+    run_said_a_panic: bool,
+    /// The watch of the stop signals of the system: let go once the stop is done, after
+    /// everything above, so that a signal during a stop may end a stop that hangs anywhere.
+    signals: Option<crate::signals::SignalWatch>,
     /// The hold of the waker of the journal, taken at the first step of the start; the last
     /// field, let go once the stop is done.
     _journal_wake: IdleWakerHold,
 }
 
-impl Engine {
+impl LocalEngine {
+    /// Leaves the file of the journal open at the stop: the stop writes in `closer` whether the
+    /// journal writes one, for the thread that closes it.
+    pub(crate) fn leave_journal_open(&mut self, closer: Arc<AtomicBool>) {
+        self.journal_closed_by = Some(closer);
+    }
+
+    /// The request to stop its conductor, while it runs.
+    pub(crate) fn stop_handle(&self) -> Option<t3dd_frame::conductor::ConductorStop> {
+        self.running
+            .as_ref()
+            .map(|running| running.conductor.stop_handle())
+    }
+
     /// Runs the conductor on the calling thread until a stop is asked; gives the cause.
     ///
     /// # Errors
     ///
     /// A cycle of the conductor failed (`frame.lockstep_needs_output`).
-    pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+    pub(crate) fn run(&mut self) -> Result<ExitReport, EngineError> {
+        self.run_said_a_panic = false;
         if let Some(running) = self.running.as_mut() {
-            running
+            // The sorter sorts on this thread from now on: an emitter of the cycles of the
+            // conductor wakes nothing, one of another thread wakes the conductor.
+            running.commands.sort_on_this_thread();
+            // What was emitted between two runs, or since the start, is numbered now: it never
+            // waits for a cycle that may not come.
+            running.services.sort_events();
+            let ran = running
                 .conductor
-                .run(&running.scheduler, &mut running.services)?;
-            // The cause the request of the stop carries: a panic once one asked it. The request
-            // is spent: the next run ends on its own.
+                .run(&running.scheduler, &mut running.services);
+            // What the last cycle emitted, its pass at rest perhaps not due yet, is numbered as
+            // the run ends, however it ended.
+            running.services.sort_events();
+            ran?;
+            // The cause the request of the stop carries: a panic once one asked it; and whether
+            // the run told a panic, by its own bit, whatever the cause. The request is spent: the
+            // next run ends on its own.
             if let Some(ask) = t3dd_command::published::<StopAsk>(&running.commands) {
-                self.cause = ask.end_of_run();
+                (self.cause, self.run_said_a_panic) = ask.end_of_run();
             }
         }
-        Ok(ExitReport {
-            cause: self.cause,
-            stop: None,
-            conductor: None,
-        })
+        Ok(ExitReport::of_run(self.cause))
     }
 
     /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
     /// report of the stop and the last counts of the conductor.
-    pub fn stop(mut self) -> ExitReport {
+    pub(crate) fn stop(mut self) -> ExitReport {
         let (stop, conductor) = self.stop_in_order();
         ExitReport {
             cause: self.cause,
@@ -215,6 +439,11 @@ impl Engine {
     /// the end common to every host.
     fn stop_in_order(&mut self) -> (StopReport, Option<ConductorStatus>) {
         let mut report = StopReport::default();
+        // From now on a stop signal asks nothing more: it is a signal during a stop, which may
+        // still end the process.
+        if let Some(signals) = &self.signals {
+            signals.stop_asking();
+        }
         let Some(Running {
             mut conductor,
             mut services,
@@ -224,6 +453,13 @@ impl Engine {
         else {
             return (report, None);
         };
+        // The last run told its panic already: one read by this stop is not told again. Read
+        // from the last run alone: the cause a run that failed leaves is an older run's.
+        if self.run_said_a_panic
+            && let Some(ask) = t3dd_command::published::<StopAsk>(&commands)
+        {
+            ask.panic_said_by_the_run();
+        }
         // Without a worker of the service, the tasks the facade posted — the pump of the
         // scheduler, an application of `task.*` — are played on this thread first: the stop that
         // follows awaits them, and no other thread would play them. Refused, or ended by a stop
@@ -249,7 +485,17 @@ impl Engine {
                 false
             }
         };
-        services.stop_applying(played);
+        services.stop_applying(
+            played,
+            &mut helping(&mut conductor, &scheduler, "the stop waits for the service"),
+        );
+        // Whether the journal writes a file, read once no application of settings changes it any
+        // more: closed at the end of this stop, or, when another thread closes it, said to that
+        // thread now, so that a panic later in this stop leaves it to that thread all the same.
+        let holds_file = self.journal_file.load(Ordering::Relaxed);
+        if let Some(closer) = &self.journal_closed_by {
+            closer.store(holds_file, Ordering::Relaxed);
+        }
         // A run that failed left its lots out, the host of the modules lent with the main one:
         // they are taken back first (the stop asked, the loop runs no cycle and only drains), so
         // that the modules stop in order in the main world at home.
@@ -268,6 +514,7 @@ impl Engine {
             let mut ctx = ServiceContext {
                 track: self.main,
                 world: &mut lot.world,
+                output: None,
             };
             let _left = host.stop_all(&mut ctx, ChangeCause::HostStop);
         }
@@ -283,30 +530,36 @@ impl Engine {
                 None
             }
         };
+        // The watch of the panics of the workers, handed over by the source of service for the
+        // last look of the common end.
+        let panics = services.take_panic_watch();
+        // The sorter of the events, handed over in the same way: the common end sorts what its
+        // last look told.
+        let mut sorter = services.take_sorter();
         // On the thread of the facade, before the common end: what holds graphs, the scheduler
         // or the registry let go — the conductor by its close, then the source of service (the
         // host of the modules, the compiler of the recipes, the timers) (amendment 30 point 1
         // (c)).
         drop(services);
+        let close_here = holds_file && self.journal_closed_by.is_none();
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
-        // worker the pump played above read, under `task.panic.on_system = stop` —: told by
+        // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
-        if let Some(ask) = t3dd_command::published::<StopAsk>(&commands)
-            && ask.take() == Some(ExitCause::StoppedOnPanic)
-        {
-            self.cause = ExitCause::StoppedOnPanic;
-        }
-        finish(
+        if finish(
             scheduler,
             commands,
-            self.journal_file.load(Ordering::Relaxed),
+            &panics,
+            sorter.as_mut(),
+            close_here,
             &mut report,
-        );
+        ) {
+            self.cause = ExitCause::StoppedOnPanic;
+        }
         (report, status)
     }
 }
 
-impl Drop for Engine {
+impl Drop for LocalEngine {
     fn drop(&mut self) {
         let _ = self.stop_in_order();
     }
@@ -317,12 +570,62 @@ mod tests {
     use std::sync::PoisonError;
     use std::sync::atomic::Ordering;
 
+    use t3dd_base::test_support::{TestFolder, until_within};
     use t3dd_base::{HostKind, HostProfile};
+    use t3dd_command::test_support::interface_person;
 
     use super::{ExitCause, NO_MARK};
     use crate::boot::files::host_storage;
-    use crate::boot::{BootStep, ConductorLaunch, HostLaunch, start_parts};
+    use crate::boot::{BootStep, ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
+    use crate::test_support::launch_arguments;
+
+    /// A refusal of the help as the frame loop gives it, the scheduler's code `refusal` in its
+    /// detail `code`.
+    fn refusal(refusal: t3dd_base::ErrorCode) -> t3dd_frame::track::FrameError {
+        t3dd_base::EngineError::new(
+            refusal,
+            t3dd_base::message!("the scheduler refused a thread of the frame loop: {code}", code = refusal;
+                                hint = "read the threads of the scheduler"),
+        )
+    }
+
+    /// A refusal that may pass is tried again at the next call; a refusal for good — the
+    /// calling thread runs a task, or is a worker — ends the help, never asked again. Fault
+    /// posed: every refusal ends the help — the help refused once while the places of attached
+    /// threads were taken never plays again.
+    #[test]
+    fn the_help_tries_a_passing_refusal_again_and_ends_on_one_for_good() {
+        let passing = [Err(refusal(t3dd_tasks::codes::TOO_MANY_THREADS)), Ok(true)];
+        let mut answers = passing.into_iter();
+        let mut help = super::helping_by(|| answers.next().unwrap_or(Ok(false)), "the test waits");
+        assert!(!help(), "a refusal plays nothing");
+        assert!(help(), "the help refused for a while plays again");
+        for code in [
+            t3dd_tasks::codes::WAIT_INSIDE_TASK,
+            t3dd_tasks::codes::WAIT_ON_WORKER,
+        ] {
+            let mut asked = 0_u32;
+            let mut help = super::helping_by(
+                || {
+                    asked += 1;
+                    if asked == 1 {
+                        Err(refusal(code))
+                    } else {
+                        Ok(true)
+                    }
+                },
+                "the test waits",
+            );
+            assert!(!help(), "a refusal plays nothing");
+            assert!(!help(), "the help refused for good ({code}) plays again");
+            drop(help);
+            assert_eq!(
+                asked, 1,
+                "the help refused for good ({code}) is asked again"
+            );
+        }
+    }
 
     /// The rank of `step` among `steps`.
     fn rank(steps: &[BootStep], step: BootStep) -> usize {
@@ -335,53 +638,37 @@ mod tests {
     /// The launch of a host with a conductor in a folder of its own, `project` the text of the
     /// file of its project, if any.
     pub(super) fn launch_in(folder: &std::path::Path, project: Option<&str>) -> HostLaunch {
-        let made = |name: &str| {
-            let path = folder.join(name);
-            std::fs::create_dir_all(&path)
-                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
-            path.display().to_string()
-        };
-        let project_dir = made("project");
+        let project_dir = folder.join("project");
+        let arguments = launch_arguments(folder, &project_dir, &[]);
         if let Some(text) = project {
-            let settings = folder.join("project").join("settings");
+            let settings = project_dir.join("settings");
             std::fs::create_dir_all(&settings)
                 .unwrap_or_else(|error| panic!("{} is made: {error}", settings.display()));
             std::fs::write(settings.join("project.toml"), text)
                 .unwrap_or_else(|error| panic!("the file of the project is written: {error}"));
-        }
-        let mut arguments = vec![format!("--project={project_dir}")];
-        for name in ["config", "data", "cache"] {
-            arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
         }
         HostLaunch {
             kind: HostKind::Game,
             profile: HostProfile::Headless,
             arguments,
             sets: &[],
+            program: ProgramCommands::NONE,
         }
     }
 
     /// An engine of `launch`, without a module, started on the calling thread.
-    fn engine_of(launch: &HostLaunch) -> super::Engine {
+    fn engine_of(launch: &HostLaunch) -> super::LocalEngine {
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
             mark: NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
-        let parts = start_parts(launch, Some(&conductor), host_storage)
+        let parts = start_parts(launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
-    }
-
-    /// A folder of a test, removed when the test ends, failed or not.
-    struct RemovedFolder(std::path::PathBuf);
-
-    impl Drop for RemovedFolder {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.0);
-        }
     }
 
     /// A start of a host with a conductor refused once the pump of its scheduler is in place
@@ -392,21 +679,20 @@ mod tests {
     #[test]
     fn a_refused_start_with_a_conductor_lets_its_scheduler_go() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-refused-start-{}", std::process::id()));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
+        let folder = TestFolder::new("t3dd-refused-start");
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
             mark: NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
         let refused = launch_in(
-            &folder.join("refused"),
+            &folder.path().join("refused"),
             Some("format = \"t3dd.settings.v1\"\n[values]\n\"session.calls_capacity\" = 0\n"),
         );
-        let parts = start_parts(&refused, Some(&conductor), host_storage)
+        let parts = start_parts(&refused, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let scheduler = std::sync::Arc::downgrade(&parts.scheduler);
         let commands = std::sync::Arc::downgrade(&parts.commands);
@@ -427,8 +713,8 @@ mod tests {
             0,
             "the registry of the refused start is let go"
         );
-        let second = launch_in(&folder.join("second"), None);
-        let parts = start_parts(&second, Some(&conductor), host_storage)
+        let second = launch_in(&folder.path().join("second"), None);
+        let parts = start_parts(&second, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let engine = super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the second start: {}", crate::error_text(&error)));
@@ -446,10 +732,9 @@ mod tests {
     fn a_run_after_a_stop_on_a_panic_ends_on_its_own_stop() {
         use crate::engine_commands::StopAsk;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = std::env::temp_dir().join(format!("t3dd-second-run-{}", std::process::id()));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
-        let mut engine = engine_of(&launch_in(&folder, None));
+        let folder = TestFolder::new("t3dd-second-run");
+        let mut engine = engine_of(&launch_in(folder.path(), None));
         let Some(commands) = engine
             .running
             .as_ref()
@@ -481,10 +766,7 @@ mod tests {
 
     /// Fixed (test): the longest a start, its run and its stop may take, far above what they
     /// take on a loaded machine; past it, the run or the stop is held and the test fails.
-    const BOUND: std::time::Duration = std::time::Duration::from_secs(60);
-
-    /// Fixed (test): the step of a look at the cycles of the conductor.
-    const LOOK: std::time::Duration = std::time::Duration::from_millis(2);
+    const BOUND: std::time::Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Fixed (test): the launches played one after the other, each with the families it leaves
     /// without a worker: the service alone, then both (the calling thread alone), then the
@@ -520,16 +802,17 @@ mod tests {
     ];
 
     /// What `commands` answers to `name` with the arguments `args`, called by a person granted
-    /// every class, as JSON; `None` when the call waits for a boundary or its answer is not read.
+    /// every class, as JSON; `None` when the call waits for a boundary.
     pub(super) fn answer(
         commands: &t3dd_command::Registry,
         name: &str,
         args: &str,
     ) -> Option<serde_json::Value> {
-        match called(commands, name, args) {
-            t3dd_command::CallTicket::Ready(envelope) => envelope_json(commands, &envelope),
-            t3dd_command::CallTicket::Queued(_) => None,
-        }
+        t3dd_command::test_support::answer_json(
+            commands,
+            &mut interface_person(),
+            t3dd_command::CallRequest::json(name, args),
+        )
     }
 
     /// `name` called with the arguments `args` by a person granted every class: its ticket.
@@ -538,9 +821,10 @@ mod tests {
         name: &str,
         args: &str,
     ) -> t3dd_command::CallTicket {
-        let mut source = t3dd_command::CallSource::interface(u32::MAX);
-        source.set_grants(t3dd_command::Grants::interface().grant_all());
-        commands.call(&mut source, t3dd_command::CallRequest::json(name, args))
+        commands.call(
+            &mut interface_person(),
+            t3dd_command::CallRequest::json(name, args),
+        )
     }
 
     /// The answer of `ticket` as JSON: at once, or taken from the answers sent since.
@@ -555,17 +839,9 @@ mod tests {
                     .find(|envelope| envelope.invocation == invocation)?
             }
         };
-        envelope_json(commands, &envelope)
-    }
-
-    /// `envelope` as JSON.
-    fn envelope_json(
-        commands: &t3dd_command::Registry,
-        envelope: &t3dd_command::Envelope,
-    ) -> Option<serde_json::Value> {
-        let mut bytes = Vec::new();
-        envelope.write_json(commands, &mut bytes).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        Some(t3dd_command::test_support::envelope_json(
+            commands, &envelope,
+        ))
     }
 
     /// A host without a worker of the service, or without any worker, or without a worker of
@@ -579,15 +855,11 @@ mod tests {
     fn a_host_without_workers_plays_and_stops_on_engine_stop() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         for (case, (arguments, project)) in WITHOUT_WORKERS.into_iter().enumerate() {
-            let folder = std::env::temp_dir().join(format!(
-                "t3dd-without-workers-{}-{case}",
-                std::process::id()
-            ));
             // Removed whatever ends the test.
-            let _folder = RemovedFolder(folder.clone());
+            let folder = TestFolder::new(&format!("t3dd-without-workers-{case}"));
             let (lent, commands) = std::sync::mpsc::channel();
             let (done, ended) = std::sync::mpsc::channel();
-            let launched = folder.clone();
+            let launched = folder.path().to_path_buf();
             // The engine runs on a thread of its own, its attachments with it, so that a run or
             // a stop held never holds the test.
             let _engine = std::thread::spawn(move || {
@@ -603,26 +875,24 @@ mod tests {
                     .run()
                     .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
                 let report = engine.stop();
-                let _sent = done.send((run.cause, report.conductor.map(|status| status.cycles)));
+                let _sent = done.send((run.cause, report.conductor.map(|last| last.tally.cycles)));
             });
             let commands = commands
                 .recv_timeout(BOUND)
                 .unwrap_or_else(|_| panic!("{arguments:?}: the engine did not start"));
-            let began = std::time::Instant::now();
-            while answer(&commands, "frame.status", "{}")
-                .and_then(|status| {
-                    status["result"]["conductor"]["cycles"]
-                        .as_str()
-                        .and_then(|cycles| cycles.parse::<u64>().ok())
-                })
-                .is_none_or(|cycles| cycles < CYCLES)
-            {
-                assert!(
-                    began.elapsed() < BOUND,
-                    "{arguments:?}: {CYCLES} cycles not played within {BOUND:?}"
-                );
-                std::thread::sleep(LOOK);
-            }
+            crate::engine_commands::wait_until(
+                || {
+                    answer(&commands, "frame.status", "{}")
+                        .and_then(|status| {
+                            status["result"]["conductor"]["cycles"]
+                                .as_str()
+                                .and_then(|cycles| cycles.parse::<u64>().ok())
+                        })
+                        .is_some_and(|cycles| cycles >= CYCLES)
+                },
+                &format!("{arguments:?}: {CYCLES} cycles played"),
+                BOUND,
+            );
             assert!(
                 answer(&commands, "engine.stop", "{}").is_none(),
                 "{arguments:?}: engine.stop waits for the boundary"
@@ -639,21 +909,34 @@ mod tests {
         }
     }
 
-    /// A panic of a worker under `task.panic.on_system = stop` that the pump of the scheduler
-    /// reads during the stop — after the end of the last run, which ended on a stop asked —
-    /// fails the exit: the stop on a panic it asks is taken at the end of the stop. Without a
-    /// worker of the service, the pump posted is played by the conductor before the stop
-    /// (`play_service_left`), as in a game. Bounded: a run or a stop held fails the test.
-    #[test]
-    fn a_panic_told_during_the_stop_fails_the_exit() {
+    /// What came of the runs of an engine and of its stop after a panic of a worker.
+    struct StopAfterPanic {
+        /// The causes of the runs, `None` for a run that failed.
+        runs: Vec<Option<ExitCause>>,
+        /// The cause the stop gave.
+        stop: ExitCause,
+        /// The code of the exit.
+        code: std::process::ExitCode,
+        /// The events of `engine.stopped_on_panic` told.
+        told: usize,
+    }
+
+    /// An engine launched with `task.service_workers = 0`, `task.panic.on_system = stop` and
+    /// `more`, run once per cause of `runs` — the stop asked for that cause before it, by a
+    /// panic told for `StoppedOnPanic`, as a panic that stops the engine asks it, none for
+    /// `None` —; then a worker of the frame panics, which no cycle of the conductor reads, and
+    /// the engine stops. Bounded: a run or a stop held fails the test.
+    fn stop_after_a_worker_panic(
+        name: &str,
+        more: &'static [&'static str],
+        runs: &'static [Option<ExitCause>],
+    ) -> StopAfterPanic {
         use crate::engine_commands::StopAsk;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-panic-at-stop-{}", std::process::id()));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
+        let folder = TestFolder::new(&format!("t3dd-{name}"));
         let (done, ended) = std::sync::mpsc::channel();
-        let launched = folder.clone();
+        let launched = folder.path().to_path_buf();
         let _engine = std::thread::spawn(move || {
             let mut launch = launch_in(&launched, None);
             launch.arguments.extend(
@@ -661,7 +944,9 @@ mod tests {
                     "--set=task.service_workers=0",
                     "--set=task.panic.on_system=stop",
                 ]
-                .map(str::to_owned),
+                .iter()
+                .chain(more)
+                .map(|argument| (*argument).to_owned()),
             );
             let mut engine = engine_of(&launch);
             let Some((commands, scheduler)) = engine.running.as_ref().map(|running| {
@@ -675,41 +960,97 @@ mod tests {
             let Some(ask) = t3dd_command::published::<StopAsk>(&commands) else {
                 panic!("the request of the stop is published");
             };
-            let _first = ask.ask(ExitCause::Asked);
-            let run = engine
-                .run()
-                .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
-            // A worker of the frame panics after the run, then the pump is posted, which no
-            // worker plays: the stop plays it, and it reads the panic.
-            let events = t3dd_tasks::TaskEvents::new(&commands, &scheduler);
-            let (before, _) = events.worker_panics(&scheduler);
-            let posted = scheduler.spawn_boxed(
-                t3dd_tasks::Band::Frame,
-                t3dd_tasks::TaskTraits::default(),
-                Box::new(|_context| panic!("the trial panic of a worker")),
-            );
-            assert!(posted.is_ok(), "the task that panics is posted");
-            let began = std::time::Instant::now();
-            while events.worker_panics(&scheduler).0 == before {
-                assert!(began.elapsed() < BOUND, "the worker did not panic");
-                std::thread::sleep(LOOK);
-            }
-            let _posted = crate::tasks::upkeep::post_pump(&scheduler);
-            drop((commands, scheduler));
+            // The host sorts: its last pass is the end of the stop's, after its last look.
+            let mut heard = t3dd_command::test_support::Heard::sorted_by_the_host(
+                &commands,
+                &["engine.stopped_on_panic"],
+            )
+            .unwrap_or_else(|said| panic!("{said}"));
+            let causes = runs
+                .iter()
+                .map(|cause| {
+                    match cause {
+                        Some(ExitCause::StoppedOnPanic) => {
+                            crate::engine_commands::stop_on_panic(
+                                &commands,
+                                crate::engine_commands::PanicSource::System,
+                                [0; crate::engine_commands::PANIC_WORDS],
+                            );
+                        }
+                        Some(cause) => {
+                            let _first = ask.ask(*cause);
+                        }
+                        None => {}
+                    }
+                    engine.run().ok().map(|run| run.cause)
+                })
+                .collect();
+            // A worker of the frame panics after the runs, which no cycle of the conductor
+            // reads: the stop reads it.
+            crate::engine_commands::a_worker_panics(&scheduler, BOUND);
+            drop(scheduler);
             let report = engine.stop();
-            let _sent = done.send((run.cause, report.cause, report.exit_code()));
+            let told = heard
+                .all(&commands, crate::engine_commands::PANICS_READ_AT_MOST)
+                .len();
+            let _sent = done.send(StopAfterPanic {
+                runs: causes,
+                stop: report.cause,
+                code: report.exit_code(),
+                told,
+            });
         });
-        let ended = ended.recv_timeout(BOUND);
-        let Ok((run, stop, code)) = ended else {
-            panic!("the run and its stop did not end within {BOUND:?}");
-        };
-        assert_eq!(run, ExitCause::Asked, "the run ended on the stop asked");
+        ended
+            .recv_timeout(BOUND)
+            .unwrap_or_else(|_| panic!("the runs and the stop did not end within {BOUND:?}"))
+    }
+
+    /// A panic of a worker under `task.panic.on_system = stop` that came after the end of the
+    /// last run, which ended on a stop asked — no cycle of the conductor reads it —, is read by
+    /// the stop, told once, sorted by the host after that last look (`core.md` amendments 65
+    /// point 3 and 66), and fails the exit: the stop on a panic it asks is taken at the end of
+    /// the stop. Fault posed: the common end given no sorter → the event never numbered, none
+    /// heard.
+    #[test]
+    fn a_panic_told_during_the_stop_fails_the_exit() {
+        let ended = stop_after_a_worker_panic("panic-at-stop", &[], &[Some(ExitCause::Asked)]);
         assert_eq!(
-            stop,
+            ended.runs,
+            [Some(ExitCause::Asked)],
+            "the run ended on the stop asked"
+        );
+        assert_eq!(
+            ended.stop,
             ExitCause::StoppedOnPanic,
             "the panic told during the stop"
         );
-        assert_eq!(code, std::process::ExitCode::FAILURE);
+        assert_eq!(ended.code, std::process::ExitCode::FAILURE);
+        assert_eq!(ended.told, 1, "engine.stopped_on_panic told by the stop");
+    }
+
+    /// A run ended on a panic it told, then a run that fails — a track in lockstep without an
+    /// output (`frame.lockstep_needs_output`) —: the panic of a worker the stop reads is told,
+    /// the run that failed having told none. Faults posed: whether the last run told a panic read
+    /// from the cause it left, which a run that failed leaves to an older run, or not put back to
+    /// false at the start of each run, which a run that failed keeps from an older run → the
+    /// panic read by the stop told by nothing.
+    #[test]
+    fn a_panic_read_by_the_stop_after_a_failed_run_is_told() {
+        let ended = stop_after_a_worker_panic(
+            "panic-after-failed-run",
+            &["--set=frame.clock_mode=lockstep"],
+            &[Some(ExitCause::StoppedOnPanic), None],
+        );
+        assert_eq!(
+            ended.runs,
+            [Some(ExitCause::StoppedOnPanic), None],
+            "a run ended on the panic, then a run failed"
+        );
+        assert_eq!(ended.stop, ExitCause::StoppedOnPanic);
+        assert_eq!(
+            ended.told, 2,
+            "the panic of the first run, then the panic read by the stop, each told once"
+        );
     }
 
     /// A resource of the module of the tests `stocked`, in its domain.
@@ -775,8 +1116,8 @@ mod tests {
                 development: false,
                 shipped: false,
             },
-            ..t3dd_module::test_support::present_module(
-                "stocked",
+            ..t3dd_module::PresentModule::new(
+                t3dd_base::ModuleName("stocked"),
                 &[],
                 t3dd_base::HostSet::of(&[HostKind::Game]),
                 module,
@@ -794,19 +1135,16 @@ mod tests {
         name: &str,
         present: &'static [&'static t3dd_module::PresentModule],
     ) -> Result<t3dd_ecs::FrozenTypes, t3dd_base::EngineError> {
-        let folder = std::env::temp_dir().join(format!(
-            "t3dd-module-resources-{name}-{}",
-            std::process::id()
-        ));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
+        let folder = TestFolder::new(&format!("t3dd-module-resources-{name}"));
         let conductor = ConductorLaunch {
             present,
             directory: &[],
             mark: NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch_in(&folder, None), Some(&conductor), host_storage)
+        let parts = start_parts(&launch_in(folder.path(), None), &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let Some(host) = parts.modules.as_ref() else {
             panic!("the host of the modules is born");
@@ -850,7 +1188,9 @@ mod tests {
     const SHORT_RUN: std::time::Duration = std::time::Duration::from_millis(20);
 
     /// The registry of commands of a running `engine`.
-    pub(super) fn commands_of(engine: &super::Engine) -> std::sync::Arc<t3dd_command::Registry> {
+    pub(super) fn commands_of(
+        engine: &super::LocalEngine,
+    ) -> std::sync::Arc<t3dd_command::Registry> {
         engine
             .running
             .as_ref()
@@ -859,7 +1199,7 @@ mod tests {
     }
 
     /// Runs `engine` for a short run, ended by a stop asked from another thread.
-    pub(super) fn run_a_little(engine: &mut super::Engine) {
+    pub(super) fn run_a_little(engine: &mut super::LocalEngine) {
         let commands = commands_of(engine);
         let asker = std::thread::spawn(move || {
             std::thread::sleep(SHORT_RUN);
@@ -876,22 +1216,20 @@ mod tests {
 
     /// Runs `engine` by short runs until its conductor gives its worlds the costs of the
     /// propagation: what it gives them. Bounded: past `BOUND`, the test fails.
-    fn run_until_costs(engine: &mut super::Engine) -> t3dd_ecs::spatial::PropagationCosts {
-        let began = std::time::Instant::now();
-        loop {
+    fn run_until_costs(engine: &mut super::LocalEngine) -> t3dd_ecs::spatial::PropagationCosts {
+        // A short run before each look, kept in the fact waited for.
+        let mut costs = None;
+        let _came = until_within(BOUND, std::time::Duration::ZERO, &mut || {
             run_a_little(engine);
-            if let Some(costs) = engine
+            costs = engine
                 .running
                 .as_ref()
-                .and_then(|running| running.conductor.propagation_costs())
-            {
-                return costs;
-            }
-            assert!(
-                began.elapsed() < BOUND,
-                "the conductor took no costs of the propagation within {BOUND:?}"
-            );
-        }
+                .and_then(|running| running.conductor.propagation_costs());
+            costs.is_some()
+        });
+        costs.unwrap_or_else(|| {
+            panic!("the conductor took no costs of the propagation within {BOUND:?}")
+        })
     }
 
     /// The costs of the propagation of the placement are measured once per process, on the
@@ -903,15 +1241,11 @@ mod tests {
     fn propagation_costs_measured_once_per_topology() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
-        // Until every world holds the module `spatial`, the main world of a host does not
-        // propagate: the measure is asked all the same, and left off whatever ends the test.
-        let _any_world = AnyWorld::measured();
         let measures = || super::costs::MEASURES.load(Ordering::SeqCst);
         let before = measures();
-        let folder =
-            RemovedFolder(std::env::temp_dir().join(format!("t3dd-costs-{}", std::process::id())));
+        let folder = TestFolder::new("t3dd-costs");
         let start = |name: &str, project: Option<&str>| {
-            let mut launch = launch_in(&folder.0.join(name), project);
+            let mut launch = launch_in(&folder.path().join(name), project);
             launch.arguments.extend(
                 ["--set=frame.idle.sleep=false", "--set=task.frame_workers=2"].map(str::to_owned),
             );
@@ -935,14 +1269,18 @@ mod tests {
             panic!("the host measures");
         };
         follow.topology_changed(topology);
-        let began = std::time::Instant::now();
-        while measures() < before + 2 {
-            let _costs = run_until_costs(&mut first);
-            assert!(
-                began.elapsed() < BOUND,
-                "no measure after the change of the topology within {BOUND:?}"
-            );
-        }
+        // The runs until the costs between two looks, kept in the fact waited for.
+        let measured_again = until_within(BOUND, std::time::Duration::ZERO, &mut || {
+            let measured = measures() >= before + 2;
+            if !measured {
+                let _costs = run_until_costs(&mut first);
+            }
+            measured
+        });
+        assert!(
+            measured_again,
+            "no measure after the change of the topology within {BOUND:?}"
+        );
         let _report = first.stop();
         // A second host of the process: the measure kept, none made.
         let mut second = start("second", None);
@@ -962,23 +1300,6 @@ mod tests {
     /// Fixed (test): a project whose worlds take chunks of the largest size of their setting.
     const OTHER_CHUNKS: &str =
         "format = \"t3dd.settings.v1\"\n[values]\n\"ecs.chunk.target_bytes\" = 1048576\n";
-
-    /// While held, every host measures the costs of the propagation, its main world propagating
-    /// or not; let go, even by a test that fails, none measures without propagating.
-    struct AnyWorld;
-
-    impl AnyWorld {
-        fn measured() -> Self {
-            super::costs::MEASURE_ANY_WORLD.store(true, Ordering::SeqCst);
-            Self
-        }
-    }
-
-    impl Drop for AnyWorld {
-        fn drop(&mut self) {
-            super::costs::MEASURE_ANY_WORLD.store(false, Ordering::SeqCst);
-        }
-    }
 
     /// Fixed (test): the short runs of a host with fewer than two workers of the frame, read for
     /// a measure that must not come.
@@ -1008,15 +1329,12 @@ mod tests {
     fn measured_once_the_frame_shares_work(first: u32) {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
-        let _any_world = AnyWorld::measured();
         let before = super::costs::MEASURES.load(Ordering::SeqCst);
         // A folder of its own for each case, removed whatever ends the test.
-        let folder = RemovedFolder(
-            std::env::temp_dir().join(format!("t3dd-costs-workers-{first}-{}", std::process::id())),
-        );
+        let folder = TestFolder::new(&format!("t3dd-costs-workers-{first}"));
         // In the file of the project, which a value of the session written in play wins over.
         let mut launch = launch_in(
-            &folder.0,
+            folder.path(),
             Some(&format!(
                 "format = \"t3dd.settings.v1\"\n[values]\n\"task.frame_workers\" = {first}\n"
             )),
@@ -1076,32 +1394,17 @@ mod tests {
     #[test]
     fn boot_order_holds_with_a_conductor() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = std::env::temp_dir().join(format!("t3dd-boot-order-{}", std::process::id()));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
-        let made = |name: &str| {
-            let path = folder.join(name);
-            std::fs::create_dir_all(&path)
-                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
-            path.display().to_string()
-        };
-        let mut arguments = vec![format!("--project={}", made("project"))];
-        for name in ["config", "data", "cache"] {
-            arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
-        }
-        let launch = HostLaunch {
-            kind: HostKind::Game,
-            profile: HostProfile::Headless,
-            arguments,
-            sets: &[],
-        };
+        let folder = TestFolder::new("t3dd-boot-order");
+        let launch = launch_in(folder.path(), None);
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
             mark: NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch, Some(&conductor), host_storage)
+        let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let steps = parts.steps.clone();
         assert!(parts.modules.is_some(), "the host of the modules is born");

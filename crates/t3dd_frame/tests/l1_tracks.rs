@@ -32,7 +32,7 @@ fn track(name: &str, now: Nanos) -> SimTrack {
     };
     let defaults = FrameSettings::default();
     let clock = defaults
-        .track_clock()
+        .track_clock
         .clock_settings(defaults.clock_mode, rate, None);
     SimTrack::new(spec, clock, now)
 }
@@ -98,7 +98,7 @@ fn tracks_grow_without_restart() {
 #[test]
 #[should_panic(expected = "a limit past the identifiers of a track")]
 fn a_limit_past_the_identifiers_is_a_fault() {
-    let _ = TrackTable::new(1, usize::from(u16::MAX) + 1);
+    let _ = TrackTable::new(1, TrackId::NUMBERS);
 }
 
 #[test]
@@ -192,8 +192,13 @@ fn groups_hold_their_tracks() {
         panic!("both refused");
     };
     // One code, a message for each cause.
-    assert!(grouped.starts_with("frame.group_invalid: ") && grouped.contains("already in a group"));
-    assert!(twice.starts_with("frame.group_invalid: ") && twice.contains("named twice"));
+    let head = format!(
+        "{}{}",
+        t3dd_frame::track::codes::GROUP_INVALID,
+        t3dd_base::CODE_SEPARATOR
+    );
+    assert!(grouped.starts_with(&head) && grouped.contains("already in a group"));
+    assert!(twice.starts_with(&head) && twice.contains("named twice"));
     let unknown = TrackId::from_raw(9);
     let refused = table
         .form_group(pair(*c, unknown))

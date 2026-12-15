@@ -6,12 +6,28 @@
 //! `frame.status`, `frame.track.list` and `frame.track.describe` read it on the caller's
 //! thread, never in a frame. The set `FRAME_SET` holds them; the host gives it to the registry.
 
+#[cfg(test)]
+mod answers_tests;
 mod board;
+mod consumers;
 mod declared;
 
-pub(crate) use board::TouchedMarks;
-pub use board::{ConductorRecord, StatusBoard, StatusReader};
+pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
+pub use board::{
+    ConductorCycle, ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, CycleTally,
+    MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally, StatusBoard,
+    StatusReader, TrackCounts, TrackProgress,
+};
+pub(crate) use board::{TouchedMarks, count_of, word_of};
+pub use consumers::{
+    ChannelList, ChannelListEntry, ConsumerChannelEntry, ConsumerList, ConsumerListEntry,
+    ConsumerStageEntry, WaitingLeaseEntry,
+};
 pub use declared::{
-    ConductorEntry, FrameStatus, OutputEntry, SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs,
-    TrackEntry, TrackList, TrackListEntry,
+    ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
+    ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
+    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
+    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
+    SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
+    ViewRunEntry,
 };

@@ -21,8 +21,8 @@ use crate::model::error::GpuError;
 
 use crate::backend::submit::BatchList;
 use crate::backend::surface::{
-    ChainImage, FinalPath, HdrMetadata, PresentMode, SurfaceBackend, SurfaceDesc, SurfaceFormat,
-    SurfaceMaking, SurfaceTarget,
+    ChainImage, FinalPath, HdrMetadata, PresentMode, PresentModes, SurfaceBackend, SurfaceDesc,
+    SurfaceFormat, SurfaceMaking, SurfaceTarget,
 };
 use crate::device::GpuDevice;
 use crate::retire::widen;
@@ -269,10 +269,7 @@ fn record_shape(
         path,
         cases: backend.case_bound(),
         images: backend.images(),
-        modes: backend
-            .present_modes()
-            .iter()
-            .fold(0, |mask, mode| mask | mode.bit()),
+        modes: PresentModes::of(backend.present_modes()),
         mode: backend.present_mode(),
     }
 }
@@ -398,9 +395,39 @@ impl GpuSurface {
         self.backend.present_modes()
     }
 
+    /// Asks the system again what it carries, its formats with their colour spaces and its
+    /// modes, which `formats` and `present_modes` say from then on; its record says the modes
+    /// read. Off the image (`docs/design/gpu.md` amendment 50 (h)); the format and the mode it
+    /// was configured with do not change: a caller that finds them no longer announced
+    /// configures it again.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.wrong_device` before any call of the realization; what the realization refused,
+    /// the lists before kept.
+    pub fn reread_capabilities(&mut self, device: &GpuDevice) -> Result<(), GpuError> {
+        self.check_device(device)?;
+        self.backend.reread_capabilities(&self.target)?;
+        self.write_shape();
+        Ok(())
+    }
+
     /// Its size, in pixels.
     pub fn extent(&self) -> [u32; EXTENT_AXES] {
         self.backend.extent()
+    }
+
+    /// The format and the colour space it was made or last configured with.
+    pub fn format(&self) -> SurfaceFormat {
+        SurfaceFormat {
+            format: self.desc.format,
+            color_space: self.desc.color_space,
+        }
+    }
+
+    /// The mode in service, as its realization says it.
+    pub fn present_mode(&self) -> PresentMode {
+        self.backend.present_mode()
     }
 
     /// The path it took.
@@ -585,6 +612,7 @@ pub(crate) mod tests {
     use core::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, mpsc};
     use std::thread;
+    use t3dd_base::test_support::Outcome;
 
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -597,7 +625,7 @@ pub(crate) mod tests {
     use crate::backend::DeviceOptions;
     use crate::backend::submit::{BatchKind, NativeBatch, SubmitBackend};
     use crate::backend::surface::{
-        FinalStep, OutputLastWrite, PresentedKind, SurfaceColorSpace, SurfaceWindow, TargetTime,
+        FinalStep, OutputLastWrite, PresentedKind, SurfaceWindow, TargetTime,
     };
     use crate::commands::read::tests::texture_sent;
     use crate::memory::kinds::{TextureFormat, TextureUsage};
@@ -607,9 +635,8 @@ pub(crate) mod tests {
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces, reference};
     use crate::settings::metal::PresentedTimes;
     use crate::submit::tests::service_point;
-    use crate::surface::present::tests::BOUND;
-    use crate::tape::cut::{AccessMask, Layout, StageMask};
-    use crate::watch::tests::{Outcome, scheduler};
+    use crate::watch::tests::scheduler;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Fixed (test): the side of the surfaces and outputs of the tests, in pixels.
     pub(crate) const SIDE: u32 = 4;
@@ -617,30 +644,19 @@ pub(crate) mod tests {
     pub(crate) const NO_WAIT: NanoDuration = NanoDuration(0);
     /// Fixed (test): the steps of the sequence of a record at one write: odd, then even again.
     const ONE_WRITE: u32 = 2;
-    /// Fixed (test): the last write of the outputs of the tests, a colour attachment written.
-    pub(crate) const COLOR_WRITTEN: OutputLastWrite = OutputLastWrite {
-        layout: Layout::ColorTarget,
-        stages: StageMask::COLOR_OUTPUT,
-        accesses: AccessMask::COLOR_WRITE,
-    };
-    /// Fixed (test): the final step of the presents of the tests, on `copy`.
+    /// Fixed (test): the final step of the presents of the tests, on `copy`, from an output
+    /// written as a colour attachment.
     pub(crate) const COPIED: FinalStep<'static> = FinalStep::Copy {
-        last_write: COLOR_WRITTEN,
+        last_write: OutputLastWrite::COLOR_WRITE,
     };
 
     /// The description of a surface of the tests: `rgba8_unorm` in sRGB, on `copy`.
     pub(crate) fn desc() -> SurfaceDesc {
-        SurfaceDesc {
-            name: intern("test surface").unwrap_or_else(|error| panic!("{error}")),
-            extent: [SIDE, SIDE],
-            format: TextureFormat::Rgba8Unorm,
-            color_space: SurfaceColorSpace::Srgb,
-            extended_range: false,
-            opaque: true,
-            wants: FinalPath::Copy,
-            images: None,
-            present_mode: None,
-        }
+        SurfaceDesc::copied(
+            intern("test surface").unwrap_or_else(|error| panic!("{error}")),
+            [SIDE, SIDE],
+            TextureFormat::Rgba8Unorm,
+        )
     }
 
     /// A surface off screen of `device`, of `desc()`.
@@ -1149,7 +1165,7 @@ pub(crate) mod tests {
                 let _ = sender.send((recreated.map_err(|error| error.code()), surface));
             }),
         )?;
-        let (recreated, mut surface) = receiver.recv_timeout(BOUND)?;
+        let (recreated, mut surface) = receiver.recv_timeout(TEST_WAIT_LIMIT)?;
         assert_eq!(recreated, Ok(()), "a recreation on a frame worker");
         assert_eq!(surface.extent(), [SIDE, SIDE]);
         // The image of the former chain still taken is retired: refused, never presented.
@@ -1334,7 +1350,7 @@ pub(crate) mod tests {
             matches!(
                 refused,
                 Err(GpuError::TableFull {
-                    setting: "gpu.surface.max",
+                    setting: crate::GpuSurfaceSettings::MAX_NAME,
                     ..
                 })
             ),
@@ -1342,5 +1358,51 @@ pub(crate) mod tests {
         );
         drop(first);
         drop(surface(&device));
+    }
+
+    /// A read of the capabilities asks the system again what the surface carries: on the
+    /// reference set to announce a chain without 8-bit BGRA, the formats read change, the
+    /// format the surface was configured with stays until a configuration; a configuration with
+    /// a format no longer announced is refused; set back, the read gives every format again
+    /// (`docs/design/gpu.md` amendment 50 (h)). Fault seen failing: the layer that does not ask
+    /// its realization (the formats of the making read on).
+    #[test]
+    fn a_read_of_the_capabilities_asks_the_system_again() {
+        let device = device(&DeviceOptions::default());
+        let made = SurfaceDesc {
+            format: TextureFormat::Bgra8Unorm,
+            ..desc()
+        };
+        let mut surface = device
+            .create_surface(SurfaceTarget::Offscreen, &made)
+            .unwrap_or_else(|error| panic!("a surface: {error}"));
+        let bgra = |surface: &GpuSurface| {
+            surface
+                .formats()
+                .iter()
+                .any(|format| format.format == TextureFormat::Bgra8Unorm)
+        };
+        assert!(bgra(&surface), "announced as it is made");
+        reference(&device).announce_rgba_only(true);
+        assert!(bgra(&surface), "nothing read before a read is asked");
+        assert_eq!(surface.reread_capabilities(&device), Ok(()));
+        assert!(!bgra(&surface), "read again");
+        assert_eq!(surface.format().format, TextureFormat::Bgra8Unorm);
+        assert_eq!(
+            surface
+                .configure(&device, &made)
+                .map_err(|error| error.code()),
+            Err(codes::INVALID_DESCRIPTION),
+            "a format no longer announced"
+        );
+        let rgba = SurfaceDesc {
+            format: TextureFormat::Rgba8Unorm,
+            ..made
+        };
+        assert_eq!(surface.configure(&device, &rgba), Ok(()));
+        assert_eq!(surface.format().format, TextureFormat::Rgba8Unorm);
+        reference(&device).announce_rgba_only(false);
+        assert_eq!(surface.reread_capabilities(&device), Ok(()));
+        assert!(bgra(&surface), "every format again");
     }
 }

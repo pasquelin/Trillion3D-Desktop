@@ -49,7 +49,7 @@ use t3dd_tasks::TaskFault;
 use asleep::put_to_sleep;
 use l2_common::facts::test_rules;
 use l2_common::journal::journal_holds;
-use l2_common::source::{TestSource, cycle_until, external};
+use l2_common::source::{TestSource, cycle_until, external, lockstep};
 use l2_common::{
     ImageProbe, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image_graph, locked,
     main_graph, spec, wait_for, within, world_of,
@@ -308,7 +308,9 @@ fn asleep_once_lost(rig: &mut Rig, track: TrackId, beating: &AtomicBool) {
     });
     beating.store(false, Ordering::Release);
     cycle_until(rig, |rig| {
-        rig.conductor.clock_source().is_some_and(|state| state.lost)
+        rig.conductor
+            .clock_source()
+            .is_some_and(|state| state.standing.lost)
             && matches!(state_of(rig, track), TrackState::Asleep { .. })
     });
 }
@@ -421,7 +423,7 @@ fn sleep_off_keeps_awake() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         play_steps(&mut rig, start, 0, 12);
@@ -446,7 +448,7 @@ fn verify_says_a_skipped_step_that_wrote() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.verify",
+            FrameIdleSettings::VERIFY_NAME,
             SettingValue::Bool(true),
         );
         // Its steps stop writing, and it plays on: the steps the sleep would skip.
@@ -459,7 +461,7 @@ fn verify_says_a_skipped_step_that_wrote() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         play_steps(&mut rig, start, at, 1);
@@ -467,7 +469,7 @@ fn verify_says_a_skipped_step_that_wrote() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(true),
         );
         play_steps(&mut rig, start, at, LEVEL_TOP);
@@ -478,7 +480,7 @@ fn verify_says_a_skipped_step_that_wrote() {
             &mut settings,
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
             DATED_AHEAD,
         );
@@ -491,7 +493,7 @@ fn verify_says_a_skipped_step_that_wrote() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(true),
         );
         play_steps(&mut rig, start, at, LEVEL_TOP);
@@ -525,7 +527,7 @@ fn an_entry_dated_at_the_next_step_keeps_awake() {
             &mut settings,
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
             1,
         );
@@ -627,7 +629,7 @@ fn an_early_wake_plays_the_last_step_due() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         rig.settle(at);
@@ -669,16 +671,11 @@ fn no_sleep_in_a_mode_without_the_jump() {
         };
         held_awake(&mut rig, track, start, "external", beat);
         // In lockstep, two steps per image of the output.
-        let lockstep = FrameSettings {
-            clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(2),
-            ..FrameSettings::default()
-        };
-        let mut rig = Rig::new(2, &lockstep);
+        let mut rig = Rig::new(2, &lockstep(2));
         let track = add_track(&mut rig, "l5.lockstep", &[core(&LEVEL_READER)]);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(
             MAIN_OUTPUT,
             TestStage::new(graph, LOCKSTEP_IMAGES_HZ, start),
@@ -706,7 +703,7 @@ fn a_mode_change_wakes_the_track_first() {
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
-                .is_some_and(|state| state.restorations >= 1)
+                .is_some_and(|state| state.tally.restorations >= 1)
         });
         awake_in_external(&rig, track, "a source found again");
         second.store(false, Ordering::Release);
@@ -861,7 +858,7 @@ fn a_sleep_without_deadline_keeps_game_time() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         rig.settle(within_step(&clock, SLEPT_STEPS));
@@ -897,7 +894,7 @@ fn a_very_long_sleep_is_skipped_at_once() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         rig.settle(within_step(&clock, half));

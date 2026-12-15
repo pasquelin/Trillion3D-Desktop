@@ -143,7 +143,7 @@ pub(crate) mod tests {
     use core::num::NonZeroU32;
     use core::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, mpsc};
-    use std::time::Duration;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::{ErrorCode, FrameIndex, HasErrorCode};
     use t3dd_tasks::{
@@ -160,10 +160,8 @@ pub(crate) mod tests {
     use crate::surface::tests::{COPIED, NO_WAIT, acquired, desc, output, surface, surface_of};
     use crate::surface::{GpuSurface, SurfaceImage};
     use crate::tape::cut::{AccessMask, Layout, StageMask, SubresourceRange};
-    use crate::watch::tests::{Outcome, scheduler};
-
-    /// Fixed (test): the bound of a step of a test.
-    pub(crate) const BOUND: Duration = Duration::from_secs(5);
+    use crate::watch::tests::scheduler;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// What a thread of the image gets of a surface: the codes of `acquire`,
     /// `wait_frame_latency` and `present`.
@@ -244,7 +242,7 @@ pub(crate) mod tests {
                 let _ = sender.send((codes, surface));
             }),
         )?;
-        let (codes, mut surface) = receiver.recv_timeout(BOUND)?;
+        let (codes, mut surface) = receiver.recv_timeout(TEST_WAIT_LIMIT)?;
         assert_eq!(codes, REFUSED, "on a frame worker");
         // The conductor.
         let conductor =
@@ -264,13 +262,13 @@ pub(crate) mod tests {
         )?;
         let to = participant.id().ok_or("the participant has no identity")?;
         scheduler.spawn_fixed_to(to, &CALLS_IN_FRAME_TASK, TaskPayload([0; 4]), Band::Frame)?;
-        let started = std::time::Instant::now();
         let mut played = None;
-        while played.is_none() && started.elapsed() < BOUND {
-            // A refusal cannot come (this thread is in no task); `?` fails the test if it does.
-            participant.pump(t3dd_base::NanoDuration(1_000_000))?;
-            played = FRAME_CODES.lock().ok().and_then(|mut held| held.take());
-        }
+        // A refusal cannot come (this thread is in no task); `?` fails the test if it does.
+        let _came =
+            t3dd_tasks::test_support::pumped_until(&mut participant, TEST_WAIT_LIMIT, &mut |_| {
+                played = FRAME_CODES.lock().ok().and_then(|mut held| held.take());
+                played.is_some()
+            })?;
         drop(participant);
         let (codes, surface) = played.ok_or("the task of the frame band did not run")?;
         assert_eq!(codes, REFUSED, "on a task of the frame bands");
@@ -338,12 +336,7 @@ pub(crate) mod tests {
         let image = acquired(&mut surface, &device);
         let ticket = surface.present(&device, FrameIndex(1), target, image, COPIED, None);
         assert!(ticket.is_ok());
-        let whole = SubresourceRange {
-            first_mip: 0,
-            mips: 1,
-            first_layer: 0,
-            layers: 1,
-        };
+        let whole = SubresourceRange::FIRST_LEVEL;
         assert_eq!(
             reference(&device).last_copy_steps(),
             Some([
@@ -362,8 +355,8 @@ pub(crate) mod tests {
                 CopyStep::Stages {
                     before: StageMask::COPY,
                     after: StageMask::COPY,
-                    before_access: AccessMask(0),
-                    after_access: AccessMask(0),
+                    before_access: AccessMask::NONE,
+                    after_access: AccessMask::NONE,
                 },
                 CopyStep::Layout {
                     range: whole,

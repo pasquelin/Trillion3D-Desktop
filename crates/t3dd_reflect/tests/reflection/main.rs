@@ -14,10 +14,11 @@ mod provided;
 mod reader;
 mod recorder;
 mod refusals;
+#[cfg(feature = "serde")]
+mod same_refusals;
 mod trace;
 mod types;
 mod values;
 mod variants;
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;

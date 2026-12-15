@@ -21,6 +21,7 @@ use t3dd_base::{ErrorCode, HasErrorCode, RawHandle};
 use crate::account::MemoryAccount;
 use crate::codes;
 use crate::rules;
+use crate::settings::names;
 
 use blocks::BlockStore;
 use flat::FlatStore;
@@ -29,14 +30,17 @@ use slot::Slot;
 /// Fixed (structure): the most slots a pool may hold, every 32-bit index.
 const HANDLE_SPACE: u64 = 1 << 32;
 
-/// How a pool keeps its slots (`memory.pool.layout`, per pool).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum PoolLayout {
-    /// `blocks`: fixed-size blocks; grows without moving anything.
-    Blocks,
-    /// `flat`: one array, its capacity fixed at creation (`initial_blocks ×
-    /// slots_per_block`); the overflow must be `refuse`.
-    Flat,
+t3dd_base::define_choice_table! {
+    /// How a pool keeps its slots (`memory.pool.layout`, per pool).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum PoolLayout {
+        /// `blocks`: fixed-size blocks; grows without moving anything.
+        Blocks,
+        /// `flat`: one array, its capacity fixed at creation (`initial_blocks ×
+        /// slots_per_block`); the overflow must be `refuse`.
+        Flat,
+    }
+    read docs
 }
 
 impl PoolLayout {
@@ -49,14 +53,17 @@ impl PoolLayout {
     }
 }
 
-/// What a full pool does (`memory.pool.default_overflow`, per module).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum PoolOverflow {
-    /// `refuse`: the pool never grows after its creation.
-    Refuse,
-    /// `grow_and_report`: the pool grows by one block, up to `max_blocks`; each growth is
-    /// counted, and its owner reports it.
-    GrowAndReport,
+t3dd_base::define_choice_table! {
+    /// What a full pool does (`memory.pool.default_overflow`, per module).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum PoolOverflow {
+        /// `refuse`: the pool never grows after its creation.
+        Refuse,
+        /// `grow_and_report`: the pool grows by one block, up to `max_blocks`; each growth is
+        /// counted, and its owner reports it.
+        GrowAndReport,
+    }
+    read docs
 }
 
 impl PoolOverflow {
@@ -466,13 +473,16 @@ impl<T> fmt::Display for PoolFull<T> {
         match self.overflow {
             PoolOverflow::Refuse => write!(
                 f,
-                "the pool is full at {} slots and never grows (`memory.pool.default_overflow` is `refuse`)",
-                self.capacity_slots
+                "the pool is full at {} slots and never grows (`{setting}` is `refuse`)",
+                self.capacity_slots,
+                setting = names::MEMORY_POOL_DEFAULT_OVERFLOW,
             ),
             PoolOverflow::GrowAndReport => write!(
                 f,
-                "the pool is full at {} slots, its ceiling of {} blocks (`memory.pool.max_bytes`)",
-                self.capacity_slots, self.max_blocks
+                "the pool is full at {} slots, its ceiling of {} blocks (`{setting}`)",
+                self.capacity_slots,
+                self.max_blocks,
+                setting = names::MEMORY_POOL_MAX_BYTES,
             ),
         }
     }
@@ -517,9 +527,13 @@ impl HasErrorCode for PoolLimitsError {
 impl fmt::Display for PoolLimitsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::LayoutNeedsRefuse => f.write_str(
-                "a flat pool never grows: with `memory.pool.layout = flat`, set `memory.pool.default_overflow = refuse` for its module",
-            ),
+            Self::LayoutNeedsRefuse => f.write_str(t3dd_base::joined_text!(
+                "a flat pool never grows: with `",
+                names::MEMORY_POOL_LAYOUT,
+                " = flat`, set `",
+                names::MEMORY_POOL_DEFAULT_OVERFLOW,
+                " = refuse` for its module",
+            )),
             Self::NoBlock => f.write_str("a pool holds at least one block"),
             Self::SlotsNotPowerOfTwo => f.write_str("the slots of a pool block are a power of two"),
             Self::CeilingUnderStart => {
@@ -533,7 +547,8 @@ impl fmt::Display for PoolLimitsError {
                 start_bytes,
             } => write!(
                 f,
-                "`memory.pool.max_bytes` is {max_bytes} bytes, under the {start_bytes} bytes of the pool's initial blocks: it takes {start_bytes} bytes or more"
+                "`{setting}` is {max_bytes} bytes, under the {start_bytes} bytes of the pool's initial blocks: it takes {start_bytes} bytes or more",
+                setting = names::MEMORY_POOL_MAX_BYTES,
             ),
         }
     }

@@ -8,13 +8,13 @@
 //! issues, which name the change a part measures and the paths that prove it; the settings of the
 //! scheduler of each build; the contrasts of two paths of one build; the text of its rule.
 
-use bench_runner::noise_rule_text_with_the_clock;
+use crate::fields;
 use bench_runner::pair::{
     Build, Launch, NOT_SLOWER, SLOWER, SUMMARY, Side, Sides, TickRule, Words, blocked_on, gap_at,
 };
 use serde_json::{Value, json};
 
-use crate::parts::Part;
+use crate::parts::{Cost, Gain, Part, Reading};
 
 /// The first path of a contrast against the second.
 const FIRST_AGAINST_SECOND: Sides = Sides {
@@ -27,12 +27,12 @@ const FIRST_AGAINST_SECOND: Sides = Sides {
 /// What each launch writes of each of its paths, in this order, the summary of its values where
 /// [`SUMMARY`] stands.
 pub const LAUNCH_FIELDS: &[&str] = &[
-    "units_per_lot",
-    "resolution_ns",
+    fields::UNITS_PER_LOT,
+    fields::RESOLUTION_NS,
     SUMMARY,
-    "refused",
-    "table",
-    "scheduler_config",
+    fields::REFUSED,
+    fields::TABLE,
+    fields::SCHEDULER_CONFIG,
 ];
 
 /// The settings in force of the scheduler of each build, as its launches wrote them for every
@@ -45,9 +45,9 @@ pub fn scheduler_configs(launches: &[Launch]) -> Value {
         let written = launches
             .iter()
             .filter(|l| l.build == build)
-            .filter_map(|l| l.output["result"]["paths"].as_array())
+            .filter_map(|l| l.output["result"][fields::PATHS].as_array())
             .flatten()
-            .map(|p| p["scheduler_config"].clone());
+            .map(|p| p[fields::SCHEDULER_CONFIG].clone());
         for config in written {
             if !seen.contains(&config) {
                 seen.push(config);
@@ -72,54 +72,75 @@ pub fn words(part: Part) -> Words {
     Words {
         loss: Box::new(move |slower| loss_words(part, slower)),
         not_slower: Box::new(move |faster| not_slower_words(part, faster)),
-        extra: vec![("part", json!(part.name()))],
+        extra: vec![(fields::PART, json!(part.name()))],
     }
 }
 
 /// The words of issue 2 for the part `part`, the head slower on `slower`.
 fn loss_words(part: Part, slower: &[String]) -> String {
-    match part.change() {
-        None => format!(
-            "issue {SLOWER}: the head is slower beyond the noise on {}: a loss; the lot does not \
-             merge, its fire is restructured, its machine code read again, and the bench run \
-             again (point 30 (e))",
-            slower.join(", ")
+    let slower = slower.join(", ");
+    match part.reading() {
+        Reading::Fire => format!(
+            "issue {SLOWER}: the head is slower beyond the noise on {slower}: a loss; the lot does \
+             not merge, its fire is restructured, its machine code read again, and the bench run \
+             again (point 30 (e))"
         ),
-        Some(change) => format!(
-            "issue {SLOWER}: the head is slower beyond the noise on {}: {change} is a loss there \
-             (DEC-080); it is not kept as it is: the head is read again, and the bench run again",
-            slower.join(", ")
+        Reading::Gain(Gain { change, .. }) => format!(
+            "issue {SLOWER}: the head is slower beyond the noise on {slower}: {change} is a loss \
+             there (DEC-080); it is not kept as it is: the head is read again, and the bench run \
+             again"
+        ),
+        Reading::Cost(Cost {
+            change,
+            after_a_loss,
+            ..
+        }) => format!(
+            "issue {SLOWER}: the head is slower beyond the noise on {slower}: {change} is a loss \
+             there (DEC-080); {after_a_loss}"
         ),
     }
 }
 
-/// The words of issue 1 for the part `part`, the head faster on `faster`: its change pays only
-/// when one of the paths that prove it (`Part::proves`) is among them.
+/// The words of issue 1 for the part `part`, the head faster on `faster`: a gain pays only when
+/// one of the paths that prove it is among them; a cost checked says its own reading.
 fn not_slower_words(part: Part, faster: &[String]) -> String {
-    let proving: Vec<&String> = faster.iter().filter(|p| part.proves(p)).collect();
-    match part.change() {
-        None => format!(
-            "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
-             at p99 (in the noise, or faster): for the fire of a timer, « the same instructions \
-             on return » reads « not slower, measured » (point 30 (e))"
-        ),
-        Some(change) if !proving.is_empty() => format!(
+    let gain = match part.reading() {
+        Reading::Fire => {
+            return format!(
+                "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 \
+                 nor at p99 (in the noise, or faster): for the fire of a timer, « the same \
+                 instructions on return » reads « not slower, measured » (point 30 (e))"
+            );
+        }
+        Reading::Cost(Cost { not_slower, .. }) => {
+            return format!(
+                "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 \
+                 nor at p99 (in the noise, or faster): {not_slower}"
+            );
+        }
+        Reading::Gain(gain) => gain,
+    };
+    let change = gain.change;
+    if faster.iter().any(|p| (gain.proves)(p)) {
+        format!(
             "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
              at p99, and faster beyond it on {}: {change} pays, measured on this machine",
             faster.join(", ")
-        ),
-        Some(change) if !faster.is_empty() => format!(
+        )
+    } else if !faster.is_empty() {
+        format!(
             "issue {NOT_SLOWER}: the head is not slower beyond the noise on any path, at p50 nor \
              at p99, and faster on {}, which does not tell whether {change} pays: no path that \
              proves it is faster ({})",
             faster.join(", "),
-            part.proving_paths()
-        ),
-        Some(change) => format!(
+            (gain.proving_paths)()
+        )
+    } else {
+        format!(
             "issue {NOT_SLOWER}: the head is neither slower nor faster beyond the noise on any \
              path, at p50 nor at p99: {change} gains nothing measured on this machine; {}",
-            part.no_gain()
-        ),
+            gain.no_gain
+        )
     }
 }
 
@@ -172,17 +193,14 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
     read
 }
 
+/// What this bench's rule says of its own: how the step of a path is given.
+const OWN_RULE: &str = "the step given is the largest resolution the launches wrote for the path (the step of the \
+     clock, or the sweep of `steal` when coarser), divided by the units N of a lot (its fires, its \
+     bound nodes, its batches, its tasks; per poster for `retake` and `task-end`)";
+
 /// The rule as the result writes it: the common text, then what is this bench's own.
 pub fn noise_rule() -> String {
-    format!(
-        "{}; the step given is the largest resolution the launches wrote for the path (the step of the \
-         clock, or the sweep of `steal` when coarser), divided by the units N of a lot (its fires, its bound nodes, its batches, its tasks; per \
-         poster for `retake`); the head is first, the reference second; at p50, the \
-         median of all the values of a build with their interquartile range; at p99, the median \
-         of the 99th percentiles of the executions of a build, each from its own lots, with the \
-         interquartile range of those percentiles; no relative threshold (DEC-130)",
-        noise_rule_text_with_the_clock()
-    )
+    bench_runner::pair::noise_rule(OWN_RULE)
 }
 
 #[cfg(test)]
@@ -347,6 +365,47 @@ mod tests {
         let decision = decide(Part::Grain, &paths, &busy, &passed());
         assert_eq!(decision["issue"], json!(UNDECIDED));
         assert_eq!(decision["head_faster_on"], json!([]));
+    }
+
+    /// `task-end` checks a cost, not a gain: in the noise or faster, issue 1 closes the gap
+    /// tracked, never « gains nothing » nor « does not tell »; slower beyond the noise, issue 2
+    /// reopens `run_pooled` before the gate of P1 (amendment 34 point 34 (c)).
+    #[test]
+    fn the_end_of_a_task_reads_a_cost_not_a_gain() {
+        let words = |launches: Vec<Launch>| -> (Value, String) {
+            let launches = renamed(launches, crate::parts::TASK_END_PATH);
+            let paths = vec![read_path(&launches, crate::parts::TASK_END_PATH)];
+            let decision = decide(Part::TaskEnd, &paths, &launches, &passed());
+            let said = decision["words"].as_str().unwrap_or_default().to_owned();
+            (decision["issue"].clone(), said)
+        };
+        let same = run(
+            |e| lots(MIDDLE, tail_share(e, 1)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let faster = run(
+            |e| lots(MIDDLE - 1.0, tail_share(e, 1)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        for launches in [same, faster] {
+            let (issue, said) = words(launches);
+            assert_eq!(issue, json!(NOT_SLOWER), "{said}");
+            assert!(
+                said.contains("point 34 (c)") && said.contains("closes"),
+                "{said}"
+            );
+            assert!(!said.contains("gains nothing") && !said.contains("does not tell"));
+        }
+        let slower = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 1)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let (issue, said) = words(slower);
+        assert_eq!(issue, json!(SLOWER), "{said}");
+        assert!(
+            said.contains("`run_pooled` is reopened before the gate of P1"),
+            "{said}"
+        );
     }
 
     /// The launches `launches`, their one path named `to`.

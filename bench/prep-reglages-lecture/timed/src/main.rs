@@ -15,6 +15,7 @@
 //! in rounds: each round runs every series for its share of the passes, in an order drawn from
 //! the seed, so that a slow drift of the machine falls on every series alike.
 
+mod fields;
 mod forms;
 mod harness;
 mod stats;
@@ -26,10 +27,7 @@ use serde_json::{Value, json};
 use stats::summary;
 use std::process::ExitCode;
 
-/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the timed program.
-pub const NS_PER_SECOND: u64 = 1_000_000_000;
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
+use bench_runner::NANOS_PER_SECOND;
 
 // A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
 
@@ -41,9 +39,8 @@ fn compiled() -> Value {
     let mut compiled = bench_runner::build_description();
     compiled["target_features"]["rcpc"] = json!(cfg!(target_feature = "rcpc"));
     compiled["target_features"]["lse"] = json!(cfg!(target_feature = "lse"));
-    compiled["available_parallelism"] =
-        json!(std::thread::available_parallelism().map(usize::from).ok());
-    compiled["own_line_bytes"] = json!(forms::LINE_ALIGNMENT);
+    compiled["available_parallelism"] = json!(bench_runner::pair::units());
+    compiled[fields::OWN_LINE_BYTES] = json!(forms::LINE_ALIGNMENT);
     compiled
 }
 
@@ -63,35 +60,31 @@ struct Asked {
     clock_changes: u64,
 }
 
-fn size(reader: &ParamsReader, key: &str) -> Result<usize, String> {
-    usize::try_from(reader.whole(key)?).map_err(|_| format!("--params: '{key}' is too large"))
-}
-
 impl Asked {
     fn read(reader: &ParamsReader) -> Result<Self, String> {
         let forms = reader
-            .texts("forms")?
+            .texts(fields::FORMS)?
             .iter()
-            .map(|f| Form::from_id(f).ok_or(format!("unknown form '{f}'")))
+            .map(|f| Form::from_id(f).ok_or_else(|| bench_runner::unknown(fields::FORM, f)))
             .collect::<Result<_, _>>()?;
         let writers = reader
-            .texts("writers")?
+            .texts(fields::WRITERS)?
             .iter()
-            .map(|w| Writer::from_id(w).ok_or(format!("unknown writer '{w}'")))
+            .map(|w| Writer::from_id(w).ok_or_else(|| bench_runner::unknown(fields::WRITER, w)))
             .collect::<Result<_, _>>()?;
         Ok(Asked {
-            readers: size(reader, "readers")?.max(1),
+            readers: reader.count(fields::READERS)?.max(1),
             forms,
             writers,
-            column_length: size(reader, "column_length")?,
-            warmup: reader.whole("warmup_passes")?,
-            warmup_limit_ns: reader.whole("warmup_limit_ms")?.saturating_mul(NS_PER_MS),
-            passes: reader.whole("passes")?.max(1),
-            rounds: reader.whole("rounds")?.max(1),
-            series_limit_ns: reader.whole("series_limit_ms")?.saturating_mul(NS_PER_MS),
-            rate_hz: reader.whole("rate_hz")?.max(1),
-            seed: reader.whole("seed")?,
-            clock_changes: reader.whole("clock_changes")?,
+            column_length: reader.count(fields::COLUMN_LENGTH)?,
+            warmup: reader.whole(fields::WARMUP_PASSES)?,
+            warmup_limit_ns: reader.millis_as_nanos(fields::WARMUP_LIMIT_MS)?,
+            passes: reader.whole(fields::PASSES)?.max(1),
+            rounds: reader.whole(fields::ROUNDS)?.max(1),
+            series_limit_ns: reader.millis_as_nanos(fields::SERIES_LIMIT_MS)?,
+            rate_hz: reader.whole(fields::RATE_HZ)?.max(1),
+            seed: reader.whole(fields::SEED)?,
+            clock_changes: reader.whole(fields::CLOCK_CHANGES)?,
         })
     }
 }
@@ -167,34 +160,34 @@ impl Pooled {
             .map(|k| {
                 let mut own: Vec<f64> = k.ns.iter().map(|&n| n as f64).collect();
                 own.sort_by(f64::total_cmp);
-                bench_runner::quantile(&own, 0.5)
+                bench_runner::quantile(&own, bench_runner::MEDIAN)
             })
             .collect();
         let counts = self.readers.iter().flat_map(|k| k.allocations.iter());
         let per_second = if self.write_span_ns == 0 {
             0.0
         } else {
-            self.writes as f64 * NS_PER_SECOND as f64 / self.write_span_ns as f64
+            self.writes as f64 * NANOS_PER_SECOND as f64 / self.write_span_ns as f64
         };
         json!({
-            "form": form.id(),
-            "writer": writer.id(),
+            fields::FORM: form.id(),
+            fields::WRITER: writer.id(),
             "written_by": Writing::of(form, writer).words(),
             "warmup_passes_per_run": self.warmed,
-            "kept_passes_per_reader": self.readers.iter().map(|k| k.ns.len()).collect::<Vec<_>>(),
-            "cut_short": self.cut_short,
-            "pass_ns": summary(&pooled, 1.0),
-            "read_ns": summary(&pooled, column_length.max(1) as f64),
+            fields::KEPT_PASSES_PER_READER: self.readers.iter().map(|k| k.ns.len()).collect::<Vec<_>>(),
+            fields::CUT_SHORT: self.cut_short,
+            fields::PASS_NS: summary(&pooled, 1.0),
+            fields::READ_NS: summary(&pooled, column_length.max(1) as f64),
             "pass_p50_ns_per_reader": medians,
-            "allocations": {
-                "passes": counts.clone().count(),
-                "passes_with_any": counts.clone().filter(|&&c| c > 0).count(),
+            fields::ALLOCATIONS: {
+                fields::PASSES: counts.clone().count(),
+                fields::PASSES_WITH_ANY: counts.clone().filter(|&&c| c > 0).count(),
                 "total": counts.clone().sum::<u64>(),
                 "most_in_a_pass": counts.max().copied().unwrap_or(0),
                 "writer_after_its_first_write": self.writer_allocations,
             },
             "writes": {
-                "count": self.writes,
+                fields::COUNT: self.writes,
                 "span_ns": self.write_span_ns,
                 "per_second": per_second,
             },
@@ -203,8 +196,8 @@ impl Pooled {
 
     fn raw(&self, form: Form, writer: Writer) -> Value {
         json!({
-            "form": form.id(),
-            "writer": writer.id(),
+            fields::FORM: form.id(),
+            fields::WRITER: writer.id(),
             "pass_ns_per_reader": self.readers.iter().map(|k| &k.ns).collect::<Vec<_>>(),
             "allocations_per_reader": self.readers.iter().map(|k| &k.allocations).collect::<Vec<_>>(),
         })
@@ -213,8 +206,7 @@ impl Pooled {
 
 /// Runs every series of the launch, in rounds; the summary and the raw passes.
 fn measure(asked: &Asked) -> Result<(Value, Value), String> {
-    let step = bench_runner::clock_step_ns(asked.clock_changes)
-        .ok_or("the step of the clock cannot be read: no change asked")?;
+    let step = bench_runner::clock_step_or_refusal(asked.clock_changes)?;
     let mut rng = SplitMix64::new(asked.seed);
     let mut columns: Vec<Column> = (0..asked.readers)
         .map(|_| Column {
@@ -237,8 +229,8 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
         }
         for k in rng.order(list.len()) {
             let (form, writer) = list[k];
-            eprintln!(
-                "prep-reglages-lecture-timed: {} readers, round {}/{}: {} under {}",
+            bench_runner::say!(
+                "{} readers, round {}/{}: {} under {}",
                 asked.readers,
                 round + 1,
                 asked.rounds,
@@ -269,51 +261,30 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
         .collect();
     Ok((
         json!({
-            "readers": asked.readers,
-            "clock_step_ns": step,
+            fields::READERS: asked.readers,
+            fields::CLOCK_STEP_NS: step,
             "run_limit_ns": run_limit_ns,
-            "series": summaries,
+            fields::SERIES: summaries,
         }),
-        json!({ "series": raw }),
+        json!({ fields::SERIES: raw }),
     ))
 }
 
 fn run() -> Result<(), String> {
-    let given =
-        bench_runner::timed_arguments(std::env::args(), &["--params", "--output", "--raw"])?;
-    let get = |name: &str| {
-        given
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .ok_or(format!("{name} is required"))
-    };
-    if given.iter().any(|(k, _)| k == "--describe") {
-        println!("{}", compiled());
-        return Ok(());
-    }
-    let params: Value =
-        serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
-    let asked = Asked::read(&ParamsReader(&params))?;
-    let (summary, raw) = measure(&asked)?;
-    let write = |path: String, value: &Value| {
-        std::fs::write(&path, value.to_string()).map_err(|e| format!("{path}: {e}"))
-    };
-    write(
-        get("--output")?,
-        &json!({ "compiled": compiled(), "params": params, "result": summary }),
-    )?;
-    write(get("--raw")?, &raw)
+    let launch = bench_runner::TimedLaunch::read(&[
+        bench_runner::PARAMS,
+        bench_runner::OUTPUT_OPTION,
+        fields::RAW_OPTION,
+    ])?;
+    launch.answer(&compiled, Some(bench_runner::OUTPUT_OPTION), &|reader| {
+        let (summary, raw) = measure(&Asked::read(reader)?)?;
+        launch.write(fields::RAW_OPTION, &raw)?;
+        Ok(summary)
+    })
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-reglages-lecture-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run())
 }
 
 #[cfg(test)]
@@ -348,7 +319,7 @@ mod tests {
             "column_length": 32, "warmup_passes": 1, "warmup_limit_ms": 1000, "passes": 4, "rounds": 2,
             "series_limit_ms": 60_000, "rate_hz": 120, "seed": 1, "clock_changes": 10,
         });
-        let asked = Asked::read(&ParamsReader(&params));
+        let asked = Asked::read(&ParamsReader::new(&params));
         assert!(asked.is_ok());
         let Ok(asked) = asked else { return };
         let measured = measure(&asked);

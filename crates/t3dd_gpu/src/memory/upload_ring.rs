@@ -844,7 +844,11 @@ impl GpuDevice {
                     journal!(
                         warn,
                         GPU_CHANNEL,
-                        "the upload ring did not grow to regions of {} bytes: under the critical threshold of the budget ({} bytes), regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (gpu.upload_full)",
+                        t3dd_base::joined_text!(
+                            "the upload ring did not grow to regions of {} bytes: under the critical threshold of the budget ({} bytes), regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (",
+                            crate::model::error::codes::UPLOAD_FULL.as_str(),
+                            ")"
+                        ),
                         wanted,
                         self.memory_status().budget_bytes,
                         permitted,
@@ -936,6 +940,21 @@ impl GpuDevice {
         } else {
             Growth::Held { permitted: current }
         })
+    }
+
+    /// Changes the buffer of the ring to a new one of regions of the same size, as a trim or a
+    /// growth changes it, once the buffer it left before is given back: the conformance suite
+    /// switches the realization to a ring of its own this way, and the layer names the buffer
+    /// the realization serves after it, whatever the case saw. Returns whether the ring changed,
+    /// which is the realization's `Opened`. Off the frame, by the caller of the suite alone.
+    #[cfg(any(test, feature = "conformance"))]
+    pub(crate) fn renew_upload_buffer(&self) -> bool {
+        self.give_back_left_buffer()
+            && self.switch_upload_buffer(
+                self.objects.upload.region_bytes(),
+                None,
+                self.upload_align(),
+            )
     }
 
     /// Gives back the buffer the ring left, once the realization says every queue passed it,
@@ -1216,7 +1235,10 @@ impl GpuDevice {
         if regions == 0 {
             return Err(GpuError::PathBlocked {
                 capability: "background_upload",
-                reason: "gpu.upload.background_regions is 0",
+                reason: t3dd_base::joined_text!(
+                    crate::GpuUploadSettings::BACKGROUND_REGIONS_NAME,
+                    " is 0"
+                ),
             });
         }
         let Some(region) = ring.ready.pop() else {

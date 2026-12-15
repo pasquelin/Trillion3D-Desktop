@@ -4,12 +4,10 @@
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
-use t3dd_base::{
-    HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, NanoDuration, Rate, TickIndex,
-    TrackId,
-};
+use t3dd_base::test_support::name_key;
+use t3dd_base::{HostKind, HostProfile, ModuleName, MonotonicClock, Rate, TickIndex, TrackId};
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
@@ -32,6 +30,23 @@ use t3dd_topology::CpuTopology;
 #[path = "../../tests/l2_common/facts.rs"]
 pub(crate) mod facts;
 
+/// The settings of the tests and their registry, shared with the tests of integration: how the
+/// commands of the boundary of the tests read a setting of a world, and the registry the tests
+/// of the publication make versions with.
+#[expect(
+    dead_code,
+    reason = "the settings of the tests of the conductor, shared whole: the tests of the crate read a setting of a world and use the registry only"
+)]
+#[path = "../../tests/l2_common/settings.rs"]
+pub(crate) mod settings;
+
+use settings::{as_u32, world_value};
+
+/// What the tests of the trim share with the tests of integration: entities of one store,
+/// chunks emptied, the account of the lanes of the slots.
+#[path = "../../tests/l2_common/trim.rs"]
+pub(crate) mod trim;
+
 /// The commands of the tests and the entry of a file of the project, shared with the tests of
 /// L3.
 #[path = "../../tests/l3_cases/commands.rs"]
@@ -52,11 +67,10 @@ use super::{
 };
 use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
-use crate::family::{
-    Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota, SystemFamily,
-};
+use crate::family::{Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota};
 use crate::ring::FrameSlot;
 use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
+use crate::test_support::declare_test_family;
 use crate::track::DatedQueue;
 
 /// A value the system of the test reads.
@@ -75,13 +89,9 @@ fn look(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
     marks.for_each_chunk(|_| {})
 }
 
-/// The bound of time of the test: a lot that never comes back fails it, never a success.
-const LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
-
 pub(crate) use t3dd_tasks::test_support::{Back, KeptRuns as Keep};
 
-/// What a test gives back.
-pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A test scheduler on the test's thread: the scheduler, the thread attached, the port and
 /// what the port keeps.
@@ -122,22 +132,13 @@ pub(crate) fn play(
     base: VersionBase,
     input: Box<dyn RunInput>,
 ) -> Outcome<Back> {
-    let started = Instant::now();
-    if me
-        .run_graph_owned(graph, Band::Frame, base, input, port)
-        .is_err()
-    {
-        return Err("the lot was refused".into());
-    }
-    loop {
-        if let Some(back) = keep.take() {
-            return Ok(back);
-        }
-        let _ = me.pump(NanoDuration(1_000_000));
-        if started.elapsed() > LIMIT {
-            return Err("the lot never came back".into());
-        }
-    }
+    Ok(t3dd_tasks::test_support::played_lot(
+        me,
+        (port, keep),
+        (graph, Band::Frame, base),
+        input,
+        TEST_WAIT_LIMIT,
+    )?)
 }
 
 /// The lot of steps of the track of the tests in `world`, at 120 steps a second, with a slot,
@@ -145,11 +146,11 @@ pub(crate) fn play(
 /// its birth to the room of its list of returns.
 pub(crate) fn step_lot(world: World) -> TrackLot {
     let rate = Rate::whole(120);
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let mut lot = TrackLot::new(
         track,
         world,
-        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock()),
+        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock),
         RateAnchor::at_birth(rate),
         SimStep::of_rate(rate),
         8,
@@ -222,7 +223,11 @@ pub(crate) fn counted_rounds(
     Ok(input)
 }
 
-/// Plays lots of `ticks` steps of `systems` in `world`, with `template`, counted as
+/// Fixed (test): the steps of a lot of `counted_lots`, enough for the steps of the families of
+/// several steps the tests place to come round within a lot.
+const STEPS_OF_A_LOT: u32 = 8;
+
+/// Plays lots of `STEPS_OF_A_LOT` steps of `systems` in `world`, with `template`, counted as
 /// `counted_rounds` does; `before` and `after` are given the lot and the first step of each.
 fn counted_lots(
     world: World,
@@ -239,7 +244,7 @@ fn counted_lots(
     let bound = compiled
         .bind(&mut world)
         .map_err(|refused| refused.error.to_string())?;
-    let ticks = 8;
+    let ticks = STEPS_OF_A_LOT;
     let first_of = |round: u32| TickIndex(u64::from(round) * u64::from(ticks));
     let mut armed = |lot: &mut TrackLot, round: u32| -> Outcome {
         arm(lot, first_of(round), ticks);
@@ -296,15 +301,16 @@ fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
 
 #[test]
 fn each_step_closes_under_its_own_clock() -> Outcome {
-    // Lots of eight steps: each step the slot of its lot holds is closed under the clock of that
-    // step, the first of the lot as the others, never under the clock of a step before.
+    // Lots of `STEPS_OF_A_LOT` steps: each step the slot of its lot holds is closed under the clock
+    // of that step, the first of the lot as the others, never under the clock of a step before.
     let systems = core_systems([&LOOK]);
     let mut closed = |lot: &mut TrackLot, round: u32| -> Outcome {
         let anchor = lot.plan.anchor;
         let slot = lot.slot.as_ref().ok_or("the slot of the lot")?;
         let clocks: Vec<SimClock> = slot.step_index().iter().map(|step| step.clock).collect();
-        let first = u64::from(round) * 8;
-        let expected: Vec<SimClock> = (first..first + 8)
+        let steps = u64::from(STEPS_OF_A_LOT);
+        let first = u64::from(round) * steps;
+        let expected: Vec<SimClock> = (first..first + steps)
             .map(|tick| SimClock::of_tick(anchor, TickIndex(tick)))
             .collect();
         assert_eq!(clocks, expected, "round {round}");
@@ -359,15 +365,13 @@ fn families_with(solve_passes: Option<FamilyPasses>) -> Outcome<Families> {
             solve_passes,
         ),
     ] {
-        families.declare(SystemFamily {
-            name: NameKey::new(name)?,
+        declare_test_family(
+            &mut families,
+            ModuleName("frame_test"),
+            name_key(name),
             cadence,
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("frame_test"),
-                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
             passes,
-        })?;
+        )?;
     }
     Ok(families)
 }
@@ -400,9 +404,7 @@ impl Versions {
 
     /// The copies of the world of `track`.
     fn born(&mut self, world: &mut World, track: TrackId) -> Outcome {
-        let copies = self
-            .registry
-            .track_born(track, Some(NameKey::new("crowd")?), None);
+        let copies = settings::born(&mut self.registry, track, "crowd");
         world.install_settings(copies)?;
         Ok(())
     }
@@ -417,7 +419,7 @@ impl Versions {
         };
         self.write(
             track,
-            "frame.family.quota_weight",
+            FrameFamilySettings::QUOTA_WEIGHT_NAME,
             SettingValue::Float(weight),
         )
     }
@@ -442,7 +444,7 @@ impl Versions {
 #[test]
 fn families_and_versions_applied_allocate_nothing() -> Outcome {
     let systems = core_systems([&CROWD, &SOLVE]);
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let mut world = world(1_000)?;
     let versions = core::cell::RefCell::new(Versions::new()?);
     versions.borrow_mut().born(&mut world, track)?;
@@ -510,7 +512,7 @@ fn unlimited_boundary(
 }
 
 /// The budget and the bounds of the tally, the budget spent as soon as a boundary begins: a
-/// call after the first waits for the next boundary, and every read waits in the table, whatever
+/// call after the first waits for the next boundary, and node 2 begins one read a step, whatever
 /// the hour.
 fn spent_boundary(
     world: &World,
@@ -528,15 +530,15 @@ const ACTION_LEAD: u64 = 1;
 /// steps ahead of the first step of the lot it is dated for.
 type TallyCall = (&'static str, &'static str, Option<u64>);
 
-/// Plays lots of the systems of the tally that send, in a world of the tally with player 0,
-/// their boundary read by `read`, counted as `counted_lots` does: the table opened before the
-/// first lot; `calls` made before each lot, their envelopes made at the gate, off the count; the
-/// answers taken back after it, `answered` of them. No hook of the boundary: a game action
-/// played calls none. The lot comes back.
+/// Plays lots of the systems of the tally that send, in a world of the tally with player 0, their
+/// boundary read by `read`, counted as `counted_lots` does: the table opened before the first lot;
+/// `calls` made before each lot, their envelopes made at the gate, off the count; the answers taken
+/// back after it, as many as `answered` accepts, given their count and the round. No hook of the
+/// boundary: a game action played calls none. The lot comes back.
 fn tally_lots(
     read: fn(&World, Rate) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits),
     calls: &[TallyCall],
-    answered: &dyn Fn(u32) -> bool,
+    answered: &dyn Fn(u32, u32) -> bool,
 ) -> Outcome<Box<dyn RunInput>> {
     let registry = Arc::new(tally::tally_commands());
     let reader = crate::step::BoundarySettingsReader {
@@ -579,7 +581,7 @@ fn tally_lots(
         while registry.take_outbound().is_some() {
             count += 1;
         }
-        assert!(answered(count), "{count} answered, round {round}");
+        assert!(answered(count, round), "{count} answered, round {round}");
         Ok(())
     };
     counted_lots(world, template, &systems, &mut before, &mut after)
@@ -593,23 +595,41 @@ fn boundary_steps_allocate_nothing() -> Outcome {
         ("tally.total.get", "{}", None),
         ("tally.action.run", r#"{"digit": 7}"#, Some(ACTION_LEAD)),
     ];
-    let mut input = tally_lots(unlimited_boundary, &calls, &|count| count == 3)?;
+    let mut input = tally_lots(unlimited_boundary, &calls, &|count, _| count == 3)?;
     let lot = lot_in(&mut *input)?;
     // Each step played the two digits the system sent at the step before.
     assert!(lot.world.resource::<tally::Tally>()?.digits > 0);
     Ok(())
 }
 
+/// Fixed (test): more reads a lot than the steps of a lot of `counted_lots`, each step
+/// beginning one read past its deadline: some are left in the table.
+const READS_PAST_A_LOT: usize = STEPS_OF_A_LOT as usize + 1;
+
 #[test]
 fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
-    // Two calls of a surface and a read: the budget spent, the second call waits for the next
-    // boundary, and the read is left in the table.
-    let calls: [TallyCall; 3] = [
+    // Two calls of a surface and more reads than the steps of a lot: the budget spent, the
+    // second call waits for the next boundary, node 2 begins one read a step past its deadline,
+    // and the others are left in the table.
+    let mut calls: Vec<TallyCall> = vec![
         ("tally.digit.add", r#"{"digit": 3}"#, None),
         ("tally.digit.add", r#"{"digit": 4}"#, None),
-        ("tally.total.get", "{}", None),
     ];
-    let mut input = tally_lots(spent_boundary, &calls, &|count| count == 2)?;
+    let applied = u32::try_from(calls.len())?;
+    calls.extend([("tally.total.get", "{}", None); READS_PAST_A_LOT]);
+    // Each call applied answers, one a step; each step whose node 2 finds a read in the table
+    // begins one, answered at once. In the first lot the reads, queued behind the calls, reach
+    // the table only once the calls are applied, one step each; from the second on, the reads
+    // left by the lot before wait there from its first step.
+    let answered = |count: u32, round: u32| {
+        let reads_begun = if round == 0 {
+            STEPS_OF_A_LOT - applied
+        } else {
+            STEPS_OF_A_LOT
+        };
+        count == applied + reads_begun
+    };
+    let mut input = tally_lots(spent_boundary, &calls, &answered)?;
     let lot = lot_in(&mut *input)?;
     let left = lot
         .world
@@ -677,10 +697,13 @@ fn written_set_holds_only_system_ranks() -> Outcome {
     let first_pass = place("frame_test.push", 0).ok_or("the first pass")?;
     let second_pass = place("frame_test.push", 1).ok_or("the second pass")?;
     let written = graph.closing_set();
-    // The systems placed, but the second pass, whose writes are those of the first: neither
-    // node 1, nor node 10, nor the points of application.
+    // The systems placed — the propagation of the placement, which every world brings, among
+    // them —, but the second pass, whose writes are those of the first: neither node 1, nor
+    // node 10, nor the points of application.
     let look = place("frame_test.look", 0).ok_or("the reader")?;
-    assert_eq!(written.len(), 2);
+    let propagation = place(t3dd_ecs::spatial::PROPAGATE.name, 0).ok_or("the propagation")?;
+    assert_eq!(written.len(), 3);
+    assert!(written.contains(propagation));
     assert!(written.contains(look));
     assert!(written.contains(first_pass));
     assert!(!written.contains(second_pass));
@@ -726,7 +749,7 @@ fn written_set_holds_only_system_ranks() -> Outcome {
 #[test]
 fn full_returns_fail_the_boundary() -> Outcome {
     let (scheduler, mut me, port, keep) = scheduler()?;
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let mut versions = Versions::new()?;
     let (bound, mut lot) = reader_lot(&scheduler, &mut versions)?;
     let slot = scheduler.reserve_graph_slot()?;
@@ -767,7 +790,7 @@ fn reader_lot(
     versions: &mut Versions,
 ) -> Outcome<(t3dd_tasks::BoundGraph, TrackLot)> {
     let mut world = world(1)?;
-    versions.born(&mut world, TrackId::from_raw(0))?;
+    versions.born(&mut world, TrackId::MAIN)?;
     let systems = core_systems([&LOOK]);
     let bound = StepTemplate::ordinary()
         .assemble(&StepTarget::of(&world), &systems)?
@@ -787,7 +810,7 @@ fn arm_one(lot: &mut TrackLot, round: u32) -> Outcome {
 fn first_version_of_a_track_allocates_nothing() -> Outcome {
     let mut test = scheduler()?;
     let mut versions = Versions::new()?;
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let (bound, lot) = reader_lot(&test.0, &mut versions)?;
     // Two lots warm the scheduler; the third, counted, meets the first version the track
     // receives, in its mailbox, which node 1 moves to the dated queue and applies.
@@ -820,7 +843,7 @@ fn first_version_of_a_track_allocates_nothing() -> Outcome {
 fn full_dated_queue_leaves_the_rest_in_the_mailbox() -> Outcome {
     let mut test = scheduler()?;
     let mut versions = Versions::new()?;
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let (bound, mut lot) = reader_lot(&test.0, &mut versions)?;
     // The dated queue full of versions for a later step, and one more version, due now, in
     // the mailbox.
@@ -860,7 +883,7 @@ fn family_registry() -> Outcome<SettingsRegistry> {
     builder.declare_keys(
         "frame_families",
         &[DeclaredKey::with_default(
-            NameKey::new("frame_test_crowd")?,
+            name_key("frame_test_crowd"),
             t3dd_settings::key_default!(FRAME_MODULE, CROWD_BUDGET_PERMILLE),
         )],
     );
@@ -948,7 +971,7 @@ fn crowd_budget(world: &World) -> Option<u32> {
 fn family_budget_follows_its_setting() -> Outcome {
     let families = test_families()?;
     let (mut world, reads) = family_world(&families)?;
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     // No copy: the default the module declared with its family.
     family_step(&mut world, &reads, 0)?;
     assert_eq!(
@@ -989,7 +1012,7 @@ fn family_settings_read_again_only_when_copies_change() -> Outcome {
         read: counted_passes,
     }))?;
     let (mut world, reads) = family_world(&families)?;
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let mut versions = Versions::of(family_registry()?);
     versions.born(&mut world, track)?;
     // The copies placed after the binding: read once, at the first step.
@@ -1020,7 +1043,7 @@ fn family_settings_read_again_only_when_copies_change() -> Outcome {
 
 #[test]
 fn a_change_at_the_same_version_is_seen() -> Outcome {
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     // The families: copies placed at home and a version applied at the boundary of the next
     // step, both at the version the world holds out of a step.
     let families = test_families()?;
@@ -1064,6 +1087,51 @@ fn a_change_at_the_same_version_is_seen() -> Outcome {
     assert_eq!(
         lot.boundary.budget().map(|budget| budget.budget_permille),
         Some(77)
+    );
+    Ok(())
+}
+
+/// A boundary its world refuses to open — the deadline of its reads not declared — leaves no
+/// table open at the registry: a call to its track is refused at the gate, never left in a queue
+/// no boundary reads (`docs/design/frame.md` amendment 46).
+#[test]
+fn a_boundary_its_world_refuses_leaves_no_table_open() -> Outcome {
+    static WITHOUT_DEADLINE: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+        module: FRAME_MODULE.0,
+        resources: &[
+            <SimClock as t3dd_ecs::Resource>::DECL,
+            <crate::family::FamilySteps as t3dd_ecs::Resource>::DECL,
+            <BoundaryCommands as t3dd_ecs::Resource>::DECL,
+        ],
+        events: &[],
+    };
+    let mut types = TypeRegistry::new();
+    types.declare(&TEST_TYPES);
+    types.declare_resources(&WITHOUT_DEADLINE);
+    let types = types.freeze()?;
+    let mut lot = step_lot(World::new(&types, &facts::test_rules())?);
+    let registry = Arc::new(tally::tally_commands());
+    lot.world.insert_resource(BoundaryCommands {
+        registry: Arc::clone(&registry),
+        reader: tally::TALLY_READER,
+    })?;
+    let track = lot.track();
+    assert!(
+        lot.boundary
+            .open(track, &mut lot.world, Rate::whole(120))
+            .is_err()
+    );
+    let ticket = registry.call(
+        &mut CallSource::interface(9),
+        CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(track),
+    );
+    let CallTicket::Ready(refused) = ticket else {
+        panic!("refused at the gate: no table open");
+    };
+    assert_eq!(
+        refused.error.as_ref().map(t3dd_command::CommandError::code),
+        Some(t3dd_command::codes::NOT_FOUND),
+        "{refused:?}"
     );
     Ok(())
 }

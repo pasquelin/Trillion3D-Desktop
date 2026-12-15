@@ -35,8 +35,7 @@ use t3dd_reflect::Reflect;
 use crate::changed_rows::changed;
 use t3dd_ecs::test_support::type_key;
 
-/// The result of a test that may fail on an error of the world.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A lamp: a switch on at the birth of a row, marked row by row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
@@ -153,10 +152,7 @@ fn world() -> Result<World, EcsError> {
 
 /// The versions of the step of base `base`.
 fn steps(base: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + u64::from(NODES)),
-    }
+    t3dd_ecs::test_support::step_versions(base, u64::from(NODES))
 }
 
 /// The version of the node of rank `rank` of the step of base `base`.
@@ -262,7 +258,7 @@ fn by_runs<T: Component, F: RowFilter>(
 /// A world, and its entities, whose lamps were flipped by a walk that writes them, as a system
 /// does (`set_toggle`), and by the world (`set_enabled_now`), written, and born, in the first
 /// step (`FIRST_STEP`); whose flags were switched on before it and in it, and born in it.
-fn stepped_world() -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
+fn stepped_world() -> Outcome<(World, Vec<EntityHandle>)> {
     let mut world = world()?;
     let (lamp, flag) = (type_key::<Lamp>(&world)?, type_key::<Flag>(&world)?);
     let mut entities = populate(&mut world, 0..ENTITIES)?;

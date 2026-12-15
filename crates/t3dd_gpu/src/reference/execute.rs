@@ -14,8 +14,14 @@
 //! creation nor the release of an object allocates.
 //!
 //! **The batches.** Per native queue, `gpu.pools.max_per_queue` cases for the background
-//! batches and `gpu.images_in_flight_capacity` × `gpu.pools.max_per_queue` for the batches of
-//! the images, each a buffer of words that keeps its capacity from one use to the next.
+//! batches and, for the batches of the images, `gpu.images_in_flight_capacity` × the bound of
+//! the cases of image (`DeviceOptions::image_case_bound`), `gpu.images_in_flight_capacity` per
+//! part, each a buffer of words that keeps its capacity from one use to the next. The cases
+//! of the images are bound to the rank of their block in the image (the part): each part has
+//! `gpu.images_in_flight_capacity` cases of its own, so that a case only ever holds the block of
+//! its part, whose size the image after repeats; within a part, as among the background cases,
+//! the case given back last is taken first, so that an image takes the cases the images before
+//! it warmed. Once warm, the words of a case never grow again.
 //! `encode` copies the commands of its block there, each handle resolved to the rank and the
 //! generation of its native object, and skips what it cannot execute; `submit` executes them
 //! in order, reads the generation of each object again, and skips and counts a command whose
@@ -48,14 +54,18 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use t3dd_base::NanoDuration;
-use t3dd_collections::BoundedQueue;
+use t3dd_collections::{BoundedQueue, RankStock};
+use t3dd_math::half::to_half;
 
 use crate::backend::objects::{
     CreateRequest, NativeQueue, NativeSlot, NativeWait, NotYet, Released,
 };
 use crate::backend::submit::{
-    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId,
-    SkipReason, SlotRead, SubmitBackend, WaitOutcome,
+    ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COPY_ACROSS_FORMATS, EncodeReport,
+    HeadCuts, KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, READ_OF_ANOTHER_FORMAT,
+    ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
+    WaitOutcome, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
+    check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -72,8 +82,8 @@ use crate::retire::widen;
 #[cfg(test)]
 use crate::tape::cut::PassKinds;
 use crate::tape::format::{
-    CHANNELS, CommandWords, CopyKind, EXTENT_AXES, FILL_ALIGN, HandleKind, HandleWord, LoadAction,
-    Opcode, PLACE_FIELDS, ReadKind, WordSink, header, places_overlap, read_header,
+    CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
+    PLACE_FIELDS, ReadKind, WordSink, header, places_overlap, ranges_overlap, read_header,
 };
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
@@ -89,19 +99,17 @@ const UNORM8_MAX: f32 = 255.0;
 const INDIRECT_ALIGN: u64 = size_of::<u32>() as u64;
 /// Fixed (format): the bytes of the widest texel, four channels of 32 bits.
 const MAX_TEXEL_BYTES: usize = CHANNELS * size_of::<f32>();
-/// Fixed (structure): the kinds of batch, image and background, each its own free cases on
-/// every native queue.
-const BATCH_KINDS: usize = 2;
 
-/// The sort of a native object, as its shape says it.
+/// The sort of a native object, as its shape says it, by its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u32)]
 enum Sort {
     /// Nothing noted: not a buffer nor a texture, or released.
     None,
     Buffer,
     Texture,
 }
+
+t3dd_base::define_choice_table!(pub(crate) Sort { None, Buffer, Texture } read);
 
 /// The shape of the native object of one rank, in atomic words.
 #[derive(Debug, Default)]
@@ -248,6 +256,121 @@ struct BatchCase {
     /// The present of a surface the batch carries: run at its submission, its image held when
     /// it is thrown away.
     present: Option<CasePresent>,
+    /// Its stack of free cases, as an index in the stacks of the device (`CaseLayout::stack`):
+    /// fixed at the opening, read under its lock with no arithmetic.
+    stack: usize,
+}
+
+/// The free cases of one stack of a native queue, `first..first + count`: its background cases,
+/// or the cases of one part of its images. The case given back last is taken first, so that the
+/// cases an image takes are those the images before it warmed (their lock made, their words at
+/// their capacity), never the next of a round of every case. Neither a take nor a give back
+/// allocates.
+#[derive(Debug)]
+struct FreeCases {
+    /// The first case of the stack.
+    first: u32,
+    /// Its cases.
+    count: u32,
+    /// The ranks of its cases, from `first`.
+    ranks: RankStock,
+}
+
+impl FreeCases {
+    /// The cases `first..first + count`, all free.
+    fn new(first: u32, count: u32) -> Result<Self, GpuError> {
+        let ranks = RankStock::new(count).map_err(|refused| GpuError::ProcessorMemoryRefused {
+            what: "the free batch cases of the reference backend",
+            bytes: refused.bytes,
+        })?;
+        Ok(Self {
+            first,
+            count,
+            ranks,
+        })
+    }
+
+    /// A free case: the one given back last, else one never taken; `None` when all are held.
+    fn take(&self) -> Option<u32> {
+        self.ranks.take().map(|rank| self.first + rank)
+    }
+
+    /// The rank of `case` among these cases, `None` when it is not one of them.
+    fn rank_of(&self, case: u32) -> Option<u32> {
+        case.checked_sub(self.first)
+            .filter(|rank| *rank < self.count)
+    }
+
+    /// Gives `case`, one of these cases that was held, back.
+    fn give_back(&self, case: u32) {
+        if let Some(rank) = self.rank_of(case) {
+            self.ranks.give_back(rank);
+        }
+    }
+}
+
+/// How the batch cases of each native queue are laid out: its background cases, then, part after
+/// part, the cases of the images, `per_part` for each of `parts` parts.
+#[derive(Clone, Copy, Debug)]
+struct CaseLayout {
+    /// The background cases of a queue, `gpu.pools.max_per_queue`.
+    background: u32,
+    /// The parts of an image that have cases: the bound of the cases of image
+    /// (`DeviceOptions::image_case_bound`), past which no plan cuts an image.
+    parts: u32,
+    /// The cases of a part, `gpu.images_in_flight_capacity`: one per image in flight.
+    per_part: u32,
+}
+
+impl CaseLayout {
+    /// The cases of a queue.
+    fn per_queue(self) -> u32 {
+        self.background
+            .saturating_add(self.parts.saturating_mul(self.per_part))
+    }
+
+    /// The stacks of free cases of a queue: its background one, then one per part.
+    fn stacks_per_queue(self) -> usize {
+        widen(self.parts).saturating_add(1)
+    }
+
+    /// The stack of free cases of `kind` and `part` on `queue`, as an index in the stacks of the
+    /// device; `None` for a part past those that have cases.
+    fn stack(self, queue: NativeQueue, kind: BatchKind, part: u32) -> Option<usize> {
+        let within = match kind {
+            BatchKind::Background => 0,
+            BatchKind::Image if part < self.parts => widen(part).saturating_add(1),
+            BatchKind::Image => return None,
+        };
+        Some(
+            widen(queue.0)
+                .saturating_mul(self.stacks_per_queue())
+                .saturating_add(within),
+        )
+    }
+
+    /// Whether the stack `stack` holds cases of `kind` on `queue`: a comparison, no division.
+    fn holds(self, stack: usize, queue: NativeQueue, kind: BatchKind) -> bool {
+        let per_queue = self.stacks_per_queue();
+        let background = widen(queue.0).saturating_mul(per_queue);
+        match kind {
+            BatchKind::Background => stack == background,
+            BatchKind::Image => stack > background && stack - background < per_queue,
+        }
+    }
+
+    /// The first case and the count of each stack of `queues` queues, in the order of the stacks
+    /// and of the cases.
+    fn stacks(self, queues: u32) -> impl Iterator<Item = (u32, u32)> {
+        let per_queue = self.per_queue();
+        (0..queues).flat_map(move |queue| {
+            let base = queue * per_queue;
+            let images = base + self.background;
+            core::iter::once((base, self.background)).chain(
+                (0..self.parts).map(move |part| (images + part * self.per_part, self.per_part)),
+            )
+        })
+    }
 }
 
 /// Fixed (structure): the main queue of the reference, the first native queue it opens.
@@ -565,7 +688,7 @@ fn read_rows(words: &mut CommandWords<'_>) -> Option<Rows> {
 
 /// Reads a copy of texels and its extent.
 fn read_texel_copy(words: &mut CommandWords<'_>) -> Option<(TexelCopy, [u32; EXTENT_AXES])> {
-    let copy = match CopyKind::of(words.word())? {
+    let copy = match CopyKind::from_word(words.word())? {
         CopyKind::BufferToTexture => {
             let rows = read_rows(words);
             TexelCopy::BufferToTexture(rows?, read_place(words)?)
@@ -599,7 +722,7 @@ fn clear_texel(format: TextureFormat, colour: [f32; CHANNELS]) -> ([u8; MAX_TEXE
         TextureFormat::Bgra8Unorm => put(&[b, g, r, a].map(unorm)),
         TextureFormat::Rgba16Float => {
             for channel in colour {
-                put(&half_bits(channel).to_le_bytes());
+                put(&to_half(channel).to_le_bytes());
             }
         }
         TextureFormat::Rgba32Float => {
@@ -610,63 +733,6 @@ fn clear_texel(format: TextureFormat, colour: [f32; CHANNELS]) -> ([u8; MAX_TEXE
         TextureFormat::R32Float | TextureFormat::Depth32Float => put(&r.to_le_bytes()),
     }
     (texel, at)
-}
-
-/// Fixed (format): the bits of the mantissa of a float of 32 bits.
-const F32_MANTISSA_BITS: u32 = f32::MANTISSA_DIGITS - 1;
-/// Fixed (format): the bias of the exponent of a float of 32 bits.
-const F32_EXPONENT_BIAS: i32 = f32::MAX_EXP - 1;
-/// Fixed (format): the bits of the exponent of a float of 32 bits, all set.
-const F32_EXPONENT_MASK: u32 = 0xff;
-/// Fixed (format): the bits of the mantissa of a float of 16 bits.
-const F16_MANTISSA_BITS: u32 = 10;
-/// Fixed (format): the bias of the exponent of a float of 16 bits.
-const F16_EXPONENT_BIAS: i32 = 15;
-/// Fixed (format): the exponent of an infinity or a NaN of 16 bits, all its bits set.
-const F16_EXPONENT_FULL: u16 = 0x1f;
-
-/// `value` shifted right by `shift` bits (1 to 31), rounded to the nearest, to even at a tie.
-fn shifted_to_nearest(value: u32, shift: u32) -> u32 {
-    let kept = value >> shift;
-    let rest = value & ((1 << shift) - 1);
-    let tie = 1 << (shift - 1);
-    if rest > tie || (rest == tie && kept & 1 != 0) {
-        kept + 1
-    } else {
-        kept
-    }
-}
-
-/// The bits of `value` as a float of 16 bits, rounded to the nearest, to even at a tie, as a
-/// card converts; past its range, the infinity of its sign.
-fn half_bits(value: f32) -> u16 {
-    let bits = value.to_bits();
-    // The sign moves from the top bit of 32 to the top bit of 16.
-    let sign = (bits >> (u32::BITS - u16::BITS)) as u16 & (1 << (u16::BITS - 1));
-    let exponent = ((bits >> F32_MANTISSA_BITS) & F32_EXPONENT_MASK) as i32 - F32_EXPONENT_BIAS
-        + F16_EXPONENT_BIAS;
-    let mantissa = bits & ((1 << F32_MANTISSA_BITS) - 1);
-    let full = F16_EXPONENT_FULL << F16_MANTISSA_BITS;
-    if value.is_nan() {
-        // The quiet NaN: the top bit of the mantissa set.
-        return sign | full | 1 << (F16_MANTISSA_BITS - 1);
-    }
-    if exponent >= i32::from(F16_EXPONENT_FULL) {
-        return sign | full;
-    }
-    // The bits of the mantissa a float of 16 bits drops.
-    let dropped = F32_MANTISSA_BITS - F16_MANTISSA_BITS;
-    if exponent <= 0 {
-        // Too small for a normal number: a subnormal, its implicit bit shifted in, or zero; a
-        // carry gives the smallest normal number.
-        let shift = (dropped as i32 + 1 - exponent).min(u32::BITS as i32 - 1) as u32;
-        let shifted = shifted_to_nearest(mantissa | 1 << F32_MANTISSA_BITS, shift);
-        return sign | shifted as u16;
-    }
-    // The exponent and the mantissa rounded together: a carry moves the exponent, and past
-    // the largest number gives the infinity (the exponent below its full value here).
-    let rounded = shifted_to_nearest((exponent as u32) << F32_MANTISSA_BITS | mantissa, dropped);
-    sign | rounded as u16
 }
 
 /// The part of a device of the reference backend that executes: its shapes, the contents of
@@ -696,12 +762,11 @@ pub(super) struct ReferenceExecution {
     /// The background reservoir of the main queue, shared with the surfaces that bring their
     /// reserves.
     book: Arc<Mutex<ReserveBook>>,
-    /// Per native queue and kind of batch, its free cases.
-    free: Box<[BoundedQueue<u32>]>,
-    /// The cases of a queue: its background cases, then those of the images.
-    per_queue: u32,
-    /// The background cases of a queue, `gpu.pools.max_per_queue`.
-    background_cases: u32,
+    /// Per native queue, its free background cases, then the free cases of each part of its
+    /// images.
+    free: Box<[FreeCases]>,
+    /// How the cases of each queue are laid out.
+    layout: CaseLayout,
     held_queues: Box<[AtomicBool]>,
     held_tokens: Box<[AtomicBool]>,
     /// For the tests: per native queue, whether `submit` refuses its next submission.
@@ -794,48 +859,41 @@ static NEXT_EXECUTION: AtomicU32 = AtomicU32::new(1);
 
 impl ReferenceExecution {
     /// The execution of a device of `queues` native queues, of `ranks` native objects (the
-    /// capacity of its table of native objects, rank for rank), of `max_per_queue` cases per
-    /// kind of batch and per each of `images_in_flight` images in flight, of a background
+    /// capacity of its table of native objects, rank for rank), of `max_per_queue` background
+    /// cases per queue and, per queue, of `images_in_flight` cases for each of the
+    /// `image_parts` parts of an image (the bound of the cases of image), of a background
     /// reservoir of `background_reserves` on its main queue, and of `kept_tapes` cases of kept
     /// forms: every shape, content and case reserved now, off the frame, no content allocated.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when the allocator refuses the ranks of the free cases.
     pub(super) fn new(
         queues: u32,
         ranks: u32,
         images_in_flight: u32,
         max_per_queue: NonZeroU32,
+        image_parts: NonZeroU32,
         background_reserves: NonZeroU32,
         kept_tapes: u32,
-    ) -> Self {
+    ) -> Result<Self, GpuError> {
         let queues = queues.max(1);
-        let background_cases = max_per_queue.get();
-        let image_cases = background_cases.saturating_mul(images_in_flight.max(1));
-        let per_queue = background_cases.saturating_add(image_cases);
-        let cases = per_queue.saturating_mul(queues);
-        let free = (0..queues)
-            .flat_map(|queue| {
-                let base = queue * per_queue;
-                [
-                    (base, background_cases),
-                    (base + background_cases, image_cases),
-                ]
-            })
-            .map(|(first, count)| {
-                let free =
-                    BoundedQueue::new(NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN));
-                for case in first..first + count {
-                    // The queue holds `count` cases: none is refused.
-                    let _ = free.push(case);
-                }
-                free
-            })
-            .collect();
+        let layout = CaseLayout {
+            background: max_per_queue.get(),
+            parts: image_parts.get(),
+            per_part: images_in_flight.max(1),
+        };
+        let free = layout
+            .stacks(queues)
+            .map(|(first, count)| FreeCases::new(first, count))
+            .collect::<Result<_, _>>()?;
         let kept_free =
             BoundedQueue::new(NonZeroUsize::new(widen(kept_tapes)).unwrap_or(NonZeroUsize::MIN));
         for case in 0..kept_tapes {
             // The queue holds `kept_tapes` cases: none is refused.
             let _ = kept_free.push(case);
         }
-        Self {
+        Ok(Self {
             waiter: BoundedQueue::new(NonZeroUsize::MIN),
             cut: AtomicBool::new(false),
             woken: AtomicBool::new(false),
@@ -843,14 +901,19 @@ impl ReferenceExecution {
             objects_device: AtomicU32::new(0),
             shapes: (0..ranks).map(|_| ShapeCell::default()).collect(),
             contents: (0..ranks).map(|_| ContentCell::default()).collect(),
-            cases: (0..cases)
-                .map(|_| {
-                    Mutex::new(BatchCase {
-                        generation: NonZeroU32::MIN,
-                        filled: false,
-                        words: CaseWords::default(),
-                        readback: CHAIN_END,
-                        present: None,
+            cases: layout
+                .stacks(queues)
+                .enumerate()
+                .flat_map(|(stack, (_, count))| {
+                    (0..count).map(move |_| {
+                        Mutex::new(BatchCase {
+                            generation: NonZeroU32::MIN,
+                            filled: false,
+                            words: CaseWords::default(),
+                            readback: CHAIN_END,
+                            present: None,
+                            stack,
+                        })
                     })
                 })
                 .collect(),
@@ -861,8 +924,7 @@ impl ReferenceExecution {
                 owed: 0,
             })),
             free,
-            per_queue,
-            background_cases,
+            layout,
             held_queues: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             held_tokens: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
@@ -900,7 +962,7 @@ impl ReferenceExecution {
             skipped_at_submit: AtomicU64::new(0),
             indirect_draws: AtomicU64::new(0),
             last_waits: (0..queues).map(|_| LastWaits::default()).collect(),
-        }
+        })
     }
 
     /// Notes the shape of `slot`, which `request` made: a buffer or a texture.
@@ -927,19 +989,14 @@ impl ReferenceExecution {
                 ] {
                     word.store(value, Ordering::Relaxed);
                 }
-                let format = TextureFormat::ALL
-                    .iter()
-                    .position(|format| *format == desc.format)
-                    .unwrap_or(0);
-                cell.format
-                    .store(u32::try_from(format).unwrap_or(0), Ordering::Relaxed);
+                cell.format.store(desc.format.word(), Ordering::Relaxed);
                 (Sort::Texture, desc.packed_bytes(), desc.usage.bits())
             }
             CreateRequest::Heap(_) | CreateRequest::View { .. } | CreateRequest::Sampler { .. } => {
                 (Sort::None, 0, 0)
             }
         };
-        cell.sort.store(sort as u32, Ordering::Relaxed);
+        cell.sort.store(sort.rank() as u32, Ordering::Relaxed);
         cell.bytes.store(bytes, Ordering::Relaxed);
         cell.usage.store(usage, Ordering::Relaxed);
         cell.retiring.store(0, Ordering::Relaxed);
@@ -1163,42 +1220,29 @@ impl ReferenceExecution {
         )
     }
 
-    /// The free cases of `kind` on `queue`.
-    fn free_of(&self, queue: NativeQueue, kind: BatchKind) -> Option<&BoundedQueue<u32>> {
-        let of_kind = match kind {
-            BatchKind::Background => 0,
-            BatchKind::Image => 1,
-        };
-        self.free.get(widen(queue.0) * BATCH_KINDS + of_kind)
+    /// The free cases of `kind` on `queue`, for the part `part` of an image.
+    fn free_of(&self, queue: NativeQueue, kind: BatchKind, part: u32) -> Option<&FreeCases> {
+        self.free.get(self.layout.stack(queue, kind, part)?)
     }
 
-    /// Whether `case` is one of the cases of `kind` on `queue`.
-    fn case_is_of(&self, case: u32, queue: NativeQueue, kind: BatchKind) -> bool {
-        let base = queue.0.saturating_mul(self.per_queue);
-        let (first, count) = match kind {
-            BatchKind::Background => (base, self.background_cases),
-            BatchKind::Image => (
-                base + self.background_cases,
-                self.per_queue - self.background_cases,
-            ),
-        };
-        (first..first.saturating_add(count)).contains(&case)
-    }
-
-    /// The case `out` names, taken for it when it is empty, checked when it is filled.
-    fn open_case(&self, out: &mut NativeBatch) -> Result<u32, GpuError> {
+    /// The case `out` names, taken for it when it is empty, from the cases of the part `part`
+    /// for a batch of an image; checked when it is filled.
+    fn open_case(&self, out: &mut NativeBatch, part: u32) -> Result<u32, GpuError> {
         let (queue, kind) = (out.queue(), out.kind());
         let Some((case, generation, device)) = out.take() else {
-            let free = self.free_of(queue, kind).ok_or(GpuError::OutOfBounds {
-                what: "a native queue",
-            })?;
-            // The cases of its own kind: those of the images count every image in flight.
-            let case = free.pop().ok_or(GpuError::TableFull {
+            let free = self
+                .free_of(queue, kind, part)
+                .ok_or(GpuError::OutOfBounds {
+                    what: "a native queue, or a part of an image",
+                })?;
+            // The cases of its own kind: those of a part of the images count every image in
+            // flight.
+            let case = free.take().ok_or(GpuError::TableFull {
                 table: "batch cases of a native queue",
-                capacity: t3dd_base::noise::saturated_u32(free.capacity()),
+                capacity: free.count,
                 setting: match kind {
-                    BatchKind::Background => "gpu.pools.max_per_queue",
-                    BatchKind::Image => "gpu.pools.max_per_queue, gpu.images_in_flight_capacity",
+                    BatchKind::Background => crate::GpuPoolSettings::MAX_PER_QUEUE_NAME,
+                    BatchKind::Image => crate::GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
                 },
             })?;
             let mut held = self.case(case).ok_or(GpuError::OutOfBounds {
@@ -1228,31 +1272,39 @@ impl ReferenceExecution {
         if device != self.device {
             return Err(GpuError::WrongDevice { object: "batch" });
         }
-        if !self.case_is_of(case, queue, kind) {
-            return Err(GpuError::UsageMismatch {
+        // A case past the last is of no queue.
+        let held = self
+            .case(case)
+            .filter(|held| self.layout.holds(held.stack, queue, kind))
+            .ok_or(GpuError::UsageMismatch {
                 what: "a batch of another queue or kind",
-            });
-        }
-        let held = self.case(case).ok_or(GpuError::OutOfBounds {
-            what: "a batch case",
-        })?;
+            })?;
         if !held.filled || held.generation != generation {
             return Err(GpuError::StaleHandle { object: "batch" });
         }
         Ok(())
     }
 
-    /// Gives the case `case` back: emptied, its words kept reserved, its generation moved on.
-    fn give_back(&self, case: u32, queue: NativeQueue, kind: BatchKind) {
-        if let Some(mut held) = self.case(case) {
-            held.words.clear();
-            held.readback = CHAIN_END;
-            held.filled = false;
-            held.generation = held.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
+    /// Gives the case `case` back, as the batch of `generation` held it: emptied, its words kept
+    /// reserved, its generation moved on, and put back on its stack, only when a batch of that
+    /// generation holds it still. A case given back twice is never twice on its stack, and a
+    /// batch of a generation past, given back after the case was taken again, leaves it to its
+    /// new holder.
+    fn give_back(&self, case: u32, generation: NonZeroU32) {
+        let Some(mut held) = self.case(case) else {
+            return;
+        };
+        if !held.filled || held.generation != generation {
+            return;
         }
-        if let Some(free) = self.free_of(queue, kind) {
-            // The queue holds every case of its kind: none is refused.
-            let _ = free.push(case);
+        held.words.clear();
+        held.readback = CHAIN_END;
+        held.filled = false;
+        held.generation = held.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
+        let stack = held.stack;
+        drop(held);
+        if let Some(free) = self.free.get(stack) {
+            free.give_back(case);
         }
     }
 
@@ -1268,7 +1320,7 @@ impl ReferenceExecution {
             present.hold();
         }
         let head = self.chain_of(case);
-        self.give_back(case, queue, kind);
+        self.give_back(case, generation);
         Ok(head)
     }
 
@@ -1322,11 +1374,7 @@ fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape>
     if generation == 0 || cell.generation.load(Ordering::Acquire) != generation {
         return None;
     }
-    let sort = match cell.sort.load(Ordering::Relaxed) {
-        1 => Sort::Buffer,
-        2 => Sort::Texture,
-        _ => Sort::None,
-    };
+    let sort = Sort::from_rank(widen(cell.sort.load(Ordering::Relaxed))).unwrap_or(Sort::None);
     let format = cell.format.load(Ordering::Relaxed);
     let shape = Shape {
         sort,
@@ -1337,20 +1385,12 @@ fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape>
         mips: cell.mips.load(Ordering::Relaxed),
         layers: cell.layers.load(Ordering::Relaxed),
         samples: cell.samples.load(Ordering::Relaxed),
-        format: TextureFormat::ALL.get(widen(format)).copied()?,
+        format: TextureFormat::from_word(format)?,
     };
     // Acquire: a creation that cleared the generation before rewriting these words is seen
     // by the reading below.
     fence(Ordering::Acquire);
     (cell.generation.load(Ordering::Relaxed) == generation).then_some(shape)
-}
-
-/// Why a command is skipped at its encoding, and its refusal.
-type Skip = (SkipReason, GpuError);
-
-/// A command at fault.
-const fn faulty(error: GpuError) -> Skip {
-    (SkipReason::Faulty, error)
 }
 
 /// The way of a copy between the rows of a buffer and a texture, whose offset step it names.
@@ -1362,43 +1402,14 @@ enum TexelWay {
     FromTexture,
 }
 
-/// An offset of rows off the step of a copy from a texture to a buffer.
-const OFF_THE_STEP_FROM_TEXTURE: GpuError = GpuError::OutOfBounds {
-    what: "an offset of rows off the step of a copy from a texture",
-};
-
-/// An offset of rows off the step of a copy from a buffer to a texture.
-const OFF_THE_STEP_TO_TEXTURE: GpuError = GpuError::OutOfBounds {
-    what: "an offset of rows off the step of a copy to a texture",
-};
-
-/// A step of rows off the step of the rows of a copy between a buffer and a texture.
-const OFF_THE_PITCH: GpuError = GpuError::OutOfBounds {
-    what: "a step of rows off the pitch of a copy",
-};
-
-/// A range outside its resource.
-const OUTSIDE: GpuError = GpuError::OutOfBounds {
-    what: "a range or a place outside its resource",
-};
-
-/// The refusal of a copy within one resource whose source and destination share a byte.
-const OVERLAPPING: GpuError = GpuError::OutOfBounds {
-    what: "a copy within one resource whose source and destination overlap",
-};
-
 /// A copy whose source, when it names one, has not `COPY_SOURCE`, or whose target, when it
 /// names one, has not `COPY_DESTINATION`: skipped, at fault.
-fn copy_usages(source: Option<&Shape>, target: Option<&Shape>) -> Result<(), Skip> {
-    if source.is_some_and(|shape| !shape.copies_from()) {
-        return Err(faulty(GpuError::UsageMismatch {
-            what: "a copy from a resource without copy_source",
-        }));
+fn copy_usages(source: Option<&Shape>, target: Option<&Shape>) -> Result<(), SkippedCommand> {
+    if let Some(shape) = source {
+        check_copy_source(shape.copies_from())?;
     }
-    if target.is_some_and(|shape| !shape.copies_into()) {
-        return Err(faulty(GpuError::UsageMismatch {
-            what: "a copy into a resource without copy_destination",
-        }));
+    if let Some(shape) = target {
+        check_copy_destination(shape.copies_into())?;
     }
     Ok(())
 }
@@ -1592,14 +1603,14 @@ impl ReferenceDevice {
     /// nor discarded: a reading for the tests.
     pub fn image_cases_taken(&self, queue: NativeQueue) -> usize {
         let execution = &self.execution;
-        let cases = widen(
-            execution
-                .per_queue
-                .saturating_sub(execution.background_cases),
-        );
+        let parts = widen(execution.layout.parts);
         execution
-            .free_of(queue, BatchKind::Image)
-            .map_or(0, |free| cases.saturating_sub(free.len()))
+            .layout
+            .stack(queue, BatchKind::Image, 0)
+            .and_then(|first| execution.free.get(first..first.saturating_add(parts)))
+            .map_or(0, |stacks| {
+                stacks.iter().map(|free| widen(free.ranks.held())).sum()
+            })
     }
 
     /// The draws the indirect batches executed since the opening, each batch its count read in
@@ -1642,7 +1653,7 @@ impl ReferenceDevice {
         &self,
         handles: &HandleTable<'_>,
         word: HandleWord,
-    ) -> Result<(HandleWord, Shape), Skip> {
+    ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let slot = match handles.resolve(word) {
             Resolved::Live(slot) => slot,
             Resolved::Stale => {
@@ -1661,7 +1672,7 @@ impl ReferenceDevice {
         let shape = self
             .execution
             .shape(slot.rank(), slot.generation())
-            .ok_or(faulty(GpuError::InvalidDescription {
+            .ok_or(faulty_command(GpuError::InvalidDescription {
                 reason: "a resource whose shape its creation did not give",
             }))?;
         let native = HandleWord {
@@ -1677,14 +1688,12 @@ impl ReferenceDevice {
         &self,
         handles: &HandleTable<'_>,
         (word, offset, bytes): (HandleWord, u64, u64),
-    ) -> Result<(HandleWord, Shape), Skip> {
+    ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native(handles, word)?;
-        let inside = offset
-            .checked_add(bytes)
-            .is_some_and(|end| end <= shape.bytes);
-        if shape.sort != Sort::Buffer || !inside {
-            return Err(faulty(OUTSIDE));
+        if shape.sort != Sort::Buffer {
+            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
         }
+        check_inside(offset, bytes, shape.bytes)?;
         Ok((native, shape))
     }
 
@@ -1701,35 +1710,25 @@ impl ReferenceDevice {
         extent: [u32; EXTENT_AXES],
         texel: u64,
         way: TexelWay,
-    ) -> Result<(HandleWord, Shape), Skip> {
+    ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
-        let row = u64::from(extent[0]) * texel;
-        let needed = u64::from(extent[1].saturating_sub(1)) * u64::from(rows.row_bytes) + row;
-        // The start and the step of the rows multiples of the texel, as a realization asks.
-        let texel = texel.max(1);
-        let off_the_texel =
-            !u64::from(rows.row_bytes).is_multiple_of(texel) || !rows.offset.is_multiple_of(texel);
-        if u64::from(rows.row_bytes) < row || off_the_texel || rows.bytes < needed {
-            return Err(faulty(OUTSIDE));
-        }
+        check_rows_hold(
+            (rows.offset, rows.bytes, u64::from(rows.row_bytes)),
+            (extent, texel),
+        )?;
         let limits = self.capabilities().profile().limits;
-        let (offset_step, off_the_step) = match way {
-            TexelWay::ToTexture => (
-                limits.buffer_to_texture_align_bytes,
-                OFF_THE_STEP_TO_TEXTURE,
-            ),
-            TexelWay::FromTexture => (
-                limits.texture_to_buffer_align_bytes,
-                OFF_THE_STEP_FROM_TEXTURE,
-            ),
+        let offset_step = match way {
+            TexelWay::ToTexture => limits.buffer_to_texture_align_bytes,
+            TexelWay::FromTexture => limits.texture_to_buffer_align_bytes,
         };
-        if !rows.offset.is_multiple_of(widen_limit(offset_step)) {
-            return Err(faulty(off_the_step));
-        }
-        let pitch = widen_limit(limits.copy_row_pitch_align_bytes);
-        if !u64::from(rows.row_bytes).is_multiple_of(pitch) {
-            return Err(faulty(OFF_THE_PITCH));
-        }
+        check_rows_steps(
+            (rows.offset, u64::from(rows.row_bytes)),
+            (
+                widen_limit(offset_step),
+                widen_limit(limits.copy_row_pitch_align_bytes),
+            ),
+            matches!(way, TexelWay::ToTexture),
+        )?;
         Ok((native, shape))
     }
 
@@ -1739,10 +1738,10 @@ impl ReferenceDevice {
         handles: &HandleTable<'_>,
         place: Place,
         extent: [u32; EXTENT_AXES],
-    ) -> Result<(HandleWord, Shape), Skip> {
+    ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native(handles, place.texture)?;
         if !shape.holds(place.place, extent) {
-            return Err(faulty(OUTSIDE));
+            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
         }
         Ok((native, shape))
     }
@@ -1757,23 +1756,21 @@ impl ReferenceDevice {
         mut words: CommandWords<'_>,
         out: &mut CaseWords,
         head: &mut u64,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let length = t3dd_base::noise::saturated_u32(words.len());
         match opcode {
             // The reference executes in order, alone: a cut, pushed data or a phase change
             // nothing.
             Opcode::Cuts | Opcode::PushData | Opcode::NextPhase => Ok(()),
             Opcode::CopyBuffer => {
-                let from = words.range().ok_or(faulty(OUTSIDE))?;
-                let to = words.handle().ok_or(faulty(OUTSIDE))?;
+                let from = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+                let to = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let to_offset = words.wide();
                 let (source, from_shape) = self.native_range(handles, from)?;
                 let (target, to_shape) = self.native_range(handles, (to, to_offset, from.2))?;
                 copy_usages(Some(&from_shape), Some(&to_shape))?;
                 // Both ranges are inside the buffer: their ends do not overflow.
-                if source == target && from.1 < to_offset + from.2 && to_offset < from.1 + from.2 {
-                    return Err(faulty(OVERLAPPING));
-                }
+                check_apart(source == target && ranges_overlap(from.1, to_offset, from.2))?;
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
                 sink.handle(source);
@@ -1784,19 +1781,10 @@ impl ReferenceDevice {
                 Ok(())
             }
             Opcode::FillBuffer => {
-                let range = words.range().ok_or(faulty(OUTSIDE))?;
+                let range = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let value = words.word();
                 let (target, shape) = self.native_range(handles, range)?;
-                if !range.1.is_multiple_of(FILL_ALIGN) || !range.2.is_multiple_of(FILL_ALIGN) {
-                    return Err(faulty(GpuError::OutOfBounds {
-                        what: "a fill not aligned on its word",
-                    }));
-                }
-                if !shape.copies_into() {
-                    return Err(faulty(GpuError::UsageMismatch {
-                        what: "a fill into a buffer without copy_destination",
-                    }));
-                }
+                check_fill(range.1, range.2, shape.copies_into())?;
                 #[cfg(test)]
                 if self.execution.fills_by_bytes.load(Ordering::SeqCst)
                     && value.rotate_left(u8::BITS) != value
@@ -1818,7 +1806,8 @@ impl ReferenceDevice {
                 Ok(())
             }
             Opcode::CopyTexture => {
-                let (copy, extent) = read_texel_copy(&mut words).ok_or(faulty(OUTSIDE))?;
+                let (copy, extent) =
+                    read_texel_copy(&mut words).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 // Every handle resolved and checked before a word is written.
                 let rows = |sink: &mut Recorded<'_>, native: HandleWord, rows: Rows| {
                     sink.span(native, rows.offset, rows.bytes);
@@ -1837,7 +1826,7 @@ impl ReferenceDevice {
                         )?;
                         copy_usages(Some(&rows_shape), Some(&shape))?;
                         sink.word(header(opcode, length));
-                        sink.word(CopyKind::BufferToTexture as u32);
+                        sink.word(CopyKind::BufferToTexture.word());
                         rows(&mut sink, source, from);
                         sink.place(target, to.place);
                     }
@@ -1852,7 +1841,7 @@ impl ReferenceDevice {
                         )?;
                         copy_usages(Some(&shape), Some(&rows_shape))?;
                         sink.word(header(opcode, length));
-                        sink.word(CopyKind::TextureToBuffer as u32);
+                        sink.word(CopyKind::TextureToBuffer.word());
                         sink.place(source, from.place);
                         rows(&mut sink, target, to);
                     }
@@ -1860,16 +1849,14 @@ impl ReferenceDevice {
                         let (source, from_shape) = self.native_place(handles, from, extent)?;
                         let (target, to_shape) = self.native_place(handles, to, extent)?;
                         if from_shape.format != to_shape.format {
-                            return Err(faulty(GpuError::InvalidDescription {
-                                reason: "a copy between textures of one format",
-                            }));
+                            return Err(faulty_command(COPY_ACROSS_FORMATS));
                         }
                         copy_usages(Some(&from_shape), Some(&to_shape))?;
-                        if source == target && places_overlap(from.place, to.place, extent) {
-                            return Err(faulty(OVERLAPPING));
-                        }
+                        check_apart(
+                            source == target && places_overlap(from.place, to.place, extent),
+                        )?;
                         sink.word(header(opcode, length));
-                        sink.word(CopyKind::TextureToTexture as u32);
+                        sink.word(CopyKind::TextureToTexture.word());
                         sink.place(source, from.place);
                         sink.place(target, to.place);
                     }
@@ -1881,21 +1868,21 @@ impl ReferenceDevice {
             }
             Opcode::BeginRender => self.encode_pass(handles, words, length, out),
             Opcode::DrawIndirect | Opcode::DrawMeshIndirect => {
-                let args = words.range().ok_or(faulty(OUTSIDE))?;
-                let count = words.range().ok_or(faulty(OUTSIDE))?;
+                let args = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+                let count = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let max_count = words.word();
                 let stride = words.word();
                 let (args_native, args_shape) = self.native_range(handles, args)?;
                 let (count_native, count_shape) = self.native_range(handles, count)?;
                 if !args_shape.read_indirect() {
-                    return Err(faulty(GpuError::UsageMismatch {
-                        what: "indirect arguments in a buffer without indirect",
-                    }));
+                    return Err(misused_command(
+                        "indirect arguments in a buffer without indirect",
+                    ));
                 }
                 if !count_shape.read_indirect() {
-                    return Err(faulty(GpuError::UsageMismatch {
-                        what: "an indirect count in a buffer without indirect",
-                    }));
+                    return Err(misused_command(
+                        "an indirect count in a buffer without indirect",
+                    ));
                 }
                 let needed = u64::from(max_count) * u64::from(stride);
                 let aligned = stride != 0
@@ -1903,12 +1890,12 @@ impl ReferenceDevice {
                     && args.1.is_multiple_of(INDIRECT_ALIGN)
                     && count.1.is_multiple_of(INDIRECT_ALIGN);
                 if !aligned {
-                    return Err(faulty(GpuError::OutOfBounds {
+                    return Err(faulty_command(GpuError::OutOfBounds {
                         what: "an indirect batch not aligned on its word",
                     }));
                 }
                 if args.2 < needed || count.2 < INDIRECT_ALIGN {
-                    return Err(faulty(OUTSIDE));
+                    return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
@@ -1953,9 +1940,7 @@ impl ReferenceDevice {
         let mut skipping = false;
         for (opcode, words) in tape.read() {
             let encoded = if skipping {
-                Err(faulty(GpuError::UsageMismatch {
-                    what: "a command of a render pass refused",
-                }))
+                Err(faulty_command(PASS_COMMAND_REFUSED))
             } else {
                 self.encode_command(handles, opcode, words, out, head)
             };
@@ -1971,10 +1956,7 @@ impl ReferenceDevice {
                             .mark_unwritten(&self.objects, ring, named.word());
                     }
                     skipping |= opcode == Opcode::BeginRender;
-                    if let Some(count) = report.skipped.get_mut(reason as usize) {
-                        *count += 1;
-                    }
-                    report.first_skip.get_or_insert(error);
+                    report.count_skip((reason, error));
                 }
             }
         }
@@ -1988,7 +1970,7 @@ impl ReferenceDevice {
         mut words: CommandWords<'_>,
         length: u32,
         out: &mut CaseWords,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let counts = words.word();
         let flags = words.word();
         let attachments = attachment_count(counts);
@@ -1999,37 +1981,34 @@ impl ReferenceDevice {
         sink.word(flags);
         for _ in 0..attachments {
             let attachment = words.attachment();
-            let resolved = attachment
-                .ok_or(faulty(OUTSIDE))
-                .and_then(|(place, load, stored)| {
-                    let (native, shape) = self.native(handles, place.0)?;
-                    if shape.sort == Sort::Texture
-                        && shape.usage & TextureUsage::RENDER_TARGET.bits() == 0
-                    {
-                        return Err(faulty(GpuError::UsageMismatch {
-                            what: "an attachment without render_target",
-                        }));
-                    }
-                    let transient = shape.usage & TextureUsage::TRANSIENT.bits() != 0;
-                    if transient && (load == LoadAction::Load || stored) {
-                        return Err(faulty(GpuError::UsageMismatch {
-                            what: "a transient attachment loaded or stored",
-                        }));
-                    }
-                    if shape.sort == Sort::Texture && shape.samples > 1 {
-                        return Err((
-                            SkipReason::PathBlocked,
-                            GpuError::PathBlocked {
-                                capability: Opcode::BeginRender.as_str(),
-                                reason: SINGLE_SAMPLE,
-                            },
-                        ));
-                    }
-                    if !shape.holds(place.1, [1, 1]) {
-                        return Err(faulty(OUTSIDE));
-                    }
-                    Ok((native, place.1, load, stored))
-                });
+            let resolved =
+                attachment
+                    .ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)
+                    .and_then(|(place, load, stored)| {
+                        let (native, shape) = self.native(handles, place.0)?;
+                        if shape.sort == Sort::Texture
+                            && shape.usage & TextureUsage::RENDER_TARGET.bits() == 0
+                        {
+                            return Err(faulty_command(ATTACHMENT_WITHOUT_TARGET_USE));
+                        }
+                        let transient = shape.usage & TextureUsage::TRANSIENT.bits() != 0;
+                        if transient && (load == LoadAction::Load || stored) {
+                            return Err(misused_command("a transient attachment loaded or stored"));
+                        }
+                        if shape.sort == Sort::Texture && shape.samples > 1 {
+                            return Err((
+                                SkipReason::PathBlocked,
+                                GpuError::PathBlocked {
+                                    capability: Opcode::BeginRender.as_str(),
+                                    reason: SINGLE_SAMPLE,
+                                },
+                            ));
+                        }
+                        if !shape.holds(place.1, [1, 1]) {
+                            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
+                        }
+                        Ok((native, place.1, load, stored))
+                    });
             let (native, place, load, stored) = match resolved {
                 Ok(resolved) => resolved,
                 Err(skip) => {
@@ -2052,13 +2031,13 @@ impl ReferenceDevice {
         length: u32,
         out: &mut CaseWords,
         head: &mut u64,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let ring = ReadRingId::new(words.word(), words.word());
         let slot = words.word();
-        let kind = ReadKind::of(words.word()).ok_or(faulty(OUTSIDE))?;
+        let kind = ReadKind::from_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let (source, bytes) = match kind {
             ReadKind::Buffer => {
-                let range = words.range().ok_or(faulty(OUTSIDE))?;
+                let range = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let (native, shape) = self.native_range(handles, range)?;
                 // Its target, a case made for this use alone, is not checked.
                 copy_usages(Some(&shape), None)?;
@@ -2068,16 +2047,14 @@ impl ReferenceDevice {
                 )
             }
             ReadKind::Texture => {
-                let place = read_place(&mut words).ok_or(faulty(OUTSIDE))?;
+                let place = read_place(&mut words).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let extent = [words.word(), words.word()];
-                let declared = TextureFormat::ALL.get(widen(words.word())).copied();
+                let declared = TextureFormat::from_word(words.word());
                 let row_bytes = words.wide();
                 let (native, shape) = self.native_place(handles, place, extent)?;
                 copy_usages(Some(&shape), None)?;
                 if declared != Some(shape.format) {
-                    return Err(faulty(GpuError::InvalidDescription {
-                        reason: "a read of another format than its texture's",
-                    }));
+                    return Err(faulty_command(READ_OF_ANOTHER_FORMAT));
                 }
                 let row = u64::from(extent[0]) * shape.texel();
                 // The step a multiple of the texel and of the step of the rows of its profile,
@@ -2093,10 +2070,10 @@ impl ReferenceDevice {
                     || !row_bytes.is_multiple_of(shape.texel().max(1))
                     || !row_bytes.is_multiple_of(pitch)
                 {
-                    return Err(faulty(OUTSIDE));
+                    return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
-                let format = shape.format as u32;
+                let format = shape.format.word();
                 ((native, place.place, 0, extent, format, row_bytes), bytes)
             }
         };
@@ -2105,7 +2082,7 @@ impl ReferenceDevice {
             .begin_write(&self.objects, ring, slot, bytes)
             .map_err(|error| match error {
                 GpuError::StaleHandle { .. } => (SkipReason::StaleHandle, error),
-                _ => faulty(error),
+                _ => faulty_command(error),
             })?;
         *head = ReferenceReadback::chain(&target, ring.rank(), slot, *head);
         let (native, place, offset, extent, format, row_bytes) = source;
@@ -2114,7 +2091,7 @@ impl ReferenceDevice {
         sink.word(ring.rank());
         sink.word(ring.generation());
         sink.word(slot);
-        sink.word(kind as u32);
+        sink.word(kind.word());
         match kind {
             ReadKind::Buffer => sink.span(native, offset, bytes),
             ReadKind::Texture => {
@@ -2137,7 +2114,7 @@ impl ReferenceDevice {
         let _generation = words.word();
         let slot = words.word();
         let ring = self.readback.ring(rank)?;
-        match ReadKind::of(words.word())? {
+        match ReadKind::from_word(words.word())? {
             ReadKind::Buffer => {
                 let (from, offset, bytes) = words.range()?;
                 self.copy_out(from, &ring, slot, |_| core::iter::once((offset, 0, bytes)))
@@ -2470,7 +2447,7 @@ impl SubmitBackend for ReferenceDevice {
         &self,
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
-        _part: u32,
+        part: u32,
         cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
@@ -2479,7 +2456,7 @@ impl SubmitBackend for ReferenceDevice {
         let mut report = EncodeReport::default();
         // A background batch opened on the main queue takes a reserve of its reservoir.
         let reserve = out.is_empty() && takes_reserve(out);
-        let case = match self.execution.open_case(out) {
+        let case = match self.execution.open_case(out, part) {
             Ok(case) => case,
             Err(error) => {
                 report.refused = Some(error);
@@ -2530,7 +2507,7 @@ impl SubmitBackend for ReferenceDevice {
         let case = execution.kept_free.pop().ok_or(GpuError::TableFull {
             table: "kept forms",
             capacity: t3dd_base::noise::saturated_u32(execution.kept.len()),
-            setting: "gpu.kept.max_tapes",
+            setting: crate::GpuKeptSettings::MAX_TAPES_NAME,
         })?;
         let Some(mut held) = execution.kept_case(case) else {
             return Err(GpuError::OutOfBounds {
@@ -2653,16 +2630,15 @@ impl SubmitBackend for ReferenceDevice {
             self.run_kept(entry.slot, value);
         }
         for mut batch in batches.drain() {
-            let kind = batch.kind();
             if !batch.is_empty() && takes_reserve(&batch) {
                 execution.book().submitted(value);
             }
-            let Some((case, ..)) = batch.take() else {
+            let Some((case, generation, _)) = batch.take() else {
                 continue;
             };
             let head = execution.chain_of(case);
             self.readback.end_chain(head, Some((queue, value)));
-            execution.give_back(case, queue, kind);
+            execution.give_back(case, generation);
         }
         let holding = execution
             .held_queues

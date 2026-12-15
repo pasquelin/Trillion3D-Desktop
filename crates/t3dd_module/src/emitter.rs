@@ -17,8 +17,8 @@
 
 use std::sync::Arc;
 
-use t3dd_base::TickIndex;
-use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, MAIN_TRACK, Registry, TopicId};
+use t3dd_base::{TickIndex, TrackId};
+use t3dd_command::{EventPayload, InvocationId, Registry, TopicId};
 
 use crate::host::ModuleBoard;
 
@@ -59,7 +59,7 @@ impl TopicEmitter {
     /// listens to, for two atomic loads in all — the life, then the listeners of the topic.
     /// Otherwise, after those two loads, a fixed record into a queue without a lock. Never
     /// allocates.
-    pub fn emit(&self, payload: [u64; EVENT_PAYLOAD_WORDS]) -> bool {
+    pub fn emit(&self, payload: EventPayload) -> bool {
         let lives = self
             .board
             .entries
@@ -72,12 +72,14 @@ impl TopicEmitter {
 /// Emits `topic` with `payload` as every event of a module is emitted — by its emitter, or by
 /// the host saying its changes: on the main track, at step 0, for no invocation. Whether an
 /// event was recorded. Never allocates.
-pub(crate) fn emit_for_module(
-    registry: &Registry,
-    topic: TopicId,
-    payload: [u64; EVENT_PAYLOAD_WORDS],
-) -> bool {
-    registry.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, payload)
+pub(crate) fn emit_for_module(registry: &Registry, topic: TopicId, payload: EventPayload) -> bool {
+    registry.emit(
+        topic,
+        TrackId::MAIN,
+        TickIndex(0),
+        InvocationId::NONE,
+        payload,
+    )
 }
 
 impl core::fmt::Debug for TopicEmitter {

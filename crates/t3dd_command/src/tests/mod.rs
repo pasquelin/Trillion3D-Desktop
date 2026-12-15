@@ -10,25 +10,32 @@ macro_rules! desc {
 mod boundary;
 mod boundary_hooks;
 mod catalog;
+mod ending;
 mod endpoint_waits;
 mod events;
+#[cfg(feature = "federation")]
+mod federation;
 mod gate;
 mod global_service;
 mod history;
 mod idle;
 mod jobs;
+mod local;
+mod local_source;
 mod lot;
 mod play;
 mod replay_confirmation;
 mod replay_ends;
+mod started_record;
+mod track_waker;
 
 use core::any::{Any, TypeId};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use t3dd_base::{
-    HostKind, HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime, Rounding,
-    TickIndex, TrackId,
+    HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime, Rounding, TickIndex,
+    TrackId,
 };
 use t3dd_reflect::{Reflect, Reflected, value_as, value_as_mut};
 
@@ -52,9 +59,10 @@ use crate::jobs::{BackgroundRunner, JobPoll, JobTask};
 use crate::play::{PlayLimits, PlayerTable, TimeBase, TimeBaseName};
 use crate::registry::{HostFacts, Registry, RegistryBuilder};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
-use crate::test_support::{HeldJobs, ResourceList};
+use crate::test_support::{HeldJobs, KeptAnswers, ResourceList};
 
-pub(crate) type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::TestFolder;
 
 /// A world of test: a value, the resources the boundary reads.
 pub(crate) struct TestWorld {
@@ -572,27 +580,27 @@ pub(crate) static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("demo"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("gi"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("debug"),
         extra_domains: &["inspect", "trace", "replay"],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("probe"),
         extra_domains: &["trace"],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("world"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
 ];
 
@@ -605,7 +613,6 @@ pub(crate) const STEPS_NONZERO: core::num::NonZeroU32 =
         Some(rate) => rate,
         None => panic!("a rate of steps is at least one a second"),
     };
-pub(crate) const MAIN: TrackId = TrackId::from_raw(0);
 
 pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
     HostFacts {
@@ -624,7 +631,7 @@ pub(crate) fn registry_on_storage(
     storage: Box<dyn crate::persist::StorageBackend>,
     values: &CommandSettingsValues,
     sets: &[&'static CommandSet],
-) -> Result<Registry, Box<dyn std::error::Error>> {
+) -> Outcome<Registry> {
     let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
     builder.with_storage(storage);
     builder.add_set(&crate::commands::CORE_SET)?;
@@ -682,10 +689,7 @@ pub(crate) struct Track {
 }
 
 impl Track {
-    pub(crate) fn open(
-        registry: &Registry,
-        id: TrackId,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn open(registry: &Registry, id: TrackId) -> Outcome<Self> {
         let limits = PlayLimits::with_rules(STEPS_NONZERO);
         let commands = registry.open_track(id, &limits)?;
         Ok(Self {
@@ -736,9 +740,23 @@ impl Track {
         opens_step: bool,
     ) -> BoundaryReport {
         let report = self.node1(registry, hook, opens_step);
-        let reads = crate::boundary::boundary_read_count(&self.world);
-        crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, Nanos(u64::MAX));
+        self.node2(registry, Nanos(u64::MAX));
         report
+    }
+
+    /// One step whose node 2 plays every read up to the deadline of its boundary, as a host
+    /// does: past it when node 1 spent the budget.
+    pub(crate) fn step_within_budget(&mut self, registry: &Registry) -> BoundaryReport {
+        let report = self.node1(registry, None, true);
+        self.node2(registry, report.reads_deadline);
+        self.tick += 1;
+        report
+    }
+
+    /// Node 2 of the step: every read of the table, up to `deadline`.
+    fn node2(&self, registry: &Registry, deadline: Nanos) {
+        let reads = crate::boundary::boundary_read_count(&self.world);
+        crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, deadline);
     }
 
     /// One step whose node 2 plays no read: they stay with it, holding their places.
@@ -776,17 +794,25 @@ impl Track {
     }
 }
 
+/// What a test reads when no envelope came out for a call.
+pub(crate) const NO_ANSWER: &str = "no envelope for the call";
+
+/// The first answer to `call`, or the one message every test reads when none came out.
+pub(crate) fn answer_to(
+    answers: &mut KeptAnswers,
+    registry: &Registry,
+    call: crate::ids::InvocationId,
+) -> Result<Box<Envelope>, &'static str> {
+    answers.take(registry, call).ok_or(NO_ANSWER)
+}
+
 /// Every envelope waiting for its caller.
 #[expect(
     clippy::vec_box,
     reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
 )]
 pub(crate) fn drain(registry: &Registry) -> Vec<Box<Envelope>> {
-    let mut out = Vec::new();
-    while let Some(envelope) = registry.take_outbound() {
-        out.push(envelope);
-    }
-    out
+    KeptAnswers::default().take_all(registry)
 }
 
 /// Calls `name` and runs boundaries until its envelope comes back.
@@ -795,16 +821,14 @@ pub(crate) fn call_on_track(
     track: &mut Track,
     source: &mut CallSource,
     request: crate::gate::CallRequest<'_>,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     match registry.call(source, request) {
         crate::gate::CallTicket::Ready(envelope) => Ok(envelope),
         crate::gate::CallTicket::Queued(invocation) => {
+            let mut answers = KeptAnswers::default();
             for _ in 0..4 {
                 track.step(registry);
-                if let Some(envelope) = drain(registry)
-                    .into_iter()
-                    .find(|envelope| envelope.invocation == invocation)
-                {
+                if let Some(envelope) = answers.take(registry, invocation) {
                     return Ok(envelope);
                 }
             }
@@ -826,6 +850,16 @@ pub(crate) struct TestAudioClock(pub(crate) TimeBaseName);
 pub(crate) const AUDIO_RATE: Rate = Rate::whole(48_000);
 pub(crate) const STEP_RATE: Rate = Rate::new_const(30_000, 1001);
 
+/// The span of `step` on a clock of `steps` steps a second, counted at `rate`, rounded to the
+/// nearest: what a time base of the tests says of a step.
+pub(crate) fn step_span(step: TickIndex, steps: Rate, rate: Rate) -> (RationalTime, RationalTime) {
+    let at = |index: u64| {
+        RationalTime::new(i64::try_from(index).unwrap_or(i64::MAX), steps)
+            .rescale(rate, Rounding::Nearest)
+    };
+    (at(step.0), at(step.0 + 1))
+}
+
 impl TimeBase for TestAudioClock {
     fn name(&self) -> TimeBaseName {
         self.0
@@ -837,11 +871,7 @@ impl TimeBase for TestAudioClock {
         AUDIO_RATE
     }
     fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)> {
-        let at = |index: u64| {
-            RationalTime::new(i64::try_from(index).unwrap_or(i64::MAX), STEP_RATE)
-                .rescale(AUDIO_RATE, Rounding::Nearest)
-        };
-        Some((at(step.0), at(step.0 + 1)))
+        Some(step_span(step, STEP_RATE, AUDIO_RATE))
     }
 }
 
@@ -862,19 +892,16 @@ impl TimeBase for TestTimecodes {
         Rate::whole(25)
     }
     fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)> {
-        let at = |index: u64| {
-            RationalTime::new(
-                i64::try_from(index).unwrap_or(i64::MAX),
-                Rate::whole(STEPS_PER_SECOND),
-            )
-            .rescale(Rate::whole(25), Rounding::Nearest)
-        };
-        Some((at(step.0), at(step.0 + 1)))
+        Some(step_span(
+            step,
+            Rate::whole(STEPS_PER_SECOND),
+            Rate::whole(25),
+        ))
     }
 }
 
 /// The name of a time base of test.
-pub(crate) fn base_name(text: &str) -> Result<TimeBaseName, Box<dyn std::error::Error>> {
+pub(crate) fn base_name(text: &str) -> Outcome<TimeBaseName> {
     Ok(TimeBaseName(t3dd_base::NameKey::new(text)?))
 }
 
@@ -895,6 +922,15 @@ pub(crate) mod gate_extra {
         commands: &[&GI_RUN],
         topics: &[],
     };
+}
+
+/// The token of the request of a call that waits for a person.
+fn token_of(registry: &Registry, envelope: &Envelope) -> Outcome<u64> {
+    let json = crate::test_support::envelope_json(registry, envelope);
+    let token = json["error"]["details"]["token"]
+        .as_str()
+        .ok_or("no token")?;
+    Ok(u64::from_str_radix(token, 16)?)
 }
 
 /// The interface of the editor.
@@ -923,7 +959,7 @@ pub(crate) fn moved(
     registry: &Registry,
     source: &mut CallSource,
     dx: i32,
-) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::InvocationId> {
     match registry.call(
         source,
         crate::gate::CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),
@@ -937,7 +973,7 @@ pub(crate) fn moved(
 pub(crate) fn filler() -> Box<Envelope> {
     Box::new(Envelope::new(
         crate::ids::InvocationId::NONE,
-        MAIN,
+        TrackId::MAIN,
         crate::ids::CallOrigin::Local,
         crate::ids::Author::FIRST_PERSON,
     ))
@@ -951,7 +987,7 @@ pub(crate) fn numbered(source: u32, seq: u32) -> Box<Envelope> {
             source: crate::ids::SourceId::live(source),
             seq,
         },
-        MAIN,
+        TrackId::MAIN,
         crate::ids::CallOrigin::Local,
         crate::ids::Author::FIRST_PERSON,
     ))
@@ -988,7 +1024,10 @@ pub(crate) fn gi_set(
 
 /// The plan of `gi.set`: what the value is now, read on what the lot lends, and what it
 /// would become.
-fn gi_set_plan(raw: &dyn Reflect, ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
+pub(crate) fn gi_set_plan(
+    raw: &dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> Result<Plan, CommandError> {
     let value = value_as::<ValueArgs>(raw)
         .ok_or_else(crate::gate::internal)?
         .value;
@@ -1017,11 +1056,25 @@ pub(crate) static GI_SET: CommandDecl = CommandDecl::new(
 /// The player 0.
 pub(crate) const PLAYER_0: PlayerId = PlayerId::FIRST_LOCAL;
 
-/// A folder of the tests, erased when the test ends, failed or not.
-pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
+/// A waker of the conductor that counts its wakes.
+pub(crate) struct CountingWaker(pub(crate) std::sync::Arc<core::sync::atomic::AtomicUsize>);
 
-impl Drop for TestFolder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+impl crate::registry::ServiceWaker for CountingWaker {
+    fn wake(&self) {
+        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
     }
+}
+
+/// Installs a counting waker of the conductor on `registry`, the first it is given (a second
+/// would never be woken: the test fails): the count of its wakes. The one counting waker of the
+/// tests of the crate.
+pub(crate) fn count_service_wakes(
+    registry: &Registry,
+) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    assert!(
+        registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes)))),
+        "the registry had a waker of the service already"
+    );
+    wakes
 }

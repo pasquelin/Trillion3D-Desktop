@@ -266,7 +266,9 @@ mod tests {
     use crate::crate_graph::read::tests::{LOCK, layers};
     use crate::crate_graph::read::{LOCK_FILE, Layers, parse_lock};
     use crate::error::Result;
-    use crate::workspace::{DependencyKind, Member, PathDependency};
+    use crate::workspace::{
+        DEFAULT_BUILD_FOLDER, DependencyKind, MANIFEST, Member, PathDependency,
+    };
 
     const ROOT: &str = "/w";
 
@@ -274,10 +276,7 @@ mod tests {
         let kind = DependencyKind::Normal;
         Member {
             name: name.to_owned(),
-            manifest: Path::new(ROOT)
-                .join(directory)
-                .join(name)
-                .join("Cargo.toml"),
+            manifest: Path::new(ROOT).join(directory).join(name).join(MANIFEST),
             declared_layer: layer.map(DeclaredLayer::Number),
             targets: Vec::new(),
             path_dependencies: uses
@@ -294,7 +293,7 @@ mod tests {
         let names = members.iter().map(|member| member.name.clone()).collect();
         Workspace::new(
             PathBuf::from(ROOT),
-            Path::new(ROOT).join("target"),
+            Path::new(ROOT).join(DEFAULT_BUILD_FOLDER),
             members,
             names,
         )

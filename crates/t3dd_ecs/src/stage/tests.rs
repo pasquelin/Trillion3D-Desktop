@@ -8,7 +8,7 @@ use t3dd_base::TickIndex;
 use t3dd_reflect::Reflect;
 use t3dd_tasks::{NodeKind, NodeRank};
 
-use crate::change::step::{next_test_time, one_version, test_time};
+use crate::change::step::{next_test_time, test_time};
 use crate::change::{LogReaderId, NodeSet, VersionRange, WorldVersion};
 use crate::deferred::{ApplyNodes, ApplyPoint, AuthorityCheck, apply_nodes};
 use crate::entity::ReflectedValues;
@@ -16,15 +16,15 @@ use crate::entity::world::WorldId;
 use crate::event::EventInbox;
 use crate::query::{Query, QueryRun, QueryState};
 use crate::registry::decl::{Component, ComponentSet};
+use crate::registry::error::EcsError;
 use crate::registry::error::codes;
-use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::small_page_rules;
 use crate::resource::{ResourceRead, ResourceSet};
 use crate::stage::need::{RowsAdded, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
-use crate::test_support::{close_step, system_by_hand};
+use crate::test_support::{close_step, log_held, system_by_hand};
 use crate::{DeferredWriter, StepTime, World};
 
 /// A place.
@@ -289,7 +289,7 @@ pub(super) fn open_in_mode(
     world: &mut World,
     variable_step: bool,
 ) -> Result<(VersionRange, WorldVersion), EcsError> {
-    let step = one_version(world.version().0.saturating_add(1));
+    let step = VersionRange::after(world.version(), 1);
     let time = StepTime {
         variable_step,
         ..test_time(track_tick(world).saturating_add(1))
@@ -699,11 +699,8 @@ fn a_reader_behind_that_fails_before_reading_counts_its_losses() -> Result<(), E
 /// A step of four versions after the boundary: the senders at the ranks 1 and 2, the node
 /// of plan at the rank 3; the nodes `nodes` planned and run at their ranks.
 fn step_of_two(world: &mut World, nodes: &[Box<dyn StageTask>]) -> Result<VersionRange, EcsError> {
-    let start = world.version().0.saturating_add(1);
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start.saturating_add(4)),
-    };
+    let step = VersionRange::after(world.version(), 4);
+    let start = step.start.0;
     world.open_step(step, next_test_time(world))?;
     for (node, rank) in nodes.iter().zip(1_u64..) {
         let blocks = node.plan_at(WorldVersion(start + rank)).blocks;
@@ -770,11 +767,6 @@ fn write_queued_now_in_a_step_leaves_the_writers_left_waiting() -> Result<(), Ec
     Ok(())
 }
 
-/// The bytes the change log of `world` holds.
-fn log_held(world: &World) -> Result<u64, EcsError> {
-    Ok(world.cells.log.shared()?.held())
-}
-
 #[test]
 fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
     let mut world = world(0)?;
@@ -797,7 +789,7 @@ fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
     assert!(matches!(
         world.require_log_window(LogReaderId("unit.widest"), widest.saturating_add(1)),
         Err(EcsError::WindowOutOfRange {
-            setting: "ecs.log.retained_ticks",
+            setting: crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
             ..
         })
     ));

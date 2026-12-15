@@ -4,13 +4,13 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Rate};
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LoadLimit, MAIN_OUTPUT};
 use t3dd_frame::track::TrackState;
 use t3dd_settings::SettingValue;
 use t3dd_tasks::TaskFault;
 
-use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
     image_graph, images_made, locked, main_service, within,
@@ -27,10 +27,10 @@ fn two_output_stages_keep_their_rates() {
         let start = rig.conductor.time();
         let main_images = Arc::new(ImageProbe::default());
         let wall_images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &main_images));
+        let graph = image_graph(&rig.scheduler, &main_images);
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
-        let wall = rig.add_stage(key("wall"), TestStage::new(graph, 24, start));
+        let graph = image_graph(&rig.scheduler, &wall_images);
+        let wall = rig.add_stage(name_key("wall"), TestStage::new(graph, 24, start));
         for (output, name) in [(main, "main"), (wall, "wall")] {
             let copies = locked(&script.settings).output_born(name);
             if let Some(input) = rig.conductor.image_input(output) {
@@ -72,7 +72,7 @@ fn two_output_stages_keep_their_rates() {
         let applied = locked(&wall_images.images)
             .iter()
             .find(|image| image.applied > 0)
-            .map(|image| image.rate_setting.clone());
+            .and_then(|image| image.rate_setting.clone());
         assert_eq!(applied, Some(SettingValue::Unsigned(30)));
         assert!(
             locked(&main_images.images)
@@ -92,7 +92,7 @@ fn output_settings_apply_at_image_start() {
         let track = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let copies = locked(&script.settings).output_born("main");
         if let Some(input) = rig.conductor.image_input(main) {
@@ -126,11 +126,11 @@ fn output_settings_apply_at_image_start() {
             panic!("an image applied the version: {seen:?}");
         };
         assert_eq!(seen[first].applied, 1);
-        assert_eq!(seen[first].rate_setting, SettingValue::Unsigned(77));
+        assert_eq!(seen[first].rate_setting, Some(SettingValue::Unsigned(77)));
         assert!(
             seen[..first]
                 .iter()
-                .all(|image| image.rate_setting != SettingValue::Unsigned(77))
+                .all(|image| image.rate_setting != Some(SettingValue::Unsigned(77)))
         );
         // The master's list of returns was gathered when its image came back (`frame.md`
         // amendment 9, point 32); the buffer goes back to the service with the next lot of
@@ -161,7 +161,7 @@ fn frame_load_reports_gpu_when_given() {
         let _track = rig.add_track("l2.load", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // Without a time of the graphics card, the processor limits.
         rig.settle(start);
@@ -191,7 +191,7 @@ fn resting_stage_draws_to_apply_its_settings() {
         let track = rig.add_track("l2.main", Rate::whole(120), true, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let copies = locked(&script.settings).output_born("main");
         if let Some(input) = rig.conductor.image_input(main) {
@@ -211,7 +211,7 @@ fn resting_stage_draws_to_apply_its_settings() {
         let seen = locked(&images.images).clone();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].applied, 1);
-        assert_eq!(seen[0].rate_setting, SettingValue::Unsigned(50));
+        assert_eq!(seen[0].rate_setting, Some(SettingValue::Unsigned(50)));
     });
 }
 
@@ -228,7 +228,7 @@ fn failed_image_is_counted_and_failed_service_pauses() {
         let track = rig.add_track("l2.failing", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // Each image fails: counted, and the stage goes on.
         images.fail.store(true, Ordering::Release);
@@ -264,14 +264,10 @@ fn stage_refused_by_the_port_adds_nothing() {
         let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
-        let refused = rig.conductor.add_output_stage(
-            &rig.scheduler,
-            key("wall"),
-            Box::new(TestStage::new(graph, 24, start)),
-        );
+        let graph = image_graph(&rig.scheduler, &images);
+        let refused = rig.try_add_stage(name_key("wall"), TestStage::new(graph, 24, start));
         assert!(refused.is_err());
         // Nothing of it is left: no second stage, the same master and period.
         assert_eq!(rig.conductor.stage_count(), 1);

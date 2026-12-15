@@ -9,7 +9,7 @@
 //! | S2, reading | `list`, `describe`, `get` without facts, `coverage.check`, `source.list`, `pending.list`, `selector.list`, `profile.list`, `profile.describe`, `profile.diff`, `platform.list`, `fact.list`, `file.list`, `get_fingerprint`, `user.list` |
 //! | S2, in the pass | `set`, `clear`, `fact.simulate`, `fact.clear` |
 //! | S2, in the pass, class `persist`, answered by the preparation | `user.set`, `user.clear`, `user.create` |
-//! | S2, a job, S2 | the writes of `project.*`, `platform.*`, `profile.*`, `file.migrate`, `file.reload`, `import {path}` |
+//! | S2, a job, S2 | the writes of `project.*`, `all_projects.*`, `platform.*`, `profile.*`, `file.migrate`, `file.reload`, `import {path}` |
 //! | S2, then a job that answers | `user.save`, `export {path}`, `file.merge`, `file.check {path}`, `diff` with a file, `machine.check`, `get {facts}`, `profile.check` |
 //! | S2, a job, then S2 for the profile | `user.remove` |
 //!
@@ -29,6 +29,24 @@ pub static SETTING_COMMANDS: CommandSet = CommandSet {
     commands: commands::SET.commands,
     topics: TOPICS,
 };
+
+/// What a call does with the tables of a profile, for the lines of its dry run
+/// (`docs/design/reglages.md`, amendment 48). A build without the files of the author names
+/// none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileTableUse {
+    /// `setting.profile.create`: a new table, in the file given, or the default file of
+    /// profiles; none for a profile that exists.
+    Create,
+    /// `setting.profile.set`: the table the reader keeps, or, for a profile of the engine, a
+    /// new table in the project, in the file given or the default one; none for a profile
+    /// unknown.
+    Set,
+    /// `setting.profile.clear`: the table the reader keeps.
+    Clear,
+    /// `setting.profile.remove`: every table of every file of the project that writes it.
+    Remove,
+}
 
 /// Answers a work on the files of the author prepared by `make`; a build without them refuses
 /// it before anything is made.
@@ -66,6 +84,7 @@ macro_rules! author_work {
 /// ```
 #[t3dd_command::command_set]
 pub mod commands {
+    use super::ProfileTableUse;
     use t3dd_command::{
         Applied, CommandError, ControlCtx, EditCtx, HandlerResult, JobCtx, JobStep, ObserveCtx,
         PersistCtx, Plan, Prepared,
@@ -80,6 +99,8 @@ pub mod commands {
     use crate::commands::answer::{
         catalog, failure, no_service, read_service, search as published_search,
     };
+    use crate::commands::catalog::schema_answer;
+    use crate::commands::edit::{AuthorTarget, AuthorWrite, author_plan};
     use crate::commands::forms::{
         CheckResult, Cleared, CoverageResult, Description, DiffArgs, DiffResult, ExportArgs,
         ExportResult, FactClearArgs, FactList, FactSimulateArgs, FactsResult, FileList,
@@ -89,12 +110,12 @@ pub mod commands {
         PathArgs, PendingResult, PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformList,
         PlatformSetArgs, ProfileArgs, ProfileClearArgs, ProfileDiffArgs, ProfileList,
         ProfileListArgs, ProfileRow, ProfileWriteArgs, ProjectSetArgs, ProvenanceResult, SaveArgs,
-        SaveTarget, SchemaArgs, SchemaFormat, SchemaGenerateArgs, SchemaResult, SchemaWritten,
-        SearchArgs, SearchResult, SelectorList, SetArgs, UserArgs, UserCreateArgs, UserCreated,
-        UserList, UserSaved, Written,
+        SaveTarget, SchemaArgs, SchemaGenerateArgs, SchemaResult, SchemaWritten, SearchArgs,
+        SearchResult, SelectorList, SetArgs, UserArgs, UserCreateArgs, UserCreated, UserList,
+        UserSaved, Written,
     };
     use crate::commands::service::SettingsService;
-    use crate::commands::session::{GivenValues, MarkedChange};
+    use crate::commands::session::{MarkedChange, many_writes, names_text, one_write};
     use crate::commands::{files, observe, player, session};
     use crate::decl::Source;
 
@@ -155,17 +176,18 @@ pub mod commands {
     }
 
     /// A name and its address.
-    const READ: &[&ErrorCode] = read_codes![];
+    pub const READ_ERRORS: &[&ErrorCode] = read_codes![];
+    /// A list of the settings, which may keep those of the file for all the projects alone.
+    pub const LIST_ERRORS: &[&ErrorCode] =
+        codes_of![codes::ALL_PROJECTS_ABSENT, codes::AUTHOR_FILES_ABSENT];
     /// A name of a profile and of its selector.
     const READ_PROFILE: &[&ErrorCode] = read_codes![codes::PROFILE_UNKNOWN];
     /// A write of a value.
     const WRITE: &[&ErrorCode] = write_codes![];
-    /// A write of the values a file holds, which it reads.
-    const WRITE_FROM_FILE: &[&ErrorCode] = with_file_codes![write_codes;];
     /// A file read.
     const READS_FILE: &[&ErrorCode] = with_file_codes![codes_of; codes::WRONG_TYPE];
     /// A file written.
-    const WRITES_FILE: &[&ErrorCode] = with_file_codes![
+    pub const FILE_WRITE_ERRORS: &[&ErrorCode] = with_file_codes![
         codes_of;
         codes::WRONG_TYPE,
         t3dd_command::codes::WRITE_TORN
@@ -201,7 +223,7 @@ pub mod commands {
     const USER_REMOVE: &[&ErrorCode] =
         codes_of![codes::UNKNOWN_USER, t3dd_command::codes::WRITE_TORN];
     /// A write of a file of the author.
-    const AUTHOR: &[&ErrorCode] = author_codes![];
+    pub const AUTHOR_ERRORS: &[&ErrorCode] = author_codes![];
     /// A write of a platform file and of the order of the platforms.
     const AUTHOR_PLATFORM: &[&ErrorCode] = author_codes![
         codes::PLATFORM_UNKNOWN,
@@ -221,6 +243,36 @@ pub mod commands {
 
     /// A write of a profile.
     const AUTHOR_PROFILE: &[&ErrorCode] = profile_codes![];
+    /// A write of a value or of the choice of a profile in the file for all the projects, which
+    /// a host may not have.
+    const ALL_PROJECTS_SET: &[&ErrorCode] = profile_codes![codes::ALL_PROJECTS_ABSENT];
+    /// A clear of values of the file for all the projects, likewise.
+    const ALL_PROJECTS_CLEAR: &[&ErrorCode] = author_codes![codes::ALL_PROJECTS_ABSENT];
+    /// A save of values of the session to a file of the author, to a platform file or to the
+    /// file for all the projects.
+    const SAVE: &[&ErrorCode] = author_codes![
+        codes::PLATFORM_UNKNOWN,
+        codes::PLATFORM_EXISTS,
+        codes::PLATFORM_NOT_LISTED,
+        codes::FACT_UNKNOWN,
+        codes::ALL_PROJECTS_ABSENT
+    ];
+    /// A work on the files that may name the file for all the projects by its path.
+    const AUTHOR_BY_PATH: &[&ErrorCode] = author_codes![codes::ALL_PROJECTS_ABSENT];
+    /// A file written, which may be the file for all the projects named by its path.
+    const WRITES_FILE_BY_PATH: &[&ErrorCode] = with_file_codes![
+        codes_of;
+        codes::WRONG_TYPE,
+        t3dd_command::codes::WRITE_TORN,
+        codes::ALL_PROJECTS_ABSENT
+    ];
+    /// A file read, which may be the file for all the projects named by its path.
+    const READS_FILE_BY_PATH: &[&ErrorCode] =
+        with_file_codes![codes_of; codes::WRONG_TYPE, codes::ALL_PROJECTS_ABSENT];
+    /// A write of values a file or a source gives, which may be the file or the source for all
+    /// the projects (`setting.diff`, `setting.import`).
+    const WRITE_FROM_FILE_OR_ALL_PROJECTS: &[&ErrorCode] =
+        with_file_codes![write_codes; codes::ALL_PROJECTS_ABSENT];
     /// A write of the values of a profile, which refuses a setting kept out of the profiles.
     const AUTHOR_PROFILE_VALUES: &[&ErrorCode] = profile_codes![codes::PROFILE_ADMIN_SETTING];
 
@@ -276,19 +328,7 @@ pub mod commands {
               example(args = r#"{"format":"index"}"#),
               example(args = r#"{"format":"full","fingerprint_only":true}"#))]
     fn get_schema(args: &SchemaArgs, ctx: &ObserveCtx<'_>) -> Result<SchemaResult, CommandError> {
-        let schema = catalog(ctx.registry())?.schema();
-        let bytes = match args.format {
-            SchemaFormat::Index => &schema.index,
-            SchemaFormat::Full => &schema.full,
-        };
-        Ok(SchemaResult {
-            fingerprint: schema.fingerprint.to_string(),
-            schema: if args.fingerprint_only {
-                String::new()
-            } else {
-                String::from_utf8_lossy(bytes).into_owned()
-            },
-        })
+        Ok(schema_answer(catalog(ctx.registry())?, args))
     }
 
     /// Report the settings whose declaration is incomplete, and the defaults still to measure.
@@ -333,7 +373,7 @@ pub mod commands {
     #[command(name = "setting.schema.generate", effect = persist, phase = background,
               scope = global, priority = background,
               prepared_at_boundary = schema_generate_prepare, example(args = "{}"),
-              errors = WRITES_FILE)]
+              errors = FILE_WRITE_ERRORS)]
     fn schema_generate(
         _args: &SchemaGenerateArgs,
         result: &mut SchemaWritten,
@@ -359,7 +399,10 @@ pub mod commands {
         };
         file_plan(match path {
             Some(path) => format!("writes the schema at {path}"),
-            None => String::from("writes the schema at the path of setting.schema_path"),
+            None => String::from(t3dd_base::joined_text!(
+                "writes the schema at the path of ",
+                crate::commands::FileSettings::SCHEMA_PATH_NAME
+            )),
         })
     }
 
@@ -378,16 +421,24 @@ pub mod commands {
     /// Filtered by prefix, module, group, value changed from the default, or value waiting for
     /// a reload. `next` is the cursor of the next page.
     #[command(name = "setting.list", effect = observe, scope = global,
-              example(args = "{}"), example(args = r#"{"prefix":"setting.","limit":20}"#))]
+              example(args = "{}"), example(args = r#"{"prefix":"setting.","limit":20}"#),
+              errors = LIST_ERRORS)]
     fn list(args: &ListArgs, ctx: &ObserveCtx<'_>) -> Result<ListResult, CommandError> {
-        let by_name = published_search(ctx.registry())?.by_name();
-        read_service(ctx, |service| Ok(observe::list(service, by_name, args)))
+        let order = published_search(ctx.registry())?.name_order();
+        read_service(ctx, |service| {
+            observe::settings_page(
+                service.registry(),
+                order,
+                args,
+                service.file_settings().list_page_size,
+            )
+        })
     }
 
     /// Describe a setting: its declaration, its default and why, its limits on this device.
     #[command(name = "setting.describe", effect = observe, scope = global,
               example(args = r#"{"name":"setting.list_page_size"}"#),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn describe(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Description, CommandError> {
         let (search, catalog) = (published_search(ctx.registry())?, catalog(ctx.registry())?);
         read_service(ctx, |service| {
@@ -426,12 +477,14 @@ pub mod commands {
     /// Give the full provenance of a setting: every source that has a value, the one that wins.
     #[command(name = "setting.source.list", effect = observe, scope = global,
               example(args = r#"{"name":"setting.list_page_size"}"#),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn source_list(
         args: &NameArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ProvenanceResult, CommandError> {
-        read_service(ctx, |service| observe::source_list(service, args))
+        read_service(ctx, |service| {
+            observe::setting_provenance(service.registry(), args)
+        })
     }
 
     /// List the values that wait for their target to reload, and what runs meanwhile.
@@ -460,7 +513,7 @@ pub mod commands {
     /// List the profiles, their files and their parents.
     #[command(name = "setting.profile.list", effect = observe, scope = global,
               example(args = "{}"),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn profile_list(
         args: &ProfileListArgs,
         ctx: &ObserveCtx<'_>,
@@ -547,7 +600,7 @@ pub mod commands {
     /// Two worlds of one fingerprint play the same game (DEC-136).
     #[command(name = "setting.get_fingerprint", effect = observe, scope = global,
               example(args = "{}"),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn get_fingerprint(
         args: &FingerprintArgs,
         ctx: &ObserveCtx<'_>,
@@ -585,7 +638,7 @@ pub mod commands {
                 Ok::<_, CommandError>(outcome)
             })
             .map_err(|_| no_service())??;
-        for code in session::warnings_of(&outcome) {
+        for code in session::warnings_of(&outcome, &result.state) {
             ctx.site().warn(code);
         }
         Ok(match outcome.status {
@@ -634,14 +687,18 @@ pub mod commands {
     #[command(name = "setting.clear", effect = control, scope = global,
               checked_by = session_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
-        *result = ctx
+        let said;
+        (*result, said) = ctx
             .with_module_state::<SettingsService, _>(|service| {
                 session::clear(service, call, args, Source::Session)
             })
             .map_err(|_| no_service())??;
+        for code in said.codes() {
+            ctx.site().warn(code);
+        }
         Ok(if result.removed == 0 {
             Applied::Unchanged
         } else {
@@ -761,7 +818,7 @@ pub mod commands {
     #[command(name = "setting.user.clear", effect = persist, scope = global,
               prepared_at_boundary = user_clear_prepare, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
-              errors = READ)]
+              errors = READ_ERRORS)]
     fn user_clear(_args: &NamesArgs, _ctx: &mut PersistCtx<'_>) -> Result<Cleared, CommandError> {
         Err(answered_at_preparation())
     }
@@ -912,13 +969,14 @@ pub mod commands {
     /// The value written in the project.
     #[plan]
     fn project_set_plan(args: &ProjectSetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let mut plan = file_plan(format!(
-            "settings/project.toml: {} = {}",
-            args.name, args.value
-        ))?;
-        let (targets, change) = one_write(&args.name, &args.value, Source::Project);
-        session::mark_plan(&mut plan, ctx, targets, change);
-        Ok(plan)
+        Ok(author_plan(
+            ctx,
+            AuthorTarget::Project,
+            &AuthorWrite::Set {
+                name: &args.name,
+                value: &args.value,
+            },
+        ))
     }
 
     fn project_set_prepare(
@@ -943,7 +1001,7 @@ pub mod commands {
               prepared_at_boundary = project_clear_prepare,
               applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
-              errors = AUTHOR)]
+              errors = AUTHOR_ERRORS)]
     fn project_clear(
         _args: &NamesArgs,
         result: &mut FileWritten,
@@ -955,17 +1013,11 @@ pub mod commands {
     /// The values removed from the project.
     #[plan]
     fn project_clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let mut plan = file_plan(format!(
-            "settings/project.toml: {} removed",
-            names_text(args)
-        ))?;
-        session::mark_plan(
-            &mut plan,
+        Ok(author_plan(
             ctx,
-            names(args),
-            MarkedChange::Clear(Source::Project),
-        );
-        Ok(plan)
+            AuthorTarget::Project,
+            &AuthorWrite::Clear(args),
+        ))
     }
 
     fn project_clear_prepare(
@@ -984,30 +1036,85 @@ pub mod commands {
         files::written_apply(result, ctx)
     }
 
-    /// The setting a write of `value` to `name` in `source` names, and what it does to it, for a
-    /// plan.
-    fn one_write<'a>(
-        name: &'a str,
-        value: &'a str,
-        source: Source,
-    ) -> (MarkedTargets<'a>, MarkedChange<'a>) {
-        let values = GivenValues::One { name, value };
-        (
-            MarkedTargets::Name(name),
-            MarkedChange::Write { source, values },
-        )
+    /// Set a value, or choose a profile, in the file for all your projects (« Global »).
+    ///
+    /// It holds the person's values for all the projects on this computer; the project wins over
+    /// it, profiles included. The file keeps its form, and is made when absent. Read by a host
+    /// of development alone: any other answers `setting.all_projects_absent`.
+    #[command(name = "setting.all_projects.set", effect = persist, phase = background,
+              scope = global, priority = interactive,
+              prepared_at_boundary = all_projects_set_prepare,
+              applied_at_boundary = written_apply,
+              checked_by = project_set_check,
+              example(args = r#"{"name":"editor.growth","value":"100"}"#),
+              errors = ALL_PROJECTS_SET)]
+    fn all_projects_set(
+        _args: &ProjectSetArgs,
+        result: &mut FileWritten,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        crate::commands::edit::run(result, ctx)
     }
 
-    /// What a clear names, for a plan.
-    fn names_text(args: &NamesArgs) -> String {
-        if args.all {
-            return String::from("every value");
-        }
-        let mut parts = args.names.clone();
-        if let Some(prefix) = &args.prefix {
-            parts.push(format!("{prefix}*"));
-        }
-        parts.join(", ")
+    /// The value written in the file for all the projects, and what masks it.
+    #[plan]
+    fn all_projects_set_plan(
+        args: &ProjectSetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(author_plan(
+            ctx,
+            AuthorTarget::AllProjects,
+            &AuthorWrite::Set {
+                name: &args.name,
+                value: &args.value,
+            },
+        ))
+    }
+
+    fn all_projects_set_prepare(
+        args: &ProjectSetArgs,
+        _result: &mut FileWritten,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        author_work!(ctx, args, crate::commands::project::all_projects_set)
+    }
+
+    /// Remove values from the file for all the projects (shown « Global »): by name, by prefix,
+    /// or all.
+    #[command(name = "setting.all_projects.clear", effect = persist, phase = background,
+              scope = global, priority = interactive,
+              prepared_at_boundary = all_projects_clear_prepare,
+              applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
+              example(args = r#"{"names":["editor.growth"]}"#),
+              errors = ALL_PROJECTS_CLEAR)]
+    fn all_projects_clear(
+        _args: &NamesArgs,
+        result: &mut FileWritten,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        crate::commands::edit::run(result, ctx)
+    }
+
+    /// The values removed from the file for all the projects.
+    #[plan]
+    fn all_projects_clear_plan(
+        args: &NamesArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(author_plan(
+            ctx,
+            AuthorTarget::AllProjects,
+            &AuthorWrite::Clear(args),
+        ))
+    }
+
+    fn all_projects_clear_prepare(
+        args: &NamesArgs,
+        _result: &mut FileWritten,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        author_work!(ctx, args, crate::commands::project::all_projects_clear)
     }
 
     /// Set a value, or a limit of the device, in a platform file, keeping its form.
@@ -1324,24 +1431,60 @@ pub mod commands {
             args,
             ctx,
             format!("creates the profile {} of {}", args.profile, args.selector),
+            ProfileTableUse::Create,
         )
     }
 
     /// The plan of a write of the values of a profile: refused as the call refuses a value
     /// whose setting is kept out of the profiles, read on the service the lot lends at S2 (a
     /// dry run); `summary` otherwise, and at the gate, where no service is lent (the call is
-    /// checked again when it runs).
+    /// checked again when it runs); with the tables `used` names.
     fn profile_plan(
         args: &ProfileWriteArgs,
         ctx: &ObserveCtx<'_>,
         summary: String,
+        used: ProfileTableUse,
     ) -> Result<Plan, CommandError> {
         if let Ok(admitted) = ctx.with_module_state::<SettingsService, _>(|service| {
             values_admitted_in_a_profile(service.registry(), &args.values)
         }) {
             admitted?;
         }
-        file_plan(summary)
+        Ok(with_table_lines(
+            file_plan(summary)?,
+            ctx,
+            (&args.selector, &args.profile),
+            (used, args.file.as_deref()),
+        ))
+    }
+
+    /// `plan`, with the tables of the profile a call goes to, read on the service the batch
+    /// lends at S2 (a dry run); nothing more at the gate, where no service is lent
+    /// (`docs/design/reglages.md`, amendment 48).
+    #[cfg(feature = "author-files")]
+    fn with_table_lines(
+        mut plan: Plan,
+        ctx: &ObserveCtx<'_>,
+        names: (&str, &str),
+        used: (ProfileTableUse, Option<&str>),
+    ) -> Plan {
+        if let Ok(lines) = ctx.with_module_state::<SettingsService, _>(|service| {
+            crate::commands::project::profile_table_lines(service.registry(), names, used)
+        }) {
+            plan.changes.extend(lines);
+        }
+        plan
+    }
+
+    /// `plan` as it is: a build without the files of the author has no table to name.
+    #[cfg(not(feature = "author-files"))]
+    fn with_table_lines(
+        plan: Plan,
+        _: &ObserveCtx<'_>,
+        _: (&str, &str),
+        _: (ProfileTableUse, Option<&str>),
+    ) -> Plan {
+        plan
     }
 
     fn profile_create_prepare(
@@ -1385,6 +1528,7 @@ pub mod commands {
             args,
             ctx,
             format!("changes the profile {} of {}", args.profile, args.selector),
+            ProfileTableUse::Set,
         )
     }
 
@@ -1423,11 +1567,17 @@ pub mod commands {
     #[plan]
     fn profile_clear_plan(
         args: &ProfileClearArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!(
+        let plan = file_plan(format!(
             "clears the profile {} of {}",
             args.profile, args.selector
+        ))?;
+        Ok(with_table_lines(
+            plan,
+            ctx,
+            (&args.selector, &args.profile),
+            (ProfileTableUse::Clear, None),
         ))
     }
 
@@ -1464,13 +1614,16 @@ pub mod commands {
 
     /// The profile removed.
     #[plan]
-    fn profile_remove_plan(
-        args: &ProfileArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<Plan, CommandError> {
-        file_plan(format!(
+    fn profile_remove_plan(args: &ProfileArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let plan = file_plan(format!(
             "removes the profile {} of {}",
             args.profile, args.selector
+        ))?;
+        Ok(with_table_lines(
+            plan,
+            ctx,
+            (&args.selector, &args.profile),
+            (ProfileTableUse::Remove, None),
         ))
     }
 
@@ -1492,6 +1645,9 @@ pub mod commands {
 
     /// Move values of the session to the player's file, the project or a platform file.
     ///
+    /// `to: all_projects` moves them to the file for all your projects (« Global ») instead, on
+    /// a host of development.
+    ///
     /// To the player's file, they are posed at once and the file written shortly after; to a
     /// file of the author, the file is edited keeping its form. They leave the session unless
     /// `keep_in_session`.
@@ -1500,7 +1656,7 @@ pub mod commands {
               prepared_at_boundary = save_prepare, applied_at_boundary = save_apply,
               checked_by = save_check,
               example(args = r#"{"all":true,"to":"user"}"#),
-              errors = AUTHOR_PLATFORM)]
+              errors = SAVE)]
     fn save(
         _args: &SaveArgs,
         result: &mut FileWritten,
@@ -1516,6 +1672,7 @@ pub mod commands {
             SaveTarget::User => "user",
             SaveTarget::Project => "project",
             SaveTarget::Platform => "platform",
+            SaveTarget::AllProjects => "all-projects",
         };
         let mut plan = file_plan(format!("moves values of the session to the {to} file"))?;
         session::mark_plan(&mut plan, ctx, saved(args), MarkedChange::Save(args));
@@ -1529,7 +1686,7 @@ pub mod commands {
     ) -> Result<Prepared, CommandError> {
         match args.to {
             SaveTarget::User => player::save_to_user(args, ctx),
-            SaveTarget::Project | SaveTarget::Platform => {
+            SaveTarget::Project | SaveTarget::Platform | SaveTarget::AllProjects => {
                 author_work!(ctx, args, crate::commands::project::save_to_file)
             }
         }
@@ -1550,7 +1707,7 @@ pub mod commands {
               applied_at_boundary = file_reload_apply,
               example(args = "{}"),
               example(args = r#"{"path":"project:settings/project.toml"}"#),
-              errors = AUTHOR)]
+              errors = AUTHOR_BY_PATH)]
     fn file_reload(
         _args: &PathArgs,
         result: &mut FileWritten,
@@ -1595,7 +1752,7 @@ pub mod commands {
               prepared_at_boundary = file_migrate_prepare,
               applied_at_boundary = file_migrate_apply,
               example(args = r#"{"path":"project:settings/project.toml"}"#),
-              errors = WRITES_FILE)]
+              errors = WRITES_FILE_BY_PATH)]
     fn file_migrate(
         _args: &PathArgs,
         result: &mut MigrateResult,
@@ -1641,7 +1798,7 @@ pub mod commands {
               checked_by = import_check,
               example(args = r#"{"values":[{"name":"setting.list_page_size","value":"20"}]}"#),
               example(args = r#"{"path":"project:exports/settings.json"}"#),
-              errors = WRITE_FROM_FILE)]
+              errors = WRITE_FROM_FILE_OR_ALL_PROJECTS)]
     fn import(
         _args: &ImportArgs,
         result: &mut ImportResult,
@@ -1660,15 +1817,8 @@ pub mod commands {
             },
             ..Plan::default()
         };
-        session::mark_plan(
-            &mut plan,
-            ctx,
-            MarkedTargets::Values(&args.values),
-            MarkedChange::Write {
-                source: Source::Session,
-                values: GivenValues::Many(&args.values),
-            },
-        );
+        let (targets, change) = many_writes(&args.values, Source::Session);
+        session::mark_plan(&mut plan, ctx, targets, change);
         Ok(plan)
     }
 
@@ -1697,7 +1847,7 @@ pub mod commands {
               prepared_at_boundary = export_prepare, checked_by = export_check,
               example(args = "{}"),
               example(args = r#"{"path":"project:exports/settings.json","include":"explicit"}"#),
-              errors = WRITES_FILE)]
+              errors = FILE_WRITE_ERRORS)]
     fn export(
         args: &ExportArgs,
         result: &mut ExportResult,
@@ -1738,7 +1888,7 @@ pub mod commands {
     #[command(name = "setting.diff", effect = observe, phase = background, scope = global,
               priority = interactive, prepared_at_boundary = diff_prepare,
               example(args = r#"{"a":{"source":"project"},"b":{"source":"effective"}}"#),
-              errors = WRITE_FROM_FILE)]
+              errors = WRITE_FROM_FILE_OR_ALL_PROJECTS)]
     fn diff(
         _args: &DiffArgs,
         result: &mut DiffResult,
@@ -1763,7 +1913,7 @@ pub mod commands {
               scope = global, priority = interactive, prepared_at_boundary = file_check_prepare,
               example(args = "{}"),
               example(args = r#"{"path":"project:settings/project.toml"}"#),
-              errors = READS_FILE)]
+              errors = READS_FILE_BY_PATH)]
     fn file_check(
         _args: &PathArgs,
         result: &mut CheckResult,
@@ -1788,7 +1938,7 @@ pub mod commands {
               scope = global, priority = interactive,
               prepared_at_boundary = file_merge_prepare, checked_by = file_merge_check,
               example(args = r#"{"base":"project:a.base.toml","ours":"project:a.toml","theirs":"project:a.theirs.toml"}"#),
-              errors = WRITES_FILE)]
+              errors = FILE_WRITE_ERRORS)]
     fn file_merge(
         _args: &MergeArgs,
         result: &mut MergeResult,

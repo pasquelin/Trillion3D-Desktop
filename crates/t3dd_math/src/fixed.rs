@@ -41,6 +41,21 @@ pub const SPHERE_TERMS: usize = AXES + 1;
 /// one.
 pub const FRUSTUM_PLANES: usize = 6;
 
-/// Fixed (math): one half, of an angle (a quaternion, a field of view) or of a sum and a
-/// difference (the centre and the half extent of a box).
-pub(crate) const HALF: f32 = 0.5;
+/// Fixed (format): the four parts of a rectangle of the plane ([`crate::Rect::parts`]): left, top,
+/// width, height.
+pub const RECT_PARTS: usize = 4;
+
+/// Fixed (format): the two parts of a point of the plane (left, top) or of a size (width,
+/// height).
+pub const PAIR_PARTS: usize = 2;
+/// Fixed (math): the three corners of a triangle.
+pub const TRIANGLE_CORNERS: usize = 3;
+
+/// Fixed (math): one half, in double: the centre of a rectangle of the plane, a length centred
+/// in another by half the room left.
+pub const HALF_WIDE: f64 = 0.5;
+
+/// Fixed (math): one half, in single precision: of an angle (a quaternion, a field of view), of a
+/// sum and a difference (the centre and the half extent of a box), of a length of pixels (half a
+/// pixel from its corner to its middle, half a size). The one writing of it.
+pub const HALF: f32 = 0.5;

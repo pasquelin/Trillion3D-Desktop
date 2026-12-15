@@ -8,6 +8,9 @@ mod machine;
 #[path = "common/rows_rules.rs"]
 mod rows_rules;
 
+#[path = "common/view_settings.rs"]
+mod view_settings;
+
 #[path = "common/track.rs"]
 #[expect(
     dead_code,

@@ -405,9 +405,9 @@ mod tests {
         let [index, head] =
             conformity_check::spec_index::generate(&root).map_err(|error| failed(&error))?;
         let files = [(conformity_check::crate_map::CRATE_MAP, map), index, head];
-        let directory = TemporaryDirectory::create("generated")?;
+        let directory = TemporaryDirectory::create("generated");
         for (path, _) in &files {
-            directory.write(path, "former\n")?;
+            directory.write(path, "former\n");
         }
         let first = write_generated(directory.path(), &files)?;
         assert_eq!(first.written.len(), 3);

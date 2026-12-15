@@ -1,0 +1,1762 @@
+//! The tests of the surfaces of the windows (`docs/design/presentation.md` §12, lot
+//! `presentation-L1`): the reference loop of the windows on a thread of its own, which stands for
+//! the main thread; a device of the reference backend, its watcher started; the line of the main
+//! thread registered with the loop; a thread of presentation started by hand on the case of a
+//! window. Every wait is bounded.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::time::Duration;
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
+use std::thread::{self, JoinHandle, ThreadId};
+
+use t3dd_alloc::MemoryAccount;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Rate};
+use t3dd_collections::NameId;
+use t3dd_gpu::conformance::open_reference;
+use t3dd_gpu::test_support::watched_device;
+use t3dd_gpu::{GpuDevice, ImageAccess};
+use t3dd_module::EngineEnd;
+use t3dd_platform::conformance::{
+    NativeLog, NativeOp, OwnedEvent, ReferenceBackend, ask_leave, one_display, test_client,
+};
+use t3dd_platform::{
+    DisplayInfo, PumpOutlets, PumpProducers, WindowClient, WindowId, WindowMode, WindowPump,
+    WindowSettings, WindowSpec,
+};
+use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
+use t3dd_topology::test_support::one_level_machine;
+
+use crate::handoff::{Handoff, PresentLine, WindowEntry};
+use crate::loan::LoanState;
+use crate::settings::{InFlightChoice, PresentBaseSettings};
+use crate::stage::{ImageSubmitted, OutputShared, OutputState, PresentStage, ReadFault};
+use crate::thread::{PresentThreadParts, ThreadEnd, run};
+
+/// Fixed (test): the size of the windows of the tests, in pixels.
+pub(crate) const SIZE: [u32; crate::PAIR] = [64, 48];
+/// Fixed (test): the cadence of the display of the tests.
+pub(crate) const HZ: u32 = 60;
+/// Fixed (test): the most textures a test makes to fill the table of a device: past the table of
+/// the default settings.
+const TEXTURES_AT_MOST: u32 = 1 << 20;
+/// Fixed (test): the cores of the machine the scheduler runs on.
+const CORES: u16 = 4;
+/// Fixed (test): the images presented before the allocations are measured.
+const WARMED: u64 = 4;
+/// Fixed (test): the images whose work is measured run up to this one; the card alone is
+/// measured from it.
+const MEASURED_FROM: u64 = 12;
+/// Fixed (test): the end of the images of the card alone.
+const MEASURED_TO: u64 = 20;
+/// Fixed (test): the longest sleep of a thread of presentation in the tests that see whether it is
+/// woken: above the bound of every wait of those tests (`ASLEEP_WAIT`), so that a wait gives up
+/// before the thread turns by itself, and only a wake makes it turn. The highest that
+/// `present.rest_wake_ms` admits.
+const LONG_REST_MS: u32 = 60_000;
+
+/// Fixed (test): the bound of every wait of a test whose thread of presentation may sleep
+/// `LONG_REST_MS` (`Rig::until`, `joined` — the end of the thread at `Presenting::stopped` —, the
+/// gate closed): the bound of an inner wait, strictly below that sleep, so that the end of the
+/// sleep never brings a fact only a wake should bring, and a lost wake fails the wait.
+const ASLEEP_WAIT: Duration = TEST_INNER_WAIT_LIMIT;
+
+// A thread asleep never turns by itself before a wait of its test gives up: `Rig::until`,
+// `joined` and the wait of the gate closed all take `ASLEEP_WAIT`.
+const _: () = assert!(LONG_REST_MS as u128 > ASLEEP_WAIT.as_millis());
+/// Fixed (test): the time a thread at rest is watched.
+const AT_REST: Duration = Duration::from_millis(300);
+/// Fixed (test): the most turns a thread at rest takes in `AT_REST`: the turn it was in, and one.
+const TURNS_AT_REST: u64 = 2;
+/// Fixed (test): the looks a thread waiting for the case is watched.
+const LOOKS_WAITING: u32 = 20;
+/// Fixed (test): the periods of an acquisition set while an output runs.
+const ACQUIRE_PERIODS: u32 = 7;
+
+/// The period of the display of the tests, at `HZ`.
+pub(crate) fn period() -> NanoDuration {
+    period_at(HZ)
+}
+
+/// The period of a cadence of `hz` on no display: of `hz` itself.
+pub(crate) fn period_at(hz: u32) -> NanoDuration {
+    crate::source::period_of(&[], None, Rate::whole(hz))
+}
+
+/// The account the tests make their memory under.
+pub(crate) fn test_account() -> MemoryAccount {
+    t3dd_alloc::declare_account("present.test").unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The name the tests give what they make.
+pub(crate) fn test_name() -> NameId {
+    t3dd_collections::intern("present.test").unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The window the tests open.
+pub(crate) fn window_spec() -> WindowSpec {
+    WindowSpec {
+        title: "present".into(),
+        size_px: Some(SIZE),
+        mode: WindowMode::Windowed,
+        decorations: true,
+        ime: false,
+    }
+}
+
+/// An end of the engine that does nothing: the tests ask the loop to leave themselves.
+pub(crate) struct NoEnd;
+
+impl EngineEnd for NoEnd {
+    fn ask_stop(&self) {}
+    fn stop_and_wait(&self) {}
+}
+
+/// The reference loop of the windows on a thread of its own, standing for the main thread.
+pub(crate) struct ReferenceLoop {
+    pub(crate) main: JoinHandle<()>,
+    pub(crate) main_id: ThreadId,
+    pub(crate) client: WindowClient,
+    /// What the system of the loop says, as its events.
+    pub(crate) events: Sender<OwnedEvent>,
+}
+
+/// Starts the reference loop on `display`, writing what it does natively to `log`.
+pub(crate) fn reference_loop(log: NativeLog, display: DisplayInfo) -> ReferenceLoop {
+    let sized = |count: usize| NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
+    let client = test_client(sized(4), sized(16), sized(2), sized(64));
+    let loop_client = client.clone();
+    let (ready, started) = channel();
+    let main = thread::spawn(move || {
+        let (backend, events, _passages) = ReferenceBackend::new(log, vec![display]);
+        let _ = ready.send((thread::current().id(), events));
+        let settings = WindowSettings {
+            pump_class: t3dd_tasks::DedicatedClass::Critical,
+            max: sized(4),
+            request_capacity: sized(16),
+            display_max: sized(2),
+            title_max_bytes: sized(64),
+            read_retries: 4,
+            close_policy: t3dd_platform::settings::ClosePolicy::Notify,
+            initial_size_permille: 500,
+            pixels_per_line: 16.0,
+            notice_capacity: 16,
+            surface_release_warn_ms: 250,
+            display_poll_ms: 2_000,
+        };
+        let pump = WindowPump::new(
+            None,
+            Box::new(backend),
+            PumpProducers::none(),
+            &loop_client,
+            PumpOutlets::default(),
+            &settings,
+            MonotonicClock::start(),
+        )
+        .unwrap_or_else(|error| panic!("the loop: {error}"));
+        let _ = pump.run(&NoEnd);
+    });
+    let (main_id, events) = started
+        .recv_timeout(TEST_WAIT_LIMIT)
+        .unwrap_or_else(|error| panic!("the loop starts: {error}"));
+    ReferenceLoop {
+        main,
+        main_id,
+        client,
+        events,
+    }
+}
+
+/// The reference loop on a thread of its own, the line registered, a device of the reference.
+struct Rig {
+    client: WindowClient,
+    /// What the system of the reference loop says, as its events.
+    events: Sender<OwnedEvent>,
+    handoff: Arc<Handoff>,
+    log: NativeLog,
+    main: Option<JoinHandle<()>>,
+    main_id: ThreadId,
+    access: ImageAccess,
+    // Dropped after the threads that present: their gate leaves first. Taken by a test that
+    // makes the device unreachable: its watcher ends with it and closes its gate.
+    device: Option<Arc<GpuDevice>>,
+    _scheduler: Scheduler,
+}
+
+/// A thread of presentation, and what stops it.
+struct Presenting {
+    stop: Arc<AtomicBool>,
+    shared: Arc<OutputShared>,
+    handle: JoinHandle<ThreadEnd>,
+}
+
+impl Presenting {
+    /// Stops the thread, waking it, and its end, within the patience of the tests.
+    fn stopped(self) -> ThreadEnd {
+        self.stop.store(true, Ordering::Release);
+        self.shared.wake();
+        joined(self.handle).unwrap_or_else(|| panic!("the thread ends"))
+    }
+}
+
+/// The native window the reference loop made last.
+pub(crate) fn last_native(log: &NativeLog) -> t3dd_platform::NativeWindowId {
+    log.ops()
+        .iter()
+        .rev()
+        .find_map(|(op, _)| match op {
+            NativeOp::Created(id) => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a native window made"))
+}
+
+/// A texture of `size` the tests make on a device, in the format an output prefers.
+pub(crate) fn test_texture_desc(size: [u32; crate::PAIR]) -> t3dd_gpu::TextureDesc {
+    test_texture_desc_in(size, crate::test_support::SDR_FORMAT)
+}
+
+/// A texture of `size` in `format` the tests make on a device.
+pub(crate) fn test_texture_desc_in(
+    size: [u32; crate::PAIR],
+    format: t3dd_gpu::TextureFormat,
+) -> t3dd_gpu::TextureDesc {
+    t3dd_gpu::TextureDesc::one_level(
+        size,
+        format,
+        t3dd_gpu::TextureUsage::COPY_SOURCE,
+        test_account(),
+        test_name(),
+    )
+}
+
+/// The images of `counters` presented, and lost for any reason.
+pub(crate) fn presented_and_lost(counters: &crate::counters::OutputCounters) -> (u64, u64) {
+    let lost = crate::counters::LostReason::ALL
+        .iter()
+        .map(|reason| counters.lost(*reason))
+        .sum();
+    (
+        crate::counters::OutputCounters::read(&counters.presented),
+        lost,
+    )
+}
+
+/// The end of the thread of `handle`, once it finished within `ASLEEP_WAIT`, below the sleep of
+/// a thread of presentation asleep (`LONG_REST_MS`): a stop whose wake is lost fails here, and is
+/// never caught by the end of that sleep; `None` when it did not finish (left behind, never waited
+/// for without a bound) or panicked.
+pub(crate) fn joined<T>(handle: JoinHandle<T>) -> Option<T> {
+    if !until_within(ASLEEP_WAIT, TEST_PAUSE, &mut || handle.is_finished()) {
+        return None;
+    }
+    handle.join().ok()
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self::on(crate::handoff::SurfaceThread::OF_THE_TARGET)
+    }
+
+    /// The rig, its surfaces made, resized and destroyed on `surface_thread`.
+    fn on(surface_thread: crate::handoff::SurfaceThread) -> Self {
+        let Some((scheduler, device)) = watched_device(
+            &SchedulerConfig::for_tests(1, 1),
+            &one_level_machine(CORES),
+            &|| open_reference().map(Some),
+        )
+        .unwrap_or_else(|error| panic!("the device of the reference: {error}")) else {
+            panic!("the reference backend has its adapter");
+        };
+        let access = device
+            .image_access()
+            .unwrap_or_else(|error| panic!("the gate: {error}"));
+        let log = NativeLog::default();
+        let started = reference_loop(log.clone(), one_display());
+        let handoff = Arc::new(Handoff::with_surface_thread(test_name(), surface_thread));
+        started
+            .client
+            .register_line(Box::new(PresentLine::new(Arc::clone(&handoff))))
+            .unwrap_or_else(|error| panic!("the line: {error}"));
+        Self {
+            client: started.client,
+            events: started.events,
+            handoff,
+            log,
+            main: Some(started.main),
+            main_id: started.main_id,
+            access,
+            device: Some(device),
+            _scheduler: scheduler,
+        }
+    }
+
+    /// Waits until `done`, waking the loop at each look, at most `ASLEEP_WAIT`: below the sleep of
+    /// a thread asleep (`LONG_REST_MS`), so that a fact that only a wake brings is never brought by
+    /// the end of that sleep.
+    fn until(&self, mut done: impl FnMut() -> bool) -> bool {
+        until_within(ASLEEP_WAIT, TEST_PAUSE, &mut || {
+            self.client.wake_loop();
+            done()
+        })
+    }
+
+    /// A window, open.
+    fn window(&self) -> WindowId {
+        let id = self
+            .client
+            .request_create(&window_spec())
+            .unwrap_or_else(|error| panic!("a window: {error}"));
+        assert!(
+            self.until(|| self.client.window(id).is_ok_and(|view| view.created)),
+            "the window opens"
+        );
+        id
+    }
+
+    /// The entry of `window`, presenting on the device of the rig.
+    fn entry(&self, window: WindowId) -> Arc<WindowEntry> {
+        let entry = self.handoff.entry(window, &|| false);
+        entry.present_with(Some(self.access.clone()), None);
+        entry
+    }
+
+    /// A thread of presentation on `entry`.
+    fn present(&self, entry: &Arc<WindowEntry>) -> Presenting {
+        self.present_under(entry, &PresentBaseSettings::default())
+    }
+
+    /// A thread of presentation on `entry`, under `base`.
+    fn present_under(&self, entry: &Arc<WindowEntry>, base: &PresentBaseSettings) -> Presenting {
+        let presenting = self.present_unwoken(entry, base);
+        // The case starts the way back to the loop: wake it once the case is taken.
+        self.client.wake_loop();
+        presenting
+    }
+
+    /// A thread of presentation on `entry`, under `base`, the loop left as it is: nothing but the
+    /// thread wakes it.
+    fn present_unwoken(&self, entry: &Arc<WindowEntry>, base: &PresentBaseSettings) -> Presenting {
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(OutputShared::new(entry.loan.window()));
+        shared.apply(base);
+        let parts = self.parts(entry, &shared);
+        let asked = Arc::clone(&stop);
+        let handle = thread::spawn(move || run(&parts, &|| asked.load(Ordering::Acquire), &|_| {}));
+        Presenting {
+            stop,
+            shared,
+            handle,
+        }
+    }
+
+    /// A window open, its entry, and a thread of presentation on it, presenting.
+    fn presenting(&self) -> (WindowId, Arc<WindowEntry>, Presenting) {
+        let window = self.window();
+        let entry = self.entry(window);
+        let presenting = self.present(&entry);
+        self.running(&presenting.shared);
+        (window, entry, presenting)
+    }
+
+    /// As `presenting`, its sleep above the bound of the waits of the test (`LONG_REST_MS`): the
+    /// thread turns only when woken.
+    fn presenting_asleep(&self) -> (WindowId, Arc<WindowEntry>, Presenting) {
+        let window = self.window();
+        let entry = self.entry(window);
+        let presenting = self.present_under(
+            &entry,
+            &PresentBaseSettings {
+                rest_wake_ms: LONG_REST_MS,
+                ..PresentBaseSettings::default()
+            },
+        );
+        self.running(&presenting.shared);
+        (window, entry, presenting)
+    }
+
+    /// Waits until `shared` presents.
+    fn running(&self, shared: &OutputShared) {
+        assert!(
+            self.until(|| shared.state() == OutputState::Running),
+            "the output presents, its state {:?}",
+            shared.state()
+        );
+    }
+
+    /// Waits until the surface of `entry` is gone.
+    fn surface_gone(&self, entry: &WindowEntry) -> bool {
+        self.until(|| entry.loan.state() == LoanState::None)
+    }
+
+    /// What a thread of presentation on `entry` and `shared` is given.
+    fn parts(&self, entry: &Arc<WindowEntry>, shared: &Arc<OutputShared>) -> PresentThreadParts {
+        shared.set_period(period());
+        PresentThreadParts {
+            shared: Arc::clone(shared),
+            loan: Arc::clone(&entry.loan),
+            access: self.access.clone(),
+            entry: Arc::clone(entry),
+            handoff: Arc::clone(&self.handoff),
+            client: self.client.clone(),
+            account: test_account(),
+            name: test_name(),
+            hdr_changed: None,
+            mode_changed: None,
+            service: None,
+        }
+    }
+
+    /// The holders of the window `window` the loop wrote last.
+    fn holders(&self, window: WindowId) -> u32 {
+        self.client.window(window).map_or(0, |view| view.holders)
+    }
+
+    /// The holders of each window the loop destroyed, at its destruction.
+    fn held_at_destruction(&self) -> Vec<u32> {
+        self.log
+            .ops()
+            .iter()
+            .filter_map(|(op, _)| match op {
+                NativeOp::HeldAtDestruction(_, holders) => Some(*holders),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the loop destroyed a window.
+    fn destroyed(&self) -> bool {
+        self.log
+            .ops()
+            .iter()
+            .any(|(op, _)| matches!(op, NativeOp::Destroyed(_)))
+    }
+
+    /// Asks the loop to leave and waits for it.
+    fn leave(&mut self) {
+        ask_leave(&self.client);
+        if let Some(main) = self.main.take() {
+            joined(main).unwrap_or_else(|| panic!("the loop ends"));
+        }
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        // A test that failed leaves the loop behind rather than wait on what failed: the closing
+        // of a window waits without a cut for its surface (§3.7).
+        if !thread::panicking() {
+            self.leave();
+        }
+    }
+}
+
+/// The engine stops with a surface presenting: its surface goes first, on the main thread, then
+/// the window, whose only holder is then the main thread. Fault seen failing: `close` of the loop
+/// without `release` (the window destroyed while its surface still holds it: two holders at its
+/// destruction).
+#[test]
+fn shutdown_releases_surfaces_before_windows() {
+    shutdown_releases_surfaces_before_windows_on(crate::handoff::SurfaceThread::OF_THE_TARGET);
+}
+
+/// Off Apple, the engine stops with a surface presenting: its thread ends its surface, then the
+/// window is destroyed, the main thread its only holder. Fault seen failing: the surface ended by
+/// its thread without the case given back to `none` (the closing never ends).
+#[test]
+fn off_apple_shutdown_releases_surfaces_before_windows() {
+    shutdown_releases_surfaces_before_windows_on(crate::handoff::SurfaceThread::Presenter);
+}
+
+/// The test of the shutdown, the surfaces made and ended on `surface_thread`.
+fn shutdown_releases_surfaces_before_windows_on(surface_thread: crate::handoff::SurfaceThread) {
+    let mut rig = Rig::on(surface_thread);
+    let (window, entry, presenting) = rig.presenting();
+    // The loop writes the holders at its next batch after the surface is made.
+    assert!(
+        rig.until(|| rig.holders(window) == 2),
+        "the main thread and the surface hold it: {}",
+        rig.holders(window)
+    );
+    rig.leave();
+    let ended = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+        presenting.handle.is_finished()
+    });
+    // Stopped whatever happened, so that a failure never leaves a thread behind.
+    let end = presenting.stopped();
+    assert!(ended, "the closing of the window ended its thread");
+    assert_eq!(end, ThreadEnd::Asked);
+    assert_eq!(
+        rig.held_at_destruction(),
+        [1],
+        "the window destroyed once, its surface gone before"
+    );
+    assert_eq!(entry.loan.state(), LoanState::None);
+}
+
+/// A surface ends on the main thread, whatever ends it: its thread stopped, the window kept.
+/// Fault seen failing: the thread of presentation that drops its surface itself instead of
+/// giving it to the case (`give_up` given `None`: the surface ends on that thread).
+#[test]
+fn apple_surface_destroyed_on_main_thread() {
+    let rig = Rig::new();
+    let (_, entry, presenting) = rig.presenting();
+    let _ = presenting.stopped();
+    assert!(rig.surface_gone(&entry), "the surface goes");
+    assert_eq!(
+        entry.loan.ended_on(),
+        [rig.main_id],
+        "ended on the main thread"
+    );
+}
+
+/// `present` stopped keeps its windows: the surface goes, the window stays open, held by the main
+/// thread alone. Fault seen failing: the stop that closes the window (`release` asked by the stop
+/// of the thread).
+#[test]
+fn present_stop_keeps_windows() {
+    let rig = Rig::new();
+    let (window, _entry, presenting) = rig.presenting();
+    let _ = presenting.stopped();
+    assert!(
+        rig.until(|| rig.holders(window) == 1),
+        "the surface let the window go"
+    );
+    let view = rig
+        .client
+        .window(window)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(view.created, "the window stays open");
+}
+
+/// A thread of presentation that panics hands its surface to the main thread, by its guard; the
+/// output says it failed. Fault seen failing: the guard without `give_up` (the surface ends on the
+/// thread that panicked).
+#[test]
+fn failed_present_thread_hands_its_surface_to_the_main_thread() {
+    let rig = Rig::new();
+    let (_, entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    // A panic in the thread: its notice of an image with no output to present it into.
+    shared.panic_at_next_notice();
+    shared.push_notice_for_tests(image_submitted(1));
+    shared.wake();
+    assert!(
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || presenting
+            .handle
+            .is_finished()),
+        "the thread ends"
+    );
+    assert!(
+        presenting.handle.join().is_err(),
+        "the thread ended on its panic"
+    );
+    assert!(rig.surface_gone(&entry), "the surface goes");
+    assert_eq!(entry.loan.ended_on(), [rig.main_id]);
+    // The panic leaves no output behind, and says the output failed (G3).
+    assert_eq!(shared.state(), OutputState::Failed, "the output failed");
+    assert!(shared.output().is_none(), "its output destroyed");
+}
+
+/// A surface given back whose output cannot be made at its new size (G2): the thread fails, and the
+/// surface it took back goes to the main thread, never ends on the thread that presents. Fault
+/// seen failing: the surface taken back held outside the guard during the steps that may fail
+/// (ended on the thread of presentation by the `?`).
+#[test]
+fn a_surface_back_that_fails_ends_on_the_main_thread() {
+    let rig = Rig::new();
+    let (window, entry, presenting) = rig.presenting();
+    // The table of the textures of the device filled: the output of the new size is refused.
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let desc = test_texture_desc([1, 1]);
+    let mut made = 0_u32;
+    while made < TEXTURES_AT_MOST && device.create_texture(&desc, None).is_ok() {
+        made += 1;
+    }
+    assert!(made < TEXTURES_AT_MOST, "the table of the textures filled");
+    drop(device);
+    resized_by_the_system(&entry, window, [SIZE[0] + 1, SIZE[1] + 1]);
+    presenting.shared.wake();
+    assert!(
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || presenting
+            .handle
+            .is_finished()),
+        "the thread ends on the output refused: {:?} {:?} {:?}",
+        presenting.shared.output(),
+        presenting.shared.state(),
+        entry.loan.state()
+    );
+    let shared = Arc::clone(&presenting.shared);
+    let end = presenting.stopped();
+    assert!(matches!(end, ThreadEnd::Failed(_)), "{end:?}");
+    assert!(rig.surface_gone(&entry), "the surface goes");
+    assert_eq!(entry.loan.ended_on(), [rig.main_id], "on the main thread");
+    assert_eq!(shared.state(), OutputState::Failed);
+}
+
+/// A new thread on a window whose older surface is not destroyed yet waits for it: never two
+/// surfaces on one window, and the new one is made after the older one went. The race of two
+/// askers on one case is `loan::tests::a_creation_raced_by_many_threads_is_taken_once`. Fault
+/// seen failing: the guard of the surface that drops it on its thread instead of giving it to the
+/// case (the surface before ends there, not on the main thread before the next is made).
+#[test]
+fn restart_never_makes_two_surfaces_on_one_window() {
+    restart_never_makes_two_surfaces_on(crate::handoff::SurfaceThread::Main);
+}
+
+/// As `restart_never_makes_two_surfaces_on_one_window`, the surfaces made and ended by their
+/// threads of presentation (all systems but Apple's): the next thread waits on the case of the
+/// window, said `releasing`, and makes its surface once the one before ended its own. Fault seen
+/// failing: the creation made without a look at the case nor its exchange (two surfaces on the
+/// window).
+#[test]
+fn off_apple_restart_never_makes_two_surfaces_on_one_window() {
+    restart_never_makes_two_surfaces_on(crate::handoff::SurfaceThread::Presenter);
+}
+
+/// The test of the two surfaces, on `surface_thread`.
+fn restart_never_makes_two_surfaces_on(surface_thread: crate::handoff::SurfaceThread) {
+    let waiting = match surface_thread {
+        crate::handoff::SurfaceThread::Main => OutputState::Creating,
+        crate::handoff::SurfaceThread::Presenter => OutputState::Releasing,
+    };
+    let rig = Rig::on(surface_thread);
+    // The first presents; each next one starts while the one before still holds its surface, so
+    // the two threads overlap on the case of the window.
+    let (window, entry, mut presenting) = rig.presenting();
+    for turn in 1..=2_u64 {
+        let next = rig.present(&entry);
+        // The next thread waits for the case, said by its state, which it writes as it finds
+        // the case held: no surface made beside the one that presents, on a few looks.
+        assert!(
+            rig.until(|| next.shared.state() == waiting),
+            "the next thread waits for the case: {:?}",
+            next.shared.state()
+        );
+        for _ in 0..LOOKS_WAITING {
+            assert_eq!(entry.made.load(Ordering::Relaxed), turn, "one surface");
+            assert!(rig.holders(window) <= 2, "never two surfaces");
+            assert_eq!(next.shared.state(), waiting);
+            rig.client.wake_loop();
+            thread::sleep(TEST_PAUSE);
+        }
+        let _ = presenting.stopped();
+        rig.running(&next.shared);
+        assert_eq!(
+            entry.made.load(Ordering::Relaxed),
+            turn + 1,
+            "the next made after"
+        );
+        assert_eq!(
+            entry.loan.ended_on().len(),
+            usize::try_from(turn).unwrap_or(usize::MAX),
+            "the one before ended first"
+        );
+        assert!(
+            rig.until(|| rig.holders(window) == 2),
+            "the main thread and one surface"
+        );
+        presenting = next;
+    }
+    let _ = presenting.stopped();
+    assert!(rig.surface_gone(&entry), "the last surface goes");
+    assert_eq!(
+        entry.made.load(Ordering::Relaxed),
+        3,
+        "one surface per thread"
+    );
+    assert_eq!(entry.loan.ended_on().len(), 3, "each ended");
+}
+
+/// Pushes the size `size_px` the system gives `window` into the ring of the notices of `entry`.
+fn resized_by_the_system(entry: &WindowEntry, window: WindowId, size_px: [u32; crate::PAIR]) {
+    entry
+        .notices
+        .get()
+        .unwrap_or_else(|| panic!("the ring of the notices of the window"))
+        .push(t3dd_platform::WindowNotice::Resized {
+            id: window,
+            size_px,
+            scale: 1.0,
+        });
+}
+
+/// The notice of an image submitted, shown.
+fn image_submitted(image: u64) -> ImageSubmitted {
+    ImageSubmitted {
+        image: FrameIndex(image),
+        shown: true,
+    }
+}
+
+/// A resize lends the surface to the main thread, which sets its layer, and takes it back: the
+/// image submitted meanwhile waits in its ring and is presented at the return, counted late,
+/// never lost. Fault seen failing: the notices drained while the surface is lent (the image lost
+/// for want of a surface).
+#[test]
+fn apple_surface_loan_round_trip() {
+    let rig = Rig::new();
+    let (window, entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let resized = [SIZE[0] * 2, SIZE[1] * 2];
+    resized_by_the_system(&entry, window, resized);
+    shared.push_notice_for_tests(image_submitted(1));
+    shared.wake();
+    assert!(
+        rig.until(|| shared.output().is_some_and(|(_, size)| size == resized)
+            && shared.in_flight.waiting() == 0),
+        "the surface came back at its new size and the image went"
+    );
+    assert_eq!(
+        presented_and_lost(&shared.counters),
+        (1, 0),
+        "the image presented on the surface back, never lost"
+    );
+    let _ = presenting.stopped();
+}
+
+/// The image submitted while the surface is lent is kept: presented at the return, counted late.
+/// Fault seen failing: the notices drained while the surface is lent.
+#[test]
+fn surface_loan_keeps_the_rendered_image() {
+    let rig = Rig::new();
+    // It turns only when woken, never between the notice and the size pushed below, so that the
+    // image is always presented at the return of the surface.
+    let (window, entry, presenting) = rig.presenting_asleep();
+    let shared = &presenting.shared;
+    // The size first, then the image: whatever wakes the thread between them, the image finds
+    // the surface lent.
+    resized_by_the_system(&entry, window, [SIZE[0] + 1, SIZE[1] + 1]);
+    shared.push_notice_for_tests(image_submitted(1));
+    shared.wake();
+    assert!(
+        rig.until(|| shared.in_flight.waiting() == 0),
+        "the image went"
+    );
+    assert_eq!(
+        presented_and_lost(&shared.counters),
+        (1, 0),
+        "the image presented, never lost"
+    );
+    assert_eq!(
+        crate::counters::OutputCounters::read(&shared.counters.loan_delayed),
+        1,
+        "presented at the return of the surface, late"
+    );
+    let _ = presenting.stopped();
+}
+
+/// A thread of presentation asked to stop without a wake ends within the bound of its wait.
+/// Fault seen failing: a park without a bound (the thread never ends).
+#[test]
+fn every_present_wait_is_bounded() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    presenting.stop.store(true, Ordering::Release);
+    assert!(
+        joined(presenting.handle).is_some(),
+        "ended within its bound, unwoken"
+    );
+}
+
+/// The conductor's side of an image allocates nothing in steady state: the image due, the graph
+/// the module compiles for its stage (`build_graph`: the root, the copy into the output, the lend,
+/// the encoding, the submission, the take back, the notice), the image done, the images in flight
+/// read — beyond what the copy and the nodes of the card allocate alone, the same graph without
+/// its root and its notice, measured the same way. Both graphs run on the thread of the test,
+/// attached to a scheduler without a worker of frame, which runs every node: each node of the
+/// module notes a run elsewhere, and none is seen. Fault seen failing: a
+/// list made per image in the notice.
+#[test]
+fn the_image_path_of_the_conductor_allocates_nothing() {
+    use t3dd_frame::conductor::{ImageReport, OutputStage};
+    use t3dd_tasks::{
+        AttachedRole, AttachedThread, Band, BoundGraph, Choice, CoreOccupancy, GraphSlot,
+        RunOutcome, RunWait, VersionBase,
+    };
+
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let shared = Arc::new(OutputShared::new(window));
+    let parts = rig.parts(&entry, &shared);
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let mut output = None;
+    crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
+    let shown = device
+        .create_texture(&test_texture_desc(SIZE), None)
+        .unwrap_or_else(|error| panic!("the image shown: {error}"));
+    shared.show(Some((shown, SIZE, crate::test_support::SDR_FORMAT)));
+    drop(device);
+    let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
+        .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
+    let mut stage = PresentStage::new(
+        Arc::clone(&shared),
+        Arc::clone(&entry),
+        rig.access.clone(),
+        slot.clone(),
+    );
+    shared.set_period(period());
+    // No worker of frame, and the service never helping it: the thread of the test runs every
+    // node of a graph as it waits for its run.
+    let config = SchedulerConfig {
+        service_helps_frame: Choice::Off,
+        ..SchedulerConfig::for_tests(0, 1)
+    };
+    let scheduler =
+        Scheduler::start_with(&config, &one_level_machine(CORES), Box::new(NativeThreads))
+            .unwrap_or_else(|error| panic!("a scheduler: {error}"));
+    let mut me = scheduler
+        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        .unwrap_or_else(|error| panic!("the test attached: {error}"));
+    // Each node of the module notes a run off this thread.
+    let _ = shared.nodes_on.set(thread::current().id());
+    let install = |bound: Result<BoundGraph, t3dd_base::ErrorCode>| -> GraphSlot {
+        let bound = bound.unwrap_or_else(|code| panic!("the graph of the image: {code}"));
+        let graph = scheduler
+            .reserve_graph_slot()
+            .unwrap_or_else(|error| panic!("a place of graph: {error}"));
+        if let Err(refused) = scheduler.install_graph(graph, bound) {
+            panic!("the graph installed: {}", refused.error);
+        }
+        graph
+    };
+    let compiler = scheduler.graph_compiler();
+    let claims = Arc::new(core::sync::atomic::AtomicU64::new(0));
+    let graph = install(crate::stage::build_graph(
+        &compiler,
+        &shared,
+        &rig.access,
+        &slot,
+        &claims,
+    ));
+    let card_graph = install(crate::stage::build_card_graph(
+        &compiler,
+        &shared,
+        &rig.access,
+        &slot,
+        &claims,
+    ));
+    // One run of `graph` to its end: whether it ran.
+    let run = |me: &mut AttachedThread, graph: GraphSlot| -> u64 {
+        let done = me
+            .run_graph(graph, Band::Frame, VersionBase(0))
+            .ok()
+            .and_then(|ticket| me.wait(ticket).ok());
+        u64::from(matches!(done, Some(RunWait::Finished(RunOutcome::Done))))
+    };
+    let copies = t3dd_settings::PublishedCopies::default();
+    let mut now = t3dd_base::Nanos(0);
+    let mut due = 0_u64;
+    let mut ran = 0_u64;
+    let mut image =
+        |me: &mut AttachedThread, stage: &mut PresentStage, now: &mut t3dd_base::Nanos| {
+            *now = now.saturating_add(period());
+            if stage.image_due(*now).is_none() {
+                return;
+            }
+            due += 1;
+            ran += run(me, graph);
+            let _ = shared.next_notice();
+            shared.in_flight.notice_handled(None);
+            stage.image_done(
+                &ImageReport {
+                    image: due,
+                    launched: *now,
+                    returned: *now,
+                    gpu_ns: None,
+                    settings_applied: 0,
+                    failed: false,
+                },
+                &copies,
+            );
+        };
+    for _ in 0..WARMED {
+        image(&mut me, &mut stage, &mut now);
+    }
+    let ours = allocation_counter::measure(|| {
+        for _ in WARMED..MEASURED_FROM {
+            image(&mut me, &mut stage, &mut now);
+        }
+    });
+    let mut card_ran = 0_u64;
+    for _ in 0..WARMED {
+        card_ran += run(&mut me, card_graph);
+    }
+    let card = allocation_counter::measure(|| {
+        for _ in WARMED..MEASURED_FROM {
+            card_ran += run(&mut me, card_graph);
+        }
+    });
+    assert_eq!(due, MEASURED_FROM, "an image due at each refresh");
+    assert_eq!(ran, MEASURED_FROM, "each image of the graph ran to its end");
+    assert_eq!(
+        card_ran, MEASURED_FROM,
+        "each run of the card ran to its end"
+    );
+    assert_eq!(
+        shared.nodes_elsewhere.load(Ordering::Relaxed),
+        0,
+        "every node of the module ran on the thread of the test"
+    );
+    assert_eq!(
+        crate::counters::OutputCounters::read(&shared.counters.format_mismatch),
+        0,
+        "each copy recorded"
+    );
+    assert_eq!(
+        ours.count_total, card.count_total,
+        "the path of the conductor allocates beyond the card"
+    );
+    drop(me);
+    scheduler.stop();
+}
+
+/// The version of the list and another display given the window, moving together, make one read:
+/// the flag is taken with the version, nothing waits at the next turn; a read refused waits its
+/// delay, which the flag taken with the version never bypasses. Fault seen failing: the flag left
+/// for the next turn by a look that stops at the version (a second read, the delay bypassed).
+#[test]
+fn a_version_and_another_display_together_make_one_read() {
+    let handoff = Handoff::new(test_name());
+    let window = WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
+    let entry = handoff.entry(window, &|| false);
+    let mut watch = crate::thread::RangeWatch::new(1);
+    entry.note_other_display();
+    assert!(watch.due(2, &entry), "a read waits");
+    watch.read();
+    assert!(!watch.due(2, &entry), "nothing at the next turn");
+    entry.note_other_display();
+    assert!(watch.due(3, &entry), "a read waits again");
+    watch.wait(Duration::from_secs(60));
+    assert!(!watch.due(3, &entry), "the delay holds");
+}
+
+/// Following the displays allocates nothing once its buffers are warmed: the version that moves,
+/// the read of the range of the display of the window (`hdr_of`: the display of the window read
+/// without its title, the list into the buffer kept), the range compared equal, and a read of the
+/// capabilities into the lists kept (`reread`), its range changing at every other round. Fault
+/// seen failing: the description of the window read whole (its title copied at each read).
+#[test]
+fn following_the_displays_allocates_nothing() {
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let shared = Arc::new(OutputShared::new(window));
+    let parts = rig.parts(&entry, &shared);
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let mut surface = device
+        .create_surface(
+            t3dd_gpu::SurfaceTarget::Offscreen,
+            &rig.handoff
+                .surface_desc(SIZE, crate::thread::SDR_PREFERENCE[0]),
+        )
+        .unwrap_or_else(|error| panic!("a surface: {error}"));
+    drop(device);
+    let mut displays = Vec::new();
+    let range = crate::thread::hdr_of(&parts, &mut displays);
+    let plain = range.caps();
+    assert!(
+        plain.is_some(),
+        "the range of the display of the window read"
+    );
+    let lit = plain.map(|hdr| t3dd_platform::HdrCaps {
+        current_headroom: Some(2.0),
+        ..hdr
+    });
+    let mut reference =
+        crate::thread::Capabilities::of(surface.formats(), surface.present_modes(), plain);
+    let mut scratch = crate::thread::Capabilities::of(&[], &[], None);
+    let mut watch = crate::thread::RangeWatch::new(0);
+    // Warmed: the buffer of the list and the lists of the capabilities at their size.
+    for hdr in [lit, plain] {
+        let read = crate::thread::reread(&parts, &mut surface, &mut reference, &mut scratch, hdr);
+        assert!(read.is_ok(), "a read: {read:?}");
+    }
+    assert!(
+        !crate::thread::hdr_of(&parts, &mut displays).differs_from(&reference),
+        "the range read equal to the one held"
+    );
+    let mut rounds = 0_u64;
+    let counted = allocation_counter::measure(|| {
+        for version in 1..=WARMED {
+            if !watch.due(version, &entry) {
+                continue;
+            }
+            // The range of the display, compared with the one held (equal after a plain round).
+            let range = crate::thread::hdr_of(&parts, &mut displays);
+            let compared = range.differs_from(&reference);
+            let hdr = if version % 2 == 0 { lit } else { plain };
+            let read =
+                crate::thread::reread(&parts, &mut surface, &mut reference, &mut scratch, hdr);
+            if range.caps().is_some() && read.is_ok() {
+                rounds += 1;
+            }
+            core::hint::black_box(compared);
+            watch.read();
+        }
+    });
+    assert_eq!(rounds, WARMED, "each round looked, compared and read");
+    assert_eq!(counted.count_total, 0, "following the displays allocates");
+    drop(surface);
+}
+
+/// The work of a thread of presentation on an image allocates nothing once its output is made:
+/// an image acquired, presented by a copy, counted. Played on the thread of the test with the
+/// surface the loan made, the surface taken from its thread. Fault seen failing: a list made per
+/// image in `present_one`.
+#[test]
+fn present_loop_allocates_nothing() {
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let shared = Arc::new(OutputShared::new(window));
+    let parts = rig.parts(&entry, &shared);
+    // A surface of the reference made on the thread of the test, as the main thread makes one.
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let mut surface = device
+        .create_surface(
+            t3dd_gpu::SurfaceTarget::Offscreen,
+            &rig.handoff
+                .surface_desc(SIZE, crate::thread::SDR_PREFERENCE[0]),
+        )
+        .unwrap_or_else(|error| panic!("a surface: {error}"));
+    let mut output = None;
+    crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
+    drop(device);
+    // Warmed: the first images take what the reference keeps.
+    for image in 0..WARMED {
+        let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(image));
+    }
+    let ours = allocation_counter::measure(|| {
+        for image in WARMED..MEASURED_FROM {
+            let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(image));
+        }
+    });
+    // The same calls of the card alone: what the backend of reference allocates for itself (its
+    // execution on the processor), which a shipped game never takes.
+    let output = output.unwrap_or_else(|| panic!("an output"));
+    let mut card_presented = 0_u64;
+    let card = allocation_counter::measure(|| {
+        for image in MEASURED_FROM..MEASURED_TO {
+            let Some(device) = rig.access.enter() else {
+                return;
+            };
+            if let Ok(Some(acquired)) = surface.acquire(&device, parts.shared.period())
+                && surface
+                    .present(
+                        &device,
+                        FrameIndex(image),
+                        output,
+                        acquired,
+                        t3dd_gpu::FinalStep::Copy {
+                            last_write: t3dd_gpu::OutputLastWrite::COPY_WRITE,
+                        },
+                        None,
+                    )
+                    .is_ok()
+            {
+                card_presented += 1;
+            }
+        }
+    });
+    assert_eq!(
+        card_presented,
+        MEASURED_TO - MEASURED_FROM,
+        "the card alone presented each image"
+    );
+    assert_eq!(
+        ours.count_total, card.count_total,
+        "the work on an image allocates nothing past what the card does"
+    );
+    assert_eq!(
+        crate::counters::OutputCounters::read(&shared.counters.presented),
+        MEASURED_FROM,
+        "every image warmed and measured was presented"
+    );
+    drop(surface);
+}
+
+/// A notice of its window wakes the thread of presentation at once: its sleep set above the bound
+/// of the waits of the test, the size the system gives the window reaches its surface and its output.
+/// Fault seen failing: the line that pushes the notice into the ring without waking the thread
+/// (the size waits for the end of its sleep).
+#[test]
+fn a_notice_of_its_window_wakes_the_thread() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting_asleep();
+    let resized = [SIZE[0] * 2, SIZE[1] * 2];
+    rig.events
+        .send(OwnedEvent::Resized {
+            window: last_native(&rig.log),
+            size_px: resized,
+        })
+        .unwrap_or_else(|error| panic!("the size said: {error}"));
+    let shared = Arc::clone(&presenting.shared);
+    assert!(
+        rig.until(|| shared.output().is_some_and(|(_, size)| size == resized)),
+        "the output at the size the system gave"
+    );
+    let _ = presenting.stopped();
+}
+
+/// A thread of presentation at rest sleeps: nothing to present, it turns at most once more in
+/// `AT_REST`. Fault seen failing: its sleep bounded by the bound of an acquisition (a turn every
+/// two periods of the display, at rest).
+#[test]
+fn a_thread_at_rest_sleeps() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting_asleep();
+    let shared = &presenting.shared;
+    let before = shared.turns.load(Ordering::Relaxed);
+    thread::sleep(AT_REST);
+    let turns = shared.turns.load(Ordering::Relaxed) - before;
+    assert!(turns <= TURNS_AT_REST, "{turns} turns at rest");
+    let _ = presenting.stopped();
+}
+
+/// The display of the tests with the headroom `headroom` now.
+fn lit(headroom: f32) -> DisplayInfo {
+    DisplayInfo {
+        hdr: t3dd_platform::HdrCaps {
+            current_headroom: Some(headroom),
+            ..one_display().hdr
+        },
+        ..one_display()
+    }
+}
+
+/// A second display of the tests, beside the first on the desktop, of the range `hdr`.
+fn beside(hdr: t3dd_platform::HdrCaps) -> DisplayInfo {
+    let first = one_display();
+    DisplayInfo {
+        key: t3dd_platform::DisplayKey(first.key.0 + 1),
+        position_px: [
+            i32::try_from(first.size_px[0]).unwrap_or(i32::MAX),
+            first.position_px[1],
+        ],
+        hdr,
+        ..first
+    }
+}
+
+impl Rig {
+    /// Gives the displays `displays` as the system does, notified: read in the same passage.
+    /// Waits until the loop wrote them: the version of the list moved, so that a test counts the
+    /// turns of a thread only once there is a change to see.
+    fn give_displays(&self, displays: Vec<DisplayInfo>) {
+        let before = self.client.displays().version();
+        self.events
+            .send(OwnedEvent::Displays(displays))
+            .unwrap_or_else(|error| panic!("the displays: {error}"));
+        assert!(
+            self.until(|| self.client.displays().version() != before),
+            "the displays written"
+        );
+    }
+
+    /// Waits until the thread of `shared` turned `turns` times more.
+    fn turned(&self, shared: &OutputShared, turns: u64) -> bool {
+        let from = shared.turns.load(Ordering::Relaxed);
+        self.until(|| shared.turns.load(Ordering::Relaxed) >= from + turns)
+    }
+}
+
+/// The headroom of the high range of the display, alone changed (the brightness), is followed by
+/// the output that presents on it at its next turn, without a wake from anyone: the thread sees
+/// the version of the list of the displays move and reads the range of its display again, once,
+/// the change counted; nothing is read while the list stays the same. Fault seen failing: the
+/// thread that reads the range only when a command asks it (the headroom changed and never read).
+#[test]
+fn the_output_follows_a_change_of_the_headroom_alone() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let ([_, _], reads_before, changes_before) = shared.capabilities();
+    // At rest, nothing changed: no read.
+    thread::sleep(AT_REST);
+    assert_eq!(
+        shared.capabilities().1,
+        reads_before,
+        "nothing read at rest"
+    );
+    rig.give_displays(vec![lit(2.0)]);
+    assert!(
+        rig.until(|| shared.capabilities().2 > changes_before),
+        "the headroom followed: {:?}",
+        shared.capabilities()
+    );
+    assert_eq!(shared.capabilities().1, reads_before + 1, "read once");
+    let _ = presenting.stopped();
+}
+
+/// Another display that changes reads nothing of the surface: the thread reads the range of its
+/// own display, the same, and stops there. Fault seen failing: the capabilities read again at
+/// every move of the version of the list.
+#[test]
+fn another_display_that_changes_reads_nothing() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let (_, reads_before, _) = shared.capabilities();
+    rig.give_displays(vec![one_display(), beside(one_display().hdr)]);
+    assert!(rig.turned(shared, 2), "the thread turned");
+    rig.give_displays(vec![
+        one_display(),
+        beside(t3dd_platform::HdrCaps {
+            current_headroom: Some(3.0),
+            ..one_display().hdr
+        }),
+    ]);
+    assert!(rig.turned(shared, 2), "the thread turned again");
+    assert_eq!(shared.capabilities().1, reads_before, "nothing read");
+    let _ = presenting.stopped();
+}
+
+/// A change of its display seen while its window is written by the loop (`window.busy`) is not
+/// taken as seen: the range is read once the window reads again. Fault seen failing: the version
+/// taken as seen whatever the read gave (the headroom never followed).
+#[test]
+fn a_change_seen_while_the_window_is_busy_is_read_later() {
+    let rig = Rig::new();
+    let (window, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let (_, reads_before, changes_before) = shared.capabilities();
+    rig.client.hold_window_write_for_tests(window);
+    rig.give_displays(vec![lit(2.0)]);
+    assert!(rig.turned(shared, 2), "the thread turned");
+    let read_while_busy = shared.capabilities().1;
+    rig.client.hold_window_write_for_tests(window);
+    assert_eq!(read_while_busy, reads_before, "nothing read while busy");
+    assert!(
+        rig.until(|| shared.capabilities().2 > changes_before),
+        "the headroom followed once the window reads: {:?}",
+        shared.capabilities()
+    );
+    let _ = presenting.stopped();
+}
+
+/// A window moved by the system onto another display reads the profile of that display, the list
+/// of the displays the same: the output of a window passed from a display of high range to one of
+/// the standard range follows. Fault seen failing: only the version of the list followed (the
+/// window moved, nothing read).
+#[test]
+fn a_window_moved_to_another_display_follows_its_range() {
+    let rig = Rig::new();
+    let high = t3dd_platform::HdrCaps {
+        current_headroom: Some(2.0),
+        potential_headroom: Some(4.0),
+        peak_nits: Some(1_000.0),
+    };
+    let first = DisplayInfo {
+        hdr: high,
+        ..one_display()
+    };
+    let second = beside(t3dd_platform::HdrCaps::default());
+    rig.give_displays(vec![first, second]);
+    assert!(
+        rig.until(|| {
+            let mut displays = Vec::new();
+            rig.client.displays().read(&mut displays);
+            displays.len() == 2
+        }),
+        "two displays"
+    );
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let (_, _, changes_before) = shared.capabilities();
+    rig.events
+        .send(OwnedEvent::Moved {
+            window: last_native(&rig.log),
+            position_px: second.position_px,
+        })
+        .unwrap_or_else(|error| panic!("the move: {error}"));
+    rig.client.wake_loop();
+    assert!(
+        rig.until(|| shared.capabilities().2 > changes_before),
+        "the range of the other display followed: {:?}",
+        shared.capabilities()
+    );
+    let _ = presenting.stopped();
+}
+
+/// A read caused by the displays alone that the card refuses for a moment is made again later,
+/// never a failure of the output; the same refusal of a read the command asks fails it. Fault
+/// seen failing: every refused read a failure (the output failed at a change of brightness).
+#[test]
+fn a_refused_read_caused_by_the_displays_is_made_again_later() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let (_, _, changes_before) = shared.capabilities();
+    shared.set_read_fault(ReadFault::Refused);
+    rig.give_displays(vec![lit(2.0)]);
+    assert!(rig.turned(shared, 2), "the thread turned");
+    assert_eq!(shared.state(), OutputState::Running, "not failed");
+    shared.set_read_fault(ReadFault::None);
+    assert!(
+        rig.until(|| shared.capabilities().2 > changes_before),
+        "read again later: {:?}",
+        shared.capabilities()
+    );
+    // The command keeps its failure.
+    shared.set_read_fault(ReadFault::Refused);
+    shared.ask_reread();
+    assert!(
+        rig.until(|| presenting.handle.is_finished()),
+        "the read the command asked ends the thread"
+    );
+    match presenting.stopped() {
+        ThreadEnd::Failed(_) => {}
+        ThreadEnd::Asked => panic!("the read the command asked fails the output"),
+    }
+}
+
+/// A read caused by the displays alone that finds the surface carrying no format of the standard
+/// range any more fails the output, as the command's would: only a refused read is borne. Fault
+/// seen failing: every error of a read caused by the displays borne (the output presenting on a
+/// surface it can no longer configure).
+#[test]
+fn a_read_of_the_displays_that_finds_no_standard_format_fails_the_output() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    shared.set_read_fault(ReadFault::NoStandardFormat);
+    rig.give_displays(vec![lit(2.0)]);
+    assert!(
+        rig.until(|| presenting.handle.is_finished()),
+        "the output fails"
+    );
+    match presenting.stopped() {
+        ThreadEnd::Failed(code) => assert_eq!(code, crate::codes::FORMAT_NOT_CARRIED),
+        ThreadEnd::Asked => panic!("a format no longer carried fails the output"),
+    }
+}
+
+/// A refusal that lasts is tried again once per `present.rest_wake_ms`, never at each turn of the
+/// thread: woken twenty times, it tries once. Fault seen failing: a try at each turn.
+#[test]
+fn a_lasting_refusal_is_not_tried_at_each_turn() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    shared.set_read_fault(ReadFault::Refused);
+    let before = shared.read_attempts.load(Ordering::Relaxed);
+    rig.give_displays(vec![lit(2.0)]);
+    assert!(
+        rig.until(|| shared.read_attempts.load(Ordering::Relaxed) > before),
+        "tried once"
+    );
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        shared.wake();
+        assert!(rig.turned(shared, 1), "the thread turned");
+    }
+    // One more try allowed per rest bound passed meanwhile.
+    let rests =
+        u64::try_from(started.elapsed().as_millis() / u128::from(shared.rest_wake_ms().max(1)))
+            .unwrap_or(u64::MAX);
+    let tries = shared.read_attempts.load(Ordering::Relaxed) - before;
+    assert!(tries <= 1 + rests, "{tries} tries in {rests} rests");
+    let _ = presenting.stopped();
+}
+
+/// A change of display that comes while the ring of the notices is full is never lost: the flag
+/// beside the ring carries it. Fault seen failing: the change carried by the ring (lost, counted,
+/// the range never followed).
+#[test]
+fn a_change_of_display_beside_a_full_ring_is_followed() {
+    let rig = Rig::new();
+    let high = t3dd_platform::HdrCaps {
+        current_headroom: Some(2.0),
+        potential_headroom: Some(4.0),
+        peak_nits: Some(1_000.0),
+    };
+    let first = DisplayInfo {
+        hdr: high,
+        ..one_display()
+    };
+    let second = beside(t3dd_platform::HdrCaps::default());
+    rig.give_displays(vec![first, second]);
+    let (_, entry, presenting) = rig.presenting_asleep();
+    let shared = &presenting.shared;
+    let (_, _, changes_before) = shared.capabilities();
+    let native = last_native(&rig.log);
+    // The thread asleep reads no notice: twenty foci fill the ring.
+    for turn in 0..20 {
+        rig.events
+            .send(OwnedEvent::Focus {
+                window: native,
+                focused: turn % 2 == 0,
+            })
+            .unwrap_or_else(|error| panic!("a focus: {error}"));
+    }
+    rig.events
+        .send(OwnedEvent::Moved {
+            window: native,
+            position_px: second.position_px,
+        })
+        .unwrap_or_else(|error| panic!("the move: {error}"));
+    assert!(
+        rig.until(|| entry.notices.get().is_some_and(|ring| ring.lost() > 0)),
+        "the ring full"
+    );
+    assert!(
+        rig.until(|| {
+            shared.wake();
+            shared.capabilities().2 > changes_before
+        }),
+        "the range of the other display followed: {:?}",
+        shared.capabilities()
+    );
+    let _ = presenting.stopped();
+}
+
+/// A surface made while its window is written by the loop reads no range then; the range is read
+/// at a next turn once the window reads, the display the same. Fault seen failing: the range of a
+/// new window left unread until the displays change.
+#[test]
+fn a_surface_made_while_its_window_is_busy_reads_its_range_after() {
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    rig.client.hold_window_write_for_tests(window);
+    let presenting = rig.present(&entry);
+    let shared = &presenting.shared;
+    rig.running(shared);
+    let reads_while_busy = shared.capabilities().1;
+    rig.client.hold_window_write_for_tests(window);
+    assert_eq!(reads_while_busy, 0, "nothing read while busy");
+    assert!(
+        rig.until(|| {
+            shared.wake();
+            shared.capabilities().1 > 0
+        }),
+        "the range read once the window reads: {:?}",
+        shared.capabilities()
+    );
+    let _ = presenting.stopped();
+}
+
+/// A read of the capabilities asked while the device is not reachable is asked again without a
+/// wake: the thread sleeps on, the read kept for its next natural turn. The device is made
+/// unreachable for good as the test lets it go: its watcher ends with it and closes its gate. Fault seen failing: the
+/// read asked again by `ask_reread`, which wakes the thread itself (the thread turns without end
+/// and holds a core while the device is away).
+#[test]
+fn a_read_asked_while_the_device_is_away_never_spins_the_thread() {
+    let mut rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting_asleep();
+    let shared = &presenting.shared;
+    drop(rig.device.take());
+    assert!(
+        until_within(ASLEEP_WAIT, TEST_PAUSE, &mut || rig
+            .access
+            .enter()
+            .is_none()),
+        "the gate closed"
+    );
+    shared.ask_reread();
+    let before = shared.turns.load(Ordering::Relaxed);
+    thread::sleep(AT_REST);
+    let turns = shared.turns.load(Ordering::Relaxed) - before;
+    assert!(
+        turns <= TURNS_AT_REST,
+        "{turns} turns while the device is away"
+    );
+    assert!(shared.take_reread(), "the read still asked");
+    let _ = presenting.stopped();
+}
+
+/// `present.images_in_flight` and `present.acquire_timeout_periods` are taken while the output
+/// runs: the stage made under one image in flight lets a second leave once two are applied, and
+/// the bound of an acquisition follows. Fault seen failing: the images in flight read once, as the
+/// stage is made (the second image never leaves until the module starts again).
+#[test]
+fn the_images_in_flight_are_taken_while_the_output_runs() {
+    use t3dd_frame::conductor::OutputStage;
+
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let shared = Arc::new(OutputShared::new(window));
+    let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
+        .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
+    let mut stage = PresentStage::new(
+        Arc::clone(&shared),
+        Arc::clone(&entry),
+        rig.access.clone(),
+        slot,
+    );
+    shared.set_period(period());
+    shared.push_notice_for_tests(image_submitted(1));
+    let first = t3dd_base::Nanos(period().0);
+    assert!(stage.image_due(first).is_none(), "one in flight, under one");
+    shared.apply(&PresentBaseSettings {
+        images_in_flight: InFlightChoice::Two,
+        acquire_timeout_periods: ACQUIRE_PERIODS,
+        ..PresentBaseSettings::default()
+    });
+    let next = first.saturating_add(period());
+    assert!(stage.image_due(next).is_some(), "a second, under two");
+    let parts = rig.parts(&entry, &shared);
+    assert_eq!(
+        parts.acquire_bound(),
+        NanoDuration(period().0 * u64::from(ACQUIRE_PERIODS))
+    );
+}
+
+/// The images in flight are held one under the images of the layer of the surface, and a surface
+/// made with fewer images than `present.images_in_flight` now asks is made again by its thread at
+/// a turn without an image waiting; then the images in flight it asks are taken. Fault seen
+/// failing: two images in flight taken at once on a layer of two images (an acquisition then
+/// waits for the card), the surface never made again.
+#[test]
+fn more_images_in_flight_make_the_surface_again() {
+    let rig = Rig::new();
+    let (_, entry, presenting) = rig.presenting_asleep();
+    let shared = &presenting.shared;
+    let before = entry.made.load(Ordering::Relaxed);
+    let two = PresentBaseSettings {
+        images_in_flight: InFlightChoice::Two,
+        rest_wake_ms: LONG_REST_MS,
+        ..PresentBaseSettings::default()
+    };
+    shared.apply(&two);
+    rig.handoff
+        .set_layer_images(two.layer_images.images(two.images_in_flight.images()));
+    assert_eq!(
+        shared.in_flight_limit(),
+        1,
+        "one under the two images of its layer"
+    );
+    shared.wake();
+    assert!(
+        rig.until(|| entry.made.load(Ordering::Relaxed) == before + 1
+            && shared.state() == OutputState::Running),
+        "the surface made again"
+    );
+    assert_eq!(shared.in_flight_limit(), 2, "two, on a layer of three");
+    let _ = presenting.stopped();
+}
+
+/// Off Apple, the thread of presentation makes its surface itself, from the hold the line parks,
+/// presents, and ends it itself as it stops, the window kept: the main thread and the surface
+/// hold the window while it presents, the main thread alone after, even while the life still
+/// presents on the window (an output failed, its thread ended): no hold is parked for a thread
+/// that ended. Faults seen failing: the surface made through the case of the loan as under Apple
+/// (made and ended on the main thread); a hold parked again once the thread ended (two holders).
+#[test]
+fn off_apple_the_present_thread_makes_and_ends_its_surface() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let (window, entry, presenting) = rig.presenting();
+    assert_eq!(entry.made.load(Ordering::Relaxed), 1, "one surface");
+    assert!(
+        rig.until(|| rig.holders(window) == 2),
+        "the main thread and the surface hold the window: {}",
+        rig.holders(window)
+    );
+    let presenter = presenting.handle.thread().id();
+    let _ = presenting.stopped();
+    assert!(rig.surface_gone(&entry), "the surface goes");
+    assert_eq!(
+        entry.loan.ended_on(),
+        [presenter],
+        "ended on its thread of presentation"
+    );
+    assert!(
+        rig.until(|| rig.holders(window) == 1),
+        "the main thread alone holds the window kept"
+    );
+    assert!(rig.client.window(window).is_ok(), "the window kept");
+}
+
+/// Off Apple, a batch of the line that writes the state of the surface while the thread of
+/// presentation makes it reads the holders of that moment: the hold taken from the line and the
+/// clone the surface keeps, three with the main thread. Once the surface is made and the hold
+/// taken let go, the next batch writes the holders again: two. Played by hand, the thread's steps
+/// at the moments a loaded machine gives them. Fault seen failing: the holders written only when
+/// the state changes (three for ever, `present.status` and `window.list` saying a holder that is
+/// gone; the two tests of the surfaces made off Apple failed so, rarely, under load).
+#[test]
+fn off_apple_the_holders_are_written_again_once_the_surface_is_made() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let window = rig.window();
+    let entry = rig.entry(window);
+    entry.presented_by(thread::current());
+    let mut taken = None;
+    assert!(
+        rig.until(|| {
+            if let crate::handoff::CaseTake::Taken(hold) = entry.take_case_and_hold() {
+                taken = Some(hold);
+            }
+            taken.is_some()
+        }),
+        "the line parks a hold of the window, taken"
+    );
+    let taken = taken.unwrap_or_else(|| panic!("a hold"));
+    // The clone the surface keeps, made while the hold taken is held.
+    let surface_hold = taken.clone();
+    assert!(
+        rig.until(|| rig.holders(window) == 3),
+        "a batch reads the holders while the surface is made: {}",
+        rig.holders(window)
+    );
+    drop(taken);
+    entry.holders_changed();
+    assert!(
+        rig.until(|| rig.holders(window) == 2),
+        "the main thread and the surface, written again: {}",
+        rig.holders(window)
+    );
+    drop(surface_hold);
+    entry.loan.end_home(None);
+    entry.presenter_ended(thread::current().id());
+    assert!(
+        rig.until(|| rig.holders(window) == 1),
+        "the main thread alone once the case is given back"
+    );
+}
+
+/// Off Apple, a thread of presentation started after the last batch of the loop, the loop at
+/// rest: the thread wakes the loop itself so that the line parks a hold of the window for it, and
+/// its surface comes, nothing else waking the loop. Fault seen failing: the thread that finds no
+/// hold parked and waits for a batch nobody asks (the loop asleep, no surface ever made).
+#[test]
+fn off_apple_a_thread_started_with_the_loop_at_rest_makes_its_surface() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let window = rig.window();
+    let entry = rig.handoff.entry(window, &|| false);
+    // The wakes of the opening served: the loop at rest before a life presents on the window.
+    thread::sleep(AT_REST);
+    entry.present_with(Some(rig.access.clone()), None);
+    let presenting = rig.present_unwoken(&entry, &PresentBaseSettings::default());
+    let shared = Arc::clone(&presenting.shared);
+    // Looked at without a wake of the loop: only the thread wakes it.
+    assert!(
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || shared.state()
+            == OutputState::Running),
+        "the surface made, the output presenting: {:?}",
+        shared.state()
+    );
+    assert_eq!(entry.made.load(Ordering::Relaxed), 1, "one surface");
+    let _ = presenting.stopped();
+}
+
+/// Off Apple, a size the system gives makes the chain again on the thread of presentation, at the
+/// size asked, its output with it, without a loan to the main thread. Fault seen failing: the
+/// layer lent to the main thread as under Apple (the loan never served: the size never taken).
+#[test]
+fn off_apple_a_resize_makes_the_chain_again_on_its_thread() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let (_, entry, presenting) = rig.presenting();
+    let resized = [SIZE[0] * 2, SIZE[1] * 2];
+    rig.events
+        .send(OwnedEvent::Resized {
+            window: last_native(&rig.log),
+            size_px: resized,
+        })
+        .unwrap_or_else(|error| panic!("the size said: {error}"));
+    let shared = Arc::clone(&presenting.shared);
+    assert!(
+        rig.until(|| shared.output().is_some_and(|(_, made)| made == resized)),
+        "the output at the size asked: {:?}",
+        shared.output()
+    );
+    assert_eq!(shared.state(), OutputState::Running);
+    assert_eq!(entry.made.load(Ordering::Relaxed), 1, "the same surface");
+    assert!(entry.loan.ended_on().is_empty(), "none ended");
+    let _ = presenting.stopped();
+}
+
+/// Off Apple, the closing of a window never waits for its surface: while a thread still holds
+/// the surface of the window, the window is « closing » and the loop goes on serving (another
+/// window opens), and a surface still there past `window.surface_release_warn_ms` is said slow;
+/// once the thread gives its case back, the window is destroyed, the main thread its only holder.
+/// Faults seen failing: the closing that waits for the surface on the main thread as under Apple
+/// (the loop stops: the next window never opens); the closing that does not wait never watched
+/// (no slow release said); the loop given no passage at the next warning (nothing waking it, the
+/// slow release never said).
+#[test]
+fn off_apple_a_closing_never_waits_for_its_surface() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let window = rig.window();
+    let entry = rig.entry(window);
+    // A thread of presentation that holds the case and does not answer yet.
+    assert!(entry.loan.take_home(), "the case held");
+    rig.client
+        .request_destroy(window)
+        .unwrap_or_else(|error| panic!("the closing: {error}"));
+    let next = rig.window();
+    assert!(rig.client.window(next).is_ok(), "the next opened meanwhile");
+    assert!(
+        !rig.destroyed(),
+        "the first still « closing » while the loop serves"
+    );
+    // Still held past `window.surface_release_warn_ms`: said slow, the closing going on, the
+    // loop not woken by the test: the closing gives it its next passage.
+    assert!(
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || rig
+            .handoff
+            .slow_releases
+            .load(Ordering::Relaxed)
+            >= 1),
+        "the slow release said"
+    );
+    assert!(!rig.destroyed(), "still « closing »");
+    entry.loan.end_home(None);
+    rig.client.wake_loop();
+    assert!(
+        rig.until(|| rig.destroyed()),
+        "destroyed once its surface went"
+    );
+    assert_eq!(
+        rig.held_at_destruction(),
+        [1],
+        "the main thread its only holder"
+    );
+}
+
+/// An image given to show asks the next image due as new, once (amendment 25 line 1): the
+/// conductor launches an image only for something new, and an image a producer gives after the
+/// first image of its window would never be presented.
+#[test]
+fn an_image_given_to_show_asks_the_next_image() {
+    use t3dd_frame::conductor::OutputStage;
+
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let shared = Arc::new(OutputShared::new(window));
+    let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
+        .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
+    let mut stage = PresentStage::new(
+        Arc::clone(&shared),
+        Arc::clone(&entry),
+        rig.access.clone(),
+        slot,
+    );
+    shared.set_period(period());
+    let mut now = t3dd_base::Nanos(period().0);
+    let mut redraw = |stage: &mut PresentStage| {
+        now = now.saturating_add(period());
+        stage
+            .image_due(now)
+            .unwrap_or_else(|| panic!("an image due at each refresh"))
+            .redraw
+    };
+    assert!(!redraw(&mut stage), "nothing new before an image is given");
+    let shown = rig
+        .access
+        .enter()
+        .unwrap_or_else(|| panic!("the device"))
+        .create_texture(&test_texture_desc([1, 1]), None)
+        .unwrap_or_else(|error| panic!("the image shown: {error}"));
+    shared.show(Some((shown, [1, 1], crate::test_support::SDR_FORMAT)));
+    assert!(redraw(&mut stage), "the image given asks the next image");
+    assert!(!redraw(&mut stage), "once");
+    shared.show(None);
+    assert!(!redraw(&mut stage), "nothing shown asks nothing");
+}

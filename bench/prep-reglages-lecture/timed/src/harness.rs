@@ -3,8 +3,9 @@
 //! the calling thread, which starts each pass for every reader at once, waits for all of them,
 //! and writes R1 between two passes. Who writes is decided once ([`Writing::of`]).
 
-use crate::NS_PER_SECOND;
+use crate::fields;
 use crate::forms::{Form, Sources};
+use bench_runner::NANOS_PER_SECOND;
 use bench_runner::whole_nanos;
 use std::hint::black_box;
 use std::sync::Barrier;
@@ -38,9 +39,9 @@ impl Writer {
     /// Its name, as the settings and the result write it.
     pub fn id(self) -> &'static str {
         match self {
-            Writer::None => "none",
-            Writer::Rate => "rate",
-            Writer::Continuous => "continuous",
+            Writer::None => fields::NONE,
+            Writer::Rate => fields::RATE,
+            Writer::Continuous => fields::CONTINUOUS,
         }
     }
 
@@ -148,7 +149,7 @@ pub fn run_series(asked: &Run, columns: &mut [Column]) -> Result<Ran, String> {
     let next = AtomicU8::new(STOP);
     let stop_writer = AtomicBool::new(false);
     // At least one ns: a rate above a billion steps per second is a rate without a stop.
-    let period_ns = (NS_PER_SECOND / asked.rate_hz.max(1)).max(1);
+    let period_ns = (NANOS_PER_SECOND / asked.rate_hz.max(1)).max(1);
     let capacity = usize::try_from(asked.passes).unwrap_or(usize::MAX);
     let writing = Writing::of(asked.form, asked.writer);
     thread::scope(|scope| {
@@ -493,7 +494,7 @@ mod tests {
         let Ok(ran) = ran else { return };
         assert_eq!(ran.writes, 0);
         assert!(
-            ran.write_span_ns < NS_PER_SECOND / 2,
+            ran.write_span_ns < NANOS_PER_SECOND / 2,
             "{}",
             ran.write_span_ns
         );

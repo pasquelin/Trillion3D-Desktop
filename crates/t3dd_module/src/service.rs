@@ -70,14 +70,20 @@ impl ExclusiveTask for ModuleServiceNode {
         let track = lot.track();
         let step = NanoDuration(lot.plan.step.duration_ns);
         let TrackLot { world, service, .. } = lot;
-        let (settings, budget, modules_due) = match service.main.as_deref_mut() {
+        let (settings, budget, modules_due, output) = match service.main.as_deref_mut() {
             Some(MainServiceLoad {
                 settings,
                 budget,
                 modules_due,
+                output,
                 ..
-            }) => (settings.as_deref_mut(), Some(*budget), Some(modules_due)),
-            None => (None, None, None),
+            }) => (
+                settings.as_deref_mut(),
+                Some(*budget),
+                Some(modules_due),
+                output.as_ref(),
+            ),
+            None => (None, None, None, None),
         };
         let Some(host) = host_of(&mut service.bundle) else {
             // Off the steady state: a fault of the facade, said and counted. No due of a module
@@ -90,14 +96,19 @@ impl ExclusiveTask for ModuleServiceNode {
             t3dd_journal::journal!(
                 error,
                 "module",
-                "module.host_not_lent: a lot of the main track {} came without the host of the modules; the sets that changed are told, and the dues of the modules given, at the first lot that lends it",
+                code = crate::codes::HOST_NOT_LENT,
+                "a lot of the main track {} came without the host of the modules; the sets that changed are told, and the dues of the modules given, at the first lot that lends it",
                 track.to_raw()
             );
             return Ok(ExclusiveOutcome::Continue);
         };
         host.set_main_step(step);
         let report = host.serve(
-            &mut ServiceContext { track, world },
+            &mut ServiceContext {
+                track,
+                world,
+                output,
+            },
             ServeLent { settings, budget },
         );
         service.progress = service.progress.saturating_add(report.work());

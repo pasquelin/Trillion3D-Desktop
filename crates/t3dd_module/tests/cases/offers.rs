@@ -7,18 +7,18 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
+use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
 use super::common::{
-    DIRECTORY, Heard, Inert, Outcome, TRACK, ask, behind, closed, commands, grace_service, head_of,
-    install_launch, long_grace_ms, open_thread, past, place, points_with_work, prepared_host,
-    present, said_host, scheduler, serve, serve_until, serve_until_with, serve_with,
-    short_grace_ms, switch_and_serve, switch_and_serve_with, switch_of, until, values, world,
+    DIRECTORY, Heard, Inert, ask, behind, closed, commands, grace_service, head_of, install_launch,
+    long_grace_ms, open_thread, past, place, points_with_work, prepared_host, present, said_host,
+    scheduler, serve, serve_until, serve_until_with, serve_with, short_grace_ms, switch_and_serve,
+    switch_and_serve_with, switch_of, until, values, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, codes,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, codes,
 };
 use t3dd_tasks::DedicatedThread;
 
@@ -110,19 +110,13 @@ struct Leasing {
 }
 
 impl PreparedModule for Leasing {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Leasing {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// Where a taker keeps its lease.
@@ -181,7 +175,7 @@ impl ModuleDefinition for Taker {
             .unwrap_or_else(PoisonError::into_inner) = Some(release);
         // The lease stays on the thread until `released` closes.
         let hold = move || {
-            let _ = released.recv();
+            let _ = released.recv_timeout(TEST_RUN_LIMIT);
             drop(lease);
         };
         if self.keeps == Keeps::OutsideThread {
@@ -203,19 +197,13 @@ struct Holder {
 }
 
 impl PreparedModule for Holder {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Holder {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static REACH_SEEN: Seen = Seen::new();
@@ -242,8 +230,9 @@ fn an_offer_reaches_the_module_that_requires_it() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(REACH_SEEN.found(), [Vec::<u32>::new()]);
@@ -276,8 +265,9 @@ fn an_offer_comes_back_when_its_taker_stops() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     switch_and_serve(&mut host, &mut ctx, "back_window", false)?;
@@ -315,8 +305,9 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let window = "thread_window";
     assert!(serve_until_with(
@@ -362,8 +353,9 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until_with(
         &mut host,
@@ -424,8 +416,9 @@ fn a_panicking_taker_gives_its_offer_back() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     switch_and_serve(&mut host, &mut ctx, "panic_ring", true)?;
     PANIC_SEEN.panics.store(true, Ordering::Relaxed);
@@ -466,8 +459,9 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 0);
@@ -587,8 +581,9 @@ fn a_taker_waiting_for_a_blocked_supplier_lets_the_node_rest() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     ask(&host, "stuck_window", true, 7)?;
     assert!(until(|| {
@@ -647,8 +642,9 @@ fn a_taker_waits_for_a_lease_held_outside_its_threads() -> Outcome {
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let window = "outside_window";
     assert!(serve_until_with(
@@ -715,8 +711,9 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     let mut service = grace_service(grace_ms, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let window = "past_window";
     assert!(serve_until_with(
@@ -825,8 +822,9 @@ fn an_offer_knows_whether_it_is_taken() -> Outcome {
     let commands = commands()?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     for (present, name, answers, expected) in [
         (
@@ -876,9 +874,7 @@ struct Silent {
 }
 
 impl ModuleDefinition for Silent {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -908,8 +904,9 @@ fn an_offer_of_a_module_that_offers_nothing_is_refused() -> Outcome {
     let commands = commands()?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let mut host = prepared_host(&[&P_SILENT], false, &scheduler, &commands)?;
     switch_and_serve(&mut host, &mut ctx, "silent_ring", true)?;
@@ -925,4 +922,135 @@ fn an_offer_of_a_module_that_offers_nothing_is_refused() -> Outcome {
     assert!(closed(host), "the host kept its board");
     scheduler.stop();
     Ok(())
+}
+
+/// The name of the value the program of the host offers in the tests.
+const HOST_VALUE: &str = "test.host_value";
+
+/// The value the program of the host offers in the tests.
+const HOST_NUMBER: u32 = 251;
+
+/// What a module that takes the value of the host saw at each of its preparations: the number
+/// it read, or the code of the refusal.
+struct HostTaker {
+    seen: &'static Mutex<Vec<Result<u32, t3dd_base::ErrorCode>>>,
+}
+
+impl ModuleDefinition for HostTaker {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        super::common::declaring(|declared| declared.takes_from_host(HOST_VALUE))
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let read = match context.take_host_offer(HOST_VALUE) {
+            Ok(mut lease) => lease
+                .value_mut()
+                .downcast_mut::<u32>()
+                .copied()
+                .ok_or(codes::OFFER_UNDECLARED),
+            Err(error) => Err(error.code),
+        };
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(read);
+        // The module goes on without the value: an absent value is no failure.
+        Ok(Box::new(Inert))
+    }
+}
+
+static REACHED_SEEN: Mutex<Vec<Result<u32, t3dd_base::ErrorCode>>> = Mutex::new(Vec::new());
+static REACHED: HostTaker = HostTaker {
+    seen: &REACHED_SEEN,
+};
+static P_REACHED: PresentModule = present("host_taker", &[], &REACHED);
+
+/// A value the program of the host offers at its launch reaches the module that takes it, at
+/// each of its lives: the lease gives it back to its place, and the next switch-on takes it
+/// again.
+#[test]
+fn a_host_offer_reaches_its_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host =
+        ModuleHost::declare(&[&P_REACHED], DIRECTORY, values(), MonotonicClock::start())?;
+    host.host_offer(HOST_VALUE, Box::new(HOST_NUMBER));
+    super::common::prepare_and_attach(&mut host, true, &scheduler, &commands, commands.clock())?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    switch_and_serve(&mut host, &mut ctx, "host_taker", false)?;
+    switch_and_serve(&mut host, &mut ctx, "host_taker", true)?;
+    assert_eq!(
+        *REACHED_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
+        [Ok(HOST_NUMBER), Ok(HOST_NUMBER)]
+    );
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static MISSING_SEEN: Mutex<Vec<Result<u32, t3dd_base::ErrorCode>>> = Mutex::new(Vec::new());
+static MISSING: HostTaker = HostTaker {
+    seen: &MISSING_SEEN,
+};
+static P_MISSING: PresentModule = present("host_taker", &[], &MISSING);
+
+/// A value the program of the host did not offer is absent, `module.offer_absent`, and the
+/// module that takes it starts without it: no failure.
+#[test]
+fn a_missing_host_offer_is_absent_not_a_failure() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_MISSING], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    assert_eq!(
+        *MISSING_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
+        [Err(codes::OFFER_ABSENT)]
+    );
+    assert_eq!(host.board().state_of("host_taker"), Some(ModuleState::On));
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static TWICE_SEEN: Mutex<Vec<Result<u32, t3dd_base::ErrorCode>>> = Mutex::new(Vec::new());
+static TWICE: HostTaker = HostTaker { seen: &TWICE_SEEN };
+static P_TAKER_ONE: PresentModule = present("host_taker_one", &[], &TWICE);
+static P_TAKER_TWO: PresentModule = present("host_taker_two", &[], &TWICE);
+
+/// Two modules that take one value of the host are refused at the launch, both named: the second
+/// would find the value held at each of its switch-ons.
+#[test]
+fn a_host_offer_taken_twice_is_refused_at_the_launch() {
+    let refused = ModuleHost::declare(
+        &[&P_TAKER_ONE, &P_TAKER_TWO],
+        DIRECTORY,
+        values(),
+        MonotonicClock::start(),
+    );
+    let Err(error) = refused else {
+        panic!("two takers of one value of the host were declared");
+    };
+    assert_eq!(error.code, codes::OFFER_TAKEN_TWICE);
+    let text = error.to_string();
+    assert!(
+        text.contains("host_taker_one") && text.contains("host_taker_two"),
+        "{text}"
+    );
 }

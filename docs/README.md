@@ -35,7 +35,8 @@ Quand deux documents se contredisent, le plus haut l'emporte :
 |---------|---------|
 | `plan/ETAT.md` | Où en est le projet : à lire avant d'agir, à tenir à jour |
 | `plan/plan-action.md` | La ligne de conduite, les chantiers, les prochaines actions |
-| `plan/decisions.md` | Les décisions et les questions ouvertes |
+| `plan/decisions.md` | Les décisions et les questions ouvertes (une ligne chacune) |
+| `plan/decisions-archive.md` | Le texte intégral des décisions, remplacées comprises (ne se lit qu'au besoin) |
 | `plan/risques.md` | Le registre des risques |
 | `plan/carte-lecture-ue.md` | Quels modules d'Unreal lire pour quel chantier |
 | `plan/P0-squelette.md` … `plan/P10-rendu-avance.md` | Un brief par chantier : P0 à P10, plus P3b, P3c, P6b et P8b |

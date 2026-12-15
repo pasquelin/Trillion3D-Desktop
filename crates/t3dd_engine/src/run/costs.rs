@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::EngineError;
 use t3dd_collections::BoundedQueue;
-use t3dd_ecs::settings::{EcsSpatialSettings, SpatialRules};
-use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::{EcsRules, FrozenTypes, TypeRegistry, foundation_systems};
+use t3dd_ecs::settings::EcsSpatialSettings;
+use t3dd_ecs::spatial::PropagationCosts;
+use t3dd_ecs::{EcsRules, FrozenTypes, TypeRegistry};
 use t3dd_module::{ModuleBoard, ModuleDemand};
 use t3dd_settings::SettingsRegistry;
 use t3dd_tasks::{Band, Scheduler, TaskError, TaskTraits};
@@ -36,7 +36,7 @@ static MEASURED: Mutex<Option<Measured>> = Mutex::new(None);
 struct Measured {
     topology: CpuTopology,
     chunks: ChunkShape,
-    spatial: SpatialRules,
+    spatial: EcsSpatialSettings,
     costs: PropagationCosts,
 }
 
@@ -72,7 +72,7 @@ const ONE_PLACE: NonZeroUsize = NonZeroUsize::MIN;
 struct MeasureInputs {
     types: FrozenTypes,
     rules: EcsRules,
-    spatial: SpatialRules,
+    spatial: EcsSpatialSettings,
 }
 
 /// What the measure shares between the facade, its task and the job of `task.*`.
@@ -135,23 +135,7 @@ impl TopologyFollow {
     }
 }
 
-/// For the tests: a host measures even when its main world holds no placement, so that the
-/// measure and its way to the conductor are seen before every world holds the module `spatial`.
-#[cfg(test)]
-pub(crate) static MEASURE_ANY_WORLD: AtomicBool = AtomicBool::new(false);
-
 impl PropagationMeasure {
-    /// Whether a host whose main world has the types `types` measures: only when that world
-    /// propagates the placement (`core.md` amendment 38 point 6 (b)); otherwise no world would
-    /// take the costs, and handing them would cost lots of service for nothing.
-    pub(crate) fn wanted(types: &FrozenTypes) -> bool {
-        #[cfg(test)]
-        if MEASURE_ANY_WORLD.load(Ordering::SeqCst) {
-            return true;
-        }
-        !foundation_systems(types).is_empty()
-    }
-
     /// The measure of a host whose main world is made with `rules`, its scheduler started on
     /// `topology`, the registry resolved: the one the process keeps for the same machine, handed
     /// at the first return of a lot of the main track; none kept, a task posted on the workers
@@ -166,13 +150,12 @@ impl PropagationMeasure {
         board: Arc<ModuleBoard>,
         scheduler: &Scheduler,
     ) -> Result<Self, EngineError> {
-        let types = spatial_types().map_err(|refused| {
+        // The types of every world, which hold the module `spatial` (`ecs.md` amendment 27
+        // point 6).
+        let types = TypeRegistry::new().freeze().map_err(|refused| {
             error::part("the types of the measure of the propagation", &refused)
         })?;
-        let spatial = SpatialRules::from_settings(&resolved::<EcsSpatialSettings>(
-            registry,
-            EcsSpatialSettings::DECL,
-        ));
+        let spatial = resolved::<EcsSpatialSettings>(registry, EcsSpatialSettings::DECL);
         let measure = Self {
             shared: Arc::new(MeasureShared {
                 inputs: MeasureInputs {
@@ -305,19 +288,6 @@ impl Drop for InFlight<'_> {
             self.shared.board.raise(ModuleDemand::WORK);
         }
     }
-}
-
-/// The types of a world of the module `spatial`: those every world holds once they hold it, or
-/// those of the foundation with it.
-fn spatial_types() -> Result<FrozenTypes, t3dd_ecs::EcsError> {
-    let every_world = TypeRegistry::new().freeze()?;
-    if !foundation_systems(&every_world).is_empty() {
-        return Ok(every_world);
-    }
-    let mut types = TypeRegistry::new();
-    types.declare(&SPATIAL_TYPES);
-    types.declare_resources(&SPATIAL_RESOURCES);
-    types.freeze()
 }
 
 /// The task of the measure: both forms timed on a world of their own, the costs kept by the

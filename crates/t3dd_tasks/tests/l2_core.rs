@@ -13,9 +13,12 @@ mod l2_common;
 mod poll;
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
 use std::sync::Arc;
+use std::time::Instant;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_within};
 
-use l2_common::{LIMIT, one_level, progressed, quiet_config, until, within};
+use l2_common::{one_level, progressed, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Family, FrameHelpsBackground, PinState, Scheduler,
@@ -110,6 +113,7 @@ fn blocking_tasks_stay_off_the_frame() {
         let blocking = TaskTraits {
             blocking: true,
             family: None,
+            ..TaskTraits::default()
         };
         assert_eq!(
             scheduler
@@ -170,10 +174,7 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
             me.spawn_fixed(&COUNT, TaskPayload([6, 0, 0, 0]), Band::Frame)?;
         }
         assert_eq!(COUNTS[6].load(Ordering::Acquire), 1);
-        let inline = scheduler.status().counters[t3dd_tasks::Counter::ALL
-            .iter()
-            .position(|counter| *counter == t3dd_tasks::Counter::OverflowInline)
-            .unwrap_or(0)];
+        let inline = scheduler.status().counters[t3dd_tasks::Counter::OverflowInline.rank()];
         assert_eq!(inline, 1);
         // The caller is the only participant: it runs everything left.
         let report = me.pump(NanoDuration(u64::MAX));
@@ -204,15 +205,14 @@ fn no_wake_is_lost_when_a_task_is_posted_as_the_worker_sleeps() {
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &one_level(2))?;
         for cycle in 1..=WAKE_CYCLES {
-            let posted = std::time::Instant::now();
             scheduler.spawn_fixed(&COUNT, TaskPayload([7, 0, 0, 0]), Band::Frame)?;
             // A lost wake leaves the task in the queue forever: the bound of the cycle fails
             // the test. Each cycle has its own bound, never the sum of a million: a loaded
             // machine slows every wake, and loses none. Yielding, not pausing: a million cycles.
-            while COUNTS[7].load(Ordering::Acquire) < cycle {
-                assert!(posted.elapsed() < LIMIT, "a wake was lost at cycle {cycle}");
-                std::thread::yield_now();
-            }
+            let came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                COUNTS[7].load(Ordering::Acquire) >= cycle
+            });
+            assert!(came, "a wake was lost at cycle {cycle}");
             progressed();
         }
         Ok::<(), TaskError>(())
@@ -384,6 +384,7 @@ fn background_of_the_frame_family_goes_to_service_when_the_frame_never_helps() {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
+            ..TaskTraits::default()
         };
         let names = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut handles = Vec::new();
@@ -425,6 +426,7 @@ fn background_of_the_frame_family_runs_once_the_last_run_closes() {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
+            ..TaskTraits::default()
         };
         scheduler.open_frame_run();
         let handle = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?;
@@ -446,15 +448,20 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
         for _ in 0..20 {
             scheduler.spawn_fixed(&COUNT, TaskPayload([10, 0, 0, 0]), Band::Frame)?;
         }
-        // Dropped on another thread: the stop is never blocked, every worker leaves. The
-        // bound inside is shorter than the test's, so that this one says what failed.
+        // Dropped on another thread: the stop is never blocked, every worker leaves. Neither
+        // wait below is a step of `within`, whose watch fails a test without a step within
+        // `TEST_WAIT_LIMIT`: they follow one another, so they share one deadline, the bound of
+        // an inner wait after this point, shorter, so that each says what failed.
+        let deadline = Instant::now() + TEST_INNER_WAIT_LIMIT;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             drop(scheduler);
             let _ = sender.send(0);
         });
         assert_eq!(
-            receiver.recv_timeout(LIMIT / 2).ok(),
+            receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .ok(),
             Some(0),
             "the drop did not end"
         );
@@ -470,7 +477,9 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
         std::thread::spawn(move || {
             let _ = sender.send(scheduler.stop().workers_left);
         });
-        let left = receiver.recv_timeout(LIMIT / 2).ok();
+        let left = receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok();
         assert!(left.is_some(), "the stop did not end");
         assert_eq!(left, Some(0), "a worker of frame was left");
         Ok::<(), TaskError>(())
@@ -516,6 +525,7 @@ fn the_shelf_of_steps_is_taken_by_the_service_while_a_run_is_open() {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
+            ..TaskTraits::default()
         };
         // A run is open: the frame workers leave the shelf of steps, the service takes it at
         // any time (amendment 21 point 7), whether the frame helps the background or not.

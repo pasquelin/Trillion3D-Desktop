@@ -1,5 +1,7 @@
 //! The catalogue, the events, the record and the replay of a script, the options.
 
+use t3dd_base::test_support::Outcome;
+
 use super::*;
 use crate::envelope::Status;
 use crate::gate::CallRequest;
@@ -61,7 +63,7 @@ fn every_example_validates_against_its_published_schema() -> Outcome {
     let registry = registry()?;
     let mut checked = 0;
     for decl in registry.decls() {
-        let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        let described: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         let validator = jsonschema::validator_for(&described["input_schema"])
             .map_err(|error| format!("{}: {error}", decl.name))?;
         for example in decl.examples {
@@ -81,7 +83,7 @@ fn every_example_validates_against_its_published_schema() -> Outcome {
     }
     assert!(checked >= registry.len());
     // The optional step of `history.get`, bounded under 2⁵³, is a number, as the gate reads it.
-    let described: serde_json::Value = serde_json::from_slice(registry.describe("history.get")?)?;
+    let described: serde_json::Value = serde_json::from_slice(&registry.describe("history.get")?)?;
     let step = &described["input_schema"]["properties"]["step"]["anyOf"][0];
     assert_eq!(step["type"], "integer", "{step}");
     let validator =
@@ -97,7 +99,7 @@ fn openapi_body_is_the_arguments() -> Outcome {
         &registry.catalog().full,
     )?)?;
     for decl in registry.decls() {
-        let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        let described: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         let path = format!("{}{}", crate::COMMANDS_ROUTE, decl.name);
         let body = &openapi["paths"][path]["post"]["requestBody"]["content"]
             [crate::JSON_MEDIA_TYPE]["schema"];
@@ -134,7 +136,7 @@ fn nested_schemas_carry_no_dialect() -> Outcome {
     }
     let registry = registry()?;
     for decl in registry.decls() {
-        let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        let described: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         for field in ["input_schema", "result_schema"] {
             let mut found = Vec::new();
             dialects(&described[field], "", true, &mut found);
@@ -215,7 +217,7 @@ fn events_ordered_per_topic_and_gap_reported() -> Outcome {
     let topic = registry.topic("job.finished").ok_or("a topic")?;
     let invocation = crate::ids::InvocationId::NONE;
     assert!(
-        !registry.emit(topic, MAIN, TickIndex(0), invocation, [0; 6]),
+        !registry.emit(topic, TrackId::MAIN, TickIndex(0), invocation, [0; 6]),
         "nobody listens: nothing built"
     );
     registry
@@ -224,7 +226,7 @@ fn events_ordered_per_topic_and_gap_reported() -> Outcome {
     let mut sorter = registry.event_sorter().ok_or("one sorter")?;
     assert!(registry.event_sorter().is_none());
     for word in 0..10 {
-        assert!(registry.emit(topic, MAIN, TickIndex(word), invocation, [word; 6]));
+        assert!(registry.emit(topic, TrackId::MAIN, TickIndex(word), invocation, [word; 6]));
     }
     registry.sort_events(&mut sorter);
     let read = registry.read_events(&[topic], 0, 100);
@@ -232,7 +234,7 @@ fn events_ordered_per_topic_and_gap_reported() -> Outcome {
     assert_eq!(ticks, (0..10).collect::<Vec<_>>());
     // A full queue loses events: the gap is said.
     for word in 0..100 {
-        registry.emit(topic, MAIN, TickIndex(word), invocation, [word; 6]);
+        registry.emit(topic, TrackId::MAIN, TickIndex(word), invocation, [word; 6]);
     }
     registry.sort_events(&mut sorter);
     let read = registry.read_events(&[topic], read.last, 1000);
@@ -243,7 +245,7 @@ fn events_ordered_per_topic_and_gap_reported() -> Outcome {
 #[test]
 fn replay_twice_same_results_and_ids() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     for value in [3, 4, 5] {
         let _ = registry.call(
@@ -270,7 +272,7 @@ fn replay_twice_same_results_and_ids() -> Outcome {
     let mut outcomes = Vec::new();
     for run in [1, 2] {
         let registry = super::registry()?;
-        let mut replay = Track::open(&registry, MAIN)?;
+        let mut replay = Track::open(&registry, TrackId::MAIN)?;
         let mut runner = ScriptRun::new(
             script.clone(),
             run,
@@ -338,7 +340,7 @@ fn commands_from_systems_run_on_the_world() -> Outcome {
             TickIndex(4)
         }
         fn track(&self) -> TrackId {
-            MAIN
+            TrackId::MAIN
         }
         fn steps(&mut self) -> &mut dyn crate::history::StepSink {
             &mut self.history

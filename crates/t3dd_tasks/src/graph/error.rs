@@ -8,6 +8,7 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 
 use super::{MOST_GRAPHS, MOST_NODES};
 use crate::participant::TaskError;
+use crate::{GraphTableSettings, TaskPortsSettings, TaskSettings};
 
 /// The codes of the graphs.
 pub mod codes {
@@ -47,6 +48,9 @@ pub mod codes {
         pub PORT_TABLE_FULL = "task.port_table_full";
         /// A node refused its binding, or the body of the graph was shared.
         pub BIND_FAILED = "task.bind_failed";
+        /// A milestone declares the flag of presence of a module: absent, it would end without
+        /// its signal and release its successors.
+        pub MILESTONE_WITH_PRESENCE = "task.milestone_with_presence";
         /// A GPU version declared on a node whose determinism is required (DEC-173).
         pub GPU_VARIANT_ON_DETERMINISTIC_NODE = "task.gpu_variant_on_deterministic_node";
         /// A node panicked: of the template, or of a system under `task.panic.on_system =
@@ -54,6 +58,9 @@ pub mod codes {
         pub NODE_PANICKED = "task.node_panicked";
         /// The system named is not suspended.
         pub SYSTEM_NOT_SUSPENDED = "task.system_not_suspended";
+        /// The node named is not a system a module declares: a node the engine poses (of the
+        /// template of the step, or of the service) and a milestone are never switched off.
+        pub NODE_NOT_A_SYSTEM = "task.node_not_a_system";
         /// The attached thread a node is bound to left while the node waited in its inbox.
         pub BOUND_THREAD_GONE = "task.bound_thread_gone";
         /// The list of the bodies replaced and not freed yet is full (`task.graphs.limit`):
@@ -109,8 +116,15 @@ pub enum GraphError {
         /// The node.
         node: &'static str,
     },
+    /// `task.milestone_with_presence`.
+    MilestoneWithPresence {
+        /// The milestone.
+        node: &'static str,
+    },
     /// `task.system_not_suspended`.
     SystemNotSuspended,
+    /// `task.node_not_a_system`.
+    NodeNotASystem,
     /// `task.milestone_refused`: no run in flight, or a signal already in this step.
     MilestoneRefused,
     /// `task.graph_retired_full`.
@@ -133,7 +147,9 @@ impl HasErrorCode for GraphError {
             Self::InboxTooSmall => codes::INBOX_TOO_SMALL,
             Self::PortTableFull => codes::PORT_TABLE_FULL,
             Self::GpuVariantOnDeterministicNode { .. } => codes::GPU_VARIANT_ON_DETERMINISTIC_NODE,
+            Self::MilestoneWithPresence { .. } => codes::MILESTONE_WITH_PRESENCE,
             Self::SystemNotSuspended => codes::SYSTEM_NOT_SUSPENDED,
+            Self::NodeNotASystem => codes::NODE_NOT_A_SYSTEM,
             Self::MilestoneRefused => codes::MILESTONE_REFUSED,
             Self::RetiredFull => codes::GRAPH_RETIRED_FULL,
             Self::Task(error) => error.code(),
@@ -196,27 +212,41 @@ impl fmt::Display for GraphError {
             Self::UnknownGraph => f.write_str("the slot holds no graph, or no longer this one"),
             Self::TooManyGraphs => write!(
                 f,
-                "every slot of graph is taken (`task.graphs.limit`, which goes up to {} living graphs)",
-                Spaced(MOST_GRAPHS)
+                "every slot of graph is taken (`{setting}`, which goes up to {} living graphs)",
+                Spaced(MOST_GRAPHS),
+                setting = GraphTableSettings::LIMIT_NAME,
             ),
             Self::UnknownPort => f.write_str("this port of end is not registered"),
-            Self::InboxTooSmall => f.write_str(
-                "the inbox of an attached thread cannot hold the nodes bound to it (`task.attached_inbox_slots`): nothing is installed",
-            ),
-            Self::PortTableFull => {
-                f.write_str("every place of port of end is taken (`task.ports.max`)")
-            }
+            Self::InboxTooSmall => f.write_str(t3dd_base::joined_text!(
+                "the inbox of an attached thread cannot hold the nodes bound to it (`",
+                TaskSettings::ATTACHED_INBOX_SLOTS_NAME,
+                "`): nothing is installed",
+            )),
+            Self::PortTableFull => f.write_str(t3dd_base::joined_text!(
+                "every place of port of end is taken (`",
+                TaskPortsSettings::MAX_NAME,
+                "`)",
+            )),
             Self::GpuVariantOnDeterministicNode { node } => write!(
                 f,
                 "`{node}` declares a GPU version and requires determinism: a simulation identical from one machine to another stays on the processor"
             ),
+            Self::MilestoneWithPresence { node } => write!(
+                f,
+                "the milestone `{node}` declares the presence of a module: a milestone ends by its signal, never because a module is absent"
+            ),
             Self::SystemNotSuspended => f.write_str("this system is not suspended"),
+            Self::NodeNotASystem => f.write_str(
+                "this node is posed by the engine or is a milestone, not a system a module declares: it is never switched off",
+            ),
             Self::MilestoneRefused => f.write_str(
                 "this milestone is signalled with no run of its graph in flight, or a second time in this step",
             ),
-            Self::RetiredFull => f.write_str(
-                "too many bodies replaced are not freed yet (`task.graphs.limit`): retry once the participants rested",
-            ),
+            Self::RetiredFull => f.write_str(t3dd_base::joined_text!(
+                "too many bodies replaced are not freed yet (`",
+                GraphTableSettings::LIMIT_NAME,
+                "`): retry once the participants rested",
+            )),
             Self::Task(error) => fmt::Display::fmt(error, f),
         }
     }

@@ -41,6 +41,7 @@ mod units;
 pub use class::{
     ClassMechanism, ClassRefusal, ClassReport, ReadBack, ThreadClass,
     apply_class_to_current_thread, current_thread_class, main_thread_says_throttled,
+    ready_class_read_back,
 };
 pub use description::{
     AbsentFact, CapacitySource, CpuQuota, DomainDescription, LevelDescription, LevelLabel,
@@ -61,7 +62,10 @@ pub use probe::{
     calibrate_probe_length, level_ratio_by_rule, level_ratio_rule, probe_threshold,
     release_factor_rule, run_probe_loop, throttle_factor_rule,
 };
-pub use rule::{Placement, SystemKind, WorkerPlan, WorkerRules, placement_rule, plan_workers};
+pub use rule::{SystemKind, WorkerPlan, WorkerRules, placement_rule, plan_workers};
+// The placement of the frame workers is held by the foundation, which the reflection and the
+// settings see without the detection of the processor (core.md amendment 78).
+pub use t3dd_base::Placement;
 pub use topology::{
     CacheDomain, CoreLevel, CpuTopology, Reread, TopologyReader, TopologySource, read_topology,
 };

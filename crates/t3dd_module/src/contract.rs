@@ -12,28 +12,35 @@
 //! - `install` runs at node S3 of the service lot, in the order of the sort: it places in the
 //!   world what `prepare` built, and writes its own `StartOutput`.
 //! - `trim`, `settings_changed`, `facts_changed`, `serve` and `stop` run in the service lot
-//!   too, on what the module owns.
+//!   too, on what the module owns; so does `settings_waiting`, which a module whose settings
+//!   take effect at the reload of one of its resources implements (`docs/design/core.md`
+//!   amendment 52), and `background_done`, which takes back a work of the background the module
+//!   posted (`ModuleOpener::spawn_background`, amendment 86).
 //!
 //! What a module opens of the scheduler goes through its `ModuleOpener`, and the facts it
 //! gives through its `FactOutbox`: both given at its preparation, kept by the module, used
-//! anywhere out of a step.
+//! anywhere out of a step. The opener also says a resource of the module reloaded
+//! (`ModuleOpener::say_reloaded`).
 //!
 //! Each crate of a module exposes `pub static MODULE`, whose type implements
 //! `ModuleDefinition`; the generated list of the game names it `&<crate>::MODULE`.
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HostProfile, HostSet, ModuleName, Nanos};
-use t3dd_settings::{FactSet, FieldBits, SettingSetDecl, SettingSetValue};
+use t3dd_base::{EngineError, HostSet, InitialState, LoadFingerprint, ModuleName, Nanos};
+use t3dd_settings::{
+    FactSet, FieldBits, FieldIndex, SettingSetDecl, SettingSetValue, SettingValue,
+};
 
+use crate::background::BackgroundDone;
 use crate::declarations::ModuleDeclarations;
-use crate::fingerprint::LoadFingerprint;
 use crate::output::{StartOutput, StopContext};
 use crate::prepare::PrepareContext;
 
 pub use t3dd_frame::service::ServiceContext;
 
 /// A module linked into this game: one entry of the list the game generates
-/// (`project.module.generate`), in the order of the sort.
+/// (`project.module.generate`), in the order of the sort. An entry may also be written by hand
+/// (`PresentModule::new`), its load fingerprint then empty.
 pub struct PresentModule {
     /// Its name, which is also its domain of commands.
     pub name: ModuleName,
@@ -57,6 +64,49 @@ pub struct PresentModule {
     pub fingerprint: LoadFingerprint,
 }
 
+/// Fixed (structure): the load fingerprint of an entry written by hand rather than generated
+/// (`PresentModule::new`): empty, until a generated list computes it for the module.
+const NO_FINGERPRINT: LoadFingerprint = LoadFingerprint {
+    toolchain: [0; t3dd_base::FINGERPRINT_PART_BYTES],
+    build_options: [0; t3dd_base::FINGERPRINT_PART_BYTES],
+    api_catalog: [0; t3dd_base::FINGERPRINT_PART_BYTES],
+};
+
+/// Fixed (structure): the initial state of an entry written by hand (`PresentModule::new`): on at
+/// the launch, in development and shipped alike.
+const ALWAYS_ON: InitialState = InitialState {
+    development: true,
+    shipped: true,
+};
+
+impl PresentModule {
+    /// The entry of `module`, named `name`, requiring `requires`, on the hosts `hosts`, as a list
+    /// written by hand gives it (the examples, the editor, the tests): no other domain of
+    /// commands, no fact needed, switched without the scope `admin`, on at the launch in
+    /// development and shipped alike, never reloaded, its load fingerprint empty. An entry that
+    /// differs on another field starts from it (`PresentModule { field, ..PresentModule::new(…) }`).
+    #[must_use]
+    pub const fn new(
+        name: ModuleName,
+        requires: &'static [&'static str],
+        hosts: HostSet,
+        module: &'static dyn ModuleDefinition,
+    ) -> Self {
+        Self {
+            name,
+            extra_domains: &[],
+            requires,
+            hosts,
+            switch_needs_admin: false,
+            needs: &[],
+            initial_state: ALWAYS_ON,
+            module,
+            reloadable: false,
+            fingerprint: NO_FINGERPRINT,
+        }
+    }
+}
+
 impl core::fmt::Debug for PresentModule {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PresentModule")
@@ -70,27 +120,6 @@ impl core::fmt::Debug for PresentModule {
             .field("reloadable", &self.reloadable)
             .field("fingerprint", &self.fingerprint)
             .finish_non_exhaustive()
-    }
-}
-
-/// Whether a module is on at launch, by profile, as its manifest says (`initial-state`): what
-/// gives each key of `module.*.initial_state` its default. True: on.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct InitialState {
-    /// In a host of development, and in a host without window.
-    pub development: bool,
-    /// In a game built for players.
-    pub shipped: bool,
-}
-
-impl InitialState {
-    /// Whether the module is on at the launch of a host of `profile`: a host without window
-    /// takes the state of development.
-    pub const fn for_profile(self, profile: HostProfile) -> bool {
-        match profile {
-            HostProfile::Development | HostProfile::Headless => self.development,
-            HostProfile::ShippedGame => self.shipped,
-        }
     }
 }
 
@@ -163,6 +192,27 @@ pub trait RunningModule: Send {
         let _ = (set, changed, values, ctx);
     }
 
+    /// A value of one of its settings waits for the reload of its target — a resource of the
+    /// module (`reload(resource("…"))`) or the module itself (`reload(module)`) —, or waits no
+    /// more. `waiting` is the value the setting at `field` of `set` will run with once the target
+    /// is said reloaded; `None`: nothing waits any more (the value written back to the one that
+    /// runs, or the reload done). Called at node S3, after `settings_changed`: for a wait that
+    /// began, changed or ended in the lot; at its installation, for each value that waits; after
+    /// a lot that came without the host, for each setting of a target, waiting or not. The
+    /// module remakes its resource with the value (`SettingSetValue::write` on a copy of its
+    /// set), then says it reloaded (`ModuleOpener::say_reloaded`): the value runs from the next
+    /// lot of service. A module that says nothing leaves the value waiting, as
+    /// `setting.pending.list` shows it.
+    fn settings_waiting(
+        &mut self,
+        set: &'static SettingSetDecl,
+        field: FieldIndex,
+        waiting: Option<&SettingValue>,
+        ctx: &mut ServiceContext<'_>,
+    ) {
+        let _ = (set, field, waiting, ctx);
+    }
+
     /// Facts it reads (`ModuleDeclarations::reads_fact`) changed: `changed` names them as the
     /// module declared them — for a family, the pattern declared (`platform.a11y.*`), never the
     /// name of a member; `facts` holds every fact as the registry has it now, where the members
@@ -175,6 +225,17 @@ pub trait RunningModule: Send {
         ctx: &mut ServiceContext<'_>,
     ) {
         let _ = (changed, facts, ctx);
+    }
+
+    /// A work of the background it posted ended (`ModuleOpener::spawn_background`,
+    /// `docs/design/core.md` amendment 86): called at node S3 of the main track, before its
+    /// `serve`, once per end, for the life that posted it. `Finished` gives the work back, its
+    /// result in it — taken back in its own type by `Box<dyn Any>` and `downcast` —;
+    /// `Cancelled` gives back what it holds; `Interrupted` gives nothing. Everything a work may
+    /// not do is done here: post the next one, open, publish a fact. What the module does not
+    /// keep drops at the end of the call, at node S3, never in an image.
+    fn background_done(&mut self, done: BackgroundDone, ctx: &mut ServiceContext<'_>) {
+        let _ = (done, ctx);
     }
 
     /// Its service was asked (`ModuleOpener::request_service`, `ServiceRequester::request`):
@@ -207,29 +268,4 @@ pub trait RunningModule: Send {
     /// still running past the time the module gives its threads (`stop_wait`) plus
     /// `module.thread_stop_grace_ms` is said once. The host never waits for a thread.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A host of development and a host without window read the state of development; a game
-    /// built for players reads the shipped one.
-    #[test]
-    fn initial_state_reads_by_profile() {
-        let link = InitialState {
-            development: true,
-            shipped: false,
-        };
-        assert!(link.for_profile(HostProfile::Development));
-        assert!(link.for_profile(HostProfile::Headless));
-        assert!(!link.for_profile(HostProfile::ShippedGame));
-        let shipped_only = InitialState {
-            development: false,
-            shipped: true,
-        };
-        assert!(!shipped_only.for_profile(HostProfile::Development));
-        assert!(!shipped_only.for_profile(HostProfile::Headless));
-        assert!(shipped_only.for_profile(HostProfile::ShippedGame));
-    }
 }

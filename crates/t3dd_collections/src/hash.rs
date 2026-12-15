@@ -53,9 +53,10 @@ static SEEDED_TABLES: AtomicU64 = AtomicU64::new(0);
 static UNSEEDED_TABLES: AtomicU64 = AtomicU64::new(0);
 
 /// Fixed (math): the step between the per-table seeds of two tables created one after the
-/// other: the odd constant closest to 2^64 divided by the golden ratio, so that the steps
-/// never repeat before 2^64 tables. An invariant of the derivation, not a behaviour.
-const TABLE_SEED_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
+/// other: the odd constant of the golden ratio of the foundation, the increment of SplitMix64,
+/// so that the steps never repeat before 2^64 tables. An invariant of the derivation, not a
+/// behaviour.
+const TABLE_SEED_STEP: u64 = t3dd_base::mix::GAMMA;
 
 /// The seed drawn by the facade, in the two forms the hash takes.
 struct InstalledSeed {

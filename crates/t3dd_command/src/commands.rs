@@ -15,7 +15,11 @@ pub(crate) use declared::{
 #[cfg(test)]
 pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
+    SubscriptionResult,
 };
+/// The results the tests of the federation read.
+#[cfg(all(test, feature = "federation"))]
+pub(crate) use declared::{CatalogResult, SearchResult};
 pub use declared::{JobReport, NoArgs, NoResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
 /// reads them.
@@ -33,6 +37,11 @@ pub const COMMAND_SEARCH: &str = "command.search";
 /// The name of `command.describe`, a meta-tool of MCP.
 pub const COMMAND_DESCRIBE: &str = "command.describe";
 
+/// The name of `command.provider.list`, which a refusal of a line of a provider names: written
+/// here, in a module every build holds, and checked against its declaration under the option
+/// `federation`.
+pub(crate) const PROVIDER_LIST: &str = "command.provider.list";
+
 /// The name of `job.wait`, which the surfaces pin.
 pub const JOB_WAIT: &str = "job.wait";
 
@@ -45,8 +54,16 @@ pub const EVENT_READ: &str = "event.read";
 /// The name of `event.list_topics`, which MCP reads for the resources of the topics.
 pub const EVENT_LIST_TOPICS: &str = "event.list_topics";
 
+/// The name of `event.subscribe`, which MCP calls for a topic its clients follow.
+pub const EVENT_SUBSCRIBE: &str = "event.subscribe";
+
+/// The name of `event.unsubscribe`, which MCP calls once no client follows a topic.
+pub const EVENT_UNSUBSCRIBE: &str = "event.unsubscribe";
+
 /// The name of `confirmation.list`, which a surface names to a person who must confirm.
 pub const CONFIRMATION_LIST: &str = "confirmation.list";
+
+pub(crate) use declared::{LocalSourceStatus, page_limit};
 
 #[crate::command_set]
 mod declared {
@@ -60,7 +77,6 @@ mod declared {
     use crate::decl::{Applied, CommandDecl, HandlerResult, JobStep, Plan};
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
-    use crate::gate::MAIN_TRACK;
     use crate::history::{OpenDocuments, UndoRequest, selective_blocked, unknown_document};
     use crate::ids::{DocumentId, JobId, StepNumber};
     use crate::persist::{self, StoragePath};
@@ -114,11 +130,11 @@ mod declared {
     pub(crate) fn track_of(track: Option<u32>) -> TrackId {
         track
             .and_then(|track| u16::try_from(track).ok())
-            .map_or(MAIN_TRACK, TrackId::from_raw)
+            .map_or(TrackId::MAIN, TrackId::from_raw)
     }
 
     /// The size of a page asked: `default` when 0, at most `max`.
-    fn page_limit(asked: u32, default: &AtomicU32, max: &AtomicU32) -> u32 {
+    pub(crate) fn page_limit(asked: u32, default: &AtomicU32, max: &AtomicU32) -> u32 {
         match asked {
             0 => LiveSettings::get(default),
             asked => asked.min(LiveSettings::get(max)),
@@ -210,26 +226,27 @@ mod declared {
             &registry.live.list_limit_max,
         );
         // The greying reads the availability the gate reads: the same function, the same code,
-        // the same reason. Asked only of the commands the filters keep.
-        let unavailable = |decl: &CommandDecl, module: &str| {
-            if !module.is_empty() && registry.module_on(module) == Some(false) {
-                Some(format!(
-                    "{}: the module {module} is off",
-                    codes::MODULE_OFF.as_str()
-                ))
-            } else {
-                decl.available
-                    .and_then(|available| available(ctx).err())
-                    .map(|error| format!("{}: {}", error.code().as_str(), error.0))
-            }
+        // the same reason. The filter asks whether, nothing built; the reason is built for a
+        // line kept that says it.
+        let available = |decl: &CommandDecl, id: crate::decl::CommandId| {
+            registry.refusal_of(id, decl).is_none()
+                && decl
+                    .available
+                    .is_none_or(|available| available(ctx).is_ok())
+        };
+        let unavailable = |decl: &CommandDecl, id: crate::decl::CommandId| {
+            registry
+                .refusal_of(id, decl)
+                .map(|refusal| refusal.error(decl))
+                .or_else(|| decl.available.and_then(|available| available(ctx).err()))
+                .map(|error| format!("{}: {}", error.code().as_str(), error.0))
         };
         let mut page = ListResult::default();
         let mut rank = 0_u32;
         for (id, command) in registry.commands.iter().enumerate() {
             let decl = command.decl;
-            let module = registry
-                .module_of(crate::decl::CommandId(t3dd_base::noise::saturated_u32(id)))
-                .unwrap_or_default();
+            let id = crate::decl::CommandId(t3dd_base::noise::saturated_u32(id));
+            let module = registry.module_of(id).unwrap_or_default();
             let keep = args
                 .domain
                 .as_deref()
@@ -239,7 +256,7 @@ mod declared {
                     .effect
                     .as_deref()
                     .is_none_or(|effect| effect == decl.effect().as_str());
-            if !keep || (args.available_only && unavailable(decl, module).is_some()) {
+            if !keep || (args.available_only && !available(decl, id)) {
                 continue;
             }
             rank += 1;
@@ -253,7 +270,7 @@ mod declared {
             let unavailable = if args.available_only {
                 None
             } else {
-                unavailable(decl, module)
+                unavailable(decl, id)
             };
             page.commands.push(IndexEntry {
                 name: decl.name.to_owned(),
@@ -268,6 +285,50 @@ mod declared {
                 available: unavailable.is_none(),
                 reason: unavailable.unwrap_or_default(),
             });
+        }
+        // The commands the providers outside the host inscribed, after those of the host, in
+        // the order of their names: of no module, available while inscribed (docs/design/
+        // commandes.md, amendment 87 point B9).
+        #[cfg(feature = "federation")]
+        if page.next_cursor == 0
+            && args.module.as_deref().is_none_or(str::is_empty)
+            && let Some(today) = registry.today()
+        {
+            // Filtered on the borrowed entry: only a command the page keeps is copied.
+            for command in today.federated() {
+                let keep = args
+                    .domain
+                    .as_deref()
+                    .is_none_or(|domain| crate::grammar::domain_of(command.name()) == domain)
+                    && args
+                        .effect
+                        .as_deref()
+                        .is_none_or(|wanted| wanted == command.effect().as_str());
+                if !keep {
+                    continue;
+                }
+                rank += 1;
+                if rank <= args.cursor {
+                    continue;
+                }
+                if t3dd_base::noise::saturated_u32(page.commands.len()) >= limit {
+                    page.next_cursor = rank - 1;
+                    break;
+                }
+                page.commands.push(IndexEntry {
+                    name: command.name().to_owned(),
+                    summary: if registry.catalog.texts {
+                        command.summary().to_owned()
+                    } else {
+                        String::new()
+                    },
+                    effect: command.effect().as_str().to_owned(),
+                    phase: command.phase().to_owned(),
+                    module: String::new(),
+                    available: true,
+                    reason: String::new(),
+                });
+            }
         }
         *out = page;
         Ok(Applied::Done)
@@ -327,14 +388,26 @@ mod declared {
             &registry.live.list_limit,
             &registry.live.list_limit_max,
         );
-        let hits = registry
-            .search
-            .search(&args.query, usize::try_from(limit).unwrap_or(usize::MAX));
+        let most = usize::try_from(limit).unwrap_or(usize::MAX);
+        // The catalogue of today, once a provider inscribed commands: its index holds them too.
+        #[cfg(feature = "federation")]
+        if let Some(hits) = registry.search_today(&args.query, most) {
+            page.hits = hits
+                .into_iter()
+                .map(|(name, summary, score)| SearchHit {
+                    name,
+                    summary,
+                    score,
+                })
+                .collect();
+            return Ok(Applied::Done);
+        }
+        let hits = registry.search.search(&args.query, most);
         for hit in hits {
-            if let Some(command) = registry.commands.get(hit.rank) {
+            if let Some((name, summary)) = registry.hit_of_the_host(hit.rank) {
                 page.hits.push(SearchHit {
-                    name: command.decl.name.to_owned(),
-                    summary: command.decl.summary.to_owned(),
+                    name: name.to_owned(),
+                    summary: summary.to_owned(),
                     score: hit.score,
                 });
             }
@@ -375,7 +448,7 @@ mod declared {
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let bytes = ctx.registry().describe(&args.name)?;
-        out.json = String::from_utf8_lossy(bytes).into_owned();
+        out.json = String::from_utf8_lossy(&bytes).into_owned();
         Ok(Applied::Done)
     }
 
@@ -478,6 +551,41 @@ mod declared {
         pub outbound: u64,
         /// Confirmations waiting.
         pub confirmations: u64,
+        /// The answers local sources never read, let go at their close, or once a source let go
+        /// without its close.
+        pub local_answers_unread: u64,
+        /// The answers to a local source let go because its generation had ended: they came after
+        /// its close.
+        pub local_answers_late: u64,
+        /// The answers to a local source let go because the overflow of its place was full.
+        pub local_answers_dropped: u64,
+        /// Each local source open, with its counts (docs/design/commandes.md, amendment 82
+        /// point 7).
+        pub local_sources: Vec<LocalSourceStatus>,
+    }
+
+    /// What `command.status` says of one local source open.
+    #[crate::command_result]
+    #[reflect(name = "command.local_source_status", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct LocalSourceStatus {
+        /// Its number.
+        pub source: u32,
+        /// Its origin.
+        #[reflect(trusted)]
+        pub origin: String,
+        /// The envelopes its reserve keeps.
+        pub reserve_kept: u64,
+        /// The calls that took an envelope of their own command.
+        pub reserve_hits: u64,
+        /// The calls that took none of their command.
+        pub reserve_misses: u64,
+        /// The envelopes given back and let go.
+        pub reserve_dropped: u64,
+        /// The places of answers it holds: answers promised, and answers waiting to be read.
+        pub answers_in_flight: u64,
+        /// The answers that came to it without a place, kept in its overflow.
+        pub answers_unplaced: u64,
     }
 
     /// Count the queues, the deferred and slow commands, the builds of the catalogue.
@@ -497,6 +605,16 @@ mod declared {
         page.busy_refusals = registry.counters.busy_refusals.load(Ordering::Relaxed);
         page.outbound = u64::try_from(registry.outbound.len()).unwrap_or(u64::MAX);
         page.confirmations = u64::try_from(registry.confirmations.count(now)).unwrap_or(u64::MAX);
+        page.local_answers_unread = registry
+            .counters
+            .local_answers_unread
+            .load(Ordering::Relaxed);
+        page.local_answers_late = registry.counters.local_answers_late.load(Ordering::Relaxed);
+        page.local_answers_dropped = registry
+            .counters
+            .local_answers_dropped
+            .load(Ordering::Relaxed);
+        page.local_sources = registry.local_source_statuses();
         Ok(Applied::Done)
     }
 
@@ -601,7 +719,8 @@ mod declared {
         registry.project().clone_into(&mut page.project);
         page.profile = host.profile.as_str().to_owned();
         page.output = host.output.as_str().to_owned();
-        page.capabilities = host.capabilities.names().map(str::to_owned).collect();
+        // The capabilities in force, as node S3 last set them.
+        page.capabilities = registry.capabilities().words().map(str::to_owned).collect();
         page.api_level = crate::catalog::API_LEVEL;
         page.catalog = registry.fingerprint().to_string();
         page.generation = registry.generation();
@@ -620,6 +739,9 @@ mod declared {
         /// The global commands applied by the service lot of the main track, in the order of
         /// its passes.
         Global,
+        /// The jobs the source of the caller started at the gate, in the order they started:
+        /// each with its job; `track` keeps those of one track.
+        Started,
     }
 
     /// The arguments of `session.list_calls`.
@@ -627,10 +749,11 @@ mod declared {
     #[reflect(name = "session.calls_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct CallsArgs {
-        /// The record read: a track's, or the global commands'.
+        /// The record read: a track's, the global commands', or the starts of the caller's
+        /// source.
         pub scope: CallsScope,
-        /// The track; the main one when absent. Refused with the global record
-        /// (`scope = global`).
+        /// The track; the main one when absent, every track for the starts. Refused with the
+        /// global record (`scope = global`).
         #[reflect(range(0..=TRACK_ARG_MAX))]
         pub track: Option<u32>,
         /// The calls after this number of the record (`next` of a previous page).
@@ -659,9 +782,16 @@ mod declared {
         #[reflect(trusted)]
         pub status: String,
         /// For a global command, the number of the pass of the service lot that applied it:
-        /// passes may share a step. 0 at the boundary of a track.
+        /// passes may share a step. At the boundary of a track, the last pass begun before it.
+        /// 0 for a start.
         #[reflect(range(0..=COUNTER_MAX))]
         pub pass: u64,
+        /// For a start (`scope = started`), the job it started; empty otherwise.
+        #[reflect(trusted)]
+        pub job: String,
+        /// Whether it is the end of a job, applied at a boundary or by the service lot: a
+        /// continuation of the call that started it, not a call.
+        pub job_end: bool,
     }
 
     /// The calls applied.
@@ -714,6 +844,22 @@ mod declared {
         let read = match args.scope {
             CallsScope::Track => registry.calls_page(track, from, limit),
             CallsScope::Global => registry.global_calls_page(from, limit),
+            CallsScope::Started => {
+                let source = ctx.site.source.as_deref().ok_or_else(|| {
+                    built(
+                        codes::UNAVAILABLE,
+                        "the starts are read from the caller's own source".to_owned(),
+                    )
+                })?;
+                list_starts(
+                    registry,
+                    source,
+                    args.track.map(|_| track),
+                    (from, limit),
+                    page,
+                );
+                return Ok(Applied::Done);
+            }
         };
         page.next = read.next;
         page.missed = read.missed;
@@ -721,8 +867,8 @@ mod declared {
             page.calls.push(CallEntry {
                 invocation: call.invocation().to_string(),
                 name: registry
-                    .decl(crate::decl::CommandId(call.command))
-                    .map_or_else(String::new, |decl| decl.name.to_owned()),
+                    .command_name(crate::decl::CommandId(call.command))
+                    .map_or_else(String::new, str::to_owned),
                 tick: call.tick,
                 rank: call.rank,
                 pass: call.pass,
@@ -732,9 +878,51 @@ mod declared {
                     .map_or(Status::Pending, |status| *status)
                     .as_str()
                     .to_owned(),
+                job: String::new(),
+                job_end: call.job_end,
             });
         }
         Ok(Applied::Done)
+    }
+
+    /// The starts of `source` after the number `from` of its ring, at most `limit`, of `track`
+    /// when given, read in place into `page`: each `pending`, its state at its start (`job.status`
+    /// says it now), with its job.
+    fn list_starts(
+        registry: &Registry,
+        source: &crate::endpoint::CallSource,
+        track: Option<TrackId>,
+        (from, limit): (u64, usize),
+        page: &mut CallList,
+    ) {
+        let mut next = None;
+        let read = source.starts.read_after_while(from, |number, start| {
+            if page.calls.len() >= limit {
+                return core::ops::ControlFlow::Break(());
+            }
+            next = Some(number);
+            if track.is_none_or(|track| track.to_raw() == start.track) {
+                page.calls.push(CallEntry {
+                    invocation: start.invocation(source.id()).to_string(),
+                    name: registry
+                        .command_name(crate::decl::CommandId(start.command))
+                        .map_or_else(String::new, str::to_owned),
+                    tick: start.tick,
+                    rank: 0,
+                    status: Status::Pending.as_str().to_owned(),
+                    pass: 0,
+                    job: t3dd_base::RawHandle::from_word(start.job)
+                        .map(|raw| crate::ids::JobId::from_raw(raw).to_string())
+                        .unwrap_or_default(),
+                    job_end: false,
+                });
+            }
+            core::ops::ControlFlow::Continue(())
+        });
+        // No start visited: past what the read passed (never before `from`, the starts lost
+        // included), so that the next page does not count them again.
+        page.next = next.unwrap_or(read.last);
+        page.missed = read.missed;
     }
 
     /// A script, given whole or named by its path, as `script.run` takes it.
@@ -964,20 +1152,18 @@ mod declared {
             *out = registry.job_report(id);
             return Ok(Applied::Done);
         }
-        // `<token>/<command>/<name>.ckpt`, refused before any file otherwise.
-        let path = registry.checkpoint_asked(text)?;
+        // `<token>/<command>/<name>.ckpt`, refused before any file otherwise; the command it
+        // names with it.
+        let (path, asked) = registry.checkpoint_asked(text)?;
         // The job resumed is the caller's (its origin, its author, its scopes) under an
         // invocation of its own, drawn on the caller's thread before the files are reached and
-        // kept when this call goes on as a job: its end answers the caller. Where the resume
-        // stands lives in the case lent by whoever runs this call (the job's own envelope, in a
-        // job), never here: a panic of the command resumed leaves it there, for the end of the
-        // job to give back. Without a case lent (a batch, a boundary), the files are missing
-        // and nothing is taken yet: a case of this call holds the origin.
-        let mut own_case = None;
-        let case: &mut Option<crate::envelope::SpawnedCall> = match spawned {
-            Some(lent) => lent,
-            None => &mut own_case,
-        };
+        // kept when this call goes on as a job: the job of this call becomes the job resumed,
+        // on the band of its command from its first step, and its end answers the caller.
+        // Where the resume stands lives in the case lent by whoever runs this call (the job's
+        // own envelope, in a job), never here: a panic leaves it there, for the end of the job
+        // to give back. Without a case lent (a batch, a boundary: no source and no files
+        // there), the call is refused `no_source` before anything is taken.
+        let case = spawned.as_deref_mut().ok_or_else(no_source)?;
         let caller = match case {
             Some(caller) => caller,
             None => {
@@ -988,31 +1174,15 @@ mod declared {
                     origin,
                     author,
                     grants,
+                    asked,
                     resume: crate::envelope::ResumeStep::Start,
                     marked: None,
                     giving_back: None,
                 })
             }
         };
-        let mut envelope = crate::envelope::Envelope::new(
-            caller.invocation,
-            MAIN_TRACK,
-            caller.origin,
-            caller.author,
-        );
-        envelope.grants = caller.grants;
         let mut files = crate::context::storage_calls(registry, files.as_deref_mut())?;
-        registry.resume_checkpoint(&mut files, &path, &mut envelope, caller)?;
-        // What the resume says of itself (a point it could not erase) goes with the call.
-        for code in envelope.warnings.codes() {
-            ctx.site.warn(*code);
-        }
-        if let Some(error) = envelope.error {
-            return Err(error);
-        }
-        if let Some(id) = envelope.job {
-            *out = registry.job_report(id);
-        }
+        registry.resume_checkpoint(&mut files, path, caller)?;
         Ok(Applied::Pending)
     }
     /// What `job.resume` would change.
@@ -1204,18 +1374,23 @@ mod declared {
         pub gaps: Vec<String>,
     }
 
+    /// The topics `names` name, each once, in the order of their first name: a topic named
+    /// twice is checked and counted once.
     fn topics_of(
         registry: &Registry,
         names: &[String],
     ) -> Result<Vec<crate::events::TopicId>, CommandError> {
-        names
-            .iter()
-            .map(|name| {
-                registry
-                    .topic(name)
-                    .ok_or_else(|| built(codes::NOT_FOUND, format!("no topic {name}")))
-            })
-            .collect()
+        let mut topics = Vec::with_capacity(names.len());
+        for name in names {
+            let topic = registry
+                .topic(name)
+                .ok_or_else(|| built(codes::NOT_FOUND, format!("no topic {name}")))?;
+            // A few topics a call: a look along them costs less than a set.
+            if !topics.contains(&topic) {
+                topics.push(topic);
+            }
+        }
+        Ok(topics)
     }
 
     /// Read the events of topics after a number; gaps are said, never silent.
@@ -1344,22 +1519,41 @@ mod declared {
         pub subscription: u64,
     }
 
-    /// Subscribe to topics: their events are kept for the readers.
+    /// Subscribe this connection to topics: their events are kept for its reading.
+    ///
+    /// Of the class `observe`: the subscription changes nothing of the game nor of the project,
+    /// and is this connection's alone. It lasts until `event.unsubscribe` or the end of the
+    /// connection, whichever comes first; what it keeps is bounded by `event.max_subscriptions`
+    /// a topic, `event.max_source_subscriptions` a connection, and `event.ring_capacity`. It names
+    /// one topic at least.
     #[command(
         name = "event.subscribe",
-        effect = control,
+        effect = observe,
+        connection_state,
         phase = immediate,
         example(args = "{\"topics\":[\"job.finished\"]}"),
     )]
     fn event_subscribe(
         args: &EventArgs,
         out: &mut SubscriptionResult,
-        ctx: &mut ControlCtx<'_>,
+        ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
-        let topics = topics_of(registry, &args.topics)?;
+        some_topic(args)?;
         // Bound to its connection, which gives it back at its end.
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
+        // The bound of a connection: at most `event.max_subscriptions`, checked by `event.*`; at
+        // equality, one connection alone may take every place of a topic. Checked before the
+        // topics are resolved, so a refusal costs one atomic read.
+        let most = LiveSettings::get(&registry.live.event_max_source_subscriptions);
+        let held = u64::try_from(source.subscriptions.len()).unwrap_or(u64::MAX);
+        if held >= u64::from(most) {
+            return Err(CommandError::new(
+                codes::LIMIT_EXCEEDED,
+                t3dd_base::message!("this connection holds {held} subscriptions; {setting} allows {most}", held = held, setting = "event.max_source_subscriptions", most = most; hint_command = "event.unsubscribe"),
+            ));
+        }
+        let topics = topics_of(registry, &args.topics)?;
         let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
             // Its reason, read on the refusal only: a ring of no place, or the topic full.
             let ring = LiveSettings::get(&registry.live.event_ring_capacity);
@@ -1374,32 +1568,89 @@ mod declared {
                     ),
                 );
             }
-            CommandError::new(
-                codes::LIMIT_EXCEEDED,
-                t3dd_base::message!("too many subscriptions on this topic"),
-            )
+            // The topic full, the setting and its value, in the text and in the details, as the
+            // bound of a connection gives them: a surface names what refused (MCP, `-32602`).
+            let most = LiveSettings::get(&registry.live.event_max_subscriptions);
+            topic_full(registry, &topics, most)
         })?;
         source.subscriptions.push(subscription);
         out.subscription = subscription.0;
         Ok(Applied::Done)
     }
-    /// What `event.subscribe` would change.
+
+    /// The refusal of a subscription one of whose `topics` holds `most` subscriptions already
+    /// (`event.max_subscriptions`): the topic found full, named in the text and in the details
+    /// (`topic`) with the setting and its value; built on the refusal only, off the frame. A
+    /// place given back between the refusal and this look leaves none full: no topic is named
+    /// then (the text says one was full), never one that was not.
+    fn topic_full(
+        registry: &Registry,
+        topics: &[crate::events::TopicId],
+        most: u32,
+    ) -> CommandError {
+        let full = topics
+            .iter()
+            .filter_map(|topic| registry.topic_decl(*topic))
+            .find(|(_, held)| *held >= most)
+            .map(|(decl, _)| decl.name);
+        let setting = "event.max_subscriptions";
+        let mut details = vec![
+            ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
+            ("most", t3dd_base::BuiltDetail::Unsigned(u64::from(most))),
+        ];
+        let text = match full {
+            Some(full) => {
+                details.push(("topic", t3dd_base::BuiltDetail::Text(full.to_owned())));
+                format!("the topic {full} holds {most} subscriptions, the most {setting} allows")
+            }
+            None => format!(
+                "a topic asked was full, at {most} subscriptions, the most {setting} allows"
+            ),
+        };
+        CommandError::built(codes::LIMIT_EXCEEDED, &crate::error::BUILT, text, details)
+    }
+
+    /// What `event.subscribe` would change. The plan refuses a subscription of no topic, as the
+    /// call does. It reads no bound: `event.max_source_subscriptions` counts the subscriptions of
+    /// the connection, which a dry run does not lend its plan; `event.max_subscriptions`, the
+    /// places of a topic, needs no connection, but is checked when the call subscribes: its
+    /// value read first, then the count of each topic compared to it under the lock of the
+    /// subscriptions, where a place counted is a place taken.
     #[plan]
     fn event_subscribe_plan(args: &EventArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        some_topic(args)?;
         plan_by_name(args)
     }
 
-    /// End a subscription to topics.
+    /// The refusal of a subscription that names no topic: it would take the place of no topic,
+    /// so no bound of a topic would count it. The call and its dry run refuse it alike.
+    fn some_topic(args: &EventArgs) -> Result<(), CommandError> {
+        if args.topics.is_empty() {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "a subscription names one topic at least".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// End a subscription of this connection to topics.
+    ///
+    /// Of the class `observe`, as `event.subscribe`: the number of another connection's
+    /// subscription is refused as an unknown one. It ends only a state its connection opened:
+    /// never destructive, as no observation is.
     #[command(
         name = "event.unsubscribe",
-        effect = control,
+        effect = observe,
+        connection_state,
+        idempotent,
         phase = immediate,
         example(args = "{\"subscription\":1}"),
     )]
     fn event_unsubscribe(
         args: &UnsubscribeArgs,
         _out: &mut NoResult,
-        ctx: &mut ControlCtx<'_>,
+        ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
         let id = crate::events::SubscriptionId(args.subscription);
@@ -1488,8 +1739,8 @@ mod declared {
                     token: format!("{:x}", parked.token),
                     command: parked
                         .command
-                        .and_then(|id| registry.decl(id))
-                        .map_or_else(String::new, |decl| decl.name.to_owned()),
+                        .and_then(|id| registry.command_name(id))
+                        .map_or_else(String::new, str::to_owned),
                     plan: parked.plan,
                     job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
                     line: replay.map_or(0, |(_, line)| t3dd_base::noise::saturated_u32(line)),
@@ -2501,77 +2752,67 @@ mod declared {
         Ok(plan)
     }
 
-    /// The payload of an event of the foundation: words, read by the command its topic
-    /// names.
-    #[crate::command_result]
-    #[reflect(name = "event.words_payload", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct WordsPayload {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// A job moved forward: its ratio and its stage.
     #[event_topic(name = "job.progress")]
-    type JobProgress = WordsPayload;
+    type JobProgress;
 
     /// A job ended.
     #[event_topic(name = "job.finished")]
-    type JobFinished = WordsPayload;
+    type JobFinished;
 
     /// A job paused: it keeps its progress, and runs again at `job.resume`.
     #[event_topic(name = "job.paused")]
-    type JobPaused = WordsPayload;
+    type JobPaused;
 
     /// A paused job runs again, from the progress it kept.
     #[event_topic(name = "job.resumed")]
-    type JobResumed = WordsPayload;
+    type JobResumed;
 
     /// The history of a document changed.
     #[event_topic(name = "history.changed")]
-    type HistoryChanged = WordsPayload;
+    type HistoryChanged;
 
     /// Old steps left under the bound.
     #[event_topic(name = "history.trimmed")]
-    type HistoryTrimmed = WordsPayload;
+    type HistoryTrimmed;
 
     /// The catalogue changed: a reload.
     #[event_topic(name = "command.catalog_changed")]
-    type CatalogChanged = WordsPayload;
+    type CatalogChanged;
 
     /// A command was applied.
     #[event_topic(name = "command.applied")]
-    type CommandApplied = WordsPayload;
+    type CommandApplied;
 
     /// A command waits for a person.
     #[event_topic(name = "confirmation.requested")]
-    type ConfirmationRequested = WordsPayload;
+    type ConfirmationRequested;
 
     /// A confirmation was resolved, `{token, outcome}`: only 1 approves; 0 refused, 2 expired.
     ///
     /// Outcome 3: withdrawn by the end or the stop of the replay that made the request.
     #[event_topic(name = "confirmation.resolved")]
-    type ConfirmationResolved = WordsPayload;
+    type ConfirmationResolved;
 
     /// A gesture closed, and why.
     #[event_topic(name = "gesture.closed")]
-    type GestureClosed = WordsPayload;
+    type GestureClosed;
 
     /// An interrupted write was completed or rolled back.
     #[event_topic(name = "persist.write_resumed")]
-    type WriteResumed = WordsPayload;
+    type WriteResumed;
 
     /// A player entered a world.
     #[event_topic(name = "play.player.added")]
-    type PlayerAdded = WordsPayload;
+    type PlayerAdded;
 
     /// A player left a world.
     #[event_topic(name = "play.player.removed")]
-    type PlayerRemoved = WordsPayload;
+    type PlayerRemoved;
 
     /// Events were lost before they could be read.
     #[event_topic(name = "event.gap")]
-    type EventGap = WordsPayload;
+    type EventGap;
 
     /// Export the calls of this source as a script that replays them, or write it to a path.
     #[command(

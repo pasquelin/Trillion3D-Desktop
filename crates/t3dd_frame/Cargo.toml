@@ -40,7 +40,8 @@ rollback = ["t3dd_ecs/rollback", "t3dd_command/rollback"]
 # The aids the tests share (`OutputId::from_raw`: a stage named by its number in the tests of the
 # services of a host; `FrameConductor::play_slice_in_force`: the slice of the play in force;
 # `step::panic_a_template_node_once`: a node of the template of a step that panics, for the tests
-# of the stop of a host on a panic).
+# of the stop of a host on a panic; `test_support::declare_test_family`: a family of the tests;
+# `test_support::OnDemandStage`: a stage drawn only when the system asks it, frame.md amendment 47).
 # Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md).
@@ -56,6 +57,10 @@ test-support = []
 # `#[derive(Settings)]` writes names, for the sets of settings `frame.*`. Each later lot
 # adds what it uses (DEC-234).
 [dependencies]
+# The readers of the runs of the views on the board of the state, one table per track that
+# grows with the stages that may skip, swapped whole off the steady state and read without a
+# lock by the commands (frame.md amendment 38 point 15 (h)).
+arc-swap = { workspace = true }
 # The state of the plan of the publication, borrowed by its plan in exclusive mode and by its
 # tasks in shared mode, without waiting: a refusal is a fault of construction (frame.md §10).
 atomic_refcell = { workspace = true }
@@ -96,6 +101,10 @@ allocation-counter = { workspace = true }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # Its own aids of the tests, for its programs of tests (`FrameConductor::play_slice_in_force`).
 t3dd_frame = { path = ".", features = ["test-support"] }
+# The level "texts" of the reflection, for the tests that compare the form of an answer, its
+# documentation included, with its form kept from before
+# (`t3dd_command::test_support::written_as_kept`).
+t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 
 [lints]
 workspace = true

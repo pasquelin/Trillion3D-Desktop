@@ -13,10 +13,11 @@
 mod curves;
 mod eval;
 mod evaluate;
+mod fields;
 mod params;
+mod rate_text;
 mod roundtrip;
 
-use params::Params;
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
@@ -29,44 +30,22 @@ fn compiled() -> Value {
 }
 
 fn run() -> Result<(), String> {
-    let given =
-        bench_runner::timed_arguments(std::env::args(), &["--part", "--params", "--output"])?;
-    let get = |name: &str| {
-        given
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .ok_or(format!("{name} is required"))
-    };
-    if given.iter().any(|(k, _)| k == "--describe") {
-        println!("{}", compiled());
-        return Ok(());
-    }
-    let part = get("--part")?;
-    let params: Value =
-        serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
-    let reader = Params(&params);
-    let result = match part.as_str() {
-        "evaluate" => evaluate::run(&reader)?,
-        "roundtrip" => roundtrip::run(&reader)?,
-        _ => return Err(format!("unknown part '{part}'")),
-    };
-    let text = json!({ "compiled": compiled(), "params": params, "result": result }).to_string();
-    match get("--output")?.as_str() {
-        "-" => {
-            println!("{text}");
-            Ok(())
-        }
-        path => std::fs::write(path, text).map_err(|e| format!("{path}: {e}")),
-    }
+    let launch = bench_runner::TimedLaunch::read(&[
+        bench_runner::PART_OPTION,
+        bench_runner::PARAMS,
+        bench_runner::OUTPUT_OPTION,
+    ])?;
+    launch.answer(
+        &compiled,
+        Some(bench_runner::OUTPUT_OPTION),
+        &|reader| match launch.text(bench_runner::PART_OPTION)? {
+            fields::EVALUATE => evaluate::run(reader),
+            fields::ROUNDTRIP => roundtrip::run(reader),
+            part => Err(bench_runner::unknown("part", part)),
+        },
+    )
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-pistes-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run())
 }

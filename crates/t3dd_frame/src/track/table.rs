@@ -8,6 +8,7 @@ use super::dated::DatedQueue;
 use super::group::{GroupId, TrackGroup};
 use super::{FrameError, TrackRole, TrackSpec, TrackState, errors};
 use crate::clock::{ClockSettings, LotPlan, TrackClock};
+use crate::settings::FrameTracksSettings;
 
 /// The most tracks a table holds: as many as there are identifiers of a track, the upper
 /// bound of `frame.tracks.limit`, which its declaration reads from the same width.
@@ -136,7 +137,9 @@ impl SimTrack {
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
 /// create worlds without end; it changes while the table runs, within the identifiers a
 /// track may have (`u16::MAX` tracks). A track's identifier is its place in the table; the
-/// place of a removed track is given to the next one added.
+/// place of a removed track is free at once, given to the next one added: what the removed track
+/// leaves acts later only in the generation of its own table of commands, never on the track born
+/// at its place (`docs/design/frame.md` amendment 46).
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,
@@ -148,17 +151,26 @@ pub struct TrackTable {
     growths: u32,
 }
 
+/// A limit of the table is at most `u16::MAX`, so that every place has an identifier: the
+/// setting arrives checked against its bounds.
+#[track_caller]
+fn debug_check_limit(limit: usize) {
+    debug_assert!(
+        limit <= TRACK_IDS,
+        "a limit past the identifiers of a track: {setting} arrives checked against its bounds",
+        setting = FrameTracksSettings::LIMIT_NAME
+    );
+}
+
 impl TrackTable {
     /// An empty table with room for `initial` tracks, holding at most `limit`, itself at
     /// most `u16::MAX`: every place then has an identifier.
     pub fn new(initial: usize, limit: usize) -> Self {
-        debug_assert!(
-            limit <= TRACK_IDS,
-            "a limit past the identifiers of a track: frame.tracks.limit arrives checked against its bounds"
-        );
+        debug_check_limit(limit);
         Self {
             tracks: Vec::with_capacity(initial),
-            reserved: Vec::new(),
+            // A place reserved per place of the table at most (`reserve_places_room`).
+            reserved: Vec::with_capacity(initial),
             live: 0,
             limit,
             groups: Vec::new(),
@@ -236,6 +248,14 @@ impl TrackTable {
             let _ = self.reserved.swap_remove(at);
             self.live -= 1;
         }
+    }
+
+    /// Gives the list of the places reserved for tracks being born the room of every place of the
+    /// table, so that a reservation at the departure of a lot of service (`reserve`) allocates
+    /// nothing: called off the steady state, as the table grows.
+    pub(crate) fn reserve_places_room(&mut self) {
+        let room = self.tracks.capacity().saturating_sub(self.reserved.len());
+        self.reserved.reserve_exact(room);
     }
 
     /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of
@@ -322,10 +342,7 @@ impl TrackTable {
     /// `frame.tracks.limit` changes, while the table runs: a lower limit removes no track,
     /// it refuses the next ones. At most `u16::MAX`.
     pub fn set_limit(&mut self, limit: usize) {
-        debug_assert!(
-            limit <= TRACK_IDS,
-            "a limit past the identifiers of a track: frame.tracks.limit arrives checked against its bounds"
-        );
+        debug_check_limit(limit);
         self.limit = limit;
     }
 

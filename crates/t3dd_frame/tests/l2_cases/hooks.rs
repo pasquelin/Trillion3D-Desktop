@@ -13,9 +13,10 @@ use t3dd_frame::track::{TrackState, codes};
 use t3dd_tasks::{ExclusiveOutcome, GraphSlot, GraphSpec, RunInput, RunOutcome, TaskFault};
 
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, first_step_time, graph_of,
+    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, first_step_time, graph_of,
     idle_service, image_graph, locked, lot, main_service, service_lots, spec, wait_for, within,
 };
+use t3dd_base::test_support::Lift;
 
 /// A hook that answers « not yet » `refusals` times, then plays one step at a time.
 struct Hesitant {
@@ -65,7 +66,7 @@ fn track_hook_not_yet_is_reasked() {
             panic!("{error}");
         }
         // The other track's lot is held: the hook is asked once, and not again while it runs.
-        let _lift = Lift::holding(&other.hold);
+        let held = Lift::holding(&other.hold);
         let start = rig.conductor.time();
         rig.cycle(start);
         assert_eq!(asked.load(Ordering::Acquire), 1);
@@ -80,7 +81,7 @@ fn track_hook_not_yet_is_reasked() {
         );
         assert_eq!(waiting.count_of(a), 0);
         // The other's lot ends: the hook is asked again, and the track plays, one step a lot.
-        other.hold.store(false, Ordering::Release);
+        drop(held);
         rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
         assert!(asked.load(Ordering::Acquire) >= 2);
         assert!(!waiting.steps_of(a).is_empty());
@@ -111,7 +112,7 @@ fn hooks_cost_nothing_when_empty() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.empty_hooks", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         for step in 0..10 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
@@ -245,11 +246,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
             let lot = lot(input);
             let time = first_step_time(lot);
             let world = &mut lot.world;
-            let start = world.version().0 + 1;
-            let step = t3dd_ecs::change::VersionRange {
-                start: t3dd_ecs::change::WorldVersion(start),
-                end: t3dd_ecs::change::WorldVersion(start + 1),
-            };
+            let step = t3dd_ecs::change::VersionRange::after(world.version(), 1);
             if world.open_step(step, time).is_err() {
                 return Ok(ExclusiveOutcome::Finish);
             }
@@ -335,7 +332,7 @@ fn markers_of_one_image_carry_its_number() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.marked", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         // 120 Hz under 60 Hz: two steps an image, so 1 + 2 + 1 slots, past the 3 asked; with
         // them, the slot in reserve never hides a step done from the image that leaves

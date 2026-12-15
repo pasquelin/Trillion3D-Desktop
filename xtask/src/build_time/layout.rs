@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use super::{BUILD_DIR_ARGUMENT, DEFAULT_BUILD_SUBDIRECTORY, MEASURE_COMMAND, Options};
 use crate::error::{Error, Result};
 use crate::process;
-use crate::workspace::{MANIFEST, Workspace, repository_files};
+use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Workspace, repository_files};
 
 /// File that marks a directory as created by a measure. Only a directory that holds it,
 /// or an empty one, is ever taken over. It is written first and deleted last.
@@ -25,8 +25,8 @@ fn marker_text() -> String {
 
 /// File that tells git to ignore a build directory the tool creates, or finds empty: git
 /// neither walks it when the workspace is copied nor counts it as a change of the tree.
-/// It is written into no other directory.
-pub(crate) const IGNORE_FILE: &str = ".gitignore";
+/// It is written into no other directory. The name of git's, as the tooling of a project writes it.
+pub(crate) use t3dd_project::IGNORE_FILE;
 
 /// What the ignore file says: everything in the directory, itself included.
 pub(crate) const IGNORE_TEXT: &str = "*\n";
@@ -42,8 +42,9 @@ const DELETION_SUFFIX: &str = ".deleting";
 /// Directory, in the directory of a measure, of the copy of the workspace.
 const SNAPSHOT_DIRECTORY: &str = "workspace";
 
-/// Directory, in the directory of a measure, where the measured builds put their files.
-const TARGET_DIRECTORY: &str = "target";
+/// Directory, in the directory of a measure, where the measured builds put their files: named as
+/// Cargo names its own beside a workspace.
+pub(super) const TARGET_DIRECTORY: &str = DEFAULT_BUILD_FOLDER;
 
 /// Directory, in the directory of a measure, of what each build printed.
 const LOG_DIRECTORY: &str = "logs";
@@ -556,8 +557,8 @@ mod tests {
     /// (status 2), refused before anything is written.
     #[test]
     fn refuses_a_build_directory_that_is_a_file_or_not_text() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-file")?;
-        directory.write("a-file", "")?;
+        let directory = TemporaryDirectory::create("layout-file");
+        directory.write("a-file", "");
         let workspace = described(&directory)?;
         for given in ["a-file", "a-file/below"] {
             let mut options = options(Measure::Cold)?;
@@ -585,28 +586,30 @@ mod tests {
 
     #[test]
     fn places_a_measure_under_the_target_directory_by_default() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-default")?;
+        let directory = TemporaryDirectory::create("layout-default");
         let workspace = described(&directory)?;
         let mut options = options(Measure::Cold)?;
         options.build_directory = None;
         // Planned, nothing is written yet: the directory comes with the preparation.
         let layout = Layout::plan(&workspace, directory.path(), &options)?;
-        assert!(!directory.path().join("target").exists());
+        assert!(!directory.path().join(DEFAULT_BUILD_FOLDER).exists());
         layout.prepare()?;
         assert_eq!(
             layout.build,
-            Path::new("target").join(DEFAULT_BUILD_SUBDIRECTORY)
+            Path::new(DEFAULT_BUILD_FOLDER).join(DEFAULT_BUILD_SUBDIRECTORY)
         );
         assert_eq!(layout.measure, layout.build.join("cold"));
         assert_eq!(
             layout.main_tree().manifest,
-            layout.measure.join("workspace").join("Cargo.toml")
+            layout.measure.join("workspace").join(MANIFEST)
         );
-        assert_eq!(layout.target, layout.measure.join("target"));
+        assert_eq!(layout.target, layout.measure.join(TARGET_DIRECTORY));
         assert!(layout.path(&layout.build).is_dir());
         // Git ignores the build directory, and with it everything a measure puts there.
         assert_eq!(
-            directory.read("target/xtask/build-time/.gitignore")?,
+            directory.read(&format!(
+                "{DEFAULT_BUILD_FOLDER}/{DEFAULT_BUILD_SUBDIRECTORY}/.gitignore"
+            ))?,
             IGNORE_TEXT
         );
         assert!(crate::provenance::tree_changes(directory.path())?.is_empty());
@@ -615,8 +618,8 @@ mod tests {
 
     #[test]
     fn writes_a_build_directory_relative_to_the_root_only_when_it_is_under_it() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-relative")?;
-        let root = TemporaryDirectory::create("layout-relative-root")?;
+        let directory = TemporaryDirectory::create("layout-relative");
+        let root = TemporaryDirectory::create("layout-relative-root");
         let workspace = described(&root)?;
         let start = root.path().join("sub");
         fs::create_dir_all(&start).map_err(Error::io("create directory", &start))?;
@@ -660,8 +663,8 @@ mod tests {
         directory.write(
             "notes/.gitignore",
             "/.gitignore\n/.xtask-build-time.lock\n/cold/\n/cold.deleting/\n",
-        )?;
-        directory.write("notes/draft.txt", "")?;
+        );
+        directory.write("notes/draft.txt", "");
         options.build_directory = Some(PathBuf::from("notes"));
         match Layout::locate(&workspace, root, &options) {
             Err(Error::BuildDirectoryHoldsSources { file, .. }) => assert_eq!(file, "draft.txt"),
@@ -679,7 +682,7 @@ mod tests {
 
         // An ignore file that leaves the lock file of a measure visible is refused, and
         // the message says what to do.
-        directory.write("partial/.gitignore", "/cold/\n")?;
+        directory.write("partial/.gitignore", "/cold/\n");
         options.build_directory = Some(PathBuf::from("partial"));
         match Layout::locate(&workspace, root, &options) {
             Err(error @ Error::BuildDirectoryNotIgnored { .. }) => {
@@ -692,8 +695,8 @@ mod tests {
         assert_eq!(directory.read("partial/.gitignore")?, "/cold/\n");
 
         // A directory outside any work tree that holds something gets no ignore file.
-        let outside = TemporaryDirectory::create("layout-ignore-outside")?;
-        outside.write("kept.txt", "")?;
+        let outside = TemporaryDirectory::create("layout-ignore-outside");
+        outside.write("kept.txt", "");
         options.build_directory = Some(outside.path().to_path_buf());
         Layout::locate(&workspace, root, &options)?;
         assert!(!outside.path().join(IGNORE_FILE).exists());
@@ -707,7 +710,7 @@ mod tests {
 
     #[test]
     fn takes_over_only_what_a_measure_created() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-claim")?;
+        let directory = TemporaryDirectory::create("layout-claim");
         let root = directory.path();
         let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold)?)?;
         let measure = layout.path(&layout.measure);
@@ -742,7 +745,7 @@ mod tests {
 
     #[test]
     fn clears_what_an_interrupted_deletion_left() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-interrupted")?;
+        let directory = TemporaryDirectory::create("layout-interrupted");
         let root = directory.path();
         let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold)?)?;
         let measure = layout.path(&layout.measure);
@@ -770,7 +773,10 @@ mod tests {
         assert!(!measure.exists());
 
         // Under the other name, a directory a measure did not create is left alone.
-        directory.write("target/xtask/build-time/cold.deleting/mine", "")?;
+        directory.write(
+            &format!("{DEFAULT_BUILD_FOLDER}/{DEFAULT_BUILD_SUBDIRECTORY}/cold.deleting/mine"),
+            "",
+        );
         assert!(matches!(
             layout.claim(),
             Err(Error::ForeignDirectory { .. })
@@ -780,7 +786,7 @@ mod tests {
 
     #[test]
     fn keeps_two_runs_apart() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-lock")?;
+        let directory = TemporaryDirectory::create("layout-lock");
         let layout = Layout::locate(
             &described(&directory)?,
             directory.path(),
@@ -793,7 +799,7 @@ mod tests {
                     assert!(lock.ends_with(LOCK_FILE), "{}", lock.display());
                 }
                 // A refusal (3), its reason at the end of the message.
-                assert_eq!(error.exit_status(), crate::error::EXIT_REFUSED);
+                assert_eq!(error.exit_status(), t3dd_base::exit_status::REFUSED);
                 assert!(
                     error.to_string().ends_with("(build_directory_in_use)"),
                     "{error}"
@@ -813,7 +819,7 @@ mod tests {
     fn a_lock_dropped_is_released_while_another_process_shares_its_file() -> Result<()> {
         use std::process::{Command, Stdio};
 
-        let directory = TemporaryDirectory::create("layout-lock-shared")?;
+        let directory = TemporaryDirectory::create("layout-lock-shared");
         let layout = Layout::locate(
             &described(&directory)?,
             directory.path(),
@@ -843,18 +849,18 @@ mod tests {
     fn copies_what_git_tracks_or_would_track() -> Result<()> {
         let directory = fixture("snapshot")?;
         let root = directory.path();
-        directory.write("notes/removed.txt", "tracked, then deleted")?;
+        directory.write("notes/removed.txt", "tracked, then deleted");
         test_support::commit(&directory)?;
         let removed = root.join("notes/removed.txt");
         fs::remove_file(&removed).map_err(Error::io("delete", &removed))?;
-        directory.write("notes/untracked.txt", "kept")?;
-        directory.write("target/ignored.txt", "left out")?;
+        directory.write("notes/untracked.txt", "kept");
+        directory.write(&format!("{DEFAULT_BUILD_FOLDER}/ignored.txt"), "left out");
 
         let mut options = options(Measure::Cold)?;
         options.build_directory = Some(PathBuf::from("measures"));
         let layout = Layout::locate(&Workspace::load(root)?, root, &options)?;
         layout.claim()?;
-        directory.write("measures/cold/old.txt", "a previous measure, in the tree")?;
+        directory.write("measures/cold/old.txt", "a previous measure, in the tree");
         let copied = layout.snapshot()?;
 
         let copy = layout.path(&layout.snapshot);
@@ -865,7 +871,10 @@ mod tests {
             "kept"
         );
         assert!(copy.join("crates/leaf/src/lib.rs").is_file());
-        assert!(!copy.join("target").exists(), "an ignored file was copied");
+        assert!(
+            !copy.join(DEFAULT_BUILD_FOLDER).exists(),
+            "an ignored file was copied"
+        );
         assert!(
             !copy.join("measures").exists(),
             "the build directory copied itself"

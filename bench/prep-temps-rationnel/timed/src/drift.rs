@@ -6,9 +6,11 @@
 //! witnesses (what a rational rate avoids): their drift in images and in nanoseconds at each
 //! checkpoint. Counts, not times: nothing here is timed.
 
-use crate::forms::{NS_PER_SECOND, Rate, reference_rational, reference_rational_inverse};
+use crate::fields;
+use crate::forms::{Rate, reference_rational, reference_rational_inverse};
 use crate::params::RateParams;
 use crate::span::first_of_next_day;
+use bench_runner::NANOS_PER_SECOND;
 use bench_runner::ParamsReader;
 use serde_json::{Value, json};
 
@@ -16,7 +18,7 @@ use serde_json::{Value, json};
 /// `instant × num ≤ k × 10⁹ × den < (instant + 1) × num`, in 128 bits.
 fn is_floor(instant: u64, k: u64, rate: Rate) -> bool {
     let num = u128::from(rate.num);
-    let scaled = u128::from(k) * u128::from(NS_PER_SECOND) * u128::from(rate.den);
+    let scaled = u128::from(k) * u128::from(NANOS_PER_SECOND) * u128::from(rate.den);
     u128::from(instant) * num <= scaled && scaled < (u128::from(instant) + 1) * num
 }
 
@@ -24,7 +26,7 @@ fn is_floor(instant: u64, k: u64, rate: Rate) -> bool {
 /// fraction is `q × 10⁹ × den` plus `r × 10⁹ × den / num`, whose floor alone is taken.
 fn floor_by_parts(k: u64, rate: Rate) -> u128 {
     let num = u64::from(rate.num);
-    let scale = u128::from(NS_PER_SECOND) * u128::from(rate.den);
+    let scale = u128::from(NANOS_PER_SECOND) * u128::from(rate.den);
     let (q, r) = (k / num, k % num);
     u128::from(q) * scale + u128::from(r) * scale / u128::from(num)
 }
@@ -65,11 +67,11 @@ fn exactness(rate: Rate, day_seconds: u64, examples: u64) -> Result<Value, Strin
     Ok(json!({
         "indices_checked": last + 1,
         "first_index_of_next_day": last,
-        "instants_not_the_floor": not_floor,
-        "largest_gap_to_the_floor_of_the_fraction_ns": largest_gap,
-        "index_at_instant_k_not_k": instant_not_in_its_image,
-        "index_at_instant_k_plus_1_less_1_ns_not_k": end_not_in_its_image,
-        "images_lost_or_doubled": lost_or_doubled,
+        fields::INSTANTS_NOT_THE_FLOOR: not_floor,
+        fields::LARGEST_GAP_TO_THE_FLOOR: largest_gap,
+        fields::INDEX_AT_INSTANT_K_NOT_K: instant_not_in_its_image,
+        fields::INDEX_BEFORE_THE_NEXT_NOT_K: end_not_in_its_image,
+        fields::IMAGES_LOST_OR_DOUBLED: lost_or_doubled,
         "first_cases": first_cases,
     }))
 }
@@ -77,7 +79,7 @@ fn exactness(rate: Rate, day_seconds: u64, examples: u64) -> Result<Value, Strin
 /// The exact instant of `k` in ns, as a real: its floor and remainder taken in integers, so that
 /// a drift is read to a small share of a nanosecond.
 fn exact_ns(k: u64, rate: Rate) -> (u128, f64) {
-    let scaled = u128::from(k) * u128::from(NS_PER_SECOND) * u128::from(rate.den);
+    let scaled = u128::from(k) * u128::from(NANOS_PER_SECOND) * u128::from(rate.den);
     let num = u128::from(rate.num);
     (scaled / num, (scaled % num) as f64 / num as f64)
 }
@@ -102,11 +104,11 @@ fn witnesses(rate: Rate, checkpoints: &[u64]) -> Value {
     targets.sort_unstable();
     let period_s = f64::from(rate.den) / f64::from(rate.num);
     let rate_f64 = f64::from(rate.num) / f64::from(rate.den);
-    let ns_per_s = NS_PER_SECOND as f64;
+    let ns_per_s = NANOS_PER_SECOND as f64;
     let period_ns = ns_per_s * period_s;
     // The period rounded to the nearest nanosecond, a half up.
-    let rounded =
-        u64::try_from((2 * u128::from(NS_PER_SECOND) * den + num) / (2 * num)).unwrap_or(u64::MAX);
+    let rounded = u64::try_from((2 * u128::from(NANOS_PER_SECOND) * den + num) / (2 * num))
+        .unwrap_or(u64::MAX);
     let (mut sum_s, mut sum_ns) = (0.0f64, 0u64);
     let mut out = Vec::new();
     let mut next = 0;
@@ -159,32 +161,32 @@ fn played_against(played: Rate, against: Rate, checkpoints: &[u64]) -> Value {
                 "seconds": seconds,
                 "images_apart": t * (pn / pd - an / ad),
                 "index": k,
-                "same_image_apart_ns": k * NS_PER_SECOND as f64 * (pd / pn - ad / an),
+                "same_image_apart_ns": k * NANOS_PER_SECOND as f64 * (pd / pn - ad / an),
             })
         })
         .collect();
-    json!({ "played": played.text(), "against": against.text(), "checkpoints": out })
+    json!({ fields::PLAYED: played.text(), fields::AGAINST: against.text(), "checkpoints": out })
 }
 
 /// Part T2.
 pub fn run(r: &ParamsReader) -> Result<Value, String> {
-    let rates = r.rates("rates")?;
-    let day_seconds = r.whole("day_seconds")?;
-    let checkpoints = r.wholes("checkpoints_seconds")?;
-    let examples = r.whole("examples")?;
+    let rates = r.rates(fields::RATES)?;
+    let day_seconds = r.whole(fields::DAY_SECONDS)?;
+    let checkpoints = r.wholes(fields::CHECKPOINTS_SECONDS)?;
+    let examples = r.whole(fields::EXAMPLES)?;
     let mut per_rate = Vec::new();
     for &rate in &rates {
         per_rate.push(json!({
-            "rate": rate.text(),
-            "num": rate.num,
-            "den": rate.den,
-            "rational": exactness(rate, day_seconds, examples)?,
+            fields::RATE: rate.text(),
+            fields::NUM: rate.num,
+            fields::DEN: rate.den,
+            fields::RATIONAL: exactness(rate, day_seconds, examples)?,
             "witnesses": witnesses(rate, &checkpoints),
         }));
     }
     Ok(json!({
-        "rates": per_rate,
-        "played_against": played_against(r.rate("played")?, r.rate("against")?, &checkpoints),
+        fields::RATES: per_rate,
+        "played_against": played_against(r.rate(fields::PLAYED)?, r.rate(fields::AGAINST)?, &checkpoints),
     }))
 }
 

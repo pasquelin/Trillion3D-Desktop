@@ -16,6 +16,7 @@
 //! what its candidate queues (C1, C3), and only then says it saw the wake: the waker sends the
 //! next one after that, so that no wake is emptied unseen.
 
+use crate::fields;
 use bench_runner::whole_nanos;
 use prep_commandes_probe::set_class;
 use serde_json::Value;
@@ -25,9 +26,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
-
-/// The candidates, by the names of the demand.
-pub const CANDIDATES: [&str; 6] = ["A1", "B1", "C1", "C2", "C3", "T"];
 
 /// The pause between two looks at whether the receiver is set up: short beside the setting up
 /// of a runtime, outside every timed region.
@@ -254,7 +252,7 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
     let shared = Arc::clone(shared);
     let (capacity, warmup) = (r.capacity, r.warmup);
     match candidate {
-        "A1" => {
+        fields::A1 => {
             let thread = spawn_receiver("receiver-a1", r.class.clone(), move || {
                 let mut seen = Seen::with(capacity, warmup);
                 shared.set_ready();
@@ -270,7 +268,7 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
             let waker = Waker::Unpark(thread.thread().clone());
             Ok(Started { waker, thread })
         }
-        "B1" => {
+        fields::B1 => {
             const WAKE: mio::Token = mio::Token(0);
             let mut poll = mio::Poll::new().map_err(|e| format!("poll: {e}"))?;
             let waker =
@@ -298,7 +296,7 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
                 thread,
             })
         }
-        "C1" => {
+        fields::C1 => {
             let (ours, theirs) = UnixStream::pair().map_err(|e| format!("pair: {e}"))?;
             ours.set_nonblocking(true)
                 .and_then(|()| theirs.set_nonblocking(true))
@@ -336,7 +334,7 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
                 thread,
             })
         }
-        "C2" => {
+        fields::C2 => {
             let notify = Arc::new(tokio::sync::Notify::new());
             let theirs = Arc::clone(&notify);
             let thread = spawn_receiver("receiver-c2", r.class.clone(), move || {
@@ -358,7 +356,7 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
                 thread,
             })
         }
-        "C3" => {
+        fields::C3 => {
             let (sender, mut receiver) = tokio::sync::mpsc::channel(r.channel_capacity.max(1));
             let thread = spawn_receiver("receiver-c3", r.class.clone(), move || {
                 runtime()?.block_on(async move {
@@ -379,7 +377,7 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
                 thread,
             })
         }
-        "T" => {
+        fields::T_WORD => {
             let interval = r.poll_interval;
             let thread = spawn_receiver("receiver-t", r.class.clone(), move || {
                 let mut seen = Seen::with(capacity, warmup);
@@ -398,7 +396,7 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
                 thread,
             })
         }
-        other => Err(format!("unknown candidate '{other}'")),
+        other => Err(bench_runner::unknown(fields::CANDIDATE, other)),
     }
 }
 

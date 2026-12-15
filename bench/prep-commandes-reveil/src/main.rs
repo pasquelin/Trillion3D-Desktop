@@ -6,7 +6,7 @@
 //! connus »):
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side is `bench-runner`'s. This command builds the measured program twice (timed;
@@ -53,37 +53,41 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
+#[path = "../timed/src/candidates.rs"]
+mod candidates;
+// The counters of the allocations, one file for both.
+#[path = "../timed/src/counters.rs"]
+mod counters;
+// The ids of the series, one file for both.
+#[path = "../timed/src/series_ids.rs"]
+mod series_ids;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
+
 use bench_runner::{
     Bench, Context, ONE_STEP_FACTOR, Stop, VariantOutput, noise_rule_text_with_the_clock,
     setting_text, whole_setting,
 };
+use candidates::CANDIDATES;
+use fields::{IDLE, SATURATED};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, list_setting,
     numbers_setting, series_of,
 };
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
-const TIMED: Build = Build {
-    name: "timed",
-    manifest: "bench/prep-commandes-reveil/timed/Cargo.toml",
-    folder: "target/bench/prep-commandes-reveil-timed",
-    features: "",
-    program: "prep-commandes-reveil-timed",
-};
+/// The rule of the saturated series, as its verdict writes it: p99 under one step.
+const SATURATED_HELD: &str = "saturated_p99_under_one_step";
 
-const COUNTING: Build = Build {
-    name: "counting",
-    manifest: "bench/prep-commandes-reveil/timed/Cargo.toml",
-    folder: "target/bench/prep-commandes-reveil-counting",
-    features: "count-allocations",
-    program: "prep-commandes-reveil-timed",
-};
+/// The rule of the latency at rest, as its verdict writes it: p99 at most 100 µs.
+const LATENCY_HELD: &str = "latency_p99_at_most_100_us";
 
-const MEASURED_PROGRAMS: &[&str] = &["prep-commandes-reveil-timed"];
+const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
-const CANDIDATES: [&str; 6] = ["A1", "B1", "C1", "C2", "C3", "T"];
+const COUNTING: Build = prep_commandes_common::timed_build!("counting", common::COUNT_ALLOCATIONS);
 
 /// The demand's rule of a wake (`commandes.md` §5): its cost on the frame's side.
 const WAKER_P99_NS: f64 = 5_000.0;
@@ -118,9 +122,6 @@ const SERIES: [&str; 6] = [
 /// The series by default: those of the published measure. The control on saturated cores is
 /// asked by the remeasure of the third round only (README.md, « Remesures »).
 const DEFAULT_SERIES: [&str; 5] = [PACED, CONTENTION, CONTROL, COUNTING_SERIES, REST];
-/// The two loads of the paced series.
-const IDLE: &str = "idle";
-const SATURATED: &str = "saturated";
 
 /// When a candidate gets its control series (`T3DD_PREP_REVEIL_CONTROL_WHEN`): at the rates where
 /// its latency does not hold, as the demand asks; or at every rate, whatever its latency.
@@ -129,7 +130,7 @@ const CONTROL_WHEN_ALWAYS: &str = "always";
 
 /// The result file: `bench/resultats/P1/prep-commandes-reveil.json` with the default series;
 /// otherwise named after the series run ([`variant_parts`]).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-commandes-reveil.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// What the result file of a measure adds to the published name: nothing with the default series
 /// (in any order); otherwise the series run, in the order of [`SERIES`], so that a measure again
@@ -145,15 +146,31 @@ fn variant_parts(series: &[String]) -> Vec<String> {
     run.into_iter().map(str::to_owned).collect()
 }
 
+/// The setting of the class of the control series.
+const CONTROL_CLASS: &str = "T3DD_PREP_REVEIL_CONTROL_CLASS";
+
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `candidates`.
+const CANDIDATES_VAR: &str = "T3DD_PREP_REVEIL_CANDIDATES";
+/// The variable of the setting `contention_threads`.
+const CONTENTION_THREADS_VAR: &str = "T3DD_PREP_REVEIL_CONTENTION_THREADS";
+/// The variable of the setting `max_connections`.
+const MAX_CONNECTIONS_VAR: &str = "T3DD_PREP_REVEIL_MAX_CONNECTIONS";
+/// The variable of the setting `rest_connections`.
+const REST_CONNECTIONS_VAR: &str = "T3DD_PREP_REVEIL_REST_CONNECTIONS";
+/// The variable of the setting `runs`.
+const RUNS_VAR: &str = "T3DD_PREP_REVEIL_RUNS";
+/// The variable of the setting `series`.
+const SERIES_VAR: &str = "T3DD_PREP_REVEIL_SERIES";
+
 /// `T3DD_PREP_REVEIL_CONTROL_CLASS=none`, which used to turn the control series off: refused,
 /// whatever the series; `T3DD_PREP_REVEIL_SERIES` chooses them.
 fn refuse_no_control_class(set_to: Option<&str>) -> Result<(), Stop> {
     if set_to.map(str::trim) == Some("none") {
-        return Err(Stop::Usage(
-            "T3DD_PREP_REVEIL_CONTROL_CLASS: none is no longer read: the control series are \
-             chosen by T3DD_PREP_REVEIL_SERIES"
-                .into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{CONTROL_CLASS}: none is no longer read: the control series are chosen by \
+             {SERIES_VAR}"
+        )));
     }
     Ok(())
 }
@@ -165,8 +182,8 @@ fn refuse_no_contention(threads: u64, needed_by: &[&str]) -> Result<(), Stop> {
     if threads == 0 && !needed_by.is_empty() {
         let named: Vec<String> = needed_by.iter().map(|s| format!("'{s}'")).collect();
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_REVEIL_CONTENTION_THREADS=0 gives no waker to the contention that {} in \
-             T3DD_PREP_REVEIL_SERIES run: take them out of the series, or give one waker at least",
+            "{CONTENTION_THREADS_VAR}=0 gives no waker to the contention that {} in \
+             {SERIES_VAR} run: take them out of the series, or give one waker at least",
             named.join(" and ")
         )));
     }
@@ -177,23 +194,23 @@ fn refuse_no_contention(threads: u64, needed_by: &[&str]) -> Result<(), Stop> {
 /// versions (README.md, « Verrou : lecture du source »), and where.
 fn lock_read_in_source(candidate: &str) -> (bool, &'static str) {
     match candidate {
-        "A1" => (
+        fields::A1 => (
             false,
             "std 1.99.1 (58cf8f9c35), library/std/src/sys/sync/thread_parking/darwin.rs, as read by the architect of commandes.md (§3.1.1): an atomic swap, then dispatch_semaphore_signal only if the thread sleeps; no lock. Read in 1.99.1 and not read again in 1.100.0, the toolchain of this bench (DEC-118): the source of the standard library is not installed on its machine",
         ),
-        "B1" => (
+        fields::B1 => (
             false,
             "mio 1.2.5, src/waker.rs:93 then src/sys/unix/selector/kqueue.rs:253-264: one kevent (EVFILT_USER, NOTE_TRIGGER); no lock in mio",
         ),
-        "C1" => (
+        fields::C1 => (
             false,
             "the standard library's write on a non-blocking socket of a pair: one system call, no lock in user space; the readiness reaches tokio through its kqueue",
         ),
-        "C2" => (
+        fields::C2 => (
             true,
             "tokio 1.54.1, src/sync/notify.rs:696: notify_one takes the mutex of the waiters when a task waits; then the task is scheduled from outside the runtime, src/runtime/scheduler/current_thread/mod.rs:736 -> src/runtime/scheduler/inject.rs:57, the mutex of the inject queue",
         ),
-        "C3" => (
+        fields::C3 => (
             true,
             "tokio 1.54.1, src/sync/mpsc/bounded.rs:925 (try_acquire, atomic), src/sync/mpsc/chan.rs:553 (push into a list of blocks, src/sync/mpsc/block.rs:358 allocates a block when one is full), then the receiving task scheduled from outside the runtime: the mutex of the inject queue (src/runtime/scheduler/inject.rs:57)",
         ),
@@ -246,8 +263,7 @@ struct Params {
     rest_runs: u64,
     max_connections: u64,
     rate_hz: u64,
-    temporary: PathBuf,
-    recorded: Map<String, Value>,
+    ground: common::Ground,
 }
 
 impl Params {
@@ -276,64 +292,47 @@ fn main() -> ExitCode {
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
-    let least = if trial { 1 } else { 100 };
-    let load_threads = match setting_text("T3DD_PREP_REVEIL_LOAD_THREADS")?.as_deref() {
-        None | Some("auto") => None,
-        Some(text) => Some(
-            text.parse::<u64>()
-                .ok()
-                .filter(|n| *n >= 1)
-                .ok_or_else(|| {
-                    Stop::Usage(format!(
-                        "T3DD_PREP_REVEIL_LOAD_THREADS: 'auto' or a whole number, not '{text}'"
-                    ))
-                })?,
-        ),
-    };
+    let least = bench_runner::least_in(trial, bench_runner::LEAST_P99_SAMPLES);
+    let load_threads = bench_runner::derived_or_whole("T3DD_PREP_REVEIL_LOAD_THREADS")?;
     let series = list_setting(
-        "T3DD_PREP_REVEIL_SERIES",
-        &DEFAULT_SERIES.join(","),
+        SERIES_VAR,
+        &DEFAULT_SERIES.join(bench_runner::LIST_SEPARATOR),
         &SERIES,
         EmptyList::Refused,
     )?;
     let runs_series = |name: &str| series.iter().any(|s| s == name);
-    let runs = whole_setting("T3DD_PREP_REVEIL_RUNS", 3, 1)?;
+    let runs = whole_setting(RUNS_VAR, 3, 1)?;
     let wakes = whole_setting("T3DD_PREP_REVEIL_WAKES", 10_000, least)?;
     let contention_calls = whole_setting("T3DD_PREP_REVEIL_CONTENTION_CALLS", 100_000, least)?;
     // The calls are split over the runs only where a contention series runs.
     let contended = runs_series(CONTENTION) || runs_series(COUNTING_SERIES);
     if runs > wakes || (contended && runs > contention_calls) {
-        return Err(Stop::Usage(
-            "T3DD_PREP_REVEIL_RUNS must not exceed the wakes and the calls".into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{RUNS_VAR} must not exceed the wakes and the calls"
+        )));
     }
-    let max_connections = whole_setting("T3DD_PREP_REVEIL_MAX_CONNECTIONS", 4, 1)?;
-    let rest_connections = numbers_setting(
-        "T3DD_PREP_REVEIL_REST_CONNECTIONS",
-        "0,2",
-        0,
-        EmptyList::Refused,
-    )?;
+    let max_connections = whole_setting(MAX_CONNECTIONS_VAR, 4, 1)?;
+    let rest_connections = numbers_setting(REST_CONNECTIONS_VAR, "0,2", 0, EmptyList::Refused)?;
     if rest_connections.iter().any(|c| *c > max_connections) {
-        return Err(Stop::Usage(
-            "T3DD_PREP_REVEIL_REST_CONNECTIONS: more than T3DD_PREP_REVEIL_MAX_CONNECTIONS".into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{REST_CONNECTIONS_VAR}: more than {MAX_CONNECTIONS_VAR}"
+        )));
     }
     let temporary = common::temporary_folder(root)?;
     common::socket_room(&temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
-    refuse_no_control_class(setting_text("T3DD_PREP_REVEIL_CONTROL_CLASS")?.as_deref())?;
+    refuse_no_control_class(setting_text(CONTROL_CLASS)?.as_deref())?;
     // The contention series, and the counting build, which counts the allocations under
     // contention too.
     let contended_by: Vec<&str> = [CONTENTION, COUNTING_SERIES]
         .into_iter()
         .filter(|series| runs_series(series))
         .collect();
-    let contention_threads = whole_setting("T3DD_PREP_REVEIL_CONTENTION_THREADS", 8, 0)?;
+    let contention_threads = whole_setting(CONTENTION_THREADS_VAR, 8, 0)?;
     refuse_no_contention(contention_threads, &contended_by)?;
     Ok(Params {
         candidates: list_setting(
-            "T3DD_PREP_REVEIL_CANDIDATES",
-            &CANDIDATES.join(","),
+            CANDIDATES_VAR,
+            &CANDIDATES.join(bench_runner::LIST_SEPARATOR),
             &CANDIDATES,
             EmptyList::Refused,
         )?,
@@ -361,11 +360,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         contention_threads,
         contention_calls,
         contention_block: whole_setting("T3DD_PREP_REVEIL_CONTENTION_BLOCK", 32, 1)?,
-        control_class: choice_setting(
-            "T3DD_PREP_REVEIL_CONTROL_CLASS",
-            "standard",
-            &common::CLASSES,
-        )?,
+        control_class: choice_setting(CONTROL_CLASS, "standard", &common::CLASSES)?,
         control_when: choice_setting(
             "T3DD_PREP_REVEIL_CONTROL_WHEN",
             CONTROL_WHEN_MISSED,
@@ -385,7 +380,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         rest_forms: list_setting(
             "T3DD_PREP_REVEIL_REST_FORMS",
             "a,b,c,t",
-            &["a", "b", "c", "t"],
+            &["a", "b", "c", fields::T],
             EmptyList::Refused,
         )?,
         rest_connections,
@@ -394,15 +389,14 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         rest_runs: whole_setting("T3DD_PREP_REVEIL_REST_RUNS", 3, 1)?,
         max_connections,
         rate_hz: whole_setting(common::SIM_RATE_SETTING, common::DEFAULT_SIM_RATE_HZ, 1)?,
-        temporary,
-        recorded: common::build_environment()?,
+        ground: common::Ground::with_environment(temporary)?,
         series,
     })
 }
 
 impl PrepCommandesReveil {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 }
 
@@ -441,78 +435,75 @@ impl RunArgs<'_> {
     fn words(&self, run: u64, output: &Path) -> Vec<String> {
         let p = self.p;
         mode_words(
-            "run",
+            fields::RUN,
             [
-                ("output", output.display().to_string()),
-                ("candidates", self.candidates.join(",")),
-                ("rates", bench_runner::joined(self.rates, ",")),
+                (fields::OUTPUT, output.display().to_string()),
                 (
-                    "wakes",
+                    fields::CANDIDATES,
+                    self.candidates.join(bench_runner::LIST_SEPARATOR),
+                ),
+                (
+                    fields::RATES,
+                    bench_runner::joined(self.rates, bench_runner::LIST_SEPARATOR),
+                ),
+                (
+                    fields::WAKES,
                     bench_runner::share_of_run(self.wakes, self.runs, run).to_string(),
                 ),
-                ("warmup", p.warmup.to_string()),
+                (fields::WARMUP, p.warmup.to_string()),
                 // No load: no paced series (`-`, the empty list of the measured program).
                 (
-                    "loads",
+                    fields::LOADS,
                     if self.loads.is_empty() {
                         bench_runner::arguments::EMPTY_LIST.to_owned()
                     } else {
-                        self.loads.join(",")
+                        self.loads.join(bench_runner::LIST_SEPARATOR)
                     },
                 ),
-                ("load-threads", self.load_threads.to_string()),
-                ("waker-class", p.waker_class.clone()),
-                ("endpoint-class", self.endpoint_class.to_owned()),
-                ("contention-threads", self.contention_threads.to_string()),
+                (fields::LOAD_THREADS_OPTION, self.load_threads.to_string()),
+                (fields::WAKER_CLASS_OPTION, p.waker_class.clone()),
                 (
-                    "contention-calls",
+                    fields::ENDPOINT_CLASS_OPTION,
+                    self.endpoint_class.to_owned(),
+                ),
+                (
+                    fields::CONTENTION_THREADS,
+                    self.contention_threads.to_string(),
+                ),
+                (
+                    fields::CONTENTION_CALLS,
                     bench_runner::share_of_run(self.contention_calls, self.runs, run).to_string(),
                 ),
-                ("contention-block", p.contention_block.to_string()),
-                ("poll-interval-us", p.poll_interval_us.to_string()),
-                ("channel-capacity", p.channel_capacity.to_string()),
-                ("ack-timeout-ms", p.ack_timeout_ms.to_string()),
-                ("run", run.to_string()),
+                (fields::CONTENTION_BLOCK, p.contention_block.to_string()),
+                (fields::POLL_INTERVAL_US, p.poll_interval_us.to_string()),
+                (fields::CHANNEL_CAPACITY, p.channel_capacity.to_string()),
+                (fields::ACK_TIMEOUT_MS, p.ack_timeout_ms.to_string()),
+                (fields::RUN, run.to_string()),
             ],
         )
     }
 }
 
 impl Bench for PrepCommandesReveil {
-    fn name(&self) -> &'static str {
-        "prep-commandes-reveil"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --"
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED.program],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let level = Level::read(root)?;
         OUTPUT.name(&variant_parts(&p.series));
-        let written = json!({
-            "series": p.series,
-            "candidates": p.candidates,
-            "rates": p.rates,
-            "wakes": p.wakes,
-            "warmup": p.warmup,
-            "loads": p.loads,
-            "load_threads": p.load_threads.map_or(json!("auto"), |n| json!(n)),
-            "waker_class": p.waker_class,
-            "endpoint_class": p.endpoint_class,
+        let mut written = json!({
+            fields::SERIES: p.series,
+            fields::CANDIDATES: p.candidates,
+            fields::RATES: p.rates,
+            fields::WAKES: p.wakes,
+            fields::WARMUP: p.warmup,
+            fields::LOADS: p.loads,
+            fields::LOAD_THREADS: p.load_threads.map_or(json!(bench_runner::DERIVED), |n| json!(n)),
+            fields::WAKER_CLASS: p.waker_class,
+            fields::ENDPOINT_CLASS: p.endpoint_class,
             "contention_threads": p.contention_threads,
             "contention_calls": p.contention_calls,
             "contention_block": p.contention_block,
@@ -532,17 +523,17 @@ impl Bench for PrepCommandesReveil {
             "rest_runs": p.rest_runs,
             "max_connections": p.max_connections,
             "sim_rate_hz": p.rate_hz,
-            "temporary_folder": p.temporary.display().to_string(),
-            "build_environment": p.recorded,
-            "cpu_level": level.written(),
         });
+        p.ground.write_into(&mut written);
+        written["cpu_level"] = level.written();
         self.params = Some(p);
         self.level = Some(level);
         Ok(written)
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.toolchain = common::toolchain(&context.root)?;
+        let level = bench_runner::read_before(&self.level, bench_runner::THE_CPU_LEVEL)?;
+        self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
             COUNTING.manifest,
@@ -556,7 +547,6 @@ impl Bench for PrepCommandesReveil {
                 "serde_json",
             ],
         )?;
-        let level = bench_runner::read_before(&self.level)?;
         self.builds = vec![TIMED.run(context, level)?];
         if self.params()?.runs(COUNTING_SERIES) {
             self.builds.push(COUNTING.run(context, level)?);
@@ -568,7 +558,7 @@ impl Bench for PrepCommandesReveil {
         let p = self.params()?;
         let load_threads = p
             .load_threads
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u64));
+            .unwrap_or_else(bench_runner::pair::units_or_one);
         let step = common::step_ns(p.rate_hz);
         let program = TIMED.program_path(&context.root);
         // The paced series and the contention share the runs of the timed build; a series left
@@ -646,12 +636,12 @@ impl Bench for PrepCommandesReveil {
                     &|run, output| control_args.words(run, output),
                 ],
             )?;
-            replays.extend(renamed(&replayed, &format!("replay/{}", p.endpoint_class)));
-            control.extend(renamed(&controlled, &format!("control/{class}")));
+            replays.extend(renamed(&replayed, &replay_prefix(&p.endpoint_class)));
+            control.extend(renamed(&controlled, &control_prefix(class)));
             control_runs.push(json!({
-                "load": load,
-                "candidate": one[0],
-                "rates": rates,
+                fields::LOAD: load,
+                fields::CANDIDATE: one[0],
+                fields::RATES: rates,
                 "order": "run r: the replay first when r is even, the control series first when r is odd",
                 "thermal_pressure_level_after_each_run": {
                     "replay": thermal_after(&replayed.log),
@@ -689,9 +679,9 @@ impl Bench for PrepCommandesReveil {
         };
         let (mut rest, mut rest_runs) = (Vec::new(), Vec::new());
         if p.runs(REST) {
-            let scratch = Scratch::create(&p.temporary, SCRATCH_NAME)?;
+            let scratch = Scratch::create(&p.ground.temporary, SCRATCH_NAME)?;
             for form in &p.rest_forms {
-                let connections: &[u64] = if form == "t" {
+                let connections: &[u64] = if form == fields::T {
                     &[0]
                 } else {
                     &p.rest_connections
@@ -700,17 +690,17 @@ impl Bench for PrepCommandesReveil {
                     let label = format!("rest-{form}-{n}");
                     let words = |_: u64, output: &Path| {
                         mode_words(
-                            "idle",
+                            IDLE,
                             [
-                                ("form", form.clone()),
-                                ("connections", n.to_string()),
-                                ("seconds", p.rest_seconds.to_string()),
-                                ("settle-seconds", p.rest_settle_seconds.to_string()),
-                                ("scratch", scratch.path().display().to_string()),
-                                ("endpoint-class", p.endpoint_class.clone()),
-                                ("poll-interval-us", p.poll_interval_us.to_string()),
-                                ("max-connections", p.max_connections.to_string()),
-                                ("output", output.display().to_string()),
+                                (fields::FORM, form.clone()),
+                                (fields::CONNECTIONS, n.to_string()),
+                                (fields::SECONDS, p.rest_seconds.to_string()),
+                                (fields::SETTLE_SECONDS, p.rest_settle_seconds.to_string()),
+                                (fields::SCRATCH, scratch.path().display().to_string()),
+                                (fields::ENDPOINT_CLASS_OPTION, p.endpoint_class.clone()),
+                                (fields::POLL_INTERVAL_US, p.poll_interval_us.to_string()),
+                                (fields::MAX_CONNECTIONS, p.max_connections.to_string()),
+                                (fields::OUTPUT, output.display().to_string()),
                             ],
                         )
                     };
@@ -738,8 +728,8 @@ impl Bench for PrepCommandesReveil {
             "resolved_versions": self.versions,
             "builds": self.builds,
             "series_run": p.series,
-            "describe": describe,
-            "load_threads": load_threads,
+            fields::DESCRIBE: describe,
+            fields::LOAD_THREADS: load_threads,
             "noise_rule": common::noise_rule(),
             "runs": timed_runs,
             "control_runs": control_runs,
@@ -749,17 +739,17 @@ impl Bench for PrepCommandesReveil {
                 json!({
                     "runs": paired,
                     "asked": p.runs,
-                    "why": "a control series and its replay take turns, each first as often as the other: an odd T3DD_PREP_REVEIL_RUNS gets one launch more; the wakes are split over them",
+                    "why": format!("a control series and its replay take turns, each first as often as the other: an odd {RUNS_VAR} gets one launch more; the wakes are split over them"),
                 })
             },
             "counting_runs": counting_runs,
             "rest_runs": rest_runs,
             "rules": {
-                "candidates": verdicts,
+                fields::CANDIDATES: verdicts,
                 "forms": forms,
                 "control_dec_130": control_dec_130_rule(),
             },
-            "series": series,
+            fields::SERIES: series,
             "control_series": control,
             "replay_series": replays,
             "counting_series": counted_series,
@@ -770,6 +760,16 @@ impl Bench for PrepCommandesReveil {
 }
 
 /// The series of `runs` summarised, each identifier after `prefix`.
+/// The prefix of the ids of the replays of a control series, the waker in `endpoint_class`.
+fn replay_prefix(endpoint_class: &str) -> String {
+    format!("replay/{endpoint_class}")
+}
+
+/// The prefix of the ids of the control series, the waker in `class`.
+fn control_prefix(class: &str) -> String {
+    format!("control/{class}")
+}
+
 fn renamed(runs: &common::Runs, prefix: &str) -> Vec<Value> {
     runs.summarised()
         .into_iter()
@@ -796,19 +796,17 @@ fn thermal_after(log: &[Value]) -> Vec<Value> {
 
 /// The values of `metric` in a merged series (its samples, one per run for a form at rest).
 fn samples_of(merged: &Value, metric: &str) -> Vec<f64> {
-    merged["samples"][metric]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_f64)
-        .collect()
+    bench_runner::written_numbers(&merged["samples"][metric])
 }
 
 /// A form at rest over its runs: the share of one core each run took, their median, least and
 /// largest; the threads of the process in each run, and whether they were the same in every
 /// run; the voluntary switches per second, likewise.
 fn rest_summary(merged: &Value) -> Value {
-    let (cpu, wall) = (samples_of(merged, "cpu_ns"), samples_of(merged, "wall_ns"));
+    let (cpu, wall) = (
+        samples_of(merged, fields::CPU_NS),
+        samples_of(merged, fields::WALL_NS),
+    );
     // Each run's value over its own wall time, in ns.
     let per_wall_ns = |values: &[f64], scale: f64| -> Vec<f64> {
         values
@@ -819,8 +817,8 @@ fn rest_summary(merged: &Value) -> Value {
     };
     let mut shares = per_wall_ns(&cpu, 1.0);
     let by_run = shares.clone();
-    let mut switches = per_wall_ns(&samples_of(merged, "voluntary_switches"), 1e9);
-    let threads: Vec<u64> = samples_of(merged, "threads_of_process")
+    let mut switches = per_wall_ns(&samples_of(merged, fields::VOLUNTARY_SWITCHES), 1e9);
+    let threads: Vec<u64> = samples_of(merged, fields::THREADS_OF_PROCESS)
         .iter()
         .map(|t| *t as u64)
         .collect();
@@ -839,9 +837,9 @@ fn rest_summary(merged: &Value) -> Value {
         "share_of_one_core_by_run": by_run,
         "share_of_one_core": { "p50": share["p50"], "min": share["min"], "max": share["max"] },
         "cpu_ns_per_second_p50": share["p50"].as_f64().map(|s| s * 1e9),
-        "user_ns": by_run_and_median("user_ns"),
-        "system_ns": by_run_and_median("system_ns"),
-        "involuntary_switches": by_run_and_median("involuntary_switches"),
+        fields::USER_NS: by_run_and_median(fields::USER_NS),
+        fields::SYSTEM_NS: by_run_and_median(fields::SYSTEM_NS),
+        fields::INVOLUNTARY_SWITCHES: by_run_and_median(fields::INVOLUNTARY_SWITCHES),
         "threads_of_process_by_run": threads,
         "same_threads_every_run": threads.windows(2).all(|w| w[0] == w[1]),
         "voluntary_switches_per_second": { "p50": switches["p50"], "min": switches["min"], "max": switches["max"] },
@@ -861,8 +859,8 @@ fn shares_under_one_step(merged: &[Value], resolution: Option<f64>) -> Map<Strin
             let id = s["id"]
                 .as_str()
                 .filter(|id| id.starts_with("contention/"))?;
-            let mut blocks = samples_of(s, "block_ns");
-            blocks.extend(samples_of(s, "refused_block_ns"));
+            let mut blocks = samples_of(s, fields::BLOCK_NS);
+            blocks.extend(samples_of(s, fields::REFUSED_BLOCK_NS));
             let share = resolution.filter(|_| !blocks.is_empty()).map(|step| {
                 blocks.iter().filter(|b| **b < step).count() as f64 / blocks.len() as f64
             });
@@ -888,28 +886,28 @@ impl Paced<'_> {
 
     /// Every timed wake seen within the timeout, each with a latency.
     fn complete(&self) -> bool {
-        let wakes = self.counter("wakes");
-        self.counter("unseen_wakes") == Some(0)
+        let wakes = self.counter(fields::WAKES);
+        self.counter(fields::UNSEEN_WAKES) == Some(0)
             && wakes.is_some_and(|w| w > 0)
-            && self.metric("latency_ns")["count"].as_u64() == wakes
+            && self.metric(fields::LATENCY_NS)["count"].as_u64() == wakes
     }
 
     /// The latency's 99th percentile at most `limit`, every timed wake seen.
     fn latency_within(&self, limit: f64) -> bool {
         self.complete()
-            && self.metric("latency_ns")["p99"]
+            && self.metric(fields::LATENCY_NS)["p99"]
                 .as_f64()
                 .is_some_and(|v| v <= limit)
     }
 
     fn json(&self) -> Value {
         json!({
-            "call_ns": spread(self.metric("call_ns")),
-            "latency_ns": spread(self.metric("latency_ns")),
-            "timed_wakes": self.counter("wakes"),
-            "latency_samples": self.metric("latency_ns")["count"],
-            "unseen_wakes": self.counter("unseen_wakes"),
-            "late_wakes": self.counter("late_wakes"),
+            fields::CALL_NS: spread(self.metric(fields::CALL_NS)),
+            fields::LATENCY_NS: spread(self.metric(fields::LATENCY_NS)),
+            "timed_wakes": self.counter(fields::WAKES),
+            "latency_samples": self.metric(fields::LATENCY_NS)["count"],
+            fields::UNSEEN_WAKES: self.counter(fields::UNSEEN_WAKES),
+            fields::LATE_WAKES: self.counter(fields::LATE_WAKES),
             "every_wake_seen": self.complete(),
         })
     }
@@ -927,7 +925,7 @@ fn paced<'a>(series: &'a [Value], id: &str) -> Paced<'a> {
 /// cores: one step, the limit of the « saturated cores » variant.
 fn control_of_load(load: &str, step: f64) -> (&'static str, f64, &'static str) {
     if load == IDLE {
-        (CONTROL, LATENCY_P99_NS, "latency_p99_at_most_100_us")
+        (CONTROL, LATENCY_P99_NS, LATENCY_HELD)
     } else {
         (CONTROL_SATURATED, step, "latency_p99_under_one_step")
     }
@@ -953,14 +951,14 @@ fn control_needed(
         if !p.runs(switch) || !p.measures(load) {
             continue;
         }
-        for candidate in p.candidates.iter().filter(|c| *c != "T") {
+        for candidate in p.candidates.iter().filter(|c| *c != fields::T_WORD) {
             let rates: Vec<u64> = p
                 .rates
                 .iter()
                 .copied()
                 .filter(|rate| {
                     always
-                        || !paced(series, &format!("{load}/{candidate}/{rate}hz"))
+                        || !paced(series, &series_ids::paced(load, candidate, rate))
                             .latency_within(limit)
                 })
                 .collect();
@@ -996,7 +994,10 @@ fn control_dec_130_rule() -> String {
 /// A control series against its replay in the entry point's class, by
 /// [`control_dec_130_rule`]: no verdict when either has a wake unseen.
 fn class_beyond_noise(replay: &Paced, control: &Paced, clock_ns: Option<f64>) -> Value {
-    let (ours, theirs) = (control.metric("latency_ns"), replay.metric("latency_ns"));
+    let (ours, theirs) = (
+        control.metric(fields::LATENCY_NS),
+        replay.metric(fields::LATENCY_NS),
+    );
     let unseen =
         [replay, control]
             .into_iter()
@@ -1005,13 +1006,13 @@ fn class_beyond_noise(replay: &Paced, control: &Paced, clock_ns: Option<f64>) ->
                 Some(id) => format!("not measured: a wake unseen in {id}"),
                 None => "not measured: its replay is missing".to_owned(),
             });
-    let read = |m: &Value| Some((m["p50"].as_f64()?, m["iqr"].as_f64()?));
+    let read = bench_runner::written_p50_iqr;
     let verdict = match (unseen, read(ours), read(theirs)) {
         (Some(why), _, _) => why,
         (None, Some(a), Some(b)) => bench_runner::noise_gap(a, b, clock_ns)
             .words("control class faster", "entry point's class faster")
             .to_owned(),
-        _ => "not measured".to_owned(),
+        _ => bench_runner::NOT_MEASURED.to_owned(),
     };
     json!({
         "control_p50_ns": ours["p50"], "control_iqr_ns": ours["iqr"], "control_p99_ns": ours["p99"],
@@ -1021,28 +1022,39 @@ fn class_beyond_noise(replay: &Paced, control: &Paced, clock_ns: Option<f64>) ->
     })
 }
 
+/// What a reading of the series `switch` writes when `switch` is not run.
+fn not_in_series(switch: &str) -> Value {
+    json!(format!("not run: '{switch}' is not in {SERIES_VAR}"))
+}
+
 /// The control series of `candidate` on `load`, published beside its verdict with its reading by
 /// DEC-130 against its replay; or why there is none.
 fn control_on(read: &Read, p: &Params, candidate: &str, load: &str, step: f64) -> Value {
     let (switch, limit, holds_name) = control_of_load(load, step);
     if !p.runs(switch) {
-        return json!(format!(
-            "not run: '{switch}' is not in T3DD_PREP_REVEIL_SERIES"
-        ));
+        return not_in_series(switch);
     }
     let class = &p.control_class;
     let rates: Vec<Value> = p
         .rates
         .iter()
         .filter_map(|rate| {
-            let id = format!("control/{class}/{load}/{candidate}/{rate}hz");
+            let id = format!(
+                "{}/{}",
+                control_prefix(class),
+                series_ids::paced(load, candidate, rate)
+            );
             let s = paced(read.control, &id);
             (!s.series.is_null()).then(|| {
-                let replay_id = format!("replay/{}/{load}/{candidate}/{rate}hz", p.endpoint_class);
+                let replay_id = format!(
+                    "{}/{}",
+                    replay_prefix(&p.endpoint_class),
+                    series_ids::paced(load, candidate, rate)
+                );
                 let replay = paced(read.replays, &replay_id);
                 let mut entry = json!({
-                    "rate_hz": rate,
-                    "series": id,
+                    fields::RATE_HZ: rate,
+                    fields::SERIES: id,
                     "reading": s.json(),
                     "replay": replay_id,
                     "replay_reading": replay.json(),
@@ -1062,16 +1074,16 @@ fn control_on(read: &Read, p: &Params, candidate: &str, load: &str, step: f64) -
             format!("not run: the latency holds on {load} cores at every rate")
         });
     }
-    json!({ "rates": rates })
+    json!({ fields::RATES: rates })
 }
 
 /// The control series of `candidate` on idle then saturated cores.
 fn control_of(read: &Read, p: &Params, candidate: &str, step: f64) -> Value {
     json!({
-        "receiver_class": p.control_class,
+        fields::RECEIVER_CLASS: p.control_class,
         "when": p.control_when,
-        "idle": control_on(read, p, candidate, IDLE, step),
-        "saturated": control_on(read, p, candidate, SATURATED, step),
+        IDLE: control_on(read, p, candidate, IDLE, step),
+        SATURATED: control_on(read, p, candidate, SATURATED, step),
     })
 }
 
@@ -1080,27 +1092,28 @@ fn control_of(read: &Read, p: &Params, candidate: &str, step: f64) -> Value {
 /// and by the mean cost of a call; the share of blocks under one step of the clock.
 fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
     if !p.runs(CONTENTION) {
-        return json!(format!(
-            "not run: '{CONTENTION}' is not in T3DD_PREP_REVEIL_SERIES"
-        ));
+        return not_in_series(CONTENTION);
     }
-    let id = format!("contention/{candidate}/{}threads", p.contention_threads);
+    let id = series_ids::contention(candidate, p.contention_threads);
     let s = series_of(read.series, &id);
     if s.is_null() {
-        return json!("not measured");
+        return json!(bench_runner::NOT_MEASURED);
     }
-    let calls = s["info"]["calls_per_block"].as_f64().unwrap_or(1.0);
-    let (given, refused) = (&s["metrics"]["block_ns"], &s["metrics"]["refused_block_ns"]);
+    let calls = s["info"][fields::CALLS_PER_BLOCK].as_f64().unwrap_or(1.0);
+    let (given, refused) = (
+        &s["metrics"][fields::BLOCK_NS],
+        &s["metrics"][fields::REFUSED_BLOCK_NS],
+    );
     json!({
-        "series": id,
-        "calls_per_block": s["info"]["calls_per_block"],
+        fields::SERIES: id,
+        fields::CALLS_PER_BLOCK: s["info"][fields::CALLS_PER_BLOCK],
         "block_ns_all_given": spread(given),
         "block_ns_with_a_refusal": spread(refused),
         "mean_per_call_ns_all_given": mean_per_call(given, calls),
         "mean_per_call_ns_with_a_refusal": mean_per_call(refused, calls),
-        "blocks_all_given": s["metrics"]["block_ns"]["count"],
-        "blocks_with_a_refusal": s["metrics"]["refused_block_ns"]["count"],
-        "refused_calls": s["counters"]["refused_wakes"],
+        "blocks_all_given": s["metrics"][fields::BLOCK_NS]["count"],
+        "blocks_with_a_refusal": s["metrics"][fields::REFUSED_BLOCK_NS]["count"],
+        "refused_calls": s["counters"][fields::REFUSED_WAKES],
         "share_of_blocks_under_one_clock_step": read.under_one_step.get(&id).cloned().unwrap_or(Value::Null),
     })
 }
@@ -1122,26 +1135,32 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
         let mut rates = Vec::new();
         let (mut cost_ok, mut latency_ok, mut saturated_ok) = (true, true, true);
         for &rate in &p.rates {
-            let idle = paced(read.series, &format!("idle/{candidate}/{rate}hz"));
-            cost_ok &= idle.metric("call_ns")["p99"]
+            let idle = paced(read.series, &series_ids::paced(IDLE, candidate, rate));
+            cost_ok &= idle.metric(fields::CALL_NS)["p99"]
                 .as_f64()
                 .is_some_and(|v| v <= WAKER_P99_NS);
             latency_ok &= idle.latency_within(LATENCY_P99_NS);
-            let saturated = paced(read.series, &format!("saturated/{candidate}/{rate}hz"));
+            let saturated = paced(read.series, &series_ids::paced(SATURATED, candidate, rate));
             saturated_ok &= saturated.latency_within(step);
             rates.push(json!({
-                "rate_hz": rate,
-                "idle": if idle_measured { idle.json() } else { json!("not measured") },
-                "saturated": if saturated_measured { saturated.json() } else { json!("not measured") },
+                fields::RATE_HZ: rate,
+                IDLE: if idle_measured { idle.json() } else { json!(bench_runner::NOT_MEASURED) },
+                SATURATED: if saturated_measured { saturated.json() } else { json!(bench_runner::NOT_MEASURED) },
             }));
         }
         let allocations: Vec<Value> = read
             .counted
             .iter()
-            .filter(|s| s["info"]["candidate"] == candidate.as_str())
-            .map(|s| json!({ "series": s["id"], "allocations_all_threads": s["counters"]["allocations_all_threads"],
-                             "reallocations_all_threads": s["counters"]["reallocations_all_threads"],
-                             "bytes_allocated_all_threads": s["counters"]["bytes_allocated_all_threads"] }))
+            .filter(|s| s["info"][fields::CANDIDATE] == candidate.as_str())
+            .map(|s| {
+                let counted = &s["counters"];
+                json!({
+                    fields::SERIES: s["id"],
+                    counters::ALLOCATIONS: counted[counters::ALLOCATIONS],
+                    counters::REALLOCATIONS: counted[counters::REALLOCATIONS],
+                    counters::BYTES_ALLOCATED: counted[counters::BYTES_ALLOCATED],
+                })
+            })
             .collect();
         let allocates =
             counted.then(|| allocations.is_empty() || allocations.iter().any(allocates_in));
@@ -1153,7 +1172,7 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
                 Value::Null
             }
         };
-        let set_aside = candidate == "T" || allocates == Some(true) || takes_lock;
+        let set_aside = candidate == fields::T_WORD || allocates == Some(true) || takes_lock;
         let holds = if set_aside || (idle_measured && !(cost_ok && latency_ok)) {
             json!(false)
         } else if allocates.is_none() {
@@ -1162,19 +1181,19 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
             on_idle(true)
         };
         out.push(json!({
-            "candidate": candidate,
-            "form": form_of(candidate),
-            "rates": rates,
+            fields::CANDIDATE: candidate,
+            fields::FORM: form_of(candidate),
+            fields::RATES: rates,
             "waker_p99_at_most_5_us": on_idle(cost_ok),
-            "latency_p99_at_most_100_us": on_idle(latency_ok),
-            "allocations": if counted { json!(allocations) } else { json!("not measured") },
+            LATENCY_HELD: on_idle(latency_ok),
+            "allocations": if counted { json!(allocations) } else { json!(bench_runner::NOT_MEASURED) },
             "allocates": allocates,
             "lock": { "takes_a_lock": takes_lock, "read": source },
             "contention": contention_of(read, p, candidate),
             "holds": holds,
-            "saturated_p99_under_one_step": if saturated_measured { json!(saturated_ok) } else { Value::Null },
+            SATURATED_HELD: if saturated_measured { json!(saturated_ok) } else { Value::Null },
             "step_ns": step,
-            "control": if candidate == "T" { Value::Null } else { control_of(read, p, candidate, step) },
+            "control": if candidate == fields::T_WORD { Value::Null } else { control_of(read, p, candidate, step) },
         }));
     }
     out
@@ -1184,16 +1203,16 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
 /// `String` that grows, or shrunk) is a call to the allocator too; a count missing is read as
 /// one.
 fn allocates_in(counted: &Value) -> bool {
-    ["allocations_all_threads", "reallocations_all_threads"]
+    [counters::ALLOCATIONS, counters::REALLOCATIONS]
         .iter()
         .any(|key| counted[*key].as_u64().is_none_or(|n| n > 0))
 }
 
 fn form_of(candidate: &str) -> &'static str {
     match candidate {
-        "A1" => "A",
-        "B1" => "B",
-        "C1" | "C2" | "C3" => "C",
+        fields::A1 => "A",
+        fields::B1 => "B",
+        fields::C1 | fields::C2 | fields::C3 => "C",
         _ => "none",
     }
 }
@@ -1210,26 +1229,31 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
     for (form, name) in [("A", "a"), ("B", "b"), ("C", "c")] {
         let holds: Vec<&Value> = candidates
             .iter()
-            .filter(|c| c["form"] == form && c["holds"] == true)
+            .filter(|c| c[fields::FORM] == form && c["holds"] == true)
             .collect();
         let saturated: Vec<&Value> = holds
             .iter()
-            .filter(|c| c["saturated_p99_under_one_step"] == true)
-            .map(|c| &c["candidate"])
+            .filter(|c| c[SATURATED_HELD] == true)
+            .map(|c| &c[fields::CANDIDATE])
             .collect();
-        let holding: Vec<&Value> = holds.iter().map(|c| &c["candidate"]).collect();
+        let holding: Vec<&Value> = holds.iter().map(|c| &c[fields::CANDIDATE]).collect();
         let undecided = candidates
             .iter()
-            .any(|c| c["form"] == form && c["holds"].is_null());
-        let asked = candidates.iter().any(|c| c["form"] == form);
-        let at_rest: Vec<&Value> = rest.iter().filter(|r| r["info"]["form"] == name).collect();
+            .any(|c| c[fields::FORM] == form && c["holds"].is_null());
+        let asked = candidates.iter().any(|c| c[fields::FORM] == form);
+        let at_rest: Vec<&Value> = rest
+            .iter()
+            .filter(|r| r["info"][fields::FORM] == name)
+            .collect();
         // No candidate of the form asked, or none holds and one is undecided (its allocations
         // not counted): no list either.
         let decided = idle_measured && asked && !(holding.is_empty() && undecided);
         let why_not = if asked {
-            json!("not measured")
+            json!(bench_runner::NOT_MEASURED)
         } else {
-            json!("not measured: no candidate of the form in T3DD_PREP_REVEIL_CANDIDATES")
+            json!(format!(
+                "not measured: no candidate of the form in {CANDIDATES_VAR}"
+            ))
         };
         let (that_hold, has_one) = if decided {
             (json!(holding), json!(!holding.is_empty()))
@@ -1237,14 +1261,14 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
             (why_not.clone(), why_not.clone())
         };
         forms.push(json!({
-            "form": form,
+            fields::FORM: form,
             "candidates_that_hold": that_hold,
             "has_a_candidate_that_holds": has_one,
             "candidates_that_hold_under_saturated_cores": if decided && saturated_measured { json!(saturated) } else { why_not },
             "at_rest": at_rest,
         }));
     }
-    let poll = rest.iter().find(|r| r["info"]["form"] == "t");
+    let poll = rest.iter().find(|r| r["info"][fields::FORM] == fields::T);
     let share = poll.and_then(|r| r["share_of_one_core"]["p50"].as_f64());
     json!({
         "rule": "a candidate holds if its call costs at most 5 µs at the 99th percentile, without allocation (a reallocation is one) nor lock, and wakes in at most 100 µs at the 99th percentile, every timed wake seen (every rate, idle cores); one that takes a lock is set aside whatever its time; under saturated cores, a 99th percentile of the latency past one step (1 / frame.sim.rate_hz), or a wake unseen, sets it aside; T is never kept if its cost at rest (median of its runs) passes 0.1 % of one core. The 99.9th percentile and the largest value are published without a threshold; the control series too, without changing a verdict",
@@ -1252,7 +1276,7 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
         "poll_witness": {
             "share_of_one_core_at_rest": share,
             "limit": POLL_REST_SHARE,
-            "never_kept": if p.runs(REST) { json!(share.is_none_or(|s| s > POLL_REST_SHARE)) } else { json!("not measured") },
+            "never_kept": if p.runs(REST) { json!(share.is_none_or(|s| s > POLL_REST_SHARE)) } else { json!(bench_runner::NOT_MEASURED) },
             "interval_us": p.poll_interval_us,
         },
     })
@@ -1269,15 +1293,6 @@ mod tests {
         assert!(!lock_read_in_source("C1").0);
         assert!(lock_read_in_source("C2").0);
         assert!(lock_read_in_source("C3").0);
-    }
-
-    #[test]
-    fn the_candidates_are_those_of_the_measured_program() {
-        let source = include_str!("../timed/src/wake.rs");
-        assert_eq!(
-            bench_runner::listed_in_source(source, "CANDIDATES"),
-            Some(CANDIDATES.map(str::to_owned).to_vec())
-        );
     }
 
     fn params(loads: &[&str]) -> Params {
@@ -1310,8 +1325,7 @@ mod tests {
             rest_runs: 1,
             max_connections: 4,
             rate_hz: 120,
-            temporary: PathBuf::from("/tmp"),
-            recorded: Map::new(),
+            ground: common::Ground::for_tests(),
         }
     }
 
@@ -1405,7 +1419,7 @@ mod tests {
         let forms = forms_rule(&v, &[], &p);
         assert_eq!(
             forms["forms"][0]["candidates_that_hold_under_saturated_cores"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
     }
 
@@ -1605,22 +1619,28 @@ mod tests {
         };
         let v = candidates_rule(&read, &p, common::step_ns(120));
         assert_eq!(v[0]["allocates"], Value::Null);
-        assert_eq!(v[0]["allocations"], "not measured");
+        assert_eq!(v[0]["allocations"], bench_runner::NOT_MEASURED);
         assert_eq!(v[0]["holds"], Value::Null);
         assert_eq!(v[1]["holds"], false, "C2 takes a lock");
         let forms = forms_rule(&v, &[], &p);
         assert_eq!(
             forms["forms"][0]["has_a_candidate_that_holds"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
-        assert_eq!(forms["forms"][0]["candidates_that_hold"], "not measured");
+        assert_eq!(
+            forms["forms"][0]["candidates_that_hold"],
+            bench_runner::NOT_MEASURED
+        );
         assert_eq!(
             forms["forms"][0]["candidates_that_hold_under_saturated_cores"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
         // Form C: C2 is set aside by its lock, decided: an empty list.
         assert_eq!(forms["forms"][2]["candidates_that_hold"], json!([]));
-        assert_eq!(forms["poll_witness"]["never_kept"], "not measured");
+        assert_eq!(
+            forms["poll_witness"]["never_kept"],
+            bench_runner::NOT_MEASURED
+        );
     }
 
     /// A form none of whose candidates was asked says so in its three fields (B1 not asked here).
@@ -1767,21 +1787,24 @@ mod tests {
         assert_eq!(v[0]["holds"], Value::Null);
         assert_eq!(v[0]["waker_p99_at_most_5_us"], Value::Null);
         assert_eq!(v[0]["latency_p99_at_most_100_us"], Value::Null);
-        assert_eq!(v[0]["rates"][0]["idle"], "not measured");
+        assert_eq!(v[0]["rates"][0]["idle"], bench_runner::NOT_MEASURED);
         assert_eq!(v[1]["holds"], false, "C2 takes a lock");
         assert_eq!(
             v[0]["control"]["idle"],
             "not run: the idle cores are not measured"
         );
         let forms = forms_rule(&v, &[], &p);
-        assert_eq!(forms["forms"][0]["candidates_that_hold"], "not measured");
+        assert_eq!(
+            forms["forms"][0]["candidates_that_hold"],
+            bench_runner::NOT_MEASURED
+        );
         assert_eq!(
             forms["forms"][0]["has_a_candidate_that_holds"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
         assert_eq!(
             forms["forms"][0]["candidates_that_hold_under_saturated_cores"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
     }
 }
