@@ -1,0 +1,194 @@
+# render-graph — 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées (EX-2, EX-15, Q-2, RDG-F15, D16) … 3.18 Table des chemins (DEC-142, DEC-148)
+Index : [render-graph.md](../render-graph.md)
+
+### 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées (EX-2, EX-15, Q-2, RDG-F15, D16)
+
+`PlanImageTask` parcourt les passes dans l'ordre compilé (une boucle sur des tables plates, aucune
+allocation) :
+
+1. **L'empreinte** de chaque passe : `PassRecord::stamp(&ImageFacts)`, un `u64` que la passe calcule
+   de ce dont son enregistrement dépend hors du graphe (par exemple le compteur de changement d'un
+   magasin de l'ECS, le numéro d'un réglage). **Une passe sans empreinte déclarée rend
+   `Stamp::ALWAYS`** : elle s'enregistre à chaque image (le défaut sûr) et le statut la compte
+   (`passes_without_stamp`), pour que l'auteur l'en dote (§13.4 question 3).
+2. **La version** de chaque ressource : pour une importation, la version que son possesseur publie
+   (un `u64` lu ; une importation sans version vaut « change à chaque image ») ; pour une ressource du
+   graphe, le mélange (un hachage de 64 bits) de l'empreinte de sa passe productrice et des versions
+   des ressources que cette passe lit. L'ordre compilé garantit que chaque version est calculée avant
+   d'être lue. Coût : une passe sur P passes et A usages, quelques nanosecondes par usage.
+3. **La décision**, passe par passe :
+   - **sauter** (premier passage, dans l'ordre) : une passe `keeps_output` dont l'empreinte et les
+     versions lues n'ont pas changé depuis sa dernière exécution, et dont la sortie gardée est
+     toujours valide ; ou une passe `optional` que son auteur éteint pour cette image (`ImageFacts`),
+     avec son groupe ;
+   - **sauter** (second passage, **en arrière**, de la dernière passe à la première) : une passe qui
+     n'écrit ni importation ni exportation et dont **tous les consommateurs sont sautés** est sautée à
+     son tour. Ainsi une vue gardée et inchangée ne soumet **aucune** de ses passes : ni la passe qui
+     écrit son image, ni la profondeur, l'éclairage ou le culling qui ne servent qu'à elle. Coût : une
+     seconde boucle sur les passes et leurs consommateurs, sans allocation (les listes de
+     consommateurs sont des tables de la forme). Essai `unchanged_view_submits_none_of_its_passes` ;
+   - **reprendre la bande gardée** : empreinte inchangée et bande gardée présente (pour une passe qui
+     nomme une importation variable ou une couche d'historique, la bande gardée **de cette case** :
+     une bande par case d'image en vol ou par rang de couche, §6) ;
+   - **enregistrer** : tout le reste ; l'unité entre au plan de `RecordPassesTask`.
+   **Une importation qui attend sa résidence** (`AwaitingResidency`, ressource d'allocation propre,
+   `gpu.md` §3.8 et §13.6) ne fait sauter aucune passe : une **texture** est lue par la texture neutre
+   de la couche, que la vue tient jusqu'au point de service qui la rend prête ; un **tampon** ne peut
+   pas avoir de vue en attente, et les seules commandes qui le nomment sont sautées par la couche et
+   comptées (`gpu.not_resident_yet`) ; le reste de la passe s'exécute. L'image est présentée ; une
+   image est redemandée au point de service où la ressource est prête (`gpu.md`, `request_all`).
+   Compté par `render_graph.status` (`not_resident_yet`). Essai
+   `a_texture_awaiting_residency_reads_the_neutral_texture_and_keeps_the_image`.
+4. **Rien n'est dû** : si aucune passe n'est à soumettre (tout est sauté), la liste de l'image ne
+   porte que la bande de tête des blocs de l'image ; la composition, elle, est jouée par le fil de
+   présentation sur le chemin `compose` de `gpu.md` §3.20 (§3.17), qui relit les sorties gardées.
+   Et quand rien du tout ne change, **aucune image n'est demandée** : c'est la règle de `frame.md`
+   (redessin à la demande), que le graphe ne contredit jamais (il ne demande une image que quand une
+   contribution change).
+
+**La bande gardée** est celle de `gpu.md` §3.10 (`CommandTape::keep`, rendue par `TakeBackTapesTask`
+à son rang de l'`ImageTapesSlot`, reprise par `take_kept`). Une bande qui nomme l'anneau d'envoi ne se
+garde pas (`gpu.kept_tape_names_upload_ring`) : c'est pourquoi les blocs de l'image passent par une
+racine d'image (§3.16, demande G1). Sous Metal, la forme native d'une bande gardée est un tampon de
+commandes indirectes réexécuté, sous Vulkan et Direct3D 12 un tampon de commandes resoumis (`gpu.md`).
+
+**Une passe longue** (`splittable(items)`) est coupée en unités de `items` contiguës, pour que
+l'enregistrement se partage entre workers et que l'encodage reçoive des bandes de taille comparable :
+le nombre d'unités d'une passe suit la cible d'un bloc (le nombre de mots de l'image divisé par les
+participants, la règle de `gpu.md` §3.10), mesurée au dernier enregistrement de la passe ; aucun
+nombre n'est écrit par l'auteur ; sur une carte à tuiles, le nombre d'unités d'une passe de rendu est
+borné par ce que B-GPU-4 montre sans perte (§3.11). Une unité inchangée garde sa bande comme une
+passe.
+
+**Ce que coûte une image immobile mais demandée** (un panneau de l'éditeur a changé, la vue non) :
+`PlanImageTask` (P empreintes, A versions, le passage en arrière), aucun enregistrement, le
+rassemblement des bandes gardées, l'encodage de la seule bande de tête, la soumission ; et côté carte,
+**aucune passe de la vue** : elle est sautée avec tout ce qui ne sert qu'à elle, son image gardée est
+relue par la composition du chemin `compose`.
+
+### 3.14 Validation (EX-6, EX-10, EX-11, RDG-F7, RDG-F8, RDG-F13, RDG-F18)
+
+**À la compilation, toujours** (elle ne coûte rien à l'image) : cycle ; lecture avant production
+(refus) ; sortie jamais lue (dite, passe retirée) ; importation dont l'usage d'entrée contredit la
+première passe (refus, `render_graph.import_mismatch`) ; exportation jamais écrite (refus) ; jeton
+d'une autre passe (refus) ; passe facultative sans repli (refus) ; ressource trop grande pour le budget
+lu (refus, `render_graph.memory_over_budget`) ; première utilisation d'une ressource aliasée qui lit
+son contenu (refus, `render_graph.aliased_read_uninitialized`, §3.10) ; forme qui ne commence pas et
+ne finit pas sur la file principale (refus, §3.10) ; premier occupant d'une plage sans coupure
+`Alias` (refus : une faute du compilateur lui-même, vue en essai) ; et, en essai, **le rejeu de la forme compilée contre
+le modèle le plus strict** (Direct3D 12 et Vulkan) même sur Metal, pour qu'un graphe juste sur Metal
+ne soit jamais faux ailleurs (le piège relevé par `etude-gpu-shaders.md` §2.2).
+
+**À la soumission** : le contrôle des accès déclarés de `gpu.md` §3.9, en production, après
+l'enregistrement parallèle (`verifier_runs_with_parallel_recording`). **À l'enregistrement** : les
+types (§3.6). Il n'existe **aucune passe sans paramètres** (RDG-F8) ni accès externe (RDG-F18) : il
+n'y a donc pas de faille à combler.
+
+**Les portes de débogage** sont des réglages, pris à la recompilation qu'ils lancent aussitôt
+(EX-10), et **aucune n'ajoute un second chemin d'exécution** (contre le mode immédiat, §12 de la
+spec) : `render_graph.debug.serial` (une passe par bande, une coupure « tout avant tout » à chaque
+frontière, ni alias, ni fusion, ni asynchrone : c'est la même exécution, compilée sans optimisation, et
+les marqueurs de passe de `gpu.md` §3.21 localisent une panne de la carte) ; `render_graph.debug.no_alias`
+(un filtre de noms) ; `render_graph.debug.extend` (vies étendues à toute l'image, filtre) ;
+`render_graph.debug.fill` (les transitoires remplis d'une valeur reconnaissable à leur première passe).
+Une panne de la carte se retrouve par le rapport de plantage de `gpu.md` (dernière passe par file).
+
+### 3.15 Mesures, événements, statistiques (EX-8, Q-9)
+
+- **Par passe** : une portée de temps de la carte et un marqueur (`gpu.md` §3.21, `begin_timing`,
+  `PassMarkers`), posés par l'enregistreur autour de chaque unité, dans la bande (donc gardés avec
+  elle) ; lus au point de service par le module, dans un anneau réservé qui couvre
+  `render_graph.stats.history_ms` ; le nombre de places de l'anneau est cette durée divisée par la
+  période de la plus rapide des sorties (la cadence de l'écran, lue), relu quand elle change ; c'est
+  l'horodatage par effet que demande T-EFX-24.
+- **Par image** : les compteurs (passes enregistrées, gardées, sautées par raison, unités, mots
+  enregistrés, temps processeur des trois nœuds du graphe) écrits dans une table réservée par
+  `PlanImageTask` et `GatherTapesTask`, sans allocation, lus par commande.
+- **Par compilation** : la durée, les passes, les ressources, le pic et sa borne basse, les chaînes,
+  les coupures par sorte, les éliminations, les déclarations non employées.
+- **Événements** (`render_graph.compiled`, `render_graph.compile_failed`, `render_graph.pass_skipped`,
+  `render_graph.variant_reused`, `render_graph.declared_unused`, `render_graph.import_lost`) : émis seulement quand un abonné
+  existe (un atomique lu) ; `pass_skipped` est regroupé par point de service (un événement qui compte,
+  jamais un par image).
+- **Zones du profileur** (`t3dd_profiling`) : une zone par nœud du graphe de l'image, et les zones de
+  la carte par passe (P2 branche les zones GPU de Tracy, brief de P2).
+
+### 3.16 Les blocs de l'image : la caméra par son adresse (`presentation.md` §13.6)
+
+Un contributeur déclare, à sa contribution, des **blocs de l'image** (`image_block(name, bytes)`) :
+de petites données que la carte lit et qui changent à chaque image (la caméra d'une vue, l'heure).
+La compilation leur donne un décalage dans **une seule tranche** de l'anneau d'envoi, prise par
+`PlanImageTask` en tête de chaque image dans la bande de tête de l'image (`PassRecorder::upload`, une
+prise, `gpu.md` §3.8) ; chaque
+bloc a donc, à chaque image, **une adresse dans l'anneau** (`ImageBlockAddress` : région, décalage).
+`PlanImageTask` écrit les blocs dont l'auteur a donné la valeur pour cette image (la caméra publiée).
+
+- **Les passes nomment le bloc par son adresse**, résolue à l'enregistrement par
+  `PassContext::image_block(id)` et poussée au shader ; **aucune passe ne copie la caméra** dans ses
+  propres données.
+- **Le nœud du verrou** de `present` (rang 7 du §3.5) reçoit, par `ImageBlocks::address(id)`, l'adresse
+  du bloc de la caméra de l'image en cours, et le réécrit par `rewrite_before_submit` après l'encodage
+  et avant la soumission (`gpu.md` §3.20, P166) : toutes les passes qui le lisent voient la caméra
+  verrouillée, sans rien réenregistrer.
+- **Une bande qui pousse cette adresse nomme l'anneau** et ne se garde pas (`gpu.md` §3.10). C'est
+  pourquoi ce design demande à `gpu.md` une **racine d'image** (demande G1, §13.6) : une adresse que la
+  frontière pose elle-même au début de chaque liste ou encodeur (comme elle pose déjà les liaisons de
+  la table, P138), et que le shader lit au lieu d'un octet poussé ; la bande ne porte alors que le
+  décalage du bloc **dans** la tranche, identique d'une image à l'autre, et se garde. Une caméra qui
+  bouge sur une scène immobile ne réenregistre plus rien : seul le bloc s'écrit. D'ici G1, les passes
+  qui lisent un bloc de l'image s'enregistrent à chaque image (correct, compté, mesuré par
+  `bench/graphe-rendu` scénario « caméra seule »).
+
+### 3.17 La sortie de `present` et la vue 3D de l'éditeur
+
+**La sortie de `present`.** `present` reste le possesseur de l'étage et de son bail (`frame.md`
+amendement 39). Au lot `graphe-sortie` (§14), au lieu de construire lui-même sa chaîne (`build_graph`,
+`image_nodes` de `crates/t3dd_present/src/stage.rs`), il :
+
+1. ouvre une sortie du graphe (`RenderGraphs::open_output(OutputDesc)`) avec sa porte de l'image et
+   sa case des bandes, l'appareil, l'étendue, la marge de reprojection, le nombre d'images en vol ;
+2. y contribue sa part : l'importation variable de ses images de sortie, et sa passe de copie de la
+   mire (l'exemple `p2-fenetre`) ; **la composition n'est pas une passe du graphe** : elle reste sur le
+   chemin `compose` de `gpu.md` §3.20, jouée par le fil de présentation au moment de présenter, avec
+   la rotation tardive de la reprojection (`presentation.md` §3.11 point 4, `editeur.md` §3.10 point 3),
+   et lit les exportations du graphe ;
+3. donne ses crochets (`OutputHooks` : sa tête, son nœud du verrou, son nœud de l'avis) ;
+4. reçoit la forme liée à son point de service et la dépose (`add_stage`), ou la remplace
+   (`replace_graph`, demande F1).
+
+La reprise d'une faute de la liste des bandes reste celle de `gpu.md` amendement 48 et de
+`presentation.md` amendement 23 ligne 5 : le premier nœud de l'image qui touche la case est ici
+`GatherTapesTask`, qui la prend par `take_for_new_image`.
+
+**La vue 3D de l'éditeur** (`editeur.md` §3.10, pas 10). Le renderer contribue, à la sortie de la
+fenêtre de l'éditeur, les passes d'une vue dont la cible est une texture du graphe **exportée** à la
+taille du trou (`Extent::Explicit`, sous la capacité de la sortie : un trou qui change de taille ne
+recompile rien, §3.9) et marquée `keeps_output`. **Le graphe exporte la vue, rien de plus** : son
+exportation dit l'usage dans lequel elle sort (lue par les fragments) ; la composition du chemin
+`compose` de `present`, sur le fil de présentation, la pose dans le trou, **sur la carte, sans copie**
+(DEC-039, T-GPU-4), avec les rectangles de l'interface (`editeur.md` §3.10 points 2 et 3) ; l'ordre
+entre l'écriture de la vue et sa lecture par la composition est celui de la file principale (la
+composition est soumise après l'image), et le contrôle des accès de `gpu.md` le vérifie. Quand seule
+l'interface change, les passes de la vue sont **sautées**, avec tout ce qui ne sert qu'à elle
+(§3.13) : aucun travail de la carte pour la vue. Le contributeur de la vue et sa forme sont à `renderer.md` ; ce design donne tout ce qu'elle
+demande dès `graphe-L1`.
+
+### 3.18 Table des chemins (DEC-142, DEC-148)
+
+| Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres (WebGPU, chemin 2 de l'export) | Chemin de repli | État |
+|-------------------|-------------------------|---------------------------|------------------------------|-------------|--------|-----------------|------|
+| partage de mémoire des transitoires (tas de placement) | ressources placées, barrière d'alias ; palier 1 : trois classes de tas | liaison de mémoire à un décalage, barrière à disposition indéfinie | tas de placement, ressources non suivies, barrière de file (Metal 4) ou fence (Metal 3) | réalisation de console (`gpu.md` §3.23) | aucun tas : réemploi d'objets entiers de même description | une ressource placée par transitoire, sans recouvrement (`render_graph.alias.mode = off`) | Metal : mesuré ici (B-GPU-5) ; autres : conçus sans être mesurés |
+| fusion à phases, cibles sans mémoire, dans le budget de tuile, sous la table mesurée | passes de rendu séparées (pas de relecture locale), contenu rejeté ; GPU à tuiles sous Windows ARM lu par l'architecture | `VK_EXT_shader_tile_image` (tuile garantie) si offert, sinon lecture locale du rendu dynamique (Vulkan 1.4 ; profondeur et multiéchantillon selon deux propriétés lues), mémoire allouée paresseusement | mélange programmable, blocs d'image, cibles sans mémoire | réalisation de console | aucune : passes séparées | passes séparées, cibles en mémoire | Metal : mesuré ici (B-GPU-4) ; Vulkan à tuiles : conçu sans être mesuré ; D3D12 : sans gain attendu, passes séparées |
+| phase de calcul dans la tuile (`tile_dispatch`) | passe de calcul après la chaîne | passe de calcul après la chaîne | shader de tuile dans la passe de rendu (demande G4) | réalisation de console | passe de calcul séparée | passe de calcul séparée | Metal : à mesurer ici ; autres : repli, conçu |
+| coupures au plus juste ou larges (`cuts.mode`, table mesurée) | barrières renforcées, étages lus ou globales | `synchronization2`, étages lus ou barrière globale | barrière de file aux étages lus ou à tous | réalisation de console | ordre implicite de l'API | `precise` sans mesure | Metal : à mesurer ici ; autres : conçus sans être mesurés |
+| passes de calcul et de copie voisines dans un encodeur | listes inchangées | inchangé | un encodeur de calcul de Metal 4 pour le groupe, barrières internes (demande G5) | réalisation de console | sans objet | un encodeur par passe | Metal 4 : à mesurer ici (`bench/gpu-enregistrement`) |
+| réservoir de transitoires par appareil ou par image en vol (`arena.scope`) | les deux | les deux | les deux | réalisation de console | sans objet (pas de tas) | `device` | à mesurer ici (`bench/graphe-rendu`) ; autres : conçus |
+| calcul asynchrone | file de calcul distincte, fences | famille de calcul distincte, sémaphores à compteur | seconde file, repliée par défaut (B-GPU-3) | réalisation de console | une seule file : repliée | file principale | Metal : à mesurer (B-GPU-3) ; autres : conçus sans être mesurés |
+| coupures de disposition | barrières de texture renforcées | barrières d'image `synchronization2` | aucune (non produites) | réalisation de console | aucune | — | conçu ; Metal : mesuré ici (aucune coupure produite) |
+| bande gardée réexécutée | liste fermée réexécutée | tampon de commandes resoumis | tampon de commandes indirectes | réalisation de console | réencodée à chaque image | réencodage à chaque image | Metal : mesuré ici (`bench/scene-immobile-gpu`) ; autres : conçus |
+| racine d'image (demande G1) | constante de racine | adresse poussée par la frontière | adresse posée dans la table d'arguments de l'encodeur | réalisation de console | tampon uniforme par image | adresse poussée dans la bande, bande non gardée | à écrire dans `gpu.md` (G1) ; conçu sans être mesuré |
+| horodatage par passe | requêtes d'horodatage | requêtes d'horodatage | compteurs d'échantillons aux bornes d'encodeur (`gpu.md` §3.21) | réalisation de console | requêtes d'horodatage si offertes | temps de l'image seul | Metal : mesuré ici ; autres : conçus |
+
+Une fonction que l'appareil ne porte pas est **bloquée et dite** (`render_graph.status`, la capacité
+et la raison, lues de `gpu.md` `PathState`), jamais absente.
+
