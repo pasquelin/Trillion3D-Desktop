@@ -90,11 +90,18 @@ fn gap_by(rule: &NoiseRule, first: (f64, f64), second: (f64, f64), clock_gap: Op
 }
 
 /// A count (a length, a rank) as a `u32`, `u32::MAX` past what a `u32` holds: no conversion
-/// that truncates in silence; the one writing of it.
+/// that truncates in silence; the one writing of it. A constant function, which `TryFrom` is not
+/// yet (its constant form is unstable in the standard library), so that a constant takes it too.
 #[must_use]
 #[inline]
-pub fn saturated_u32(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
+pub const fn saturated_u32(count: usize) -> u32 {
+    // Widening cast: exact; compared in the wider width first.
+    if count > u32::MAX as usize {
+        u32::MAX
+    } else {
+        // Checked above: the cast is exact.
+        count as u32
+    }
 }
 
 /// A wide value as a `u32`, `u32::MAX` past what a `u32` holds: the same rule as

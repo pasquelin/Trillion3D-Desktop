@@ -1,5 +1,6 @@
 //! The arithmetic of whole numbers the crates share, written once: the greatest common divisor,
-//! by Euclid's algorithm, for each width a crate counts in.
+//! by Euclid's algorithm, for each width a crate counts in; and the exact narrowing of a whole
+//! number to a narrower width, for each pair of widths a crate narrows in.
 
 /// Writes the greatest common divisor for one width: the one writing of Euclid's algorithm.
 macro_rules! greatest_common_divisor {
@@ -34,10 +35,67 @@ greatest_common_divisor!(
     u128
 );
 
+/// Writes the exact narrowing of a whole number for one pair of widths: the one writing of
+/// "check that it fits, then convert", for a value that always fits by construction (a constant
+/// of the engine in the width of a bound, the rank of a table). A constant, it is checked when
+/// the crate compiles; a value that does not fit stops the compilation there. A constant
+/// function, which `TryFrom` is not yet (its constant form is unstable in the standard library):
+/// `<narrow>::try_from` stays the conversion of a value read at run time that may not fit.
+macro_rules! exact_narrowing {
+    ($(#[$doc:meta])* $name:ident, $from:ty => $to:ty) => {
+        $(#[$doc])*
+        ///
+        /// # Panics
+        ///
+        /// When `value` does not fit; in a constant, the compilation stops there. Never cut in
+        /// silence.
+        #[must_use]
+        #[inline]
+        pub const fn $name(value: $from) -> $to {
+            // Widening cast: exact.
+            assert!(
+                value <= <$to>::MAX as $from,
+                "a value narrowed exactly fits the narrower width"
+            );
+            // Checked above: the cast is exact.
+            value as $to
+        }
+    };
+}
+
+exact_narrowing!(
+    /// A value of 64 bits in 32 bits, exactly: a unit of the foundation (a kibibyte, the
+    /// thousandths of a whole, the microseconds of a second) in the width of a bound.
+    exact_u32_of_u64,
+    u64 => u32
+);
+exact_narrowing!(
+    /// A count of the machine (a length, a size in bytes) in 32 bits, exactly.
+    exact_u32_of_usize,
+    usize => u32
+);
+exact_narrowing!(
+    /// A value of 64 bits as a count of the machine, exactly: a size the stack holds.
+    exact_usize_of_u64,
+    u64 => usize
+);
+exact_narrowing!(
+    /// A count of bits in a byte, exactly.
+    exact_u8_of_u32,
+    u32 => u8
+);
+exact_narrowing!(
+    /// A count of the machine (the lanes of a vector, the bits of a type) in a byte, exactly.
+    exact_u8_of_usize,
+    usize => u8
+);
+
 #[cfg(test)]
 mod tests {
     use super::{
-        greatest_common_divisor_u32, greatest_common_divisor_u64, greatest_common_divisor_u128,
+        exact_u8_of_u32, exact_u8_of_usize, exact_u32_of_u64, exact_u32_of_usize,
+        exact_usize_of_u64, greatest_common_divisor_u32, greatest_common_divisor_u64,
+        greatest_common_divisor_u128,
     };
 
     #[test]
@@ -53,5 +111,22 @@ mod tests {
         assert_eq!(greatest_common_divisor_u64(0, 7), 7);
         assert_eq!(greatest_common_divisor_u64(7, 0), 7);
         assert_eq!(greatest_common_divisor_u64(0, 0), 0);
+    }
+
+    #[test]
+    fn a_value_that_fits_is_narrowed_exactly() {
+        const AT_COMPILE_TIME: u32 = exact_u32_of_u64(u32::MAX as u64);
+        assert_eq!(AT_COMPILE_TIME, u32::MAX);
+        assert_eq!(exact_u32_of_usize(4_096), 4_096);
+        assert_eq!(exact_usize_of_u64(1_024), 1_024);
+        assert_eq!(exact_u8_of_u32(u64::BITS), 64);
+        assert_eq!(exact_u8_of_usize(255), u8::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "a value narrowed exactly fits the narrower width")]
+    fn a_value_past_the_narrower_width_is_refused() {
+        let past = std::hint::black_box(u64::from(u32::MAX) + 1);
+        let _ = exact_u32_of_u64(past);
     }
 }
