@@ -24,9 +24,10 @@
 
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering, fence};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use mio::{Poll, Token, Waker};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::{OutboundWaker, Registry};
 
 use crate::error::LinkError;
@@ -108,11 +109,7 @@ impl LinkDoorbell {
     /// `module.earlier_thread_alive`: the loop is still lent to a life before.
     pub(crate) fn lend(&self) -> Result<(LentLoop, Arc<Waker>), LinkError> {
         let poll = {
-            let mut home = self
-                .home
-                .poll
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut home = self.home.poll.locked();
             let poll = home.take().ok_or(LinkError::LoopLent)?;
             self.home.lent.store(true, Ordering::Release);
             poll
@@ -135,10 +132,7 @@ impl LinkDoorbell {
     /// comes home: a life that gives it back waits until the guard drops.
     #[cfg(test)]
     pub(crate) fn hold_home(&self) -> std::sync::MutexGuard<'_, Option<Poll>> {
-        self.home
-            .poll
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.home.poll.locked()
     }
 }
 
@@ -219,11 +213,7 @@ impl DerefMut for LentLoop {
 impl Drop for LentLoop {
     fn drop(&mut self) {
         if let Some(poll) = self.poll.take() {
-            let mut home = self
-                .home
-                .poll
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut home = self.home.poll.locked();
             // Cleared under the lock: a life that borrows the loop next sets it after.
             self.home.lent.store(false, Ordering::Release);
             *home = Some(poll);

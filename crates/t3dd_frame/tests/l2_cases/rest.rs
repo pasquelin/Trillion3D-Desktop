@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
 use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
@@ -32,8 +33,8 @@ use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, Sche
 
 use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{
-    MS, Rig, config, graph_of, idle_service, image, images_made, locked, lot, main_graph, spec,
-    wakes, within, within_alone, world,
+    MS, Rig, config, graph_of, idle_service, image, images_made, lot, main_graph, spec, wakes,
+    within, within_alone, world,
 };
 use asleep::put_to_sleep;
 
@@ -78,15 +79,15 @@ impl Told {
     }
 
     fn rests(&self) -> Vec<bool> {
-        locked(&self.rests).clone()
+        self.rests.locked().clone()
     }
 
     fn images(&self) -> Vec<Drawn> {
-        locked(&self.images).clone()
+        self.images.locked().clone()
     }
 
     fn count(&self) -> usize {
-        locked(&self.images).len()
+        self.images.locked().len()
     }
 }
 
@@ -103,7 +104,7 @@ fn drawing_graph(scheduler: &Scheduler, told: &Arc<Told>) -> BoundGraph {
             .filter_map(|slot| slot.last_change())
             .map(|step| step.clock.tick.0)
             .max();
-        locked(&told.images).push(Drawn {
+        told.images.locked().push(Drawn {
             at: image.request.at.0,
             redraw: image.request.redraw,
             changed,
@@ -197,7 +198,7 @@ impl OutputStage for RestStage {
             self.dated
                 .map_or(display_at.0, |held| held.min(display_at.0)),
         );
-        locked(&self.told.dated).push(display_at.0);
+        self.told.dated.locked().push(display_at.0);
         true
     }
 
@@ -214,7 +215,7 @@ impl OutputStage for RestStage {
         if resting {
             self.set_due(false);
         }
-        locked(&self.told.rests).push(resting);
+        self.told.rests.locked().push(resting);
     }
 }
 
@@ -1116,7 +1117,7 @@ fn resting_next_due_stage_serves_a_dated_request_at_its_time() {
         let report = rig.cycle(at(start, 120, 1));
         // Its next due instant counts again: the first that serves the time, not before.
         assert_eq!(report.deadline, Some(due(start, 120, 25)));
-        assert_eq!(locked(&told.dated).clone(), [time.0]);
+        assert_eq!(told.dated.locked().clone(), [time.0]);
         play(&mut rig, start, 120, 2..30);
         let images = told.images();
         assert_eq!(images.len(), 1);
@@ -1151,10 +1152,10 @@ fn dated_request_wakes_a_resting_conductor() {
                 std::thread::sleep(core::time::Duration::from_millis(20));
                 requests.request_at(stage, time);
             }
-            !locked(&watched.dated).is_empty()
+            !watched.dated.locked().is_empty()
         });
         assert_eq!(
-            locked(&told.dated).clone(),
+            told.dated.locked().clone(),
             [time.0],
             "the time given to the stage"
         );

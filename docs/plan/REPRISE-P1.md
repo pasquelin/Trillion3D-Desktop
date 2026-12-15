@@ -57,7 +57,7 @@ DEC-106). Ces règles l'emportent sur cette page. Les plus importantes, à ne ja
 P0 est accepté par le mainteneur (DEC-091), fusionné dans `develop` et dans `main`
 (`main` = `origin/main` = `c544f6e`). Il ne reste que deux gestes **du mainteneur**, pas
 de toi : remplir le bloc « Validation » de `docs/rapports/RAPPORT-P0.md`, et (quand il le
-veut) vérifier l'affichage de Tracy (`docs/manual/profiling.md`). Les 27 « choix faits en
+veut) vérifier l'affichage de Tracy (`docs/help/en/tools/profiling.md`). Les 27 « choix faits en
 son absence » de P0 lui ont été reposés un par un : 25 gardés, 2 changés (voir §3.3).
 
 ### P1 — étape 4 du « Déroulé » atteinte : STOP-design
@@ -168,7 +168,7 @@ fois) refusé par l'auteur, mesure à l'appui (~1 s par lancement) : accepté.
      « Quatre différences restent » → « Cinq », en ajoutant « `bench`, que seule la machine
      de référence lance » ; une ligne datée dans la table des décisions du §13 (vers
      l.1134) : étape `bench` ajoutée par le lot `P1-prep-maths`, en avance sur le lot LT.
-   - `docs/manual/workspace-tools.md` (en anglais) : l.459 « Two steps are left out of a
+   - `docs/help/en/tools/workspace-tools.md` (en anglais) : l.459 « Two steps are left out of a
      plain run: » → « Three steps… » ; une ligne au tableau :
      `| bench | the projects under bench/, outside the workspace: format, lints, tests, and licences with the root deny.toml, the maths library of Trillion3D left out | they are not in the workspace, and the loops of prep-maths need a link to that library that only the bench command makes: a project without it is reported NOT VERIFIED and does not fail the step |` ;
      dans « Choose steps » ajouter `tools/check.sh bench` ; dans « In the CI » : « `bench`

@@ -285,7 +285,7 @@ Ce qui **n'est pas** pour P1 : boutons, panneaux, présence, session en direct, 
 | Présence, session en direct, fin de session en commit | **P8** | `editeur-complet.md` | réutiliser le flux de commandes et le serveur qui fait foi (DEC-136) |
 | Hôte `t3dd serve` sans fenêtre, aperçus de CI | **P8** (sessions), **P9b** (serveur sans fenêtre) | brief P9b | authentification à concevoir |
 | Aperçus d'images de scène dans les demandes de fusion | **P8**, après le rendu | `editeur-complet.md` | dépend du rendu sans fenêtre |
-| Documentation d'usage de l'équipe, en anglais | tous | `docs/manual/` | page « Working in a team » dès P3b |
+| Documentation d'usage de l'équipe, en anglais | tous | `docs/help/` | page « Working in a team » dès P3b |
 
 ---
 

@@ -12,6 +12,7 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::record::{Script, ScriptLine, ScriptRun};
 use crate::test_support::KeptAnswers;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 // --- The commands of these tests -------------------------------------------------------------
@@ -762,9 +763,7 @@ fn start_during_the_pass(
     ctx: &mut ControlCtx<'_>,
 ) -> HandlerResult {
     let registry = ctx.site().registry();
-    let mut lent = DURING_THE_PASS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut lent = DURING_THE_PASS.locked();
     let source = lent.as_mut().ok_or_else(crate::gate::internal)?;
     let started = registry.call(source, CallRequest::json("gi.check", &value(8)));
     let queued = registry.call(source, CallRequest::json("gi.set", &value(9)));
@@ -799,17 +798,11 @@ static GI_DURING_SET: CommandSet = CommandSet {
 fn a_job_started_during_an_open_pass_stays_before_a_later_global_call_of_its_source() -> Outcome {
     let mut session = Session::of(&settings(), &[&GI_DURING_SET])?;
     session.queue(&mut CallSource::interface(9), "gi.simulate", "{}")?;
-    *DURING_THE_PASS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(interface());
+    *DURING_THE_PASS.locked() = Some(interface());
     // The pass that runs `gi.simulate` is open when the job starts and the global call is queued.
     session.step();
     session.step();
-    let mut source = DURING_THE_PASS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-        .ok_or("the source lent")?;
+    let mut source = DURING_THE_PASS.locked().take().ok_or("the source lent")?;
     let script = session.export(&mut source)?;
     assert_eq!(calls_of(&script), [call("gi.check", 8), call("gi.set", 9)]);
     Ok(())
@@ -1652,12 +1645,7 @@ impl crate::jobs::BackgroundRunner for EndsAtOnce {
         while let crate::jobs::JobPoll::Continue(next) = registry.step_job(job) {
             job = next;
         }
-        if let Some(main) = self
-            .main
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-        {
+        if let Some(main) = self.main.locked().as_mut() {
             main.step(&registry);
         }
         Ok(())
@@ -1697,12 +1685,7 @@ fn a_job_ended_before_its_gate_came_back_is_exported_after_its_start() -> Outcom
     )?;
     // Its end applied before the gate came back: still after its start, a line of end of it.
     assert_eq!(lines_of(&script), ["gi.generate", "end of 2"]);
-    let world = runner
-        .main
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|main| main.world.value);
+    let world = runner.main.locked().as_ref().map(|main| main.world.value);
     assert_eq!(world, Some(4));
     Ok(())
 }

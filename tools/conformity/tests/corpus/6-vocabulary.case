@@ -169,7 +169,7 @@ x
 x
 
 ### case a-root-in-the-user-documentation | tool: 6
-=== docs/manual/a.md
+=== docs/help/en/a.md
 like {Root:6}s
 
 ### case a-root-in-the-development-documentation | tool: -

@@ -248,7 +248,7 @@ Le design : écrit en quatre passes, relu par l'agent conducteur à chacune ; la
 
 **Ce que le mainteneur doit faire lui-même.**
 
-- Constater l'affichage dans Tracy : ouvrir `tracy-profiler`, lancer `cargo run -p p0-profilage --profile profiling --features instrumentation -- --wait-for-profiler-ms 20000`, connecter le profileur, vérifier que les zones et le marqueur de frame s'affichent. Marche à suivre : `docs/manual/profiling.md`. Un agent a prouvé la connexion par des captures sans fenêtre ; il ne juge pas l'affichage.
+- Constater l'affichage dans Tracy : ouvrir `tracy-profiler`, lancer `cargo run -p p0-profilage --profile profiling --features instrumentation -- --wait-for-profiler-ms 20000`, connecter le profileur, vérifier que les zones et le marqueur de frame s'affichent. Marche à suivre : `docs/help/en/tools/profiling.md`. Un agent a prouvé la connexion par des captures sans fenêtre ; il ne juge pas l'affichage.
 - Relire la table « Choix faits en l'absence du mainteneur » de `docs/plan/ETAT.md` (27 lignes, DEC-090).
 
 **Décisions qui l'attendent.** Les neuf questions du design (`docs/design/workspace.md`, §13) et ce que `ETAT.md` (« En attente du mainteneur ») y ajoute.

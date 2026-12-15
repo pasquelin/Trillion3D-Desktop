@@ -17,10 +17,11 @@
 use core::cell::RefCell;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
-use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::task::Waker;
 
 use t3dd_alloc::CacheAligned;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EncodeArg, EncodedArgs, MonotonicClock, Nanos, RawHandle, TickIndex};
 use t3dd_collections::{BoundedQueue, SpscConsumer, SpscRing};
 
@@ -694,7 +695,7 @@ impl ThreadWriter {
             return None;
         };
         entry.thread.store(thread, Ordering::Relaxed);
-        *entry.handoff.lock().unwrap_or_else(PoisonError::into_inner) = Some(consumer);
+        *entry.handoff.locked() = Some(consumer);
         entry.state.store(ENTRY_LIVE, Ordering::Release);
         let mut writer = Self {
             ring,

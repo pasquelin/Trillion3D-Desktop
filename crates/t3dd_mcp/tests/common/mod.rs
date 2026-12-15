@@ -2,9 +2,10 @@
 //! modules of the tests of the surfaces (`t3dd_command::test_support::surface_modules`), and a
 //! client of each server.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::{AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Registry};
 use t3dd_mcp::{HostCall, McpHost, McpServer, McpSettings, TraceContext};
 #[cfg(feature = "rmcp")]
@@ -55,7 +56,7 @@ impl RegistryHost {
     }
 
     pub fn held(&self) -> std::sync::MutexGuard<'_, Held> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.locked()
     }
 }
 

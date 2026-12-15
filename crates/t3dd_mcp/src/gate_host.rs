@@ -45,11 +45,12 @@
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use t3dd_base::TrackId;
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, Envelope, InvocationId, KeyTaking, NearestWait,
     OutboundWaker, Registry,
@@ -296,7 +297,7 @@ impl Answers {
         if envelope.request_key.is_none() {
             return KeyRead::Nothing;
         }
-        let Some(source) = first_look(source) else {
+        let Some(source) = source.try_locked() else {
             return KeyRead::Unread;
         };
         match source.key_taking(envelope) {
@@ -350,7 +351,7 @@ impl Answers {
 
     /// The table; a poisoned lock is taken as it is (every place stays whole).
     fn table(&self) -> MutexGuard<'_, Table> {
-        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+        self.table.locked()
     }
 
     /// Wakes the router: lock-free, allocates nothing. Raised by an exchange, as the router
@@ -372,10 +373,7 @@ impl Answers {
             None => {
                 table.waiting_for_place += 1;
                 let asked = loop {
-                    table = self
-                        .room
-                        .wait(table)
-                        .unwrap_or_else(PoisonError::into_inner);
+                    table = self.room.wait_locked(table);
                     if let Some(asked) = take_place(&mut table) {
                         break asked;
                     }
@@ -493,9 +491,7 @@ impl Answers {
         }
         while matches!(table.slots[rank], Slot::Waiting { .. }) {
             let Some(until) = until else {
-                table = self.called[rank]
-                    .wait(table)
-                    .unwrap_or_else(PoisonError::into_inner);
+                table = self.called[rank].wait_locked(table);
                 continue;
             };
             let left = until.saturating_duration_since(Instant::now());
@@ -504,10 +500,7 @@ impl Answers {
                 self.free(&mut table, rank);
                 return Awaited::RanOut;
             }
-            table = match self.called[rank].wait_timeout(table, left) {
-                Ok((table, _)) => table,
-                Err(poisoned) => poisoned.into_inner().0,
-            };
+            table = self.called[rank].wait_timeout_locked(table, left).0;
         }
         if matches!(table.slots[rank], Slot::Left { .. }) {
             return Awaited::Left;
@@ -599,7 +592,7 @@ impl Answers {
         if outbound.kept.is_none() {
             return self.route(&mut self.table(), outbound.envelope);
         }
-        let Some(mut taken) = first_look(source).or_else(|| self.second_look(source)) else {
+        let Some(mut taken) = source.try_locked().or_else(|| self.second_look(source)) else {
             self.table().held = Some(outbound);
             return false;
         };
@@ -617,7 +610,7 @@ impl Answers {
     /// gave it back. Never a wait of the router. Whether they were served (`false`: the source
     /// was held, and the call that holds it owes the wake).
     fn serve_waits(&self, commands: &Registry, source: &Mutex<CallSource>) -> bool {
-        let Some(mut source) = first_look(source).or_else(|| self.second_look(source)) else {
+        let Some(mut source) = source.try_locked().or_else(|| self.second_look(source)) else {
             return false;
         };
         let answered = commands.service_waits(&mut source);
@@ -653,7 +646,7 @@ impl Answers {
     fn second_look<'s>(&self, source: &'s Mutex<CallSource>) -> Option<MutexGuard<'s, CallSource>> {
         let mut table = self.table();
         table.waits_due = true;
-        let taken = first_look(source)?;
+        let taken = source.try_locked()?;
         // Taken after all: no call holds it now, none has to wake the router for it.
         table.waits_due = false;
         Some(taken)
@@ -674,17 +667,13 @@ impl Answers {
         let life = self
             .router
             .life_wake
-            .wait_while(self.life(), |life| *life == Life::Held)
-            .unwrap_or_else(PoisonError::into_inner);
+            .wait_while_locked(self.life(), |life| *life == Life::Held);
         *life == Life::Released
     }
 
     /// Where the router's thread stands, under its lock; a poisoned lock is taken as it is.
     fn life(&self) -> MutexGuard<'_, Life> {
-        self.router
-            .life
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.router.life.locked()
     }
 
     /// Says where the router's thread stands (`life`), to the router held at its start and to
@@ -699,8 +688,7 @@ impl Answers {
         drop(
             self.router
                 .life_wake
-                .wait_while(self.life(), |life| *life != Life::Ended)
-                .unwrap_or_else(PoisonError::into_inner),
+                .wait_while_locked(self.life(), |life| *life != Life::Ended),
         );
     }
 
@@ -827,15 +815,6 @@ fn caller_of(cancelled: &AtomicBool) -> usize {
     std::ptr::from_ref(cancelled).addr()
 }
 
-/// The source, when no call holds it; a poisoned lock is taken as it is.
-fn first_look(source: &Mutex<CallSource>) -> Option<MutexGuard<'_, CallSource>> {
-    match source.try_lock() {
-        Ok(source) => Some(source),
-        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
-}
-
 /// Says the router ended when dropped, whether it returns or unwinds.
 struct RouterEnded(Arc<Answers>);
 
@@ -901,7 +880,7 @@ impl Drop for Gate {
     /// last handle is gone, and the router ended before `close` returned.
     fn drop(&mut self) {
         self.answers.close();
-        let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut source = self.source.locked();
         self.commands.end_source(&mut source);
     }
 }
@@ -1035,11 +1014,7 @@ impl GateHost {
             answers.free(&mut answers.table(), rank);
             return;
         }
-        let mut source = self
-            .gate
-            .source
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut source = self.gate.source.locked();
         source.drop_wait(invocation);
         let mut table = answers.table();
         drop(source);
@@ -1090,11 +1065,7 @@ impl GateHost {
         // a call by name with a key), and the delay a refusal advises (one atomic read).
         let wait = commands.joined_wait(asked_wait_ms(call));
         let retry_after_ms = commands.retry_after_ms(TrackId::MAIN);
-        let mut source = self
-            .gate
-            .source
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut source = self.gate.source.locked();
         answers.depositing.store(true, Ordering::SeqCst);
         let mut deposit = Deposit {
             answers,
@@ -1261,8 +1232,8 @@ mod tests {
         let answers = Answers::new(1);
         let source = source();
         // A call holds the source: the first look of the router fails.
-        let held = source.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(first_look(&source).is_none());
+        let held = source.locked();
+        assert!(source.try_locked().is_none());
         // The call gives it back first: it finds no flag and wakes no one.
         drop(held);
         answers.source_given_back(&mut answers.table());
@@ -1272,7 +1243,7 @@ mod tests {
         assert!(!answers.table().waits_due);
         // The other order: the router's second look while the call holds the source raises the
         // flag; the call, once it gave the source back, wakes the router, the flag down.
-        let held = source.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = source.locked();
         assert!(answers.second_look(&source).is_none());
         assert!(answers.table().waits_due);
         drop(held);

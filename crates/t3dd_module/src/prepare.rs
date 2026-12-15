@@ -68,9 +68,10 @@
 //! ```
 
 use core::any::Any;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::TaskScratch;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, ErrorMessage, ModuleName, MonotonicClock};
 use t3dd_collections::NameId;
 use t3dd_command::Registry;
@@ -296,12 +297,7 @@ impl<'a> PrepareContext<'a> {
     /// (`module.drop_panicked`), the preparation goes on. The next preparations read it by
     /// `kept_for_host`; none takes it. A lock taken without contention, in a preparation only.
     pub fn keep_for_host(&mut self, value: Arc<dyn Any + Send + Sync>) {
-        let former = self
-            .share
-            .kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(value);
+        let former = self.share.kept.locked().replace(value);
         let (board, _, _) = self.opener.life_on_board();
         crate::host::drop_module_value(board, self.module, former);
     }
@@ -311,11 +307,7 @@ impl<'a> PrepareContext<'a> {
     /// which a thread of the module may keep for its life (`Arc::downcast` to its type). A lock
     /// taken without contention, in a preparation only.
     pub fn kept_for_host(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        self.share
-            .kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.share.kept.locked().clone()
     }
 
     /// An emitter of `topic`, one of the topics the sets of commands of the module declare,

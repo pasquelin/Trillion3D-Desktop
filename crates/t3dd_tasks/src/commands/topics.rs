@@ -571,6 +571,8 @@ mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
+    use t3dd_base::sync::MutexThroughPoison;
+
     use super::{
         StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
         state_words,
@@ -767,19 +769,11 @@ mod tests {
                 if let Some(scheduler) = weak.upgrade() {
                     seen_at_wake.store(scheduler.stopping_worker_panic_count(), Ordering::SeqCst);
                 }
-                woken
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(why);
+                woken.locked().push(why);
             }));
             assert!(taken, "the waker of the host is taken");
         }
-        let wakes = || {
-            woken
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        };
+        let wakes = || woken.locked().clone();
         let signals = &scheduler.shared.signals;
         let mut seen = scheduler.stopping_worker_panic_count();
         assert_eq!(

@@ -138,9 +138,10 @@ impl MainThreadDoor {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex};
 
     use t3dd_base::EngineError;
+    use t3dd_base::sync::MutexThroughPoison;
 
     use super::{EngineEnd, LoopLeave, MainThreadDoor, MainThreadLoop};
 
@@ -169,10 +170,7 @@ mod tests {
         let posted: Arc<Mutex<Vec<Box<dyn MainThreadLoop>>>> = Arc::default();
         let queue = Arc::clone(&posted);
         let (door, asker) = MainThreadDoor::new(Box::new(move |run| {
-            queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(run);
+            queue.locked().push(run);
             true
         }));
         // Before any loop, asking to leave reaches nobody.
@@ -184,10 +182,7 @@ mod tests {
             second.map_err(|refused| refused.code.as_str()),
             Err("module.main_thread_given")
         );
-        assert_eq!(
-            posted.lock().unwrap_or_else(PoisonError::into_inner).len(),
-            1
-        );
+        assert_eq!(posted.locked().len(), 1);
         asker.ask();
         assert_eq!(leave.0.load(Ordering::Relaxed), 1);
         let (closed, _asker) = MainThreadDoor::new(Box::new(|_run| false));

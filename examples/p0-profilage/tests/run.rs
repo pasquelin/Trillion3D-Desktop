@@ -8,9 +8,10 @@ use std::error::Error;
 use std::io;
 use std::net::TcpListener;
 use std::process::{Command, Output};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_profiling::{
     INSTRUMENTED, TRACY_ADDRESS, TRACY_PORT_VARIABLE, TRACY_PROTOCOL_VERSION, TRACY_RELEASE,
 };
@@ -41,9 +42,7 @@ static ONE_RUN_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn one_run_at_a_time() -> MutexGuard<'static, ()> {
     // A test that failed while it held the lock has left nothing behind to protect.
-    ONE_RUN_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    ONE_RUN_AT_A_TIME.locked()
 }
 
 /// A port nothing listens on, at the address of the profiler client. Each run gets its

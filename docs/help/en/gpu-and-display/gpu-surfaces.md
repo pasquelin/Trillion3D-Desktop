@@ -113,4 +113,4 @@ gpu.surface.export {"surface": "surface:0v1", "path": "project:capture.png"}
   time; without effect elsewhere.
 
 Their defaults, bounds and when they take effect are in the reference of the settings of the
-registry: see [Settings](settings.md).
+registry: see [Settings](../settings/settings.md).

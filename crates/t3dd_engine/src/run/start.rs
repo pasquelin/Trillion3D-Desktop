@@ -557,8 +557,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
 
 #[cfg(test)]
 mod tests {
-    use std::sync::PoisonError;
-
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::TestFolder;
     use t3dd_settings::Lookup;
 
@@ -578,7 +577,7 @@ mod tests {
     /// 46 point 2).
     #[test]
     fn the_counts_of_the_launch_hold_the_passes_of_the_propagation() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let folder = TestFolder::new("t3dd-passes");
         // Written by the project, the one source the setting takes.
         let project = format!(

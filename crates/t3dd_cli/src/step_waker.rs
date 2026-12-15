@@ -15,9 +15,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_command::{JobId, Registry};
-
-use crate::commands::locked;
 
 /// Fixed (format): the name of the thread that takes the jobs of the tool again.
 const THREAD_NAME: &str = "t3dd-cli-step-waker";
@@ -65,13 +64,13 @@ impl StepWakers {
         job: JobId,
         every: Duration,
     ) -> std::io::Result<StepWaker> {
-        let mut wakes = locked(&self.wakes);
+        let mut wakes = self.wakes.locked();
         if wakes.stopped {
             return Err(std::io::Error::other(
                 "the tool stops: no job is taken again",
             ));
         }
-        let mut thread = locked(&self.thread);
+        let mut thread = self.thread.locked();
         if thread.is_none() {
             let service = Arc::clone(self);
             *thread = Some(
@@ -102,7 +101,7 @@ impl StepWakers {
     /// until the next due, a new job, or the stop.
     fn serve(&self) {
         let mut due = Vec::new();
-        let mut wakes = locked(&self.wakes);
+        let mut wakes = self.wakes.locked();
         loop {
             if wakes.stopped {
                 return;
@@ -117,15 +116,9 @@ impl StepWakers {
                 wakes = match next {
                     Some(next) => {
                         let wait = next.saturating_duration_since(now);
-                        self.told
-                            .wait_timeout(wakes, wait)
-                            .map(|(wakes, _)| wakes)
-                            .unwrap_or_else(|fallen| fallen.into_inner().0)
+                        self.told.wait_timeout_locked(wakes, wait).0
                     }
-                    None => self
-                        .told
-                        .wait(wakes)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    None => self.told.wait_locked(wakes),
                 };
                 continue;
             }
@@ -136,16 +129,16 @@ impl StepWakers {
                     let _taken = registry.resume_job(job);
                 }
             }
-            wakes = locked(&self.wakes);
+            wakes = self.wakes.locked();
         }
     }
 
     /// Stops the service and joins its thread: no job is taken again after, and none is asked.
     /// Called before the server of the tool lets the registry go.
     pub(crate) fn stop_and_join(&self) {
-        locked(&self.wakes).stopped = true;
+        self.wakes.locked().stopped = true;
         self.told.notify_all();
-        let thread = locked(&self.thread).take();
+        let thread = self.thread.locked().take();
         if let Some(thread) = thread {
             let _joined = thread.join();
         }
@@ -160,7 +153,9 @@ pub(crate) struct StepWaker {
 
 impl Drop for StepWaker {
     fn drop(&mut self) {
-        locked(&self.service.wakes)
+        self.service
+            .wakes
+            .locked()
             .asleep
             .retain(|asleep| asleep.number != self.number);
     }
@@ -245,7 +240,7 @@ mod tests {
         assert!(alone, "the service keeps the registry");
         service.stop_and_join();
         assert!(
-            locked(&service.thread).is_none(),
+            service.thread.locked().is_none(),
             "the thread is not joined"
         );
         assert!(

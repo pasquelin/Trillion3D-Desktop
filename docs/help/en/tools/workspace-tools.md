@@ -1216,7 +1216,7 @@ each crate after the first failure: the text of the compiler on standard error s
 refusal comes from.
 
 `mimalloc` compiles for iOS: `t3dd_alloc` takes its option `extended`, which does not build
-there, only on the targets where it builds ([The engine's allocator](allocator.md)). Every
+there, only on the targets where it builds ([The engine's allocator](../memory/allocator.md)). Every
 crate of the list compiles for iOS, with its tests. On a machine without the Android kit, the
 step `mobile-targets` still fails, for that reason only: the part of the foundation names the
 two variables of the kit, and the part of iOS runs all the same.

@@ -54,9 +54,9 @@ Quand deux documents se contredisent, le plus haut l'emporte :
 
 ## Les livrables
 
-Tout ce dossier, sauf `manual/`, est de la documentation de développement : en français,
+Tout ce dossier, sauf `help/`, est de la documentation de développement : en français,
 provisoire, supprimée quand le travail sera fait (DEC-059). Seule la documentation
-d'utilisation, dans `manual/`, restera ; elle s'écrit en anglais et sera traduite.
+technique, dans `help/`, restera ; elle est rangée par langue (`help/en/` d'abord, la référence) et sera traduite.
 
 | Dossier | Contenu | État |
 |---------|---------|------|
@@ -66,7 +66,7 @@ d'utilisation, dans `manual/`, restera ; elle s'écrit en anglais et sera tradui
 | `design/` | L'architecture Rust | à écrire |
 | `rapports/` | Un rapport par chantier | à venir |
 | `architecture/` | Le découpage en crates | provisoire |
-| `manual/` | La documentation d'utilisation du moteur, en anglais | à écrire, chantier par chantier |
+| `help/` | La documentation technique du moteur, rangée par langue (`en/` d'abord) ; sert l'espace d'aide de l'application (DEC-309) | écrite sujet par sujet, quand il est fini |
 
 ## Identifiants
 
