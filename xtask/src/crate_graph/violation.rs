@@ -12,9 +12,10 @@ use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
 
 use super::games::MACRO_SUPPORT_CRATE;
 use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
-use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LOCK_FILE};
+use super::read::{ENGINE_DIRECTORY, LAYER_MAP};
 use super::test_options::TEST_OPTION_LIST;
 use super::test_support::TEST_SUPPORT;
+use crate::words::LOCK_FILE;
 
 /// The name the report gives the owner of a domain of the foundation or of the tools.
 pub const FOUNDATION_OWNER: &str = "the foundation";

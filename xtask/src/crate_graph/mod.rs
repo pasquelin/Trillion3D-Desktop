@@ -240,7 +240,7 @@ mod tests {
 
         // Without a lock file, the check cannot be made: an error, not a success.
         match verify_at(directory.path(), &no_games()) {
-            Err(Error::Io { path, .. }) => assert!(path.ends_with(read::LOCK_FILE)),
+            Err(Error::Io { path, .. }) => assert!(path.ends_with(crate::words::LOCK_FILE)),
             other => panic!("expected the lock file to be missing, got {other:?}"),
         }
         directory.generate_lock_file()?;
@@ -366,7 +366,7 @@ mod tests {
             .iter()
             .map(|name| format!("[[package]]\nname = \"{name}\"\nversion = \"0.0.0\"\n\n"))
             .collect();
-        directory.write(read::LOCK_FILE, &format!("version = 4\n\n{lock}"));
+        directory.write(crate::words::LOCK_FILE, &format!("version = 4\n\n{lock}"));
 
         let report = verify_at(directory.path(), &no_games())?;
         let found: Vec<(&str, String)> = report

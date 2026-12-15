@@ -79,6 +79,7 @@ use crate::document;
 use crate::error::{Error, Result};
 use crate::process;
 use crate::provenance::{self, Provenance};
+use crate::words::{PROGRESS_STREAM, action};
 use crate::workspace::Workspace;
 use serde_json::Value;
 
@@ -161,6 +162,14 @@ pub const DEFAULT_BUILD_SUBDIRECTORY: &str = "xtask/build-time";
 /// What names a timed build: its log is `trial-<number>`, its messages say `trial
 /// <number>`.
 const TRIAL_STEP: &str = "trial";
+
+/// What the messages of a measure call the untimed build that lists the units it builds.
+const PRIMING_BUILD: &str = "priming build";
+
+/// The name of the timed build `index` in the messages of a measure: `trial <index>`.
+fn trial_name(index: usize) -> String {
+    format!("{TRIAL_STEP} {index}")
+}
 
 /// Name of the log of the untimed build that adds the probe function.
 const PROBE_STEP: &str = "probe";
@@ -550,7 +559,7 @@ fn abandon(layout: &Layout, options: &Options, progress: &mut dyn Write) {
 /// Writes one line of progress.
 fn announce(progress: &mut dyn Write, line: fmt::Arguments<'_>) -> Result<()> {
     writeln!(progress, "{MEASURE_COMMAND}: {line}")
-        .map_err(Error::io("write", "the progress stream"))
+        .map_err(Error::io(action::WRITE, PROGRESS_STREAM))
 }
 
 /// The error for a build that did work its measure does not allow.
@@ -609,7 +618,7 @@ fn measure(
         progress,
         format_args!("copied {copied} files to {}", layout.snapshot.display()),
     )?;
-    announce(progress, format_args!("priming build (not timed)"))?;
+    announce(progress, format_args!("{PRIMING_BUILD} (not timed)"))?;
     // Of the log, which holds every command of the compiler, only the linker is kept.
     let (units, named_linker) = builder
         .priming_build()
@@ -670,7 +679,7 @@ fn run_trials<'w>(
         prepare(index, &mut *watch)?;
         let duration = builder.timed_build(index, &builder.layout.main_tree())?;
         let rebuilt = watch.rebuilt_since_last_look();
-        let compiled = check(&format!("{TRIAL_STEP} {index}"), &*watch, &rebuilt)?;
+        let compiled = check(&trial_name(index), &*watch, &rebuilt)?;
         announce_trial(progress, index, count, duration)?;
         Ok(Trial { duration, compiled })
     })
@@ -806,7 +815,7 @@ fn incremental(
         .collect();
     if modified.is_empty() {
         return Err(unexpected(
-            "priming build",
+            PRIMING_BUILD,
             format!(
                 "it did not build `{}`. The measured command is `{}`: make it build that \
                  crate, or name another one with the argument {MODIFIED_CRATE_ARGUMENT}",

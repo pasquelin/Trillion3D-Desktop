@@ -11,21 +11,16 @@ use std::path::Path;
 
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
+use crate::words::{TABLE_COLUMN_SEPARATOR, TABLE_COMMENT, action};
 
 // The table of the crates, relative to the root of the repository: named once, with the
 // generator of the map, in the conformity package.
 use conformity_check::crate_map::{CRATE_TABLE, NO_DESIGN};
 use conformity_check::layout::MANIFEST;
 
-/// What separates the columns of the table.
-const COLUMN_SEPARATOR: char = '\t';
-
 /// Fixed (format): the columns of a line of `tools/crates.tsv`: name, work package, layer,
 /// design, type, description.
 const COLUMNS: usize = 6;
-
-/// What starts a comment line of the table.
-const COMMENT: char = '#';
 
 /// The type of a crate of procedural macros, in the table.
 const MACRO_TYPE: &str = "macro";
@@ -54,9 +49,11 @@ pub struct TableLine {
 /// leaves the last ones empty.
 pub fn read_table(text: &str) -> Vec<TableLine> {
     text.lines()
-        .filter(|line| !line.is_empty() && !line.starts_with(COMMENT))
+        .filter(|line| !line.is_empty() && !line.starts_with(TABLE_COMMENT))
         .map(|line| {
-            let mut columns = line.splitn(COLUMNS, COLUMN_SEPARATOR).map(str::to_owned);
+            let mut columns = line
+                .splitn(COLUMNS, TABLE_COLUMN_SEPARATOR)
+                .map(str::to_owned);
             let mut next = || columns.next().unwrap_or_default();
             TableLine {
                 name: next(),
@@ -114,7 +111,7 @@ pub fn library_text(line: &TableLine) -> String {
 pub fn table_of(root: &Path, only: Option<&str>) -> Result<Vec<TableLine>> {
     let table_path = root.join(CRATE_TABLE);
     let table =
-        read_table(&fs::read_to_string(&table_path).map_err(Error::io("read", &table_path))?);
+        read_table(&fs::read_to_string(&table_path).map_err(Error::io(action::READ, &table_path))?);
     if let Some(name) = only
         && !table.iter().any(|line| line.name == name)
     {
