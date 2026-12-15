@@ -23,7 +23,7 @@ use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_collections::{
     DEFAULT_NAME_MAX_BYTES, InlineVec, NameSettingsValues, apply_name_settings, name_status,
 };
-use t3dd_command::test_support::{local_person, result_of, test_registry};
+use t3dd_command::test_support::{local_person, result_now, test_registry};
 use t3dd_command::{CallRequest, Envelope, Registry, codes as command_codes};
 use t3dd_ecs::{TypeRegistry, WorldId};
 use t3dd_frame::clock::StepMode;
@@ -113,7 +113,7 @@ fn call(registry: &Registry, name: &str, args: &str) -> Box<Envelope> {
 
 /// The result of `name` called with `args`, read as `T`.
 fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
-    result_of(name, &call(registry, name, args)).unwrap_or_else(|said| panic!("{said}"))
+    result_now(registry, name, args).unwrap_or_else(|said| panic!("{said}"))
 }
 
 /// A conductor with a board, its reading end, and three tracks at 120 steps a second: two in

@@ -9,18 +9,16 @@ pub use set::{
     OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET,
     SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
-pub use set::{
-    FrameChannelListCommand, FrameConsumerListCommand, FrameOutputActivityListCommand,
-    FrameStatusCommand, FrameTrackDescribeCommand, FrameTrackListCommand,
-};
+
+pub use set::markers;
 
 // The name of `frame.track.list` that the crates below this one cite, held once by
 // `t3dd_command::grammar::cited_below`: it is the name declared here.
 t3dd_base::named_below! {
-    FrameTrackListCommand::NAME => t3dd_command::grammar::cited_below::FRAME_TRACK_LIST,
+    set::FrameTrackListCommand::NAME => t3dd_command::grammar::cited_below::FRAME_TRACK_LIST,
 }
 
-#[t3dd_command::command_set]
+#[t3dd_command::command_set(markers)]
 mod set {
     use core::convert::Infallible;
     use core::ops::ControlFlow;
@@ -587,7 +585,7 @@ mod set {
         errors(UNKNOWN_OUTPUT),
         example(args = "{}"),
     )]
-    pub fn frame_output_activity_list(
+    fn frame_output_activity_list(
         args: &ActivityListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<OutputActivityList, CommandError> {
@@ -761,7 +759,7 @@ mod set {
         errors(UNKNOWN_OUTPUT),
         example(args = "{}"),
     )]
-    pub fn frame_consumer_list(
+    fn frame_consumer_list(
         args: &ConsumerListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ConsumerList, CommandError> {
@@ -788,7 +786,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn frame_channel_list(
+    fn frame_channel_list(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ChannelList, CommandError> {
@@ -911,10 +909,7 @@ mod set {
         errors(UNKNOWN_TRACK),
         example(args = "{}"),
     )]
-    pub fn frame_status(
-        args: &StatusArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<FrameStatus, CommandError> {
+    fn frame_status(args: &StatusArgs, ctx: &ObserveCtx<'_>) -> Result<FrameStatus, CommandError> {
         let reader = reader_of(ctx)?;
         let conductor = conductor_of(&reader)?;
         let main = conductor.main_track;
@@ -1033,10 +1028,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn frame_track_list(
-        _args: &NoArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<TrackList, CommandError> {
+    fn frame_track_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<TrackList, CommandError> {
         let reader = reader_of(ctx)?;
         conductor_of(&reader)?;
         // The board keeps no count of the tracks alive: the list grows.
@@ -1071,7 +1063,7 @@ mod set {
         errors(UNKNOWN_TRACK),
         example(args = "{\"track\":\"0\"}"),
     )]
-    pub fn frame_track_describe(
+    fn frame_track_describe(
         args: &TrackArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<TrackEntry, CommandError> {

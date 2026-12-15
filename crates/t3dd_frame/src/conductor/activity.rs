@@ -70,6 +70,7 @@ use super::consumers::{ConsumerDesk, ConsumerLease, ConsumerRequest};
 use super::output::{OutputId, OutputStage};
 use super::request::{ImageRequestHandle, ImageRequests};
 use super::waiter::WakeHandle;
+use crate::commands::FrameOutputActivityListCommand;
 use crate::publish::{ChannelRegistry, SlotConsumer};
 use crate::settings::{FrameChannelSettings, FrameConsumerSettings, OutputBoardSettings};
 use crate::track::FrameError;
@@ -1058,7 +1059,7 @@ fn holders_full(stage: OutputId, bound: usize) -> FrameError {
                      "read the holders, or raise ",
                      OutputBoardSettings::ACTIVITY_HOLDERS_MAX_NAME
                  );
-                 hint_command = crate::commands::FrameOutputActivityListCommand::NAME),
+                 hint_command = FrameOutputActivityListCommand::NAME),
     )
 }
 
@@ -1068,7 +1069,7 @@ fn modules_full(stage: OutputId) -> FrameError {
         codes::ACTIVITY_MODULES_FULL,
         message!("the board of the outputs counts no more module: the activity of the output stage {output} is refused",
                  output = stage.to_raw();
-                 hint = "read the holders"; hint_command = crate::commands::FrameOutputActivityListCommand::NAME),
+                 hint = "read the holders"; hint_command = FrameOutputActivityListCommand::NAME),
     )
 }
 
@@ -1078,7 +1079,7 @@ fn holder_taken(stage: OutputId) -> FrameError {
         codes::ACTIVITY_HOLDER_TAKEN,
         message!("this module already holds a place of activity of the output stage {output} under this holder",
                  output = stage.to_raw();
-                 hint = "keep the key of the place, or name another holder"; hint_command = crate::commands::FrameOutputActivityListCommand::NAME),
+                 hint = "keep the key of the place, or name another holder"; hint_command = FrameOutputActivityListCommand::NAME),
     )
 }
 
@@ -1087,7 +1088,7 @@ fn unknown_holder(output: OutputId) -> FrameError {
     EngineError::new(
         codes::UNKNOWN_ACTIVITY_HOLDER,
         message!("no place of activity of the output stage {output} has this holder of this module", output = output.to_raw();
-                 hint = "read the holders"; hint_command = crate::commands::FrameOutputActivityListCommand::NAME),
+                 hint = "read the holders"; hint_command = FrameOutputActivityListCommand::NAME),
     )
 }
 

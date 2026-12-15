@@ -1396,7 +1396,13 @@ pub(crate) fn take_class_said(
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
-            "the class {} asked for a thread of the scheduler was not taken ({}), the thread in place {} of `task.thread.list`: it goes on with what the system took; said once for this class, `task.status` counts the threads refused",
+            t3dd_base::joined_text!(
+                "the class {} asked for a thread of the scheduler was not taken ({}), the thread in place {} of `",
+                crate::TaskThreadListCommand::NAME,
+                "`: it goes on with what the system took; said once for this class, `",
+                crate::TaskStatusCommand::NAME,
+                "` counts the threads refused"
+            ),
             class.name(),
             refusal.map_or("", ClassRefusal::name),
             place
@@ -1714,7 +1720,8 @@ mod class_tests {
         assert_eq!(
             crate::diagnostics::status_of(&scheduler).threads_class_refused,
             t3dd_base::saturated_u32(refused.len()),
-            "`task.status` counts the threads refused"
+            "`{}` counts the threads refused",
+            crate::TaskStatusCommand::NAME
         );
         // Another class asked, refused to both workers of frame: told for each.
         config.frame_class = ThreadClass::Prompt;

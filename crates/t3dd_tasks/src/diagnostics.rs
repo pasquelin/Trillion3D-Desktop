@@ -817,7 +817,14 @@ pub(crate) fn parse_slot(text: &str) -> Result<GraphSlot, CommandError> {
         .ok_or_else(|| {
             CommandError::new(
                 graph_codes::UNKNOWN_GRAPH,
-                t3dd_base::message!("a slot of graph is written `<index>v<generation>`, as `task.graph.list` gives it"; hint_command = crate::GraphListCommand::NAME),
+                t3dd_base::message!(
+                    t3dd_base::joined_text!(
+                        "a slot of graph is written `<index>v<generation>`, as `",
+                        crate::GraphListCommand::NAME,
+                        "` gives it"
+                    );
+                    hint_command = crate::GraphListCommand::NAME
+                ),
             )
         })
 }

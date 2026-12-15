@@ -121,6 +121,7 @@ pub(crate) mod errors {
     use t3dd_tasks::{GraphError, TaskError};
 
     use super::codes;
+    use crate::commands::FrameStatusCommand;
     use crate::track::FrameError;
 
     /// The scheduler refused a thread.
@@ -174,7 +175,7 @@ pub(crate) mod errors {
         EngineError::new(
             codes::OUTPUT_PLACES_FULL,
             message!("every one of the 65 536 places of an output stage is held: the stage is refused";
-                     hint = "read the stages, and remove those no longer shown"; hint_command = crate::commands::FrameStatusCommand::NAME),
+                     hint = "read the stages, and remove those no longer shown"; hint_command = FrameStatusCommand::NAME),
         )
     }
 
@@ -192,7 +193,7 @@ pub(crate) mod errors {
         EngineError::new(
             codes::MAIN_TRACK_REMOVED,
             message!("the track {track} is the main track: it is never removed", track = track;
-                     hint = "remove a track born after it"; hint_command = crate::commands::FrameStatusCommand::NAME),
+                     hint = "remove a track born after it"; hint_command = FrameStatusCommand::NAME),
         )
     }
 
@@ -201,7 +202,7 @@ pub(crate) mod errors {
         EngineError::new(
             crate::track::codes::UNKNOWN_TRACK,
             message!("no track {track} to remove", track = track;
-                     hint = "read the tracks"; hint_command = crate::commands::FrameStatusCommand::NAME),
+                     hint = "read the tracks"; hint_command = FrameStatusCommand::NAME),
         )
     }
 
@@ -210,7 +211,7 @@ pub(crate) mod errors {
         EngineError::new(
             codes::UNKNOWN_OUTPUT,
             message!("no output stage {output}", output = output;
-                     hint = "read the stages"; hint_command = crate::commands::FrameStatusCommand::NAME),
+                     hint = "read the stages"; hint_command = FrameStatusCommand::NAME),
         )
     }
 }

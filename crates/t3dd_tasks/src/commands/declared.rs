@@ -7,15 +7,9 @@ pub(crate) use set::{
     BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, PRIMING_FAILED, PRIMING_PLAYED,
     RUN_FAILED, STEP_OVERRAN, SYSTEM_SUSPENDED, TOPOLOGY_CHANGED, WORKER_PANICKED, WORKERS_CHANGED,
 };
-pub use set::{
-    GraphGetCommand, GraphListCommand, TaskCounterClearCommand, TaskLaneListCommand,
-    TaskPrimingListCommand, TaskProbeStatusCommand, TaskStatusCommand, TaskSystemResumeCommand,
-    TaskThreadListCommand, TaskTimerListCommand, TaskTopologyGetCommand, TaskTopologyRereadCommand,
-    TaskTopologySimulateCommand, TaskWorkerListCommand,
-};
-pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED};
+pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED, markers};
 
-#[t3dd_command::command_set]
+#[t3dd_command::command_set(markers)]
 mod set {
     use t3dd_base::HasErrorCode;
     use t3dd_command::{
@@ -56,7 +50,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    pub fn task_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<StatusReport, CommandError> {
+    fn task_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<StatusReport, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(status_of(&scheduler))
     }
@@ -79,7 +73,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    pub fn task_topology_get(
+    fn task_topology_get(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<TopologyReport, CommandError> {
@@ -144,7 +138,7 @@ mod set {
             args = "{\"levels\":[{\"label\":\"performance\",\"cores\":8},{\"label\":\"efficiency\",\"cores\":4}]}"
         ),
     )]
-    pub fn task_topology_simulate(
+    fn task_topology_simulate(
         args: &SimulateArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<WorkerRuleEntry, CommandError> {
@@ -218,7 +212,7 @@ mod set {
         errors(STOPPING, TOPOLOGY_INVALID),
         example(args = "{}"),
     )]
-    pub fn task_topology_reread(
+    fn task_topology_reread(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RereadReport, CommandError> {
@@ -280,7 +274,7 @@ mod set {
         errors(STOPPING),
         example(args = "{\"family\":\"frame\"}"),
     )]
-    pub fn task_worker_list(
+    fn task_worker_list(
         args: &WorkerListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<WorkerList, CommandError> {
@@ -315,10 +309,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    pub fn task_thread_list(
-        _args: &NoArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<ThreadList, CommandError> {
+    fn task_thread_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<ThreadList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(threads_of(&scheduler))
     }
@@ -361,7 +352,7 @@ mod set {
     )]
     // Not named after its command, as the others are: the vocabulary check refuses that root
     // (`CONTAINED_ROOTS`, `tools/conformity/src/vocabulary_patterns.rs`).
-    pub fn graph_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GraphList, CommandError> {
+    fn graph_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GraphList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(graphs_of(&scheduler))
     }
@@ -406,7 +397,7 @@ mod set {
     )]
     // Not named after its command, as the others are: the vocabulary check refuses that root
     // (`CONTAINED_ROOTS`, `tools/conformity/src/vocabulary_patterns.rs`).
-    pub fn graph_get(args: &GraphArgs, ctx: &ObserveCtx<'_>) -> Result<GraphReport, CommandError> {
+    fn graph_get(args: &GraphArgs, ctx: &ObserveCtx<'_>) -> Result<GraphReport, CommandError> {
         let slot = parse_slot(&args.slot)?;
         let scheduler = scheduler_of(ctx.registry())?;
         graph_of(&scheduler, slot).map_err(|error| graph_error(&error))
@@ -469,7 +460,7 @@ mod set {
         errors(STOPPING, SYSTEM_NOT_SUSPENDED, UNKNOWN_GRAPH, GRAPH_BUSY),
         example(args = "{\"system\":\"physics.integrate\"}"),
     )]
-    pub fn task_system_resume(
+    fn task_system_resume(
         args: &SystemResumeArgs,
         out: &mut ResumeReport,
         ctx: &mut ControlCtx<'_>,
@@ -531,7 +522,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    pub fn task_lane_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<LaneList, CommandError> {
+    fn task_lane_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<LaneList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(lanes_of(&scheduler))
     }
@@ -546,10 +537,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    pub fn task_timer_list(
-        _args: &NoArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<TimerList, CommandError> {
+    fn task_timer_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<TimerList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(timers_of(&scheduler))
     }
@@ -570,7 +558,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    pub fn task_priming_list(
+    fn task_priming_list(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PrimingList, CommandError> {
@@ -590,7 +578,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    pub fn task_counter_clear(
+    fn task_counter_clear(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -617,7 +605,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub fn task_probe_status(
+    fn task_probe_status(
         _args: &NoArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<ProbeStatus, CommandError> {

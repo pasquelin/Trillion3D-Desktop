@@ -6,7 +6,7 @@
 
 use t3dd_base::{HasErrorCode, StableId, message};
 use t3dd_command::grammar::cited_below;
-use t3dd_command::{CommandError, WorldAccess, WorldRead, codes};
+use t3dd_command::{COMMAND_DESCRIBE, CommandError, WorldAccess, WorldRead, codes};
 
 use super::{
     ComponentDescribeCommand, ComponentListCommand, EntityListCommand, EntityRelationListCommand,
@@ -128,7 +128,7 @@ fn stale() -> CommandError {
 pub(crate) fn invalid(text: &'static str) -> CommandError {
     CommandError::new(
         codes::INVALID_ARGUMENTS,
-        message!("{what}", what = text; hint_command = t3dd_command::COMMAND_DESCRIBE),
+        message!("{what}", what = text; hint_command = COMMAND_DESCRIBE),
     )
 }
 

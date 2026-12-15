@@ -44,6 +44,8 @@ mod wait;
 #[cfg(test)]
 mod wake_model;
 
+/// The marker of each command `task.*`: its name (`NAME`) and its reference (`REF`).
+pub use commands::markers::*;
 pub use commands::{
     AudioFallback, AutoOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
     GraphTableSettings, InPlayClass, KEPT_PLACES, OnPanic, PauseAtThermal, PreparationClass,
@@ -58,13 +60,6 @@ pub use commands::{
     TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
     TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD,
     WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, declare_sets, service_class_rule, task_codes,
-};
-/// The marker of each command `task.*`: its name (`NAME`) and its reference (`REF`).
-pub use commands::{
-    GraphGetCommand, GraphListCommand, TaskCounterClearCommand, TaskLaneListCommand,
-    TaskPrimingListCommand, TaskProbeStatusCommand, TaskStatusCommand, TaskSystemResumeCommand,
-    TaskThreadListCommand, TaskTimerListCommand, TaskTopologyGetCommand, TaskTopologyRereadCommand,
-    TaskTopologySimulateCommand, TaskWorkerListCommand,
 };
 pub use counters::Counter;
 pub use diagnostics::{

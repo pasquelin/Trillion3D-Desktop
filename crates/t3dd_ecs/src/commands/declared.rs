@@ -4,7 +4,7 @@
 //! through `scene.*`. A write applies at node 1 of the boundary, on the world; a read at node 2,
 //! on the share of its storage, while nothing writes.
 
-#[t3dd_command::command_set]
+#[t3dd_command::command_set(markers)]
 mod set {
     use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan};
 
@@ -46,7 +46,7 @@ mod set {
         errors(UNKNOWN_TYPE, QUERY_REFUSED, NOT_TOGGLE, BUSY),
         example(args = r#"{"with":["spatial.placement"],"limit":100}"#),
     )]
-    pub fn entity_list(
+    fn entity_list(
         args: &EntityListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<EntityListResult, CommandError> {
@@ -68,7 +68,7 @@ mod set {
         errors(BUSY),
         example(args = r#"{"name":"Door","limit":10}"#),
     )]
-    pub fn entity_search(
+    fn entity_search(
         args: &EntitySearchArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<EntitySearchResult, CommandError> {
@@ -91,7 +91,7 @@ mod set {
         errors(BUSY, STEP_OPEN),
         example(args = r#"{"entities":["17v3"],"recursive":true}"#),
     )]
-    pub fn entity_destroy(
+    fn entity_destroy(
         args: &EntityDestroyArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EntityDestroyResult, CommandError> {
@@ -121,7 +121,7 @@ mod set {
         errors(PARENT_REFUSED, NO_COMPONENT, UNKNOWN_TYPE, BUSY),
         example(args = r#"{"entity":"17v3","parent":"4v1","keep_global":true}"#),
     )]
-    pub fn entity_set_parent(
+    fn entity_set_parent(
         args: &SetParentArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<SetParentResult, CommandError> {
@@ -147,7 +147,7 @@ mod set {
         errors(UNKNOWN_TYPE, NOT_RELATION, NOT_COPYABLE, BUSY),
         example(args = r#"{"type":"game.follows","source":"17v3","target":"4v1"}"#),
     )]
-    pub fn entity_relation_add(
+    fn entity_relation_add(
         args: &RelationArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RelationResult, CommandError> {
@@ -172,7 +172,7 @@ mod set {
         errors(UNKNOWN_TYPE, NOT_RELATION, BUSY),
         example(args = r#"{"type":"game.follows","source":"17v3","target":"4v1"}"#),
     )]
-    pub fn entity_relation_remove(
+    fn entity_relation_remove(
         args: &RelationArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RelationResult, CommandError> {
@@ -200,7 +200,7 @@ mod set {
         errors(UNKNOWN_TYPE, NOT_RELATION, BUSY),
         example(args = r#"{"entity":"4v1","side":"target","limit":100}"#),
     )]
-    pub fn entity_relation_list(
+    fn entity_relation_list(
         args: &RelationListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<RelationListResult, CommandError> {
@@ -223,7 +223,7 @@ mod set {
         idempotent,
         example(args = r#"{"module":"spatial"}"#),
     )]
-    pub fn component_list(
+    fn component_list(
         args: &ComponentListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ComponentListResult, CommandError> {
@@ -241,7 +241,7 @@ mod set {
         errors(UNKNOWN_TYPE),
         example(args = r#"{"type":"spatial.placement"}"#),
     )]
-    pub fn component_describe(
+    fn component_describe(
         args: &ComponentDescribeArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ComponentDescribeResult, CommandError> {
@@ -260,7 +260,7 @@ mod set {
         errors(UNKNOWN_TYPE, NOT_TOGGLE, NO_COMPONENT, BUSY),
         example(args = r#"{"entity":"17v3","type":"game.visible"}"#),
     )]
-    pub fn component_enable(
+    fn component_enable(
         args: &SwitchArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<SwitchResult, CommandError> {
@@ -286,7 +286,7 @@ mod set {
         errors(UNKNOWN_TYPE, NOT_TOGGLE, NO_COMPONENT, BUSY),
         example(args = r#"{"entity":"17v3","type":"game.visible"}"#),
     )]
-    pub fn component_disable(
+    fn component_disable(
         args: &SwitchArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<SwitchResult, CommandError> {
@@ -317,7 +317,7 @@ mod set {
         errors(BUSY),
         example(args = r#"{"limit":100}"#),
     )]
-    pub fn world_archetype_list(
+    fn world_archetype_list(
         args: &ArchetypeListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ArchetypeListResult, CommandError> {
@@ -335,7 +335,7 @@ mod set {
         idempotent,
         example(args = r#"{}"#),
     )]
-    pub fn world_resource_list(
+    fn world_resource_list(
         args: &ResourceListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ResourceListResult, CommandError> {
@@ -357,7 +357,7 @@ mod set {
         errors(BUSY),
         example(args = "{}"),
     )]
-    pub fn world_hierarchy_status(
+    fn world_hierarchy_status(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<HierarchyStatus, CommandError> {
@@ -375,7 +375,7 @@ mod set {
         errors(UNKNOWN_TYPE, BUSY),
         example(args = r#"{"after":"0","kinds":["create","destroy"],"limit":100}"#),
     )]
-    pub fn world_change_list(
+    fn world_change_list(
         args: &ChangeListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ChangeListResult, CommandError> {
@@ -401,7 +401,7 @@ mod set {
         example(args = r#"{"form":"layout"}"#),
         example(args = r#"{"form":"content","by_component":true,"keys":"identity"}"#),
     )]
-    pub fn world_get_fingerprint(
+    fn world_get_fingerprint(
         args: &FingerprintArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<FingerprintResult, CommandError> {
@@ -419,7 +419,7 @@ mod set {
         errors(BUSY),
         example(args = r#"{"seed":"2a"}"#),
     )]
-    pub fn world_random_set(
+    fn world_random_set(
         args: &RandomSetArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RandomSetResult, CommandError> {
@@ -448,7 +448,7 @@ mod set {
         errors(REKEY_REFUSED, BINDING_OPEN, STEP_OPEN, BUSY),
         example(args = "{}"),
     )]
-    pub fn world_types_reload(
+    fn world_types_reload(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<TypesReloadResult, CommandError> {
@@ -465,11 +465,4 @@ mod set {
 }
 
 pub use set::SET;
-pub use set::{
-    ComponentDescribeCommand, ComponentDisableCommand, ComponentEnableCommand,
-    ComponentListCommand, EntityDestroyCommand, EntityListCommand, EntityRelationAddCommand,
-    EntityRelationListCommand, EntityRelationRemoveCommand, EntitySearchCommand,
-    EntitySetParentCommand, WorldArchetypeListCommand, WorldChangeListCommand,
-    WorldGetFingerprintCommand, WorldHierarchyStatusCommand, WorldRandomSetCommand,
-    WorldResourceListCommand, WorldTypesReloadCommand,
-};
+pub use set::markers::*;

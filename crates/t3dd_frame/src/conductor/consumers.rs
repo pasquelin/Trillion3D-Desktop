@@ -31,6 +31,7 @@ use super::activity::{
 };
 use super::output::OutputId;
 use super::request::ImageRequests;
+use crate::commands::{FrameChannelListCommand, FrameConsumerListCommand};
 use crate::interp::DisplayInstant;
 use crate::publish::{
     ChannelRanks, ChannelRegistry, ConsumerKey, ConsumerTracks, ConsumerWants, FeedEntry,
@@ -1037,7 +1038,7 @@ fn consumers_full(most: usize) -> FrameError {
     EngineError::new(
         crate::publish::codes::CONSUMERS_FULL,
         message!("the stage holds its {most} consumers: the consumer is refused", most = most;
-                 hint = "raise frame.consumers.max_per_stage, or remove a consumer"; hint_command = crate::commands::FrameConsumerListCommand::NAME),
+                 hint = "raise frame.consumers.max_per_stage, or remove a consumer"; hint_command = FrameConsumerListCommand::NAME),
     )
 }
 
@@ -1046,7 +1047,7 @@ fn too_many_channels(most: usize) -> FrameError {
     EngineError::new(
         crate::publish::codes::CHANNELS_FULL,
         message!("the consumer wants more than the {most} channels a consumer takes: it is refused", most = most;
-                 hint = "raise frame.consumers.max_channels"; hint_command = crate::commands::FrameChannelListCommand::NAME),
+                 hint = "raise frame.consumers.max_channels"; hint_command = FrameChannelListCommand::NAME),
     )
 }
 
@@ -1076,7 +1077,7 @@ fn conflict(holder: NameKey) -> FrameError {
     EngineError::new(
         crate::publish::codes::CONSUMER_CONFLICT,
         message!("the key {holder} already takes the same lanes or the same channel on a track the consumer follows: it is refused", holder = holder.as_str();
-                 hint = "give it the key of the scene it feeds, or take another channel"; hint_command = crate::commands::FrameConsumerListCommand::NAME),
+                 hint = "give it the key of the scene it feeds, or take another channel"; hint_command = FrameConsumerListCommand::NAME),
     )
 }
 
@@ -1094,7 +1095,7 @@ fn key_wants_otherwise(key: NameKey) -> FrameError {
     EngineError::new(
         crate::publish::codes::CONSUMER_CONFLICT,
         message!("a consumer of the key {key} already takes other lanes or other channels: one key takes the same on every stage", key = key.as_str();
-                 hint = "give the consumer the same wants as the others of its key, or another key"; hint_command = crate::commands::FrameConsumerListCommand::NAME),
+                 hint = "give the consumer the same wants as the others of its key, or another key"; hint_command = FrameConsumerListCommand::NAME),
     )
 }
 
