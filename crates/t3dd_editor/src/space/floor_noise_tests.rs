@@ -52,7 +52,7 @@ const NEAR_SHARE: f32 = 0.25;
 /// kernel of the reference, square to the pixels, on a few slanted lines).
 const SPACE_MOST: [f64; BANDS] = [5.0, 2.0, 0.4];
 /// The most flicker of a band as the camera walks, its mean over the cameras that see it: the box
-/// of a pixel measured 0.252, 0.213 and 4.11 (the kernel, 0.216, 0.147 and 3.10).
+/// of a pixel measured 0.253, 0.214 and 4.11 (the kernel, 0.216, 0.147 and 3.10).
 const TIME_MOST: [f64; BANDS] = [0.235, 0.17, 3.5];
 
 /// The ink drawn over a pixel, channel by channel (blue, green, red).
@@ -78,7 +78,8 @@ fn kernel(softness: f32, u: f32) -> f32 {
 fn sky(view: Rect) -> Canvas {
     let mut image = test_canvas(view.w as u32, view.h as u32);
     let mut depth = vec![FAR; (view.w * view.h) as usize];
-    let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
+    let mut floor_kept = FloorKept::default();
+    let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), view) else {
         panic!("the view is within the image");
     };
     target.ground(None);
@@ -92,7 +93,8 @@ fn ink(camera: &Camera, (view, sky): (Rect, &Canvas), scale: f64) -> Vec<Ink> {
     grid.shares.1 = 0.0;
     let mut floor = test_canvas(view.w as u32, view.h as u32);
     let mut depth = vec![FAR; (view.w * view.h) as usize];
-    let Some(mut target) = Target::new(&mut floor, &mut depth, view) else {
+    let mut floor_kept = FloorKept::default();
+    let Some(mut target) = Target::new(&mut floor, (&mut depth, &mut floor_kept), view) else {
         panic!("the view is within the image");
     };
     target.ground(Some(&grid));
@@ -355,19 +357,20 @@ fn the_tint_of_the_faded_lines_stays_within_its_inks_and_keeps_the_light_of_the_
         let pixels = (view.w * view.h) as usize;
         let mut whole = test_canvas(view.w as u32, view.h as u32);
         let mut depth = vec![FAR; pixels];
-        let Some(mut target) = Target::new(&mut whole, &mut depth, view) else {
+        let mut floor_kept = FloorKept::default();
+        let Some(mut target) = Target::new(&mut whole, (&mut depth, &mut floor_kept), view) else {
             panic!("the view is within the image");
         };
         target.ground(Some(&grid));
         target.floor(&grid);
-        let (mut banded, mut depth, mut ends) = (
+        let (mut banded, mut depth, mut kept) = (
             vec![Pixel::default(); pixels],
             vec![FAR; pixels],
-            Vec::new(),
+            FloorKept::default(),
         );
         for band in [(0, 70), (70, 133), (133, 270)] {
             let first = (band.0 * view.w) as usize;
-            let buffers = (&mut banded[first..], &mut depth[first..], &mut ends);
+            let buffers = (&mut banded[first..], &mut depth[first..], &mut kept);
             let mut target = Target::band(buffers, view, band, 0);
             target.ground(Some(&grid));
             target.floor(&grid);
@@ -402,7 +405,8 @@ fn the_tint_of_the_faded_lines_stays_within_its_inks_and_keeps_the_light_of_the_
         let grid = tinted(camera, view);
         let mut image = test_canvas(view.w as u32, view.h as u32);
         let mut depth = vec![FAR; (view.w * view.h) as usize];
-        let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
+        let mut floor_kept = FloorKept::default();
+        let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), view) else {
             panic!("the view is within the image");
         };
         target.ground(Some(&grid));

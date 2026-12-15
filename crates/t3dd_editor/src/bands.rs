@@ -17,9 +17,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use crate::space::{
-    Draw, FAR, FloorGrid, FloorSample, Mark, ScreenPoint, Target, floor_samples_most,
-};
+use crate::space::{Draw, FAR, FloorGrid, FloorKept, Mark, ScreenPoint, Target};
 use crate::theme;
 use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
@@ -66,9 +64,9 @@ impl Split {
         (top, (top + self.rows as i64).min(bottom))
     }
 
-    /// The most samples of the floor a band reads at the edges of its pieces.
-    fn floor_samples(&self) -> usize {
-        floor_samples_most(self.rows, usize::try_from(self.view.w).unwrap_or(0))
+    /// The floor a band can show: its rows, and the columns of the view.
+    fn floor_size(&self) -> (usize, usize) {
+        (self.rows, usize::try_from(self.view.w).unwrap_or(0))
     }
 
     /// The pixels the buffers of a band hold: its rows, as wide as the view.
@@ -195,7 +193,7 @@ struct Band {
     depth: Vec<f32>,
     depth_written: bool,
     /// The samples at the edges of the pieces of the floor, read once for its tint and its lines.
-    floor_ends: Vec<FloorSample>,
+    floor_kept: FloorKept,
 }
 
 impl Band {
@@ -206,7 +204,7 @@ impl Band {
             pixels: Vec::with_capacity(pixels),
             depth: Vec::with_capacity(pixels),
             depth_written: false,
-            floor_ends: Vec::new(),
+            floor_kept: FloorKept::default(),
         }
     }
 
@@ -233,17 +231,13 @@ impl Band {
         // Room for the samples of a tinted floor, made when the view grows, as for its pixels:
         // never while the floor is drawn; none for a floor that is not tinted, which keeps none.
         if floor.is_some_and(FloorGrid::tinted) {
-            let samples = split.floor_samples();
-            self.floor_ends.clear();
-            if self.floor_ends.capacity() < samples {
-                self.floor_ends.reserve(samples);
-            }
+            self.floor_kept.make_room(split.floor_size());
         }
         let rows = split.band(band);
         let buffers = (
             &mut self.pixels[..],
             &mut self.depth[..],
-            &mut self.floor_ends,
+            &mut self.floor_kept,
         );
         let mut target = Target::band(buffers, split.view, rows, 0);
         target.ground(floor);

@@ -1532,6 +1532,39 @@ impl FloorPiece<'_> {
     }
 }
 
+/// A row of the floor a tinted ground read: the row, the row of pixels on the floor, and the
+/// columns where the floor is seen.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeptRow {
+    row: i64,
+    line: FloorRow,
+    span: (i64, i64),
+}
+
+/// What a tinted ground reads of the floor, row after row, for its lines to read it again: the
+/// rows where the floor is seen, and the samples at the edges of their pieces, in order.
+#[derive(Debug, Default)]
+pub(crate) struct FloorKept {
+    rows: Vec<KeptRow>,
+    ends: Vec<FloorSample>,
+}
+
+impl FloorKept {
+    /// Emptied, with room for the floor of `rows` rows `width` columns wide: it allocates only
+    /// past the room it has (off the drawing of the floor, when the view grows).
+    pub(crate) fn make_room(&mut self, (rows, width): (usize, usize)) {
+        self.rows.clear();
+        self.ends.clear();
+        if self.rows.capacity() < rows {
+            self.rows.reserve(rows);
+        }
+        let ends = floor_samples_most(rows, width);
+        if self.ends.capacity() < ends {
+            self.ends.reserve(ends);
+        }
+    }
+}
+
 /// Where the walk of the pieces of a row of the floor takes the samples at their edges
 /// ([`FloorGrid::pieces`]).
 enum Kept<'k> {
@@ -1561,21 +1594,21 @@ pub(crate) struct Target<'a> {
     /// the sizes a piece lays alone, read for those alone, kept from one piece to the next so that
     /// no piece clears it.
     floor_looks: [[Look; SPAN_ENDS]; GRID_SIZES_MOST],
-    /// The samples at the edges of the pieces of the floor its tinted ground read, row after row,
+    /// The rows of the floor its tinted ground read and the samples at the edges of their pieces,
     /// for its lines to read them again: kept by the band from one image to the next (no
-    /// allocation once warm); none for a target of the tests, whose lines read them again.
-    floor_ends: Option<&'a mut Vec<FloorSample>>,
+    /// allocation once warm).
+    floor_kept: &'a mut FloorKept,
 }
 
 impl<'a> Target<'a> {
     /// A target of the `viewport` of `canvas`; `depth` holds a value per pixel of the viewport,
-    /// set to [`FAR`] here. `None` when the viewport is empty, not wholly in the image or wholly
+    /// set to [`FAR`] here, and `kept` what its floor keeps. `None` when the viewport is empty, not wholly in the image or wholly
     /// out of its clip. For the tests, which draw without the bands; it reads the canvas by the
     /// aids of the tests of the controls, held only with the debug assertions (`test-support`).
     #[cfg(all(test, debug_assertions))]
     pub(crate) fn new(
         canvas: &'a mut Canvas,
-        depth: &'a mut [f32],
+        (depth, kept): (&'a mut [f32], &'a mut FloorKept),
         viewport: Rect,
     ) -> Option<Self> {
         let pixels = usize::try_from(viewport.w * viewport.h).ok()?;
@@ -1609,15 +1642,15 @@ impl<'a> Target<'a> {
                 top: viewport.y,
             },
             floor_looks: [[Look::default(); SPAN_ENDS]; GRID_SIZES_MOST],
-            floor_ends: None,
+            floor_kept: kept,
         })
     }
 
     /// A target of the rows `band` of `viewport` alone, from the first to the one past the end,
     /// whose pixels and depths are kept in `pixels` and `depth`, rows as wide as the view, the
-    /// first of the band at the row `first` there; the samples of its floor kept in `ends`.
+    /// first of the band at the row `first` there; what its floor keeps in `kept`.
     pub(crate) fn band(
-        (pixels, depth, ends): (&'a mut [Pixel], &'a mut [f32], &'a mut Vec<FloorSample>),
+        (pixels, depth, kept): (&'a mut [Pixel], &'a mut [f32], &'a mut FloorKept),
         viewport: Rect,
         band: (i64, i64),
         first: usize,
@@ -1636,7 +1669,7 @@ impl<'a> Target<'a> {
             pixel_at: layout,
             depth_at: layout,
             floor_looks: [[Look::default(); SPAN_ENDS]; GRID_SIZES_MOST],
-            floor_ends: Some(ends),
+            floor_kept: kept,
         }
     }
 
@@ -1648,16 +1681,11 @@ impl<'a> Target<'a> {
         let (within, width) = (self.within, self.within.w as usize);
         let columns = (within.x, within.right());
         let tinted = floor.filter(|grid| grid.tinted);
-        // The samples of this image alone: none kept when the ground is not tinted, and the lines
-        // then read their own.
-        let mut spare = Vec::new();
-        let kept = match self.floor_ends.as_deref_mut() {
-            Some(kept) => {
-                kept.clear();
-                kept
-            }
-            None => &mut spare,
-        };
+        // The rows and samples of this image alone: none kept when the ground is not tinted, and
+        // the lines then read their own.
+        let kept = &mut *self.floor_kept;
+        kept.rows.clear();
+        kept.ends.clear();
         for row in self.rows.0..self.rows.1 {
             let sky_at = sky.at(row as f32 + HALF);
             let ground = to_pixel(sky_at);
@@ -1672,6 +1700,11 @@ impl<'a> Target<'a> {
                 pixels.fill(ground);
                 continue;
             };
+            kept.rows.push(KeptRow {
+                row,
+                line,
+                span: (first, end),
+            });
             let (from, to) = ((first - within.x) as usize, (end - within.x) as usize);
             if let Some(part) = pixels.get_mut(..from) {
                 part.fill(ground);
@@ -1680,7 +1713,12 @@ impl<'a> Target<'a> {
                 part.fill(ground);
             }
             if let Some(part) = pixels.get_mut(from..to) {
-                grid.tint_row(part, (&line, first, end), self.viewport.x, (sky_at, kept));
+                grid.tint_row(
+                    part,
+                    (&line, first, end),
+                    self.viewport.x,
+                    (sky_at, &mut kept.ends),
+                );
             }
         }
     }
@@ -1728,24 +1766,28 @@ impl<'a> Target<'a> {
     fn floor(&mut self, grid: &FloorGrid) {
         let columns = (self.within.x, self.within.right());
         let origin = self.viewport.x;
-        // The samples the tinted ground of this image kept, row after row, read again in order.
-        let kept = self.floor_ends.take();
-        let mut place = 0;
-        for row in self.rows.0.max(grid.rows.0)..self.rows.1.min(grid.rows.1) {
-            let Some((line, span)) = grid.seen_row(row, columns) else {
-                continue;
-            };
-            let read = match kept.as_deref() {
-                Some(samples) if grid.tinted && !samples.is_empty() => {
-                    Kept::Read(samples, &mut place)
-                }
-                _ => Kept::None,
-            };
-            grid.pieces(&line, span, origin, read, |piece, ends| {
-                self.floor_piece(grid, (&line, row), piece, ends);
-            });
+        // The rows and samples the tinted ground of this image kept, read again in order: taken
+        // out while the lines are laid (no allocation), and put back.
+        let kept = std::mem::take(self.floor_kept);
+        if grid.tinted && !kept.rows.is_empty() {
+            let mut place = 0;
+            for &KeptRow { row, line, span } in &kept.rows {
+                let read = Kept::Read(&kept.ends, &mut place);
+                grid.pieces(&line, span, origin, read, |piece, ends| {
+                    self.floor_piece(grid, (&line, row), piece, ends);
+                });
+            }
+        } else {
+            for row in self.rows.0.max(grid.rows.0)..self.rows.1.min(grid.rows.1) {
+                let Some((line, span)) = grid.seen_row(row, columns) else {
+                    continue;
+                };
+                grid.pieces(&line, span, origin, Kept::None, |piece, ends| {
+                    self.floor_piece(grid, (&line, row), piece, ends);
+                });
+            }
         }
-        self.floor_ends = kept;
+        *self.floor_kept = kept;
     }
 
     /// The piece of the row `row` of the floor from the column `from` to the one before `to`,
@@ -2725,7 +2767,8 @@ mod tests {
         let mut image = canvas();
         let before = image.bytes().to_vec();
         let mut depth = vec![FAR; 200 * 100];
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let mut floor_kept = FloorKept::default();
+        let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), VIEW) else {
             panic!("a view");
         };
         let point = |x: f32, y: f32| ScreenPoint { x, y, depth: 0.5 };
@@ -2753,7 +2796,8 @@ mod tests {
         let point = |x: f32, y: f32, depth: f32| ScreenPoint { x, y, depth };
         let mut image = canvas();
         let mut depth = vec![FAR; 200 * 100];
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let mut floor_kept = FloorKept::default();
+        let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), VIEW) else {
             panic!("a view");
         };
         // The nearer first, then a farther one over it, then one far larger than the view.
@@ -2805,7 +2849,9 @@ mod tests {
         let mut image = canvas();
         let mut depth = vec![FAR; 200 * 100];
         {
-            let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+            let mut floor_kept = FloorKept::default();
+            let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), VIEW)
+            else {
                 panic!("a view");
             };
             target.line(point(40.0, 50.5), point(120.0, 50.5), RED, 3);
@@ -3071,7 +3117,8 @@ mod tests {
         let scene = Scene::new(&camera, VIEW, None);
         let mut image = canvas();
         let mut depth = vec![FAR; 200 * 100];
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let mut floor_kept = FloorKept::default();
+        let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), VIEW) else {
             panic!("a view");
         };
         let white = rgb(200, 200, 200);
@@ -3100,7 +3147,8 @@ mod tests {
         let scene = Scene::new(&close, VIEW, None);
         let mut image = canvas();
         let mut depth = vec![FAR; 200 * 100];
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let mut floor_kept = FloorKept::default();
+        let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), VIEW) else {
             panic!("a view");
         };
         scene.cube(&mut target, (scene.eye, Vec3::splat(CUBE_HALF)), white);
@@ -3108,7 +3156,8 @@ mod tests {
             depth.iter().all(|value| *value == FAR),
             "inside a cube, nothing"
         );
-        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+        let mut floor_kept = FloorKept::default();
+        let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), VIEW) else {
             panic!("a view");
         };
         // Its centre just past the reach of its side, the near plane through its corners.
@@ -3253,7 +3302,9 @@ mod tests {
         let draw = |lit| {
             let mut image = test_canvas(1200, 800);
             let mut depth = vec![FAR; 1200 * 800];
-            let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
+            let mut floor_kept = FloorKept::default();
+            let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), view)
+            else {
                 panic!("a view");
             };
             scene.handles(&mut target, chosen, lit);
@@ -3457,14 +3508,16 @@ mod tests {
         let blank = || {
             let mut image = test_canvas(view.w as u32, view.h as u32);
             let mut depth = vec![FAR; pixels];
-            if let Some(mut target) = Target::new(&mut image, &mut depth, view) {
+            let mut floor_kept = FloorKept::default();
+            if let Some(mut target) = Target::new(&mut image, (&mut depth, &mut floor_kept), view) {
                 target.ground(Some(grid));
             }
             image
         };
         let (mut floor, ground) = (blank(), blank());
         let mut depth = vec![FAR; pixels];
-        let Some(mut target) = Target::new(&mut floor, &mut depth, view) else {
+        let mut floor_kept = FloorKept::default();
+        let Some(mut target) = Target::new(&mut floor, (&mut depth, &mut floor_kept), view) else {
             panic!("the view is within the image");
         };
         target.floor(grid);
@@ -4298,7 +4351,9 @@ mod tests {
             // Drawn whole, at once, on this thread.
             let mut whole = blank();
             let mut depth = vec![FAR; pixels];
-            let Some(mut target) = Target::new(&mut whole, &mut depth, view) else {
+            let mut floor_kept = FloorKept::default();
+            let Some(mut target) = Target::new(&mut whole, (&mut depth, &mut floor_kept), view)
+            else {
                 panic!("the view is within the image");
             };
             let scene = Scene::new(&camera, view, None);
@@ -4361,21 +4416,30 @@ mod measure {
         ]
     }
 
-    /// The most the floor of the full screen of the maintainer (4112 by 2658 pixels) and its
-    /// ground may take, drawn on one thread band after band as the view draws it, in
-    /// milliseconds, built optimised with the debug assertions (the aids of the tests need them):
-    /// a bound for this test run by its name, not measured by a bench (the benches of the editor,
-    /// step 1, will). Measured 6.4 to 6.6 on the machine of measure (docs/design/editeur.md,
-    /// amendment 26).
+    /// The most the median of the floor of the full screen of the maintainer (4112 by 2658 pixels)
+    /// and its ground may take, drawn on one thread band after band as the view draws it, in
+    /// milliseconds, its kernel that of the settings: plain, then tinted by the faded lines. A
+    /// guard of this test run by its name, not a measure: not measured in calm, to be measured by
+    /// the conductor before the merge (docs/design/editeur.md, amendment 26, point 6), and these
+    /// bounds set from that measure.
     const FLOOR_FULL_SCREEN_MOST_MS: f64 = 7.0;
-    /// The same, the ground tinted by the faded lines: measured 8.2 to 8.5.
     const FLOOR_TINTED_FULL_SCREEN_MOST_MS: f64 = 9.0;
 
+    /// The images drawn for each figure of the measure.
+    const MEASURED_IMAGES: usize = 101;
+    /// Fixed (math): the quarters of a sorted list, the first and the third.
+    const QUARTERS: (usize, usize) = (1, 3);
+    const QUARTER: usize = 4;
+
     /// The cost of the floor and its ground at full screen, from the maintainer's camera of image
-    /// 165 and the camera of the start: drawn band after band (32 bands, as the threads of the
-    /// view draw it), the best of many images. A measure: run it built optimised, by its name.
+    /// 165, the camera of the start and one near: drawn band after band (32 bands, as the threads
+    /// of the view draw it), [`MEASURED_IMAGES`] images; for each, the median and the first and
+    /// third quartiles, in milliseconds, of the lines drawn with a box of a pixel (the kernel of
+    /// the floor before amendment 26) and with the kernel of the settings, the ground plain, then
+    /// tinted. A measure, run by its name in calm, the editor built for release; its aids of the
+    /// tests kept by the debug assertions of the crates of the controls and of the base alone.
     #[test]
-    #[ignore = "a measure, built optimised with the debug assertions: cargo test --config 'profile.measure.inherits=\"release\"' --config profile.measure.debug-assertions=true --profile measure -p t3dd_editor floor_of_a_full_screen -- --ignored --nocapture"]
+    #[ignore = "a measure, built for release: cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_base.debug-assertions=true --config profile.release.package.t3dd_controls.debug-assertions=true floor_of_a_full_screen -- --ignored --nocapture"]
     fn the_floor_of_a_full_screen_costs_a_few_milliseconds_on_one_thread() {
         let view = Rect {
             x: 0,
@@ -4387,51 +4451,63 @@ mod measure {
         let rows = view.h / bands + 1;
         let mut pixels = vec![Pixel::default(); (rows * view.w) as usize];
         let mut depth = vec![FAR; (rows * view.w) as usize];
-        let mut ends = Vec::new();
+        let mut kept = FloorKept::default();
+        kept.make_room((rows as usize, view.w as usize));
         let near = camera_written([6.74, 4.95, 8.87], 37.0, -22.0);
-        let mut costs = Vec::new();
+        let mut medians = Vec::new();
         for (camera, name) in [
             (maintainer_cameras()[0].0, "165"),
             (Camera::start(), "start"),
             (near, "near"),
         ] {
-            let plain = Scene::new(&camera, view, None).floor_grid(2.0, theme::chart().grid_step);
-            // The ground plain, then tinted by the faded lines (`editor.chart.floor_average_tint`).
-            for tinted in [false, true] {
-                let grid = FloorGrid { tinted, ..plain };
-                let mut best = f64::MAX;
-                for _ in 0..100 {
-                    let mut total = 0.0;
-                    for band in 0..bands {
-                        let top = (band * rows).min(view.h);
-                        let bottom = (top + rows).min(view.h);
-                        let mut target = Target::band(
-                            (&mut pixels, &mut depth, &mut ends),
-                            view,
-                            (top, bottom),
-                            0,
-                        );
-                        let started = std::time::Instant::now();
-                        target.ground(Some(&grid));
-                        target.floor(&grid);
-                        total += started.elapsed().as_secs_f64() * 1.0e3;
+            let soft = Scene::new(&camera, view, None).floor_grid(2.0, theme::chart().grid_step);
+            let sharp = FloorGrid {
+                covers: soft.covers.map(|cover| Cover::of(cover.width, 0.0)),
+                ..soft
+            };
+            for (kernel, lines) in [("box", sharp), ("kernel", soft)] {
+                // The ground plain, then tinted by the faded lines.
+                for tinted in [false, true] {
+                    let grid = FloorGrid { tinted, ..lines };
+                    let mut totals = (0..MEASURED_IMAGES)
+                        .map(|_| {
+                            let mut total = 0.0;
+                            for band in 0..bands {
+                                let top = (band * rows).min(view.h);
+                                let bottom = (top + rows).min(view.h);
+                                let buffers = (&mut pixels[..], &mut depth[..], &mut kept);
+                                let mut target = Target::band(buffers, view, (top, bottom), 0);
+                                let started = std::time::Instant::now();
+                                target.ground(Some(&grid));
+                                target.floor(&grid);
+                                total += started.elapsed().as_secs_f64() * 1.0e3;
+                            }
+                            total
+                        })
+                        .collect::<Vec<_>>();
+                    totals.sort_by(f64::total_cmp);
+                    let at = |share: usize| totals[(totals.len() - 1) * share / QUARTER];
+                    let (first, median, third) = (at(QUARTERS.0), at(QUARTER / 2), at(QUARTERS.1));
+                    println!(
+                        "{name}, {kernel}, tinted {tinted}: median {median:.2} ms, quartiles \
+                         {first:.2} to {third:.2} ms"
+                    );
+                    if kernel == "kernel" {
+                        medians.push((name, tinted, median));
                     }
-                    best = best.min(total);
                 }
-                println!("{name}, tinted {tinted}: the floor and its ground in {best:.2} ms");
-                costs.push((name, tinted, best));
             }
         }
         assert!(
-            costs.iter().all(|(_, tinted, best)| {
-                *best
+            medians.iter().all(|(_, tinted, median)| {
+                *median
                     <= if *tinted {
                         FLOOR_TINTED_FULL_SCREEN_MOST_MS
                     } else {
                         FLOOR_FULL_SCREEN_MOST_MS
                     }
             }),
-            "{costs:?}"
+            "{medians:?}"
         );
     }
 
