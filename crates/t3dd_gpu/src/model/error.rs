@@ -10,6 +10,8 @@ use t3dd_alloc::AccountsFull;
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::NameError;
 
+use t3dd_gpu_words::PathSet;
+
 use crate::model::handles::{AdapterAsked, AdapterId};
 use crate::settings::base::BackendChoice;
 
@@ -284,6 +286,36 @@ pub enum GpuError {
         /// Why, in words.
         why: &'static str,
     },
+    /// `gpu.artifact_unsealed`: bytes or a table of shaders outside their seal.
+    ArtifactUnsealed {
+        /// The artifact, by its index in its package; `None` for the table of the package.
+        artifact: Option<u32>,
+    },
+    /// `gpu.artifact_needs_unsupported`: an artifact needs what the device has not turned on.
+    ArtifactNeedsUnsupported {
+        /// The artifact, by its index in its package.
+        artifact: u32,
+        /// What it needs that the device does not carry at all.
+        absent: PathSet,
+        /// What it needs that the device carries without having turned it on at its opening:
+        /// forcible by `gpu.path.force`, at the next opening.
+        not_turned_on: PathSet,
+    },
+    /// `gpu.stencil_or_samples_unsupported`: a stencil or several samples asked of a
+    /// realization that makes neither yet.
+    StencilOrSamplesUnsupported,
+    /// `gpu.pipeline_not_ready`: a pipeline recorded while it is pending or failed.
+    PipelineNotReady {
+        /// Whether its creation still runs; false once it failed.
+        pending: bool,
+    },
+    /// `gpu.targets_beyond_limit`: more targets of color than the device carries.
+    TargetsBeyondLimit {
+        /// The targets the description writes.
+        asked: u32,
+        /// The targets the device carries.
+        carried: u32,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -340,6 +372,11 @@ impl HasErrorCode for GpuError {
             Self::SurfaceLinkEnded => codes::SURFACE_LINK_ENDED,
             Self::SurfaceLinkOutOfBounds { .. } => codes::SURFACE_LINK_OUT_OF_BOUNDS,
             Self::DeviceUnwatched { .. } => codes::DEVICE_UNWATCHED,
+            Self::ArtifactUnsealed { .. } => codes::ARTIFACT_UNSEALED,
+            Self::ArtifactNeedsUnsupported { .. } => codes::ARTIFACT_NEEDS_UNSUPPORTED,
+            Self::StencilOrSamplesUnsupported => codes::STENCIL_OR_SAMPLES_UNSUPPORTED,
+            Self::PipelineNotReady { .. } => codes::PIPELINE_NOT_READY,
+            Self::TargetsBeyondLimit { .. } => codes::TARGETS_BEYOND_LIMIT,
         }
     }
 }
@@ -596,6 +633,57 @@ impl GpuError {
                 f,
                 "the device gives no gate of the image, {why}; start its watcher, or ask the device the module holds now"
             ),
+            Self::ArtifactUnsealed {
+                artifact: Some(artifact),
+            } => write!(
+                f,
+                "the artifact {artifact} of its package is outside its seal; seal the shaders again with the key of the build"
+            ),
+            Self::ArtifactUnsealed { artifact: None } => write!(
+                f,
+                "the table of the package is outside its seal (its signature, its form, or no key in the build); seal the shaders again with the key of the build"
+            ),
+            Self::ArtifactNeedsUnsupported {
+                artifact,
+                absent,
+                not_turned_on,
+            } => {
+                write!(f, "the artifact {artifact} needs")?;
+                if absent.is_empty() && not_turned_on.is_empty() {
+                    return f.write_str(
+                        " what the device has not turned on, without naming it; read the needs of its table",
+                    );
+                }
+                if !absent.is_empty() {
+                    write!(f, " [{absent}], which the device does not carry")?;
+                }
+                if !absent.is_empty() && !not_turned_on.is_empty() {
+                    f.write_str(", and")?;
+                }
+                if !not_turned_on.is_empty() {
+                    write!(
+                        f,
+                        " [{not_turned_on}], which it carries turned off; force those at the next opening"
+                    )?;
+                }
+                Ok(())
+            }
+            Self::StencilOrSamplesUnsupported => write!(
+                f,
+                "a stencil, or several samples, before the realization makes them; draw without a stencil and with one sample"
+            ),
+            Self::PipelineNotReady { pending: true } => write!(
+                f,
+                "the pipeline is still being made, nothing recorded; skip the draw or bind its fallback"
+            ),
+            Self::PipelineNotReady { pending: false } => write!(
+                f,
+                "the pipeline failed, nothing recorded; bind its fallback and read its error in the list of the pipelines"
+            ),
+            Self::TargetsBeyondLimit { asked, carried } => write!(
+                f,
+                "{asked} targets of color asked, the device carries {carried}; write at most {carried}"
+            ),
         }
     }
 }
@@ -604,6 +692,8 @@ impl std::error::Error for GpuError {}
 
 #[cfg(test)]
 mod tests {
+    use t3dd_gpu_words::PathId;
+
     use super::*;
 
     #[test]
@@ -719,6 +809,18 @@ mod tests {
             GpuError::DeviceUnwatched {
                 why: "its watcher does not run",
             },
+            GpuError::ArtifactUnsealed { artifact: Some(2) },
+            GpuError::ArtifactNeedsUnsupported {
+                artifact: 1,
+                absent: PathSet::EMPTY.with(PathId::DXR),
+                not_turned_on: PathSet::EMPTY.with(PathId::MESH_SHADER),
+            },
+            GpuError::StencilOrSamplesUnsupported,
+            GpuError::PipelineNotReady { pending: true },
+            GpuError::TargetsBeyondLimit {
+                asked: 9,
+                carried: 8,
+            },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {
@@ -731,6 +833,24 @@ mod tests {
         assert_eq!(
             rank.to_string(),
             "gpu.adapter_not_found: no adapter rank:4; read the adapters again and choose one of the list"
+        );
+        let none_named = GpuError::ArtifactNeedsUnsupported {
+            artifact: 3,
+            absent: PathSet::EMPTY,
+            not_turned_on: PathSet::EMPTY,
+        };
+        assert_eq!(
+            none_named.to_string(),
+            "gpu.artifact_needs_unsupported: the artifact 3 needs what the device has not turned on, without naming it; read the needs of its table"
+        );
+        let absent_only = GpuError::ArtifactNeedsUnsupported {
+            artifact: 1,
+            absent: PathSet::EMPTY.with(PathId::DXR),
+            not_turned_on: PathSet::EMPTY,
+        };
+        assert_eq!(
+            absent_only.to_string(),
+            "gpu.artifact_needs_unsupported: the artifact 1 needs [dxr], which the device does not carry"
         );
         assert_eq!(
             refusals[2].to_string(),

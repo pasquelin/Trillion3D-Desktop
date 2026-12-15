@@ -28,8 +28,9 @@ public-deps = ["t3dd_gpu_words", "t3dd_base", "t3dd_collections", "t3dd_settings
 # The reference backend, named by `gpu.backend = reference`: it runs on the processor,
 # compiles everywhere and serves the tests (those of this crate always have it) and the
 # integration on a machine without a graphics card; a shipped game never takes it, and without
-# this option its code is not compiled.
-reference-backend = []
+# this option its code is not compiled. It verifies the seal of the shaders as the boundaries do
+# (docs/design/gpu.md amendment 67 line 9), by `ed25519-compact`, which only it takes.
+reference-backend = ["dep:ed25519-compact"]
 # The conformance suite (`t3dd_gpu::conformance`): the same tapes played on a realization and on
 # the reference backend, their results compared by footprint. Only the tests of the
 # realizations turn it on; it takes the reference backend, its point of comparison, and a
@@ -60,6 +61,9 @@ t3dd_settings = { path = "../t3dd_settings" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 # The contract of the modules: the module `gpu` declares, prepares, installs, serves and stops.
 t3dd_module = { path = "../t3dd_module" }
+# The folder of the engine in the folders of the person, under which the rule of
+# `gpu.pipeline_cache.folder` names the folder of the cache of pipelines.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
 # The commands `gpu.*` and their results.
 t3dd_command = { path = "../t3dd_command" }
 # The state the commands read, a resource of the world of the main track.
@@ -83,6 +87,10 @@ atomic_refcell = { workspace = true }
 # The PNG file `gpu.texture.export` writes, off the frame, in the job of the command; in no
 # public signature.
 png = { workspace = true }
+# The signature of the table of a package of shaders the reference backend verifies, as the
+# boundaries do (docs/design/gpu.md amendment 67 line 9): without option, so without `getrandom`;
+# in no public signature; under the option `reference-backend` alone.
+ed25519-compact = { workspace = true, optional = true }
 # The handles of a window and of its display, which the window a surface owns gives
 # (`SurfaceWindow`); read by a realization only during the calls the window is lent to.
 raw-window-handle = { workspace = true }
@@ -108,6 +116,8 @@ t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 # The test aids of the commands: a world of one resource (`test_support::OneResource`).
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 allocation-counter = { workspace = true }
+# The reference backend of the tests of the crate, compiled without its option: the seal it checks.
+ed25519-compact = { workspace = true }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
 
 # Its own program, so that no other test allocates while its window is open; on the reference

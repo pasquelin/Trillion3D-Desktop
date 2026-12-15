@@ -5,8 +5,9 @@ use core::any::Any;
 
 use t3dd_gpu::{
     AdapterId, AdapterKind, AdapterMemory, ApiFamily, BackendOptions, CapabilityProfile,
-    DeviceBackend, DeviceOptions, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel,
-    GpuBackend, GpuCapabilities, GpuError, GpuLimits, LinkSet, Technique, intern_adapter_name,
+    DeviceBackend, DeviceOptions, DriverIdentity, DynamicStates, FloorVerdict, GpuAdapterInfo,
+    GpuApiLevel, GpuBackend, GpuCapabilities, GpuError, GpuLimits, LinkSet, Technique,
+    intern_adapter_name,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -195,6 +196,13 @@ fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
 const TEXTURE_TO_BUFFER_STEP: u32 =
     t3dd_base::exact_u32_of_u64(bridge::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT);
 
+/// The targets of color of a pass of Metal, the boundary's own (*Metal Feature Set Tables*).
+const COLOR_TARGETS: u32 = {
+    let targets = bridge::APPLE_COLOR_TARGETS_PER_PASS;
+    assert!(targets <= u32::MAX as usize);
+    targets as u32
+};
+
 /// Fixed (standard): the step of the offset of a copy from a buffer to a texture and of its
 /// rows, under Metal: the texel alone, which the format gives (*Metal Feature Set Tables*;
 /// `docs/design/gpu.md` amendment 29 line 2).
@@ -227,6 +235,11 @@ fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
             texture_to_buffer_align_bytes: TEXTURE_TO_BUFFER_STEP,
             buffer_to_texture_align_bytes: TEXEL_STEP_ALONE,
             copy_row_pitch_align_bytes: TEXEL_STEP_ALONE,
+            color_targets: COLOR_TARGETS,
+            // The encoder of a pass sets the depth, the faces and the bias, but no command of a
+            // tape carries them yet: none is folded out of the key of a pipeline
+            // (`docs/design/gpu.md` amendment 67 line 2 (c)).
+            dynamic_states: DynamicStates::NONE,
         },
     }
 }

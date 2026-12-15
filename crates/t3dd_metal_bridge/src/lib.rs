@@ -124,11 +124,7 @@ pub use memory::{
     BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
     TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
-pub use pipeline::{
-    BlendFactor, BlendOp, BlendState, BlendTerm, ColorTargetState, ComputePipelineDesc,
-    PrimitiveKind, RenderPipelineDesc, ShaderEntry, WRITE_ALPHA, WRITE_BLUE, WRITE_GREEN,
-    WRITE_RED,
-};
+pub use pipeline::{ColorTargetState, ComputePipelineDesc, RenderPipelineDesc, ShaderEntry};
 pub use pool::{
     BackgroundPool, BackgroundPools, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted,
     PoolSizes, PresentReserves, Reservoir,
@@ -136,7 +132,7 @@ pub use pool::{
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
 pub use residency::{ServiceError, ServicePoint};
-pub use seal::{NeedSet, SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
+pub use seal::{SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 pub use surface::{
     APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
     FinalCopy, FrameRateRange, HdrMetadata, LayerDesc, LayerExtent, LinkUpdate, MainThreadMarker,
@@ -304,8 +300,8 @@ pub enum BridgeError {
     ArtifactNeedsUnsupported {
         /// The index of the artifact in its package.
         artifact: u32,
-        /// The capabilities missing, by their paths ([`NeedSet::paths`]).
-        missing: NeedSet,
+        /// The capabilities missing, by their paths.
+        missing: t3dd_gpu_words::PathSet,
     },
     /// A stencil, or more than one sample per pixel, asked while the boundary makes no format of
     /// depth and stencil and no texture of several samples

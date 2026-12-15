@@ -5,6 +5,7 @@
 //! and the module does the work at node S3 of the same lot (`RunningModule::serve`).
 
 pub(crate) mod memory;
+pub(crate) mod pipeline;
 pub(crate) mod queue;
 pub(crate) mod read;
 pub(crate) mod status;
