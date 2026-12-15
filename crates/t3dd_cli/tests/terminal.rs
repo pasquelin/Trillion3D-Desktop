@@ -813,7 +813,11 @@ fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
     );
     let config: Value =
         serde_json::from_str(envelope["result"]["config"].as_str().unwrap_or("{}"))?;
-    assert_eq!(config["mcpServers"]["t3dd"]["type"], "stdio", "{config}");
+    assert_eq!(
+        config["mcpServers"][t3dd_mcp::SERVER_NAME]["type"],
+        "stdio",
+        "{config}"
+    );
     // The form that launches a host for the client: the program made absolute against the
     // folder of the tool, and the host given the words of the same private folder after `--`.
     let output = t3dd(

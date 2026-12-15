@@ -730,7 +730,13 @@ pub(crate) mod tool_commands {
     static NO_SERVER: MessageTemplate = MessageTemplate::checked(
         "the tool serves no HTTP in a call of the terminal, which ends with its answer",
         &[],
-        Some("run `t3dd serve --http`, or call http.enable through `t3dd mcp`"),
+        Some(t3dd_base::joined_text!(
+            "run `",
+            t3dd_command::grammar::TOOL_NAME,
+            " serve --http`, or call http.enable through `",
+            t3dd_command::grammar::TOOL_NAME,
+            " mcp`"
+        )),
         None,
     );
 
@@ -848,8 +854,14 @@ pub(crate) mod tool_commands {
     /// `mcpServers` of the type `stdio`, its command and its arguments (modelcontextprotocol.io,
     /// « Connect to local MCP servers »; code.visualstudio.com, « MCP configuration reference »,
     /// its portable form; read on 2026-12-14), and the default name of the server.
-    const CLIENT_CONFIG: (&str, &str, &str, &str, &str, &str) =
-        ("mcpServers", "type", "stdio", "command", "args", "t3dd");
+    const CLIENT_CONFIG: (&str, &str, &str, &str, &str, &str) = (
+        "mcpServers",
+        "type",
+        "stdio",
+        "command",
+        "args",
+        t3dd_mcp::SERVER_NAME,
+    );
 
     /// Give the configuration a client of MCP takes to reach the engine through the tool.
     ///
