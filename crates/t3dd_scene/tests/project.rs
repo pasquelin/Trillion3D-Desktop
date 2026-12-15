@@ -368,7 +368,7 @@ impl Inline {
     fn new() -> Outcome<Self> {
         let scheduler = Scheduler::start(
             &SchedulerConfig::for_tests(1, 1),
-            &CpuTopology::given_one_level(4)?,
+            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
         )?;
         Ok(Self {
             done: Mutex::new(Vec::new()),
@@ -1750,7 +1750,7 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
     let scheduler = Scheduler::start(
         &SchedulerConfig::for_tests(1, 1),
-        &CpuTopology::given_one_level(4)?,
+        &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
     )?;
     // Raised as it falls, the test failed or not, before the scheduler: the reading goes on.
     let release = Lift::releasing(&RELEASED);
