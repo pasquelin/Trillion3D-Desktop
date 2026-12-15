@@ -1689,7 +1689,7 @@ mod measure_tests {
     #[test]
     fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_with_the_spinning()
     -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
         let go = Arc::new(AtomicBool::new(false));
         let provider = HeldThreads {
             go: Arc::clone(&go),
@@ -1730,7 +1730,7 @@ mod measure_tests {
     #[test]
     fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_during_an_image()
     -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
         let go = Arc::new(AtomicBool::new(false));
         let provider = HeldThreads {
             go: Arc::clone(&go),
@@ -1786,7 +1786,7 @@ mod measure_tests {
     #[test]
     fn a_probe_turned_on_after_a_start_that_did_not_wait_calibrates_its_loop_at_once()
     -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
         let provider = HeldThreads {
             go: Arc::new(AtomicBool::new(true)),
             caller_may_block: false,
@@ -1815,7 +1815,7 @@ mod measure_tests {
     #[test]
     fn a_probe_turned_on_during_the_spinning_leaves_its_loop_to_a_worker() -> Result<(), TaskError>
     {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
         let go = Arc::new(AtomicBool::new(false));
         let provider = HeldThreads {
             go: Arc::clone(&go),
@@ -1864,7 +1864,7 @@ mod measure_tests {
     /// loop asked and calibrate nothing; the worker let go calibrates it, once.
     #[test]
     fn a_setting_applied_while_the_loop_is_asked_leaves_it_to_a_worker() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
         let go = Arc::new(AtomicBool::new(false));
         let provider = HeldThreads {
             go: Arc::clone(&go),

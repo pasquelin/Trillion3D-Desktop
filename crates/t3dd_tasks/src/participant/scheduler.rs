@@ -2476,6 +2476,7 @@ mod tests {
     use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
     use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::TEST_CORES;
 
     use t3dd_alloc::settings::ArenaRetention;
     use t3dd_base::NanoDuration;
@@ -2613,7 +2614,7 @@ mod tests {
     #[test]
     fn the_wake_is_calibrated_at_start_without_workers_of_the_frame() {
         let running = Arc::new(AtomicU32::new(0));
-        let Ok(topology) = CpuTopology::given_one_level(4) else {
+        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start_with(
@@ -2928,7 +2929,7 @@ mod tests {
     #[test]
     fn a_new_policy_of_the_arenas_reaches_the_workers() {
         let mut config = SchedulerConfig::for_tests(2, 1);
-        let Ok(topology) = CpuTopology::given_one_level(4) else {
+        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start(&config, &topology) {
@@ -3246,7 +3247,7 @@ mod tests {
         provider: Box<dyn ThreadProvider>,
     ) -> (Scheduler, usize) {
         config.service_workers = Count::Set(1);
-        let Ok(topology) = CpuTopology::given_one_level(4) else {
+        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start_with(&config, &topology, provider) {
@@ -3382,7 +3383,7 @@ mod tests {
     #[test]
     fn a_stop_behind_a_first_one_that_woke_nobody_wakes_the_workers() {
         let config = SchedulerConfig::for_tests(1, 0);
-        let Ok(topology) = CpuTopology::given_one_level(4) else {
+        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start(&config, &topology) {
@@ -3628,7 +3629,7 @@ mod tests {
     #[test]
     fn grow_starts_no_worker_once_the_stop_is_written() {
         let config = SchedulerConfig::for_tests(0, 1);
-        let Ok(topology) = CpuTopology::given_one_level(4) else {
+        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start_with(
@@ -3669,7 +3670,7 @@ mod tests {
     #[test]
     fn stop_here_waits_for_a_task_under_way() {
         let config = SchedulerConfig::for_tests(1, 0);
-        let Ok(topology) = CpuTopology::given_one_level(4) else {
+        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
             panic!("no topology");
         };
         let scheduler = match Scheduler::start(&config, &topology) {
@@ -3774,7 +3775,7 @@ mod tests {
     #[test]
     fn a_start_that_fails_to_grow_waits_for_the_workers_it_started() {
         let config = SchedulerConfig::for_tests(2, 0);
-        let Ok(topology) = CpuTopology::given_one_level(4) else {
+        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
             panic!("no topology");
         };
         let ended = Arc::new(AtomicU32::new(0));
@@ -3815,7 +3816,7 @@ mod tests {
             Some(HostKind::Tool),
             Some(HostKind::Server),
         ];
-        let Ok(one) = CpuTopology::given_one_level(4) else {
+        let Ok(one) = CpuTopology::given_one_level(TEST_CORES) else {
             panic!("no topology");
         };
         let Ok(two) = CpuTopology::given_levels(&[("Performance", 4), ("Efficiency", 4)]) else {

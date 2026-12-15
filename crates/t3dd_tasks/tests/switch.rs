@@ -21,7 +21,7 @@ use t3dd_tasks::{
     PlanInput, RunInput, RunOutcome, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault,
     VersionBase, WorkPlan, graph_codes,
 };
-use t3dd_topology::test_support::one_level_machine;
+use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 mod l5_graphs;
 
@@ -117,7 +117,7 @@ fn final_node() -> NodeSpec {
 fn start(timed: bool) -> (Scheduler, AttachedThread) {
     let mut config = SchedulerConfig::for_tests(3, 1);
     config.graph.node_timing = timed;
-    let scheduler = Scheduler::start(&config, &one_level_machine(4))
+    let scheduler = Scheduler::start(&config, &one_level_machine(TEST_CORES))
         .unwrap_or_else(|error| panic!("the scheduler did not start: {error}"));
     let me = l5_graphs::participant(&scheduler);
     (scheduler, me)

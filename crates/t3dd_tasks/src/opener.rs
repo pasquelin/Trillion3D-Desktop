@@ -294,6 +294,7 @@ mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::TEST_CORES;
 
     use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
@@ -357,7 +358,7 @@ mod tests {
     #[test]
     fn task_opener_opens_like_the_scheduler() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(1, 1);
-        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(TEST_CORES)?)?;
         let opener = scheduler.task_opener();
 
         let lane = opener.open_lane(LaneSpec {
@@ -446,7 +447,7 @@ mod tests {
     #[test]
     fn task_opener_enlists_like_the_scheduler() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(1, 1);
-        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(TEST_CORES)?)?;
         let opener = scheduler.task_opener();
         let spec = crate::PrimingSpec {
             kind: &PLAY_NOTHING,

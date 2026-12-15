@@ -1868,6 +1868,7 @@ pub(super) mod tests {
     use core::time::Duration;
     use std::time::Instant;
     use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::TEST_CORES;
 
     use t3dd_base::NanoDuration;
     use t3dd_base::sync::MutexThroughPoison;
@@ -1941,7 +1942,7 @@ pub(super) mod tests {
     /// and no queue of a frame is left marked as holding work.
     #[test]
     fn a_leaving_worker_hands_its_queued_work_over() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(2, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let released = Lift::releasing(&RELEASE);
@@ -2005,7 +2006,7 @@ pub(super) mod tests {
     /// hand, so that the one woken is the one that leaves.
     #[test]
     fn a_worker_that_leaves_passes_its_wake_on() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(2, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
@@ -2078,7 +2079,7 @@ pub(super) mod tests {
     /// it; nobody searches when it hands the role over.
     #[test]
     fn a_keeper_that_takes_work_hands_its_timer_over() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(1, 2);
         // The keepers of time are workers of service: no thread of the timekeeper.
         let scheduler = Scheduler::start_with(
@@ -2336,7 +2337,7 @@ pub(super) mod tests {
     /// its request stays posed; it plays at its rest.
     #[test]
     fn a_frame_worker_with_a_request_reads_nothing_more_per_task() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let go = Lift::releasing(&CHAIN_GO);
@@ -2408,7 +2409,7 @@ pub(super) mod tests {
 
     /// One worker of frame, none of service, the test thread attached as `Main` to wait.
     fn one_frame_worker() -> Result<(Scheduler, crate::participant::AttachedThread), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let me = scheduler.attach_current_thread(
@@ -2581,7 +2582,7 @@ pub(super) mod tests {
     /// topic `task.worker_panicked` has it to tell, with its place and its origin.
     #[test]
     fn on_system_stop_takes_up_no_panic() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(1, 0);
         config.graph.panic_on_system = crate::graph::PanicPolicy::Stop;
         let scheduler = Scheduler::start(&config, &topology)?;
@@ -2637,7 +2638,7 @@ pub(super) mod tests {
     /// (`ordonnanceur.md` amendment 38).
     #[test]
     fn the_timekeeper_fires_what_is_due_on_its_own_place() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(1, 1);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
@@ -2668,7 +2669,7 @@ pub(super) mod tests {
         change: impl FnOnce(&mut SchedulerConfig),
         provider: Box<dyn crate::threads::ThreadProvider>,
     ) -> Result<Scheduler, TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(0, 1);
         change(&mut config);
         Scheduler::start_with(&config, &topology, provider)
@@ -2920,7 +2921,7 @@ pub(super) mod tests {
     /// its place: the task ends while the thread is held, and the timekeeper runs once let go.
     #[test]
     fn a_growth_inside_a_task_never_waits_for_the_timekeeper() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(1, 0);
         let held = HeldThreads::new(holds_the_timekeeper);
         let let_go = std::sync::Arc::clone(&held.let_go);
@@ -2956,7 +2957,7 @@ pub(super) mod tests {
     /// state.
     #[test]
     fn a_worker_makes_what_it_keeps_before_it_poses_its_class() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &topology)?;
         let workers: Vec<usize> = (0..scheduler.shared.worker_places)
             .filter(|place| scheduler.shared.slots[*place].occupant() != Occupant::Free)
@@ -2980,7 +2981,7 @@ pub(super) mod tests {
     /// returns with both provisioned.
     #[test]
     fn the_start_returns_with_every_worker_of_service_provisioned() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(1, 2);
         config.service_start_wait = NanoDuration::from_millis(u64::from(
             *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
@@ -3035,7 +3036,7 @@ pub(super) mod tests {
             )
             .0
         };
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(1, 1);
         config.service_start_wait = HELD_SERVICE_WAIT;
         let held = HeldThreads::new(holds_a_worker_of_service);
@@ -3089,7 +3090,7 @@ pub(super) mod tests {
         threads: HeldThreads,
     ) -> Result<Scheduler, TaskError> {
         use crate::participant::scheduler::{WAITED_HELD_AT_BIRTH, WAITED_READ_BACK_AT_BIRTH};
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_class = Some(t3dd_topology::ThreadClass::Economy);
         config.waited_workers = 1;
@@ -3259,7 +3260,7 @@ pub(super) mod tests {
     #[test]
     fn a_worker_born_under_its_class_raises_it_first() -> Result<(), TaskError> {
         super::super::note_posed_class(t3dd_topology::ThreadClass::Economy);
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(1, 0);
         config.frame_class = t3dd_topology::ThreadClass::Critical;
         let scheduler = Scheduler::start(&config, &topology)?;
@@ -3308,7 +3309,7 @@ pub(super) mod tests {
             timekeeper_listed(&scheduler).map(|record| record.requested),
             Some(t3dd_topology::ThreadClass::Standard)
         );
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.timekeeper_class = t3dd_topology::ThreadClass::Economy;
         scheduler.apply(&config, &topology)?;
@@ -3345,7 +3346,7 @@ pub(super) mod tests {
             timekeeper_listed(&scheduler).is_none(),
             "no timekeeper without a worker of service"
         );
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.timekeeper_class = t3dd_topology::ThreadClass::Economy;
         scheduler.apply(&config, &topology)?;
@@ -3396,7 +3397,7 @@ pub(super) mod tests {
     /// read the flag down, would not wait for.
     #[test]
     fn a_stop_written_before_the_timekeeper_is_asked_makes_no_thread() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(CountedTimekeeper))?;
         let shared = &scheduler.shared;
@@ -3449,7 +3450,7 @@ pub(super) mod tests {
     /// themselves.
     #[test]
     fn a_panicking_timer_takes_the_mark_of_the_returning_keeper_off() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(1, 2);
         let scheduler = Scheduler::start_with(
             &config,
@@ -3493,7 +3494,7 @@ pub(super) mod tests {
     /// state the scheduler shared lives on — held here through the stop.
     #[test]
     fn the_stop_clears_the_table_of_priming() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let priming = scheduler.enlist_priming(primed_spec())?;
@@ -3564,7 +3565,7 @@ pub(super) mod tests {
     /// panic read as one of the engine, the worker gone.
     #[test]
     fn a_child_run_on_the_spot_in_a_lane_that_panics_is_taken_up() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let lane = scheduler.open_lane(crate::lane::LaneSpec {
@@ -3632,6 +3633,7 @@ mod waited_tests {
     use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use core::time::Duration;
     use std::sync::{Arc, Mutex};
+    use t3dd_topology::test_support::TEST_CORES;
 
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until, held_while};
@@ -3757,7 +3759,7 @@ mod waited_tests {
         service: u32,
         change: impl FnOnce(&mut SchedulerConfig),
     ) -> Result<(Scheduler, SchedulerConfig, CpuTopology), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(0, service);
         config.service_class = Some(SERVICE_CLASS);
         config.waited_workers = 1;
@@ -4379,7 +4381,7 @@ mod waited_tests {
         held_at_birth: &'static std::thread::LocalKey<core::cell::RefCell<Option<Arc<AtomicBool>>>>,
         read: impl FnOnce(&Scheduler) -> u32,
     ) -> Result<u32, TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_class = Some(SERVICE_CLASS);
         config.waited_workers = 1;
@@ -4802,7 +4804,7 @@ mod waited_tests {
     /// (i) `task.service_workers = 0`: no waited worker, said.
     #[test]
     fn no_waited_worker_without_a_service_worker() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(1, 0);
         config.waited_workers = 1;
         let scheduler = Scheduler::start(&config, &topology)?;
