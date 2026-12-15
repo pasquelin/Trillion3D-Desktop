@@ -47,7 +47,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md](ecs/13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md) | 300 | Seconde passe (2026-11-17) : ce qui a changé, et où … Ce que ce design fournit à scene.md, et ce qu'il lui laisse |
 | [13-01-p3-questions-pour-le-mainteneur.md](ecs/13-01-p3-questions-pour-le-mainteneur.md) | 243 | Questions pour le mainteneur … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](ecs/14-01-14-decoupage-en-lots.md) | 119 | 14. Découpage en lots |
-| [amendements/README.md](ecs/amendements/README.md) | 979 | amendements 1-43, 44-57, 60-72 : un fichier par amendement, une ligne chacun dans cet index (80 fichiers) |
+| [amendements/README.md](ecs/amendements/README.md) | 979 | amendements 1-43, 44-57, 60-72, 74 : un fichier par amendement, une ligne chacun dans cet index (80 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -561,7 +561,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](ecs/amendements/README.md) | 1-43, 44-57, 60-72 | 979 |
+| [amendements/README.md](ecs/amendements/README.md) | 1-43, 44-57, 60-72, 74 | 979 |
 
 ## 16. Validation
 

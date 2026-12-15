@@ -86,3 +86,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [070.md](070.md) | 22 | Amendement 70, « Ce que le plan, le parcours et la construction d'un système donnent à ses paramètres : les blocs et leurs lignes, le rang du bloc … |
 | [071.md](071.md) | 10 | Amendement 71, « Le refus d'une autre crate, dit par le monde avec son propre code : EcsError::Refused » — validé par l'agent qui conduit le … |
 | [072.md](072.md) | 15 | Amendement 72, « La FNV-1a descend dans le socle ; les noms des lignes du journal d'un changement refusé écrits une fois » — Validé par la session … |
+| [074.md](074.md) | 9 | Amendement 74, « Les commandes du monde nommées par leur déclaration » — à valider par le mainteneur (questionnaire). … |
