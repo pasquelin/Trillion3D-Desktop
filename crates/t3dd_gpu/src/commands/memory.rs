@@ -78,7 +78,7 @@ pub enum ResourceSort {
 
 // Every sort, in the order the list walks them, a cursor holding the rank of the one it
 // stopped in.
-t3dd_base::define_choice_table!(pub(crate) ResourceSort { Buffer, Texture, Heap });
+t3dd_base::define_choice_table!(pub(crate) ResourceSort { Buffer, Texture, Heap } wide);
 
 impl ResourceSort {
     /// The text form.
@@ -272,7 +272,7 @@ impl GpuDevice {
             if out.len() == limit
                 && let Some(at) = self.slot_from(walked, index, account)
             {
-                return Some((walked.rank() as u64) << CURSOR_SORT_SHIFT | u64::from(at));
+                return Some(walked.wide_word() << CURSOR_SORT_SHIFT | u64::from(at));
             }
             index = 0;
         }
@@ -527,7 +527,7 @@ impl MemoryGroup {
     /// keys of two groupings are never compared.
     fn key(&self) -> u64 {
         match self {
-            Self::Kind(kind, _) => kind.rank() as u64,
+            Self::Kind(kind, _) => kind.wide_word(),
             Self::Account(account, _) => u64::from(account.raw()),
             Self::Heap(heap, _) => {
                 let raw = heap.raw();
@@ -966,7 +966,7 @@ pub(crate) fn memory_status_of(
         upload: UploadResult {
             regions: ring.regions(),
             region_bytes: ring.region_bytes(),
-            refused: t3dd_base::noise::saturated_u32_of(ring.refused()),
+            refused: t3dd_base::saturated_u32_of(ring.refused()),
             high_bytes: ring.high_bytes(),
             switch_waiting: ring.switch_waiting(),
             switch_refused: ring.switch_refused(),
@@ -975,7 +975,7 @@ pub(crate) fn memory_status_of(
             background_refused: ring.background_refused(),
         },
         readback: ReadbackResult {
-            rings_releasing: t3dd_base::noise::saturated_u32(device.rings_releasing()),
+            rings_releasing: t3dd_base::saturated_u32(device.rings_releasing()),
             refused_full: device.readback_refused_full(),
         },
         awaiting_residency: device.awaiting_residency(),

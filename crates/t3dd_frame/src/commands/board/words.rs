@@ -5,7 +5,6 @@
 
 use t3dd_base::Rate;
 
-use super::word_of;
 use crate::clock::{ClockMode, StepMode};
 use crate::clock_source::ClockSourceKind;
 use crate::conductor::{ViewRunState, WaitMethod};
@@ -250,8 +249,8 @@ macro_rules! narrow_words {
 
 narrow_words!(u16, u32);
 
-/// The choices kept by their rank (`rank`, `from_rank`), each with the variant a word that names
-/// none reads as.
+/// The choices kept by their rank (`wide_word`, `from_wide_word`), each with the variant a word
+/// that names none reads as.
 macro_rules! choice_words {
     ($($choice:ty => $misfit:expr),* $(,)?) => {$(
         impl Word for $choice {
@@ -259,11 +258,11 @@ macro_rules! choice_words {
             const MISFIT: Self = $misfit;
 
             fn word(&self) -> u64 {
-                word_of(self.rank())
+                self.wide_word()
             }
 
             fn of_word(word: u64) -> Option<Self> {
-                usize::try_from(word).ok().and_then(<$choice>::from_rank)
+                <$choice>::from_wide_word(word)
             }
         }
     )*};

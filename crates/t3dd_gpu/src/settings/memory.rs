@@ -662,7 +662,7 @@ impl ObjectOptions {
         let sampler_slots = sampler_slots_asked.min(limits.sampler_slots);
         let limited = |asked: u32, kept: u32| (kept < asked).then_some(asked);
         let objects = &self.objects;
-        let heaps_rule = t3dd_base::noise::saturated_u32_of(budget / block_bytes);
+        let heaps_rule = t3dd_base::saturated_u32_of(budget / block_bytes);
         Ok(ObjectSizes {
             images_in_flight: images,
             resource_slots,

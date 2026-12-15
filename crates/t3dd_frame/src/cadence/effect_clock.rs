@@ -117,7 +117,7 @@ impl EffectClock {
         let due = self.catch_up();
         let run = due.min(u64::from(self.rules.max_steps_per_image));
         self.given_up = self.given_up.saturating_add(due - run);
-        t3dd_base::noise::saturated_u32_of(run)
+        t3dd_base::saturated_u32_of(run)
     }
 
     /// Holds the clock: no effect time passes.
@@ -159,7 +159,7 @@ impl EffectClock {
     /// to run now, without the most per image. A span below 0 is nothing.
     pub fn prewarm(&mut self, span: RationalTime) -> u32 {
         self.add_time(span);
-        t3dd_base::noise::saturated_u32_of(self.catch_up())
+        t3dd_base::saturated_u32_of(self.catch_up())
     }
 
     /// The effect time of the steps elapsed, to the nanosecond: it never goes back, whatever

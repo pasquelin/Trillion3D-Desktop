@@ -38,7 +38,7 @@ pub(crate) fn to_index(value: u32) -> usize {
 /// The index `value` as a rank: every table of the compilation is bounded by
 /// `render_graph.limits.*`, far under `u32::MAX`.
 pub(crate) fn rank(value: usize) -> u32 {
-    t3dd_base::noise::saturated_u32(value)
+    t3dd_base::saturated_u32(value)
 }
 
 use t3dd_gpu::{ApiFamily, TextureFormat, TextureUsage};

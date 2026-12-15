@@ -356,12 +356,12 @@ fn build(
     let mut succ_start = Vec::with_capacity(count + SUCCESSOR_STARTS_BEYOND);
     let mut succs = Vec::new();
     let mut bound: Vec<(usize, Band, u32)> = Vec::new();
-    let as_rank = |node: usize| t3dd_base::noise::saturated_u32(rank[node]);
+    let as_rank = |node: usize| t3dd_base::saturated_u32(rank[node]);
     for &node in order {
         let Some(spec) = by_declaration.get_mut(node).and_then(Option::take) else {
             continue;
         };
-        succ_start.push(t3dd_base::noise::saturated_u32(succs.len()));
+        succ_start.push(t3dd_base::saturated_u32(succs.len()));
         let mut next: Vec<u32> = kept[node].iter().map(|next| as_rank(*next)).collect();
         next.sort_unstable();
         succs.extend(next);
@@ -394,11 +394,11 @@ fn build(
         });
     }
     // The virtual source: its successors are the roots.
-    succ_start.push(t3dd_base::noise::saturated_u32(succs.len()));
+    succ_start.push(t3dd_base::saturated_u32(succs.len()));
     let mut root_ranks: Vec<u32> = roots.iter().map(|root| as_rank(*root)).collect();
     root_ranks.sort_unstable();
     succs.extend(root_ranks);
-    succ_start.push(t3dd_base::noise::saturated_u32(succs.len()));
+    succ_start.push(t3dd_base::saturated_u32(succs.len()));
     let sinks: Vec<usize> = (0..count).filter(|node| kept[*node].is_empty()).collect();
     let final_node = match sinks[..] {
         [sink]

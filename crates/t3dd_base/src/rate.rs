@@ -6,7 +6,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering as Order};
 
 use crate::error::BaseError;
-use crate::integer::{greatest_common_divisor_u32, greatest_common_divisor_u128};
+use crate::integer::{exact_u32_of_u64, greatest_common_divisor_u32, greatest_common_divisor_u128};
 use crate::text::{
     DECIMAL_BASE, LeadingZeros, decimal_digits, parse_digits_wide, read_number, write_ascii,
     write_unsigned_decimal,
@@ -68,12 +68,8 @@ fn reduced_wide(num: u128, den: u128) -> Option<(u32, NonZeroU32)> {
 
 impl Rate {
     /// Fixed (structure): the most images per second of a whole rate, one per nanosecond,
-    /// so that two images never share an instant. 10⁹ fits 32 bits: the assertion makes the
-    /// cast exact, at compile time.
-    pub const WHOLE_MAX: u32 = {
-        assert!(NS_PER_SECOND <= u32::MAX as u64);
-        NS_PER_SECOND as u32
-    };
+    /// so that two images never share an instant. 10⁹ fits 32 bits, checked at compile time.
+    pub const WHOLE_MAX: u32 = exact_u32_of_u64(NS_PER_SECOND);
 
     /// The rate `num / den`, reduced. Zero (`num` or `den`) is refused with
     /// `base.rate_zero`; a period under one nanosecond (`num > 10⁹ × den`) with

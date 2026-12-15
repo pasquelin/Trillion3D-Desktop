@@ -374,7 +374,7 @@ impl Trail {
 
     /// The bytes of the step `rank` in a path.
     fn step_bytes(rank: usize) -> usize {
-        FieldPath::step_bytes(t3dd_base::noise::saturated_u32(rank))
+        FieldPath::step_bytes(t3dd_base::saturated_u32(rank))
     }
 
     /// Whether the value reached lies deeper than a path reaches, the reader refusing to write

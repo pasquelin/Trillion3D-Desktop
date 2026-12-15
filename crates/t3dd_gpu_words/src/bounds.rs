@@ -7,10 +7,7 @@ pub const PUSH_DATA_HIGHEST: u64 = 256;
 
 /// [`PUSH_DATA_HIGHEST`] as the count of 32 bits a boundary holds a block of push data in: the one
 /// narrowing, checked when it compiles.
-pub const PUSH_DATA_HIGHEST_U32: u32 = {
-    assert!(PUSH_DATA_HIGHEST <= u32::MAX as u64);
-    PUSH_DATA_HIGHEST as u32
-};
+pub const PUSH_DATA_HIGHEST_U32: u32 = t3dd_base::exact_u32_of_u64(PUSH_DATA_HIGHEST);
 
 /// Setting bound (gpu.table.sampler_slots): the fewest cases of the sampler table. The boundary of
 /// Metal binds as many cases of zeros until the table of the samplers exists, so that a shader

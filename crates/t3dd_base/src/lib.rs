@@ -75,7 +75,11 @@ pub use id::{
     ASSET_ID_TEXT_BYTES, AssetId, DisplayKey, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,
     STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
-pub use integer::{greatest_common_divisor_u32, greatest_common_divisor_u64};
+pub use integer::{
+    exact_u8_of_u32, exact_u8_of_usize, exact_u16_of_usize, exact_u32_of_u64, exact_u32_of_usize,
+    exact_usize_of_u64, greatest_common_divisor_u32, greatest_common_divisor_u64, saturated_u32,
+    saturated_u32_of, saturated_u32_of_u128,
+};
 pub use json_file::{JSON_EXTENSION, JSON_EXTENSION_NAME};
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
@@ -84,6 +88,7 @@ pub use label::{
 };
 pub use message::{
     BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
+    write_code_head,
 };
 pub use module::{
     FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
@@ -102,8 +107,9 @@ pub use time::{
 };
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
 pub use units::{
-    GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE, US_PER_MS,
-    US_PER_SECOND, nanoseconds_from_seconds, processing_units_seen, seconds_from_nanoseconds,
+    GIB, KIB, KIB_U32, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE,
+    PERMILLE_U32, US_PER_MS, US_PER_SECOND, nanoseconds_from_seconds, processing_units_seen,
+    seconds_from_nanoseconds,
 };
 pub use wall::{
     TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,

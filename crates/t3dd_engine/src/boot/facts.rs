@@ -203,7 +203,7 @@ pub fn given_topology(
             cores: u16::try_from(level.available).unwrap_or(u16::MAX),
             cores_max: u16::try_from(level.max).unwrap_or(u16::MAX),
             cores_per_l2: u16::try_from(level.cores_per_l2).unwrap_or(u16::MAX),
-            l1d_bytes: t3dd_base::noise::saturated_u32_of(level.l1d_bytes),
+            l1d_bytes: t3dd_base::saturated_u32_of(level.l1d_bytes),
             l2_bytes: level.l2_bytes,
             ..LevelDescription::cores(level.name.as_str(), u16::MAX)
         })

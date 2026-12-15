@@ -300,7 +300,7 @@ fn during_start(milestone: impl Protocol) {
     let taken = signals.iter().flatten().count();
     assert_eq!(
         milestone.run().in_flight(),
-        t3dd_base::noise::saturated_u32(taken),
+        t3dd_base::saturated_u32(taken),
         "the signals counted in flight are not the signals taken"
     );
     let counted = signals.iter().filter(|&&mark| mark == Some(NEXT)).count();

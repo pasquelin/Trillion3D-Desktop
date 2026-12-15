@@ -140,7 +140,7 @@ impl ProjectionMap {
         if entity == EntityHandle::DANGLING {
             self.marks += 1;
         }
-        let rank = t3dd_base::noise::saturated_u32(self.order.len());
+        let rank = t3dd_base::saturated_u32(self.order.len());
         self.by_id.insert(
             id,
             Entry {

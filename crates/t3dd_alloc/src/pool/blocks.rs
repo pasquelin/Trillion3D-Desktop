@@ -106,7 +106,7 @@ impl<T> BlockStore<T> {
 
     /// The blocks the table holds, given back or not.
     pub(super) fn block_count(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.blocks.len())
+        t3dd_base::saturated_u32(self.blocks.len())
     }
 
     /// Inserts into the block on top of the stack of blocks with room; hands the value
@@ -355,7 +355,7 @@ impl<T> BlockStore<T> {
                     Block::Held { slots, .. } => slots,
                     Block::GivenBack { .. } => &[],
                 };
-                let base = t3dd_base::noise::saturated_u32(block_at) << shift;
+                let base = t3dd_base::saturated_u32(block_at) << shift;
                 slots.iter().enumerate().filter_map(move |(slot_at, slot)| {
                     let (generation, value) = slot.occupant()?;
                     Some((

@@ -7,21 +7,12 @@ use t3dd_reflect::{FieldDesc, NumericRange, Reflected, TypeDesc, TypeKind, Value
 
 use crate::value::SettingValue;
 
-/// The lanes of a vector, as `t3dd_math` publishes its dimensions, in the width of a kind:
-/// checked at compile time, each constant below being evaluated there.
-const fn lanes_in_a_byte(axes: usize) -> u8 {
-    assert!(
-        axes <= u8::MAX as usize,
-        "the lanes of a vector hold in a byte"
-    );
-    axes as u8
-}
+/// The lanes of the vector of three, as `t3dd_math` publishes its dimensions, in the width of a
+/// kind: narrowed exactly at compile time.
+const VEC3_LANES: u8 = t3dd_base::exact_u8_of_usize(t3dd_math::AXES);
 
-/// The lanes of the vector of three.
-const VEC3_LANES: u8 = lanes_in_a_byte(t3dd_math::AXES);
-
-/// The lanes of the vector of four.
-const VEC4_LANES: u8 = lanes_in_a_byte(t3dd_math::VEC4_AXES);
+/// The lanes of the vector of four, likewise.
+const VEC4_LANES: u8 = t3dd_base::exact_u8_of_usize(t3dd_math::VEC4_AXES);
 
 /// The kind of one value of a setting.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

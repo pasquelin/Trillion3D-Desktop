@@ -867,9 +867,7 @@ impl TestHost {
             ],
             requires: requires.to_vec(),
             queue: VecDeque::new(),
-            free: (0..t3dd_base::noise::saturated_u32(for_commands))
-                .rev()
-                .collect(),
+            free: (0..t3dd_base::saturated_u32(for_commands)).rev().collect(),
             in_flight: VecDeque::new(),
             service: vec![false; count],
             panic: vec![false; count],
@@ -955,7 +953,7 @@ impl TestHost {
             return;
         };
         let word = SwitchRequest {
-            module: t3dd_base::noise::saturated_u32(module),
+            module: t3dd_base::saturated_u32(module),
             kind,
             admin,
         }

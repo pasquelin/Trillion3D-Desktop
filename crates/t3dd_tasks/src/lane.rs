@@ -296,7 +296,7 @@ impl LaneTable {
 
     /// The cases of the table: `task.max_lanes` held to its bounds.
     pub(crate) fn cases(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.cases.len())
+        t3dd_base::saturated_u32(self.cases.len())
     }
 
     #[inline]
@@ -978,7 +978,7 @@ pub(crate) fn runs_closed(shared: &Shared) {
                 let lane = EngineLane {
                     shared,
                     case,
-                    index: t3dd_base::noise::saturated_u32(index),
+                    index: t3dd_base::saturated_u32(index),
                     generation,
                     queue: None,
                     ctx: None,
@@ -1049,7 +1049,7 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
         let lane = EngineLane {
             shared,
             case,
-            index: t3dd_base::noise::saturated_u32(index),
+            index: t3dd_base::saturated_u32(index),
             generation,
             queue: None,
             ctx: None,
@@ -1069,7 +1069,7 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
         case.word.store(word(generation, OPEN), Ordering::Release);
         return Ok(Lane {
             shared: Arc::clone(shared),
-            case: t3dd_base::noise::saturated_u32(index),
+            case: t3dd_base::saturated_u32(index),
             generation,
             closed: false,
         });

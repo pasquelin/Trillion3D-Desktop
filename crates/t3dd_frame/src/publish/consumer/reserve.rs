@@ -316,12 +316,12 @@ impl ConsumerReserve {
             package.recycle();
             self.empty.push(package);
         }
-        t3dd_base::noise::saturated_u32(through)
+        t3dd_base::saturated_u32(through)
     }
 
     /// The packages held.
     pub fn held(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.held.len())
+        t3dd_base::saturated_u32(self.held.len())
     }
 
     /// The images a slot was lent at, the reserve short.

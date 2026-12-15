@@ -1421,10 +1421,8 @@ impl LoadingRelay for CountsLate {
     }
 
     fn late(&mut self, _epoch: u64, held: &[LoadingHeld]) {
-        self.late.store(
-            u32::try_from(held.len()).unwrap_or(u32::MAX),
-            Ordering::Release,
-        );
+        self.late
+            .store(t3dd_base::saturated_u32(held.len()), Ordering::Release);
     }
 
     fn late_after(&self) -> NanoDuration {

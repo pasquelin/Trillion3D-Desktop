@@ -939,7 +939,7 @@ impl<E: Event> EventInbox<'_, E> {
         if lost > 0 {
             reader.lost.fetch_add(lost, Ordering::Relaxed);
         }
-        t3dd_base::noise::saturated_u32(seen)
+        t3dd_base::saturated_u32(seen)
     }
 
     /// The cursor of the reader, before any read: what a run that took the inbox gives back

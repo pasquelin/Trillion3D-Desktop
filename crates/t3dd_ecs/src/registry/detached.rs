@@ -166,7 +166,7 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
 
     fn len(&self) -> u32 {
         // Pushes stop at `u32::MAX` rows: the count always fits.
-        t3dd_base::noise::saturated_u32(self.rows.len())
+        t3dd_base::saturated_u32(self.rows.len())
     }
 
     fn room_bytes(&self) -> u64 {

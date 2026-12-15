@@ -34,7 +34,8 @@ const NEGATIVE: f32 = -1.0;
 const BOX_FACES: usize = 6;
 /// Fixed (math): the twelve triangles of a box, two per face, which no subdivision changes: the
 /// least bound of the triangles of a shape, under which not even a box is made.
-pub(crate) const BOX_TRIANGLES: u32 = (BOX_FACES * QUAD_TRIANGLES.len() / TRIANGLE_CORNERS) as u32;
+pub(crate) const BOX_TRIANGLES: u32 =
+    t3dd_base::exact_u32_of_usize(BOX_FACES * QUAD_TRIANGLES.len() / TRIANGLE_CORNERS);
 /// Fixed (math): a row of cells of a surface of revolution lies between two rings.
 const RINGS_PER_ROW: usize = 2;
 /// Fixed (math): the four corners of a face of a box.

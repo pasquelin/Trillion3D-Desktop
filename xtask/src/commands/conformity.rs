@@ -106,8 +106,8 @@ impl ConformityReport {
                 .iter()
                 .map(|section| section.name().to_owned())
                 .collect(),
-            files: super::saturated(report.files),
-            threads: super::saturated(report.threads),
+            files: t3dd_base::saturated_u32(report.files),
+            threads: t3dd_base::saturated_u32(report.threads),
             errors: report.errors().map(entry).collect(),
             warnings: report.warnings().map(entry).collect(),
         }
