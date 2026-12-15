@@ -70,6 +70,13 @@ pub trait ProviderTransport: Send + Sync {
     fn cancel(&self, call: ProviderCallId);
     /// Stops every call it holds, each answered; a later call or reading starts again.
     fn close(&self);
+    /// Stops every call it holds, as `close` does, then waits until the tree of processes of each
+    /// is stopped and reaped; a later call or reading is refused. What a program that stops calls
+    /// through `Registry::close_providers`, whatever else still holds the registry (amendment
+    /// 105). By default, `close`: a transport that holds no process has nothing to wait for.
+    fn close_and_wait(&self) {
+        self.close();
+    }
 }
 
 /// A reading of the catalogue of a provider.
@@ -1049,6 +1056,20 @@ impl Registry {
             }
         }
         taken
+    }
+
+    /// Closes the transport of every provider declared and waits until the tree of processes of
+    /// each call they held is stopped and reaped; their later calls are refused. What a program
+    /// that stops calls before it exits, so that no process of a provider outlives it whatever
+    /// thread holds the registry last (amendment 105). Nothing without a provider declared. Off
+    /// the frame: it waits for the end of processes.
+    pub fn close_providers(&self) {
+        let Some(federation) = self.federation.get() else {
+            return;
+        };
+        for provider in federation.providers() {
+            provider.transport.close_and_wait();
+        }
     }
 
     /// The federation, once a provider is declared.

@@ -147,6 +147,9 @@ struct Lanes {
     live: Option<Generation>,
     /// The thread of the transport of the generation closed last, joined by the next one.
     ended: Option<JoinHandle<LeftReader>>,
+    /// Closed for good by the program that stops (`close_and_wait`): no thread is born again,
+    /// every later call or reading is refused.
+    closed_for_good: bool,
 }
 
 /// The threads born together, and the two lanes to them.
@@ -240,6 +243,10 @@ const WAITER_GONE: &str = "the waiting thread of the transport fell before the e
 /// for it, fell again.
 const FELL_AGAIN: &str = "the thread of the transport of the provider fell again as it was born";
 
+/// Fixed (structure): the reason a call is refused once the program that holds the transport
+/// closed it for good, as it stops.
+const CLOSED_FOR_GOOD: &str = "the transport of the provider is closed: its program stops";
+
 /// Answers `reply` that nothing was launched, for `reason`.
 fn not_launched(reply: ProviderReply, reason: String) {
     reply.answer(ProviderOutcome::Failed {
@@ -279,6 +286,11 @@ impl ChildTransport {
     /// fell; `Busy` when the queue is full.
     fn submit(&self, request: Request) {
         let mut lanes = self.lanes.locked();
+        if lanes.closed_for_good {
+            drop(lanes);
+            not_launched(request.into_reply(), CLOSED_FOR_GOOD.to_owned());
+            return;
+        }
         let refused = match self.hand(&mut lanes, request) {
             Ok(()) => return,
             Err(Refused::Dead(request)) => {
@@ -426,6 +438,24 @@ impl ProviderTransport for ChildTransport {
         if let Some(generation) = lanes.live.take() {
             let _told = generation.stops.send(Stop::Close);
             lanes.ended = Some(generation.transport);
+        }
+    }
+
+    fn close_and_wait(&self) {
+        let (earlier, live) = {
+            let mut lanes = self.lanes.locked();
+            lanes.closed_for_good = true;
+            let live = lanes.live.take().map(|generation| {
+                let _told = generation.stops.send(Stop::Close);
+                generation.transport
+            });
+            (lanes.ended.take(), live)
+        };
+        // Joined out of the lock: each thread of a transport ends once the tree of its call in
+        // flight is stopped and reaped, and its reading and waiting threads joined. A reading
+        // thread left under Windows is not waited for.
+        for transport in [earlier, live].into_iter().flatten() {
+            let _left = transport.join();
         }
     }
 }

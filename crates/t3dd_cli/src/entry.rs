@@ -404,7 +404,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     let told = Arc::new((Mutex::new(None::<u8>), Condvar::new()));
     let telling = Arc::clone(&told);
     // The end of the transport of the provider `dev`, told by the destruction of its launch
-    // (`DevLaunch`).
+    // (`DevLaunch`): awaited when the registry was gone already as the tool stopped.
     let (transports_told, transports_ended) = mpsc::channel::<()>();
     match start(launch) {
         Ok(host) => {
@@ -422,20 +422,28 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             // its gates closed, its relayed calls cut —, and its status is awaited within
             // `cli.call_timeout_ms`; past it, the stop of the host says the status.
             let began = Instant::now();
-            let wait = CONTEXT.get().map_or_else(Default::default, |context| {
+            let (wait, closed) = CONTEXT.get().map_or_else(Default::default, |context| {
                 context.stop();
-                context.cli.locked().call_timeout()
+                // The transports of the providers closed here, and the tree of each call stopped
+                // and reaped, whatever still holds the registry: a call of HTTP that outlives
+                // `cli.call_timeout_ms` keeps it on a thread of blocking (`commandes.md`
+                // amendment 105).
+                let registry = context.registry.upgrade();
+                if let Some(registry) = &registry {
+                    registry.close_providers();
+                }
+                (context.cli.locked().call_timeout(), registry.is_some())
             });
             let (status, _waited) =
                 told.1
                     .wait_timeout_while_locked(told.0.locked(), wait, |status| status.is_none());
-            // Then the end of the trees of the federated calls, within what is left of the same
-            // wait: the last hold of the registry closes the transports of the providers, and
-            // the destruction of each stops and reaps the tree of its calls (`Federation`,
-            // `ChildTransport`); that hold may be let go on another thread than the server's —
-            // a thread of the server of HTTP that ends late on a loaded machine —, after the
-            // status is told. Nothing is ever sent: the wait ends when the last transport is gone.
-            let _ended = transports_ended.recv_timeout(wait.saturating_sub(began.elapsed()));
+            // The registry gone already: its last hold, maybe on another thread than the server's,
+            // closes the transports as it drops them, the tree of each call stopped and reaped
+            // first. Awaited within what is left of the same wait; nothing is ever sent, the wait
+            // ends when the transport is gone.
+            if !closed {
+                let _ended = transports_ended.recv_timeout(wait.saturating_sub(began.elapsed()));
+            }
             status.map_or(stopped, ExitCode::from)
         }
         Err(refused) => {
