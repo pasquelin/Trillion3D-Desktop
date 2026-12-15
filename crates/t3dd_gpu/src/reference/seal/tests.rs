@@ -32,7 +32,7 @@ fn table_of(artifacts: &[(ContentHash, &[&str])]) -> Vec<u8> {
         .collect();
     let mut table = Vec::new();
     let whole = write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes));
-    assert_eq!(whole, Some(()), "the tables of the tests fit their words");
+    assert_eq!(whole, Ok(()), "the tables of the tests fit their words");
     table
 }
 

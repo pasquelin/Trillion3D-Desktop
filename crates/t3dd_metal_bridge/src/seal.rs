@@ -6,7 +6,8 @@
 //! table is signed by Ed25519 off the process of the game, after the validator of the API passed
 //! each artifact. The boundary checks the signature **once per package**
 //! ([`BridgeDevice::verify_package`]), under the public key fixed when the crate is built (the
-//! build setting `gpu.shader.trust_key`, read by `option_env!` in `t3dd_gpu_words`, P94): no function receives a key.
+//! build setting `gpu.shader.trust_key`, read by `option_env!` in `t3dd_gpu_words`, P94): no
+//! function receives a key.
 //! The verified state **is** the value [`VerifiedPackage`], which only this module makes. Each
 //! artifact is then compared at the making of its library: the capabilities it needs with those
 //! the device carries (P119), then the hash of the very bytes Metal reads with the table (P18):
@@ -263,7 +264,7 @@ mod tests {
             .collect();
         let mut table = Vec::new();
         let whole = write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes));
-        assert_eq!(whole, Some(()), "the tables of the tests fit their words");
+        assert_eq!(whole, Ok(()), "the tables of the tests fit their words");
         table
     }
 

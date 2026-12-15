@@ -25,7 +25,7 @@ use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
 use crate::path::{PathId, PathSet};
 
 /// Fixed (format): the version of the signed table, its first word.
-pub const SEAL_TABLE_VERSION: u32 = 1;
+const SEAL_TABLE_VERSION: u32 = 1;
 
 /// Fixed (format): the bytes of an Ed25519 signature of a table (RFC 8032).
 pub const SIGNATURE_BYTES: usize = 64;
@@ -152,10 +152,17 @@ pub struct SealWritten<'a> {
 }
 
 /// Writes the signed table of `entries`, in their order, giving each run of its bytes to `out`:
-/// the one writing of its form. `None`, nothing more given, when a count or a length does not
-/// fit a word of 32 bits. The writer does not judge the names: the readers do.
-pub fn write_seal_table(entries: &[SealWritten<'_>], out: &mut dyn FnMut(&[u8])) -> Option<()> {
-    let word = |count: usize| u32::try_from(count).ok().map(u32::to_le_bytes);
+/// the one writing of its form. `Err` with the count or the length that does not fit a word of
+/// 32 bits, nothing more given after it. The writer does not judge the names: the readers do.
+pub fn write_seal_table(
+    entries: &[SealWritten<'_>],
+    out: &mut dyn FnMut(&[u8]),
+) -> Result<(), usize> {
+    let word = |count: usize| {
+        u32::try_from(count)
+            .map(u32::to_le_bytes)
+            .map_err(|_| count)
+    };
     out(&SEAL_TABLE_VERSION.to_le_bytes());
     out(&word(entries.len())?);
     for entry in entries {
@@ -166,7 +173,7 @@ pub fn write_seal_table(entries: &[SealWritten<'_>], out: &mut dyn FnMut(&[u8]))
             out(need.as_bytes());
         }
     }
-    Some(())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -193,7 +200,7 @@ mod tests {
     /// The table of `entries`, written.
     fn written(entries: &[SealWritten<'_>]) -> Option<Vec<u8>> {
         let mut table = Vec::new();
-        write_seal_table(entries, &mut |bytes| table.extend_from_slice(bytes))?;
+        write_seal_table(entries, &mut |bytes| table.extend_from_slice(bytes)).ok()?;
         Some(table)
     }
 

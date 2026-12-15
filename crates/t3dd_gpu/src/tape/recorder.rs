@@ -30,7 +30,7 @@ use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, PipelineId, TextureId};
 use crate::queue::QueueRole;
-use crate::readback::{READBACK_RING, ReadSource, ReadTicket, ReadbackRing};
+use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
 use crate::settings::tape::WORD_BYTES;
 use crate::tape::chunk_pool::ChunkPool;
@@ -924,11 +924,7 @@ impl<'d> PassRecorder<'d> {
         ring: &ReadbackRing,
         from: ReadSource,
     ) -> Result<ReadTicket, GpuError> {
-        if !ring.is_of(self.device) {
-            return Err(GpuError::WrongDevice {
-                object: READBACK_RING,
-            });
-        }
+        ring.check_device(self.device)?;
         ring.check_live()?;
         let past = GpuError::OutOfBounds {
             what: "a read back past the bytes of a case",

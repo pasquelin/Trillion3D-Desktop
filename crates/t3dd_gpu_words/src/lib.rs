@@ -10,9 +10,10 @@
 //! the codes of the refusals of the domain `gpu`.
 //!
 //! Data and their rules only: no state, no `unsafe`, no call to a system or to an API, no
-//! allocation (the signed table is read and written through its caller, which keeps the bytes). The layer re-exports every word under its own path; a boundary takes them as they
-//! are and turns each into its native value where it calls its API, so that the realization
-//! between the two converts none.
+//! allocation (the signed table is read and written through its caller, which keeps the bytes).
+//! The layer re-exports every word under its own path; a boundary takes them as they are and
+//! turns each into its native value where it calls its API, so that the realization between the
+//! two converts none.
 
 pub mod codes;
 
@@ -36,8 +37,8 @@ pub use pipeline::{
 };
 pub use queue::QueueRole;
 pub use seal::{
-    SEAL_TABLE_VERSION, SIGNATURE_BYTES, SealEntry, SealTable, SealWritten, TRUST_KEY_BYTES,
-    TRUST_KEY_VARIABLE, build_trust_key, trust_key_of, write_seal_table,
+    SIGNATURE_BYTES, SealEntry, SealTable, SealWritten, TRUST_KEY_BYTES, TRUST_KEY_VARIABLE,
+    build_trust_key, trust_key_of, write_seal_table,
 };
 pub use surface::{
     DisplayLinkDesc, DisplayLinkSink, FrameRateRange, HdrMetadata, PresentedKind, SurfaceColorSpace,

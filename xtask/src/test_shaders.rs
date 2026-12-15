@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
 use t3dd_base::HEX_DIGITS_PER_BYTE;
-use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
+use t3dd_collections::ContentHash;
 use t3dd_gpu_words::{SealWritten, write_seal_table};
 
 use crate::error::{Error, Result};
@@ -275,7 +275,7 @@ struct Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TableEntry {
     /// The BLAKE3 hash of the artifact.
-    hash: [u8; CONTENT_HASH_BYTES],
+    hash: ContentHash,
     /// The names of the capabilities it needs, as the table of the paths names them.
     needs: Vec<String>,
 }
@@ -693,14 +693,13 @@ fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
         .iter()
         .zip(&names)
         .map(|(entry, needs)| SealWritten {
-            hash: ContentHash(entry.hash),
+            hash: entry.hash,
             needs,
         })
         .collect();
     let mut table = Vec::new();
-    write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes)).ok_or_else(|| {
-        failed("a count or a length does not fit a word of 32 bits of the signed table".to_owned())
-    })?;
+    write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes))
+        .map_err(|count| failed(format!("{count} does not fit a word of the signed table")))?;
     Ok(table)
 }
 
@@ -726,7 +725,7 @@ fn artifact_of(source: &Source, bytes: &[u8]) -> (TableEntry, SealedArtifact) {
     let hash = ContentHash::of(bytes);
     (
         TableEntry {
-            hash: hash.0,
+            hash,
             needs: source.needs.clone(),
         },
         SealedArtifact {
@@ -1199,7 +1198,7 @@ mod tests {
         assert_eq!(
             table,
             table_bytes(&[TableEntry {
-                hash: hash.0,
+                hash,
                 needs: vec!["mesh_shader".to_owned()]
             }])?
         );
@@ -1266,7 +1265,7 @@ mod tests {
         assert_eq!(
             table,
             table_bytes(&[TableEntry {
-                hash: hash.0,
+                hash,
                 needs: Vec::new()
             }])?
         );
@@ -1572,11 +1571,11 @@ mod tests {
     fn the_signed_table_has_its_form() -> Outcome {
         let table = table_bytes(&[
             TableEntry {
-                hash: [7; t3dd_collections::CONTENT_HASH_BYTES],
+                hash: t3dd_collections::ContentHash([7; t3dd_collections::CONTENT_HASH_BYTES]),
                 needs: vec!["mesh_shader".to_owned()],
             },
             TableEntry {
-                hash: [9; t3dd_collections::CONTENT_HASH_BYTES],
+                hash: t3dd_collections::ContentHash([9; t3dd_collections::CONTENT_HASH_BYTES]),
                 needs: Vec::new(),
             },
         ])?;

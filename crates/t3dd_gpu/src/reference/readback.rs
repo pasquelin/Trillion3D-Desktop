@@ -197,12 +197,11 @@ impl ReferenceReadback {
 
     /// The live ring `id`, or `gpu.stale_handle`.
     fn ring_of(&self, id: ReadRingId) -> Result<Arc<ReadRing>, GpuError> {
-        let stale = STALE_RING;
-        let place = self.place(id.rank()).ok_or(stale)?;
+        let place = self.place(id.rank()).ok_or(STALE_RING)?;
         if place.generation != id.generation() {
-            return Err(stale);
+            return Err(STALE_RING);
         }
-        place.ring.clone().ok_or(stale)
+        place.ring.clone().ok_or(STALE_RING)
     }
 
     /// Makes a ring of `slots` cases of `slot_bytes` bytes, its native object made by
