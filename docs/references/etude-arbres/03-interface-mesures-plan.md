@@ -52,7 +52,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 
 ### 7.2 Chiffres à battre
 
-**Aucun chiffre publié n'est utilisable comme cible dure** (2.14). Les chiffres à battre sont **à mesurer d'abord sur Unreal**, même machine, configuration équivalente. Repères externes (non comparables) : 100 000 os ≈ 0,1 ms (doc Epic) ; 3,13 ms pour générer et dessiner les arbres uniques d'une scène (HPG 2025, RX 7900 XTX) ; ≈ 60 000 éléments dessinés sur plus d'un million (Yōtei). Plancher : strictement plus d'images par seconde qu'Unreal, en moyenne et sur le 1 % le plus lent ; cible : le double (C-10), **lu avec** l'écart à la référence (C-11).
+**Aucun chiffre publié n'est utilisable comme cible dure** (2.14). Les chiffres à battre sont **à mesurer d'abord sur Unreal**, même machine, configuration équivalente. Repères externes (non comparables) : 100 000 os ≈ 0,1 ms (doc Epic) ; HPG 2025 : 3,13 ms / 4,72 ms avec ombres / 7,74 ms l'image pour 1 200 arbres (RX 7900 XTX, 1080p) ; BroadLeaf : feuillage 2,5 ms contre 5,7 ms pour Nanite (RTX 3090, chiffres de l'auteur) ; ≈ 60 000 éléments dessinés sur plus d'un million (Yōtei). Plancher : strictement plus d'images par seconde qu'Unreal, en moyenne et sur le 1 % le plus lent ; cible : le double (C-10), **lu avec** l'écart à la référence (C-11).
 
 ### 7.3 Bancs de préparation à écrire avant de choisir
 
@@ -61,8 +61,8 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 | B-arbres-1 | compute + dessin indirect : temps par étage et arbres gardés, trois régimes, avec et sans occlusion | le coût de base et la part rejetée |
 | B-arbres-2 | feuille en **géométrie opaque** contre carte alpha : temps de dessin, surdessin, bande passante, à 1, 2, 4 pixels de large | la géométrie opaque tient-elle sur GPU à tuiles ? |
 | B-arbres-3 | assemblage à une ou deux couches : mémoire par arbre, coût de tri des grappes, partage des pièces | la mémoire gagnée justifie-t-elle le coût de tri ? |
-| B-arbres-4 | voxels (rastérisation compute avec **minimum atomique 64 bits**, vérifié en Apple8) contre imposteur à profondeur contre grappes simplifiées au loin | quelle représentation lointaine pour quel matériel ? |
-| B-arbres-5 | élagage stochastique : couverture conservée, scintillement sous lissage temporel et agrandisseurs | l'agrandissement plafonné suffit-il ? |
+| B-arbres-4 | voxels (rastérisation compute avec **minimum atomique 64 bits**, Apple8 **sous macOS seulement**) contre imposteur à profondeur (dont RiLoD) contre grappes simplifiées contre **forêt de niveaux de feuilles** (BroadLeaf) au loin | quelle représentation lointaine pour quel matériel ? |
+| B-arbres-5 | élagage stochastique par hachage contre **rang précalculé** par modèle de base (Gasch) : couverture, erreur d'image, scintillement sous lissage temporel et agrandisseurs, **avec vent** | l'agrandissement plafonné suffit-il ? le rang précalculé vaut-il son stockage ? |
 | B-arbres-6 | vent : os contre pivots dans les attributs ; coût à 1 000, 10 000, 50 000 arbres ; fréquence décroissante | quel nombre d'os par arbre tient le budget ? |
 | B-arbres-7 | ombres : deux couches contre ombre complète ; invalidation par le vent ; couche figée | le vent coûte-t-il des images ? |
 | B-arbres-8 | transmission et occlusion de canopée : coût et gain de réalisme (référence image accumulée) | gain par ms |
@@ -70,7 +70,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 | B-arbres-10 | génération sur GPU d'arbres uniques (peuplement) et tirage statistique : temps, **conformité à l'enveloppe de taille** | la forêt générée est-elle dans l'enveloppe ? |
 | B-arbres-11 | **perception de répétition** : nombre de modèles de base contre sensation de copie (panel d'observateurs sur la mosaïque, étude à définir) | combien de variantes ? (départ : 6 à 12) |
 | B-arbres-12 | cinéma : temps par image, convergence selon le nombre d'images ; rayons sur grappes avec TLAS partitionnée et micro-cartes d'opacité (si le matériel existe) | quelle structure tient le feuillage animé ? |
-| B-arbres-13 | mesh shaders (là où la famille le porte) face à B-arbres-1 | A vaut-il d'être adopté ? |
+| B-arbres-13 | **banc prioritaire** : mesh shaders (là où la famille le porte : Apple9+, NVIDIA, AMD) face à B-arbres-1 ; un mémoire de 2026 donne les meshlets gagnants sans chiffre | A vaut-il d'être adopté ? |
 | B-arbres-14 | `cmp-arbres` : face à Unreal 5.8, trois configurations | C-10 et C-11 |
 
 ## 8. Ce que les designs déjà écrits ou à écrire doivent prévoir dès maintenant
@@ -125,12 +125,12 @@ Cette section est une **proposition** : la spec n'est pas modifiée. Elle est é
 - **EX-A5. Vent hiérarchique du monde** (tronc, branches, feuilles), partagé avec l'herbe ; os ou pivots ; fréquence décroissante avec la distance ; vecteurs de mouvement exacts ; **collision et champ proche** (TVG-F24).
 - **EX-A6. Transmission par feuille, ombre de transmission, occlusion de canopée.**
 - **EX-A7. Ombres en couches** (dynamique, pose de repos figée, contact), invalidation quantifiée par puissances de 2.
-- **EX-A8. Table d'espèces** (donnée), **peuplement statistique** (âge, site, compétition, agrégation), **contrôle automatique de taille réelle** contre une enveloppe d'allométrie, **échelle réelle déclarée** pour tout import (TVG-F25).
+- **EX-A8. Table d'espèces** (donnée), **peuplement statistique** (âge, site, compétition, agrégation), **contrôle automatique de taille réelle** contre la **plage plausible de l'espèce** (Tallo, CC BY 4.0), **échelle réelle déclarée** pour tout import (TVG-F25).
 - **EX-A9. Variation par instance** (modèles de base, inclinaison, retrait de branches, teinte, densité) et **indicateur de répétition** dans l'éditeur.
 - **EX-A10. Saisons** (courbe globale, pigments, chute par retrait de pièces).
 - **EX-A11. Buissons de la même famille** (plusieurs tiges, pivot unique, déformés par le champ de pousseurs).
 - **EX-A12. Interaction** : pliage au contact, abattage par sous-squelette, souche.
-- **EX-A13. Mode cinéma** : représentation pleine, rayons sur grappes (TLAS partitionnée, micro-cartes d'opacité), flou de mouvement par instants d'obturateur, accumulation, export USD non aplati.
+- **EX-A13. Mode cinéma** : représentation pleine, rayons sur grappes (TLAS partitionnée, micro-cartes d'opacité : **D3D12 et NVIDIA seulement, preuves dans le fichier 04, 14.2** ; sur Apple, interface de rayons en calcul sans TLAS partitionnée), flou de mouvement par instants d'obturateur, accumulation, export USD non aplati.
 - **EX-A14. Profils** `fast`, `game`, `high`, `cinema_live`, `cinema_frame`, `custom` pour `grove.*`, **budget commun** avec l'herbe, plafond dur, régulateur qui **ne change jamais la taille réelle**.
 - **EX-A15. Interface** : les 16 points de la partie 6.
 
@@ -138,10 +138,10 @@ Cette section est une **proposition** : la spec n'est pas modifiée. Elle est é
 
 - **Q-A1.** Voxels contre imposteur à profondeur contre grappes simplifiées pour le lointain : à trancher par B-arbres-4 sur chaque famille de matériel.
 - **Q-A2.** Nombre de modèles de base par espèce : par B-arbres-11 (départ 6 à 12).
-- **Q-A3.** Table d'espèces : quelle **source de relevés** (inventaires nationaux, jeux de données ouverts) et quelle licence ? À instruire (le jeu de données de Jucker et coll. est en accès libre selon l'article ; sa licence de réutilisation est **non vérifiée**).
+- **Q-A3.** Table d'espèces : **proposition : Tallo** (Jucker et coll. 2022, 498 838 arbres, 5 163 espèces, **CC BY 4.0**, mention de la source obligatoire) pour les rapports hauteur / diamètre / couronne, plus un inventaire national pour les peuplements. Biais écrits : peu de boréal, plantations gérées exclues ; arbustes : aucun jeu libre de droits trouvé (fichier 04, 15.4). Licence des coefficients de Savine et coll. : à lire.
 - **Q-A4.** Un budget commun pour toute la végétation (herbe, buissons, arbres) ou un par module ?
 - **Q-A5.** Les micro-cartes d'opacité en cinéma : à quelle API et sur quel matériel ? (promues en `KHR`, interface changée).
-- **Q-A6.** Brevets : transmission de feuilles (`US 7 589 723`, titulaire non vérifié) et alpha haché stable dans le temps (demande NVIDIA) : à confier au conseil.
+- **Q-A6.** Brevets : transmission de feuilles (`US 7 589 723` : **Microsoft**, 2005-2009, autre méthode que le papier d'Habel, « expiré » supposé) et alpha haché stable dans le temps (demande **NVIDIA** confirmée ; titulaire du brevet délivré 10417813 non lu) : à confier au conseil.
 
 ### 10.4 Barre à dépasser (section 13, complément)
 
@@ -153,25 +153,27 @@ Lire et régler `grove.*` ; changer de profil ; figer le vent ; fixer la saison 
 
 ### 10.6 Amendement de Flux E
 
-Remplacer, dans le Flux E, l'étape 4 (« parcours de l'arbre de grappes par vue et par image sur le processeur ») par le tri GPU à étages de la partie 3.1, et l'étape 5 (« mise à l'échelle de la densité ») par le plafond et le régulateur de la partie 4, **sans toucher à la taille réelle**. L'agent qui conduit tranche (DEC-264 : un amendement d'agent ne retire jamais une promesse d'un design validé).
+Remplacer, dans le Flux E, l'étape 4 (« parcours de l'arbre de grappes par vue et par image sur le processeur ») par le tri GPU à étages de la partie 3.1, et l'étape 5 (« mise à l'échelle de la densité ») par le plafond et le régulateur de la section 4, **sans toucher à la taille réelle**. L'agent qui conduit tranche (DEC-264 : un amendement d'agent ne retire jamais une promesse d'un design validé).
 
 ## 11. Ce qui n'est pas vérifié
 
-- **RAGE (GTA V, Red Dead Redemption 2, GTA VI)** : **aucune source technique primaire** trouvée ; les pages sur « SpeedTree dans GTA VI » ou la « densité de végétation » sont des sites tiers spéculatifs, **non utilisés** ; le moteur sera étudié par un flux d'analyse d'images plus tard.
-- **Frostbite, CryEngine (récent), Anvil, Snowdrop, Red Engine** : rien de 2022 à 2026 trouvé de primaire ; Snowdrop : articles de presse (micro-détail, scripts de placement dans l'éditeur, système de dispersion) **sans détail technique** ; CryEngine : seules des pages de documentation anciennes (souffle des arbres cassables, flexion au toucher, GPU Gems 3 de 2008).
-- **Decima (Horizon Forbidden West)** : le texturage différé est lu en résumé de session, **sans chiffre** ; les pages sur le vent « hiérarchique » de Guerrilla sont un miroir non officiel **non utilisé comme source**.
-- **Ghost of Tsushima, arbres** : les diapositives n'ont pas été lues ; le détail des arbres vient du blog PlayStation et de résumés.
-- **« À la Pixar »** : aucune source publique sur un vent d'arbre ; seule la simplification stochastique (2007) est citée. **GDC, SIGGRAPH, HPG, EGSR de 2022 à 2026** : seuls HPG 2025 (génération sur GPU) et SIGGRAPH 2025 (rupture de branches, résumé) sont trouvés ; pas de session « arbres » complète lue.
-- **HPG 2025 (Kuth et coll.)** : le PDF dépasse la limite de lecture ; le chiffre de 3,13 ms et la méthode viennent de la page de résumé ; **nombre d'arbres, résolution, ombres : non lus** ; le code, s'il existe, n'est pas licencié ici.
-- **Vulkan `VK_NV_partitioned_acceleration_structure`** : cité par un résultat de recherche, **spécification non ouverte** ; **Metal** : les rayons matériels de la machine de mesure ne sont **pas relus** ; les TLAS partitionnées d'Apple, **non vérifiées**.
-- **Unreal 5.8** : la doc du feuillage Nanite est titrée 5.9 ; l'état exact de 5.8 (voxels, assemblages) n'a pas été confirmé par les notes de version (page non lisible en anglais pendant l'étude). Les anecdotes de forum (ombres par rayons, albédo des deux faces) sont **rapportées**.
-- **Unity** : la correction du fondu animé avec le dessin GPU (6000.2.12f1) n'est pas confirmée ; le gain du dessin GPU n'est pas chiffré.
-- **Tailles réelles** : les valeurs du tableau 2.15 sont de Wikipédia, de la RHS et d'un pépiniériste (**sources de seconde main**) ; **les buissons** n'ont aucune source ; les tableaux régionaux de Jucker, les coefficients Chapman-Richards et les lois de dispersion de hauteur par espèce **ne sont pas lus**. Le « coefficient de variation de 20 à 40 % » est un **ordre de grandeur de la littérature résumée**, à étalonner.
-- **Imposteurs** : aucune publication de 2023 à 2026 ; le partage de communauté d'août 2025 n'est pas une source de mesure.
-- **Brevets** : aucun cherché à fond ; deux signalés (transmission de feuilles, alpha haché stable) ; à confier au conseil.
-- **Licences** : aucun code de référence repris ; aucune bibliothèque recommandée ; SpeedTree est un produit payant (le SDK d'exécution est distribué sous licence propriétaire, **non vérifié**).
-- **Budget de recherche** : ≈ 40 recherches et ≈ 25 pages ouvertes ; **non lus** : les diapositives GDC, les papiers complets de HPG 2025 et SIGGRAPH 2025, les notes de version 5.8.
-- **Tout chiffre de budget et de réglage des parties 3 à 5 est une cible, pas une mesure** de notre moteur.
+Mise à jour du 2026-12-15 après la vérification par preuves : le détail, le verdict de chaque technique et les corrections sont dans le **fichier 04** (`04-verification-par-preuves.md`, sections 12 à 18). Ici, ce qui **reste** sans preuve.
+
+- **RAGE (GTA, Red Dead, GTA VI)** : **aucune source primaire** (recherche refaite) ; les pages « GTA VI » sont des sites tiers sans lien avec l'éditeur ; le moteur sera étudié par un flux d'analyse d'images plus tard.
+- **Frostbite** : exposés sur le terrain seulement, **rien sur la végétation**. **Snowdrop** : vidéos et sessions sans détail technique. **Anvil** : seul « GPU-Driven Rendering Pipelines » (2015) est primaire, il ne traite pas d'arbres. **Red Engine, CryEngine récent** : rien de primaire de 2022 à 2026.
+- **Decima** : placement GPU (GDC 2017) lu ; la session sur la végétation (GDC 2018) : titre confirmé, **contenu non lu** (accès payant) ; texturage différé : page de la session, **sans chiffre**. **Ghost of Tsushima** : le remplacement du feuillage lointain par une image est **non prouvé** ; les diapositives sur les arbres n'ont pas été trouvées.
+- **Vent d'arbre chez Pixar** : **aucune source publique** ; chez Disney (Zootopia, 2016) : bruit d'Habel et branches pilotées par courbes.
+- **Rayons sur Apple** : l'interface existe dès Apple6 (calcul), l'intersecteur matériel dès Apple9 ; vitesse sur M2 Max **non mesurée** ; **TLAS partitionnée et micro-cartes d'opacité : aucune trace dans les tableaux d'Apple**. **Vulkan** : `VK_NV_partitioned_acceleration_structure` est propre à NVIDIA, aucun équivalent KHR trouvé. Agility SDK 1.722.0-preview : version non revérifiée.
+- **HPG 2025** : lu en entier ; **code non trouvé**, licence d'un éventuel code non vérifiée ; **un seul GPU** ; la phrase de presse « RDNA 3 et plus, NVIDIA série 30 et plus » est **rapportée**.
+- **Meilleur non démontré** (aucune comparaison publiée directe) : feuilles en géométrie contre cartes alpha ; voxels contre forêt de niveaux de feuilles contre grappes simplifiées ; os contre décalage de sommets ; compute indirect contre mesh shaders (un mémoire de 2026 donne les meshlets gagnants, **sans chiffre ni matériel**) ; couche d'ombre figée ; élagage avec **vent** ; nombre de variantes par espèce.
+- **Unreal 5.8** : la doc du feuillage Nanite est titrée 5.9 ; l'état exact de 5.8 (voxels, assemblages) n'est pas dans les notes de version trouvées. Les anecdotes de forum (ombres par rayons des arbres voxélisés, albédo des deux faces) sont **non prouvées**. L'arbre de grappes parcouru par le processeur (TVG-F4) vient de la spec du dépôt, non revérifiée sur internet.
+- **Unity** : la correction du fondu animé avec le dessin GPU (6000.2.12f1) n'est pas confirmée ; le gain du dessin GPU n'est pas chiffré ; les coupures d'ombre à 15 et 25 m (2018) n'ont pas été rouvertes.
+- **Tailles réelles** : valeurs remplacées par un inventaire national (Savine 2026) et Tallo (CC BY 4.0) ; **non prouvé** : le coefficient de variation de 20 à 40 % (à calculer sur Tallo), la loi de Weibull et la fonction K de Ripley pour des forêts virtuelles (résumés de recherche), la dispersion de hauteur hors inventaire français ; boréal et plantations mal couverts par Tallo. **Buissons** : **aucune table de dimensions sous licence libre** ; jeux trouvés : Conti et coll. (2019, 3 243 arbustes, licence non lue) et un jeu chinois à usage non commercial.
+- **Imposteurs** : RiLoD (EGSR 2025) résumé lu, chiffres et animation non lus. **Gaussiennes** : DynamicTree (2025) sans chiffres ni licence de code.
+- **Brevets** : transmission de feuilles : Microsoft, autre méthode, « expiré » supposé ; alpha haché : demande NVIDIA confirmée, titulaire du brevet délivré non lu ; à confier au conseil.
+- **Licences** : aucun code de référence repris ; aucune bibliothèque recommandée ; SpeedTree est un produit payant (SDK d'exécution propriétaire, non vérifié).
+- **Budget de recherche** : première passe ≈ 40 recherches et 25 pages ; seconde passe ≈ 50 recherches et 30 pages ou PDF. **Non lus** : diapositives de Guerrilla sur la végétation, papiers complets de RiLoD, de Li et coll. (2025) et de Conti et coll., mémoire de Cal Poly, notes de version 5.8.
+- **Tout chiffre de budget et de réglage des parties 3 à 5 est une cible, pas une mesure** de notre moteur ; seuls les chiffres de 14.3 (fichier 04) sont des mesures, **d'autres équipes**.
 
 ## Sources
 
@@ -183,12 +185,11 @@ Ouvertes et lues pendant cette étude (le 2026-12-15) sauf mention « résumé d
 - Unreal, éditeur de végétation procédurale (doc, nœuds, 5.8) : https://dev.epicgames.com/documentation/en-us/unreal-engine/procedural-vegetation-editor-in-unreal-engine
 - Unreal 5.8, annonce (2026-06-17) : https://forums.unrealengine.com/t/unreal-engine-5-8-released/2729274 ; Unreal 5.7, annonce (2025-11-12) : https://www.unrealengine.com/news/unreal-engine-5-7-is-now-available
 - Unreal, fils de forum : https://forums.unrealengine.com/t/bad-raytraced-shadows-with-voxelised-nanite-foliage-in-5-7/2696233 (résumé de recherche, non ouvert)
-- Présentation de 2025 d'un studio sur Unreal (State of Unreal, 2025-06-03) : https://press.cdprojektred.com/news/1778/cd-projekt-red-and-epic-games-present-the-witcher-4-unreal-engine-5-tech-demo-at-the-state-of-unreal-2025 ; compte rendu : https://www.pcgamer.com/hardware/the-witcher-4s-leafy-glory-is-all-down-to-epics-nanite-foliage-and-largely-so-is-the-fact-it-can-run-ray-traced-at-60-fps-on-a-lowly-ps5 (résumés de recherche)
 - Unity, scène forestière (2018-06-29) : https://unity.com/blog/industry/book-of-the-dead-quixel-wind-scene-building-and-content-optimization-tricks
 - Unity 6, GPU Resident Drawer : https://docs.unity.com/en-us/engine/6000.0/manual/analysis/graphics-performance-profiling/in-urp/reduce-draw-calls-urp/reduce-rendering-work-on-cpu/gpu-resident-drawer ; SpeedTree Runtime SDK 10 : https://docs.unity.com/en-us/speedtree-runtime-sdk/10/gpu-performance ; saisons SpeedTree : https://docs.speedtree.com/doku.php?id=season
-- Sucker Punch, Ghost of Yōtei (2025-10-23) : https://blog.playstation.com/?p=411201 ; Ghost of Tsushima, blog (2020-07-09) : https://blog.playstation.com/2020/07/09/crafting-the-world-of-tsushima/ ; vent : https://gamedeveloper.com/design/using-vorticles-to-simulate-wind-in-i-ghost-of-tsushima-i-
+- Sucker Punch, Ghost of Yōtei (2025-10-23) : https://blog.playstation.com/?p=411201 ; Ghost of Tsushima, blog (2021-01-12) : https://blog.playstation.com/?p=345372 ; vent (2021-07-23) : https://gamedeveloper.com/design/using-vorticles-to-simulate-wind-in-i-ghost-of-tsushima-i-
 - Guerrilla, texturage différé (résumé de session) : https://www.guerrilla-games.com/read/adventures-with-deferred-texturing-in-horizon-forbidden-west ; Sony Santa Monica, vent et végétation interactifs (résumé de session) : https://gdcvault.com/play/1026036/Interactive-Wind-and-Vegetation-in
-- CryEngine : https://www.cryengine.com/docs/static/engines/cryengine-5/categories/23756816/pages/24285901 (arbres cassables) ; Crysis, GPU Gems 3 ch. 16 : https://developer.nvidia.com/gpugems/GPUGems3/gpugems3_ch16.html
+- CryEngine : https://www.cryengine.com/docs/static/engines/cryengine-5/categories/23756816/pages/24285901 (arbres cassables) ; GPU Gems 3 ch. 16 (jeu de tir de 2007) : https://developer.nvidia.com/gpugems/GPUGems3/gpugems3_ch16.html
 
 **Recherche et matériel**
 - Kuth et coll., « Real-Time GPU Tree Generation », HPG 2025 : https://diglib.eg.org/handle/10.2312/hpg20251168 (résumé et page ; PDF : https://gpuopen.com/download/Real-Time_GPU_Tree_Generation.pdf, non lu)
@@ -201,11 +202,12 @@ Ouvertes et lues pendant cette étude (le 2026-12-15) sauf mention « résumé d
 - NVIDIA, Mega Geometry et feuillage (2026-03-10) : https://developer.nvidia.com/blog/nvidia-rtx-innovations-are-powering-the-next-era-of-game-development ; Microsoft, grappes et TLAS partitionnée (2026-10-28) : https://devblogs.microsoft.com/directx/clas-ptlas-preview/
 - Micro-cartes d'opacité : https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_opacity_micromap.html ; NVIDIA, tracé de chemins et OMM : https://developer.nvidia.com/blog/path-tracing-optimizations-in-indiana-jones-opacity-micromaps-and-compaction-of-dynamic-blass ; Arm, OMM sur Mali : https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/reducing-ray-traced-shadow-costs-for-foliage-with-omm-moku-results-on-arm-mali-g2 (résumés de recherche)
 - Instances imbriquées, OpenUSD : https://docs.nvidia.com/learn-openusd/latest/asset-modularity-instancing/authoring-point-instancing/point-instancing-intro.html ; fil AOUSD : https://forum.aousd.org/t/how-to-prevent-instancer-flattening-in-hydra-2-0/2794
-- Apple, matériel : famille Apple8, dessin par maillage dès Apple7, dessin de maillage indirect dès Apple9, atomiques 64 bits en min et max (faits fournis et vérifiés par la session, tableau d'Apple du 2026-10-23, voir l'étude de l'herbe)
+- Apple, matériel : https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf (2026-10-23, **lu** : dessin par maillage dès Apple7, dessin de maillage indirect dès Apple9, atomiques 64 bits en min et max seulement sous macOS en Apple8, rayons en calcul dès Apple6) ; tech talk 111375
+- **Partie 4 de cette étude** : toutes les sources de la vérification par preuves (HPG 2025 lu en entier, BroadLeaf, Gasch, RiLoD, Disney, Tallo, Savine, brevets) sont listées en 18.
 
 **Tailles réelles**
 - Jucker et coll., Global Change Biology 23 (2017) : https://pmc.ncbi.nlm.nih.gov/articles/PMC6849852/
-- Wikipédia (anglais), hêtre, épicéa, pin sylvestre, chêne pédonculé, liste des arbres les plus hauts ; RHS Quercus robur : https://www.rhs.org.uk/plants/14294/quercus-robur/details (pages ouvertes le 2026-12-15)
+- Savine et coll., Eur. J. Forest Res. 145 (2026) : https://doi.org/10.1007/s10342-026-01925-2 ; Tallo (Jucker et coll., 2022, CC BY 4.0) : https://pmc.ncbi.nlm.nih.gov/articles/PMC9542605/ ; Wikipédia (anglais), liste des arbres les plus hauts (records seulement, seconde main)
 - Chapman-Richards et peuplements, Weibull, fonction K de Ripley : résumés de recherche (USDA, Forest Service, revues forestières), lecture non rouverte
 
 **Notes internes lues**
