@@ -313,10 +313,10 @@ impl Wanted {
 ///
 /// Nothing of it that follows the size of the table is written by the bridge at its making: its
 /// words are asked of the allocator at zero (`t3dd_alloc::zeroed_u64`), and the room of its indexes
-/// is reserved, never written. What the making then costs is the allocator's: memory fresh from
-/// the system is given untouched, a page at a time once a rank of it is declared (the first
-/// opening of a process); a block the allocator takes back from those freed (a reopening) may be
-/// zeroed by it, at about the cost of a write (`docs/design/gpu.md` amendment 70).
+/// is reserved, never written. What the making then costs is the allocator's, and still follows
+/// the size of the table where the allocator writes the block itself: the allocator of the system
+/// of macOS does for a set at the defaults (520 KiB), about 35 µs a set on fresh pages and 4.5 µs
+/// on a warm block taken back (`docs/design/gpu.md` amendment 70, lines 1 and 5).
 #[derive(Debug, Default)]
 struct DeclaredSet {
     words: Box<[u64]>,
