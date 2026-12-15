@@ -65,6 +65,7 @@ use t3dd_command::{
 
 use crate::error::{Answer, Error};
 use crate::process::{RepositoryRoot, Surroundings};
+use crate::words::action;
 use t3dd_base::exit_status;
 
 /// The entry point that writes the help.
@@ -473,7 +474,7 @@ pub fn command_error(error: &Error, failed: t3dd_base::ErrorCode) -> CommandErro
 /// its work failed.
 fn start_directory() -> Result<PathBuf, CommandError> {
     env::current_dir()
-        .map_err(Error::io("read", "the current directory"))
+        .map_err(Error::io(action::READ, "the current directory"))
         .map_err(|error| command_error(&error, codes::INTERNAL))
 }
 
@@ -611,6 +612,12 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
     }
 }
 
+/// Says on `errors` that the call does not end well, `error: <message>`: the one form of every
+/// such line. Nothing more can be done if the error stream itself is closed.
+fn say_error(errors: &mut dyn Write, message: std::fmt::Arguments<'_>) {
+    let _written = writeln!(errors, "error: {message}").is_ok();
+}
+
 /// Runs the process with `arguments`, its name left out: what it writes goes to `out` and
 /// `errors`, the events of a call among it; gives its exit status. A command that does not
 /// end well says so on `errors` too, `error: <message>`, wherever its envelope goes.
@@ -618,15 +625,17 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
     let entry = match entry(arguments) {
         Ok(entry) => entry,
         Err(message) => {
-            // Nothing more can be done if the error stream itself is closed.
-            let _written = writeln!(errors, "error: {message}").is_ok();
+            say_error(&mut *errors, format_args!("{message}"));
             return exit_status::USAGE;
         }
     };
     let tool = match Tool::new() {
         Ok(tool) => tool,
         Err(error) => {
-            let _written = writeln!(errors, "error: the commands of the tool: {error}").is_ok();
+            say_error(
+                &mut *errors,
+                format_args!("the commands of the tool: {error}"),
+            );
             return exit_status::FAILED;
         }
     };
@@ -651,11 +660,10 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
             if let Some(field) = &result_text
                 && !holds_text_field(described.as_ref(), field)
             {
-                let _written = writeln!(
-                    errors,
-                    "error: the result of {name} has no text field `{field}`"
-                )
-                .is_ok();
+                say_error(
+                    &mut *errors,
+                    format_args!("the result of {name} has no text field `{field}`"),
+                );
                 return exit_status::USAGE;
             }
             let args = match args {
@@ -664,7 +672,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                     match json_of_values(described.as_ref(), &values) {
                         Ok(json) => json,
                         Err(message) => {
-                            let _written = writeln!(errors, "error: {message}").is_ok();
+                            say_error(&mut *errors, format_args!("{message}"));
                             return exit_status::USAGE;
                         }
                     }
@@ -675,7 +683,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
             let envelope = match answer {
                 Ok(envelope) => envelope,
                 Err(message) => {
-                    let _written = writeln!(errors, "error: {message}").is_ok();
+                    say_error(&mut *errors, format_args!("{message}"));
                     return exit_status::FAILED;
                 }
             };
@@ -687,18 +695,17 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                 let message = message
                     .as_deref()
                     .unwrap_or("it did not end well; its envelope says how");
-                let _written = writeln!(errors, "error: {name}: {message}").is_ok();
+                say_error(&mut *errors, format_args!("{name}: {message}"));
             }
             match result_text {
                 // The text alone, for a script that passes it on.
                 Some(field) if status == exit_status::DONE => match envelope.result_text(&field) {
                     Some(text) => writeln!(out, "{text}").map(|()| status),
                     None => {
-                        let _written = writeln!(
-                            errors,
-                            "error: the result of {name} has no text in `{field}`"
-                        )
-                        .is_ok();
+                        say_error(
+                            &mut *errors,
+                            format_args!("the result of {name} has no text in `{field}`"),
+                        );
                         Ok(exit_status::FAILED)
                     }
                 },
@@ -712,7 +719,10 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
         }
     };
     written.unwrap_or_else(|error| {
-        let _written = writeln!(errors, "error: cannot write the answer: {error}").is_ok();
+        say_error(
+            &mut *errors,
+            format_args!("cannot write the answer: {error}"),
+        );
         exit_status::FAILED
     })
 }

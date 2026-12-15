@@ -50,6 +50,7 @@ mod shipped_build;
 mod test_shaders;
 #[cfg(test)]
 mod test_support;
+mod words;
 mod workspace;
 
 use std::env;

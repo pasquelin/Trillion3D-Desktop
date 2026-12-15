@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use super::{BUILD_DIR_ARGUMENT, DEFAULT_BUILD_SUBDIRECTORY, MEASURE_COMMAND, Options};
 use crate::error::{Error, Result};
 use crate::process;
+use crate::words::action;
 use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Workspace, repository_files};
 
 /// File that marks a directory as created by a measure. Only a directory that holds it,
@@ -127,26 +128,26 @@ fn shown(resolved_root: &Path, path: &Path, resolved: &Path) -> PathBuf {
 /// Removes a directory created by a measure, its marker last: whatever stops the removal
 /// leaves a directory that still says who created it, or an empty one.
 fn remove_marker_last(directory: &Path) -> Result<()> {
-    let entries = fs::read_dir(directory).map_err(Error::io("read directory", directory))?;
+    let entries = fs::read_dir(directory).map_err(Error::io(action::READ_DIRECTORY, directory))?;
     for entry in entries {
-        let entry = entry.map_err(Error::io("read directory", directory))?;
+        let entry = entry.map_err(Error::io(action::READ_DIRECTORY, directory))?;
         if entry.file_name() == MARKER_FILE {
             continue;
         }
         let path = entry.path();
         let is_directory = entry
             .file_type()
-            .map_err(Error::io("inspect", &path))?
+            .map_err(Error::io(action::INSPECT, &path))?
             .is_dir();
         if is_directory {
-            fs::remove_dir_all(&path).map_err(Error::io("delete", &path))?;
+            fs::remove_dir_all(&path).map_err(Error::io(action::DELETE, &path))?;
         } else {
-            fs::remove_file(&path).map_err(Error::io("delete", &path))?;
+            fs::remove_file(&path).map_err(Error::io(action::DELETE, &path))?;
         }
     }
     let marker = directory.join(MARKER_FILE);
     unless_missing(fs::remove_file(&marker), &marker)?;
-    fs::remove_dir(directory).map_err(Error::io("delete", directory))
+    fs::remove_dir(directory).map_err(Error::io(action::DELETE, directory))
 }
 
 /// Deletes a directory and what it holds, when it exists.
@@ -158,7 +159,7 @@ pub(super) fn remove_if_present(directory: &Path) -> Result<()> {
 fn unless_missing(deleted: io::Result<()>, path: &Path) -> Result<()> {
     match deleted {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(Error::io("delete", path)(error))
+            Err(Error::io(action::DELETE, path)(error))
         }
         _ => Ok(()),
     }
@@ -231,7 +232,7 @@ impl Occupant {
     fn of(directory: &Path) -> Result<Self> {
         match fs::read_dir(directory) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::Absent),
-            Err(error) => Err(Error::io("read directory", directory)(error)),
+            Err(error) => Err(Error::io(action::READ_DIRECTORY, directory)(error)),
             Ok(mut entries) => Ok(if directory.join(MARKER_FILE).is_file() {
                 Self::Measure
             } else if entries.next().is_none() {
@@ -303,7 +304,7 @@ impl Layout {
     /// does not ignore what a measure writes there.
     pub(super) fn plan(workspace: &Workspace, start: &Path, options: &Options) -> Result<Self> {
         let root = workspace.root.clone();
-        let resolved_root = fs::canonicalize(&root).map_err(Error::io("resolve", &root))?;
+        let resolved_root = fs::canonicalize(&root).map_err(Error::io(action::RESOLVE, &root))?;
         let given = match &options.build_directory {
             Some(directory) => start.join(directory),
             None => workspace.target_directory.join(DEFAULT_BUILD_SUBDIRECTORY),
@@ -368,16 +369,16 @@ impl Layout {
     /// or finds empty, receives the ignore file.
     pub(super) fn prepare(&self) -> Result<()> {
         let directory = &self.resolved_build;
-        fs::create_dir_all(directory).map_err(Error::io("create directory", directory))?;
+        fs::create_dir_all(directory).map_err(Error::io(action::CREATE_DIRECTORY, directory))?;
         if self.new_build_directory {
             let ignore = directory.join(IGNORE_FILE);
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&ignore)
-                .map_err(Error::io("create", &ignore))?;
+                .map_err(Error::io(action::CREATE, &ignore))?;
             file.write_all(IGNORE_TEXT.as_bytes())
-                .map_err(Error::io("write", &ignore))?;
+                .map_err(Error::io(action::WRITE, &ignore))?;
         }
         Ok(())
     }
@@ -443,11 +444,11 @@ impl Layout {
             .create(true)
             .truncate(false)
             .open(&path)
-            .map_err(Error::io("open", &path))?;
+            .map_err(Error::io(action::OPEN, &path))?;
         match file.try_lock() {
             Ok(()) => Ok(BuildDirectoryLock { file }),
             Err(TryLockError::WouldBlock) => Err(Error::BuildDirectoryInUse { lock: path }),
-            Err(TryLockError::Error(error)) => Err(Error::io("lock", &path)(error)),
+            Err(TryLockError::Error(error)) => Err(Error::io(action::LOCK, &path)(error)),
         }
     }
 
@@ -476,11 +477,11 @@ impl Layout {
             Occupant::Measure => self.release()?,
             Occupant::Foreign => return Err(Error::ForeignDirectory { path: directory }),
         }
-        fs::create_dir_all(&directory).map_err(Error::io("create directory", &directory))?;
+        fs::create_dir_all(&directory).map_err(Error::io(action::CREATE_DIRECTORY, &directory))?;
         let marker = directory.join(MARKER_FILE);
-        fs::write(&marker, marker_text()).map_err(Error::io("write", &marker))?;
+        fs::write(&marker, marker_text()).map_err(Error::io(action::WRITE, &marker))?;
         let logs = self.path(&self.logs);
-        fs::create_dir_all(&logs).map_err(Error::io("create directory", &logs))
+        fs::create_dir_all(&logs).map_err(Error::io(action::CREATE_DIRECTORY, &logs))
     }
 
     /// Deletes the directory of the measure: the counterpart of [`Layout::claim`].
@@ -491,7 +492,7 @@ impl Layout {
     pub(super) fn release(&self) -> Result<()> {
         let directory = self.path(&self.measure);
         let deleting = self.deletion_path();
-        fs::rename(&directory, &deleting).map_err(Error::io("rename", &directory))?;
+        fs::rename(&directory, &deleting).map_err(Error::io(action::RENAME, &directory))?;
         remove_marker_last(&deleting)
     }
 
@@ -524,7 +525,7 @@ impl Layout {
             match fs::symlink_metadata(&source) {
                 // Tracked, and deleted from the working tree: the copy does without it too.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(Error::io("inspect", &source)(error)),
+                Err(error) => return Err(Error::io(action::INSPECT, &source)(error)),
                 Ok(metadata) if metadata.is_file() => {}
                 Ok(_) => {
                     return Err(Error::UnsupportedEntry {
@@ -536,10 +537,10 @@ impl Layout {
             if let Some(parent) = destination.parent()
                 && !created.contains(parent)
             {
-                fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
+                fs::create_dir_all(parent).map_err(Error::io(action::CREATE_DIRECTORY, parent))?;
                 created.insert(parent.to_path_buf());
             }
-            fs::copy(&source, &destination).map_err(Error::io("copy", &source))?;
+            fs::copy(&source, &destination).map_err(Error::io(action::COPY, &source))?;
             copied += 1;
         }
         Ok(copied)
@@ -622,7 +623,7 @@ mod tests {
         let root = TemporaryDirectory::create("layout-relative-root");
         let workspace = described(&root)?;
         let start = root.path().join("sub");
-        fs::create_dir_all(&start).map_err(Error::io("create directory", &start))?;
+        fs::create_dir_all(&start).map_err(Error::io(action::CREATE_DIRECTORY, &start))?;
         let locate = |build: &str| {
             let mut options = options(Measure::NoChange)?;
             options.build_directory = Some(PathBuf::from(build));
@@ -721,7 +722,7 @@ mod tests {
         assert!(layout.path(&layout.logs).is_dir());
 
         // What a previous run left is deleted.
-        fs::write(measure.join("left-over"), "").map_err(Error::io("write", &measure))?;
+        fs::write(measure.join("left-over"), "").map_err(Error::io(action::WRITE, &measure))?;
         layout.claim()?;
         assert!(!measure.join("left-over").exists());
         assert!(measure.join(MARKER_FILE).is_file());
@@ -729,12 +730,12 @@ mod tests {
         // An empty directory is taken over.
         layout.release()?;
         assert!(!measure.exists());
-        fs::create_dir(&measure).map_err(Error::io("create directory", &measure))?;
+        fs::create_dir(&measure).map_err(Error::io(action::CREATE_DIRECTORY, &measure))?;
         layout.claim()?;
         assert!(measure.join(MARKER_FILE).is_file());
 
         // A directory that holds something and no marker is left alone.
-        fs::remove_file(measure.join(MARKER_FILE)).map_err(Error::io("delete", &measure))?;
+        fs::remove_file(measure.join(MARKER_FILE)).map_err(Error::io(action::DELETE, &measure))?;
         assert!(matches!(
             layout.claim(),
             Err(Error::ForeignDirectory { .. })
@@ -754,21 +755,22 @@ mod tests {
         // A deletion stopped after the rename: the directory, marker included, under the
         // other name.
         layout.claim()?;
-        fs::write(measure.join("big"), "").map_err(Error::io("write", &measure))?;
-        fs::rename(&measure, &deleting).map_err(Error::io("rename", &measure))?;
+        fs::write(measure.join("big"), "").map_err(Error::io(action::WRITE, &measure))?;
+        fs::rename(&measure, &deleting).map_err(Error::io(action::RENAME, &measure))?;
         layout.claim()?;
         assert!(!deleting.exists());
         assert!(measure.join(MARKER_FILE).is_file());
 
         // A deletion stopped once the marker went: only an empty directory is left.
-        fs::rename(&measure, &deleting).map_err(Error::io("rename", &measure))?;
+        fs::rename(&measure, &deleting).map_err(Error::io(action::RENAME, &measure))?;
         remove_if_present(&deleting.join(LOG_DIRECTORY))?;
-        fs::remove_file(deleting.join(MARKER_FILE)).map_err(Error::io("delete", &deleting))?;
+        fs::remove_file(deleting.join(MARKER_FILE))
+            .map_err(Error::io(action::DELETE, &deleting))?;
         layout.claim()?;
         assert!(!deleting.exists());
 
         // The marker goes last: removing everything else first leaves it in place.
-        fs::write(measure.join("a"), "").map_err(Error::io("write", &measure))?;
+        fs::write(measure.join("a"), "").map_err(Error::io(action::WRITE, &measure))?;
         remove_marker_last(&measure)?;
         assert!(!measure.exists());
 
@@ -841,7 +843,7 @@ mod tests {
         let again = layout.lock().map(drop);
         // Its input closed, the process ends; it is waited for before the test does.
         drop(sharer.stdin.take());
-        sharer.wait().map_err(Error::io("wait for", "cat"))?;
+        sharer.wait().map_err(Error::io(action::WAIT_FOR, "cat"))?;
         again
     }
 
@@ -852,7 +854,7 @@ mod tests {
         directory.write("notes/removed.txt", "tracked, then deleted");
         test_support::commit(&directory)?;
         let removed = root.join("notes/removed.txt");
-        fs::remove_file(&removed).map_err(Error::io("delete", &removed))?;
+        fs::remove_file(&removed).map_err(Error::io(action::DELETE, &removed))?;
         directory.write("notes/untracked.txt", "kept");
         directory.write(&format!("{DEFAULT_BUILD_FOLDER}/ignored.txt"), "left out");
 
@@ -893,7 +895,7 @@ mod tests {
         let root = directory.path();
         let link = root.join("link.rs");
         std::os::unix::fs::symlink("crates/leaf/src/lib.rs", &link)
-            .map_err(Error::io("link", &link))?;
+            .map_err(Error::io(action::LINK, &link))?;
         test_support::commit(&directory)?;
 
         let layout = Layout::locate(&Workspace::load(root)?, root, &options(Measure::Cold)?)?;

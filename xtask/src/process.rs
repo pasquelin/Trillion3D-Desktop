@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, FailureOutput, Result};
+use crate::words::{PROGRESS_STREAM, action};
 
 /// Environment variable through which Cargo tells a program it runs which Cargo to call.
 const CARGO_VARIABLE: &str = "CARGO";
@@ -35,7 +36,7 @@ fn program_of(variable: &str, default: &str) -> OsString {
 
 /// Writes one line on `progress`, the stream on which a command of the tool says what it does.
 pub fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
-    writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
+    writeln!(progress, "{line}").map_err(Error::io(action::WRITE, PROGRESS_STREAM))
 }
 
 /// Runs `command` to its end, its standard input closed and its standard output given to `read`
@@ -153,10 +154,12 @@ fn run_reading_errors_through<S: Read + Send + 'static, T>(
     wrap: impl FnOnce(io::PipeReader, &Arc<AtomicBool>) -> S,
     read: impl FnOnce(&mut StreamReader<'_>) -> Result<T>,
 ) -> Result<ReadErrors<T>> {
-    let (stream, writer) = io::pipe().map_err(Error::io("open", "a pipe for the error stream"))?;
-    let kept = writer
-        .try_clone()
-        .map_err(Error::io("copy", "the writing end of the error stream"))?;
+    let (stream, writer) =
+        io::pipe().map_err(Error::io(action::OPEN, "a pipe for the error stream"))?;
+    let kept = writer.try_clone().map_err(Error::io(
+        action::COPY,
+        "the writing end of the error stream",
+    ))?;
     command.stderr(writer);
     let ran = run_with(command, |command, child| {
         command.stderr(Stdio::null());
@@ -200,7 +203,7 @@ fn run_with<T>(
     };
     let status = child
         .wait()
-        .map_err(Error::io("wait for", describe(command)))?;
+        .map_err(Error::io(action::WAIT_FOR, describe(command)))?;
     Ok((read, status))
 }
 
@@ -927,7 +930,7 @@ mod tests {
         let mut text = String::new();
         reader
             .read_to_string(&mut text)
-            .map_err(Error::io("read", "the error stream"))?;
+            .map_err(Error::io(action::READ, "the error stream"))?;
         Ok(text)
     }
 

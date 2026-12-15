@@ -8,6 +8,7 @@
 //! directory or another working tree, is not part of the repository.
 
 use crate::rust_text::{INNER_ATTRIBUTE, LINE_COMMENT, Strings};
+use crate::words::action;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -85,7 +86,7 @@ fn check_files(
             Ok(text) => text,
             // A file git still tracks may be gone from the working tree: nothing to read.
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(Error::io("read", &full)(error)),
+            Err(error) => return Err(Error::io(action::READ, &full)(error)),
         };
         for line in unstable_feature_lines(&text) {
             violations.push(Violation::UnstableFeatureAttribute {

@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use conformity_check::layout::SECTION_HEADING;
 
 use crate::error::{Error, Result};
+use crate::words::action;
 use crate::workspace::MANIFEST as ROOT_MANIFEST;
 
 use super::maintainer_rules::{
@@ -94,7 +95,7 @@ pub fn check_refused_and_reserved(packages: &[Package], violations: &mut Vec<Vio
 /// Adds the entries of `[workspace.dependencies]` no design cites to `violations`.
 pub fn check_citations(root: &Path, violations: &mut Vec<Violation>) -> Result<()> {
     let manifest = root.join(ROOT_MANIFEST);
-    let text = fs::read_to_string(&manifest).map_err(Error::io("read", &manifest))?;
+    let text = fs::read_to_string(&manifest).map_err(Error::io(action::READ, &manifest))?;
     let entries = workspace_dependencies(&text);
     let cited = cited_names(root)?;
     for entry in entries {
@@ -196,10 +197,10 @@ fn cited_names(root: &Path) -> Result<BTreeSet<String>> {
 fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     let directory = root.join(DESIGN_DIRECTORY);
     let mut designs: Vec<PathBuf> = fs::read_dir(&directory)
-        .map_err(Error::io("read", &directory))?
+        .map_err(Error::io(action::READ, &directory))?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<std::io::Result<_>>()
-        .map_err(Error::io("read", &directory))?;
+        .map_err(Error::io(action::READ, &directory))?;
     designs.retain(|path| {
         path.extension()
             .is_some_and(|extension| extension == DESIGN_EXTENSION)
@@ -210,7 +211,7 @@ fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)>
     let mut validated_work_packages = BTreeSet::new();
     let mut sections_read = 0_usize;
     for design in &designs {
-        let text = fs::read_to_string(design).map_err(Error::io("read", design))?;
+        let text = fs::read_to_string(design).map_err(Error::io(action::READ, design))?;
         let mut validated = false;
         let mut work_packages = Vec::new();
         let mut in_stack = false;
@@ -255,7 +256,7 @@ fn cite_open_stack_rows(
     cited: &mut BTreeSet<String>,
 ) -> Result<()> {
     let rule = root.join(STACK_RULE);
-    let text = fs::read_to_string(&rule).map_err(Error::io("read", &rule))?;
+    let text = fs::read_to_string(&rule).map_err(Error::io(action::READ, &rule))?;
     // The columns of the crates and of the work packages in the table being read.
     let mut columns: Option<(usize, usize)> = None;
     for line in text.lines() {
