@@ -87,3 +87,8 @@ pub use synthetic::{SyntheticMachine, synthetic_machines};
 pub use t3dd_base::{TickIndex, TrackId, define_choice_table};
 pub use t3dd_settings_macros::{SettingChoice, Settings};
 pub use value::{KindMismatch, PackedKey, SettingType, SettingValue, choice_value};
+
+/// Fixed (format): the channel of the journal of the settings, which its crate writes and the
+/// facade lists with its owner: another name than `commands::SETTING_MODULE`, a channel of the
+/// journal, that happens to be the same word; one may change without the other.
+pub const CHANNEL: &str = "setting";

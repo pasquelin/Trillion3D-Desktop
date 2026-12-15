@@ -495,7 +495,7 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     // A mark written after the second stop: once it is read, all that came before it is too,
     // and the stop is still said once.
     let mark = "the second stop is behind this line";
-    t3dd_journal::journal!(info, "setting", "{}", mark);
+    t3dd_journal::journal!(info, t3dd_settings::CHANNEL, "{}", mark);
     assert_eq!(said_after(before, mark), 1);
     assert_eq!(said_after(before, stopped), 1);
     Ok(())
@@ -508,7 +508,8 @@ fn said_after(before: u64, text: &str) -> usize {
     let mut count = 0;
     for _ in 0..JOURNAL_TRIES {
         t3dd_journal::drain();
-        let (said, _) = t3dd_journal::test_support::messages_after(before, Some("setting"));
+        let (said, _) =
+            t3dd_journal::test_support::messages_after(before, Some(t3dd_settings::CHANNEL));
         count = said.iter().filter(|message| *message == text).count();
         if count > 0 {
             return count;
