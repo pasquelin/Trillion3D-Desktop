@@ -191,7 +191,7 @@ fn the_attributes_of_a_component_refuse_what_cannot_hold() {
         ),
         (
             quote!(#[component(relation(targets = "all", on_target_destroyed = "remove"))]),
-            "`all` is not one of one, many",
+            "`all` is not `one` or `many`",
         ),
         (
             quote!(#[component(storage = "dense", relation(targets = "one", on_target_destroyed = "remove"))]),

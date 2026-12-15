@@ -1045,6 +1045,27 @@ fn reflection_takes_no_second_default_nor_skip() -> Result<(), String> {
     )
 }
 
+/// What follows `skip` or `default` in `#[reflect(…)]`, and a `rename` that is no text, are
+/// the reflection's to refuse: this derivation passes over them without a word and says its
+/// own refusal, once.
+#[test]
+fn reflection_keys_are_refused_once_whatever_follows_them() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// Out of the reflection, with a value it does not take, and a name that is no text.
+            #[reflect(rename = 3, skip true)]
+            #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            hidden: u8,
+        }
+    };
+    holds(
+        &refused(&input)?,
+        "every field of a set is a setting: `skip` would take `kit.hidden` out of the reflection",
+    )
+}
+
 #[test]
 fn numbers_are_bounded_and_have_a_unit_at_compile_time() -> Result<(), String> {
     let code = written(&one_setting(quote::quote! {
@@ -1136,7 +1157,7 @@ fn attribute_forms_refused() -> Result<(), String> {
         ),
         (
             quote::quote!(only_in = shipped),
-            "this is `all`, `development` or `test`",
+            "`shipped` is not `all`, `development` or `test`",
         ),
         (
             quote::quote!(origin = "guess: none"),
@@ -1144,7 +1165,8 @@ fn attribute_forms_refused() -> Result<(), String> {
         ),
         (
             quote::quote!(sources = "project, disk"),
-            "`disk` is not a source",
+            "`disk` is not a source: `all_projects`, `project`, `platform`, `scene`, `user` or \
+             `session`, separated by commas; the default is always one",
         ),
         (
             quote::quote!(sources = "user, user"),
@@ -1156,16 +1178,25 @@ fn attribute_forms_refused() -> Result<(), String> {
         ),
         (
             quote::quote!(writer = nobody),
-            "this is `author` or `player`",
+            "`nobody` is not `author` or `player`",
         ),
         (
             quote::quote!(scope = world),
-            "this is a scope: `global`, `track`, `output` or `user`",
+            "`world` is not a scope: `global`, `track`, `output` or `user`",
         ),
         (
             quote::quote!(writer = player, writer = author),
             "this key is given twice",
         ),
+        (
+            quote::quote!(admin = true),
+            "`admin` takes no value: write `admin` alone",
+        ),
+        (
+            quote::quote!(simulation("yes")),
+            "`simulation` takes no value: write `simulation` alone",
+        ),
+        (quote::quote!(admin, admin), "this key is given twice"),
         (quote::quote!(colour = 3), "a setting takes `default`"),
         (
             quote::quote!(default = by_host(development = 1)),
@@ -1209,7 +1240,7 @@ fn attribute_forms_refused() -> Result<(), String> {
         &text,
         "the setting `kit.first` does not say who may change it in a shipped game",
     )?;
-    holds(&text, "this is `author` or `player`")
+    holds(&text, "`nobody` is not `author` or `player`")
 }
 
 #[test]
