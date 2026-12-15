@@ -4,7 +4,6 @@
 //! its threads under its name.
 
 use std::sync::Mutex;
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
@@ -12,7 +11,7 @@ use super::common::{
     Inert, closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve,
     values, world,
 };
-use t3dd_base::{EngineError, ModuleName, MonotonicClock};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, NO_MODULES};
 use t3dd_module::{
     FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
     PresentModule, ServiceContext, codes,

@@ -6,7 +6,6 @@
 //! code; a job of a preparation refused while the host runs asks one quiet lot.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
 use super::blocked::Kept;
@@ -18,7 +17,7 @@ use super::common::{
     values, witness, world,
 };
 use std::sync::Arc;
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_module::{
     ChangeCause, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
     PresentModule, ServiceContext, codes,

@@ -2,8 +2,7 @@
 //! and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids
 //! shared between crates): the values of a host of the tests, the types the modules of a host
 //! declare, and the preparation of its modules, each written once; and the threads of their own
-//! of the modules of a host of the tests (core.md amendment 69), and the cores of its machine
-//! (core.md amendment 104). The entry of a module in a list
+//! of the modules of a host of the tests (core.md amendment 69). The entry of a module in a list
 //! of the tests is `PresentModule::new`, which the crate ships (core.md amendment 77).
 
 use core::num::NonZeroUsize;
@@ -30,11 +29,6 @@ const TEST_BACKGROUND_PER_MODULE: NonZeroUsize = NonZeroUsize::MIN.saturating_ad
 /// Fixed (structure): the threads of their own the modules of a host of the tests may take, far
 /// more than a test starts.
 pub const TEST_DEDICATED_THREADS: usize = 8;
-
-/// Fixed (structure): the cores of the machine given, rather than read, to the scheduler of a
-/// host of the tests (`t3dd_topology::test_support::one_level_machine`): the same machine on
-/// every computer (core.md amendment 104).
-pub const TEST_CORES: u16 = 4;
 
 /// The values of a host of the tests, its switches, outcomes and reasons kept at the defaults the
 /// host declares (a count past what `usize` holds saturates); at most `max_dedicated_threads`

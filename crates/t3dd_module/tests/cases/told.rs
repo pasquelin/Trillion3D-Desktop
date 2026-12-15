@@ -7,7 +7,6 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
@@ -17,7 +16,7 @@ use super::common::{
 };
 use super::settings::TunedSettings;
 use super::threads::LingerSettings;
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
     PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,

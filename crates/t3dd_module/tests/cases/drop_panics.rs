@@ -7,7 +7,6 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome};
 
@@ -16,7 +15,7 @@ use super::common::{
     install_launch, journal_lines_after, prepare_on, prepared_host, present, result, said_host,
     scheduler, serve, serve_only, serve_until, until, values, witness, world,
 };
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{

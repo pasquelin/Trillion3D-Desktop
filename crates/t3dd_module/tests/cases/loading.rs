@@ -12,10 +12,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
-use t3dd_base::{EngineError, ModuleName, NanoDuration};
+use t3dd_base::{EngineError, ModuleName, NO_MODULES, NanoDuration};
 use t3dd_module::{
     ChangeCause, LoadingDepot, LoadingDepotIntake, LoadingHeld, LoadingHold, LoadingPhase,
     LoadingRelay, LoadingWatch, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues,

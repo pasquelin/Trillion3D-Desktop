@@ -5,7 +5,6 @@
 //! topic.
 
 use std::sync::{Arc, Mutex};
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
@@ -13,7 +12,7 @@ use super::common::{
     Heard, Inert, closed, command_settings, commands, host_facts, install_launch, prepared_host,
     present, scheduler, switch_and_serve, world,
 };
-use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, NO_MODULES, TrackId};
 use t3dd_command::{
     CommandSet, EVENT_PAYLOAD_WORDS, EventPayload, InvocationId, Registry, RegistryBuilder,
     TopicDecl,

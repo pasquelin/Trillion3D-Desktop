@@ -4,7 +4,6 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
@@ -15,7 +14,7 @@ use super::common::{
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::{Capabilities, JobPriority, JobStep, RegistryBuilder};
 use t3dd_ecs::World;
 use t3dd_module::{

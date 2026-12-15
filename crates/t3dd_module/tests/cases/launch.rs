@@ -5,7 +5,6 @@
 
 use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT};
 
@@ -14,7 +13,7 @@ use super::common::{
     present, scheduler, scheduler_refusing_preparations, scheduler_with_low_service,
     scheduler_with_one_blocking_place, until, values, witness,
 };
-use t3dd_base::{EngineError, MonotonicClock, NanoDuration};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES, NanoDuration};
 use t3dd_command::Registry;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,

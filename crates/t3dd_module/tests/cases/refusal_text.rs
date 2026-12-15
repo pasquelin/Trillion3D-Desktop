@@ -6,9 +6,8 @@ use super::common::{
     Log, Witness, board_registry, closed, commands, prepared_host, present, result, scheduler,
     witness,
 };
-use t3dd_base::ErrorCode;
-use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::{ErrorCode, NO_MODULES};
 use t3dd_module::PresentModule;
 use t3dd_module::commands::HostStatus;
 

@@ -11,9 +11,8 @@ use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::{Lift, Outcome, held_until};
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::{CallRequest, Registry, Status};
 use t3dd_module::commands::{BackgroundCancelled, BackgroundList, HostStatus};
 use t3dd_module::{
@@ -1149,6 +1148,10 @@ fn background_list_names_each_work() -> Outcome {
         list
     };
     assert_eq!(aged_alike(&named), aged_alike(&list));
+    // Read second, the list of the module never says a work younger than the first list did.
+    for (first, second) in list.works.iter().zip(&named.works) {
+        assert!(second.age_ms >= first.age_ms, "{first:?} then {second:?}");
+    }
     let unknown = call(
         &commands,
         CallRequest::json("module.background.list", r#"{"module":"bg_nobody"}"#),

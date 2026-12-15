@@ -8,12 +8,11 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_PAUSE, TEST_WAIT_LIMIT, held_until, until_within};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
-    NanoDuration, Nanos, TrackId,
+    NO_MODULES, NanoDuration, Nanos, TrackId,
 };
 /// The result of `name` called with `args`, read as `T`.
 pub use t3dd_command::test_support::result_now as result;
@@ -45,6 +44,7 @@ use t3dd_tasks::{
     Count, DedicatedContext, DedicatedSpec, DedicatedThread, JobTraits, NativeThreads, Scheduler,
     SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
+use t3dd_topology::test_support::TEST_CORES;
 use t3dd_topology::{CpuTopology, ThreadClass};
 
 use t3dd_base::test_support::Outcome;
@@ -618,13 +618,10 @@ fn scheduler_from(
     Ok(Scheduler::start_with(config, &test_topology()?, provider)?)
 }
 
-/// The machine the scheduler of the tests runs on: `SCHEDULER_CORES` cores of one level.
+/// The machine the scheduler of the tests runs on: `TEST_CORES` cores of one level.
 fn test_topology() -> Outcome<CpuTopology> {
-    Ok(CpuTopology::given_one_level(SCHEDULER_CORES)?)
+    Ok(CpuTopology::given_one_level(TEST_CORES)?)
 }
-
-/// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
-const SCHEDULER_CORES: u16 = 4;
 
 /// An empty world.
 pub fn world() -> Outcome<World> {

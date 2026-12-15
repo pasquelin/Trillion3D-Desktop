@@ -3,14 +3,13 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
     Log, Witness, board_registry, closed, prepare_and_attach, present, result, scheduler, serve,
     values, witness, world,
 };
-use t3dd_base::MonotonicClock;
+use t3dd_base::{MonotonicClock, NO_MODULES};
 use t3dd_module::commands::ModuleDescription;
 use t3dd_module::{ModuleHost, ModuleHostValues, PresentModule, ServiceContext};
 

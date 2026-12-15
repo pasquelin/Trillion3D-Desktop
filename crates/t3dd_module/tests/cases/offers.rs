@@ -7,7 +7,6 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Instant;
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
@@ -17,7 +16,7 @@ use super::common::{
     scheduler, serve, serve_until, serve_until_with, serve_with, short_grace_ms, switch_and_serve,
     switch_and_serve_with, switch_of, until, values, world,
 };
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServiceContext, codes,

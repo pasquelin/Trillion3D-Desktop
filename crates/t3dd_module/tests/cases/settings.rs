@@ -4,7 +4,6 @@
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
@@ -13,7 +12,8 @@ use super::common::{
     scheduler, serve_with, settings_service, values, world, write_setting,
 };
 use t3dd_base::{
-    CodeList, EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, TrackId,
+    CodeList, EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NO_MODULES, NameKey,
+    TrackId,
 };
 use t3dd_frame::family::{FamilyCadence, SystemFamily};
 use t3dd_module::{
