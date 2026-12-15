@@ -95,7 +95,7 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64], (invocation, ends
                 let called = if invocation == 0 {
                     InvocationId::NONE
                 } else {
-                    let seq = t3dd_base::saturated_u32_of(invocation & u64::from(u32::MAX));
+                    let seq = t3dd_base::low_half(invocation);
                     InvocationId { source, seq }
                 };
                 registry.emit_after_outcome(topic, TrackId::MAIN, TickIndex(0), called, words);

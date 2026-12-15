@@ -173,7 +173,7 @@ impl ConsumerDesk {
     /// Deposits `request` (`OutputBoard::add_consumer`), the stage it names noted by its case.
     pub(crate) fn deposit(&self, request: ConsumerRequest) -> Result<u16, ConsumerRequest> {
         let named =
-            (u64::from(request.stage.to_raw()) << u32::BITS) | u64::from(request.generation);
+            t3dd_base::word_of_halves(request.generation, u32::from(request.stage.to_raw()));
         let case = self.desk.deposit(request, &self.requests)?;
         if let Some(word) = self.named.get(usize::from(case)) {
             word.store(named, Ordering::Relaxed);
@@ -191,8 +191,8 @@ impl ConsumerDesk {
                 .map_or(0, |word| word.load(Ordering::Relaxed));
             WaitingLease {
                 case,
-                output: u16::try_from(named >> u32::BITS).unwrap_or(u16::MAX),
-                generation: u32::try_from(named & u64::from(u32::MAX)).unwrap_or(u32::MAX),
+                output: u16::try_from(t3dd_base::high_half(named)).unwrap_or(u16::MAX),
+                generation: t3dd_base::low_half(named),
                 state,
             }
         })

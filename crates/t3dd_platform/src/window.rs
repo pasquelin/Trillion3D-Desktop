@@ -14,13 +14,13 @@
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
-use t3dd_base::{Nanos, RawHandle};
+use t3dd_base::{Nanos, RawHandle, pair_of_word, word_of_pair};
 use t3dd_math::PAIR_PARTS;
 
 use crate::backend::NativeWindowId;
 use crate::client::{WindowId, WindowMode, WindowView};
 use crate::cursor::{CursorIcon, CursorMode};
-use crate::display::{DisplayInfo, DisplayKey, pack, split};
+use crate::display::{DisplayInfo, DisplayKey};
 use crate::line::SurfaceState;
 use crate::settings::WindowModeKind;
 
@@ -337,15 +337,10 @@ impl WindowBoard {
             cell.title_len
                 .store(u32::try_from(title.len()).unwrap_or(0), Ordering::Relaxed);
         }
-        cell.size.store(
-            pack(described.size_px[0], described.size_px[1]),
-            Ordering::Relaxed,
-        );
+        cell.size
+            .store(word_of_pair(described.size_px), Ordering::Relaxed);
         cell.position.store(
-            pack(
-                described.position_px[0].cast_unsigned(),
-                described.position_px[1].cast_unsigned(),
-            ),
+            word_of_pair(described.position_px.map(i32::cast_unsigned)),
             Ordering::Relaxed,
         );
         cell.scale
@@ -484,8 +479,8 @@ impl WindowBoard {
             BoardRead::Stale => return BoardRead::Stale,
             BoardRead::Busy => return BoardRead::Busy,
         };
-        let (width, height) = split(raw.size);
-        let (x, y) = split(raw.position);
+        let [width, height] = pair_of_word(raw.size);
+        let [x, y] = pair_of_word(raw.position);
         let flags = raw.flags;
         let display = (flags & flag::NAMES_DISPLAY != 0).then_some(DisplayKey(raw.display));
         let on_display = (flags & flag::ON_DISPLAY != 0).then_some(DisplayKey(raw.on_display));

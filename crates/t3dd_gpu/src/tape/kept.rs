@@ -65,8 +65,6 @@ const KIND_MASK: u64 = 0xFF;
 const REFUSALS_SHIFT: u32 = 8;
 /// Fixed (format): the bits of the refusals in a row, the most a word holds.
 const REFUSALS_MASK: u64 = 0xFF;
-/// Fixed (format): where the value of a word of retry, read at the refusal, starts.
-const SEEN_SHIFT: u32 = 32;
 /// Fixed (format): the kind of a form never asked.
 const KIND_UNASKED: u64 = 0;
 /// Fixed (format): the kind of a form asked.
@@ -116,14 +114,15 @@ impl FormState {
             Self::WantsResidence { seen, refusals } => (KIND_WANTS_RESIDENCE, refusals, seen),
             Self::StaleHeld => (KIND_STALE_HELD, 0, 0),
         };
+        // The value of a word of retry, read at the refusal, in the high half.
         kind | (u64::from(refusals) & REFUSALS_MASK) << REFUSALS_SHIFT
-            | u64::from(seen) << SEEN_SHIFT
+            | t3dd_base::word_of_halves(0, seen)
     }
 
     /// The state of `word`.
     fn unpack(word: u64) -> Self {
         let refusals = u32::try_from(word >> REFUSALS_SHIFT & REFUSALS_MASK).unwrap_or(0);
-        let seen = u32::try_from(word >> SEEN_SHIFT).unwrap_or(0);
+        let seen = t3dd_base::high_half(word);
         match word & KIND_MASK {
             KIND_ASKED => Self::Asked { refusals },
             KIND_MADE => Self::Made,

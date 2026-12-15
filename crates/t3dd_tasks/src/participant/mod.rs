@@ -1391,7 +1391,7 @@ pub(crate) fn take_class_said(
     if refused && !said_already {
         shared.signals.raise(
             crate::diagnostics::Signal::ClassRefused,
-            crate::diagnostics::pair_word(t3dd_base::saturated_u32(place), u32::from(class.byte())),
+            t3dd_base::word_of_pair([t3dd_base::saturated_u32(place), u32::from(class.byte())]),
         );
         t3dd_journal::journal!(
             warn,

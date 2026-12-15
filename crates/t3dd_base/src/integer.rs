@@ -1,6 +1,7 @@
 //! The arithmetic of whole numbers the crates share, written once: the greatest common divisor,
-//! by Euclid's algorithm, for each width a crate counts in; and the narrowing of a whole number
-//! to a narrower width, exact or saturated, for each pair of widths a crate narrows in.
+//! by Euclid's algorithm, for each width a crate counts in; the narrowing of a whole number
+//! to a narrower width, exact or saturated, for each pair of widths a crate narrows in; and the
+//! two halves of 32 bits of a word of 64 bits, split and joined.
 
 /// Writes the greatest common divisor for one width: the one writing of Euclid's algorithm.
 macro_rules! greatest_common_divisor {
@@ -141,13 +142,58 @@ narrowing!(
     u128 => u32
 );
 
+/// Fixed (structure): the halves of a word, and the values of a pair a word holds.
+const HALVES: usize = 2;
+
+/// The low 32 bits of a word of 64 bits: the half a packed word keeps in its low bits.
+#[must_use]
+#[inline(always)]
+pub const fn low_half(word: u64) -> u32 {
+    // The low half, kept on purpose: the high half is read by `high_half`.
+    word as u32
+}
+
+/// The high 32 bits of a word of 64 bits: the half a packed word keeps in its high bits.
+#[must_use]
+#[inline(always)]
+pub const fn high_half(word: u64) -> u32 {
+    // Shifted down first: the cast keeps all of it.
+    (word >> u32::BITS) as u32
+}
+
+/// The word of 64 bits whose low 32 bits are `low` and high 32 bits `high`: the inverse of
+/// [`low_half`] and [`high_half`].
+#[must_use]
+#[inline(always)]
+pub const fn word_of_halves(low: u32, high: u32) -> u64 {
+    // Widening casts: exact.
+    (high as u64) << u32::BITS | low as u64
+}
+
+/// A pair of values of 32 bits in one word of 64 bits, the first in the high half: two words
+/// compare as their pairs do, the first value before the second. What an atomic word keeps of
+/// a size or an extent (the width first) or of any two values read and written as one.
+#[must_use]
+#[inline(always)]
+pub const fn word_of_pair(pair: [u32; HALVES]) -> u64 {
+    word_of_halves(pair[1], pair[0])
+}
+
+/// The pair a word of [`word_of_pair`] holds: the high half first.
+#[must_use]
+#[inline(always)]
+pub const fn pair_of_word(word: u64) -> [u32; HALVES] {
+    [high_half(word), low_half(word)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         exact_u8_of_u32, exact_u8_of_usize, exact_u16_of_usize, exact_u32_of_u64,
         exact_u32_of_usize, exact_usize_of_u64, greatest_common_divisor_u32,
-        greatest_common_divisor_u64, greatest_common_divisor_u128, saturated_u32, saturated_u32_of,
-        saturated_u32_of_u128,
+        greatest_common_divisor_u64, greatest_common_divisor_u128, high_half, low_half,
+        pair_of_word, saturated_u32, saturated_u32_of, saturated_u32_of_u128, word_of_halves,
+        word_of_pair,
     };
 
     #[test]
@@ -194,5 +240,33 @@ mod tests {
         assert_eq!(saturated_u32_of(u64::from(u32::MAX) + 1), u32::MAX);
         assert_eq!(saturated_u32_of_u128(9), 9);
         assert_eq!(saturated_u32_of_u128(u128::from(u32::MAX) + 1), u32::MAX);
+    }
+
+    /// A word is split into its two halves of 32 bits and joined back, the low half first, in a
+    /// constant too.
+    #[test]
+    fn a_word_is_split_into_its_halves_and_joined_back() {
+        const WORD: u64 = word_of_halves(0x89ab_cdef, 0x0123_4567);
+        assert_eq!(WORD, 0x0123_4567_89ab_cdef);
+        assert_eq!(
+            (low_half(WORD), high_half(WORD)),
+            (0x89ab_cdef, 0x0123_4567)
+        );
+        for word in [0, 1, u64::from(u32::MAX), u64::from(u32::MAX) + 1, u64::MAX] {
+            assert_eq!(word_of_halves(low_half(word), high_half(word)), word);
+            assert_eq!(u64::from(low_half(word)), word & u64::from(u32::MAX));
+            assert_eq!(u64::from(high_half(word)), word >> u32::BITS);
+            assert_eq!(word_of_pair(pair_of_word(word)), word);
+        }
+    }
+
+    /// A pair is kept in one word, its first value high: words compare as their pairs.
+    #[test]
+    fn a_pair_is_kept_in_one_word_its_first_value_high() {
+        const WORD: u64 = word_of_pair([1_920, 1_080]);
+        assert_eq!(WORD, (1_920 << u32::BITS) | 1_080);
+        assert_eq!(pair_of_word(WORD), [1_920, 1_080]);
+        assert_eq!(pair_of_word(u64::MAX), [u32::MAX, u32::MAX]);
+        assert!(word_of_pair([1, 0]) > word_of_pair([0, u32::MAX]));
     }
 }

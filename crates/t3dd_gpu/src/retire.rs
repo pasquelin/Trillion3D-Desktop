@@ -315,9 +315,7 @@ fn word_of(generation: u32, state: u64, count: u64) -> u64 {
 
 /// The generation in a word: the field plus one, an addition and no load.
 fn generation_of(word: u64) -> u32 {
-    u32::try_from(word & u64::from(u32::MAX))
-        .unwrap_or(0)
-        .wrapping_add(1)
+    t3dd_base::low_half(word).wrapping_add(1)
 }
 
 /// The state in a word.
@@ -442,7 +440,7 @@ impl<I: Copy> ObjectSlots<I> {
         // ranks, whose release push happens before the acquire pop of this thread that took
         // it. The word below publishes the slot to every other reader.
         self.natives[slot].store(
-            u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
+            t3dd_base::word_of_halves(native.rank(), native.generation()),
             Ordering::Release,
         );
         // Relaxed: the slot is this thread's alone since its take from the stock of ranks.
@@ -477,8 +475,8 @@ impl<I: Copy> ObjectSlots<I> {
     #[inline]
     fn unpack(&self, packed: u64) -> NativeSlot {
         NativeSlot::new(
-            u32::try_from(packed & u64::from(u32::MAX)).unwrap_or(0),
-            u32::try_from(packed >> u32::BITS).unwrap_or(0),
+            t3dd_base::low_half(packed),
+            t3dd_base::high_half(packed),
             self.device.load(Ordering::Relaxed),
         )
     }

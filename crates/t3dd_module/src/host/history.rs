@@ -155,7 +155,7 @@ impl FixedRecord for ModuleChange {
             *slot = *word;
         }
         let [head, invocation, at] = read;
-        let place = t3dd_base::saturated_u32_of(head & u64::from(u32::MAX));
+        let place = t3dd_base::low_half(head);
         let state = if (head >> STATE_SHIFT) & BYTE_MASK == 0 {
             RecordedState::Off
         } else {

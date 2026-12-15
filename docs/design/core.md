@@ -38,7 +38,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [amendements-002-024.md](core/amendements-002-024.md) | 366 | amendements 2-24 |
 | [amendements-025-033.md](core/amendements-025-033.md) | 699 | amendements 25-33 |
 | [amendements-034-073.md](core/amendements-034-073.md) | 690 | amendements 34-41, 43-73 |
-| [amendements-074-100.md](core/amendements-074-100.md) | 789 | amendements 74-100 |
+| [amendements-074-101.md](core/amendements-074-101.md) | 808 | amendements 74-101 |
 | [amendements-102-102.md](core/amendements-102-102.md) | 16 | amendements 102-102 |
 
 ## 1. Objectifs et non-objectifs
@@ -641,7 +641,7 @@ Les amendements sont rangés par tranches (texte intact) :
 | [amendements-002-024.md](core/amendements-002-024.md) | 2-24 | 366 |
 | [amendements-025-033.md](core/amendements-025-033.md) | 25-33 | 699 |
 | [amendements-034-073.md](core/amendements-034-073.md) | 34-41, 43-73 | 690 |
-| [amendements-074-100.md](core/amendements-074-100.md) | 74-100 | 789 |
+| [amendements-074-101.md](core/amendements-074-101.md) | 74-101 | 808 |
 | [amendements-102-102.md](core/amendements-102-102.md) | 102-102 | 16 |
 
 ## 16. Validation

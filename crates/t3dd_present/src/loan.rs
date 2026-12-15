@@ -15,12 +15,10 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::thread::Thread;
 #[cfg(test)]
 use t3dd_base::sync::MutexThroughPoison;
-
+use t3dd_base::{pair_of_word, word_of_pair};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::GpuSurface;
 use t3dd_platform::WindowId;
-
-use crate::stage::{pack, unpack};
 
 /// The state of a case of loan.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -187,7 +185,7 @@ impl SurfaceLoan {
     /// Lends `surface` to the main thread for the size `extent` of its layer.
     pub fn lend_for_resize(&self, surface: GpuSurface, extent: [u32; crate::PAIR]) {
         self.ask.store(LoanAsk::Resize.byte(), Ordering::Relaxed);
-        self.extent.store(pack(extent), Ordering::Relaxed);
+        self.extent.store(word_of_pair(extent), Ordering::Relaxed);
         // The case holds no surface while the thread holds it: the push holds.
         let _ = self.surface.push(surface);
         self.set(LoanState::Lent);
@@ -288,7 +286,7 @@ impl SurfaceLoan {
 
     /// The size a resize asks.
     pub(crate) fn asked_extent(&self) -> [u32; crate::PAIR] {
-        unpack(self.extent.load(Ordering::Relaxed))
+        pair_of_word(self.extent.load(Ordering::Relaxed))
     }
 
     /// Takes the surface lent, on the main thread; in the tests, a surface given up too.

@@ -361,10 +361,7 @@ impl Guard {
         let word = self.stages[GuardStage::Output.index()].load(Ordering::Acquire);
         let mut status = GuardStatus {
             allows: self.allows(),
-            output_last_us: (
-                t3dd_base::noise::saturated_u32_of(word >> 32),
-                t3dd_base::noise::saturated_u32_of(word & u64::from(u32::MAX)),
-            ),
+            output_last_us: (t3dd_base::high_half(word), t3dd_base::low_half(word)),
             ..GuardStatus::default()
         };
         // A report holds the guard a few comparisons: read again once before saying nothing.
@@ -425,7 +422,7 @@ pub(super) fn report(
 ) {
     let state = &shared.preparation;
     let guard = &state.guard;
-    let word = (u64::from(micros(work)) << 32) | u64::from(micros(period));
+    let word = t3dd_base::word_of_pair([micros(work), micros(period)]);
     guard.stages[stage.index()].store(word, Ordering::Release);
     // The guard plays only under the rule of play, in `guarded_all`; its words feed the bench in
     // every mode.

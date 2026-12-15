@@ -122,8 +122,7 @@ impl SwitchRequest {
     /// From one word.
     pub(crate) const fn of_word(word: u64) -> Self {
         Self {
-            // The low half: the cast keeps it whole.
-            module: word as u32,
+            module: t3dd_base::low_half(word),
             kind: SwitchKind::of((word >> KIND_SHIFT) & BYTE_MASK),
             admin: word & ADMIN_BIT != 0,
         }

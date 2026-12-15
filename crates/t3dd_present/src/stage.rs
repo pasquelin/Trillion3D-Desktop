@@ -240,19 +240,6 @@ pub(crate) struct ImagesOut {
     pub(crate) most: core::sync::atomic::AtomicU32,
 }
 
-/// Packs a size, width high.
-pub(crate) fn pack(size: [u32; crate::PAIR]) -> u64 {
-    (u64::from(size[0]) << u32::BITS) | u64::from(size[1])
-}
-
-/// The size `pack` wrote.
-pub(crate) fn unpack(word: u64) -> [u32; crate::PAIR] {
-    [
-        u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX),
-        u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX),
-    ]
-}
-
 impl OutputShared {
     /// The shared state of the output of `window`, under the declared defaults of the settings it
     /// reads until `apply` gives others.
@@ -631,7 +618,7 @@ impl OutputShared {
     /// modes the surface announces.
     pub fn note_capabilities(&self, formats: u32, modes: u32) {
         self.capabilities
-            .store(pack([formats, modes]), Ordering::Release);
+            .store(t3dd_base::word_of_pair([formats, modes]), Ordering::Release);
     }
 
     /// Counts a read of the capabilities, asked by `present.output.reread` or caused by a change
@@ -660,7 +647,7 @@ impl OutputShared {
     /// and those that found a change.
     pub fn capabilities(&self) -> ([u32; crate::PAIR], u64, u64) {
         (
-            unpack(self.capabilities.load(Ordering::Acquire)),
+            t3dd_base::pair_of_word(self.capabilities.load(Ordering::Acquire)),
             self.rereads.load(Ordering::Relaxed),
             self.capability_changes.load(Ordering::Relaxed),
         )
@@ -724,7 +711,8 @@ impl PublishedTexture {
         let Some((texture, size, format)) = texture else {
             return;
         };
-        self.size.store(pack(size), Ordering::Release);
+        self.size
+            .store(t3dd_base::word_of_pair(size), Ordering::Release);
         // Its rank in `TextureFormat::ALL`, which lists the formats in the order of their numbers.
         self.format.store(format.byte(), Ordering::Release);
         self.word.store(texture.raw().to_word(), Ordering::Release);
@@ -747,7 +735,7 @@ impl PublishedTexture {
             if self.word.load(Ordering::Relaxed) == word {
                 return Some((
                     texture,
-                    unpack(size),
+                    t3dd_base::pair_of_word(size),
                     t3dd_gpu::TextureFormat::from_byte(format),
                 ));
             }

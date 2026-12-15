@@ -257,7 +257,7 @@ impl EndListener {
             for event in events.iter() {
                 let key = event.data.u64();
                 if key != PAIR_KEY {
-                    ready.push(u32::try_from(key).unwrap_or(u32::MAX));
+                    ready.push(t3dd_base::saturated_u32_of(key));
                 }
             }
             let (_signalled, nudged) = self.drain();

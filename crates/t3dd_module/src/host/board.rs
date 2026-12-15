@@ -536,10 +536,6 @@ pub(crate) struct HostCounts {
 /// the writer adds it as it begins and as it ends.
 const WRITING_BIT: u64 = 1;
 
-/// Fixed (structure): where the track carried stands in the word of a carry of the mode of
-/// authority, above the lots.
-const CARRIED_TRACK_SHIFT: u32 = u32::BITS;
-
 /// Two words kept together without a lock, for one writer at a time: a word of sequence, odd
 /// while the writer writes, that a reader reads around the pair and reads again while it is odd
 /// or moved.
@@ -613,8 +609,8 @@ impl HostCounts {
     /// were carried over: 0 and 0 for none. One atomic load.
     pub(crate) fn authority_carried(&self) -> (u32, u32) {
         let word = self.authority_carried.load(Ordering::Acquire);
-        let track = t3dd_base::saturated_u32_of(word >> CARRIED_TRACK_SHIFT);
-        let lots = t3dd_base::saturated_u32_of(word & u64::from(u32::MAX));
+        // The track carried in the high half, the lots in the low.
+        let [track, lots] = t3dd_base::pair_of_word(word);
         (track, lots)
     }
 }
@@ -1145,7 +1141,7 @@ impl ModuleBoard {
     /// facade carries them again: on `track`, over `lots` lots so far. What `module.status`
     /// says of the mode waited. One atomic store of the word of both, at each carry.
     pub fn authority_carried(&self, track: TrackId, lots: u32) {
-        let word = (u64::from(track.to_raw()) << CARRIED_TRACK_SHIFT) | u64::from(lots);
+        let word = t3dd_base::word_of_pair([u32::from(track.to_raw()), lots]);
         self.counts.authority_carried.store(word, Ordering::Release);
     }
 
@@ -1371,7 +1367,7 @@ impl ModuleBoard {
     /// `module.switches_busy` (every place of the reserve is held).
     pub fn request(&self, name: &str, switch: Switch) -> Result<SwitchDeposit<'_>, EngineError> {
         // A direct caller names its invocation by its number alone: a live source.
-        let source = SourceId::from_word(switch.invocation >> u32::BITS);
+        let source = SourceId::live(t3dd_base::high_half(switch.invocation));
         self.request_from(name, switch, source)
     }
 
