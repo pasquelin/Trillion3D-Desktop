@@ -45,7 +45,7 @@ pub(crate) fn sweep(list: &mut Vec<Waiting>, now: Nanos, outlived: &mut dyn FnMu
         if waiting.outlived(now) {
             t3dd_journal::journal!(
                 warn,
-                "module",
+                crate::CHANNEL,
                 t3dd_base::joined_text!(
                     crate::commands::STOP_LEFT_OVER_TOPIC,
                     ": the thread {} of the module {} still runs {} ns after its stop was asked"
