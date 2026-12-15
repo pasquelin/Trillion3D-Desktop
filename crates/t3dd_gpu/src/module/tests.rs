@@ -8,10 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
-use t3dd_base::{HostKind, HostProfile, HostSet, MonotonicClock, TickIndex};
+use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT};
+use t3dd_base::{HostKind, HostProfile, HostSet, MonotonicClock, NO_MODULES, TickIndex};
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
 use t3dd_ecs::test_support::test_world;
@@ -48,8 +47,6 @@ use crate::reference::{
 };
 use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
 use crate::test_support::BELOW;
-
-use t3dd_base::test_support::Outcome;
 
 /// The facts `gpu.*` the table of the known facts names, each once, given by the module.
 fn gpu_fact_count() -> usize {

@@ -254,9 +254,9 @@ pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
 mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
-    use crate::conformance::tests::PATIENCE;
     use crate::conformance::{ConformanceCase, play};
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces};
+    use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
     /// Fixed (test): what an outcome writes for a step that held, `u8::from(true)`.
     const HELD: u8 = 1;
@@ -265,7 +265,7 @@ mod tests {
     fn sees(case: ConformanceCase, expected: &[u8]) {
         let device = device(&DeviceOptions::default());
         assert_eq!(
-            play(&device, case, PATIENCE),
+            play(&device, case, TEST_DEVICE_WAIT_LIMIT),
             seen(expected),
             "{}",
             case.name()
@@ -332,7 +332,7 @@ mod tests {
             play(
                 &device,
                 ConformanceCase::SurfaceImagesAndModeAtCreation,
-                PATIENCE
+                TEST_DEVICE_WAIT_LIMIT
             ),
             seen(&[HELD, 0]),
         );

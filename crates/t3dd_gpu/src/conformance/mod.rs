@@ -851,14 +851,14 @@ fn holds(check: bool, what: &'static str) -> Result<(), CaseFailure> {
 mod tests {
     use super::*;
 
-    /// Fixed (test): the patience of a case on the reference backend, which reaches every
-    /// value at the end of its submission; a wait lost fails the case instead of holding it.
-    pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+    // The patience of a case is the bound of a wait handed to the card: the reference reaches
+    // every value at the end of its submission, so a wait lost fails the case, never holds it.
+    use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
     /// Plays `case` on a device of the reference backend: it is played.
     pub(crate) fn played_on_the_reference(case: ConformanceCase) {
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
-        let outcome = play(&device, case, PATIENCE);
+        let outcome = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
         assert!(
             matches!(outcome, CaseOutcome::Played { .. }),
             "{}: {outcome:?}",
@@ -869,8 +869,8 @@ mod tests {
     #[test]
     fn a_stage_serves_its_ring_before_its_first_batch() {
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
-        let stage =
-            Stage::open(&device, PATIENCE).unwrap_or_else(|error| panic!("a stage: {error:?}"));
+        let stage = Stage::open(&device, TEST_DEVICE_WAIT_LIMIT)
+            .unwrap_or_else(|error| panic!("a stage: {error:?}"));
         // Its ring of reading back made, no other object: the first batch follows a service
         // point all the same, which opens the background regions.
         let tape = stage
@@ -886,8 +886,8 @@ mod tests {
     #[test]
     fn a_stage_serves_its_objects_before_a_kept_form() {
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
-        let mut stage =
-            Stage::open(&device, PATIENCE).unwrap_or_else(|error| panic!("a stage: {error:?}"));
+        let mut stage = Stage::open(&device, TEST_DEVICE_WAIT_LIMIT)
+            .unwrap_or_else(|error| panic!("a stage: {error:?}"));
         let filled = stage
             .copy_buffer(16)
             .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
@@ -917,7 +917,7 @@ mod tests {
         // its path, as the design lets it; a case that only fills to prepare its bytes is played.
         reference.fill_by_bytes(true);
         assert_eq!(
-            play(&device, ConformanceCase::BufferFill, PATIENCE),
+            play(&device, ConformanceCase::BufferFill, TEST_DEVICE_WAIT_LIMIT),
             CaseOutcome::SkippedAndCounted {
                 reason: SkipReason::PathBlocked
             }
@@ -926,7 +926,7 @@ mod tests {
             .into_iter()
             .filter(|case| *case != ConformanceCase::BufferFill)
         {
-            let outcome = play(&device, case, PATIENCE);
+            let outcome = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
             assert!(
                 matches!(outcome, CaseOutcome::Played { .. }),
                 "{}: {outcome:?}",
@@ -938,7 +938,7 @@ mod tests {
     #[test]
     fn every_case_agrees_with_the_reference() {
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
-        let comparisons = play_against_reference(&device, PATIENCE)
+        let comparisons = play_against_reference(&device, TEST_DEVICE_WAIT_LIMIT)
             .unwrap_or_else(|error| panic!("the reference opens: {error}"));
         assert_eq!(comparisons.len(), ConformanceCase::ALL.len());
         for comparison in comparisons {
@@ -998,7 +998,7 @@ mod tests {
                 ConformanceCase::EmptyTexelCopies,
                 ConformanceCase::TextureCopyOffsetStep,
             ] {
-                let outcome = play(&device, case, PATIENCE);
+                let outcome = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
                 assert!(
                     matches!(outcome, CaseOutcome::Played { .. }),
                     "{steps:?}, {}: {outcome:?}",
