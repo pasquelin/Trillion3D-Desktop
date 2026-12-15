@@ -834,7 +834,9 @@ fn distinct_descriptions(types: &FrozenTypes) -> u64 {
         if super::values::is_reference(desc) || !seen.insert(desc.identity) {
             continue;
         }
-        ahead.extend(super::values::fields_of(desc).map(t3dd_reflect::FieldDesc::type_desc));
+        ahead.extend(
+            super::values::fields_of_every_variant(desc).map(t3dd_reflect::FieldDesc::type_desc),
+        );
     }
     u64::try_from(seen.len()).unwrap_or(u64::MAX)
 }

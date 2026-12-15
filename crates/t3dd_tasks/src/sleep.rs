@@ -1413,7 +1413,7 @@ mod rule_tests {
         config.throttle.probe = false;
         let scheduler = Scheduler::start_with(
             &config,
-            &CpuTopology::given_one_level(4)?,
+            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
             Box::new(NoThreads),
         )?;
         scheduler.shared.tunables.wanted[Family::Frame.rank()].store(2, Ordering::Relaxed);

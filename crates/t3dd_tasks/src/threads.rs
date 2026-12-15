@@ -1062,7 +1062,10 @@ mod stop_tests {
     #[test]
     fn a_dedicated_thread_poses_another_class_in_its_body() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(1, 1);
-        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let scheduler = Scheduler::start(
+            &config,
+            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
+        )?;
         let checked = (|| {
             let opener = scheduler.task_opener();
             let posed = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
@@ -1105,7 +1108,10 @@ mod stop_tests {
     #[test]
     fn stop_requests_in_every_order_reach_only_their_thread() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(1, 1);
-        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let scheduler = Scheduler::start(
+            &config,
+            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
+        )?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
         let first = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-first"), body)?;
@@ -1170,7 +1176,10 @@ mod stop_tests {
             max_dedicated_threads: 1,
             ..SchedulerConfig::for_tests(1, 1)
         };
-        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let scheduler = Scheduler::start(
+            &config,
+            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
+        )?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
         let held = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-held"), body)?;
@@ -1233,7 +1242,7 @@ mod stop_tests {
         };
         let scheduler = Scheduler::start_with(
             &config,
-            &CpuTopology::given_one_level(4)?,
+            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
             Box::new(DropsOneBody),
         )?;
         let opener = scheduler.task_opener();
@@ -1273,7 +1282,10 @@ mod stop_tests {
             waited_class: ThreadClass::Prompt,
             ..SchedulerConfig::for_tests(1, 1)
         };
-        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let scheduler = Scheduler::start(
+            &config,
+            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
+        )?;
         let checked = (|| {
             for (maker, expected) in [
                 (ThreadClass::Economy, ThreadClass::Prompt),
@@ -1405,7 +1417,10 @@ pub(crate) mod priming_tests {
     #[test]
     fn a_module_thread_enlists_a_priming() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(FRAME_WORKERS, SERVICE_WORKERS);
-        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let scheduler = Scheduler::start(
+            &config,
+            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
+        )?;
         let owner = TaskOwner {
             module: ModuleName("test.thread_module"),
             instance: 1,

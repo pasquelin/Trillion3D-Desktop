@@ -6,7 +6,6 @@ use super::common::{
     Log, Step, Witness, ask, closed, commands, launch_in_force, prepared_host, present, scheduler,
     serve, serve_only, until, witness, world,
 };
-use t3dd_base::TrackId;
 use t3dd_base::test_support::Outcome;
 use t3dd_module::{ModuleState, PresentModule, ServiceContext, codes};
 
@@ -27,11 +26,7 @@ fn a_refusal_that_fails_nothing_leaves_no_recipe_in_flight() -> Outcome {
     let mut host = prepared_host(&[&P_STAYING, &P_LEAVING], true, &scheduler, &commands)?;
     let mut world = world()?;
     launch_in_force(&mut host, &world)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert_eq!(serve(&mut host, &mut ctx).installed, 2);
     ask(&host, "leaving", false, 13)?;
     let stopped = serve_only(&mut host, &mut ctx);

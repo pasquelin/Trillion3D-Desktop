@@ -15,6 +15,7 @@ mod l2_common;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_while};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -41,8 +42,8 @@ use t3dd_tasks::{
 
 use l2_common::source::lockstep;
 use l2_common::{
-    MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, idle_service, images_made,
-    main_service, start_scheduler, step_lots, wait_by, wait_for, wakes, within, within_alone,
+    MS, Probe, Rig, ServiceScript, config, graph_of, idle_service, images_made, main_service,
+    start_scheduler, step_lots, wait_by, wait_for, wakes, within, within_alone,
 };
 use t3dd_frame::commands::FrameStatusCommand;
 
@@ -824,8 +825,9 @@ fn a_refused_add_is_undone() {
             panic!("an attached thread had a place");
         };
         let unplaced = |scheduler: &Scheduler| {
-            let mut node =
-                exclusive_node("test.unplaced", MODULE, |_, _| Ok(ExclusiveOutcome::Finish));
+            let mut node = exclusive_node("test.unplaced", TEST_MODULE, |_, _| {
+                Ok(ExclusiveOutcome::Finish)
+            });
             node.affinity = Some(gone);
             t3dd_tasks::test_support::bound(scheduler, GraphSpec::new("test.unplaced", vec![node]))
         };
@@ -1385,7 +1387,7 @@ fn the_board_lends_the_compiler_of_its_conductor() {
         let seen = Arc::clone(&drawn);
         let spec = GraphSpec::new(
             "test.compiled",
-            vec![exclusive_node("test.compiled", MODULE, move |_, _| {
+            vec![exclusive_node("test.compiled", TEST_MODULE, move |_, _| {
                 seen.fetch_add(1, Ordering::AcqRel);
                 Ok(ExclusiveOutcome::Finish)
             })],

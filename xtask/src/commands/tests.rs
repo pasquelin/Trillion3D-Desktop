@@ -13,6 +13,7 @@ use crate::build_time::series::{SeriesOptions, replay_arguments as series_replay
 use crate::build_time::{CargoColor, DEFAULT_PROFILE, Measure, Options, Seed, replay_arguments};
 use crate::error::{Error, Result};
 use crate::settings::{MachineWaitArgs, MachineWatchArgs};
+use crate::words::action;
 
 /// An error stream of a test: what is written stays readable by the test once the process
 /// handed the stream on.
@@ -1403,7 +1404,7 @@ fn a_bench_run_reaches_the_cargo_of_its_surroundings() -> Result<()> {
     );
     // A variable of the machine side among those of the bench is refused, by the argument of
     // its setting, and nothing runs.
-    std::fs::remove_file(&record).map_err(Error::io("remove", &record))?;
+    std::fs::remove_file(&record).map_err(Error::io(action::REMOVE, &record))?;
     let refused = call(
         &tool,
         "dev.bench.run",

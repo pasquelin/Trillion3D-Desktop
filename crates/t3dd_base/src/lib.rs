@@ -85,8 +85,8 @@ pub use integer::{
 pub use json_file::{JSON_EXTENSION, JSON_EXTENSION_NAME};
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
-    NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_dotted_name,
-    is_name_segment, name_distance, same_text,
+    MODULE_NAME_RULE, NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve,
+    is_dotted_name, is_name_segment, name_distance, same_text,
 };
 pub use message::{
     BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
@@ -94,7 +94,7 @@ pub use message::{
 };
 pub use module::{
     FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
-    LoadFingerprint, ModuleName, ShippedOutput,
+    LoadFingerprint, ModuleName, NO_MODULES, ShippedOutput,
 };
 pub use panic_text::panic_text;
 pub use placement::Placement;
@@ -114,5 +114,6 @@ pub use units::{
     seconds_from_nanoseconds,
 };
 pub use wall::{
-    TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,
+    DATE_TEXT_BYTES, TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource,
+    WallTime,
 };

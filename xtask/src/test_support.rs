@@ -10,6 +10,7 @@ use t3dd_base::test_support::{TestFolder, write_file};
 
 use crate::error::{Error, Result};
 use crate::process as tool_process;
+use crate::words::action;
 
 /// A file that never exists, in the git directory of a test repository: what stands for
 /// the user's git configuration and hooks, so that no test depends on them.
@@ -64,7 +65,7 @@ pub fn manual_table(heading: &str) -> Result<Vec<Vec<String>>> {
     let manual = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join(TOOLING_MANUAL);
-    let text = fs::read_to_string(&manual).map_err(Error::io("read", &manual))?;
+    let text = fs::read_to_string(&manual).map_err(Error::io(action::READ, &manual))?;
     Ok(text
         .lines()
         .skip_while(|line| *line != heading)
@@ -111,11 +112,11 @@ pub fn executable_script(folder: &TemporaryDirectory, name: &str, body: &str) ->
             use std::io::Write as _;
             input
                 .write_all(format!("#!/bin/sh\n{body}").as_bytes())
-                .map_err(Error::io("write", &script))
+                .map_err(Error::io(action::WRITE, &script))
         });
     let status = child
         .wait()
-        .map_err(Error::io("wait for", tool_process::describe(&writer)))?;
+        .map_err(Error::io(action::WAIT_FOR, tool_process::describe(&writer)))?;
     written?;
     if !status.success() {
         return Err(Error::Failed {
@@ -346,7 +347,7 @@ impl TemporaryDirectory {
     /// Reads a file under the directory.
     pub fn read(&self, relative: &str) -> Result<String> {
         let path = self.path().join(relative);
-        fs::read_to_string(&path).map_err(Error::io("read", &path))
+        fs::read_to_string(&path).map_err(Error::io(action::READ, &path))
     }
 
     /// Writes the lock file of the workspace the directory holds, offline.

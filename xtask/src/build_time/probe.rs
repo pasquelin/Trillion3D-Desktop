@@ -8,6 +8,7 @@ use super::Options;
 use super::builder::LIBRARY_KINDS;
 use super::layout::Layout;
 use crate::error::{Error, Result};
+use crate::words::action;
 use crate::workspace::{BINARY_KIND, Member, Workspace};
 
 /// Name of the function the incremental measure adds to the modified crate.
@@ -132,14 +133,14 @@ impl Probe {
     /// Reads the file of the copy that will hold the probe function.
     pub(super) fn open(layout: &Layout, modification: &Modification) -> Result<Self> {
         let file = layout.path(&layout.snapshot).join(&modification.file);
-        let original = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
+        let original = fs::read_to_string(&file).map_err(Error::io(action::READ, &file))?;
         Ok(Self { file, original })
     }
 
     /// Writes the file with a probe function that returns `value`.
     pub(super) fn set(&self, value: usize) -> Result<()> {
         let text = format!("{}{}", self.original, probe_source(value));
-        fs::write(&self.file, text).map_err(Error::io("write", &self.file))
+        fs::write(&self.file, text).map_err(Error::io(action::WRITE, &self.file))
     }
 }
 

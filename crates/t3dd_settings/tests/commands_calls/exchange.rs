@@ -15,7 +15,9 @@ use t3dd_settings::fact_names;
 use t3dd_settings::synthetic_machines;
 use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 
-use crate::host::{Host, NS_PER_MS, Start, queued, value};
+use t3dd_base::NS_PER_MS;
+
+use crate::host::{Host, Start, queued, value};
 use t3dd_settings::commands::commands::{
     ClearCommand, CoverageCheckCommand, DiffCommand, ExportCommand, FactClearCommand,
     FactListCommand, FactSimulateCommand, FileListCommand, FileMigrateCommand, FileReloadCommand,

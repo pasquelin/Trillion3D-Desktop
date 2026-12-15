@@ -13,9 +13,10 @@
 use core::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use t3dd_base::test_support::TEST_MODULE;
 use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
-use t3dd_base::{HasErrorCode, ModuleName};
+use t3dd_base::HasErrorCode;
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, EcsError, GraphSlot, GraphSystems, SystemDecl, SystemSetup, World,
@@ -26,9 +27,6 @@ use t3dd_tasks::{
     ExclusiveOutcome, GraphSpec, NodeRank, NodeSpec, OrderConstraint, PortId, RunInput, RunOutcome,
     Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
-
-/// The module of the nodes of the tests.
-pub const MODULE: ModuleName = ModuleName("test");
 
 /// The settings of a scheduler of `workers` workers of frame (zero: the calling thread does
 /// everything, no worker of service either), the probe off, small stacks so that 64 workers
@@ -82,7 +80,7 @@ pub fn exclusive_node(
     + Sync
     + 'static,
 ) -> NodeSpec {
-    t3dd_tasks::test_support::exclusive_node(name, MODULE, run)
+    t3dd_tasks::test_support::exclusive_node(name, TEST_MODULE, run)
 }
 
 /// A scheduler and the test thread attached to it as a participant, with its port of end.

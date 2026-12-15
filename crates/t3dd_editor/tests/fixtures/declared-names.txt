@@ -410,6 +410,7 @@ setting editor.chart.fields_of_view
 setting editor.chart.file_column_modified
 setting editor.chart.file_column_size
 setting editor.chart.file_column_type
+setting editor.chart.floor_average_tint
 setting editor.chart.floor_axis_points
 setting editor.chart.floor_fade_gone
 setting editor.chart.floor_fade_whole
@@ -420,6 +421,7 @@ setting editor.chart.floor_far_whole
 setting editor.chart.floor_ink_share
 setting editor.chart.floor_lift
 setting editor.chart.floor_line_points
+setting editor.chart.floor_line_softness
 setting editor.chart.floor_major
 setting editor.chart.floor_sizes
 setting editor.chart.folder_column
@@ -594,6 +596,12 @@ setting editor.project.path
 setting editor.readout.per_image
 setting editor.readout.period_ms
 setting editor.recent_projects_most
+setting editor.scene_file.ask_on_close
+setting editor.scene_file.durable
+setting editor.scene_file.most_bytes
+setting editor.scene_file.most_listed
+setting editor.scene_file.most_walked
+setting editor.scene_file.open_at_start
 setting editor.scroll_unknown_most
 setting editor.settings.save_target
 setting editor.swarm

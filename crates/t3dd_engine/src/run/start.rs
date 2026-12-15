@@ -588,7 +588,7 @@ mod tests {
         let launch = launch_in(folder.path(), Some(&project));
         let conductor = ConductorLaunch {
             present: &[],
-            directory: &[],
+            directory: t3dd_base::NO_MODULES,
             mark: NO_MARK,
             seed: None,
             host_offers: Vec::new(),

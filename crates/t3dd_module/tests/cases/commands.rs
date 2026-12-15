@@ -187,11 +187,7 @@ fn module_status_reads_the_host() -> Outcome {
     // switch-on fails there, which asks a set without it: the generation wanted rises again
     // (`docs/design/core.md` amendment 51 point 3b (d)).
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     serve(&mut host, &mut ctx);
     host.graphs_in_force(1);
     host.graphs_refused(2, codes::GRAPHS_REFUSED);
@@ -376,11 +372,7 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
     ask(&host, "top_part", true, 6)?;
     // The dry run reads the state the host published: its pass applies the request first.
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     serve(&mut host, &mut ctx);
     let refused = gate.answer(
         CallRequest::json(
@@ -486,11 +478,7 @@ fn module_describe_says_the_last_cause() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_CAUSED], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let cause = |commands| -> Outcome<String> {
         let described: ModuleDescription = result(
             commands,
@@ -624,11 +612,7 @@ fn gate_says_off_only_after_the_state_is_gone() -> Outcome {
         "a module taken and not installed is off at the gate"
     );
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     switch_and_serve(&mut host, &mut ctx, "gated", true)?;
     assert_eq!(
         GATED_AT_INSTALL.load(Ordering::Relaxed),

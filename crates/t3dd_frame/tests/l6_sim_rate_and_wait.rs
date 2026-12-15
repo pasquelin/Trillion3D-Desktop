@@ -20,9 +20,8 @@ use t3dd_settings::{
     CommandLineSetting, EntryValue, FactSet, FactValue, SettingType, SettingValue, SettingsBuilder,
     SettingsRegistry,
 };
-use t3dd_tasks::Scheduler;
 
-use l2_common::{config, within};
+use l2_common::{one_worker, within};
 
 /// The methods this target carries.
 fn carried() -> Vec<WaitMethod> {
@@ -48,13 +47,7 @@ fn wait_of(method: WaitMethod, margin_us: u32) -> FrameWaitSettings {
 #[test]
 fn waiter_made_from_its_settings() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let helpers = FrameWaitHelperSettings::default();
         for method in carried() {
             let made = wait_of(method, 100).make_waiter(&helpers, &scheduler);
@@ -110,13 +103,7 @@ fn waiter_made_from_its_settings() {
 #[test]
 fn an_unavailable_wait_method_is_refused() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let helpers = FrameWaitHelperSettings::default();
         let refused: Vec<WaitMethod> = [
             WaitMethod::Park,

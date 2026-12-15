@@ -8,11 +8,12 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, ask, behind, closed, commands, install_launch, installed, launched, prepared_host,
-    present, scheduler, serve_with, settings_service, values, world, write_setting,
+    ask, behind, closed, commands, install_launch, installed, launched, prepared_host, present,
+    scheduler, serve_with, settings_service, values, world, write_setting,
 };
 use t3dd_base::{
-    CodeList, EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, TrackId,
+    CodeList, EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NO_MODULES, NameKey,
+    TrackId,
 };
 use t3dd_frame::family::{FamilyCadence, SystemFamily};
 use t3dd_module::{
@@ -126,14 +127,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
     let mut world = world()?;
     world.install_settings(registry.track_born(TrackId::MAIN, None, None))?;
     let mut host = prepared_host(&[&P_TUNED], true, &scheduler, &commands)?;
-    install_launch(
-        &mut host,
-        &mut ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        },
-    )?;
+    install_launch(&mut host, &mut ServiceContext::main(&mut world))?;
     let told = TOLD.locked().clone();
     // The width its world reads: the default of the declaration.
     assert_eq!(
@@ -248,11 +242,7 @@ fn a_first_set_change_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let (mut host, mut service, mut world) = counted_host(&P_FIRST_COUNTED, &scheduler, &commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let at_install = FIRST_COUNTS.told();
     write_setting(
         &mut service,
@@ -294,11 +284,7 @@ fn a_set_changed_in_the_installing_pass_reaches_its_module() -> Outcome {
         &scheduler,
         &commands,
     )?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "tuned", true, 3)?;
     serve_with(&mut host, &mut ctx, &mut service);
     // The preparation ran, its outcome given: the next pass installs it.
@@ -338,11 +324,7 @@ fn set_change_reaches_its_module_without_allocation() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let (mut host, mut service, mut world) = counted_host(&P_MANY_COUNTED, &scheduler, &commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut allocations = 0;
     for width in 1..=STEADY_CHANGES {
         let before = MANY_COUNTS.told();
@@ -371,7 +353,7 @@ fn set_change_reaches_its_module_without_allocation() -> Outcome {
 /// key of `frame.family.*.budget_permille` carries the budget its module gives by default.
 #[test]
 fn families_and_their_budget_keys_come_from_the_modules() -> Outcome {
-    let host = ModuleHost::declare(&[&P_TUNED], DIRECTORY, values(), MonotonicClock::start())?;
+    let host = ModuleHost::declare(&[&P_TUNED], NO_MODULES, values(), MonotonicClock::start())?;
     let declared = host
         .declarations()
         .flat_map(|(_, declarations)| declarations.families())
@@ -486,7 +468,7 @@ static P_CODED_IN_TWO_LISTS: PresentModule = present("c4", &[], &CODED_IN_TWO_LI
 /// settings: declared there again differently, the freeze refuses them.
 #[test]
 fn module_setting_keys_reach_the_builder() -> Outcome {
-    let host = ModuleHost::declare(&[&P_KEYED], DIRECTORY, values(), MonotonicClock::start())?;
+    let host = ModuleHost::declare(&[&P_KEYED], NO_MODULES, values(), MonotonicClock::start())?;
     let sets: Vec<_> = host
         .declarations()
         .flat_map(|(_, declared)| declared.keyed_sets().to_vec())
@@ -514,7 +496,7 @@ fn module_setting_keys_reach_the_builder() -> Outcome {
 fn module_resource_sets_reach_the_host() -> Outcome {
     let host = ModuleHost::declare(
         &[&P_KEYED, &P_TUNED],
-        DIRECTORY,
+        NO_MODULES,
         values(),
         MonotonicClock::start(),
     )?;
@@ -536,7 +518,7 @@ fn module_resource_sets_reach_the_host() -> Outcome {
 #[test]
 fn a_code_declared_twice_is_refused() {
     let declare = |present: [&'static PresentModule; 2]| {
-        ModuleHost::declare(&present, DIRECTORY, values(), MonotonicClock::start())
+        ModuleHost::declare(&present, NO_MODULES, values(), MonotonicClock::start())
             .err()
             .map(|error| (error.code, error.to_string()))
     };
@@ -559,7 +541,7 @@ fn a_code_declared_twice_is_refused() {
 fn a_code_one_module_declares_twice_is_refused() {
     for (present, module) in [(&P_CODED_TWICE, "c3"), (&P_CODED_IN_TWO_LISTS, "c4")] {
         let refused =
-            ModuleHost::declare(&[present], DIRECTORY, values(), MonotonicClock::start()).err();
+            ModuleHost::declare(&[present], NO_MODULES, values(), MonotonicClock::start()).err();
         let Some(refused) = refused else {
             panic!("the module {module} declared its code twice");
         };
@@ -611,7 +593,7 @@ static P_WAITS_ON_NOTHING: PresentModule = present("tuned", &[], &WAITS_ON_NOTHI
 #[test]
 fn a_stop_wait_on_an_unknown_setting_is_refused() -> Outcome {
     let declare = |present: &'static PresentModule| {
-        ModuleHost::declare(&[present], DIRECTORY, values(), MonotonicClock::start())
+        ModuleHost::declare(&[present], NO_MODULES, values(), MonotonicClock::start())
     };
     let host = declare(&P_WAITS_ON_ITS_OWN)?;
     let kept: Vec<Option<&str>> = host
@@ -641,7 +623,7 @@ static P_LINKED: PresentModule = PresentModule {
 /// development.
 #[test]
 fn initial_state_keys_follow_the_manifest() -> Outcome {
-    let host = ModuleHost::declare(&[&P_LINKED], DIRECTORY, values(), MonotonicClock::start())?;
+    let host = ModuleHost::declare(&[&P_LINKED], NO_MODULES, values(), MonotonicClock::start())?;
     let state = |profile| -> Outcome<(String, Option<t3dd_settings::SettingValue>, &str)> {
         let keys = host.initial_state_keys(profile);
         let [key] = keys.as_slice() else {

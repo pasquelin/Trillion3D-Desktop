@@ -15,11 +15,11 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, held_while};
+use t3dd_base::test_support::{TEST_MODULE, TEST_WAIT_LIMIT, held_while};
 use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::sync::{MutexThroughPoison, RwLockThroughPoison};
-use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
 use t3dd_command::{Registry, ServiceWaker};
 use t3dd_ecs::{EcsRules, TypeRegistry, World};
@@ -161,6 +161,17 @@ pub fn config(frame: u32, probe_ms: Option<u64>) -> SchedulerConfig {
     config
 }
 
+/// A scheduler of one frame worker on a machine of two cores.
+pub fn one_worker() -> Scheduler {
+    match Scheduler::start(
+        &config(1, None),
+        &t3dd_topology::test_support::one_level_machine(2),
+    ) {
+        Ok(scheduler) => scheduler,
+        Err(error) => panic!("{error}"),
+    }
+}
+
 /// An empty world.
 pub fn world() -> World {
     world_of(&TypeRegistry::new(), &facts::test_rules())
@@ -178,9 +189,6 @@ pub fn world_of(types: &TypeRegistry, rules: &EcsRules) -> World {
     }
 }
 
-/// The module of the nodes of the tests.
-pub const MODULE: ModuleName = ModuleName("test");
-
 /// A graph of one exclusive node running `run`, compiled and bound without storage.
 pub fn graph_of(
     scheduler: &Scheduler,
@@ -192,7 +200,7 @@ pub fn graph_of(
 ) -> BoundGraph {
     t3dd_tasks::test_support::bound(
         scheduler,
-        GraphSpec::new(name, vec![exclusive_node(name, MODULE, run)]),
+        GraphSpec::new(name, vec![exclusive_node(name, TEST_MODULE, run)]),
     )
 }
 

@@ -39,6 +39,7 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (ChartCompactValues::DECL, ChartCompactValues::TYPE_DESC),
     (EngineHostSettings::DECL, EngineHostSettings::TYPE_DESC),
     (CalibratorSettings::DECL, CalibratorSettings::TYPE_DESC),
+    (SceneFileSettings::DECL, SceneFileSettings::TYPE_DESC),
     (
         SettingsWindowSettings::DECL,
         SettingsWindowSettings::TYPE_DESC,
@@ -377,6 +378,75 @@ pub(crate) struct ProjectSettings {
               scope = user, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the files of the project are read at the opening"))]
     pub(crate) path: String,
+}
+
+/// The files of the scenes the editor opens and saves (`editor.scene_file.*`,
+/// docs/design/editeur.md, amendment 27 point 9).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.scene_file_settings",
+    version = 1,
+    default,
+    editor(title = "Files of the scenes", category = "general")
+)]
+#[settings(domain = "editor.scene_file", group = none)]
+pub(crate) struct SceneFileSettings {
+    /// Whether each saving waits for the file and its folder to be on the disk (`fsync`, the full
+    /// one where the system has it) before it says the scene saved: a cut of the power then never
+    /// loses what was said saved. Off, a saving is quicker and the system writes when it will.
+    #[reflect(editor(title = "Save to the disk at once", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a scene said saved is on the disk, as the systems' documents are",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) durable: bool,
+
+    /// Whether closing a scene changed since its saving (its tab, another scene opened, the
+    /// editor quit) asks first to save it, not to save it, or to stay; off, it is saved without
+    /// asking, then closes (a scene without a file asks where to save it), as macOS does.
+    #[reflect(editor(title = "Ask to keep changes when closing", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the choice of the systems (macOS asks by default), and of the editor studied: no work lost without a word",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) ask_on_close: bool,
+
+    /// The most files of scenes the file browser lists in a project: the walk of its folders
+    /// stops there.
+    #[reflect(range(1..=1_000_000), unit = "count(files)", editor(title = "Scenes listed at most", category = "general"))]
+    #[setting(default = 4096, machine = none,
+              origin = "reasoning: far more scenes than a project holds, a walk of its folders that stays short",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) most_listed: u32,
+
+    /// The most entries (files and folders) the walk of a project for its scenes visits: a
+    /// project of very many files is listed in part, never read whole before its scenes show.
+    /// Each folder the walk reaches is read whole and its names sorted before the cut falls in
+    /// it, so that the cut is the same on every machine; once the most is reached, no other
+    /// folder is read.
+    #[reflect(range(1..=100_000_000), unit = "count(entries)", editor(title = "Entries walked at most", category = "general"))]
+    #[setting(default = 200_000, machine = none,
+              origin = "reasoning: a large project of tens of thousands of files walked whole, a fraction of a second off the images; past it, an index of the project",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) most_walked: u32,
+
+    /// The largest file of a scene the editor reads, in bytes: a larger one is refused, said in
+    /// the log, never read.
+    #[reflect(range(1024..=4_294_967_295), unit = "bytes", editor(title = "Largest scene read", category = "general"))]
+    #[setting(default = 67_108_864, machine = none,
+              origin = "reasoning: 64 MiB, a scene of hundreds of thousands of objects in text; past it, the streaming of the scenes",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) most_bytes: u64,
+
+    /// The file of the scene opened at the launch, in the folder of the project; empty, the
+    /// scene of example. `--scene` writes it for the session.
+    #[reflect(
+        path,
+        editor(title = "Scene opened at the launch", category = "general")
+    )]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: the scene of example until the person names one",
+              scope = user, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the scene is opened at the launch"))]
+    pub(crate) open_at_start: String,
 }
 
 /// The calibrator of the test scenes (`editor.calibrator.*`, docs/design/editeur.md, amendments
@@ -1102,11 +1172,31 @@ pub(crate) struct ChartValues {
     #[setting(default = 8.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_fade_gone: f64,
-    /// Faintest line of the floor laid.
+    /// Faintest line of the floor laid: this opacity is taken off every line of the floor, which
+    /// fades to nothing below it without a step, what is left stretched back to the whole share of
+    /// the line. A line whose whole share is no more than it is never laid: a setting slid across
+    /// that share (its own, or the share of ink of the floor, or a line thinned under a pixel)
+    /// makes the line come or go at once, whole.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Faintest line of the floor laid", category = "view"))]
-    #[setting(default = 0.03, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.03, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10); taken off without a step (docs/references/editeur-grille-sans-bruit.md §5, step 3)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_faintest: f64,
+    /// Softness of the lines of the floor: the width of the box a line is spread by on the screen,
+    /// over the pixel it is drawn on (0, a box of a pixel alone; 1, a triangle two pixels wide).
+    #[reflect(range(0.0..=3.0), unit = "px", editor(title = "Softness of the lines of the floor", category = "view"))]
+    #[setting(default = 1.0, machine = none, origin = "reasoning: a triangle filter steadies a line that moves (docs/references/editeur-grille-sans-bruit.md §5, step 1); the default the noise of the floor measured by its test (docs/design/editeur.md, amendment 26)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) floor_line_softness: f64,
+    /// Average tint of the faded lines of the floor: the ink a size of lines lays on average,
+    /// laid evenly over the floor as its lines fade, so that the floor keeps its light as the
+    /// camera comes closer or goes away; off, the floor fades into the sky far away.
+    #[reflect(editor(
+        title = "Average tint of the faded lines of the floor",
+        category = "view"
+    ))]
+    #[setting(default = false, machine = none, origin = "reasoning: a fade that keeps the energy of the lines (docs/references/editeur-grille-sans-bruit.md §5, step 2), off by default: measured, it darkens the far floor up to eight times the ink of its lines and ends in an edge at the horizon (docs/design/editeur.md, amendment 26)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) floor_average_tint: bool,
     /// Distance of the floor shown whole, in heights.
     #[reflect(range(0.0..=1000.0), unit = "ratio", editor(title = "Distance of the floor shown whole, in heights", category = "view"))]
     #[setting(default = 20.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",

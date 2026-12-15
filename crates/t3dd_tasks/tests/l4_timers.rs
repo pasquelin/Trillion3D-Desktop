@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use l4_common::{one_level, until, within};
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{ModuleName, MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_tasks::test_support::DOES_NOTHING;
 use t3dd_tasks::{
     Counter, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec,
@@ -113,7 +113,7 @@ fn six_timers(fraction: f64) -> Result<(u64, bool), TaskError> {
     for (at, period) in PERIODS_MS.iter().enumerate() {
         handles.push(scheduler.arm_timer(TimerSpec {
             name: "test.six",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &NOTE_LEFT,
             payload: TaskPayload([u64::try_from(at).unwrap_or(0), 0, 0, 0]),
             first_due: Nanos(start + period * MS),
@@ -202,7 +202,7 @@ fn timer_never_fires_before_due_nor_after_window() {
         let narrow_due = wide_due + 10 * MS;
         let wide = scheduler.arm_timer(TimerSpec {
             name: "test.wide",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &ONE_SHOT_KIND,
             payload: TaskPayload::default(),
             first_due: Nanos(wide_due),
@@ -211,7 +211,7 @@ fn timer_never_fires_before_due_nor_after_window() {
         })?;
         scheduler.arm_timer(TimerSpec {
             name: "test.narrow",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &ONE_SHOT_KIND,
             payload: TaskPayload::default(),
             first_due: Nanos(narrow_due),
@@ -259,7 +259,7 @@ fn a_disarmed_timer_no_longer_leaves_and_a_retimed_one_follows() {
         let now = scheduler.clock().now().0;
         let handle = scheduler.arm_timer(TimerSpec {
             name: "test.periodic",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &PERIODIC_KIND,
             payload: TaskPayload::default(),
             first_due: Nanos(now + 10 * MS),
@@ -306,7 +306,7 @@ fn wakes_of_a_timer(service: u32) -> Result<(u64, u64, u64), TaskError> {
     let now = scheduler.clock().now().0;
     let handle = scheduler.arm_timer(TimerSpec {
         name: "test.counted",
-        module: ModuleName("test"),
+        module: t3dd_base::test_support::TEST_MODULE,
         kind: &DOES_NOTHING,
         payload: TaskPayload::default(),
         first_due: Nanos(now + COUNTED_PERIOD),
@@ -416,7 +416,7 @@ fn the_table_of_the_timers_refuses_when_full() {
             .saturating_add(NanoDuration(60_000 * MS));
         let spec = TimerSpec {
             name: "test.full",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &PERIODIC_KIND,
             payload: TaskPayload::default(),
             first_due: far,
@@ -460,7 +460,7 @@ fn a_disarmed_timer_of_10_ms_leaves_no_more_and_costs_no_wake() {
         let now = scheduler.clock().now().0;
         let handle = scheduler.arm_timer(TimerSpec {
             name: "test.short",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &SHORT_KIND,
             payload: TaskPayload::default(),
             first_due: Nanos(now + 10 * MS),
@@ -498,7 +498,7 @@ fn again(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     AGAIN.fetch_add(1, Ordering::AcqRel);
     let armed = ctx.arm_timer(TimerSpec {
         name: "test.again",
-        module: ModuleName("test"),
+        module: t3dd_base::test_support::TEST_MODULE,
         kind: &AGAIN_KIND,
         payload: TaskPayload::default(),
         first_due: Nanos(now_of(2) + COUNTED_PERIOD),
@@ -527,7 +527,7 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
         let wakes = scheduler.status().counter(Counter::WakesReceived);
         scheduler.arm_timer(TimerSpec {
             name: "test.again",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &AGAIN_KIND,
             payload: TaskPayload::default(),
             first_due: clock.now().saturating_add(NanoDuration(COUNTED_PERIOD)),
@@ -586,7 +586,7 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
         let first = scheduler.clock().now().0 + period;
         let handle = scheduler.arm_timer(TimerSpec {
             name: "test.phased",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &PHASED_KIND,
             payload: TaskPayload::default(),
             first_due: Nanos(first),
@@ -617,7 +617,7 @@ fn a_period_of_zero_is_refused() {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let spec = TimerSpec {
             name: "test.zero",
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &PHASED_KIND,
             payload: TaskPayload::default(),
             first_due: scheduler

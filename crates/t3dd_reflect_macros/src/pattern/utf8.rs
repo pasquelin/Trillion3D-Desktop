@@ -49,9 +49,6 @@ const LONGEST_OF_EACH_LENGTH: [u32; 3] = [0x7F, 0x7FF, 0xFFFF];
 /// Fixed (standard): the bits of a character each continuation byte of UTF-8 carries.
 const CONTINUATION_BITS: u32 = 6;
 
-/// Fixed (standard): the most bytes UTF-8 writes a character on.
-const UTF8_MOST: usize = 4;
-
 /// The intervals of `ranges` as a set: sorted, those that touch or overlap made one.
 fn normalized(mut ranges: CharSet) -> CharSet {
     ranges.sort_unstable();
@@ -168,8 +165,8 @@ pub(crate) fn char_set(
 }
 
 /// The bytes of `c` in UTF-8, and how many.
-fn encoded(c: char) -> ([u8; UTF8_MOST], usize) {
-    let mut bytes = [0; UTF8_MOST];
+fn encoded(c: char) -> ([u8; char::MAX_LEN_UTF8], usize) {
+    let mut bytes = [0; char::MAX_LEN_UTF8];
     let length = c.encode_utf8(&mut bytes).len();
     (bytes, length)
 }

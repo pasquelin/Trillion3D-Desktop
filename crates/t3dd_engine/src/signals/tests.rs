@@ -14,13 +14,10 @@ use crate::ExitCause;
 use crate::engine_commands::StopAsk;
 use crate::service_only::test_host::host;
 use crate::settings::foundation::StopSettings;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// Fixed (test): a delay of a signal during a stop no test reaches.
 const NEVER_REACHED_MS: u32 = 600_000;
-
-/// Fixed (test): the longest a host without a track may take to stop once a signal asked it,
-/// far above what it takes on a loaded machine.
-const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// The route of the host whose registry is `commands`, a signal during a stop waiting
 /// `exit_after_ms`.
@@ -61,7 +58,10 @@ fn the_first_signal_asks_the_stop_and_a_second_waits_for_its_end() {
         "the second signal waits for the end of the stop"
     );
     route.end();
-    assert_eq!(outcome.recv_timeout(BOUND), Ok(SignalOutcome::StopEnded));
+    assert_eq!(
+        outcome.recv_timeout(TEST_WAIT_LIMIT),
+        Ok(SignalOutcome::StopEnded)
+    );
     if waiting.join().is_err() {
         panic!("the thread of the second signal panicked");
     }
@@ -121,7 +121,7 @@ fn a_signal_once_the_stop_began_asks_nothing_of_the_registry() {
 
 /// A host without a track asleep between two lots: a signal heard on another thread wakes its
 /// loop, which takes the stop and ends in success while its server still waits. Without the
-/// waker its request holds, the loop would sleep until the server ends, `BOUND` later.
+/// waker its request holds, the loop would sleep until the server ends, `TEST_WAIT_LIMIT` later.
 #[test]
 fn a_signal_wakes_a_host_without_a_track_that_sleeps() {
     let test = host(&[]);
@@ -130,17 +130,17 @@ fn a_signal_wakes_a_host_without_a_track_that_sleeps() {
     let start = Instant::now();
     let (code, _report) = test.host.serve_and_report(Box::new(move |_served| {
         // The loop is left to fall asleep, then the signal comes from this thread; the server
-        // waits until the test lets it go, after the stop, or until `BOUND`.
+        // waits until the test lets it go, after the stop, or until `TEST_WAIT_LIMIT`.
         std::thread::sleep(Duration::from_millis(50));
         let _asked = route.on_signal("SIGTERM");
-        let _released = released.recv_timeout(BOUND);
+        let _released = released.recv_timeout(TEST_WAIT_LIMIT);
         Ok(())
     }));
     let took = start.elapsed();
     drop(release);
     assert_eq!(code, ExitCode::SUCCESS, "the host stopped on the signal");
     assert!(
-        took < BOUND,
+        took < TEST_WAIT_LIMIT,
         "the loop woke on the signal, not at the end of its server: {took:?}"
     );
 }

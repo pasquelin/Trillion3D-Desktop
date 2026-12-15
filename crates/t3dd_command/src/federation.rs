@@ -70,6 +70,14 @@ pub trait ProviderTransport: Send + Sync {
     fn cancel(&self, call: ProviderCallId);
     /// Stops every call it holds, each answered; a later call or reading starts again.
     fn close(&self);
+    /// Stops every call it holds, as `close` does, then waits until the tree of processes of each
+    /// is stopped and reaped. What `Registry::close_providers` calls when the program stops, the
+    /// provider marked closed before, so that the federation refuses every later call or reading
+    /// whatever the transport (amendment 105). By default, `close`: a transport that holds no
+    /// process has nothing to wait for.
+    fn close_and_wait(&self) {
+        self.close();
+    }
 }
 
 /// A reading of the catalogue of a provider.
@@ -402,12 +410,20 @@ struct Provider {
     /// epoch to `transport.close`: no call of an earlier epoch reaches the transport after its
     /// close. Never held with the lock of a case, which a transport that answers at once takes.
     hand: Mutex<()>,
+    /// Closed by the program that stops (`Registry::close_providers`), written under the hand
+    /// over: no call nor reading reaches the transport after it.
+    closed: AtomicBool,
 }
 
 impl Provider {
     /// Its epoch, as it stands.
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// Whether the program that stops closed it: read under the hand over.
+    fn closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// The lock of the hand over to its transport.
@@ -1007,6 +1023,7 @@ impl Registry {
             state: Mutex::new(ProviderState::default()),
             epoch: AtomicU64::new(0),
             hand: Mutex::new(()),
+            closed: AtomicBool::new(false),
         }));
         Ok(())
     }
@@ -1049,6 +1066,40 @@ impl Registry {
             }
         }
         taken
+    }
+
+    /// Marks every provider declared closed, under its hand over, so that its later calls and
+    /// readings are refused before they reach its transport, and tells its transport to close,
+    /// without waiting for anything: what a program that stops and cannot wait calls, the trees of
+    /// the calls ending by themselves (amendment 105). Nothing without a provider declared.
+    pub fn close_providers_at_once(&self) {
+        for provider in self.providers_declared() {
+            let hand = provider.hand();
+            provider.closed.store(true, Ordering::SeqCst);
+            provider.transport.close();
+            drop(hand);
+        }
+    }
+
+    /// Closes every provider declared as `close_providers_at_once` does, then waits until the
+    /// tree of processes of each call they held is stopped and reaped: every transport told before
+    /// any is waited for, so that the wait lasts the longest stop, not their sum. What a program
+    /// that stops calls before it exits, so that no process of a provider outlives it whatever
+    /// thread holds the registry last (amendment 105). Nothing without a provider declared. Off
+    /// the frame: it waits for the end of processes.
+    pub fn close_providers(&self) {
+        self.close_providers_at_once();
+        for provider in self.providers_declared() {
+            provider.transport.close_and_wait();
+        }
+    }
+
+    /// The providers declared; none without a federation.
+    fn providers_declared(&self) -> Vec<Arc<Provider>> {
+        self.federation
+            .get()
+            .map(|federation| federation.providers())
+            .unwrap_or_default()
     }
 
     /// The federation, once a provider is declared.
@@ -1173,8 +1224,8 @@ impl Registry {
 
     /// Hands the call of the federated job `job` to the transport of its provider: the command
     /// `id`, its arguments as given, `dry_run`; its answer comes to the case of the place of the
-    /// job. A provider disabled since the gate admitted the call refuses it before it leaves
-    /// (`Handed::Disabled`).
+    /// job. A provider disabled since the gate admitted the call, or closed by the program that
+    /// stops (`Registry::close_providers`), refuses it before it leaves (`Handed::Disabled`).
     pub(crate) fn hand_to_provider(
         &self,
         job: JobId,
@@ -1193,7 +1244,8 @@ impl Registry {
         // The epoch read and the call handed under the lock of the hand over, which
         // `command.provider.disable` holds from its raise of the epoch to its close.
         let hand = provider.hand();
-        if provider.epoch() != args.epoch {
+        // Disabled since the gate admitted it, or closed by the program that stops.
+        if provider.closed() || provider.epoch() != args.epoch {
             return Ok(Handed::Disabled);
         }
         #[cfg(test)]
@@ -2188,6 +2240,19 @@ mod declared {
                     federation.release(job);
                     drop(reply);
                     return Ok(JobStep::Continue);
+                }
+                // Closed by the program that stops: the reading never leaves.
+                if provider.closed() {
+                    drop(hand);
+                    federation.release(job);
+                    drop(reply);
+                    return Err(refused(
+                        codes::INVALID_STATE,
+                        format!(
+                            "the provider {} is closed: its program stops",
+                            provider.name
+                        ),
+                    ));
                 }
                 let epoch = provider.epoch();
                 *step = Reading::Asked(rank, epoch);

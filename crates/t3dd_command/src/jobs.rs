@@ -3997,7 +3997,8 @@ impl Registry {
             };
             match handed {
                 Ok(crate::federation::Handed::Left) => {}
-                // Its provider disabled since the gate: it never left.
+                // Its provider disabled since the gate, or closed by the program that stops: it
+                // never left.
                 Ok(crate::federation::Handed::Disabled) => {
                     let outcome = crate::federation::ProviderOutcome::Cancelled { started: false };
                     let state = self.settle_federated(&mut task.envelope, task.decl, outcome, true);

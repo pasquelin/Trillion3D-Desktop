@@ -16,8 +16,8 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
-use t3dd_base::test_support::{Lift, held_until};
-use t3dd_base::{HostKind, ModuleName, NanoDuration};
+use t3dd_base::test_support::{Lift, TEST_MODULE, held_until};
+use t3dd_base::{HostKind, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, call_now, listen, local_person as source};
 use t3dd_command::{CallRequest, Envelope, Plan, Registry, Status, codes as command_codes};
 use t3dd_tasks::test_support::DOES_NOTHING;
@@ -492,9 +492,6 @@ impl t3dd_tasks::FrameTask for Panics {
     }
 }
 
-/// The module of the systems of the tests.
-const MODULE: ModuleName = ModuleName("test");
-
 #[test]
 fn suspended_system_listed_and_resumed() {
     within(|| {
@@ -649,7 +646,7 @@ fn workers_threads_lanes_and_timers_are_listed() {
         drop(lane);
         let timer = match scheduler.arm_timer(TimerSpec {
             name: "test.timer",
-            module: MODULE,
+            module: TEST_MODULE,
             kind: &DOES_NOTHING,
             payload: TaskPayload::default(),
             first_due: scheduler
@@ -970,7 +967,7 @@ fn install_panicking(
             name,
             vec![NodeSpec::new(
                 node,
-                MODULE,
+                TEST_MODULE,
                 NodeKind::Parallel(Box::new(Panics(ONE_BLOCK))),
             )],
         ),
@@ -1030,12 +1027,12 @@ fn state_topics_follow_the_scheduler() {
                 vec![
                     NodeSpec::new(
                         "test.other_quiet",
-                        MODULE,
+                        TEST_MODULE,
                         NodeKind::Parallel(Box::new(Quiet)),
                     ),
                     NodeSpec::new(
                         "test.other_failing",
-                        MODULE,
+                        TEST_MODULE,
                         NodeKind::Parallel(Box::new(Panics(ONE_BLOCK))),
                     ),
                 ],
@@ -1116,10 +1113,14 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
             GraphSpec::new(
                 "test.timed",
                 vec![
-                    NodeSpec::new("test.blocks", MODULE, NodeKind::Parallel(Box::new(Timed))),
+                    NodeSpec::new(
+                        "test.blocks",
+                        TEST_MODULE,
+                        NodeKind::Parallel(Box::new(Timed)),
+                    ),
                     NodeSpec::new(
                         "test.whole",
-                        MODULE,
+                        TEST_MODULE,
                         NodeKind::Exclusive(Box::new(TimedWhole)),
                     ),
                 ],
@@ -1228,7 +1229,7 @@ fn a_system_suspended_shows_no_plan_of_a_run_gone() {
                 "test.plans_then_panics",
                 vec![NodeSpec::new(
                     "test.failing",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(Panics(FOUR_BLOCKS))),
                 )],
             ),
@@ -1312,11 +1313,15 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         // The held node, then the system after it: it writes what the system reads.
         let mut first = NodeSpec::new(
             "test.held",
-            MODULE,
+            TEST_MODULE,
             NodeKind::Exclusive(Box::new(Held(Arc::clone(&hold)))),
         );
         first.access = AccessSet::new().write(AccessKey(1));
-        let mut then = NodeSpec::new("test.blocks", MODULE, NodeKind::Parallel(Box::new(Timed)));
+        let mut then = NodeSpec::new(
+            "test.blocks",
+            TEST_MODULE,
+            NodeKind::Parallel(Box::new(Timed)),
+        );
         then.access = AccessSet::new().read(AccessKey(1));
         install(
             &scheduler,
@@ -1472,7 +1477,7 @@ fn a_plan_that_panics_or_is_too_large_shows_no_plan_of_a_run_gone() {
                     "test.switched",
                     vec![NodeSpec::new(
                         "test.switched",
-                        MODULE,
+                        TEST_MODULE,
                         NodeKind::Parallel(Box::new(Switched(Arc::clone(&switch)))),
                     )],
                 ),
@@ -1517,13 +1522,13 @@ fn a_run_ended_early_shows_no_plan_for_the_nodes_it_never_reached() {
         // The exclusive node, then the system after it: it writes what the system reads.
         let mut first = NodeSpec::new(
             "test.ends",
-            MODULE,
+            TEST_MODULE,
             NodeKind::Exclusive(Box::new(EndsWhenArmed(Arc::clone(&end)))),
         );
         first.access = AccessSet::new().write(AccessKey(1));
         let mut then = NodeSpec::new(
             "test.after",
-            MODULE,
+            TEST_MODULE,
             NodeKind::Parallel(Box::new(Switched(Arc::new(AtomicU8::new(PLANS_FOUR))))),
         );
         then.access = AccessSet::new().read(AccessKey(1));
@@ -1580,13 +1585,13 @@ fn a_plan_of_a_step_gone_is_not_shown_after_a_panic_in_the_next() {
         // The system, then the final node after it: it reads what the system writes.
         let mut system = NodeSpec::new(
             "test.planned_then_panics",
-            MODULE,
+            TEST_MODULE,
             NodeKind::Parallel(Box::new(Switched(Arc::clone(&switch)))),
         );
         system.access = AccessSet::new().write(AccessKey(2));
         let mut last = NodeSpec::new(
             "test.repeats_once",
-            MODULE,
+            TEST_MODULE,
             NodeKind::Exclusive(Box::new(RepeatsOnce {
                 switch: Arc::clone(&switch),
                 repeated: AtomicBool::new(false),
@@ -1638,7 +1643,7 @@ fn a_graph_installed_again_is_not_said_timed_before_it_runs() {
                 "test.reinstalled",
                 vec![NodeSpec::new(
                     "test.blocks",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(Timed)),
                 )],
             )

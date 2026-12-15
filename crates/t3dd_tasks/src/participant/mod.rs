@@ -85,7 +85,9 @@ pub(crate) use worker::{in_task_zone, run_pooled};
 pub(crate) use caller::WorkerThread;
 pub(crate) use scheduler::wake_waiter;
 pub(crate) use take::{Found, indivisible_takeable};
-pub(crate) use worker::{Frontier, Life, Stage, leave, name_for_profiler, run_found};
+pub(crate) use worker::{
+    Frontier, Life, Stage, give_back_place, leave, name_for_profiler, run_found,
+};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
 use crate::counters::Counters;
@@ -1487,6 +1489,7 @@ fn class_outcome(
 #[cfg(test)]
 mod class_tests {
     use t3dd_topology::ClassMechanism;
+    use t3dd_topology::test_support::TEST_CORES;
 
     use super::*;
 
@@ -1634,7 +1637,7 @@ mod class_tests {
     /// thread of the case keeps a class the system runs at once, loaded or not.
     #[test]
     fn a_refused_raise_is_said_once_and_counted() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(1, 1);
         config.frame_class = ThreadClass::Critical;
         config.service_class = Some(ThreadClass::Standard);
@@ -1752,7 +1755,7 @@ mod class_tests {
     /// pose recorded the class read back only.
     #[test]
     fn the_timekeeper_tells_its_class_refused_and_tries_again() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_workers = Count::Set(0);
         config.timekeeper_class = ThreadClass::Standard;
@@ -1798,7 +1801,7 @@ mod class_tests {
     /// `task.conductor_class` changed.
     #[test]
     fn an_attached_thread_tries_its_class_refused_again() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(1, 0);
         // The class of the process (niceness 0 under Linux): the system takes it on every
         // system once the hook lets it, Linux without the right included.
@@ -1849,7 +1852,7 @@ mod class_tests {
     /// when its class was forgotten at its first call.
     #[test]
     fn the_main_thread_tries_its_class_refused_again() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;

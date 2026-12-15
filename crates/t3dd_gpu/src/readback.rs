@@ -168,6 +168,10 @@ pub struct ReadbackRing {
     released: AtomicBool,
 }
 
+/// What a refusal names when it is about a readback ring: the one text, for the ring of the layer,
+/// the recorder and the ring of the reference.
+pub(crate) const READBACK_RING: &str = "readback ring";
+
 /// The refusal of a call on a ring given back.
 const RING_GIVEN_BACK: GpuError = GpuError::StaleHandle {
     object: "a readback ring given back",
@@ -223,6 +227,17 @@ impl ReadbackRing {
         core::ptr::eq(self.device.as_ptr(), Arc::as_ptr(&device.tapes.pool))
     }
 
+    /// `gpu.wrong_device` when it is not of `device`: the one refusal of a ring of another device.
+    pub(crate) fn check_device(&self, device: &GpuDevice) -> Result<(), GpuError> {
+        if self.is_of(device) {
+            Ok(())
+        } else {
+            Err(GpuError::WrongDevice {
+                object: READBACK_RING,
+            })
+        }
+    }
+
     /// `gpu.stale_handle` once it was given back, before the realization is asked.
     pub(crate) fn check_live(&self) -> Result<(), GpuError> {
         // Acquire: the giving back stored it with release.
@@ -251,11 +266,7 @@ impl ReadbackRing {
     /// The refusal of `ticket` before any call to the realization: another device, another
     /// ring.
     fn check(&self, device: &GpuDevice, ticket: &ReadTicket) -> Result<(), GpuError> {
-        if !self.is_of(device) {
-            return Err(GpuError::WrongDevice {
-                object: "readback ring",
-            });
-        }
+        self.check_device(device)?;
         if ticket.ring != self.id {
             return Err(GpuError::UsageMismatch {
                 what: "a ticket of another ring",
@@ -380,11 +391,7 @@ impl GpuDevice {
     /// `gpu.wrong_device`; `gpu.stale_handle` for a ring given back already; what the
     /// realization refused, but `gpu.readback_in_use`.
     pub fn release_readback_ring(&self, ring: &ReadbackRing) -> Result<(), GpuError> {
-        if !ring.is_of(self) {
-            return Err(GpuError::WrongDevice {
-                object: "readback ring",
-            });
-        }
+        ring.check_device(self)?;
         if ring
             .released
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

@@ -15,8 +15,8 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until, until_within};
 use attach_answer::AttachAnswer;
 use journal_lines::journal_lines;
 use l2_common::{one_level, quiet_config, until, within};
+use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::test_support::DOES_NOTHING;
 use t3dd_tasks::{
@@ -737,7 +737,7 @@ fn a_child_run_now_that_panics_gives_its_slot_back() {
         let (scheduler, mut me) = threadless(&SchedulerConfig::for_tests(0, 0))?;
         let mut node = NodeSpec::new(
             "fills_then_panics",
-            ModuleName("test"),
+            t3dd_base::test_support::TEST_MODULE,
             NodeKind::Parallel(Box::new(FillsThenPanics)),
         );
         node.origin = NodeOrigin::Template;
@@ -1443,7 +1443,7 @@ static KEEPS_TIME: TaskKind = TaskKind {
 fn timer(scheduler: &Scheduler, kind: &'static TaskKind, periodic: bool) -> TimerSpec {
     TimerSpec {
         name: kind.name,
-        module: ModuleName("test"),
+        module: t3dd_base::test_support::TEST_MODULE,
         kind,
         payload: TaskPayload::default(),
         first_due: scheduler

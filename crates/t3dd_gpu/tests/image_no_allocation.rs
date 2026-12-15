@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::declare_account;
-use t3dd_base::NanoDuration;
 use t3dd_collections::intern;
 use t3dd_gpu::reference::ReferenceBackend;
 use t3dd_gpu::test_images::TestImages;
@@ -45,13 +44,8 @@ const COUNTED_ROUNDS: u32 = 16;
 const TAPES: u32 = 6;
 /// Fixed (test): the frame workers that encode.
 const FRAME_WORKERS: u32 = 2;
-/// Fixed (test): the cores of the machine the images run on.
-const MACHINE_CORES: u16 = 4;
 /// Fixed (test): the bytes of a word the tapes fill, and the case reads back.
 const WORD_BYTES: u64 = 4;
-/// Fixed (test): the bound of the wait for the value of an image, far past what the reference
-/// takes.
-const WAIT: NanoDuration = NanoDuration(1_000_000_000);
 
 /// What one image of the test holds: its buffer, its ring of reading back, its tapes.
 struct Round {
@@ -120,7 +114,10 @@ fn image(device: &GpuDevice, images: &mut TestImages, round: &mut Round) {
         role: QueueRole::Main,
         value: submitted,
     };
-    assert_eq!(device.wait_until(point, WAIT), Ok(()));
+    assert_eq!(
+        device.wait_until(point, t3dd_gpu::test_support::TEST_DEVICE_WAIT),
+        Ok(())
+    );
     // The word the last tape filled, read back as it was written.
     let mut read = false;
     let ticket = ticket.unwrap_or_else(|| panic!("the ticket of the reading"));
@@ -168,7 +165,12 @@ fn image_without_allocation() {
     };
     // The scheduler of the tests; what it reserves at its start is made before the window opens.
     let config = SchedulerConfig::for_tests(FRAME_WORKERS, 1);
-    let mut images = TestImages::new(&device, &one_level_machine(MACHINE_CORES), &config, true);
+    let mut images = TestImages::new(
+        &device,
+        &one_level_machine(t3dd_topology::test_support::TEST_CORES),
+        &config,
+        true,
+    );
     let warm = device
         .upload_ring()
         .regions()

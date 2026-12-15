@@ -13,9 +13,10 @@ use std::time::Instant;
 
 use crate::settings::PresentBaseSettings;
 
+use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, MonotonicClock, NanoDuration, Nanos, Rate, TrackId,
+    HostKind, HostProfile, HostSet, MonotonicClock, NanoDuration, Nanos, Rate, TrackId,
 };
 use t3dd_command::test_support::{Heard, test_registry_builder};
 use t3dd_command::{Capabilities, HostFacts};
@@ -116,13 +117,9 @@ static PRESENT_PRESENT: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game]),
     &crate::module::MODULE,
 );
-/// The directory of the tests: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
 
 /// Fixed (test): the threads of their own the host gives its modules.
 const MAX_DEDICATED_THREADS: usize = 16;
-/// Fixed (test): the cores of the machine of the scheduler.
-const CORES: u16 = 8;
 /// Fixed (test): the waits of the conductor a window of precision reads.
 const WINDOW: NonZeroUsize = NonZeroUsize::MIN;
 /// Fixed (test): the points of service a device refused for want of a watcher is not asked
@@ -167,7 +164,7 @@ type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
 
 /// The settings service of the game, its registry holding the sets of the module `present`.
 fn present_settings() -> SettingsService {
-    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Headless);
+    let mut builder = SettingsBuilder::new(NO_MODULES, HostKind::Game, HostProfile::Headless);
     for set in crate::module::SETTING_SETS {
         builder
             .add_set(crate::MODULE_NAME, set)
@@ -252,7 +249,7 @@ impl Bench {
     fn of(setup: &Setup) -> Self {
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
-            &one_level_machine(CORES),
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
         )
         .unwrap_or_else(|error| panic!("the scheduler: {error}"));
         let attached = scheduler
@@ -288,13 +285,13 @@ impl Bench {
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
             &[setup.gpu, &PRESENT_PRESENT],
-            DIRECTORY,
+            NO_MODULES,
             host_values(MAX_DEDICATED_THREADS),
             clock,
         )
         .unwrap_or_else(|error| panic!("the host: {error}"));
         let mut builder = test_registry_builder(
-            DIRECTORY,
+            NO_MODULES,
             HostFacts {
                 capabilities: Capabilities::GPU,
                 ..HostFacts::for_tests()

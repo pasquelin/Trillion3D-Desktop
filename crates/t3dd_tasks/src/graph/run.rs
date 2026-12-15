@@ -1955,7 +1955,7 @@ mod tests {
         let node = |name| {
             NodeSpec::new(
                 name,
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
             )
         };
@@ -2109,7 +2109,7 @@ mod tests {
         let mut nodes = before;
         nodes.push(NodeSpec::new(
             "loaded",
-            t3dd_base::ModuleName("test"),
+            t3dd_base::test_support::TEST_MODULE,
             NodeKind::Milestone,
         ));
         let Ok(compiled) = scheduler.compile_graph(GraphSpec::new("test", nodes)) else {
@@ -2235,7 +2235,7 @@ mod tests {
     fn a_signal_after_an_early_end_plays_nothing() {
         let (scheduler, mut me, slot) = with_graph(vec![NodeSpec::new(
             "ends",
-            t3dd_base::ModuleName("test"),
+            t3dd_base::test_support::TEST_MODULE,
             NodeKind::Exclusive(Box::new(Ends)),
         )]);
         let shared = &scheduler.shared;
@@ -2419,7 +2419,7 @@ mod tests {
             "test",
             vec![NodeSpec::new(
                 "after",
-                t3dd_base::ModuleName("test"),
+                t3dd_base::test_support::TEST_MODULE,
                 NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
             )],
         )) else {
@@ -2511,7 +2511,7 @@ mod tests {
                 "test",
                 vec![NodeSpec::new(
                     "again",
-                    t3dd_base::ModuleName("test"),
+                    t3dd_base::test_support::TEST_MODULE,
                     NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
                 )],
             )) else {
@@ -2564,12 +2564,12 @@ mod tests {
             vec![
                 NodeSpec::new(
                     "failing",
-                    t3dd_base::ModuleName("test"),
+                    t3dd_base::test_support::TEST_MODULE,
                     NodeKind::Parallel(Box::new(AlwaysPanics)),
                 ),
                 NodeSpec::new(
                     "ends",
-                    t3dd_base::ModuleName("test"),
+                    t3dd_base::test_support::TEST_MODULE,
                     NodeKind::Exclusive(Box::new(Ends)),
                 ),
             ],
@@ -2649,12 +2649,12 @@ mod tests {
             vec![
                 NodeSpec::new(
                     "takes",
-                    t3dd_base::ModuleName("test"),
+                    t3dd_base::test_support::TEST_MODULE,
                     NodeKind::Parallel(Box::new(TakesTheInput)),
                 ),
                 crate::test_support::exclusive_node(
                     "whole",
-                    t3dd_base::ModuleName("test"),
+                    t3dd_base::test_support::TEST_MODULE,
                     |_, _| Ok(crate::graph::ExclusiveOutcome::Continue),
                 ),
             ],
@@ -2708,7 +2708,7 @@ mod tests {
             Ok(crate::graph::ExclusiveOutcome::Continue)
         }));
         for kind in [exclusive, parallel] {
-            let node = NodeSpec::new("node", t3dd_base::ModuleName("test"), kind);
+            let node = NodeSpec::new("node", t3dd_base::test_support::TEST_MODULE, kind);
             // Its roots released from outside, the global shelf full.
             on_a_full_shelf(vec![node], |scheduler, me, slot, ticket, exec| {
                 let body = exec.body;

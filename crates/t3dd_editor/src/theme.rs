@@ -148,6 +148,8 @@ pub(crate) struct Chart {
     pub(crate) floor_axis_points: f64,
     pub(crate) floor_fade: (f64, f64),
     pub(crate) floor_faintest: f64,
+    pub(crate) floor_line_softness: f64,
+    pub(crate) floor_average_tint: bool,
     pub(crate) floor_far: (f64, f64),
     pub(crate) floor_far_least: f64,
     pub(crate) floor_ink_share: f64,
@@ -325,6 +327,8 @@ impl Chart {
                 v.floor_fade_gone,
             ),
             floor_faintest: v.floor_faintest,
+            floor_line_softness: v.floor_line_softness,
+            floor_average_tint: v.floor_average_tint,
             floor_far: (
                 v.floor_far_whole,
                 v.floor_far_gone.max(v.floor_far_whole + LEAST_GAP),

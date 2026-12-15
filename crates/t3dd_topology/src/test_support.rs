@@ -5,7 +5,9 @@
 //! Exception (1) of the rule, named by ordonnanceur.md amendment 40 point 1: the machines given
 //! here are under `cfg(any(test, feature = "test-support"))` alone, without the barrier of the
 //! debug assertions, because the tests of `t3dd_gpu_metal` build them under the profile
-//! `bridge-alloc`, which turns the debug assertions off to count the allocations.
+//! `bridge-alloc`, which turns the debug assertions off to count the allocations. The cores of
+//! the machine given to a test ([`TEST_CORES`], ordonnanceur.md amendment 80) stay behind the
+//! two barriers of the rule: no test built under that profile takes them.
 
 use crate::{CpuTopology, LevelDescription, TopologyDescription, TopologyError};
 
@@ -60,3 +62,10 @@ pub fn one_level_machine(cores: u16) -> CpuTopology {
 pub fn levels_machine(levels: &[(&str, u16)]) -> CpuTopology {
     CpuTopology::given_levels(levels).unwrap_or_else(|error| panic!("a test topology: {error}"))
 }
+
+/// Fixed (structure): the cores of the machine given, rather than read, to the scheduler of a
+/// test (`one_level_machine`, `CpuTopology::given_one_level`): the same machine on every computer
+/// (ordonnanceur.md amendment 80). Behind the two barriers of the rule, not under exception (1):
+/// no test built under the profile `bridge-alloc` takes it.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub const TEST_CORES: u16 = 4;

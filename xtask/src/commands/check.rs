@@ -18,6 +18,7 @@ use t3dd_command::{CommandError, codes, command_args, command_result, command_se
 
 use crate::error::{Error, FailureOutput, Result};
 use crate::process;
+use crate::words::action;
 
 /// The script of the checks, relative to the root of the repository.
 pub const CHECK_SCRIPT: &str = "tools/check.sh";
@@ -183,7 +184,7 @@ pub fn read_steps(
     let mut steps = Vec::new();
     let mut current: Option<Step> = None;
     for line in lines.lines() {
-        let line = line.map_err(Error::io("read", "the lines of the checks"))?;
+        let line = line.map_err(Error::io(action::READ, "the lines of the checks"))?;
         let _echoed = writeln!(echo, "{line}").is_ok();
         let mark = line.strip_prefix(STEP_MARK);
         let ended = mark.and_then(|rest| {
@@ -235,10 +236,10 @@ pub fn run_merged<T>(
     command: &mut Command,
     read: impl FnOnce(BufReader<io::PipeReader>) -> Result<T>,
 ) -> Result<(T, std::process::ExitStatus)> {
-    let (reader, writer) = io::pipe().map_err(Error::io("open a pipe for", "a command"))?;
+    let (reader, writer) = io::pipe().map_err(Error::io(action::OPEN_PIPE, "a command"))?;
     let second = writer
         .try_clone()
-        .map_err(Error::io("open a pipe for", "a command"))?;
+        .map_err(Error::io(action::OPEN_PIPE, "a command"))?;
     let mut child = command
         .stdin(Stdio::null())
         .stdout(writer)
@@ -250,7 +251,7 @@ pub fn run_merged<T>(
     let read = read(BufReader::new(reader));
     let status = child
         .wait()
-        .map_err(Error::io("wait for", process::describe(command)))?;
+        .map_err(Error::io(action::WAIT_FOR, process::describe(command)))?;
     Ok((read?, status))
 }
 
@@ -276,7 +277,7 @@ pub fn steps_to_run(root: &Path, asked: &[String]) -> Result<Vec<String>> {
         return Ok(asked.to_vec());
     }
     let script = root.join(CHECK_SCRIPT);
-    let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+    let text = std::fs::read_to_string(&script).map_err(Error::io(action::READ, &script))?;
     default_steps(&text).ok_or_else(|| Error::Failed {
         message: format!("`{CHECK_SCRIPT}` lists no default steps (`{DEFAULT_STEPS_LINE}…\"`)"),
     })
@@ -490,7 +491,7 @@ pub fn run_ignored(
     let (run, status) = run_merged(&mut command, |lines| {
         let mut run = IgnoredTestRun::default();
         for line in lines.lines() {
-            let line = line.map_err(Error::io("read", "the lines of the test"))?;
+            let line = line.map_err(Error::io(action::READ, "the lines of the test"))?;
             run.ran |= line.starts_with(ONE_RUNNING);
             run.passed |= line.starts_with(ONE_PASSED);
             let _echoed = writeln!(echo, "{line}").is_ok();
@@ -689,7 +690,7 @@ mod tests {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join(CHECK_SCRIPT);
-        let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+        let text = std::fs::read_to_string(&script).map_err(Error::io(action::READ, &script))?;
         for (start, heading) in [
             (DEFAULT_STEPS_LINE, "| Step | What it checks | Command |"),
             (
@@ -716,7 +717,7 @@ mod tests {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join(CHECK_SCRIPT);
-        let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+        let text = std::fs::read_to_string(&script).map_err(Error::io(action::READ, &script))?;
         let written = text
             .lines()
             .find_map(|line| line.strip_prefix(SCRIPT_USAGE_LINE))

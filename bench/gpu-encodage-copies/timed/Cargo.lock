@@ -1673,6 +1673,7 @@ name = "t3dd_gpu_words"
 version = "0.0.0"
 dependencies = [
  "t3dd_base",
+ "t3dd_collections",
  "t3dd_math",
 ]
 

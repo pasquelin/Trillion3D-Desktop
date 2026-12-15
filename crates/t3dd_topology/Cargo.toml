@@ -24,7 +24,9 @@ public-deps = ["t3dd_base"]
 # `given_one_level`; ordonnanceur.md amendment 40 point 3). Asked only by a
 # `[dev-dependencies]`. Exception (1) of the rule of the aids of tests
 # (docs/regles/07-conventions-rust.md): under `cfg(any(test, feature = "test-support"))`
-# alone, because the tests of `t3dd_gpu_metal` call it under the profile `bridge-alloc`.
+# alone, because the tests of `t3dd_gpu_metal` call it under the profile `bridge-alloc`; the
+# cores of the machine given to the tests (`TEST_CORES`, ordonnanceur.md amendment 80), under
+# the two barriers of the rule, `cfg(any(test, all(feature = "test-support", debug_assertions)))`.
 test-support = []
 
 # Each lot of docs/design/ordonnanceur.md adds the lines of the dependencies its code

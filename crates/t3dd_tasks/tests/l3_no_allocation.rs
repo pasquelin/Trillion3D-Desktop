@@ -3,8 +3,12 @@
 //! block; then rafales of resimulation between steps and services, on the three graphs of a
 //! track that predicts (`burst_rearms_and_never_overlaps`); and the faults that follow the
 //! first one of a new code (amendment 25 point 23). The counting allocator of
-//! t3dd_alloc sees every allocation of the process; the tests of this program take turns, so
-//! that a window never sees another test.
+//! t3dd_alloc sees every allocation of the process; the tests of this program run without the
+//! standard harness, one after the other on the main thread (amendment 77), so that nothing else
+//! allocates while a window is open: no other test, whose end allocates after it let go of any turn
+//! — its end sent to the harness, its line written, its thread gone —, which a loaded machine may
+//! delay into the window of the next one; and no warning of the standard harness, which writes one
+//! for a test still running after 60 s.
 
 mod bound;
 mod l3_common;
@@ -12,19 +16,18 @@ mod l3_common;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::process::ExitCode;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use t3dd_base::sync::MutexThroughPoison;
-
 use l3_common::{
-    Harness, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues, one_level,
-    par, small_queues, step_end, track, within,
+    Harness, Par, Track, back_track, config, drain_fillers, excl, fill_queues, one_level, par,
+    small_queues, step_end, track, within,
 };
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::ErrorCode;
 use t3dd_base::test_support::{
-    Draws, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, half_below, until_within,
+    Draws, TEST_INNER_WAIT_LIMIT, TEST_MODULE, TEST_WAIT_LIMIT, half_below, until_within,
 };
 use t3dd_tasks::{
     Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,
@@ -32,10 +35,54 @@ use t3dd_tasks::{
     TaskPayload, VersionBase, WorkPlan, WorkerLocal, graph_codes,
 };
 
+/// The runner of the test programs without the harness, shared by them, included by path.
+#[path = "../../t3dd_base/tests/common/main_thread_runner.rs"]
+mod main_thread_runner;
+
+use main_thread_runner::Test;
+
 t3dd_alloc::install_counting_allocator!();
 
-/// One test at a time in this program.
-static TURN: Mutex<()> = Mutex::new(());
+/// A test of this program, run without the standard harness.
+const fn window(name: &'static str, body: fn()) -> Test<fn()> {
+    Test {
+        name,
+        allocation: false,
+        body,
+    }
+}
+
+/// Runs the tests of the program one after the other on the main thread, as the arguments choose
+/// them; a failure, a panic included, ends the run.
+fn main() -> ExitCode {
+    let (arguments, []) = main_thread_runner::arguments(std::env::args(), []);
+    let tests = [
+        window(
+            "a_graph_in_steady_state_allocates_nothing",
+            a_graph_in_steady_state_allocates_nothing,
+        ),
+        window(
+            "burst_rearms_and_never_overlaps",
+            burst_rearms_and_never_overlaps,
+        ),
+        window(
+            "the_first_run_of_a_graph_on_each_worker_allocates_nothing",
+            the_first_run_of_a_graph_on_each_worker_allocates_nothing,
+        ),
+        window(
+            "every_queue_full_during_a_run_allocates_nothing",
+            every_queue_full_during_a_run_allocates_nothing,
+        ),
+        window(
+            "faults_after_the_first_of_a_code_allocate_nothing",
+            faults_after_the_first_of_a_code_allocate_nothing,
+        ),
+    ];
+    main_thread_runner::run(&arguments, &tests, |body: fn()| {
+        body();
+        Ok(None)
+    })
+}
 
 /// The children run.
 static CHILDREN: AtomicU64 = AtomicU64::new(0);
@@ -58,9 +105,7 @@ fn rearm(track_back: &mut Track, until: u64) {
     track_back.until = until;
 }
 
-#[test]
 fn a_graph_in_steady_state_allocates_nothing() {
-    let _turn = TURN.locked();
     let allocated = within(|| {
         let mut harness = Harness::new(&config(3), &one_level(4));
         let output = Arc::new(BlockOutput::with_capacity(BLOCKS, || 0.0_f64));
@@ -97,7 +142,7 @@ fn a_graph_in_steady_state_allocates_nothing() {
                 }),
                 NodeSpec::new(
                     "empty",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(Par {
                         plan: Box::new(|_| WorkPlan::default()),
                         run: Box::new(|_, _| {}),
@@ -191,9 +236,7 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
     GraphSpec::new("test", nodes)
 }
 
-#[test]
 fn burst_rearms_and_never_overlaps() {
-    let _turn = TURN.locked();
     let (allocated, played, expected) = within(|| {
         let mut harness = Harness::new(&config(3), &one_level(4));
         let step = harness.install(graph(2, NodeOrigin::Template));
@@ -287,9 +330,7 @@ const ALONE_PLAYS_WITHIN: Duration = half_below(TEST_WAIT_LIMIT);
 /// The workers of frame of the test of the first run.
 const FRAME: u32 = 3;
 
-#[test]
 fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
-    let _turn = TURN.locked();
     let (allocated, met) = within(|| {
         // The participants of a frame: the workers of frame and the test thread; the worker of
         // service never takes a part.
@@ -356,9 +397,7 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
     assert_eq!(met, FRAME + 1, "a participant never met the new graph");
 }
 
-#[test]
 fn every_queue_full_during_a_run_allocates_nothing() {
-    let _turn = TURN.locked();
     let allocated = within(|| {
         let mut harness =
             Harness::with_provider(&small_queues(0), &one_level(1), Box::new(NoThreads));
@@ -460,18 +499,20 @@ impl FrameTask for FailingBlocks {
 /// The lots in a row that fail, after the first fault of the new code.
 const FAULTS_IN_A_ROW: usize = 50;
 
-#[test]
 fn faults_after_the_first_of_a_code_allocate_nothing() {
-    let _turn = TURN.locked();
     let allocated = within(|| {
         let mut harness = Harness::new(&config(3), &one_level(4));
         let slot = harness.install(GraphSpec::new(
             "test",
             vec![
-                NodeSpec::new("whole", MODULE, NodeKind::Exclusive(Box::new(FailingWhole))),
+                NodeSpec::new(
+                    "whole",
+                    TEST_MODULE,
+                    NodeKind::Exclusive(Box::new(FailingWhole)),
+                ),
                 NodeSpec::new(
                     "blocks",
-                    MODULE,
+                    TEST_MODULE,
                     NodeKind::Parallel(Box::new(FailingBlocks)),
                 ),
                 step_end("end"),

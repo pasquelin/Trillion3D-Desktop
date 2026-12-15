@@ -7,6 +7,7 @@ use super::reader::{self, REASONS};
 use super::{Options, Report, check, given_root, listed_files, matches_part};
 use crate::error::{Error, Result};
 use crate::test_support::TemporaryDirectory;
+use crate::words::action;
 
 /// The folder of the samples.
 fn samples() -> PathBuf {
@@ -83,7 +84,7 @@ fn found_in(report: &Report, file: &str) -> Vec<(usize, String)> {
 /// The text of the sample `name`.
 fn sample(name: &str) -> Result<String> {
     let path = samples().join(name);
-    std::fs::read_to_string(&path).map_err(Error::io("read", &path))
+    std::fs::read_to_string(&path).map_err(Error::io(action::READ, &path))
 }
 
 #[test]
@@ -479,7 +480,7 @@ fn a_link_is_refused_by_its_name() -> Result<()> {
     directory.write("crates/t3dd_a/src/lib.rs", "fn a() {}\n");
     let link = |target: &str, at: &str| {
         std::os::unix::fs::symlink(directory.path().join(target), directory.path().join(at))
-            .map_err(Error::io("link", at))
+            .map_err(Error::io(action::LINK, at))
     };
     link("crates/t3dd_a", "crates/t3dd_a/src/back")?;
     let outcome = checked(directory.path(), &["crates/*/src"]);
@@ -488,7 +489,7 @@ fn a_link_is_refused_by_its_name() -> Result<()> {
         "{outcome:?}"
     );
     std::fs::remove_file(directory.path().join("crates/t3dd_a/src/back"))
-        .map_err(Error::io("remove", "back"))?;
+        .map_err(Error::io(action::REMOVE, "back"))?;
     link("crates/t3dd_a", "crates/linked")?;
     for paths in [["crates/linked"], ["crates/link*"]] {
         let outcome = checked(directory.path(), &paths);

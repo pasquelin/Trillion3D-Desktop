@@ -6,15 +6,13 @@
 
 use std::path::Path;
 
-use t3dd_base::{HostKind, HostProfile, KnownModule};
+use t3dd_base::NO_MODULES;
+use t3dd_base::{HostKind, HostProfile};
 use t3dd_settings::SettingsBuilder;
 
 use crate::public_surface_tests::sources;
 use crate::settings::{LookValues, SETTING_SETS};
 use crate::widgets::{Look, SystemLook};
-
-/// No module is known to the registry of this test.
-static DIRECTORY: &[KnownModule] = &[];
 
 /// What starts a thread, in the code.
 const THREAD_STARTS: &[&str] = &["thread::spawn", "thread::Builder", "thread::scope"];
@@ -24,7 +22,7 @@ fn controls_taken_and_unused_cost_nothing() {
     // Taken: its sets inscribed in the registry of each host the module declares, as a host
     // does; the registry holds them, the crate keeps nothing of them.
     for host in [HostKind::Game, HostKind::Editor] {
-        let mut builder = SettingsBuilder::new(DIRECTORY, host, HostProfile::Development);
+        let mut builder = SettingsBuilder::new(NO_MODULES, host, HostProfile::Development);
         for set in SETTING_SETS {
             if let Err(error) = builder.add_set(crate::MODULE_NAME, set) {
                 panic!("{error}");

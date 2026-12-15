@@ -9,8 +9,8 @@ use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, MonotonicClock, TickIndex, TrackId};
+use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT};
+use t3dd_base::{HostKind, HostProfile, HostSet, MonotonicClock, NO_MODULES, TickIndex};
 use t3dd_command::grammar::cited_below::JOURNAL_READ;
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
@@ -48,8 +48,6 @@ use crate::reference::{
 };
 use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
 use crate::test_support::BELOW;
-
-use t3dd_base::test_support::Outcome;
 
 /// The facts `gpu.*` the table of the known facts names, each once, given by the module.
 fn gpu_fact_count() -> usize {
@@ -100,16 +98,12 @@ pub(crate) const fn realization(
     }
 }
 
-/// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
-pub(crate) const CORES: u16 = 4;
-
-/// The scheduler of the tests, on a machine of `CORES` cores given rather than read.
+/// The scheduler of the tests, on a machine of `TEST_CORES` cores given rather than read.
 pub(crate) fn scheduler() -> Outcome<Scheduler> {
-    Ok(test_scheduler(&CpuTopology::given_one_level(CORES)?)?)
+    Ok(test_scheduler(&CpuTopology::given_one_level(
+        t3dd_topology::test_support::TEST_CORES,
+    )?)?)
 }
-
-/// The directory of the tests: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
 
 /// The entry of the generated list for `module`, under the name `gpu`.
 pub(crate) const fn present(module: &'static GpuModule) -> PresentModule {
@@ -130,11 +124,7 @@ pub(crate) fn new_world(host: &ModuleHost) -> Outcome<World> {
 /// The module of `host` installed in `world` by the first service point: the context of its
 /// service points. An installation that failed is the error.
 fn installed<'w>(host: &mut ModuleHost, world: &'w mut World) -> Outcome<ServiceContext<'w>> {
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(world);
     if serve_point(host, &mut ctx).failed > 0 {
         return Err("the installation of the module failed".into());
     }
@@ -174,7 +164,7 @@ const STEPS_PER_SECOND: u32 = 120;
 /// declares, whose topics its preparation takes.
 pub(crate) fn commands() -> Outcome<Arc<Registry>> {
     let mut builder = test_registry_builder(
-        DIRECTORY,
+        NO_MODULES,
         HostFacts {
             capabilities: Capabilities::GPU,
             ..HostFacts::for_tests()
@@ -229,7 +219,7 @@ pub(crate) fn host_of(
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[present],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -1286,12 +1276,12 @@ fn host_with_commands(
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[present],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
     let mut builder = test_registry_builder(
-        DIRECTORY,
+        NO_MODULES,
         HostFacts {
             capabilities,
             ..HostFacts::for_tests()
@@ -1821,7 +1811,7 @@ fn scheduler_with(
     };
     Ok(Scheduler::start(
         &config,
-        &CpuTopology::given_one_level(CORES)?,
+        &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
     )?)
 }
 
@@ -2020,22 +2010,14 @@ mod objects_served {
                 name,
                 value,
             )?;
-            let mut ctx = ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut self.world,
-                output: None,
-            };
+            let mut ctx = ServiceContext::main(&mut self.world);
             let report = serve_point_lending(&mut self.host, &mut ctx, Some(&mut self.settings));
             Ok(report.settings_told)
         }
 
         /// A lot of service of the main track: the modules served in it.
         fn lot(&mut self) -> u32 {
-            let mut ctx = ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut self.world,
-                output: None,
-            };
+            let mut ctx = ServiceContext::main(&mut self.world);
             serve_point(&mut self.host, &mut ctx).served
         }
 
@@ -2054,11 +2036,7 @@ mod objects_served {
                 ..
             } = self;
             drop(device);
-            let mut ctx = ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut world,
-                output: None,
-            };
+            let mut ctx = ServiceContext::main(&mut world);
             host.stop_all(&mut ctx, ChangeCause::HostStop);
             scheduler.stop();
         }
@@ -2068,7 +2046,8 @@ mod objects_served {
     /// declares, frozen.
     fn gpu_settings() -> Outcome<SettingsService> {
         let declared = OPENS.declare()?;
-        let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+        let mut builder =
+            SettingsBuilder::new(NO_MODULES, HostKind::Game, HostProfile::Development);
         for keyed in declared.keyed_sets() {
             builder.declare_keys(keyed.name, &keyed.keys);
         }
@@ -3827,7 +3806,7 @@ mod objects_served {
         let scheduler = scheduler()?;
         // The registry frozen with the set of the adapters alone.
         let mut builder = test_registry_builder(
-            DIRECTORY,
+            NO_MODULES,
             HostFacts {
                 capabilities: Capabilities::GPU,
                 ..HostFacts::for_tests()
@@ -3855,12 +3834,12 @@ mod objects_served {
     fn the_topics_of_the_module_enter_the_registry() -> Outcome {
         let host = ModuleHost::declare(
             &[&P_OPENS],
-            DIRECTORY,
+            NO_MODULES,
             host_values(TEST_DEDICATED_THREADS),
             MonotonicClock::start(),
         )?;
         let mut builder = test_registry_builder(
-            DIRECTORY,
+            NO_MODULES,
             HostFacts {
                 capabilities: Capabilities::GPU,
                 ..HostFacts::for_tests()
@@ -4439,11 +4418,7 @@ mod objects_served {
             ..
         } = running;
         drop(device);
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         assert!(held_in_time(&weak, 1), "let go by the module");
         assert_eq!(HELD_ENDS.taken(), Vec::<&str>::new(), "held by the step");

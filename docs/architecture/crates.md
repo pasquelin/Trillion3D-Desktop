@@ -79,7 +79,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_platform` | P2 | `presentation.md` | Windowing and OS event pump. |
 | `t3dd_window_buttons_plan` | P2 | `presentation.md` | The readings, writings and plans of the three buttons of the system in the header of a window, shared by the boundary that reads and writes them and the platform that decides. |
 | `t3dd_input` | P2 | `presentation.md` | Raw input, gamepads and late input sampling. |
-| `t3dd_gpu_words` | P2 | `gpu.md` | The words of the GPU layer shared by the layer and its boundaries: kinds of memory, uses, formats, colour spaces, the metadata of a display, and the codes of the refusals of the domain gpu. |
+| `t3dd_gpu_words` | P2 | `gpu.md` | The words of the GPU layer shared by the layer and its boundaries: kinds of memory, uses, formats, colour spaces, the metadata of a display, the fixed state of a pipeline, the form of the signed table of the shaders, and the codes of the refusals of the domain gpu. |
 | `t3dd_gpu` | P2 | `gpu.md` | Thin bindless GPU abstraction: types and backend interface. |
 | `t3dd_gpu_metal` | P2 | `gpu.md` | Metal backend of t3dd_gpu. |
 | `t3dd_gpu_vulkan` | P2 | `gpu.md` | Vulkan backend of t3dd_gpu. |

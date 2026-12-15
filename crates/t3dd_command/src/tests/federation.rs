@@ -52,6 +52,10 @@ pub(super) struct Script {
     pub(super) handed: AtomicUsize,
     /// A cancel is noted but not answered: the test answers the call itself.
     deaf_to_cancels: AtomicBool,
+    /// The providers closed at least once, counted by every script of a test that shares it.
+    closed_everywhere: Arc<AtomicUsize>,
+    /// How many providers were closed when this one was first waited for (`close_and_wait`).
+    closed_at_wait: Mutex<Option<usize>>,
 }
 
 impl Script {
@@ -125,7 +129,9 @@ impl ProviderTransport for Scripted {
     }
 
     fn close(&self) {
-        self.0.closes.fetch_add(1, Ordering::Relaxed);
+        if self.0.closes.fetch_add(1, Ordering::Relaxed) == 0 {
+            self.0.closed_everywhere.fetch_add(1, Ordering::SeqCst);
+        }
         let answered: Vec<_> = {
             let mut held = self.0.held();
             let ScriptHeld { calls, started, .. } = &mut *held;
@@ -137,6 +143,12 @@ impl ProviderTransport for Scripted {
         for (reply, started) in answered {
             reply.answer(ProviderOutcome::Cancelled { started });
         }
+    }
+
+    fn close_and_wait(&self) {
+        self.close();
+        let closed = self.0.closed_everywhere.load(Ordering::SeqCst);
+        self.0.closed_at_wait.locked().get_or_insert(closed);
     }
 }
 
@@ -2089,5 +2101,63 @@ fn texts_changed_alone_make_a_generation_and_keep_the_approval() -> Outcome {
         "{}",
         catalog.catalog
     );
+    Ok(())
+}
+
+/// A provider closed by the program that stops refuses a reading of its catalogue before its
+/// transport: `command.provider.enable` ends `command.invalid_state`, and no reading leaves
+/// (`commandes.md` amendment 105 point 3). Fault posed: the reading handed though the provider is
+/// closed → a reading asked of the transport, the job waiting for it.
+#[test]
+fn a_closed_provider_refuses_a_reading_before_its_transport() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _wakes) = declare_dev(&registry)?;
+    registry.close_providers();
+    let pending = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    jobs.run_once(&registry);
+    assert!(script.held().readings.is_empty(), "a reading left");
+    serve(&registry, &jobs);
+    let refused = final_answer(&registry, pending.invocation)?;
+    assert_eq!(
+        refused.error.as_ref().map(|error| error.code()),
+        Some(codes::INVALID_STATE),
+        "{refused:?}"
+    );
+    assert!(
+        script.held().readings.is_empty(),
+        "the transport started again"
+    );
+    Ok(())
+}
+
+/// The program that stops tells every provider to close before it waits for the first: each wait
+/// begins with both closed (`commandes.md` amendment 105 point 3). Fault posed: each provider closed
+/// then waited for in turn → the first waited for while the second is not closed yet.
+#[test]
+fn every_provider_is_closed_before_the_first_is_waited_for() -> Outcome {
+    let (registry, _jobs) = federated_registry(&settings())?;
+    let closed_everywhere = Arc::new(AtomicUsize::new(0));
+    let scripts: Vec<Arc<Script>> = [("dev", DEV), ("t3dd", &["cli"][..])]
+        .into_iter()
+        .map(|(name, domains)| {
+            let script = Arc::new(Script {
+                closed_everywhere: Arc::clone(&closed_everywhere),
+                ..Script::default()
+            });
+            registry
+                .declare_provider(ProviderDecl {
+                    name,
+                    domains,
+                    transport: Box::new(Scripted(Arc::clone(&script))),
+                    wake: Box::new(CountingWaker(Arc::new(AtomicUsize::new(0)))),
+                })
+                .map(|()| script)
+        })
+        .collect::<Result<_, _>>()?;
+    registry.close_providers();
+    for script in &scripts {
+        assert_eq!(*script.closed_at_wait.locked(), Some(scripts.len()));
+    }
     Ok(())
 }

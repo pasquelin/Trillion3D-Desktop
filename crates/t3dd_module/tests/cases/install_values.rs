@@ -13,7 +13,7 @@ use super::common::{
     settings_service, write_setting,
 };
 use super::settings::{TunedSettings, WRITTEN_WIDTH};
-use t3dd_base::{EngineError, TrackId};
+use t3dd_base::EngineError;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServeReport, ServiceContext,
@@ -99,11 +99,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
     let (mut host, mut world) = launched(&[&P_HELD], false, &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "tuned", true, 3)?;
     serve_with(&mut host, &mut ctx, &mut service);
     write_setting(
@@ -180,11 +176,7 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
         "trackwise.width@0",
         SettingValue::Unsigned(TRACK_WIDTH),
     );
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "trackwise", true, 4)?;
     serve_with(&mut host, &mut ctx, &mut service);
     drop(trackwise_latch);
@@ -259,11 +251,7 @@ fn installing_a_module_allocates_no_field_bits() -> Outcome {
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
     let (mut host, mut world) = launched(&[&P_QUIET], false, &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut invocation = 31;
     let mut install = |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>| -> Outcome<u64> {
         ask(host, "tuned", true, invocation)?;

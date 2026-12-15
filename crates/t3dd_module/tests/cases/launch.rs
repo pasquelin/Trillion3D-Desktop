@@ -9,11 +9,11 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT};
 
 use super::common::{
-    DIRECTORY, Heard, HeldPlaces, Log, Step, Witness, board_registry, closed, commands, head_of,
-    prepare_on, present, scheduler, scheduler_refusing_preparations, scheduler_with_low_service,
+    Heard, HeldPlaces, Log, Step, Witness, board_registry, closed, commands, head_of, prepare_on,
+    present, scheduler, scheduler_refusing_preparations, scheduler_with_low_service,
     scheduler_with_one_blocking_place, until, values, witness,
 };
-use t3dd_base::{EngineError, MonotonicClock, NanoDuration};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES, NanoDuration};
 use t3dd_command::Registry;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
@@ -40,7 +40,7 @@ fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_FIRST, &P_SECOND], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(&[&P_FIRST, &P_SECOND], NO_MODULES, values(), clock)?;
     let board = host.board();
     // Every place of the table of the jobs but one is held: the first preparation takes the
     // last, behind the holders on the one worker of service; the second is refused.
@@ -100,8 +100,8 @@ static P_LONG: PresentModule = present(
 fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     let scheduler = scheduler_refusing_preparations()?;
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_LONG], DIRECTORY, values(), clock)?;
-    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    let mut host = ModuleHost::declare(&[&P_LONG], NO_MODULES, values(), clock)?;
+    let commands = Arc::new(board_registry(&host, NO_MODULES)?);
     host.attach_commands(Arc::clone(&commands));
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let launched = prepare_on(&mut host, true, &scheduler, &commands, clock);
@@ -150,7 +150,7 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
     let scheduler = scheduler_with_one_blocking_place()?;
     let commands = commands()?;
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_HELPED], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(&[&P_HELPED], NO_MODULES, values(), clock)?;
     let places = HeldPlaces::default();
     let held = Lift::releasing(places.let_go());
     places.hold(&scheduler, 1)?;
@@ -279,7 +279,7 @@ fn prepared_where(
     commands: &Arc<Registry>,
     clock: MonotonicClock,
 ) -> Outcome<Vec<(Option<WorkerRole>, ReadBack)>> {
-    let mut host = ModuleHost::declare(&[&P_NOTES_WHERE], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(&[&P_NOTES_WHERE], NO_MODULES, values(), clock)?;
     prepare_on(&mut host, true, scheduler, commands, clock)?;
     Ok(PREPARED_ON.locked().drain(..).collect())
 }

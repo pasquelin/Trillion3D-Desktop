@@ -1,22 +1,20 @@
 //! The settings of the controls: they freeze in a registry of every host, their defaults are the
 //! chart the controls drew with, and a value changed changes what is made from it.
 
-use t3dd_base::{HostKind, HostProfile, KnownModule};
+use t3dd_base::NO_MODULES;
+use t3dd_base::{HostKind, HostProfile};
 use t3dd_settings::SettingsBuilder;
 
 use super::{LookValues, SETTING_SETS, TextValues};
 use crate::canvas::rgb;
 use crate::widgets::Look;
 
-/// No module is known to the registries of these tests.
-static DIRECTORY: &[KnownModule] = &[];
-
 #[test]
 fn the_sets_of_the_controls_freeze_on_every_host() {
     // The hosts the module declares (Cargo.toml: game, editor), and a tool.
     for host in [HostKind::Game, HostKind::Editor, HostKind::Tool] {
         for profile in HostProfile::ALL {
-            let mut builder = SettingsBuilder::new(DIRECTORY, host, profile);
+            let mut builder = SettingsBuilder::new(NO_MODULES, host, profile);
             for set in SETTING_SETS {
                 if let Err(error) = builder.add_set(crate::MODULE_NAME, set) {
                     panic!("{error}");

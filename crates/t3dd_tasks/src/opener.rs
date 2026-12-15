@@ -294,6 +294,7 @@ mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::TEST_CORES;
 
     use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
@@ -342,7 +343,7 @@ mod tests {
     fn timer(name: &'static str, now: Nanos, period: Option<NanoDuration>) -> TimerSpec {
         TimerSpec {
             name,
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             kind: &NEVER,
             payload: TaskPayload([0; 4]),
             first_due: now.saturating_add(NanoDuration(FAR_AHEAD_NS)),
@@ -357,7 +358,7 @@ mod tests {
     #[test]
     fn task_opener_opens_like_the_scheduler() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(1, 1);
-        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(TEST_CORES)?)?;
         let opener = scheduler.task_opener();
 
         let lane = opener.open_lane(LaneSpec {
@@ -409,7 +410,7 @@ mod tests {
 
         let _ = scheduler.stop();
         let owner = crate::TaskOwner {
-            module: ModuleName("test"),
+            module: t3dd_base::test_support::TEST_MODULE,
             instance: 1,
         };
         // The handles above, of the lane and of the thread, still hold the shared state: only
@@ -446,7 +447,7 @@ mod tests {
     #[test]
     fn task_opener_enlists_like_the_scheduler() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(1, 1);
-        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(TEST_CORES)?)?;
         let opener = scheduler.task_opener();
         let spec = crate::PrimingSpec {
             kind: &PLAY_NOTHING,

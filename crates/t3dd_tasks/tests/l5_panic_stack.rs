@@ -10,7 +10,6 @@ mod l5_graphs;
 
 use core::ops::Range;
 
-use t3dd_base::ModuleName;
 use t3dd_journal::test_support::settle;
 use t3dd_tasks::{
     FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, SchedulerConfig, TaskContext, TaskEvents,
@@ -75,7 +74,7 @@ fn panicking_graph() -> GraphSpec {
         "test.stack",
         vec![NodeSpec::new(
             NODE,
-            ModuleName("test"),
+            t3dd_base::test_support::TEST_MODULE,
             NodeKind::Parallel(Box::new(Panics)),
         )],
     )

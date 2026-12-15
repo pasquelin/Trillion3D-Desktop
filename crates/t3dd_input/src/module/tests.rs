@@ -7,12 +7,11 @@ use crate::settings::{
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
+use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{
-    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
-};
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, EventPayload, HostFacts, Registry, Status};
 use t3dd_ecs::World;
@@ -29,6 +28,7 @@ use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
 use t3dd_settings::{FactSet, SettingSetValue, SettingValue, SettingsBuilder};
 use t3dd_tasks::Scheduler;
 use t3dd_tasks::test_support::test_scheduler;
+use t3dd_topology::test_support::TEST_CORES;
 
 use super::*;
 use crate::commands::INPUT_RESOURCES;
@@ -48,9 +48,6 @@ use t3dd_topology::CpuTopology;
 const INPUT: &str = MODULE_NAME.0;
 /// The name of the module of the windows, the lender of the ring of the window.
 const WINDOW: &str = t3dd_module::MAIN_THREAD_MODULE.0;
-
-/// The directory of the tests: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
 
 /// A refusal of a module of the tests, about `what`, with `code`.
 fn refusal(code: t3dd_base::ErrorCode, what: &'static str) -> EngineError {
@@ -81,7 +78,7 @@ static P_INPUT: PresentModule = present(INPUT, &[], &MODULE);
 /// published with it, as the facade builds it.
 fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
     let mut builder = t3dd_command::test_support::test_registry_builder(
-        DIRECTORY,
+        NO_MODULES,
         HostFacts {
             kind: HostKind::Tool,
             profile: HostProfile::Headless,
@@ -208,23 +205,19 @@ static P_WINDOW: PresentModule = present(WINDOW, &[INPUT], &WITNESS);
 
 #[test]
 fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
-    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     let threads = scheduler.thread_list().len();
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&P_INPUT, &P_WINDOW],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
     let commands = commands_of(&host)?;
     prepare(&mut host, &scheduler, &commands, &[], (&|_| true, clock))?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     // The witness wrote on the ring of the window: it was offered open, of the producer
     // `Window`.
@@ -259,7 +252,7 @@ fn host_with_commands(
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[present],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -276,18 +269,14 @@ fn host_with_commands(
 
 #[test]
 fn the_commands_read_the_state_of_the_module() -> Outcome {
-    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
         max_events: 2,
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
     // Every producer, the door of the injection open; no module takes the ring of the window:
@@ -383,18 +372,14 @@ fn the_module_declares_its_settings_codes_and_offer() -> Outcome {
 
 #[test]
 fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
-    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
         max_events: 3,
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
@@ -637,11 +622,11 @@ fn running_with_window_of(
     lent: &LentWindow,
     settings: &[Box<dyn SettingSetValue>],
 ) -> Outcome<WithWindow> {
-    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[input, lender],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -656,11 +641,7 @@ fn running_with_window_of(
     let mut service = input_settings()?;
     let mut world = test_world(types_of(&host))?;
     world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let lease = lent.locked().take().ok_or("the ring of the window lent")?;
     Ok(WithWindow {
@@ -675,7 +656,7 @@ fn running_with_window_of(
 
 /// The settings service of a tool, its registry holding the sets of the module, frozen.
 fn input_settings() -> Outcome<SettingsService> {
-    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Tool, HostProfile::Headless);
+    let mut builder = SettingsBuilder::new(NO_MODULES, HostKind::Tool, HostProfile::Headless);
     for set in SETTING_SETS {
         builder.add_set(MODULE_NAME, set)?;
     }
@@ -744,11 +725,7 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
         mut world,
         mut lease,
     } = running_with_window(&P_RULES_LENDER, &LENT_TO_RULES)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = lease
         .value_mut()
         .downcast_mut::<ProducerRing>()
@@ -878,11 +855,7 @@ fn background_keep_writes_presses_after_focus_loss() -> Outcome {
         mut world,
         mut lease,
     } = running_with_window(&P_BACKGROUND_LENDER, &LENT_TO_BACKGROUND)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = lease
         .value_mut()
         .downcast_mut::<ProducerRing>()
@@ -939,13 +912,13 @@ static P_STAYS_OFF: PresentModule = present(INPUT, &[], &STAYS_OFF);
 
 #[test]
 fn input_off_costs_nothing() -> Outcome {
-    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     let threads = scheduler.thread_list().len();
     // Not chosen: the module is not in the game; neither its state nor its commands exist.
     let clock = MonotonicClock::start();
     let mut absent = ModuleHost::declare(
         &[&P_WINDOW_ALONE],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -956,7 +929,7 @@ fn input_off_costs_nothing() -> Outcome {
     // Chosen and switched off: its commands are declared all the same.
     let mut host = ModuleHost::declare(
         &[&P_STAYS_OFF],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -964,11 +937,7 @@ fn input_off_costs_nothing() -> Outcome {
     assert!(commands.find("input.status").is_some());
     prepare(&mut host, &scheduler, &commands, &[], (&|_| false, clock))?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let counted = allocation_counter::measure(|| {
         for _ in 0..OFF_SERVICE_POINTS {
@@ -1048,15 +1017,11 @@ static P_WITH_TOO_MANY: PresentModule = present(INPUT, &[], &WITH_TOO_MANY);
 
 #[test]
 fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Outcome {
-    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     let threads = scheduler.thread_list().len();
     let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
     assert_eq!(scheduler.thread_list().len(), threads + 1);
@@ -1077,7 +1042,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
         &[&P_WITH_TOO_MANY],
-        DIRECTORY,
+        NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
@@ -1226,14 +1191,10 @@ fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
 fn running_with(
     settings: &[Box<dyn SettingSetValue>],
 ) -> Outcome<(Scheduler, ModuleHost, World, CommandGate)> {
-    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let gate = CommandGate::open(&registry)?;
     Ok((scheduler, host, world, gate))
@@ -1279,11 +1240,7 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     )?;
     assert_eq!(envelope.status, Status::Unchanged);
     assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -1306,11 +1263,7 @@ fn preparation_reads_the_inject_settings() -> Outcome {
             (given.max_events, given.time_window_ms, given.max_motion)
         );
     }
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -1645,11 +1598,7 @@ fn text_argument_bound_reads_its_two_bounds() -> Outcome {
         gate.refusal(&mut world, "input.event.simulate", &call(0))?,
         codes::MISSING_ARGUMENT.as_str()
     );
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -1852,11 +1801,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     attach_lost_cases(window, &mut rings, &commands, &mut heard)?;
     drop(lease);
     drop(rings);
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -1965,11 +1910,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     )?;
     let mut rings = rings_left(&OVERFLOWS_RINGS)?;
     let mut heard = Heard::of(&commands, &["input.ring_overflowed"])?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = lease
         .value_mut()
         .downcast_mut::<ProducerRing>()
@@ -2074,11 +2015,7 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     )?;
     let mut rings = rings_left(&DEFERRED_RINGS)?;
     let mut heard = Heard::of(&commands, &["input.ring_overflowed"])?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     // The interval the module runs with, lowered in operation before any overflow: the low
     // bound of the setting, so that the wait for the due is short.
     let lowered = (
@@ -2222,11 +2159,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
         "the overflow of the window said"
     );
     assert_eq!(report.due, None, "the overflow said, nothing waits");
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     drop(report);
     drop(lease);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
@@ -2236,7 +2169,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
 
 #[test]
 fn window_ring_opened_only_when_taken() -> Outcome {
-    let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+    let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     // A host without the module `window`: the ring of the window is closed, as `input.status`
     // says; a host with `window` present and switched off: open, offered for a later life.
     for (present, window_open) in [
@@ -2246,7 +2179,7 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
             present,
-            DIRECTORY,
+            NO_MODULES,
             host_values(TEST_DEDICATED_THREADS),
             clock,
         )?;
@@ -2254,11 +2187,7 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         let only_input = |name: ModuleName| name == MODULE_NAME;
         prepare(&mut host, &scheduler, &commands, &[], (&only_input, clock))?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         install(&mut host, &mut ctx)?;
         assert_eq!(host.board().state_of(INPUT), Some(ModuleState::On));
         if present.len() > 1 {

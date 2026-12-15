@@ -33,3 +33,5 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [023.md](023.md) | 31 | Amendement 23 — le calibreur, temps 0, 1 et 2 : ce que le lot a fixé, et ce qui attend (2026-12-14) |
 | [024.md](024.md) | 28 | Amendement 24 — deux composants pour le calibreur : la tête d'un volet choisi, et les segments (2026-12-14) |
 | [025.md](025.md) | 12 | Amendement 25 (2026-12-14 ; Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète … |
+| [026.md](026.md) | 32 | Amendement 26 — la grille du sol sans bruit : un noyau doux, un seuil sans marche, une teinte moyenne au choix (2026-12-15, validé le 2026-12-15 par l'agent qui conduit, DEC-233) |
+| [027.md](027.md) | 61 | Amendement 27 — le document de scène avancé (DEC-321) : ouvrir, lister, éditer, enregistrer, l'état modifié, recharger, sur la vue provisoire (2026-12-15, validé par l'agent qui conduit, DEC-233) |

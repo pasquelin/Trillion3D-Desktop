@@ -5,8 +5,8 @@
 //! scenes, the documents of the project opened last a family at the head of its column
 //! ([`crate::panels::library_browser`]); File › Recent documents lists them too.
 //!
-//! The documents are those of example of the project (`sample_data::DOCUMENTS`): the engine opens
-//! no file yet.
+//! The documents are those of example of the project (`sample_data::DOCUMENTS`), but the scene:
+//! its tab is named after the file of the scene open (docs/design/editeur.md, amendment 27).
 
 use crate::calibrator::CALIBRATOR_DOCUMENT;
 use crate::labels::{self, Label, Language};
@@ -154,6 +154,8 @@ pub(crate) struct Documents {
     /// Whether the scene was edited and not saved, as its band was last drawn: its tab wears the
     /// mark, and the band is laid with it until it is drawn again.
     scene_unsaved: bool,
+    /// The name of the scene, as its band was last drawn: its tab is named so.
+    scene_name: String,
     /// The language the band was last painted in: the tab of the calibrator is named in it.
     tab_language: Language,
 }
@@ -167,6 +169,7 @@ impl Documents {
             hints: (std::array::from_fn(|_| String::new()), None),
             start: LibraryView::scenes(),
             scene_unsaved: false,
+            scene_name: String::new(),
             tab_language: Language::English,
         }
     }
@@ -271,9 +274,10 @@ impl Documents {
         moved
     }
 
-    /// The tabs of the documents open, the first `count` of them; the tab of the calibrator named
-    /// in the language its words were last written in. No allocation.
-    fn tabs(&self) -> ([Tab<'static>; TAB_COUNT], usize) {
+    /// The tabs of the documents open, the first `count` of them; the tab of the scene named after
+    /// its file, the tab of the calibrator in the language its words were last written in. No
+    /// allocation.
+    fn tabs(&self) -> ([Tab<'_>; TAB_COUNT], usize) {
         let mut tabs = [Tab {
             label: "",
             icon: None,
@@ -284,7 +288,11 @@ impl Documents {
         for (tab, document) in tabs.iter_mut().zip(&self.kept.open) {
             match DOCUMENTS.get(*document) {
                 Some((kind, name)) => {
-                    tab.label = name;
+                    tab.label = if *document == SCENE && !self.scene_name.is_empty() {
+                        &self.scene_name
+                    } else {
+                        name
+                    };
                     tab.icon = Some(NEW_KINDS[*kind].icon);
                 }
                 None => {
@@ -307,18 +315,20 @@ impl Documents {
     ) -> DocumentAsk {
         let (tabs, count) = self.tabs();
         let before = self.strip;
-        match self
-            .strip
-            .event(event, setup, band, (&tabs[..count], self.kept.chosen))
-        {
+        // The band moved apart from the tabs it lays, which borrow the names of the documents.
+        let mut strip = self.strip;
+        let intent = strip.event(event, setup, band, (&tabs[..count], self.kept.chosen));
+        let ask = match intent {
             TabIntent::Choose(tab) if tab < count && tab != self.kept.chosen => {
                 DocumentAsk::Choose(tab)
             }
             TabIntent::Close(tab) if tab < count => DocumentAsk::Close(tab),
             // The menu of a tab is the system's, which the editor has not yet.
-            _ if self.strip == before => DocumentAsk::None,
+            _ if strip == before => DocumentAsk::None,
             _ => DocumentAsk::Changed,
-        }
+        };
+        self.strip = strip;
+        ask
     }
 
     /// Where the button that closes the tab shown lies in the band at `band`, as the band lays it.
@@ -354,10 +364,10 @@ impl Documents {
         size: (i64, i64),
     ) -> DocumentAsk {
         let (tabs, count) = self.tabs();
-        match self
-            .strip
-            .event_surface(event, look, (&tabs[..count], self.kept.chosen), size)
-        {
+        let mut strip = self.strip;
+        let intent = strip.event_surface(event, look, (&tabs[..count], self.kept.chosen), size);
+        self.strip = strip;
+        match intent {
             TabIntent::Choose(tab) if tab < count => DocumentAsk::Choose(tab),
             _ => DocumentAsk::None,
         }
@@ -418,13 +428,20 @@ pub(crate) fn tabs_band(document: Rect, view: Rect) -> Rect {
 /// Paints the documents at `document`, the view at `view` under their band (§4.8): the panel,
 /// the band of the tabs, the editor of the document chosen when it is not the scene (the view is
 /// the caller's; the calibrator as `calibrator` stands); the welcome at `document` whole when none
-/// is open. The tab of the scene wears the mark of a document not saved when `scene_unsaved`.
+/// is open. The tab of the scene is named `scene_name`, and wears the mark of a document not saved
+/// when `scene_unsaved`.
 pub(crate) fn paint(
     paint: &mut Paint<'_>,
     (document, view): (Rect, Rect),
-    (scene_unsaved, calibrator): (bool, &crate::calibrator::CalibratorKept),
+    ((scene_unsaved, scene_name), calibrator): ((bool, &str), &crate::calibrator::CalibratorKept),
 ) {
     paint.inputs.documents.scene_unsaved = scene_unsaved;
+    let named = &mut paint.inputs.documents.scene_name;
+    if named != scene_name {
+        // Its room kept: written again only when the scene is named otherwise.
+        named.clear();
+        named.push_str(scene_name);
+    }
     paint.inputs.documents.tab_language = paint.language;
     let band = tabs_band(document, view);
     // Under the scene, the view lies over its room: the card of the whole document is painted
@@ -557,7 +574,11 @@ mod tests {
             inputs,
         };
         let calibrator = crate::calibrator::CalibratorKept::new();
-        paint(&mut painter, (document, view), (false, &calibrator));
+        paint(
+            &mut painter,
+            (document, view),
+            ((false, crate::panels::SCENE_NAME), &calibrator),
+        );
     }
 
     /// The fault: under the scene, the card of the document filled the whole room of the view, in
@@ -631,7 +652,11 @@ mod tests {
             };
             let centre = Rect::new(100, 100, 2000, 1400);
             let calibrator = crate::calibrator::CalibratorKept::new();
-            paint(&mut painter, (centre, centre), (unsaved, &calibrator));
+            paint(
+                &mut painter,
+                (centre, centre),
+                ((unsaved, crate::panels::SCENE_NAME), &calibrator),
+            );
             let (tabs, count) = inputs.documents.tabs();
             assert_eq!(count, 2);
             let marks = [tabs[0].unsaved, tabs[1].unsaved];

@@ -172,9 +172,6 @@ const STYLE_COUNT: usize = Style::ALL.len();
 /// order.
 const PIECES: usize = 2;
 
-/// Fixed (standard): the most bytes of a character written in UTF-8.
-const UTF8_MOST: usize = 4;
-
 /// How a style is drawn.
 #[derive(Clone, Copy, Debug)]
 struct Look {
@@ -1327,7 +1324,7 @@ impl Smooth {
         if self.chars.holds(style, character) {
             return;
         }
-        let mut alone = [0; UTF8_MOST];
+        let mut alone = [0; char::MAX_LEN_UTF8];
         let at = self.place(look, sizes, character.encode_utf8(&mut alone));
         let layout = self.layouts.get(at);
         let mut held = CharGlyph {

@@ -6,8 +6,8 @@
 use super::common::{
     Fault, Log, Witness, closed, result, said_host, scheduler, serve, until, witness, world,
 };
+use t3dd_base::NS_PER_MS;
 use t3dd_base::test_support::Outcome;
-use t3dd_base::{NS_PER_MS, TrackId};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, EventSorter, Grants,
     Registry, SourceId, Status,
@@ -118,11 +118,7 @@ fn answers_when_installed(mut source: CallSource) -> Outcome {
     let (mut host, commands) = said_host(&[&P_ROOT], false, &scheduler)?;
     let mut sorter = commands.event_sorter().ok_or("a sorter")?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_root"}"#);
     let waiting = switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
@@ -161,11 +157,7 @@ fn enable_says_pending_past_its_wait() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_ROOT], false, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut source = agent();
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_root"}"#);
     let waiting = switch_call(&commands, &mut source, args, SHORT_WAIT_MS)?;
@@ -214,11 +206,7 @@ fn enable_fails_on_its_event() -> Outcome {
     let (mut host, commands) = said_host(&[&P_FALLING], false, &scheduler)?;
     let mut sorter = commands.event_sorter().ok_or("a sorter")?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut source = agent();
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_falling"}"#);
     switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
@@ -244,11 +232,7 @@ fn an_undone_disable_ends_its_wait() -> Outcome {
     let (mut host, commands) = said_host(&[&P_ROOT], true, &scheduler)?;
     let mut sorter = commands.event_sorter().ok_or("a sorter")?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(until(|| {
         serve(&mut host, &mut ctx);
         host.board().state_of("end_root") == Some(ModuleState::On)
@@ -298,11 +282,7 @@ fn enable_waits_for_the_named_module() -> Outcome {
     let (mut host, commands) = said_host(&[&P_ROOT, &P_LEAF], false, &scheduler)?;
     let mut sorter = commands.event_sorter().ok_or("a sorter")?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut source = agent();
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_leaf"}"#);
     switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
@@ -332,11 +312,7 @@ fn disable_cascade_waits_for_the_named_module() -> Outcome {
     let (mut host, commands) = said_host(&[&P_ROOT, &P_LEAF], true, &scheduler)?;
     let mut sorter = commands.event_sorter().ok_or("a sorter")?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert!(until(|| {
         serve(&mut host, &mut ctx);
         host.board().state_of("end_leaf") == Some(ModuleState::On)
@@ -402,11 +378,7 @@ fn a_switch_failed_with_a_code_of_its_module_answers_that_code() -> Outcome {
     let (mut host, commands) = said_host(&[&P_OWN_CODED], false, &scheduler)?;
     let mut sorter = commands.event_sorter().ok_or("a sorter")?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut source = agent();
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_coded"}"#);
     switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;

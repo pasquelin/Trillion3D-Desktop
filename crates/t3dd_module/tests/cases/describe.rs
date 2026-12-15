@@ -6,10 +6,10 @@ use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Log, Witness, board_registry, closed, prepare_and_attach, present, result,
-    scheduler, serve, values, witness, world,
+    Log, Witness, board_registry, closed, prepare_and_attach, present, result, scheduler, serve,
+    values, witness, world,
 };
-use t3dd_base::{MonotonicClock, TrackId};
+use t3dd_base::{MonotonicClock, NO_MODULES};
 use t3dd_module::commands::ModuleDescribeCommand;
 use t3dd_module::commands::ModuleDescription;
 use t3dd_module::{ModuleHost, ModuleHostValues, PresentModule, ServiceContext};
@@ -31,15 +31,11 @@ fn the_last_cause_outlives_the_history() -> Outcome {
         history_records: NonZeroUsize::MIN,
         ..values()
     };
-    let mut host = ModuleHost::declare(&[&P_FORGOTTEN, &P_KEPT], DIRECTORY, one_change, clock)?;
-    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    let mut host = ModuleHost::declare(&[&P_FORGOTTEN, &P_KEPT], NO_MODULES, one_change, clock)?;
+    let commands = Arc::new(board_registry(&host, NO_MODULES)?);
     prepare_and_attach(&mut host, true, &scheduler, &commands, clock)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert_eq!(serve(&mut host, &mut ctx).installed, 2);
     let mut recorded = Vec::new();
     host.board()

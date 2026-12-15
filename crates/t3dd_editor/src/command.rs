@@ -436,6 +436,69 @@ pub struct TabArgs {
     pub tab: u32,
 }
 
+/// A tab of the band of the documents to close, by its rank; `discard`, to close the scene with
+/// changes not saved, forgetting them.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.tab_close_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TabCloseArgs {
+    pub tab: u32,
+    pub discard: bool,
+}
+
+/// The editor closed; `discard`, with the scene's changes not saved forgotten.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.close_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CloseArgs {
+    pub discard: bool,
+}
+
+/// A file of a scene, by its path (in the folder of the project when it is not absolute);
+/// `discard`, to open it in place of a scene with changes not saved, forgetting them.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.scene_open_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneOpenArgs {
+    #[reflect(path)]
+    pub path: String,
+    pub discard: bool,
+}
+
+/// The file a scene is saved to, by its path (in the folder of the project when it is not
+/// absolute); the end of a scene is added when it lacks.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.scene_path_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScenePathArgs {
+    #[reflect(path)]
+    pub path: String,
+}
+
+/// What `editor.scene.save` and `editor.scene.save_as` answer: the number of the saving asked,
+/// which its writing, off the images, is known by.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.scene_saving", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneSaving {
+    pub save: u64,
+}
+
+/// What `editor.scene.get` answers: the file of the scene (empty for the scene of example), its
+/// name, whether it has changes not saved, its entities written by a saving, and the savings not
+/// yet written.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.scene_state", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneState {
+    #[reflect(path)]
+    pub file: String,
+    pub name: String,
+    pub modified: bool,
+    pub objects: u64,
+    pub saving: u32,
+}
+
 /// Fixed (structure): the last place that folds: past the panels, the welcome
 /// ([`crate::panels::FOLD_PLACES`]).
 const LAST_FOLD_PLACE: u64 = crate::panels::FOLD_PLACES as u64 - 1;
@@ -759,6 +822,23 @@ pub(crate) mod codes {
         /// is opened (`editor.project.open` with `opened`).
         pub NOT_READ = "editor.not_read"
     );
+    t3dd_base::error_code!(
+        /// A file named as a scene does not end as one (`.scene.toml`).
+        pub NOT_A_SCENE = "editor.not_a_scene"
+    );
+    t3dd_base::error_code!(
+        /// The scene has no file yet: it is saved under a name (`editor.scene.save_as`).
+        pub NO_FILE = "editor.no_file"
+    );
+    t3dd_base::error_code!(
+        /// The scene has changes not saved, and the call did not ask to forget them (`discard`).
+        pub UNSAVED = "editor.unsaved"
+    );
+    t3dd_base::error_code!(
+        /// A file of a scene out of the folder of the project open (`..` resolved; the thread of
+        /// the files follows the links too).
+        pub OUTSIDE_PROJECT = "editor.outside_project"
+    );
 
     /// The codes a write of a line of example answers with: no such line (or a setting of the
     /// engine, written by its host), a value that does not fit.
@@ -789,6 +869,10 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::NOT_READ, Label::RefusedNotRead),
     (&codes::NO_VIEW, Label::RefusedNoView),
     (&codes::TOO_FEW_PANES, Label::RefusedTooFewPanes),
+    (&codes::NOT_A_SCENE, Label::RefusedNotAScene),
+    (&codes::NO_FILE, Label::RefusedNoFile),
+    (&codes::UNSAVED, Label::RefusedUnsaved),
+    (&codes::OUTSIDE_PROJECT, Label::RefusedOutsideProject),
 ];
 
 /// The commands of the editor.
@@ -813,6 +897,7 @@ pub mod commands {
         TestSceneOpenArgs, ViewArgs, ViewCloseArgs, ViewMoveArgs, ViewResult, ViewSettingsArgs,
         ViewStatus,
     };
+    use super::{CloseArgs, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState, TabCloseArgs};
     use super::{
         FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
         ViewToolArgs,
@@ -1270,17 +1355,340 @@ pub mod commands {
     }
 
     /// Close the editor.
-    #[command(name = "editor.app.close", effect = control, example(args = "{}"))]
+    ///
+    /// Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` asks to
+    /// forget them: the window asks the person first.
+    #[command(name = "editor.app.close", effect = control, errors(codes::UNSAVED),
+              example(args = "{}"))]
     pub(crate) fn app_close(
-        _args: &NoArgs,
+        args: &CloseArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.closing = true;
+        let session = session(ctx)?;
+        kept_or_forgotten(&session.editor, args.discard)?;
+        session.editor.closing = true;
         Ok(NoResult::default())
     }
     #[plan]
-    fn app_close_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        nothing(args)
+    fn app_close_plan(args: &CloseArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        if let Some(session) = observed(ctx) {
+            kept_or_forgotten(&session.editor, args.discard)?;
+        }
+        Ok(Plan::default())
+    }
+
+    /// Whether closing the tab `tab` closes the scene: the one rule the window asks by before it
+    /// closes it, and its command refuses by.
+    pub(crate) fn closes_scene(editor: &crate::session::Editor, tab: u32) -> bool {
+        editor
+            .kept()
+            .documents
+            .document(usize::try_from(tab).unwrap_or(usize::MAX))
+            == Some(crate::documents::SCENE)
+    }
+
+    /// The scene has no change not saved, or `discard` forgets them: the one check of what
+    /// closes or replaces the scene; refused (`editor.unsaved`) otherwise.
+    fn kept_or_forgotten(
+        editor: &crate::session::Editor,
+        discard: bool,
+    ) -> Result<(), CommandError> {
+        if editor.history.unsaved() && !discard {
+            return Err(refuse(
+                &codes::UNSAVED,
+                t3dd_base::message!(
+                    "the scene {name} has changes not saved: save it, or call again with \
+                     `discard` to forget them",
+                    name = editor.scene.name.clone()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The file `text` names, in the folder of the project when it is not absolute: refused
+    /// (`editor.no_name`) when nothing is named.
+    fn scene_path(
+        scene: &crate::session::SceneDocument,
+        text: &str,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        let text = given(
+            text,
+            t3dd_base::message!("a file of a scene is named first"),
+        )?;
+        Ok(scene.project.join(text))
+    }
+
+    /// `path`, refused (`editor.not_a_scene`) when it does not end as a scene.
+    fn a_scene(path: std::path::PathBuf) -> Result<std::path::PathBuf, CommandError> {
+        if !crate::scene_file::is_scene(&path) {
+            return Err(refuse(
+                &codes::NOT_A_SCENE,
+                t3dd_base::message!(
+                    "{path} is not a scene: its name ends with {end}",
+                    path = path.display().to_string(),
+                    end = crate::scene_file::SCENE_EXTENSION
+                ),
+            ));
+        }
+        Ok(path)
+    }
+
+    /// The file `text` names to save into, the end of a scene added when it lacks: refused
+    /// (`editor.no_name`) when it names a folder (`Scenes/`), no file.
+    fn with_scene_end(
+        scene: &crate::session::SceneDocument,
+        text: &str,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        let path = scene_path(scene, text)?;
+        // The last element as written: empty (`Scenes/`), `.` or `..` names a folder.
+        let last = text
+            .trim()
+            .rsplit(|end: char| end == '/' || std::path::is_separator(end))
+            .next()
+            .unwrap_or_default();
+        let folder = matches!(last, "" | "." | "..");
+        if folder || path.file_name().is_none() {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!(
+                    "{path} names a folder: name the file of the scene",
+                    path = path.display().to_string()
+                ),
+            ));
+        }
+        if crate::scene_file::is_scene(&path) {
+            return Ok(path);
+        }
+        let mut named = path.into_os_string();
+        named.push(crate::scene_file::SCENE_EXTENSION);
+        Ok(std::path::PathBuf::from(named))
+    }
+
+    /// Open a file of a scene: its entities in the tree of the scene and in the view.
+    ///
+    /// `path` is read in the folder of the project when it is not absolute. The file is read off
+    /// the images; once read, its world takes the place of the one shown, its history empty,
+    /// nothing chosen; a file that cannot be read is refused in the log, the scene shown kept.
+    /// Refused while the scene shown has changes not saved (`editor.unsaved`), unless `discard`
+    /// asks to forget them; and for a file that does not end as a scene (`editor.not_a_scene`).
+    #[command(name = "editor.scene.open", effect = control,
+              errors(codes::NO_NAME, codes::NOT_A_SCENE, codes::UNSAVED, codes::MAKING, codes::OUTSIDE_PROJECT),
+              example(args = r#"{"path": "Scenes/Main.scene.toml"}"#))]
+    pub(crate) fn scene_open(
+        args: &SceneOpenArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let path = open_target(&session.editor, args)?;
+        session.editor.scene.open_asked = Some(Some(path));
+        session.editor.scene.forgetting = false;
+        session
+            .editor
+            .kept_mut(writ())
+            .documents
+            .open_document(crate::documents::SCENE);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn scene_open_plan(args: &SceneOpenArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let path = match observed(ctx) {
+            Some(session) => open_target(&session.editor, args)?.display().to_string(),
+            None => args.path.clone(),
+        };
+        Ok(plan_of(format!("the scene {path} is read, then shown")))
+    }
+
+    /// The file `editor.scene.open` reads, by its checks: refused while a world is made, for a
+    /// file that is no scene, and while the scene has changes not saved and not forgotten.
+    fn open_target(
+        editor: &crate::session::Editor,
+        args: &SceneOpenArgs,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        not_making(editor)?;
+        let path = a_scene(scene_path(&editor.scene, &args.path)?)?;
+        let path = in_project(&editor.scene, path)?;
+        kept_or_forgotten(editor, args.discard)?;
+        Ok(path)
+    }
+
+    /// `path`, its `.` and `..` resolved by its words (no file read: a command runs on the thread
+    /// of the images), refused (`editor.outside_project`) when it lies out of the folder of the
+    /// project open; any path without a project. The thread of the files checks it again, its
+    /// links followed.
+    fn in_project(
+        scene: &crate::session::SceneDocument,
+        path: std::path::PathBuf,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        let Some(project) = scene.in_a_project() else {
+            return Ok(path);
+        };
+        let file = resolved(&path);
+        if file.starts_with(resolved(&project)) {
+            return Ok(file);
+        }
+        Err(refuse(
+            &codes::OUTSIDE_PROJECT,
+            t3dd_base::message!(
+                "{path} lies out of the project {project}: a scene is opened and saved in its project",
+                path = file.display().to_string(),
+                project = project.display().to_string()
+            ),
+        ))
+    }
+
+    /// `path` with its `.` left out and its `..` taken back, by its words alone.
+    fn resolved(path: &std::path::Path) -> std::path::PathBuf {
+        let mut out = std::path::PathBuf::new();
+        for part in path.components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    /// Asks the window to write the scene as it stands into `path`: the components of its
+    /// entities that stay still (the boxes of the swarm, which move, are never written), read in
+    /// one walk of the world, and the names given; their names are written in words by the thread
+    /// of the files, off the images.
+    fn save_into(
+        session: &mut Session,
+        path: std::path::PathBuf,
+    ) -> Result<SceneSaving, CommandError> {
+        let mut values = Vec::new();
+        session.swarm.still_values(&mut values).map_err(|why| {
+            refuse(
+                &t3dd_command::codes::INTERNAL,
+                t3dd_base::message!("the world of the scene: {why}", why = why),
+            )
+        })?;
+        let given = session.names.all().to_vec();
+        let point = session.editor.history.point();
+        let scene = &mut session.editor.scene;
+        let id = scene.next_save;
+        scene.next_save += 1;
+        scene.last_save = Some((id, path.clone()));
+        scene.save_asked.push(crate::session::SaveAsk {
+            id,
+            path,
+            values,
+            given,
+            point,
+        });
+        Ok(SceneSaving { save: id })
+    }
+
+    /// Save the scene into its file.
+    ///
+    /// The scene is taken as it stands at the call and written off the images, whole or not at
+    /// all; once written, the scene shows no change not saved. Refused for a scene that has no
+    /// file yet (`editor.no_file`): `editor.scene.save_as` names one.
+    #[command(name = "editor.scene.save", effect = control,
+              errors(codes::NO_FILE, codes::MAKING), example(args = "{}"))]
+    pub(crate) fn scene_save(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<SceneSaving, CommandError> {
+        let session = session(ctx)?;
+        not_making(&session.editor)?;
+        let path = file_of(&session.editor.scene)?;
+        save_into(session, path)
+    }
+    #[plan]
+    fn scene_save_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let Some(session) = observed(ctx) else {
+            return Ok(Plan::default());
+        };
+        not_making(&session.editor)?;
+        let path = file_of(&session.editor.scene)?;
+        Ok(plan_of(format!(
+            "the scene is written into {}",
+            path.display()
+        )))
+    }
+
+    /// The file `editor.scene.save` writes into ([`crate::session::SceneDocument::save_file`]),
+    /// refused (`editor.no_file`) when the scene has none.
+    fn file_of(scene: &crate::session::SceneDocument) -> Result<std::path::PathBuf, CommandError> {
+        scene
+            .save_file()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| {
+                refuse(
+                    &codes::NO_FILE,
+                    t3dd_base::message!("the scene has no file yet: save it under a name"),
+                )
+            })
+    }
+
+    /// Save the scene into another file, which becomes its file once written.
+    ///
+    /// `path` is read in the folder of the project when it is not absolute; the end of a scene
+    /// (`.scene.toml`) is added when it lacks. A file already there is replaced, whole or not at
+    /// all.
+    #[command(name = "editor.scene.save_as", effect = control,
+              errors(codes::NO_NAME, codes::MAKING, codes::OUTSIDE_PROJECT),
+              example(args = r#"{"path": "Scenes/Hall.scene.toml"}"#))]
+    pub(crate) fn scene_save_as(
+        args: &ScenePathArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<SceneSaving, CommandError> {
+        let session = session(ctx)?;
+        let path = save_as_target(&session.editor, args)?;
+        save_into(session, path)
+    }
+    #[plan]
+    fn scene_save_as_plan(
+        args: &ScenePathArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let path = match observed(ctx) {
+            Some(session) => save_as_target(&session.editor, args)?.display().to_string(),
+            None => args.path.clone(),
+        };
+        Ok(plan_of(format!("the scene is written into {path}")))
+    }
+
+    /// The file `editor.scene.save_as` writes, by its checks: refused while a world is made; the
+    /// end of a scene added when it lacks.
+    fn save_as_target(
+        editor: &crate::session::Editor,
+        args: &ScenePathArgs,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        not_making(editor)?;
+        let path = with_scene_end(&editor.scene, &args.path)?;
+        in_project(&editor.scene, path)
+    }
+
+    /// The scene: its file, its name, whether it has changes not saved.
+    ///
+    /// The file is empty for the scene of example; `objects` counts the entities a saving writes,
+    /// `saving` the savings asked and not yet written.
+    #[command(name = "editor.scene.get", effect = observe, example(args = "{}"))]
+    pub(crate) fn scene_get(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<SceneState, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        let scene = &session.editor.scene;
+        Ok(SceneState {
+            file: scene
+                .file
+                .as_deref()
+                .map(|file| file.display().to_string())
+                .unwrap_or_default(),
+            name: scene.name.clone(),
+            modified: session.editor.history.unsaved(),
+            objects: session.swarm.entities() - session.swarm.swarm(),
+            saving: t3dd_base::saturated_u32(
+                scene.save_asked.len() + usize::try_from(scene.saving).unwrap_or(usize::MAX),
+            ),
+        })
     }
 
     /// The history of the document in front can be played now: the one rule undo and redo refuse
@@ -1304,7 +1712,14 @@ pub mod commands {
         let Some(edit) = (if undo { history.undo() } else { history.redo() }) else {
             return Ok(false);
         };
-        let played = play_back(session, edit, undo)?;
+        let played = match play_back(session, edit, undo) {
+            Ok(played) => played,
+            Err(refused) => {
+                // Not played: its entity is gone, so it never will be, and is forgotten.
+                session.editor.history.forget_in_hand();
+                return Err(refused);
+            }
+        };
         let history = &mut session.editor.history;
         if undo {
             history.undone(played);
@@ -1379,7 +1794,7 @@ pub mod commands {
         let session = session(ctx)?;
         not_making(&session.editor)?;
         session.editor.made += 1;
-        let values = EntityValues::newborn(session.editor.made + 1);
+        let values = EntityValues::newborn(session.editor.made + 1, session.ids.next());
         let entity = session.swarm.create(&values).map_err(|_| {
             refuse(
                 &t3dd_command::codes::INTERNAL,
@@ -2028,16 +2443,28 @@ pub mod commands {
     /// Close the tab of a document open.
     ///
     /// The tab after it comes in front in its place, else the one before; with none left, the
-    /// welcome. Nothing is lost: no document is saved yet, so none has work to lose. The tab of
-    /// the calibrator closes its views with it.
-    #[command(name = "editor.document.close", effect = control, errors(codes::UNKNOWN),
+    /// welcome. The tab of the scene with changes not saved is refused (`editor.unsaved`), unless
+    /// `discard` asks to forget them: its file is then read again, so that opening it shows what
+    /// is saved. The tab of the calibrator closes its views with it.
+    #[command(name = "editor.document.close", effect = control,
+              errors(codes::UNKNOWN, codes::UNSAVED, codes::MAKING),
               example(args = r#"{"tab": 0}"#))]
     pub(crate) fn document_close(
-        args: &TabArgs,
+        args: &TabCloseArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let kept = session(ctx)?.editor.kept_mut(writ());
+        let session = session(ctx)?;
         let tab = usize::try_from(args.tab).unwrap_or(usize::MAX);
+        if closes_scene(&session.editor, args.tab) {
+            kept_or_forgotten(&session.editor, args.discard)?;
+            if session.editor.history.unsaved() {
+                not_making(&session.editor)?;
+                let scene = &mut session.editor.scene;
+                scene.open_asked = Some(scene.file.clone());
+                scene.forgetting = true;
+            }
+        }
+        let kept = session.editor.kept_mut(writ());
         let calibrator =
             kept.documents.document(tab) == Some(crate::calibrator::CALIBRATOR_DOCUMENT);
         if !kept.documents.close(tab) {
@@ -2057,9 +2484,18 @@ pub mod commands {
         Ok(NoResult::default())
     }
     #[plan]
-    fn document_close_plan(args: &TabArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    fn document_close_plan(
+        args: &TabCloseArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
         if let Some(session) = observed(ctx) {
             tab_of(&session.editor.kept().documents, args.tab)?;
+            if closes_scene(&session.editor, args.tab) {
+                kept_or_forgotten(&session.editor, args.discard)?;
+                if session.editor.history.unsaved() {
+                    not_making(&session.editor)?;
+                }
+            }
         }
         Ok(plan_of(format!("the tab {} closes", args.tab)))
     }
@@ -4000,7 +4436,10 @@ impl Action {
                 commands::CameraSpeedSetCommand::REF.name,
                 &SpeedArgs { speed },
             ),
-            Self::Quit => visit(commands::AppCloseCommand::REF.name, &none),
+            Self::Quit => visit(
+                commands::AppCloseCommand::REF.name,
+                &CloseArgs { discard: false },
+            ),
             Self::Undo => visit(commands::EditUndoCommand::REF.name, &none),
             Self::Redo => visit(commands::EditRedoCommand::REF.name, &none),
             Self::CreateBox => visit(commands::EntityCreateCommand::REF.name, &none),
@@ -4117,9 +4556,13 @@ impl Action {
             Self::DocumentChoose(tab) => {
                 visit(commands::DocumentChooseCommand::REF.name, &TabArgs { tab })
             }
-            Self::DocumentClose(tab) => {
-                visit(commands::DocumentCloseCommand::REF.name, &TabArgs { tab })
-            }
+            Self::DocumentClose(tab) => visit(
+                commands::DocumentCloseCommand::REF.name,
+                &TabCloseArgs {
+                    tab,
+                    discard: false,
+                },
+            ),
             Self::CalibratorOpen(subject) => visit(
                 commands::CalibratorOpenCommand::REF.name,
                 &TestSceneOpenArgs {
@@ -7506,15 +7949,19 @@ mod tests {
         assert_eq!(session.editor.kept().project_asked, 2, "nothing asked");
         // Read off the images: a folder that can be read is a project; a file, or a folder
         // that is not there, is refused with what the system says.
-        assert!(crate::panels::project_found(&folder).is_ok());
+        const WHOLE: crate::panels::SceneWalk = crate::panels::SceneWalk {
+            most_listed: usize::MAX,
+            most_walked: usize::MAX,
+        };
+        assert!(crate::panels::project_found(&folder, WHOLE).is_ok());
         let file = folder.join("not-a-project.txt");
         assert!(std::fs::write(&file, "a file").is_ok());
-        let refused = crate::panels::project_found(&file);
+        let refused = crate::panels::project_found(&file, WHOLE);
         let Err(why) = refused else {
             panic!("a file is no project");
         };
         assert!(why.starts_with(&file.display().to_string()), "{why}");
-        assert!(crate::panels::project_found(&folder.join("no-such-folder")).is_err());
+        assert!(crate::panels::project_found(&folder.join("no-such-folder"), WHOLE).is_err());
     }
 
     /// Every code a command of the step 2 refuses with is declared by it (`errors(...)`): the
@@ -7879,6 +8326,14 @@ mod tests {
                         "{name}"
                     );
                 }
+                // The scene has a file and is saved where it stands: what an example of a
+                // command of the document closes or saves loses nothing.
+                session
+                    .editor
+                    .scene
+                    .shows(Some(std::path::PathBuf::from("Scenes/Main.scene.toml")));
+                let point = session.editor.history.point();
+                session.editor.history.mark_saved(point);
                 // A view of the calibrator open, the one the examples name.
                 let view = r#"{"name": "idle-core"}"#;
                 assert_eq!(
@@ -9648,3 +10103,7 @@ mod capture_tests {
         assert!(f64::from(back.abs()) <= most, "{back} past {most}");
     }
 }
+
+// The commands of the document of the scene, called as a terminal calls them.
+#[cfg(test)]
+mod scene_tests;

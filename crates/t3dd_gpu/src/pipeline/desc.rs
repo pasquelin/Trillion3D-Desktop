@@ -17,7 +17,11 @@ use std::sync::Arc;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_collections::{ContentHash, NameId};
+// The comparisons and the actions of a stencil, and the bytes of the signature of a package of
+// shaders, are words the boundaries say too, written once in `t3dd_gpu_words`
+// (`docs/design/gpu.md` amendment 72 lines 1 and 4); the description names them here.
 use t3dd_gpu_words::{BlendState, GROUP_AXES, PathSet, PrimitiveKind, TextureFormat};
+pub use t3dd_gpu_words::{CompareOp, SIGNATURE_BYTES, StencilOp};
 
 use crate::model::capability::GpuCapabilities;
 use crate::model::handles::PipelineId;
@@ -35,10 +39,6 @@ pub(crate) const TARGET_SHAPE_COLORS_U32: u32 = {
     assert!(TARGET_SHAPE_COLORS <= u32::MAX as usize);
     TARGET_SHAPE_COLORS as u32
 };
-
-/// Fixed (format): the bytes of an Ed25519 signature (RFC 8032), which signs the table of a
-/// package of shaders.
-pub const SIGNATURE_BYTES: usize = 64;
 
 /// A package of shaders whose signed table a realization verified (§3.14): the only proof that
 /// an artifact may reach the driver. Known by the BLAKE3 hash of the bytes of its table, never by
@@ -294,28 +294,6 @@ pub struct RasterState {
     pub depth_clamp: bool,
 }
 
-/// How two values are compared: the new one on the left.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum CompareOp {
-    /// Never passes.
-    Never,
-    /// Less.
-    Less,
-    /// Equal.
-    Equal,
-    /// Less or equal.
-    LessEqual,
-    /// Greater.
-    Greater,
-    /// Not equal.
-    NotEqual,
-    /// Greater or equal.
-    GreaterEqual,
-    /// Always passes.
-    #[default]
-    Always,
-}
-
 /// The test of the depth.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct DepthState {
@@ -323,28 +301,6 @@ pub struct DepthState {
     pub compare: CompareOp,
     /// Whether a fragment that passes writes its depth.
     pub write: bool,
-}
-
-/// What a stencil does to its value.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum StencilOp {
-    /// Keeps it.
-    #[default]
-    Keep,
-    /// Writes zero.
-    Zero,
-    /// Writes the reference.
-    Replace,
-    /// Adds one, up to its highest.
-    IncrementClamp,
-    /// Takes one, down to zero.
-    DecrementClamp,
-    /// Inverts its bits.
-    Invert,
-    /// Adds one, its highest wrapping to zero.
-    IncrementWrap,
-    /// Takes one, zero wrapping to its highest.
-    DecrementWrap,
 }
 
 /// The test of the stencil of one sort of faces.

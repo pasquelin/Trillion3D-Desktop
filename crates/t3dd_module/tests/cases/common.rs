@@ -12,7 +12,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_PAUSE, TEST_WAIT_LIMIT, held_until, until_within};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
-    NanoDuration, Nanos, TrackId,
+    NO_MODULES, NanoDuration, Nanos, TrackId,
 };
 /// The result of `name` called with `args`, read as `T`.
 pub use t3dd_command::test_support::result_now as result;
@@ -44,6 +44,7 @@ use t3dd_tasks::{
     Count, DedicatedContext, DedicatedSpec, DedicatedThread, JobTraits, NativeThreads, Scheduler,
     SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
+use t3dd_topology::test_support::TEST_CORES;
 use t3dd_topology::{CpuTopology, ThreadClass};
 
 use t3dd_base::test_support::Outcome;
@@ -530,9 +531,6 @@ pub const fn present(
     )
 }
 
-/// The directory of the tests: no module beyond those present.
-pub static DIRECTORY: &[KnownModule] = &[];
-
 /// The values of the host of the tests.
 pub fn values() -> ModuleHostValues {
     host_values(TEST_DEDICATED_THREADS)
@@ -620,13 +618,10 @@ fn scheduler_from(
     Ok(Scheduler::start_with(config, &test_topology()?, provider)?)
 }
 
-/// The machine the scheduler of the tests runs on: `SCHEDULER_CORES` cores of one level.
+/// The machine the scheduler of the tests runs on: `TEST_CORES` cores of one level.
 fn test_topology() -> Outcome<CpuTopology> {
-    Ok(CpuTopology::given_one_level(SCHEDULER_CORES)?)
+    Ok(CpuTopology::given_one_level(TEST_CORES)?)
 }
-
-/// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
-const SCHEDULER_CORES: u16 = 4;
 
 /// An empty world.
 pub fn world() -> Outcome<World> {
@@ -644,7 +639,7 @@ pub fn host_facts() -> HostFacts {
 pub fn commands() -> Outcome<Arc<Registry>> {
     let settings = command_settings();
     Ok(Arc::new(
-        RegistryBuilder::new(DIRECTORY, &settings, host_facts()).freeze()?,
+        RegistryBuilder::new(NO_MODULES, &settings, host_facts()).freeze()?,
     ))
 }
 
@@ -705,7 +700,7 @@ fn host_of(
     values: ModuleHostValues,
     clock: MonotonicClock,
 ) -> Result<ModuleHost, EngineError> {
-    let mut host = ModuleHost::declare(present, DIRECTORY, values, clock)?;
+    let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
     prepare_and_attach(&mut host, all_on, scheduler, commands, clock)?;
     Ok(host)
 }
@@ -775,9 +770,9 @@ pub fn said_host(
     scheduler: &Scheduler,
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(present, NO_MODULES, values(), clock)?;
     // The registry on the clock of the host, as in the facade.
-    let commands = Arc::new(registry_of_board(&host, DIRECTORY, Some(clock))?);
+    let commands = Arc::new(registry_of_board(&host, NO_MODULES, Some(clock))?);
     prepare_and_attach(&mut host, all_on, scheduler, &commands, clock)?;
     Ok((host, commands))
 }
@@ -1116,7 +1111,7 @@ pub fn settings_service(
     facts: FactSet,
     given: &[CommandLineSetting],
 ) -> Outcome<SettingsService> {
-    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+    let mut builder = SettingsBuilder::new(NO_MODULES, HostKind::Game, HostProfile::Development);
     // The keys first: a keyed set is refused before its keys.
     for &(name, declared) in keys {
         builder.declare_keys(name, declared);
@@ -1285,11 +1280,7 @@ pub fn installed(
     commands: &Arc<Registry>,
 ) -> Outcome<(ModuleHost, World)> {
     let (mut host, mut world) = launched(present, true, service, scheduler, commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let report = serve_with(&mut host, &mut ctx, service);
     if report.installed != u32::try_from(present.len())? {
         return Err(format!("the launch is not installed: {report:?}").into());

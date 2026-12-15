@@ -18,8 +18,9 @@ kind = "module"
 # t3dd_command is public: the scopes of a connection are its `Grants`, a connection calls its
 # `Registry`. t3dd_settings and t3dd_reflect are public: `LinkSettings` is a reflected set of
 # settings. t3dd_module is public: `MODULE` implements its contract. t3dd_base is public:
-# `MODULE_NAME` is its name of a module.
-public-deps = ["t3dd_base", "t3dd_command", "t3dd_settings", "t3dd_reflect", "t3dd_module"]
+# `MODULE_NAME` is its name of a module. t3dd_collections is public: `SessionToken::draw`
+# refuses by its `NoEntropy`.
+public-deps = ["t3dd_base", "t3dd_command", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_collections"]
 
 # The module "link" (docs/design/commandes.md §3.2, §9.1, §14): it owns the domain `link`;
 # switching it on or off asks the scope `admin`; a new project takes it, marked `test`: on
@@ -68,6 +69,8 @@ socket2 = { workspace = true }
 # on a scheduler started on a machine given rather than read; the count of the allocations of
 # one thread, for the test that proves a change of the settings allocates nothing.
 [dev-dependencies]
+# The context of the main track without a board (`ServiceContext::main`, frame.md amendment 60).
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings", default-features = false, features = ["test-support"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }

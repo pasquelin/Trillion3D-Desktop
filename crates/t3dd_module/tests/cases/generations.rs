@@ -8,11 +8,11 @@ use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Latch, Latched, Log, Step, Witness, ask, behind, board_registry, closed, commands,
+    Latch, Latched, Log, Step, Witness, ask, behind, board_registry, closed, commands,
     journal_lines_after, launch_in_force, launch_target, points_with_work, prepared_host, present,
     result, scheduler, serve_only, until, values, witness, world,
 };
-use t3dd_base::{MonotonicClock, TrackId};
+use t3dd_base::{MonotonicClock, NO_MODULES};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServeReport, ServiceContext, codes};
@@ -49,11 +49,7 @@ fn enable_installs_when_the_preparation_ends_before_the_graphs() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_EARLY], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "early", true, 5)?;
     assert!(serve_until_prepared(&mut host, &mut ctx, &EARLY_LOG));
     // Prepared, its graphs not in force: it waits, and node S3 runs no lot in a loop for it.
@@ -81,11 +77,7 @@ fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_LATE], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "late", true, 6)?;
     // The pass that applies the request marks its generation and posts its preparation; the
     // graphs of that generation are in force at once.
@@ -110,11 +102,7 @@ fn disable_stops_without_waiting_for_graphs() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_OFF], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.graphs_in_force(1);
     serve_only(&mut host, &mut ctx);
     assert_eq!(host.board().state_of("off_one"), Some(ModuleState::On));
@@ -131,7 +119,7 @@ fn disable_stops_without_waiting_for_graphs() -> Outcome {
 /// Graphs of an older generation said in force after a newer one leave the newer in force.
 #[test]
 fn an_older_compilation_never_lowers_the_generation() -> Outcome {
-    let mut host = ModuleHost::declare(&[], DIRECTORY, values(), MonotonicClock::start())?;
+    let mut host = ModuleHost::declare(&[], NO_MODULES, values(), MonotonicClock::start())?;
     host.graphs_in_force(3);
     host.graphs_in_force(2);
     assert_eq!(host.board().generation_in_force(), 3);
@@ -150,11 +138,7 @@ fn a_failed_compilation_fails_its_starts() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_REFUSED], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "refused", true, 8)?;
     assert!(serve_until_prepared(&mut host, &mut ctx, &REFUSED_LOG));
     let wanted = host.board().wanted_generation();
@@ -185,11 +169,7 @@ fn an_undone_request_restores_the_state() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_UNDONE], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let wanted = host.board().wanted_generation();
     ask(&host, "undone", true, 9)?;
     ask(&host, "undone", false, 10)?;
@@ -217,7 +197,7 @@ const FAILED_ALONE: u64 = 77;
 /// wanted and in force stay.
 #[test]
 fn a_recompilation_failing_without_a_module_is_said() -> Outcome {
-    let mut host = ModuleHost::declare(&[], DIRECTORY, values(), MonotonicClock::start())?;
+    let mut host = ModuleHost::declare(&[], NO_MODULES, values(), MonotonicClock::start())?;
     host.graphs_in_force(FAILED_ALONE - 1);
     let (wanted, in_force) = (
         host.board().wanted_generation(),
@@ -237,7 +217,7 @@ fn a_recompilation_failing_without_a_module_is_said() -> Outcome {
 
 /// What `module.status` says of the refusal without a module: its generation and its code.
 fn refusal_status(host: &ModuleHost) -> Outcome {
-    let registry = board_registry(host, DIRECTORY)?;
+    let registry = board_registry(host, NO_MODULES)?;
     let status: t3dd_module::commands::HostStatus =
         result(&registry, ModuleStatusCommand::NAME, "{}")?;
     assert_eq!(
@@ -265,11 +245,7 @@ fn enabling_a_module_without_systems_compiles_nothing() -> Outcome {
     let mut world = world()?;
     let launch = host.launch_recipe(launch_target(&world)?, 0)?;
     host.graphs_in_force(launch.generation());
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "bare", true, 4)?;
     let mut built = false;
     assert!(until(|| {
@@ -303,11 +279,7 @@ fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_PATIENT], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "patient", true, 12)?;
     assert!(serve_until_prepared(&mut host, &mut ctx, &PATIENT_LOG));
     assert_eq!(points_with_work(&mut host, &mut ctx, serve_only), 0);
@@ -338,11 +310,7 @@ fn an_undone_request_compiles_nothing() -> Outcome {
     let mut world = world()?;
     let launch = host.launch_recipe(launch_target(&world)?, 0)?;
     host.graphs_in_force(launch.generation());
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "changed_mind", true, 13)?;
     ask(&host, "changed_mind", false, 14)?;
     assert!(host.board().pending(), "the switches ask a lot");
@@ -388,11 +356,7 @@ fn building_a_recipe_allocates_nothing() -> Outcome {
     let mut world = world()?;
     let target = launch_target(&world)?;
     let mut launch = Some(host.launch_recipe(target.clone(), 0)?);
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     for (round, give_back) in [("the spare recipe", false), ("a recipe given back", true)] {
         if give_back && let Some(compiled) = launch.take() {
             host.board().give_recipe_back(compiled);
@@ -432,11 +396,7 @@ fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
     let mut host = prepared_host(&[&P_QUICK_BASE, &P_QUICK_TOP], true, &scheduler, &commands)?;
     let mut world = world()?;
     launch_in_force(&mut host, &world)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     serve_only(&mut host, &mut ctx);
     assert_eq!(host.board().state_of("quick_top"), Some(ModuleState::On));
     ask(&host, "quick_top", false, 21)?;
@@ -496,11 +456,7 @@ fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_SPARED, &P_SPARED_OTHER], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "spared", true, 31)?;
     assert!(serve_until_prepared(&mut host, &mut ctx, &SPARED_LOG));
     // Its graphs come in force; node S3 has not installed it yet.
@@ -551,11 +507,7 @@ fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
     let mut host = prepared_host(&[&P_HELD, &P_NEXT], false, &scheduler, &commands)?;
     let mut world = world()?;
     launch_in_force(&mut host, &world)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "held", true, 61)?;
     serve_only(&mut host, &mut ctx);
     compile_posted(&host)?;
@@ -599,17 +551,13 @@ fn the_awaited_authority_clears_once_in_force() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_AWAITED], true, &scheduler, &commands)?;
-    let registry = board_registry(&host, DIRECTORY)?;
+    let registry = board_registry(&host, NO_MODULES)?;
     let mut world = world()?;
     let target = launch_target(&world)?;
     let launch = host.launch_recipe(target.clone(), 0)?;
     host.graphs_in_force(launch.generation());
     host.board().give_recipe_back(launch);
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let waited = |registry| -> Outcome<(String, bool)> {
         let status: t3dd_module::commands::HostStatus =
             result(registry, ModuleStatusCommand::NAME, "{}")?;
@@ -662,11 +610,7 @@ fn a_newer_generation_still_installs() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     // Each request applied by its own pass, each marked with its own generation.
     ask(&host, "newer_first", true, 81)?;
     serve_only(&mut host, &mut ctx);
@@ -703,11 +647,7 @@ fn two_recipes_given_back_are_both_kept() -> Outcome {
     let target = launch_target(&world)?;
     let launch = host.launch_recipe(target.clone(), 0)?;
     host.graphs_in_force(launch.generation());
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.types_changed(Arc::clone(&target.types));
     assert!(serve_only(&mut host, &mut ctx).recipe_built);
     let spare = host.board().take_recipe().ok_or("the spare recipe")?;

@@ -12,9 +12,10 @@ publish.workspace = true
 # `tests/main_thread_aids.rs` is the check of a fact, the reading of the screens and the binary
 # run again as a child the two binaries without the harness share, included as a module by each;
 # none is a binary of its own. The runner of the two binaries without the harness, on
-# `libtest-mimic`, with how a test ends, is written once in `t3dd_platform`
+# `libtest-mimic`, with how a test ends, is written once in `t3dd_base`
 # (`tests/common/main_thread_runner.rs`), included by path by each; what a test says without a
-# screen too (`src/test_support/no_screen.rs`, included by `tests/main_thread_aids.rs`), and
+# screen in `t3dd_platform` (`src/test_support/no_screen.rs`, included by
+# `tests/main_thread_aids.rs`), and
 # without an adapter at the floor in `t3dd_gpu` (`src/conformance/no_adapter.rs`, included by
 # `tests/common.rs`) (docs/design/gpu.md amendment 55).
 autotests = false
@@ -180,6 +181,9 @@ objc2-ui-kit = { workspace = true, features = ["UIResponder", "UIView", "objc2-q
 # (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
 allocation-counter = { workspace = true }
+# The writer of the signed table, for the tables its tests read (docs/design/shaders-et-pipelines.md
+# amendment 2): never in the shipped crate.
+t3dd_gpu_words = { path = "../t3dd_gpu_words", features = ["write"] }
 # The dates the test binary of the surface runs the main run loop until.
 objc2-foundation = { workspace = true, features = ["NSDate"] }
 

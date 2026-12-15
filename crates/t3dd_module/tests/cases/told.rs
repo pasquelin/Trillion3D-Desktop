@@ -11,12 +11,12 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, ask, closed, commands, installed, prepared_host, present, put_facts, scheduler,
-    serve_with, settings_service, until, values, world, write_setting,
+    ask, closed, commands, installed, prepared_host, present, put_facts, scheduler, serve_with,
+    settings_service, until, values, world, write_setting,
 };
 use super::settings::TunedSettings;
 use super::threads::LingerSettings;
-use t3dd_base::{EngineError, MonotonicClock, TrackId};
+use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
     PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
@@ -204,11 +204,7 @@ fn a_host_without_modules_applies_a_core_setting() -> Outcome {
     let mut service = settings_service(&SETS, &[], FactSet::new(), &[])?;
     let (mut host, mut world) = installed(&[], &mut service, &scheduler, &commands)?;
     host.set_core_settings(Box::new(CoreSink { seen: &ALONE_CORE }));
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     write_setting(
         &mut service,
         &commands,
@@ -248,11 +244,7 @@ fn core_settings_told_before_the_modules() -> Outcome {
     let mut service = settings_service(&SETS, &[], FactSet::new(), &[])?;
     let (mut host, mut world) = installed(&[&P_FIRST_TELLER], &mut service, &scheduler, &commands)?;
     host.set_core_settings(Box::new(CoreSink { seen: &FIRST_CORE }));
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     FIRST_ORDER.locked().clear();
     write_setting(
         &mut service,
@@ -297,11 +289,7 @@ fn a_set_change_tells_only_its_module() -> Outcome {
         &scheduler,
         &commands,
     )?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let (tuned, linger) = (OWN_TUNED_TOLD.settings(), OWN_LINGER_TOLD.settings());
     write_setting(
         &mut service,
@@ -359,11 +347,7 @@ fn a_module_is_told_the_facts_it_reads() -> Outcome {
     let (mut host, mut world) = installed(&[&P_READER], &mut service, &scheduler, &commands)?;
     // The launch handed the preparation no facts: the installation told the facts read.
     drop(READER_TOLD.facts());
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let warm = FactValue::Text(Box::from("warm"));
     put_facts(&mut service, &commands, one_fact(READ_FACT, warm.clone()));
     let report = serve_with(&mut host, &mut ctx, &mut service);
@@ -392,11 +376,7 @@ fn a_fact_it_does_not_read_tells_it_nothing() -> Outcome {
     let (mut host, mut world) = installed(&[&P_DEAF], &mut service, &scheduler, &commands)?;
     // The launch handed the preparation no facts: the installation told the facts read.
     drop(DEAF_TOLD.facts());
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     put_facts(
         &mut service,
         &commands,
@@ -430,11 +410,7 @@ fn a_family_member_change_tells_its_pattern() -> Outcome {
         installed(&[&P_FAMILY_READER], &mut service, &scheduler, &commands)?;
     // The launch handed the preparation no facts: the installation told the facts read.
     drop(FAMILY_TOLD.facts());
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     put_facts(
         &mut service,
         &commands,
@@ -506,11 +482,7 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
     let commands = commands()?;
     let mut service = facts_service()?;
     let (mut host, mut world) = installed(&[&P_QUIET_READER], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let changes = [
         (
             "a text",
@@ -552,11 +524,7 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
     let mut service = facts_service()?;
     let mut host = prepared_host(&[&P_LATE_READER], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "late_reader", true, 15)?;
     // The preparation is posted, handed the facts of the launch.
     serve_with(&mut host, &mut ctx, &mut service);
@@ -616,11 +584,7 @@ fn facts_of_a_stopped_module_go_absent() -> Outcome {
     let commands = commands()?;
     let mut service = facts_service()?;
     let (mut host, mut world) = installed(&[&P_GIVER], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "facade", false, 16)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
     let mut taken = FactSet::new();
@@ -672,11 +636,7 @@ fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
     let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
     let (mut host, mut world) =
         installed(&[&P_PUBLISHING_GIVER], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut published = FactSet::new();
     host.board().take_facts(&mut published);
     put_facts(&mut service, &commands, published);
@@ -775,7 +735,7 @@ fn a_later_rank_sees_facts_of_an_earlier_one() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_NEXT_RANK, &P_PUBLISHER], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(&[&P_NEXT_RANK, &P_PUBLISHER], NO_MODULES, values(), clock)?;
     let gathered = RefCell::new(FactSet::new());
     host.prepare_all(
         &scheduler.job_spawner(),

@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 
 use t3dd_alloc::rules::memory_budget_rule;
 use t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES;
-use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
+use t3dd_base::{NanoDuration, Rate, RateAnchor, StableId, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
+use t3dd_ecs::query::Without;
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, EntityHandle,
     ReflectedValues, StepTime, TypeRegistry, World, component_set,
@@ -187,6 +188,13 @@ pub(crate) struct Naming {
     pub(crate) number: u32,
 }
 
+/// Fixed (format): what parts the stem of the name of an entity from its number (« Box 3 »).
+pub(crate) const NUMBER_SPACE: char = ' ';
+
+/// Fixed (structure): the place of the name « Box » among [`NAMES`]: what a box made by a command
+/// is named, with its number.
+pub(crate) const BOX_NAME: u32 = 1;
+
 /// Fixed (format): the longest name a rename gives an entity, in bytes.
 pub(crate) const NAME_BYTES: usize = 48;
 
@@ -241,6 +249,49 @@ impl GivenNames {
     }
 }
 
+/// The stable identity of the object of the scene an entity stands for (docs/design/editeur.md,
+/// amendment 27 point 2): what its file names it by, from one saving to the next. Carried by what
+/// the history keeps of an entity removed: an undo gives back the same object.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "editor.identity")]
+pub(crate) struct Identity {
+    /// The session part of the identity, its high 64 bits.
+    pub(crate) session: u64,
+    /// Its rank, its low 64 bits.
+    pub(crate) rank: u64,
+}
+
+impl Identity {
+    /// The identity `id`.
+    pub(crate) const fn of(id: StableId) -> Self {
+        Self {
+            session: id.session_part(),
+            rank: id.rank(),
+        }
+    }
+
+    /// The stable identity it holds.
+    pub(crate) const fn id(self) -> StableId {
+        StableId::from_parts(self.session, self.rank)
+    }
+}
+
+/// Fixed (structure): data of example: the session part of the identities of the entities of the
+/// scene of example, drawn once for it: the example is the same object at each launch.
+const EXAMPLE_SESSION: u64 = 0x2a6e_51c3_9d07_b48f;
+
+/// The mark of an entity that moves at the steps of the world (a box of the swarm): its own
+/// archetype, so that what reads the scene that stays still passes over the swarm whole, chunk by
+/// chunk, never entity by entity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "editor.moving")]
+pub(crate) struct Moving {
+    pub(crate) moves: bool,
+}
+
+/// Fixed (structure): the mark every moving entity carries.
+const MOVING: Moving = Moving { moves: true };
+
 /// Whether the view draws an entity (the eye of its row in the tree).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
 #[reflect(name = "editor.visibility")]
@@ -258,6 +309,7 @@ pub(crate) struct EntityValues {
     pub(crate) extent: Extent,
     pub(crate) naming: Naming,
     pub(crate) visibility: Visibility,
+    pub(crate) identity: Identity,
 }
 
 /// Fixed (structure): data of example: half the side of a box made by a command, in metres.
@@ -335,8 +387,8 @@ impl EntityValues {
     }
 
     /// The values of a box made by a command: still, over the middle of the floor, numbered
-    /// `number` after the box of the scene.
-    pub(crate) fn newborn(number: u32) -> Self {
+    /// `number` after the box of the scene, the object `id` of the scene.
+    pub(crate) fn newborn(number: u32, id: StableId) -> Self {
         Self {
             position: Position {
                 at: Vec3::new(0.0, NEWBORN_HEIGHT, 0.0),
@@ -347,9 +399,34 @@ impl EntityValues {
             extent: Extent {
                 half: Vec3::splat(BOX_HALF),
             },
-            naming: Naming { name: 1, number },
+            naming: Naming {
+                name: BOX_NAME,
+                number,
+            },
             visibility: Visibility { shown: true },
+            identity: Identity::of(id),
         }
+    }
+
+    /// The entities of the scene of example, as the editor opens on it without a file: the floor,
+    /// a box on it, the light of the sun and the light of everywhere, a camera.
+    pub(crate) fn example() -> Vec<Self> {
+        (0..)
+            .zip(SCENE)
+            .map(|(rank, (kind, at, half, tint))| Self {
+                position: Position { at },
+                velocity: Velocity::default(),
+                tint,
+                kind: kind.component(),
+                extent: Extent { half },
+                naming: Naming {
+                    name: rank,
+                    number: 0,
+                },
+                visibility: Visibility { shown: true },
+                identity: Identity::of(StableId::from_parts(EXAMPLE_SESSION, u64::from(rank) + 1)),
+            })
+            .collect()
     }
 }
 
@@ -383,7 +460,9 @@ static SWARM: ComponentSet = component_set!(
     Kind,
     Extent,
     Naming,
-    Visibility
+    Visibility,
+    Identity,
+    Moving
 );
 
 /// The reading of an entity whole: for the view and the tree, and to keep or make it again.
@@ -395,6 +474,7 @@ type Reading = (
     &'static Extent,
     &'static Naming,
     &'static Visibility,
+    &'static Identity,
 );
 
 /// The world of the scene: its entities, the walks it runs at each step, and the count of its
@@ -417,6 +497,8 @@ pub(crate) struct Swarm {
     movement: QueryState<(&'static mut Position, &'static mut Velocity)>,
     /// The query that reads the entities whole, all of them or one by its handle.
     reading: QueryState<Reading>,
+    /// The query that reads the entities that do not move, whole: what a saving writes.
+    still_reading: QueryState<Reading, Without<Moving>>,
     /// The queries that write the position, the colour, the visibility or the name of one
     /// entity.
     placing: QueryState<&'static mut Position>,
@@ -443,15 +525,15 @@ pub(crate) struct Swarm {
 }
 
 impl Swarm {
-    /// A world of the scene and `swarm` boxes more, at places and speeds drawn from [`SEED`],
-    /// its steps numbered at `rate_hz` steps a second (the rate of the screen). Off the image:
-    /// it allocates, and takes a while for millions of boxes.
+    /// A world of the scene of example and `swarm` boxes more, at places and speeds drawn from
+    /// [`SEED`], its steps numbered at `rate_hz` steps a second (the rate of the screen). Off the
+    /// image: it allocates, and takes a while for millions of boxes.
     pub(crate) fn new(swarm: u64, rate_hz: Option<u32>) -> Result<Self, String> {
-        Self::carrying(&[], swarm, rate_hz).map(|(world, _)| world)
+        Self::carrying(&EntityValues::example(), swarm, rate_hz).map(|(world, _)| world)
     }
 
-    /// A world of the entities `kept` (the scene of the opening when there is none) and `swarm`
-    /// boxes more, and the handles of the entities kept, in their order.
+    /// A world of the entities `kept` (none: an empty scene) and `swarm` boxes more, and the
+    /// handles of the entities kept, in their order.
     pub(crate) fn carrying(
         kept: &[EntityValues],
         swarm: u64,
@@ -474,22 +556,6 @@ impl Swarm {
         registry.declare(&SWARM);
         let types = registry.freeze().map_err(failed)?;
         let mut world = World::new(&types, &EcsRules::with_rules(facts)).map_err(failed)?;
-        let opening: Vec<EntityValues> = (0..)
-            .zip(SCENE)
-            .map(|(rank, (kind, at, half, tint))| EntityValues {
-                position: Position { at },
-                velocity: Velocity::default(),
-                tint,
-                kind: kind.component(),
-                extent: Extent { half },
-                naming: Naming {
-                    name: rank,
-                    number: 0,
-                },
-                visibility: Visibility { shown: true },
-            })
-            .collect();
-        let kept = if kept.is_empty() { &opening } else { kept };
         let mut handles = Vec::with_capacity(kept.len());
         for values in kept {
             handles.push(create(&mut world, values).map_err(failed)?);
@@ -528,10 +594,12 @@ impl Swarm {
                     half: Vec3::splat(CUBE_HALF),
                 },
                 naming: Naming {
-                    name: 1,
+                    name: BOX_NAME,
                     number: t3dd_base::saturated_u32_of(rank + FIRST_NUMBER),
                 },
                 visibility: Visibility { shown: true },
+                // Never written in a file: an identity derived, which no drawn one meets.
+                identity: Identity::of(StableId::derived_from_bits(u128::from(rank))),
             };
             create(&mut world, &values).map_err(failed)?;
         }
@@ -540,6 +608,7 @@ impl Swarm {
             Self {
                 movement: QueryState::new(world.types()).map_err(failed)?,
                 reading: QueryState::new(world.types()).map_err(failed)?,
+                still_reading: QueryState::new(world.types()).map_err(failed)?,
                 placing: QueryState::new(world.types()).map_err(failed)?,
                 painting: QueryState::new(world.types()).map_err(failed)?,
                 showing: QueryState::new(world.types()).map_err(failed)?,
@@ -570,16 +639,9 @@ impl Swarm {
     /// The entities that do not move (all but the boxes of the swarm), with their handles: what a
     /// world made again carries over.
     pub(crate) fn still(&mut self) -> Result<Vec<(EntityHandle, EntityValues)>, String> {
-        let mut handles = Vec::new();
-        self.visit(|entity, seen| {
-            if !seen.moves {
-                handles.push(entity);
-            }
-        })?;
-        Ok(handles
-            .into_iter()
-            .filter_map(|entity| self.read(entity).map(|values| (entity, values)))
-            .collect())
+        let mut still = Vec::new();
+        self.each_still(|entity, values| still.push((entity, values)))?;
+        Ok(still)
     }
 
     /// The entities of the world.
@@ -769,7 +831,7 @@ impl Swarm {
                     if !more || first >= entities.len() {
                         return;
                     }
-                    let (positions, velocities, tints, kinds, extents, namings, visibilities) =
+                    let (positions, velocities, tints, kinds, extents, namings, visibilities, _) =
                         chunk.split();
                     for (index, entity) in entities.iter().enumerate().skip(first) {
                         more = visit(
@@ -813,10 +875,54 @@ impl Swarm {
         Ok(filled)
     }
 
+    /// The components of every entity that does not move (all but the boxes of the swarm), into
+    /// `out` (emptied first): the chunks of the swarm passed over whole (their mark,
+    /// [`Moving`]), the columns of the others read in place, no reading of an entity by its
+    /// handle. What a saving of the scene writes.
+    pub(crate) fn still_values(&mut self, out: &mut Vec<EntityValues>) -> Result<(), String> {
+        out.clear();
+        self.each_still(|_, values| out.push(values))
+    }
+
+    /// Gives `each` every entity that does not move, with its components: the chunks of the swarm
+    /// passed over whole (their mark, [`Moving`], alone tells what moves: a still entity never
+    /// gets a speed), the columns of the others read in place.
+    fn each_still(
+        &mut self,
+        mut each: impl FnMut(EntityHandle, EntityValues),
+    ) -> Result<(), String> {
+        let failed = |error: EcsError| format!("a reading of the world: {error:?}");
+        self.world
+            .query(&mut self.still_reading, WorldVersion(0))
+            .and_then(|mut query| {
+                query.for_each_chunk(|chunk| {
+                    let entities = chunk.entities();
+                    let (positions, velocities, tints, kinds, extents, namings, visibilities, ids) =
+                        chunk.split();
+                    for (at, velocity) in velocities.iter().enumerate() {
+                        each(
+                            entities[at],
+                            EntityValues {
+                                position: positions[at],
+                                velocity: *velocity,
+                                tint: tints[at],
+                                kind: kinds[at],
+                                extent: extents[at],
+                                naming: namings[at],
+                                visibility: visibilities[at],
+                                identity: ids[at],
+                            },
+                        );
+                    }
+                })
+            })
+            .map_err(failed)
+    }
+
     /// The components of `entity`, if it lives.
     pub(crate) fn read(&mut self, entity: EntityHandle) -> Option<EntityValues> {
         let query = self.world.query(&mut self.reading, WorldVersion(0)).ok()?;
-        let (position, velocity, tint, kind, extent, naming, visibility) =
+        let (position, velocity, tint, kind, extent, naming, visibility, identity) =
             query.get(entity).ok()?;
         Some(EntityValues {
             position: *position,
@@ -826,6 +932,7 @@ impl Swarm {
             extent: *extent,
             naming: *naming,
             visibility: *visibility,
+            identity: *identity,
         })
     }
 
@@ -942,7 +1049,8 @@ impl Swarm {
     }
 }
 
-/// Makes an entity of `values` in `world`, at once.
+/// Makes an entity of `values` in `world`, at once: one that moves carries the mark of those that
+/// move.
 fn create(world: &mut World, values: &EntityValues) -> Result<EntityHandle, EcsError> {
     let components: [(&ComponentDecl, &dyn Reflect); _] = [
         (Position::DECL, &values.position),
@@ -952,8 +1060,15 @@ fn create(world: &mut World, values: &EntityValues) -> Result<EntityHandle, EcsE
         (Extent::DECL, &values.extent),
         (Naming::DECL, &values.naming),
         (Visibility::DECL, &values.visibility),
+        (Identity::DECL, &values.identity),
+        // Last: the one a still entity goes without.
+        (Moving::DECL, &MOVING),
     ];
-    world.create_now(&mut ReflectedValues(&components))
+    let used = match components.split_last() {
+        Some((_, still)) if values.velocity.per_step == Vec3::ZERO => still,
+        _ => &components[..],
+    };
+    world.create_now(&mut ReflectedValues(used))
 }
 
 /// A point `at` reached by a step of `per_step`, kept within the box: on an axis where it went
@@ -969,6 +1084,12 @@ fn bounced(at: Vec3, per_step: Vec3) -> (Vec3, Vec3) {
             turn(at.z, kept.z, per_step.z),
         ),
     )
+}
+
+/// An identity of the tests, of rank `rank`.
+#[cfg(test)]
+pub(crate) fn test_id(rank: u64) -> StableId {
+    StableId::from_parts(1, rank)
 }
 
 #[cfg(test)]
@@ -1023,7 +1144,7 @@ mod tests {
     fn an_entity_is_made_read_listed_and_removed() -> Result<(), String> {
         let mut swarm = Swarm::new(0, Some(120))?;
         assert!(!swarm.moving(), "the scene alone does not move");
-        let values = EntityValues::newborn(3);
+        let values = EntityValues::newborn(3, test_id(3));
         let made = swarm.create(&values)?;
         let total = SCENE.len() as u64 + 1;
         assert_eq!(swarm.entities(), total);
@@ -1092,7 +1213,7 @@ mod tests {
         swarm.create(&taken[0])?;
         assert_eq!(swarm.swarm(), 1);
         assert!(swarm.moving());
-        swarm.create(&EntityValues::newborn(3))?;
+        swarm.create(&EntityValues::newborn(3, test_id(3)))?;
         assert_eq!(swarm.swarm(), 1);
         Ok(())
     }
@@ -1118,7 +1239,7 @@ mod tests {
         let taken = swarm.remove(first)?.ok_or("alive")?;
         assert_eq!(swarm.lights(), walked(&mut swarm)?.0);
         swarm.create(&taken)?;
-        swarm.create(&EntityValues::newborn(4))?;
+        swarm.create(&EntityValues::newborn(4, test_id(4)))?;
         assert_eq!(swarm.lights(), count);
         assert_eq!(swarm.lights(), walked(&mut swarm)?.0);
         Ok(())

@@ -444,7 +444,7 @@ pub fn is_tool_domain(domain: &str) -> bool {
 /// the declaration takes the name of its command, `<Function>Command::NAME`; one that does not
 /// takes it from here, and the declaring crate checks beside its declaration, by
 /// `t3dd_base::named_below!`, that each is the name it declares: a renaming on one side alone
-/// does not compile (`docs/design/commandes.md`, amendment 105).
+/// does not compile (`docs/design/commandes.md`, amendment 107).
 pub mod cited_below {
     /// `setting.get`, declared by `t3dd_settings`: the hint of a batch too long.
     pub const SETTING_GET: &str = "setting.get";
