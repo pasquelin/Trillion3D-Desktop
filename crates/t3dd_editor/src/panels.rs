@@ -4692,16 +4692,20 @@ fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
         };
         entries.clear();
         for entry in listed.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
+            let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
             let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            entries.push((name.to_owned(), is_folder));
+            entries.push((name, is_folder));
         }
-        entries.sort();
+        // Only the first `left` names are sorted: the names of a folder are unique, so its order
+        // is theirs.
         let left = walk.most_walked.saturating_sub(visited);
-        entries.truncate(left);
+        if entries.len() > left {
+            entries.select_nth_unstable(left);
+            entries.truncate(left);
+        }
+        entries.sort_unstable();
         visited += entries.len();
         entries.retain(|(name, is_folder)| {
             !name.starts_with('.')

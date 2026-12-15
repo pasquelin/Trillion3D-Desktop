@@ -1250,21 +1250,21 @@ impl Host {
     /// Calls the command `name` with `args`, lent: applied at the next boundary. A call refused at
     /// once gives its envelope at once, to give back once read ([`Self::give_back`]).
     pub(crate) fn lend(&mut self, name: &str, args: &dyn Reflect) -> Option<Box<Envelope>> {
-        self.request(CallRequest::lent(name, args))
+        self.request(CallRequest::lent(name, args)).err()
     }
 
     /// Calls the command `name` with arguments written in JSON, as a terminal or MCP sends them:
     /// the registry reads them against their bounds.
     #[cfg(test)]
     pub(crate) fn call_json(&mut self, name: &str, args: &str) -> Option<Box<Envelope>> {
-        self.request(CallRequest::json(name, args))
+        self.request(CallRequest::json(name, args)).err()
     }
 
     /// Plans the command `name` with arguments written in JSON, as a terminal asks a dry run: the
     /// plan answered at the next boundary, nothing applied.
     #[cfg(test)]
     pub(crate) fn dry_json(&mut self, name: &str, args: &str) -> Option<Box<Envelope>> {
-        self.request(CallRequest::json(name, args).dry_run())
+        self.request(CallRequest::json(name, args).dry_run()).err()
     }
 
     /// Whether the registry resolves the reference `name` to a command it holds, as the interface
@@ -1283,21 +1283,18 @@ impl Host {
         name: &str,
         args: &dyn Reflect,
     ) -> Result<t3dd_command::InvocationId, Box<Envelope>> {
-        match self
-            .registry
-            .call(&mut self.source, CallRequest::lent(name, args))
-        {
-            CallTicket::Ready(envelope) => Err(envelope),
-            CallTicket::Queued(invocation) => Ok(invocation),
-        }
+        self.request(CallRequest::lent(name, args))
     }
 
-    /// Sends `request`: its envelope if it is refused at once, none for a call that waits for the
-    /// boundary.
-    fn request(&mut self, request: CallRequest<'_>) -> Option<Box<Envelope>> {
+    /// Sends `request`: the invocation of a call that waits for the boundary, or its envelope if
+    /// it is refused at once.
+    fn request(
+        &mut self,
+        request: CallRequest<'_>,
+    ) -> Result<t3dd_command::InvocationId, Box<Envelope>> {
         match self.registry.call(&mut self.source, request) {
-            CallTicket::Ready(envelope) => Some(envelope),
-            CallTicket::Queued(_) => None,
+            CallTicket::Ready(envelope) => Err(envelope),
+            CallTicket::Queued(invocation) => Ok(invocation),
         }
     }
 

@@ -260,17 +260,6 @@ impl History {
         };
     }
 
-    /// The edit taken off its pile by undo (`undo`) or redo, which could not be played back, put
-    /// back where it was, its stamp kept: nothing is lost, and the history stands as before.
-    pub(crate) fn put_back(&mut self, edit: Edit, undo: bool) {
-        let stamp = self.take_in_hand();
-        if undo {
-            self.done.push_back((stamp, edit));
-        } else {
-            self.undone.push_back((stamp, edit));
-        }
-    }
-
     /// The edit to undo, if any, taken off its pile; once played back, [`History::undone`].
     pub(crate) fn undo(&mut self) -> Option<Edit> {
         let (stamp, edit) = self.done.pop_back()?;
@@ -305,10 +294,16 @@ impl History {
     /// gone): it is forgotten. The states after it can no longer be reached as they were.
     pub(crate) fn forget_in_hand(&mut self) {
         if self.in_hand.take().is_some() {
-            self.trimmed = true;
-            self.forget_empty();
-            self.saved = Saved::Lost;
+            self.lose_states_after();
         }
+    }
+
+    /// An edit done was forgotten: the states after it can no longer be reached as they were,
+    /// and the scene is no longer said saved.
+    fn lose_states_after(&mut self) {
+        self.trimmed = true;
+        self.forget_empty();
+        self.saved = Saved::Lost;
     }
 
     /// The stamp of the edit taken off its pile; a new one if none was taken.
@@ -365,9 +360,7 @@ impl History {
             });
         }
         if self.done.len() < done {
-            self.trimmed = true;
-            self.forget_empty();
-            self.saved = Saved::Lost;
+            self.lose_states_after();
         } else if let Saved::At(Point::Edit(stamp)) = self.saved
             && !self.keeps(stamp)
         {
@@ -547,31 +540,6 @@ mod tests {
         history.reset();
         history.mark_saved(written);
         assert!(history.unsaved(), "another document since");
-    }
-
-    /// An edit that could not be played back goes back on its pile: nothing is lost, and the
-    /// mark of the scene stands as before.
-    #[test]
-    fn an_edit_not_played_back_goes_back_on_its_pile() {
-        let mut history = History::new(DEPTH);
-        history.record(edit(1));
-        history.record(edit(2));
-        let point = history.point();
-        history.mark_saved(point);
-        let Some(taken) = history.undo() else {
-            panic!("an edit to undo");
-        };
-        history.put_back(taken, true);
-        assert_eq!(history.depths(), (2, 0));
-        assert!(!history.unsaved(), "the same point as before");
-        assert_eq!(history.undo(), Some(edit(2)), "the same edit on top");
-        history.undone(edit(2));
-        let Some(taken) = history.redo() else {
-            panic!("an edit to redo");
-        };
-        history.put_back(taken, false);
-        assert_eq!(history.depths(), (1, 1));
-        assert_eq!(history.redo(), Some(edit(2)));
     }
 
     /// An edit that can never be played back (its entity gone) is forgotten, not put back: the

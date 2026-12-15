@@ -560,6 +560,19 @@ impl Content {
         }
     }
 
+    /// The answer of the question of a new document says the scene open named `scene`, in
+    /// `language`: whether it holds that question.
+    fn scene_named(&mut self, language: Language, scene: &str) -> bool {
+        let Self::NewDocument {
+            scene: question, ..
+        } = self
+        else {
+            return false;
+        };
+        question.words = linked_words(language, scene);
+        true
+    }
+
     /// Its words in `language`: its captions, the answers of its question, its version, and the
     /// modules its search finds in the words of that language, their list back at its top. Off
     /// the images.
@@ -577,9 +590,9 @@ impl Content {
                 find_modules(shown, search.text(), language);
                 *offset = 0;
             }
-            Self::NewDocument {
-                scene: question, ..
-            } => question.words = linked_words(language, scene),
+            Self::NewDocument { .. } => {
+                self.scene_named(language, scene);
+            }
             Self::About { version, .. } => *version = version_line(language),
             Self::Licences { .. } => {}
         }
@@ -1076,11 +1089,7 @@ impl EditorWindow {
     /// The scene open is now named `scene`: the answer of the question of a new document that
     /// links to it says so. Off the images.
     pub(crate) fn scene_named(&mut self, scene: &str) {
-        if let Content::NewDocument {
-            scene: question, ..
-        } = &mut self.content
-        {
-            question.words = linked_words(self.language, scene);
+        if self.content.scene_named(self.language, scene) {
             self.pane.stale = true;
         }
     }

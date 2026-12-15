@@ -3543,11 +3543,10 @@ impl Running {
                     Source::Window,
                 );
             }
-            Err(why) if launch => self.log_project_refused(&why),
             Err(why) => {
                 self.log_project_refused(&why);
                 let recent = &self.session.editor.kept().recent_projects;
-                if gone && recent.contains(&folder) {
+                if !launch && gone && recent.contains(&folder) {
                     self.send(
                         command::commands::RecentProjectRemoveCommand::REF.name,
                         &command::FolderArgs { folder },
@@ -3828,9 +3827,7 @@ impl Running {
     /// once that saving is written, by the invocation of the call: tied to its saving when the
     /// call answers ([`Self::follow_save_call`]).
     fn send_save(&mut self, name: &str, args: &dyn t3dd_reflect::Reflect, after: Option<Leaving>) {
-        let sent = self.host.lend_queued(name, args);
-        let refused = sent.as_ref().err().is_some();
-        let envelope = match sent {
+        let refused = match self.host.lend_queued(name, args) {
             Ok(invocation) => {
                 if let Some(leaving) = after {
                     self.save_call = Some((invocation, leaving));
@@ -3839,13 +3836,12 @@ impl Running {
             }
             Err(envelope) => Some(envelope),
         };
-        note_sent(
+        if !note_sent(
             (&mut self.host, &mut self.log),
             (name, Source::Menu, false),
-            envelope,
+            refused,
             self.language,
-        );
-        if refused {
+        ) {
             self.woken = true;
         }
     }
@@ -3854,14 +3850,10 @@ impl Running {
     /// made to close the scene once written, what closes is tied to the number of that saving;
     /// the call refused, nothing closes.
     fn follow_save_call(&mut self, envelope: &t3dd_command::Envelope) {
-        if !self
+        let Some((_, leaving)) = self
             .save_call
-            .as_ref()
-            .is_some_and(|(invocation, _)| *invocation == envelope.invocation)
-        {
-            return;
-        }
-        let Some((_, leaving)) = self.save_call.take() else {
+            .take_if(|(invocation, _)| *invocation == envelope.invocation)
+        else {
             return;
         };
         let saving = envelope
@@ -3877,15 +3869,16 @@ impl Running {
 
     /// Gives the thread of the files of the scenes what the commands asked: the savings first,
     /// in their order, then the opening (none: the scene of example again). While a scene opens,
-    /// its edits are refused, as while a world is made. What closes the scene once saved waits
-    /// for the last saving its call asked; that call refused (no saving asked), nothing closes.
+    /// its edits are refused, as while a world is made. What closes the scene once saved is tied
+    /// to its saving by the answer of its call ([`Self::follow_save_call`]).
     fn follow_scene(&mut self) {
         let scene = &self.session.editor.scene;
         if scene.open_asked.is_none() && scene.save_asked.is_empty() {
             return;
         }
-        let durable = self.session.settings.followed().scene_file.now().durable;
-        let most_bytes = self.session.settings.followed().scene_file.now().most_bytes;
+        let files = self.session.settings.followed().scene_file.now();
+        let (durable, most_bytes) = (files.durable, files.most_bytes);
+        let opened_from = scene.file.clone().map(|file| (file, most_bytes));
         let saves = std::mem::take(&mut self.session.editor.scene.save_asked);
         for ask in saves {
             let id = ask.id;
@@ -3897,13 +3890,7 @@ impl Running {
                 point: ask.point,
                 durable,
                 key: self.session.ids.next(),
-                opened_from: self
-                    .session
-                    .editor
-                    .scene
-                    .file
-                    .clone()
-                    .map(|file| (file, most_bytes)),
+                opened_from: opened_from.clone(),
             };
             if self.give_scene_job(job, Label::Save) {
                 self.session.editor.scene.saving += 1;

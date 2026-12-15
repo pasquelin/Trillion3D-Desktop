@@ -1667,13 +1667,8 @@ pub mod commands {
         let played = match play_back(session, edit, undo) {
             Ok(played) => played,
             Err(refused) => {
-                // Not played: an edit of an entity gone never will be, and is forgotten; any other
-                // goes back on its pile, the history as it stood, to be played later.
-                if refused.code() == codes::GONE {
-                    session.editor.history.forget_in_hand();
-                } else {
-                    session.editor.history.put_back(edit, undo);
-                }
+                // Not played: its entity is gone, so it never will be, and is forgotten.
+                session.editor.history.forget_in_hand();
                 return Err(refused);
             }
         };

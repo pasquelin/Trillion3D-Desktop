@@ -481,10 +481,19 @@ impl SceneKeeper {
         Ok(document)
     }
 
-    /// Whether a document is the keeper's: none before a first opening, or after the thread of
-    /// the files was started again.
-    pub(crate) fn holds_document(&self) -> bool {
-        self.document.is_some()
+    /// A keeper with no document (none before a first opening, or after the thread of the files
+    /// was started again) reads first the file the scene was opened from (`opened_from`), when
+    /// it has one: a saving never writes a scene from what the editor shows alone, its blocks
+    /// unknown lost. Refused when that file cannot be read.
+    fn recover(&mut self, opened_from: Option<&(PathBuf, u64)>) -> Result<(), String> {
+        if self.document.is_some() {
+            return Ok(());
+        }
+        if let Some((file, most_bytes)) = opened_from {
+            let read = self.read_file(file, *most_bytes)?;
+            self.adopt(read, file);
+        }
+        Ok(())
     }
 }
 
@@ -721,7 +730,8 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
                 .into_iter()
                 .map(|values| SceneObject::named(values, &given))
                 .collect();
-            let written = recover(keeper, opened_from.as_ref())
+            let written = keeper
+                .recover(opened_from.as_ref())
                 .and_then(|()| keeper.apply(&objects, key))
                 .and_then(|()| keeper.write(&path, durable, key));
             Answer::Saved {
@@ -732,20 +742,6 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
             }
         }
     }
-}
-
-/// A keeper with no document reads first the file the scene was opened from (`opened_from`),
-/// when it has one: a saving never writes a scene from what the editor shows alone, its blocks
-/// unknown lost. Refused when that file cannot be read.
-fn recover(keeper: &mut SceneKeeper, opened_from: Option<&(PathBuf, u64)>) -> Result<(), String> {
-    if keeper.holds_document() {
-        return Ok(());
-    }
-    if let Some((file, most_bytes)) = opened_from {
-        let read = keeper.read_file(file, *most_bytes)?;
-        keeper.adopt(read, file);
-    }
-    Ok(())
 }
 
 /// The answer to `job` when the thread could not make its keeper: `why`.
