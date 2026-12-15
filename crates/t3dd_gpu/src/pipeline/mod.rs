@@ -32,13 +32,12 @@ pub(crate) mod state;
 use core::mem;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard, TryLockError, Weak,
 };
 
 use t3dd_base::{MonotonicClock, NanoDuration};
-use t3dd_collections::{BoundedQueue, ContentHash, NameId};
+use t3dd_collections::{BoundedQueue, ContentHash, FastMap, NameId};
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_journal::journal;
 use t3dd_module::{
@@ -99,35 +98,50 @@ impl OwnedStage {
 /// An artifact, by the hash of the table of its package and its index in it.
 type ArtifactKey = (ContentHash, u32);
 
+/// The key of `artifact`.
+fn artifact_key(artifact: &SealedArtifact<'_>) -> ArtifactKey {
+    (artifact.package.table_hash(), artifact.index)
+}
+
 /// The bytes of the artifacts of the creations not yet made, one copy per artifact (constat M1 of
 /// the conformity): known by their `ArtifactKey`, held weakly; the entry of an artifact is
 /// removed as the last creation that holds its bytes ends, so that a weak reference never keeps
 /// the copy of bytes no creation needs (a `Weak` keeps the allocation of its `Arc`).
 #[derive(Default)]
 struct ArtifactBytes {
-    by_artifact: Mutex<HashMap<ArtifactKey, Weak<[u8]>>>,
+    by_artifact: Mutex<FastMap<ArtifactKey, Weak<[u8]>>>,
 }
 
 impl ArtifactBytes {
     /// The bytes of `artifact`, shared with every creation of it still waiting; copied once when
     /// none holds them. Bytes given under the same artifact but not equal are copied apart: the
     /// realization compares each copy with the table. A request never waits for the lock (it may
-    /// come during an image): held by another thread, the bytes are copied apart, unshared.
+    /// come during an image): held by another thread, the bytes are copied apart, unshared. The
+    /// lock is held for a look-up or an insertion only: the comparison and the copy run outside it.
     fn shared(&self, artifact: &SealedArtifact<'_>) -> Arc<[u8]> {
-        let key = (artifact.package.table_hash(), artifact.index);
-        let mut held = match self.by_artifact.try_lock() {
-            Ok(held) => held,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return Arc::from(artifact.bytes),
-        };
-        if let Some(bytes) = held.get(&key).and_then(Weak::upgrade)
+        let key = artifact_key(artifact);
+        let found = self
+            .try_held()
+            .and_then(|held| held.get(&key).and_then(Weak::upgrade));
+        if let Some(bytes) = found
             && *bytes == *artifact.bytes
         {
             return bytes;
         }
         let bytes: Arc<[u8]> = Arc::from(artifact.bytes);
-        held.insert(key, Arc::downgrade(&bytes));
+        if let Some(mut held) = self.try_held() {
+            held.insert(key, Arc::downgrade(&bytes));
+        }
         bytes
+    }
+
+    /// The map, unless another thread holds it.
+    fn try_held(&self) -> Option<MutexGuard<'_, FastMap<ArtifactKey, Weak<[u8]>>>> {
+        match self.by_artifact.try_lock() {
+            Ok(held) => Some(held),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
     }
 
     /// Lets `creation` go, and forgets the artifacts of its stages no creation holds any more.
@@ -143,6 +157,14 @@ impl ArtifactBytes {
                 held.remove(key);
             }
         }
+    }
+
+    /// Forgets every artifact no creation holds any more, in one pass under the lock.
+    fn forget_unheld(&self) {
+        self.by_artifact
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, bytes| bytes.strong_count() > 0);
     }
 
     /// The artifacts it keeps bytes of now.
@@ -202,23 +224,9 @@ impl OwnedKind {
 
     /// The artifacts of its stages.
     fn artifact_keys(&self) -> [Option<ArtifactKey>; STAGE_SLOTS] {
-        let key = |stage: &OwnedStage| (stage.package.table_hash(), stage.index);
-        match self {
-            Self::Render { vertex, fragment } => {
-                [Some(key(vertex)), fragment.as_ref().map(key), None]
-            }
-            Self::Mesh {
-                task,
-                mesh,
-                fragment,
-            } => [
-                task.as_ref().map(key),
-                Some(key(mesh)),
-                fragment.as_ref().map(key),
-            ],
-            Self::Compute { kernel, .. } => [Some(key(kernel)), None, None],
-            Self::Tile { tile } => [Some(key(tile)), None, None],
-        }
+        self.lent()
+            .stage_slots()
+            .map(|stage| stage.map(|stage| artifact_key(&stage.artifact)))
     }
 
     fn lent(&self) -> PipelineKind<'_> {
@@ -434,7 +442,7 @@ impl Pipelines {
         let loaded = if options.cache_folder.is_some() {
             options.cache.keep()?;
             options.cache.set_max_bytes()?;
-            options.cache.write_limit(0)?;
+            options.cache.first_bytes()?;
             options.cache.orphan_age()?;
             backend.load_pipeline_cache(&identity, &options.cache)
         } else {
@@ -903,8 +911,8 @@ impl PipelineShared {
         let refused = why.refusal();
         while let Some(creation) = self.queue.pop() {
             self.refuse(creation.id, refused);
-            self.artifact_bytes.let_go(creation);
         }
+        self.artifact_bytes.forget_unheld();
     }
 
     /// Writes the cache of the driver now, alone on it: the creations running end first, and no

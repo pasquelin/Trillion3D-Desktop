@@ -735,6 +735,14 @@ fn an_unarmed_device_says_why() {
     ));
 }
 
+/// The bytes of the kernel of a compute `creation`.
+fn kernel_bytes(creation: Option<Box<Creation>>) -> Option<Arc<[u8]>> {
+    match creation.map(|creation| creation.kind) {
+        Some(OwnedKind::Compute { kernel, .. }) => Some(kernel.bytes),
+        _ => None,
+    }
+}
+
 /// Constat M1 of the conformity: two creations of one artifact share one copy of its bytes.
 #[test]
 fn creations_of_one_artifact_share_its_bytes() {
@@ -743,11 +751,10 @@ fn creations_of_one_artifact_share_its_bytes() {
     device.create_pipeline(&kernel_desc(&sealed));
     device.create_pipeline(&kernel_desc(&sealed));
     let shared = &device.pipelines.shared;
-    let bytes = |creation: Option<Box<Creation>>| match creation.map(|creation| creation.kind) {
-        Some(OwnedKind::Compute { kernel, .. }) => Some(kernel.bytes),
-        _ => None,
-    };
-    let (first, second) = (bytes(shared.queue.pop()), bytes(shared.queue.pop()));
+    let (first, second) = (
+        kernel_bytes(shared.queue.pop()),
+        kernel_bytes(shared.queue.pop()),
+    );
     assert!(matches!((&first, &second), (Some(a), Some(b)) if Arc::ptr_eq(a, b)));
     // Bytes given under the artifact but not equal are a copy apart, which the realization
     // compares with the table.
@@ -756,7 +763,7 @@ fn creations_of_one_artifact_share_its_bytes() {
         kernel.artifact.bytes = VERTEX;
     }
     device.create_pipeline(&forged);
-    let third = bytes(shared.queue.pop());
+    let third = kernel_bytes(shared.queue.pop());
     assert!(matches!((&first, &third), (Some(a), Some(c)) if !Arc::ptr_eq(a, c)));
     drop((first, second, third));
     // Once no creation holds them, the bytes and their entry go.
@@ -812,11 +819,10 @@ fn a_held_lock_of_the_bytes_copies_apart_at_once() {
             "nothing written under a lock it never took"
         );
     });
-    let bytes = |creation: Option<Box<Creation>>| match creation.map(|creation| creation.kind) {
-        Some(OwnedKind::Compute { kernel, .. }) => Some(kernel.bytes),
-        _ => None,
-    };
-    let (first, second) = (bytes(shared.queue.pop()), bytes(shared.queue.pop()));
+    let (first, second) = (
+        kernel_bytes(shared.queue.pop()),
+        kernel_bytes(shared.queue.pop()),
+    );
     assert!(matches!((&first, &second), (Some(a), Some(b)) if !Arc::ptr_eq(a, b) && a == b));
 }
 

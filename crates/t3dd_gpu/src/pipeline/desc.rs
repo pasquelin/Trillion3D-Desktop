@@ -598,8 +598,8 @@ impl GpuCapabilities {
     /// next opening). Both empty: the artifact may reach the driver. What a realization compares
     /// before any native call (§3.14, P119), off the image, at the creation.
     pub fn missing_needs(&self, needs: PathSet) -> (PathSet, PathSet) {
-        let missing = needs.without(self.needs_paths.turned_on);
-        let carried = self.needs_paths.carried;
+        let missing = needs.without(self.turned_on_paths());
+        let carried = self.carried_paths();
         (missing.without(carried), missing.and(carried))
     }
 }

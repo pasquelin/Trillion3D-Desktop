@@ -158,17 +158,14 @@ pub(crate) fn read_cache(
     content
         .try_reserve_exact(usize::try_from(said).unwrap_or(usize::MAX))
         .map_err(|_| unreadable())?;
-    // One byte past the said size read at most: a longer file is refused without reading it whole.
+    // The said size read at most: a file shortened since its size was read is truncated, one
+    // lengthened is refused by its hash.
     (&mut opened)
-        .take(said.saturating_add(1))
+        .take(said)
         .read_to_end(&mut content)
         .map_err(|_| unreadable())?;
-    let held = u64::try_from(content.len()).unwrap_or(u64::MAX);
-    if held < said {
+    if u64::try_from(content.len()).unwrap_or(u64::MAX) < said {
         return Err(CacheLoad::Refused(CacheRefusal::Truncated));
-    }
-    if held > said {
-        return Err(CacheLoad::Refused(CacheRefusal::Oversized));
     }
     if head[SIZE_END..] != ContentHash::of(&content).0 {
         return Err(CacheLoad::Refused(CacheRefusal::Corrupt));

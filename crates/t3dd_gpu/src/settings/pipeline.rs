@@ -43,10 +43,10 @@ pub(crate) const ORPHAN_AGE_S_HIGHEST: u32 = 604_800;
 /// Setting default (gpu.pipeline_cache.max_bytes): `reasoning:` a cache grows only by what a
 /// loading adds: a cache written is at most twice the size of the last one written, within the
 /// bounds.
-pub const CACHE_BYTES_GROWTH: u64 = 2;
+pub(crate) const CACHE_BYTES_GROWTH: u64 = 2;
 /// Setting default (gpu.pipeline_cache.first_bytes): `reasoning:` 64 MiB, the pipelines of a full
 /// game on one card and driver hold some tens of MiB of binaries in the caches of the drivers.
-pub const FIRST_BYTES_DEFAULT: u64 = 64 << 20;
+pub(crate) const FIRST_BYTES_DEFAULT: u64 = 64 << 20;
 
 /// The settings `gpu.pipeline.*`: how the creations of the pipelines run.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -200,12 +200,21 @@ impl GpuPipelineCacheSettings {
     ///
     /// `gpu.setting_out_of_range` for a value set outside its range.
     pub fn write_limit(&self, last: u64) -> Result<u64, GpuError> {
-        let first = within(Self::FIRST_BYTES, Self::FIRST_BYTES_RANGE, self.first_bytes)?;
+        let first = self.first_bytes()?;
         Ok(self.set_max_bytes()?.unwrap_or_else(|| {
             last.saturating_mul(CACHE_BYTES_GROWTH)
                 .max(first)
                 .clamp(CACHE_BYTES_LOWEST, CACHE_BYTES_HIGHEST)
         }))
+    }
+
+    /// The size of the first cache written, checked.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub fn first_bytes(&self) -> Result<u64, GpuError> {
+        within(Self::FIRST_BYTES, Self::FIRST_BYTES_RANGE, self.first_bytes)
     }
 
     /// The age past which a temporary file of a writing is an orphan, checked.
