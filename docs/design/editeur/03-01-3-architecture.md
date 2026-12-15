@@ -260,7 +260,7 @@ chaque bande avec ses propres tampons, rendus par canal, sans verrou. La scène 
 moteur (`swarm.rs` : cinq entités au départ, une nuée de boîtes en option), pas encore le document de
 scène. Les maths sont celles de `t3dd_math`.
 
-**La grille du sol, sans bruit** (amendement 26, **BROUILLON** jusqu'à sa validation ;
+**La grille du sol, sans bruit** (amendement 26, validé le 2026-12-15 ;
 `docs/references/editeur-grille-sans-bruit.md`) : chaque ligne est filtrée par un noyau doux (une boîte
 d'un pixel élargie par une boîte de `editor.chart.floor_line_softness` pixels, le triangle de deux pixels
 par défaut) calculé en forme fermée, au lieu de la boîte d'un pixel ; l'opacité `editor.chart.floor_faintest`
