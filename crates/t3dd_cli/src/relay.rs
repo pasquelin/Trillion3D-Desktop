@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use t3dd_base::MessageTemplate;
-use t3dd_command::grammar::{domain_of, is_tool_domain};
+use t3dd_command::grammar::{TOOL_NAME, domain_of, is_tool_domain};
 use t3dd_command::{
     CALL_BY_NAME, CatalogCommand, CommandError, Effect, Envelope, InvocationId, RUN_BATCH,
     Registry, Script, ScriptLine, codes, take_catalog_commands,
@@ -153,7 +153,7 @@ static TO_CONFIRM: MessageTemplate = MessageTemplate::checked(
     &["command", "effect"],
     Some(t3dd_base::joined_text!(
         "a person calls it from a terminal attached to the host (`",
-        t3dd_command::grammar::TOOL_NAME,
+        TOOL_NAME,
         " --attach <pid> call <command>`), which asks the confirmation there",
     )),
     Some("host.list"),
@@ -227,7 +227,7 @@ static LOST: MessageTemplate = MessageTemplate::checked(
     &["command", "why"],
     Some(t3dd_base::joined_text!(
         "`",
-        t3dd_command::grammar::TOOL_NAME,
+        TOOL_NAME,
         " hosts` says which hosts answer"
     )),
     Some("host.list"),

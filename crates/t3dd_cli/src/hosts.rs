@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use t3dd_base::MessageTemplate;
+use t3dd_command::grammar::TOOL_NAME;
 use t3dd_command::{CommandError, codes};
 use t3dd_link::{HostAnnouncement, answers};
 use t3dd_utcp::refusal_of;
@@ -85,9 +86,9 @@ static NO_HOST: MessageTemplate = MessageTemplate::checked(
     &["dir"],
     Some(t3dd_base::joined_text!(
         "launch one with `",
-        t3dd_command::grammar::TOOL_NAME,
+        TOOL_NAME,
         " launch <program>`, or see the hosts announced with `",
-        t3dd_command::grammar::TOOL_NAME,
+        TOOL_NAME,
         " hosts`"
     )),
     Some("host.list"),
@@ -99,7 +100,7 @@ static SEVERAL_HOSTS: MessageTemplate = MessageTemplate::checked(
     &["count"],
     Some(t3dd_base::joined_text!(
         "give `--attach <pid>` or `--attach <announcement file>`; `",
-        t3dd_command::grammar::TOOL_NAME,
+        TOOL_NAME,
         " hosts` lists them"
     )),
     Some("host.list"),
@@ -111,7 +112,7 @@ static NOT_REACHED: MessageTemplate = MessageTemplate::checked(
     &["host"],
     Some(t3dd_base::joined_text!(
         "`",
-        t3dd_command::grammar::TOOL_NAME,
+        TOOL_NAME,
         " hosts` lists the hosts announced and says which answer"
     )),
     Some("host.list"),
