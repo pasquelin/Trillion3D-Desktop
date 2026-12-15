@@ -219,9 +219,9 @@ registry yet (both come in a later step of the editor).
 | `editor.swarm.add`, `.remove`, `editor.world.pause`, `.resume` | `+`, `-`, P |
 | `editor.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
 | `editor.app.close` | Quit of the menu of the system; Cmd+Q; the red button of the window. Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` is given: the window asks first (see « The file of a scene ») |
-| `editor.scene.open` | a double click on a scene in the file browser; `--scene` at the launch: the file of a scene, in the folder of the project unless its path is absolute. Refused while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them, for a file that is no scene (`editor.not_a_scene`), and when no file is named (`editor.no_name`) |
+| `editor.scene.open` | a double click on a scene in the file browser; `--scene` at the launch: the file of a scene, in the folder of the project unless its path is absolute. Refused while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them, for a file that is no scene (`editor.not_a_scene`), when no file is named (`editor.no_name`), and for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved) |
 | `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one |
-| `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box names the file |
+| `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips

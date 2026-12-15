@@ -422,6 +422,12 @@ impl SceneDocument {
         self.write_file_words();
     }
 
+    /// The folder of the project the files of the scene must lie in; none without a project, where
+    /// any path is admitted.
+    pub(crate) fn in_a_project(&self) -> Option<std::path::PathBuf> {
+        (!self.project.as_os_str().is_empty()).then(|| self.project.clone())
+    }
+
     /// The project now lies in `folder`: the paths of the commands are read in it.
     pub(crate) fn in_project(&mut self, folder: std::path::PathBuf) {
         self.project = folder;

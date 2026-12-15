@@ -834,6 +834,11 @@ pub(crate) mod codes {
         /// The scene has changes not saved, and the call did not ask to forget them (`discard`).
         pub UNSAVED = "editor.unsaved"
     );
+    t3dd_base::error_code!(
+        /// A file of a scene out of the folder of the project open (`..` resolved; the thread of
+        /// the files follows the links too).
+        pub OUTSIDE_PROJECT = "editor.outside_project"
+    );
 
     /// The codes a write of a line of example answers with: no such line (or a setting of the
     /// engine, written by its host), a value that does not fit.
@@ -867,6 +872,7 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::NOT_A_SCENE, Label::RefusedNotAScene),
     (&codes::NO_FILE, Label::RefusedNoFile),
     (&codes::UNSAVED, Label::RefusedUnsaved),
+    (&codes::OUTSIDE_PROJECT, Label::RefusedOutsideProject),
 ];
 
 /// The commands of the editor.
@@ -1467,7 +1473,7 @@ pub mod commands {
     /// Refused while the scene shown has changes not saved (`editor.unsaved`), unless `discard`
     /// asks to forget them; and for a file that does not end as a scene (`editor.not_a_scene`).
     #[command(name = "editor.scene.open", effect = control,
-              errors(codes::NO_NAME, codes::NOT_A_SCENE, codes::UNSAVED, codes::MAKING),
+              errors(codes::NO_NAME, codes::NOT_A_SCENE, codes::UNSAVED, codes::MAKING, codes::OUTSIDE_PROJECT),
               example(args = r#"{"path": "Scenes/Main.scene.toml"}"#))]
     pub(crate) fn scene_open(
         args: &SceneOpenArgs,
@@ -1501,8 +1507,49 @@ pub mod commands {
     ) -> Result<std::path::PathBuf, CommandError> {
         not_making(editor)?;
         let path = a_scene(scene_path(&editor.scene, &args.path)?)?;
+        let path = in_project(&editor.scene, path)?;
         kept_or_forgotten(editor, args.discard)?;
         Ok(path)
+    }
+
+    /// `path`, its `.` and `..` resolved by its words (no file read: a command runs on the thread
+    /// of the images), refused (`editor.outside_project`) when it lies out of the folder of the
+    /// project open; any path without a project. The thread of the files checks it again, its
+    /// links followed.
+    fn in_project(
+        scene: &crate::session::SceneDocument,
+        path: std::path::PathBuf,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        let Some(project) = scene.in_a_project() else {
+            return Ok(path);
+        };
+        let file = resolved(&path);
+        if file.starts_with(resolved(&project)) {
+            return Ok(file);
+        }
+        Err(refuse(
+            &codes::OUTSIDE_PROJECT,
+            t3dd_base::message!(
+                "{path} lies out of the project {project}: a scene is opened and saved in its project",
+                path = file.display().to_string(),
+                project = project.display().to_string()
+            ),
+        ))
+    }
+
+    /// `path` with its `.` left out and its `..` taken back, by its words alone.
+    fn resolved(path: &std::path::Path) -> std::path::PathBuf {
+        let mut out = std::path::PathBuf::new();
+        for part in path.components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other),
+            }
+        }
+        out
     }
 
     /// Asks the window to write the scene as it stands into `path`: the components of its
@@ -1585,7 +1632,7 @@ pub mod commands {
     /// (`.scene.toml`) is added when it lacks. A file already there is replaced, whole or not at
     /// all.
     #[command(name = "editor.scene.save_as", effect = control,
-              errors(codes::NO_NAME, codes::MAKING),
+              errors(codes::NO_NAME, codes::MAKING, codes::OUTSIDE_PROJECT),
               example(args = r#"{"path": "Scenes/Hall.scene.toml"}"#))]
     pub(crate) fn scene_save_as(
         args: &ScenePathArgs,
@@ -1614,7 +1661,8 @@ pub mod commands {
         args: &ScenePathArgs,
     ) -> Result<std::path::PathBuf, CommandError> {
         not_making(editor)?;
-        with_scene_end(&editor.scene, &args.path)
+        let path = with_scene_end(&editor.scene, &args.path)?;
+        in_project(&editor.scene, path)
     }
 
     /// The scene: its file, its name, whether it has changes not saved.

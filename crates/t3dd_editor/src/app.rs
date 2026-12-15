@@ -3813,11 +3813,16 @@ impl Running {
             return;
         };
         let scene = &self.session.editor.scene;
-        let folder = scene
-            .save_file()
-            .and_then(std::path::Path::parent)
-            .unwrap_or(&scene.project)
-            .to_path_buf();
+        // In a project, the box opens on its folder: a scene is saved in it.
+        let folder = if scene.project.as_os_str().is_empty() {
+            scene
+                .save_file()
+                .and_then(std::path::Path::parent)
+                .unwrap_or(&scene.project)
+                .to_path_buf()
+        } else {
+            scene.project.clone()
+        };
         let mut name = scene.name.clone();
         name.push_str(crate::scene_file::SCENE_EXTENSION);
         let title = Label::SaveSceneAs.text(self.language);
@@ -3913,6 +3918,7 @@ impl Running {
                 durable,
                 key: self.session.ids.next(),
                 opened_from: opened_from.clone(),
+                project: self.session.editor.scene.in_a_project(),
             };
             if self.give_scene_job(job, Label::Save) {
                 self.session.editor.scene.saving += 1;
@@ -3943,6 +3949,7 @@ impl Running {
             boxes,
             rate_hz: self.host.rate_hz(),
             forgetting,
+            project: self.session.editor.scene.in_a_project(),
         };
         let given = self.give_scene_job(job, Label::SceneOpenLog);
         if given {

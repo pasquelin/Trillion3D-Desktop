@@ -246,6 +246,7 @@ fn the_thread_of_the_files_opens_and_saves_off_the_images() {
         boxes: 0,
         rate_hz: 60,
         forgetting: false,
+        project: None,
     }));
     assert!(files.give(Job::Save {
         id: 7,
@@ -256,6 +257,7 @@ fn the_thread_of_the_files_opens_and_saves_off_the_images() {
         durable: true,
         key: KEY,
         opened_from: None,
+        project: None,
     }));
     let mut answers = Vec::new();
     assert!(crate::test_kit::until(|| {
@@ -616,6 +618,7 @@ fn a_keeper_started_again_reads_the_scene_before_saving_it() {
             durable: true,
             key: KEY,
             opened_from: Some((file.clone(), u64::MAX)),
+            project: None,
         },
     );
     let Answer::Saved { written, .. } = answer else {
@@ -670,4 +673,54 @@ fn the_walk_reads_no_folder_past_its_most() {
     assert!(crate::panels::project_found(&root, walk).is_ok());
     // The root (A, B, C visited), then nothing more.
     assert_eq!(crate::panels::FOLDERS_READ.with(std::cell::Cell::get), 1);
+}
+
+/// In a project, a file of a scene reached through a link out of it is refused by the thread of
+/// the files, its links followed: nothing is written there.
+#[test]
+fn a_file_out_of_the_project_through_a_link_is_refused() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let project = folder.project().join("Game");
+    let elsewhere = folder.project().join("Elsewhere");
+    assert!(std::fs::create_dir_all(&project).is_ok());
+    assert!(std::fs::create_dir_all(&elsewhere).is_ok());
+    assert!(std::os::unix::fs::symlink(&elsewhere, project.join("Out")).is_ok());
+    let inside = project.join("In.scene.toml");
+    let through = project.join("Out/Away.scene.toml");
+    assert_eq!(within_project(&inside, Some(&project)), Ok(()));
+    let refused = within_project(&through, Some(&project));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.starts_with(OUTSIDE_PROJECT)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        within_project(&through, None),
+        Ok(()),
+        "no project: any path"
+    );
+    let mut keeper = keeper();
+    let answer = run(
+        &mut keeper,
+        Job::Save {
+            id: 2,
+            path: through.clone(),
+            values: EntityValues::example(),
+            given: Vec::new(),
+            point: Point::Empty(0),
+            durable: true,
+            key: KEY,
+            opened_from: None,
+            project: Some(project.clone()),
+        },
+    );
+    let Answer::Saved { written, .. } = answer else {
+        panic!("a saving answers a saving");
+    };
+    assert!(written.is_err());
+    assert!(
+        !elsewhere.join("Away.scene.toml").exists(),
+        "nothing written"
+    );
 }

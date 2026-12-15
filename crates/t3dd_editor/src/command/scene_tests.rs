@@ -434,3 +434,57 @@ fn a_saving_into_a_point_names_no_file() {
     }
     assert!(session.editor.scene.save_asked.is_empty());
 }
+
+/// In a project, a file out of its folder is refused (`editor.outside_project`) by the opening
+/// and the saving under a name: by `..` from a path in it, or absolute elsewhere; a path in the
+/// project is taken, `..` resolved; without a project, any path is taken.
+#[test]
+fn a_file_out_of_the_project_is_refused() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let project = folder.project().join("Game");
+    let (mut host, mut session) = opened_in(&project);
+    let elsewhere = folder.project().join("Elsewhere/Hall.scene.toml");
+    let absolute = format!(r#"{{"path": "{}"}}"#, elsewhere.display());
+    for (name, json) in [
+        (
+            "editor.scene.open",
+            r#"{"path": "../Other/Hall.scene.toml"}"#,
+        ),
+        ("editor.scene.save_as", r#"{"path": "Scenes/../../Hall"}"#),
+        ("editor.scene.open", absolute.as_str()),
+        ("editor.scene.save_as", absolute.as_str()),
+    ] {
+        assert_eq!(
+            code_of((&mut host, &mut session), name, json),
+            Some(codes::OUTSIDE_PROJECT),
+            "{name} {json}"
+        );
+    }
+    assert!(
+        session.editor.scene.open_asked.is_none() && session.editor.scene.save_asked.is_empty()
+    );
+    assert_eq!(
+        code_of(
+            (&mut host, &mut session),
+            "editor.scene.save_as",
+            r#"{"path": "Scenes/../Levels/Hall"}"#
+        ),
+        None
+    );
+    assert_eq!(
+        session
+            .editor
+            .scene
+            .save_asked
+            .first()
+            .map(|ask| ask.path.clone()),
+        Some(project.join("Levels/Hall.scene.toml")),
+        "in the project, `..` resolved"
+    );
+    // Without a project: any path.
+    let (mut host, mut session) = opened_in(std::path::Path::new(""));
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.scene.save_as", &absolute),
+        None
+    );
+}

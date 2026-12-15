@@ -55,6 +55,41 @@ const BACKUPS_KEPT: u32 = 1;
 /// engine's documents will set it (docs/design/editeur.md, amendment 27).
 const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
 
+/// Fixed (name): the code of the refusal of a file of a scene out of the folder of the project,
+/// its links followed: the same as the command's (`editor.outside_project`).
+const OUTSIDE_PROJECT: &str = "editor.outside_project";
+
+/// `path` lies in the folder `project` once every link is followed (none: no project, any path):
+/// the file itself when it exists, else its folder; refused ([`OUTSIDE_PROJECT`]) otherwise, or
+/// when the folder of the project cannot be read.
+pub(crate) fn within_project(path: &Path, project: Option<&Path>) -> Result<(), String> {
+    let Some(project) = project else {
+        return Ok(());
+    };
+    let outside = || {
+        format!(
+            "{OUTSIDE_PROJECT}: {} lies out of the project",
+            path.display()
+        )
+    };
+    let root = std::fs::canonicalize(project).map_err(|_| outside())?;
+    let resolved = match std::fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(_) => {
+            let folder = path.parent().ok_or_else(outside)?;
+            let name = path.file_name().ok_or_else(outside)?;
+            std::fs::canonicalize(folder)
+                .map_err(|_| outside())?
+                .join(name)
+        }
+    };
+    if resolved.starts_with(&root) {
+        Ok(())
+    } else {
+        Err(outside())
+    }
+}
+
 /// Fixed (structure): the components of an entity a file of a scene holds, [`SCENE_TYPES`].
 const SAVED_COMPONENTS: usize = 5;
 
@@ -594,6 +629,8 @@ pub(crate) enum Job {
         boxes: u64,
         rate_hz: u32,
         forgetting: bool,
+        /// The folder of the project the file must lie in, its links followed; none: any path.
+        project: Option<PathBuf>,
     },
     /// Write the saving `id`: the entities `values` named with the names `given`, as they stood at
     /// the point `point` of the history, into the file at `path`, synced when `durable`; `key`, the
@@ -610,6 +647,8 @@ pub(crate) enum Job {
         /// a keeper that holds no document (its thread started again), so that what the editor
         /// does not show is never lost.
         opened_from: Option<(PathBuf, u64)>,
+        /// The folder of the project the file must lie in, its links followed; none: any path.
+        project: Option<PathBuf>,
     },
 }
 
@@ -701,19 +740,22 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
             boxes,
             rate_hz,
             forgetting,
+            project,
         } => {
             let opened = match &path {
-                Some(file) => keeper.read_file(file, most_bytes).and_then(|mut read| {
-                    let entities = std::mem::take(&mut read.entities);
-                    let (swarm, _) = Swarm::carrying(&entities, boxes, Some(rate_hz))?;
-                    let (names, remarks, made) = keeper.adopt(read, file);
-                    Ok(Box::new(Opened {
-                        swarm,
-                        names,
-                        remarks,
-                        made,
-                    }))
-                }),
+                Some(file) => within_project(file, project.as_deref())
+                    .and_then(|()| keeper.read_file(file, most_bytes))
+                    .and_then(|mut read| {
+                        let entities = std::mem::take(&mut read.entities);
+                        let (swarm, _) = Swarm::carrying(&entities, boxes, Some(rate_hz))?;
+                        let (names, remarks, made) = keeper.adopt(read, file);
+                        Ok(Box::new(Opened {
+                            swarm,
+                            names,
+                            remarks,
+                            made,
+                        }))
+                    }),
                 None => Swarm::carrying(&EntityValues::example(), boxes, Some(rate_hz)).map(
                     |(swarm, _)| {
                         keeper.begin(key);
@@ -741,13 +783,14 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
             durable,
             key,
             opened_from,
+            project,
         } => {
             let objects: Vec<SceneObject> = values
                 .into_iter()
                 .map(|values| SceneObject::named(values, &given))
                 .collect();
-            let written = keeper
-                .recover(opened_from.as_ref())
+            let written = within_project(&path, project.as_deref())
+                .and_then(|()| keeper.recover(opened_from.as_ref()))
                 .and_then(|()| keeper.apply(&objects, key))
                 .and_then(|()| keeper.write(&path, durable, key));
             Answer::Saved {
