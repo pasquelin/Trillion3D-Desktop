@@ -234,6 +234,86 @@ its ticket (`case`, `sequence`), as the module would. `module.status` counts, fo
 the works held and the ends not taken yet, and, for the host, the works posted, refused,
 interrupted, dropped, and the ends handed one service point later because their case was busy.
 
+## Holding the window of loading
+
+A loading ends only when everything it must prepare is ready. The engine keeps a **window of
+loading** for that: the first one opens once every module switched on runs or failed; a later one
+opens with `opener.open_loading(reason, kind)` (the loading of a level) or the command
+`engine.loading.open`. `kind` is `WindowKind::LoadingScreen` (no track plays) or
+`WindowKind::InPlay` (a progressive loading while the game plays). One window at a time: a second
+opening is refused with `engine.loading_already_open`.
+
+A module that has work to finish before a loading ends takes a **hold**, once per life, and says
+each window done when its work is:
+
+```rust
+let hold = opener.loading_hold()?;          // in its preparation or its installation
+let watch = opener.loading_watch();         // to read the window, and be woken by it
+
+// At its service point:
+if let LoadingPhase::Open { epoch } = watch.phase() {
+    hold.set_pending(self.left_to_prepare);  // what `engine.loading.status` shows
+    if self.left_to_prepare == 0 {
+        hold.done(epoch);
+    }
+}
+```
+
+- **When it closes.** The window closes at a service point of the engine once every module that
+  holds it said it done. It never closes on a timer: past `engine.loading.warn_after_ms` (30 s
+  by default), the journal says it once, naming who holds it and what each waits for, and
+  `engine.loading_opened` is told again with its second word at 1. That setting is read when a
+  window opens: a window keeps the delay it opened with, and a new value counts from the next
+  window.
+- **Who is woken.** At each opening and each closing, every module that holds the window or took
+  a `loading_watch` is asked for its service: a module that waits for nothing else still sees
+  the window move.
+- **A module switched off** holds nothing. Dropping the hold lets it go too; you may take it
+  again.
+
+**Handing values to another module during a loading.** A **depot** carries values from modules
+that post in it to the one module that takes from it, neither depending on the other. Declare it
+by name (`declared.loading_depot_posts(name)`, `declared.loading_depot_takes(name)`; one taker
+per depot), then:
+
+```rust
+let depot = opener.loading_depot("render.shape_pipelines")?;          // the poster
+if let Err(DepotFull(value)) = depot.post(Box::new(shape)) {
+    self.to_post_again.push(value);                                    // never lost
+}
+
+let intake = opener.loading_depot_intake("render.shape_pipelines")?;  // the taker
+while let Some(value) = intake.take() {
+    match value.downcast::<ShapePipelines>() {
+        Ok(shape) => self.admit(*shape),
+        Err(other) => intake.refuse_foreign(other),                    // counted, said
+    }
+}
+```
+
+- A post asks the service of the taker. A full depot gives the value back; the poster keeps it,
+  and is asked for its service as soon as a take makes room. A depot holds
+  `module.loading_depot_slots` values (256 by default), read each time its taker starts.
+- `depot.taker_life()` changes each time the taker starts, is switched on or started again, and
+  the poster is then asked for its service: post again every value you keep living, so that a
+  taker that came late, or starts over, receives them all. Before a taker runs, `depot.taken()`
+  is false and a post is given back.
+- **The order of the `done`.** A taker that holds the window must say it done after each of its
+  posters that holds it: a `done` said too early does not count, and the taker is asked for its
+  service again when its poster says it. Depots that close a loop — a module that posts in a
+  depot it takes from, or modules each posting in a depot the next one takes from — are refused
+  at the start (`module.loading_depot_loop`): the window would never close. The refusal reads
+  the declarations alone, so it is careful: it refuses such a loop even between modules that would
+  never hold the window together.
+- **The first window and a module that waits.** A module switched on at the start that waits
+  blocked (a device missing) keeps the first window shut until it runs or fails. Past
+  `engine.loading.warn_after_ms`, the journal names each such module once
+  (`engine.loading_first_waits`).
+
+`engine.loading.status` says the window — its number, open or closed, since when —, each module
+that holds it with the last window it said done and what it waits for, and each depot with its
+posters, its taker, the values waiting and the refusals counted.
+
 ## Keeping a handle out of the world
 
 `ModuleOpener` and `FactOutbox` can move to another thread, but cannot be shared between

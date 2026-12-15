@@ -31,14 +31,21 @@ pub use set::{
     STOPPED, SwitchOutcomeEntry, Switched, UNBLOCKED,
 };
 
-/// The board of the modules, published with the registry of the commands.
-fn board_of(registry: &Registry) -> Result<&ModuleBoard, CommandError> {
+/// The board of the modules, published with the registry of the commands of a host that runs
+/// modules; `command.unavailable` in a host that runs none: what the commands `module.*` and those
+/// of the window of loading (`engine.loading.*`) read.
+///
+/// # Errors
+///
+/// `command.unavailable` when the host publishes no board.
+pub fn board_of(registry: &Registry) -> Result<&ModuleBoard, CommandError> {
     t3dd_command::published::<Arc<ModuleBoard>>(registry)
         .map(|board| &**board)
         .ok_or_else(|| {
             CommandError::new(
                 t3dd_command::codes::UNAVAILABLE,
-                t3dd_base::message!("this host publishes no board of modules"),
+                t3dd_base::message!("this host runs no modules: a host without a frame loop, or a tool, has none";
+                    hint = "start the engine with its frame loop to have them"),
             )
         })
 }

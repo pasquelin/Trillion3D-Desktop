@@ -109,7 +109,8 @@ impl<'t> TaskContext<'t> {
         crate::timer::disarm_timer(self.shared, timer, Some(self.participant))
     }
 
-    /// Changes the period of a timer from a task, as `Scheduler::retime_timer` does.
+    /// Changes the period of a timer from a task, as `Scheduler::retime_timer` does: whether it
+    /// is armed; refused once the stop is written.
     pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
         crate::timer::retime_timer(self.shared, timer, period, Some(self.participant))
     }

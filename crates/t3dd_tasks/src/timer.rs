@@ -660,13 +660,18 @@ pub(crate) fn close_owned_timers(shared: &Shared, module: ModuleName) -> u32 {
 
 /// Changes the period of the timer of `handle`, from its next due on
 /// (`Scheduler::retime_timer`, `TaskContext::retime_timer`). A period of zero is refused
-/// (amendment 24 point 6).
+/// (amendment 24 point 6). Refused too once the stop of the scheduler is written
+/// (`Scheduler::retime_timer`, `TaskContext::retime_timer`, `TaskOpener::retime_timer`): no due
+/// is kept after it. A call that races the write of the stop may still pass.
 pub(crate) fn retime_timer(
     shared: &Shared,
     handle: TimerHandle,
     period: NanoDuration,
     poser: Option<usize>,
 ) -> bool {
+    if shared.stopping.load(Ordering::Acquire) {
+        return false;
+    }
     let table = &shared.timers;
     let Some(case) = table
         .armable()

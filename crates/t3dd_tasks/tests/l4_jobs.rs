@@ -1365,8 +1365,9 @@ fn an_indivisible_step_is_not_counted_as_overrun() {
 }
 
 /// `TaskOpener` posts, cancels and reads a job in steps as `JobSpawner` does (amendment 70 point
-/// 2): the same function, the same errors; once the scheduler is gone, the post is refused
-/// `task.stopping`, the cancel answers false and the state reads `Finished`.
+/// 2): the same function, the same errors; once its stop is written, the post is refused
+/// `task.stopping`, the cancel answers false and the state reads the end written — `Finished`
+/// when none is; a step under way would still read `Running`.
 #[test]
 fn task_opener_spawns_jobs_like_the_spawner() {
     within(|| {
@@ -1391,6 +1392,9 @@ fn task_opener_spawns_jobs_like_the_spawner() {
             || opener.job_state(handle) == SteppedJobState::Cancelled
         ));
         assert!(!opener.cancel_job(handle));
+        // A spawner keeps the shared state alive past the stop, so the reads below meet the
+        // stop written, not the state gone: the end written reads as written, by both.
+        let spawner = scheduler.job_spawner();
         drop(scheduler);
         let (job, _, _) = steps(1);
         assert_eq!(
@@ -1401,7 +1405,9 @@ fn task_opener_spawns_jobs_like_the_spawner() {
             Err(t3dd_tasks::codes::STOPPING)
         );
         assert!(!opener.cancel_job(handle));
-        assert_eq!(opener.job_state(handle), SteppedJobState::Finished);
+        assert_eq!(opener.job_state(handle), SteppedJobState::Cancelled);
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Cancelled);
+        drop(spawner);
         // Without a worker of service, a blocking job is refused as by the spawner.
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 0), &one_level(4))?;
         let (job, _, _) = steps(1);
@@ -1420,6 +1426,144 @@ fn task_opener_spawns_jobs_like_the_spawner() {
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Once the stop is written, a job the stop let go — still running when it came — reads
+/// `Finished` by the spawner and by the opener, never its last phase for ever; a cancel answers
+/// false.
+#[test]
+fn a_job_let_go_by_the_stop_reads_finished() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let opener = scheduler.task_opener();
+        let (job, ran, _) = steps(1_000_000);
+        let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) > 3));
+        drop(scheduler);
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Finished);
+        assert_eq!(opener.job_state(handle), SteppedJobState::Finished);
+        assert!(!spawner.cancel_job(handle));
+        assert!(!opener.cancel_job(handle));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job in steps whose one step holds until `gate` opens, then notes whether it reads its cancel
+/// and answers `Done` if `done`, `Continue` otherwise.
+struct StepThroughTheStop {
+    inside: Arc<AtomicBool>,
+    gate: Arc<AtomicBool>,
+    saw_cancel: Arc<AtomicBool>,
+    done: bool,
+}
+
+impl SteppedJob for StepThroughTheStop {
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        self.inside.store(true, Ordering::Release);
+        held_until(&self.gate);
+        self.saw_cancel.store(ctx.is_cancelled(), Ordering::Release);
+        if self.done {
+            JobStep::Done
+        } else {
+            JobStep::Continue
+        }
+    }
+}
+
+/// A stop written by a task, which waits for no worker, while a step runs: the job still reads
+/// `Running` until its step ends; a cancel then answers false yet is told, and the step reads
+/// it; the job ends `Cancelled` if its step answers `Done`, and reads `Finished` if it answers
+/// `Continue`, let go by the stop.
+fn a_step_under_way_through_a_stop_written_by_a_task(done: bool) {
+    within(move || {
+        let scheduler = Arc::new(Scheduler::start(
+            &SchedulerConfig::for_tests(1, 1),
+            &one_level(4),
+        )?);
+        let spawner = scheduler.job_spawner();
+        let opener = scheduler.task_opener();
+        let (inside, gate, saw_cancel) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let opened = Lift::releasing(&gate);
+        let handle = spawner.spawn_job(
+            Box::new(StepThroughTheStop {
+                inside: Arc::clone(&inside),
+                gate: Arc::clone(&gate),
+                saw_cancel: Arc::clone(&saw_cancel),
+                done,
+            }),
+            traits(JobPriority::Normal),
+        )?;
+        assert!(until(|| inside.load(Ordering::Acquire)));
+        // The stop by a task, which the test thread or the worker of frame runs, whichever
+        // takes it first.
+        let mut me = scheduler.attach_current_thread(
+            AttachedRole::Participant("stopper"),
+            CoreOccupancy::Sleeping,
+        )?;
+        let stopper = Arc::clone(&scheduler);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let noted = Arc::clone(&stopped);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                let _ = stopper.stop_here();
+                noted.store(true, Ordering::Release);
+            }),
+        )?;
+        assert!(until(|| {
+            assert!(
+                me.pump(NanoDuration(u64::MAX)).is_ok(),
+                "the pump was refused"
+            );
+            stopped.load(Ordering::Acquire)
+        }));
+        drop(me);
+        assert!(matches!(
+            spawner.job_state(handle),
+            SteppedJobState::Running { .. }
+        ));
+        assert!(matches!(
+            opener.job_state(handle),
+            SteppedJobState::Running { .. }
+        ));
+        assert!(!spawner.cancel_job(handle), "the stop let every job go");
+        drop(opened);
+        let end = if done {
+            SteppedJobState::Cancelled
+        } else {
+            SteppedJobState::Finished
+        };
+        assert!(
+            until(|| spawner.job_state(handle) == end),
+            "{:?}",
+            spawner.job_state(handle)
+        );
+        assert_eq!(opener.job_state(handle), end);
+        assert!(
+            saw_cancel.load(Ordering::Acquire),
+            "the step never read its cancel"
+        );
+        drop(scheduler);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn a_step_that_ends_through_a_stop_written_by_a_task_ends_cancelled() {
+    a_step_under_way_through_a_stop_written_by_a_task(true);
+}
+
+#[test]
+fn a_step_that_goes_on_through_a_stop_written_by_a_task_reads_finished() {
+    a_step_under_way_through_a_stop_written_by_a_task(false);
 }
 
 /// A job in steps that holds its step until `gate` opens, noting it entered.
@@ -1501,6 +1645,38 @@ fn job_state_says_queued_and_paused() {
         assert!(until(
             || spawner.job_state(handle) == SteppedJobState::Cancelled
         ));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job paused for energy when the stop comes reads `Finished` after it — no end is written
+/// for it, and the stop let it go —; a cancel after the stop answers false, takes it out of its
+/// pause without posting it, and the count of the paused jobs reads it gone.
+#[test]
+fn a_job_paused_at_the_stop_reads_finished_and_leaves_the_paused_count() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
+        let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
+        assert!(until(|| ran.load(Ordering::Acquire) >= 3));
+        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        assert!(until(|| matches!(
+            spawner.job_state(handle),
+            SteppedJobState::Paused { .. }
+        )));
+        assert_eq!(scheduler.status().jobs.paused, 1);
+        let _ = scheduler.stop_here();
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Finished);
+        assert!(!spawner.cancel_job(handle), "the stop let every job go");
+        assert_eq!(
+            scheduler.status().jobs.paused,
+            0,
+            "the cancel left it counted"
+        );
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Finished);
+        assert!(!spawner.cancel_job(handle));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

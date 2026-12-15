@@ -2048,7 +2048,8 @@ impl Scheduler {
         crate::timer::disarm_timer(&self.shared, timer, None)
     }
 
-    /// Changes the period of a timer, from its next due on. Whether it is armed.
+    /// Changes the period of a timer, from its next due on. Whether it is armed; refused once
+    /// the stop is written.
     pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
         crate::timer::retime_timer(&self.shared, timer, period, None)
     }
