@@ -329,10 +329,92 @@ pub(crate) struct Editor {
     /// What the program of each view of the calibrator does, as the window last heard it: noted
     /// by the window alone, read by `editor.calibrator.status`.
     pub(crate) calibrator_states: Vec<(u32, crate::calibrator::ViewState)>,
+    /// The document of the scene the view shows: its file, what its commands asked of the window
+    /// (docs/design/editeur.md, amendment 27).
+    pub(crate) scene: SceneDocument,
     /// How many times what is kept was written (a command, a world carried over): none, nothing
     /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
     /// compares this count, never what is kept ([`Self::kept_version`]).
     version: u64,
+}
+
+/// The document of the scene the view shows (docs/design/editeur.md, amendment 27): the file it
+/// was opened from or last saved to, and what its commands asked of the window, which reads and
+/// writes the files off the images. Written by the commands, and by the window once a file is
+/// read or written.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SceneDocument {
+    /// The file of the scene, none for the scene of example (it has none until saved).
+    pub(crate) file: Option<std::path::PathBuf>,
+    /// The name the scene shows: its file's, without the end of a scene; the example's without one.
+    pub(crate) name: String,
+    /// Its file in words, as the status bar, its properties and a bubble write it: its path in the
+    /// project when it lies there, else whole; the example's file without one. Written when the
+    /// file or the project changes, never at an image.
+    pub(crate) file_words: String,
+    /// The folder of the project, as the window last read it: a path a command gives that is not
+    /// absolute is read in it.
+    pub(crate) project: std::path::PathBuf,
+    /// The opening asked of the window and not yet given to it: the file (none: the scene of
+    /// example again), by `editor.scene.open`, or by a close that forgets the changes.
+    pub(crate) open_asked: Option<Option<std::path::PathBuf>>,
+    /// The savings asked of the window, in their order, each with the image of the scene taken at
+    /// its call.
+    pub(crate) save_asked: Vec<SaveAsk>,
+    /// The savings given to the thread of the files and not yet answered.
+    pub(crate) saving: u32,
+}
+
+/// A saving asked by `editor.scene.save` or `editor.scene.save_as`: where, the entities of the
+/// scene and their names as they stood at the call, and the point of the history they stood at.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SaveAsk {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) objects: Vec<crate::scene_file::SceneObject>,
+    pub(crate) point: Option<u64>,
+}
+
+impl SceneDocument {
+    /// The scene of example, no file, the project not read yet.
+    fn example() -> Self {
+        Self {
+            file: None,
+            name: crate::panels::SCENE_NAME.to_owned(),
+            file_words: crate::panels::SCENE_FILE.to_owned(),
+            project: std::path::PathBuf::new(),
+            open_asked: None,
+            save_asked: Vec::new(),
+            saving: 0,
+        }
+    }
+
+    /// The scene now shows the file `file` (none: the example), named after it.
+    pub(crate) fn shows(&mut self, file: Option<std::path::PathBuf>) {
+        self.name = file.as_deref().map_or_else(
+            || crate::panels::SCENE_NAME.to_owned(),
+            crate::scene_file::scene_name,
+        );
+        self.file = file;
+        self.write_file_words();
+    }
+
+    /// The project now lies in `folder`: the paths of the commands are read in it.
+    pub(crate) fn in_project(&mut self, folder: std::path::PathBuf) {
+        self.project = folder;
+        self.write_file_words();
+    }
+
+    /// Writes the file of the scene in words ([`Self::file_words`]).
+    fn write_file_words(&mut self) {
+        self.file_words = match &self.file {
+            Some(file) => file
+                .strip_prefix(&self.project)
+                .unwrap_or(file)
+                .display()
+                .to_string(),
+            None => crate::panels::SCENE_FILE.to_owned(),
+        };
+    }
 }
 
 /// What the editor keeps for the person beyond a gesture (docs/design/editeur.md, amendment 16,
@@ -597,6 +679,7 @@ impl Editor {
             scroll_ends: [f32::INFINITY; SCROLL_PLACES],
             project_read: Vec::new(),
             calibrator_states: Vec::new(),
+            scene: SceneDocument::example(),
             version: 0,
         }
     }
@@ -805,7 +888,9 @@ pub(crate) struct Session {
     /// carries its entities with their names.
     pub(crate) names: crate::swarm::GivenNames,
     pub(crate) editor: Editor,
-    /// The engine's settings, in their registry.
+    /// The source of the identities of the objects made in the scene, its seed drawn at the
+    /// launch (docs/design/editeur.md, amendment 27 point 2).
+    pub(crate) ids: t3dd_base::IdSource,
     pub(crate) settings: EngineSettings,
     /// The values of the lines of example of the window of settings.
     pub(crate) samples: Samples,
@@ -814,6 +899,16 @@ pub(crate) struct Session {
     reads: BoundaryReads,
     players: PlayerTable,
     documents: OpenDocuments,
+}
+
+/// Fixed (structure): the rank of the first identity a session hands out.
+const FIRST_RANK: u64 = 1;
+
+/// A source of identities whose seed is drawn now, as the facade draws its own
+/// (`t3dd_collections::drawn_bits`): two launches never hand out the same identities.
+fn drawn_ids() -> Result<t3dd_base::IdSource, String> {
+    let seed = SessionSeed::from_drawn_bits(t3dd_collections::drawn_bits());
+    t3dd_base::IdSource::new(seed, FIRST_RANK).map_err(|error| format!("the identities: {error}"))
 }
 
 impl Session {
@@ -1075,6 +1170,7 @@ impl Host {
             swarm,
             names: crate::swarm::GivenNames::default(),
             editor,
+            ids: drawn_ids()?,
             settings: engine_settings,
             samples,
             shortcuts: command::Shortcuts::new(),

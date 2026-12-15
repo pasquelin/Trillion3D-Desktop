@@ -65,24 +65,43 @@ impl Edit {
     }
 }
 
+/// Where the scene stands against its file (docs/design/editeur.md, amendment 27 point 6): the
+/// stamp of the edit at the top of the pile when the scene was last written or opened (`None`: no
+/// edit done then), or lost, when that state can no longer be reached by undo or redo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Saved {
+    At(Option<u64>),
+    Lost,
+}
+
+/// An edit kept, with the stamp it was given when it was made: undone and redone, it keeps it, so
+/// that the state of the scene after it is named by it.
+type Stamped = (u64, Edit);
+
 /// The two piles of the scene: the edits to undo, the newest last, and those undone that can be
 /// redone; and whether the scene is the document in front, the one Undo and Redo act on (charte
 /// §5.6): while another is, they have nothing to act on.
 #[derive(Debug)]
 pub(crate) struct History {
-    done: VecDeque<Edit>,
-    undone: VecDeque<Edit>,
+    done: VecDeque<Stamped>,
+    undone: VecDeque<Stamped>,
     depth: usize,
     in_front: bool,
     /// Whether an edit done was forgotten since the opening (past the room of the pile, with the
     /// boxes of a world made again, or by clearing the history): undoing everything no longer goes
     /// back to the scene as it opened. Clearing never sets it back.
     trimmed: bool,
+    /// The stamp the next edit made is given.
+    next_stamp: u64,
+    /// The stamp of the edit undo or redo took off its pile, until it is played back.
+    in_hand: Option<u64>,
+    /// The state of the scene its file holds.
+    saved: Saved,
 }
 
 impl History {
     /// Empty piles of `depth` edits at most (one at least), their room reserved once; the scene
-    /// in front, as the editor opens on it.
+    /// in front, as the editor opens on it, and as its file holds it.
     pub(crate) fn new(depth: usize) -> Self {
         let depth = depth.max(1);
         Self {
@@ -91,6 +110,9 @@ impl History {
             depth,
             in_front: true,
             trimmed: false,
+            next_stamp: 0,
+            in_hand: None,
+            saved: Saved::At(None),
         }
     }
 
@@ -104,10 +126,17 @@ impl History {
             return false;
         }
         let over = self.done.len().saturating_sub(depth);
-        self.trimmed |= over > 0;
-        self.done.drain(..over);
+        for _ in 0..over {
+            if let Some((stamp, _)) = self.done.pop_front() {
+                self.forgot_done(stamp);
+            }
+        }
         let over_undone = self.undone.len().saturating_sub(depth);
-        self.undone.drain(..over_undone);
+        for _ in 0..over_undone {
+            if let Some((stamp, _)) = self.undone.pop_front() {
+                self.forgot_undone(stamp);
+            }
+        }
         for pile in [&mut self.done, &mut self.undone] {
             pile.shrink_to(depth);
             pile.reserve_exact(depth.saturating_sub(pile.len()));
@@ -122,11 +151,48 @@ impl History {
         self.trimmed
     }
 
-    /// Whether the scene was edited and not saved since: an edit is left to undo, or one done was
-    /// forgotten (the editor saves nothing yet). The one rule the header and the tab of the scene
-    /// read for their mark.
+    /// Whether the scene was edited since its file was last written or opened: the edit at the
+    /// top of the pile is not the one it was then (an undo back to it makes the scene saved
+    /// again), or that state can no longer be reached. The one rule the header, the tab of the
+    /// scene, the window and the commands that close read.
     pub(crate) fn unsaved(&self) -> bool {
-        !self.done.is_empty() || self.trimmed
+        match self.saved {
+            Saved::At(point) => point != self.point(),
+            Saved::Lost => true,
+        }
+    }
+
+    /// The state of the scene now, as a writing of its file names it ([`Self::mark_saved`]): the
+    /// stamp of the edit at the top of the pile, none when none is done.
+    pub(crate) fn point(&self) -> Option<u64> {
+        self.done.back().map(|(stamp, _)| *stamp)
+    }
+
+    /// The file of the scene now holds the state `point` named when its image was taken: the
+    /// scene is saved while the top of the pile is that edit. A state no longer kept in either
+    /// pile cannot be reached again: the scene stays not saved.
+    pub(crate) fn mark_saved(&mut self, point: Option<u64>) {
+        self.saved = match point {
+            Some(stamp) if !self.keeps(stamp) => Saved::Lost,
+            _ => Saved::At(point),
+        };
+    }
+
+    /// Whether the edit `stamp` is kept, to undo or to redo.
+    fn keeps(&self, stamp: u64) -> bool {
+        self.done
+            .iter()
+            .chain(&self.undone)
+            .any(|(known, _)| *known == stamp)
+    }
+
+    /// A new document: every edit forgotten, their room kept, the scene as its file holds it.
+    pub(crate) fn reset(&mut self) {
+        self.done.clear();
+        self.undone.clear();
+        self.trimmed = false;
+        self.in_hand = None;
+        self.saved = Saved::At(None);
     }
 
     /// Whether the scene, whose edits these are, is the document in front.
@@ -142,56 +208,107 @@ impl History {
 
     /// An edit made by a command: it can be undone; what was undone can no longer be redone.
     pub(crate) fn record(&mut self, edit: Edit) {
-        self.undone.clear();
-        self.trimmed |= push_bounded(&mut self.done, edit, self.depth);
+        while let Some((stamp, _)) = self.undone.pop_front() {
+            self.forgot_undone(stamp);
+        }
+        let stamp = self.next_stamp;
+        self.next_stamp += 1;
+        if let Some(dropped) = push_bounded(&mut self.done, (stamp, edit), self.depth) {
+            self.forgot_done(dropped);
+        }
     }
 
     /// Every edit forgotten, to undo and to redo; their room is kept. The scene as it stands is
     /// the oldest step from now: an edit done forgotten leaves it apart from the scene as it
-    /// opened.
+    /// opened, and a scene not saved stays so.
     pub(crate) fn clear(&mut self) {
         self.trimmed |= !self.done.is_empty();
+        self.saved = if self.unsaved() {
+            Saved::Lost
+        } else {
+            Saved::At(None)
+        };
         self.done.clear();
         self.undone.clear();
     }
 
     /// The edit to undo, if any, taken off its pile; once played back, [`History::undone`].
     pub(crate) fn undo(&mut self) -> Option<Edit> {
-        self.done.pop_back()
+        let (stamp, edit) = self.done.pop_back()?;
+        self.in_hand = Some(stamp);
+        Some(edit)
     }
 
     /// The edit undone, as played back (a handle may have changed): it can be redone.
     pub(crate) fn undone(&mut self, edit: Edit) {
-        push_bounded(&mut self.undone, edit, self.depth);
+        let stamp = self.take_in_hand();
+        if let Some(dropped) = push_bounded(&mut self.undone, (stamp, edit), self.depth) {
+            self.forgot_undone(dropped);
+        }
     }
 
     /// The edit to redo, if any, taken off its pile; once played again, [`History::redone`].
     pub(crate) fn redo(&mut self) -> Option<Edit> {
-        self.undone.pop_back()
+        let (stamp, edit) = self.undone.pop_back()?;
+        self.in_hand = Some(stamp);
+        Some(edit)
     }
 
     /// The edit redone, as played again: it can be undone, and the rest stays to redo.
     pub(crate) fn redone(&mut self, edit: Edit) {
-        self.trimmed |= push_bounded(&mut self.done, edit, self.depth);
+        let stamp = self.take_in_hand();
+        if let Some(dropped) = push_bounded(&mut self.done, (stamp, edit), self.depth) {
+            self.forgot_done(dropped);
+        }
+    }
+
+    /// The stamp of the edit taken off its pile; a new one if none was taken.
+    fn take_in_hand(&mut self) -> u64 {
+        self.in_hand.take().unwrap_or_else(|| {
+            let stamp = self.next_stamp;
+            self.next_stamp += 1;
+            stamp
+        })
+    }
+
+    /// The oldest edit done, `stamp`, was forgotten: an empty pile now stands for the scene after
+    /// it, so a file that held that state is reached by undoing everything; a file that held the
+    /// state before it can no longer be.
+    fn forgot_done(&mut self, stamp: u64) {
+        self.trimmed = true;
+        self.saved = match self.saved {
+            Saved::At(Some(known)) if known == stamp => Saved::At(None),
+            Saved::At(None) => Saved::Lost,
+            other => other,
+        };
+    }
+
+    /// The edit undone `stamp`, the farthest to redo, was forgotten: the state after it can no
+    /// longer be reached.
+    fn forgot_undone(&mut self, stamp: u64) {
+        if self.saved == Saved::At(Some(stamp)) {
+            self.saved = Saved::Lost;
+        }
     }
 
     /// An entity removed was made again under the handle `new` in place of `old`: every edit
     /// kept names it so, and can still be played on it.
     pub(crate) fn rename(&mut self, old: EntityHandle, new: EntityHandle) {
-        for edit in self.done.iter_mut().chain(&mut self.undone) {
+        for (_, edit) in self.done.iter_mut().chain(&mut self.undone) {
             *edit = edit.renamed(old, new);
         }
     }
 
     /// The world was made again: the edits of the entities `kept` gives a new handle for are
-    /// renamed, the others forgotten; how many were forgotten.
+    /// renamed, the others forgotten; how many were forgotten. An edit done forgotten from the
+    /// middle of the pile leaves every state after it apart from any the file held.
     pub(crate) fn carry_over(
         &mut self,
         kept: impl Fn(EntityHandle) -> Option<EntityHandle>,
     ) -> usize {
         let (done, before) = (self.done.len(), self.done.len() + self.undone.len());
         for pile in [&mut self.done, &mut self.undone] {
-            pile.retain_mut(|edit| match kept(edit.entity()) {
+            pile.retain_mut(|(_, edit)| match kept(edit.entity()) {
                 Some(new) => {
                     *edit = edit.renamed(edit.entity(), new);
                     true
@@ -199,7 +316,14 @@ impl History {
                 None => false,
             });
         }
-        self.trimmed |= self.done.len() < done;
+        if self.done.len() < done {
+            self.trimmed = true;
+            self.saved = Saved::Lost;
+        } else if let Saved::At(Some(stamp)) = self.saved
+            && !self.keeps(stamp)
+        {
+            self.saved = Saved::Lost;
+        }
         before - self.done.len() - self.undone.len()
     }
 
@@ -208,8 +332,8 @@ impl History {
     pub(crate) fn steps(&self) -> impl Iterator<Item = (&Edit, bool)> {
         self.done
             .iter()
-            .map(|edit| (edit, true))
-            .chain(self.undone.iter().rev().map(|edit| (edit, false)))
+            .map(|(_, edit)| (edit, true))
+            .chain(self.undone.iter().rev().map(|(_, edit)| (edit, false)))
     }
 
     /// The edits to undo and those to redo: how many of each.
@@ -218,15 +342,16 @@ impl History {
     }
 }
 
-/// Pushes `edit` on `pile`, the oldest forgotten past `depth`: never beyond its room, and
-/// without moving the others. Whether one was forgotten.
-fn push_bounded(pile: &mut VecDeque<Edit>, edit: Edit, depth: usize) -> bool {
-    let full = pile.len() >= depth;
-    if full {
-        pile.pop_front();
-    }
-    pile.push_back(edit);
-    full
+/// Pushes `stamped` on `pile`, the oldest forgotten past `depth`: never beyond its room, and
+/// without moving the others. The stamp of the one forgotten, if one was.
+fn push_bounded(pile: &mut VecDeque<Stamped>, stamped: Stamped, depth: usize) -> Option<u64> {
+    let dropped = if pile.len() >= depth {
+        pile.pop_front().map(|(stamp, _)| stamp)
+    } else {
+        None
+    };
+    pile.push_back(stamped);
+    dropped
 }
 
 #[cfg(test)]
@@ -236,7 +361,10 @@ mod tests {
     /// An edit told apart from the others by `rank`.
     fn edit(rank: u64) -> Edit {
         Edit::Made(
-            EntityValues::newborn(u32::try_from(rank).unwrap_or_default()),
+            EntityValues::newborn(
+                u32::try_from(rank).unwrap_or_default(),
+                crate::swarm::test_id(rank),
+            ),
             EntityHandle::DANGLING,
             AxesHeld::default(),
         )
@@ -262,6 +390,79 @@ mod tests {
         assert_eq!(history.depths(), (0, 0));
     }
 
+    /// The mark of changes not saved rises with an edit, falls once the scene is written at that
+    /// point, rises again with an undo past it or a new edit, falls back with an undo or a redo
+    /// to it; a point no longer kept, or forgotten past the room of the pile, keeps it up; a new
+    /// document starts saved.
+    #[test]
+    fn the_mark_rises_with_an_edit_and_falls_at_the_point_written() {
+        let mut history = History::new(3);
+        assert!(!history.unsaved(), "as opened");
+        history.record(edit(1));
+        assert!(history.unsaved(), "an edit");
+        let point = history.point();
+        history.mark_saved(point);
+        assert!(!history.unsaved(), "written at its point");
+        history.record(edit(2));
+        assert!(history.unsaved());
+        if let Some(undone) = history.undo() {
+            history.undone(undone);
+        }
+        assert!(!history.unsaved(), "undone back to the point written");
+        if let Some(undone) = history.undo() {
+            history.undone(undone);
+        }
+        assert!(history.unsaved(), "undone past it");
+        if let Some(redone) = history.redo() {
+            history.redone(redone);
+        }
+        assert!(!history.unsaved(), "redone back to it");
+        // Written while two more edits were made: saved only once back at its point.
+        let written = history.point();
+        history.record(edit(3));
+        history.mark_saved(written);
+        assert!(history.unsaved(), "an edit after the image taken");
+        if let Some(undone) = history.undo() {
+            history.undone(undone);
+        }
+        assert!(!history.unsaved());
+        // A new edit forgets what was undone: the point saved stays reachable below.
+        history.record(edit(4));
+        history.record(edit(5));
+        history.record(edit(6));
+        assert!(
+            history.unsaved(),
+            "the point written forgotten past the room"
+        );
+        for _ in 0..3 {
+            if let Some(undone) = history.undo() {
+                history.undone(undone);
+            }
+        }
+        assert!(
+            !history.unsaved(),
+            "the pile emptied stands for the scene after the edit forgotten, the one written"
+        );
+        history.record(edit(7));
+        history.record(edit(8));
+        history.record(edit(9));
+        history.record(edit(10));
+        for _ in 0..3 {
+            if let Some(undone) = history.undo() {
+                history.undone(undone);
+            }
+        }
+        assert!(
+            history.unsaved(),
+            "the point written can no longer be reached"
+        );
+        history.mark_saved(Some(u64::MAX));
+        assert!(history.unsaved(), "a point never kept is no point saved");
+        history.reset();
+        assert!(!history.unsaved() && !history.trimmed(), "a new document");
+        assert_eq!(history.depths(), (0, 0));
+    }
+
     #[test]
     fn the_scene_is_in_front_at_the_opening_and_says_when_that_changes() {
         let mut history = History::new(DEPTH);
@@ -276,8 +477,8 @@ mod tests {
     #[test]
     fn an_entity_made_again_keeps_its_edits() -> Result<(), String> {
         let mut swarm = crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120))?;
-        let old = swarm.create(&EntityValues::newborn(0))?;
-        let new = swarm.create(&EntityValues::newborn(1))?;
+        let old = swarm.create(&EntityValues::newborn(0, crate::swarm::test_id(0)))?;
+        let new = swarm.create(&EntityValues::newborn(1, crate::swarm::test_id(1)))?;
         let mut history = History::new(DEPTH);
         history.record(Edit::Moved(old, Vec3::ZERO, Vec3::X));
         history.record(Edit::Recoloured(new, Tint::default(), Tint::default()));

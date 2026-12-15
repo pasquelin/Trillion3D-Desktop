@@ -1,0 +1,312 @@
+//! The commands of the document of the scene, called as a terminal calls them
+//! (docs/design/editeur.md, amendment 27 point 10): open, save, save under a name, read its state,
+//! and the refusals of what would lose changes not saved.
+
+use super::codes;
+use crate::scene_file::{SceneKeeper, SceneObject};
+use crate::session::{Host, Session};
+
+/// The code `name` answers `json` with, sent as a terminal sends them, once applied (a reading,
+/// at once); none when it is done.
+fn code_of(
+    (host, session): (&mut Host, &mut Session),
+    name: &str,
+    json: &str,
+) -> Option<t3dd_base::ErrorCode> {
+    if let Some(answered) = host.call_json(name, json) {
+        return answered.error_code();
+    }
+    host.boundary(session);
+    let Some(envelope) = host.answer() else {
+        panic!("{name} answers");
+    };
+    let code = envelope.error_code();
+    host.give_back(envelope);
+    code
+}
+
+/// A session on a project in a folder of the tests.
+fn opened_in(folder: &std::path::Path) -> (Host, Session) {
+    let (host, mut session) = crate::test_kit::opened(0);
+    session.editor.scene.in_project(folder.to_path_buf());
+    (host, session)
+}
+
+/// What the window does with the savings asked: each written by a keeper, the scene saved at
+/// its point once written, its file from then on.
+fn write_asked(session: &mut Session, keeper: &mut SceneKeeper) {
+    for ask in std::mem::take(&mut session.editor.scene.save_asked) {
+        assert_eq!(keeper.apply(&ask.objects), Ok(()));
+        assert_eq!(keeper.write(&ask.path, true, None), Ok(()));
+        session.editor.history.mark_saved(ask.point);
+        session.editor.scene.shows(Some(ask.path));
+    }
+}
+
+/// The scene as its world holds it: what a saving writes, sorted by identity.
+fn scene_of(session: &mut Session) -> Vec<SceneObject> {
+    let still = match session.swarm.still() {
+        Ok(still) => still,
+        Err(why) => panic!("{why}"),
+    };
+    let mut objects: Vec<SceneObject> = still
+        .into_iter()
+        .map(|(_, values)| SceneObject {
+            name: crate::scene_file::name_words(values.naming, session.names.all()),
+            values,
+        })
+        .collect();
+    objects.sort_by_key(|object| object.values.identity.id());
+    for object in &mut objects {
+        // The number of a name in the table of the names given is the world's own.
+        object.values.naming = crate::swarm::Naming::default();
+    }
+    objects
+}
+
+/// Open a project, change its scene (a box placed, one moved, one removed), save it under a name,
+/// open it again: the same world. The mark of changes not saved rises with each edit and falls
+/// once the file is written, rises again with an undo past the point saved and falls back with
+/// the redo.
+#[test]
+fn a_scene_changed_saved_and_opened_again_is_the_same_world() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let project = folder.project();
+    let (mut host, mut session) = opened_in(&project);
+    let state = |session: &Session| session.editor.history.unsaved();
+    assert!(!state(&session), "the scene of example, as it opened");
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.scene.save", "{}"),
+        Some(codes::NO_FILE),
+        "the example has no file yet"
+    );
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.entity.create", "{}"),
+        None
+    );
+    assert!(state(&session), "a box placed: changed");
+    let Some(made) = session.editor.kept().chosen else {
+        panic!("the box made is chosen");
+    };
+    let entity = super::entity_args(made);
+    let moved = format!(
+        r#"{{"entity": {{"index": {}, "generation": {}}}, "from_x": 0.0, "from_y": 2.0, "from_z": 0.0, "to_x": 3.0, "to_y": 0.5, "to_z": -2.0}}"#,
+        entity.index, entity.generation
+    );
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.entity.move", &moved),
+        None
+    );
+    // The camera of the example removed.
+    let mut camera = None;
+    let _ = session.swarm.visit(|entity, seen| {
+        if seen.kind == crate::swarm::EntityKind::Camera {
+            camera = Some(entity);
+        }
+    });
+    let camera = camera.map(super::entity_args);
+    let Some(camera) = camera else {
+        panic!("the example has a camera");
+    };
+    let chosen = format!(
+        r#"{{"index": {}, "generation": {}}}"#,
+        camera.index, camera.generation
+    );
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.selection.set", &chosen),
+        None
+    );
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.entity.remove", "{}"),
+        None
+    );
+    let path = r#"{"path": "Scenes/Hall"}"#;
+    assert!(std::fs::create_dir_all(project.join("Scenes")).is_ok());
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.scene.save_as", path),
+        None
+    );
+    let file = project.join("Scenes/Hall.scene.toml");
+    assert_eq!(
+        session
+            .editor
+            .scene
+            .save_asked
+            .first()
+            .map(|ask| ask.path.clone()),
+        Some(file.clone()),
+        "in the project, the end of a scene added"
+    );
+    assert!(state(&session), "not written yet: still changed");
+    let mut keeper = match SceneKeeper::new() {
+        Ok(keeper) => keeper,
+        Err(why) => panic!("{why}"),
+    };
+    keeper.begin(crate::swarm::test_id(1000));
+    write_asked(&mut session, &mut keeper);
+    assert!(!state(&session), "written: the mark falls");
+    assert_eq!(session.editor.scene.name, "Hall");
+    assert_eq!(session.editor.scene.file_words, "Scenes/Hall.scene.toml");
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.edit.undo", "{}"),
+        None
+    );
+    assert!(state(&session), "undone past the point saved: changed");
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.edit.redo", "{}"),
+        None
+    );
+    assert!(!state(&session), "redone back to it: saved");
+    let saved = scene_of(&mut session);
+    // Opened again: what the window does with an opening asked, by the keeper of a new thread.
+    let open = r#"{"path": "Scenes/Hall.scene.toml"}"#;
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.scene.open", open),
+        None
+    );
+    assert_eq!(session.editor.scene.open_asked, Some(Some(file.clone())));
+    let mut reader = match SceneKeeper::new() {
+        Ok(keeper) => keeper,
+        Err(why) => panic!("{why}"),
+    };
+    let (entities, names, remarks) = match reader.read(&file, u64::MAX) {
+        Ok(read) => read,
+        Err(why) => panic!("{why}"),
+    };
+    assert_eq!(remarks, 0);
+    let (world, _) = match crate::swarm::Swarm::carrying(&entities, 0, Some(60)) {
+        Ok(made) => made,
+        Err(why) => panic!("{why}"),
+    };
+    session.swarm = world;
+    session.names = names;
+    assert_eq!(scene_of(&mut session), saved, "the same world");
+    assert_eq!(saved.len(), 5, "the example, a box more, its camera less");
+}
+
+/// What would lose changes not saved is refused while they are there (`editor.unsaved`): closing
+/// the tab of the scene, opening another, closing the editor; with `discard`, it is done, and the
+/// scene closed forgetting them is read again from its file (the example made again without
+/// one). A file that is not a scene is refused (`editor.not_a_scene`), and nothing named
+/// (`editor.no_name`).
+#[test]
+fn what_would_lose_changes_not_saved_is_refused_unless_asked_to_forget_them() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let (mut host, mut session) = opened_in(&folder.project());
+    let mut code =
+        |session: &mut Session, name: &str, json: &str| code_of((&mut host, session), name, json);
+    assert_eq!(code(&mut session, "editor.scene.get", "{}"), None);
+    assert_eq!(
+        code(
+            &mut session,
+            "editor.scene.open",
+            r#"{"path": "Notes.txt"}"#
+        ),
+        Some(codes::NOT_A_SCENE)
+    );
+    assert_eq!(
+        code(&mut session, "editor.scene.open", r#"{"path": "  "}"#),
+        Some(codes::NO_NAME)
+    );
+    assert_eq!(
+        code(&mut session, "editor.scene.save_as", r#"{"path": ""}"#),
+        Some(codes::NO_NAME)
+    );
+    assert_eq!(code(&mut session, "editor.entity.create", "{}"), None);
+    let close_tab = r#"{"tab": 0}"#;
+    assert_eq!(
+        code(&mut session, "editor.document.close", close_tab),
+        Some(codes::UNSAVED)
+    );
+    assert_eq!(session.editor.kept().documents.count(), 1, "the tab stays");
+    let other = r#"{"path": "Scenes/Other.scene.toml"}"#;
+    assert_eq!(
+        code(&mut session, "editor.scene.open", other),
+        Some(codes::UNSAVED)
+    );
+    assert_eq!(session.editor.scene.open_asked, None, "nothing asked");
+    assert_eq!(
+        code(&mut session, "editor.app.close", "{}"),
+        Some(codes::UNSAVED)
+    );
+    assert!(!session.editor.closing, "the editor stays");
+    // Asked to forget them: done.
+    assert_eq!(
+        code(
+            &mut session,
+            "editor.document.close",
+            r#"{"tab": 0, "discard": true}"#
+        ),
+        None
+    );
+    assert_eq!(session.editor.kept().documents.count(), 0, "the welcome");
+    assert_eq!(
+        session.editor.scene.open_asked,
+        Some(None),
+        "the example made again: its changes forgotten"
+    );
+    assert_eq!(
+        code(
+            &mut session,
+            "editor.scene.open",
+            r#"{"path": "Scenes/Other.scene.toml", "discard": true}"#
+        ),
+        None
+    );
+    assert_eq!(
+        session.editor.kept().documents.shown(),
+        Some(crate::documents::SCENE),
+        "the tab of the scene opened again, in front"
+    );
+    assert_eq!(
+        code(&mut session, "editor.app.close", r#"{"discard": true}"#),
+        None
+    );
+    assert!(session.editor.closing);
+}
+
+/// A dry run of each command of the document plans what its call refuses, and changes nothing.
+#[test]
+fn the_plans_of_the_commands_of_the_scene_refuse_what_their_calls_refuse() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let (mut host, mut session) = opened_in(&folder.project());
+    assert_eq!(
+        code_of((&mut host, &mut session), "editor.entity.create", "{}"),
+        None
+    );
+    for (name, json, refused) in [
+        ("editor.scene.save", "{}", Some(codes::NO_FILE)),
+        ("editor.app.close", "{}", Some(codes::UNSAVED)),
+        (
+            "editor.document.close",
+            r#"{"tab": 0}"#,
+            Some(codes::UNSAVED),
+        ),
+        (
+            "editor.scene.open",
+            r#"{"path": "A.scene.toml"}"#,
+            Some(codes::UNSAVED),
+        ),
+        ("editor.scene.save_as", r#"{"path": "A"}"#, None),
+    ] {
+        let planned = match host.dry_json(name, json) {
+            Some(refused) => refused.error_code(),
+            None => {
+                host.boundary(&mut session);
+                match host.answer() {
+                    Some(envelope) => {
+                        let code = envelope.error_code();
+                        host.give_back(envelope);
+                        code
+                    }
+                    None => panic!("{name} answers its dry run"),
+                }
+            }
+        };
+        assert_eq!(planned, refused, "{name} {json}");
+    }
+    assert!(
+        session.editor.scene.save_asked.is_empty(),
+        "a dry run asks nothing"
+    );
+}

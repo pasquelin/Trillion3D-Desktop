@@ -218,7 +218,11 @@ registry yet (both come in a later step of the editor).
 | `editor.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
 | `editor.swarm.add`, `.remove`, `editor.world.pause`, `.resume` | `+`, `-`, P |
 | `editor.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
-| `editor.app.close` | Quit of the menu of the system; Cmd+Q |
+| `editor.app.close` | Quit of the menu of the system; Cmd+Q; the red button of the window. Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` is given: the window asks first (see « The file of a scene ») |
+| `editor.scene.open` | a double click on a scene in the file browser; `--scene` at the launch: the file of a scene, in the folder of the project unless its path is absolute |
+| `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one |
+| `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box names the file |
+| `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
 and the page of the shortcuts read them there; each row, key and button names its command by the
@@ -242,6 +246,41 @@ chosen as Delete does, from the same places, and Cmd+Z gives it back.
 Undo keeps `editor.history.depth` edits (64 by default; `--history` writes it for the session). A world made again (the swarm) carries over the
 entities that do not move, under new handles: their edits are kept; those of the boxes of the swarm
 are forgotten, and the editor says how many.
+
+## The file of a scene
+
+The editor opens and saves the scenes of a project. A scene is a file of the engine's format
+(`*.scene.toml`, `format = "t3dd.scene.v1"`): each entity of the view is an object of it, with its
+stable identity, its name (« Box 3 ») and its components `editor.position`, `editor.tint`,
+`editor.kind`, `editor.extent` and `editor.visibility`. The boxes of the swarm, which move, are a
+measure and are never saved.
+
+- **Open a project**: File › Open a project… (Cmd+O), the chooser of the project in the header, or
+  `--project <folder>` at the launch. The file browser lists its folders, then its scenes (every
+  `*.scene.toml` under its folder, hidden folders passed over, `editor.scene_file.most_listed` at
+  most).
+- **Open a scene**: a double click on it in the file browser (`editor.scene.open`), or
+  `--scene <file>` at the launch (`editor.scene_file.open_at_start` for the session). The file is
+  read away from the images; its entities then show in the tree of the scene and in the view, the
+  history starts empty. A file that cannot be read is said in the log, and the scene shown stays.
+- **Change it**: place, move, remove, rename, colour, show or hide, as before; each change is a step
+  of undo.
+- **The mark of changes not saved**: the dot after the name of the scene in the header and on its
+  tab, and the dot in the red button of the window (macOS). It falls once the scene is written, and
+  comes back with an undo past what was written; an undo back to it makes the scene saved again.
+- **Save**: File › Save (Cmd+S) writes the scene into its file; the scene of example, which has no
+  file, asks for one first. File › Save the scene as… (Shift+Cmd+S) writes it into another file,
+  which becomes its file once written. The writing is safe: into a file beside it, synced to the
+  disk (`editor.scene_file.durable`), then renamed over it: a crash or a cut of the power never
+  leaves a file half written. Whatever the editor does not know in a file (a component of another
+  module, a comment, an object without a place) is written back as it was read.
+- **Before closing**: closing the tab of a scene with changes not saved, opening another scene, or
+  quitting asks Save, Don't Save or Cancel (`editor.scene_file.ask_on_close`; off, it closes without
+  saving and without asking). Don't Save forgets the changes: the file is read again.
+
+The settings: `editor.scene_file.durable`, `.ask_on_close`, `.most_listed`, `.most_bytes` (a larger
+file is refused, never read) and `.open_at_start`, on the page « General » of the window of
+settings.
 
 ## At rest it draws nothing
 

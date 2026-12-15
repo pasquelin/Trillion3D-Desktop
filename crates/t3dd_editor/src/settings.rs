@@ -39,6 +39,7 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (ChartCompactValues::DECL, ChartCompactValues::TYPE_DESC),
     (EngineHostSettings::DECL, EngineHostSettings::TYPE_DESC),
     (CalibratorSettings::DECL, CalibratorSettings::TYPE_DESC),
+    (SceneFileSettings::DECL, SceneFileSettings::TYPE_DESC),
     (
         SettingsWindowSettings::DECL,
         SettingsWindowSettings::TYPE_DESC,
@@ -377,6 +378,64 @@ pub(crate) struct ProjectSettings {
               scope = user, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the files of the project are read at the opening"))]
     pub(crate) path: String,
+}
+
+/// The files of the scenes the editor opens and saves (`editor.scene_file.*`,
+/// docs/design/editeur.md, amendment 27 point 9).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.scene_file_settings",
+    version = 1,
+    default,
+    editor(title = "Files of the scenes", category = "general")
+)]
+#[settings(domain = "editor.scene_file", group = none)]
+pub(crate) struct SceneFileSettings {
+    /// Whether each saving waits for the file and its folder to be on the disk (`fsync`, the full
+    /// one where the system has it) before it says the scene saved: a cut of the power then never
+    /// loses what was said saved. Off, a saving is quicker and the system writes when it will.
+    #[reflect(editor(title = "Save to the disk at once", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a scene said saved is on the disk, as the systems' documents are",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) durable: bool,
+
+    /// Whether closing a scene changed since its saving (its tab, another scene opened, the
+    /// editor quit) asks first to save it, not to save it, or to stay; off, it closes without
+    /// saving and without asking.
+    #[reflect(editor(title = "Ask to keep changes when closing", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the choice of the systems (macOS asks by default), and of the editor studied: no work lost without a word",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) ask_on_close: bool,
+
+    /// The most files of scenes the file browser lists in a project: the walk of its folders
+    /// stops there.
+    #[reflect(range(1..=1_000_000), unit = "count(files)", editor(title = "Scenes listed at most", category = "general"))]
+    #[setting(default = 4096, machine = none,
+              origin = "reasoning: far more scenes than a project holds, a walk of its folders that stays short",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) most_listed: u32,
+
+    /// The largest file of a scene the editor reads, in bytes: a larger one is refused, said in
+    /// the log, never read.
+    #[reflect(range(1024..=4_294_967_295), unit = "bytes", editor(title = "Largest scene read", category = "general"))]
+    #[setting(default = 67_108_864, machine = none,
+              origin = "reasoning: 64 MiB, a scene of hundreds of thousands of objects in text; past it, the streaming of the scenes",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) most_bytes: u64,
+
+    /// The file of the scene opened at the launch, in the folder of the project; empty, the
+    /// scene of example. `--scene` writes it for the session.
+    #[reflect(
+        path,
+        editor(title = "Scene opened at the launch", category = "general")
+    )]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: the scene of example until the person names one",
+              scope = user, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "the scene is opened at the launch"))]
+    pub(crate) open_at_start: String,
 }
 
 /// The calibrator of the test scenes (`editor.calibrator.*`, docs/design/editeur.md, amendments

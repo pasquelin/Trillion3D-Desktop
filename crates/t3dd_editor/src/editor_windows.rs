@@ -2124,6 +2124,7 @@ mod tests {
             name: "sample-project".to_owned(),
             root: std::path::PathBuf::from("/sample-project"),
             folders: vec!["Audio".to_owned(), "Materials".to_owned()],
+            scenes: Vec::new(),
         };
         let reader = super::Reader {
             read: inside,
@@ -2203,6 +2204,7 @@ mod tests {
             name: "logged-project".to_owned(),
             root: std::path::PathBuf::from("/logged-project"),
             folders: ["Slow", "B", "C", "D"].map(str::to_owned).to_vec(),
+            scenes: Vec::new(),
         };
         let reader = super::Reader {
             read: logged,
@@ -2295,6 +2297,7 @@ mod tests {
             name: "held-project".to_owned(),
             root: std::path::PathBuf::from("/held-project"),
             folders: vec!["Held".to_owned()],
+            scenes: Vec::new(),
         };
         let reader = super::Reader {
             read: held,
