@@ -199,14 +199,14 @@ struct Band {
 }
 
 impl Band {
-    /// Buffers that hold `pixels` pixels and `samples` samples of the floor. Off the images: it
-    /// allocates.
-    fn with_capacity((pixels, samples): (usize, usize)) -> Self {
+    /// Buffers that hold `pixels` pixels; none for the samples of the floor, made the first time
+    /// a tinted floor is drawn. Off the images: it allocates.
+    fn with_capacity(pixels: usize) -> Self {
         Self {
             pixels: Vec::with_capacity(pixels),
             depth: Vec::with_capacity(pixels),
             depth_written: false,
-            floor_ends: Vec::with_capacity(samples),
+            floor_ends: Vec::new(),
         }
     }
 
@@ -228,13 +228,17 @@ impl Band {
         if self.pixels.len() < pixels {
             self.pixels.resize(pixels, Pixel::default());
         }
-        // Room for the samples of the floor of the view, made when the view grows, as for its
-        // pixels: never while the floor is drawn.
-        let samples = split.floor_samples();
-        if self.floor_ends.capacity() < samples {
-            self.floor_ends.reserve(samples);
-        }
         self.depth.resize(pixels, FAR);
+        let (marks, floor) = sketch.of_band(band);
+        // Room for the samples of a tinted floor, made when the view grows, as for its pixels:
+        // never while the floor is drawn; none for a floor that is not tinted, which keeps none.
+        if floor.is_some_and(FloorGrid::tinted) {
+            let samples = split.floor_samples();
+            self.floor_ends.clear();
+            if self.floor_ends.capacity() < samples {
+                self.floor_ends.reserve(samples);
+            }
+        }
         let rows = split.band(band);
         let buffers = (
             &mut self.pixels[..],
@@ -242,7 +246,6 @@ impl Band {
             &mut self.floor_ends,
         );
         let mut target = Target::band(buffers, split.view, rows, 0);
-        let (marks, floor) = sketch.of_band(band);
         target.ground(floor);
         for mark in marks {
             self.depth_written |= mark.writes_depth();
@@ -395,13 +398,11 @@ impl Bands {
         // Each band at most its share of the largest view, and a row more.
         let per_band =
             largest_pixels.div_ceil(count) + largest_pixels.isqrt() * crate::numbers::TWICE_USIZE;
-        // Its samples of the floor, for rows about as many as the side of a band taken square.
-        let samples = floor_samples_most(per_band.isqrt(), per_band.isqrt());
         Self {
             workers,
             done,
             bands: (0..count)
-                .map(|_| Some(Band::with_capacity((per_band, samples))))
+                .map(|_| Some(Band::with_capacity(per_band)))
                 .collect(),
             marks: Arc::new(Sketch::with_capacity(MARKS_RESERVED, count)),
             split: None,

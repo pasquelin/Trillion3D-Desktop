@@ -189,10 +189,14 @@ fn floor_axes() -> [(Vec3, Pixel); SPAN_ENDS] {
 /// it has faded) says which sizes it can show, and goes evenly from one edge to the other.
 const FLOOR_PIECE: i64 = 512;
 
+/// Fixed (format): the edges a row of the floor reads past one a whole piece: the first, at the
+/// left of what is drawn, and the last, of the piece the right of what is drawn cuts.
+const FLOOR_EDGES_PAST_PIECES: usize = 2;
+
 /// The most samples the floor reads at the edges of its pieces over `rows` rows `width` columns
-/// wide: each row, an edge a piece and one more, the first piece cut by the left of what is drawn.
+/// wide: each row, an edge a whole piece and [`FLOOR_EDGES_PAST_PIECES`] more.
 pub(crate) fn floor_samples_most(rows: usize, width: usize) -> usize {
-    rows * (width / FLOOR_PIECE as usize + crate::numbers::TWICE_USIZE)
+    rows * (width / FLOOR_PIECE as usize + FLOOR_EDGES_PAST_PIECES)
 }
 
 /// Fixed (math): how much what a pixel spans on the floor may stray inside a piece from what it
@@ -442,6 +446,12 @@ impl Cover {
 }
 
 impl FloorGrid {
+    /// Whether the faded lines leave their tint on the ground: the samples of the floor are then
+    /// kept from the ground to the lines.
+    pub(crate) fn tinted(&self) -> bool {
+        self.tinted
+    }
+
     /// The rows it lies over, the first and the one past the end, in pixels.
     pub(crate) fn rows(&self) -> (f32, f32) {
         (self.rows.0 as f32, self.rows.1 as f32)
@@ -4201,35 +4211,49 @@ mod tests {
     const GRAZING_PITCH: f32 = 0.02;
     const RAISE_STEP: f32 = 0.12;
 
-    /// The floor tinted by its faded lines, drawn again and again on three threads as the camera
-    /// turns and discovers more of it, over a box that writes depths: nothing is allocated, the
-    /// samples of the floor kept by each band included.
+    /// The view the test of the tinted floor grows to, wider than a piece of the floor, and its
+    /// image.
+    const GROWN: Rect = Rect {
+        x: 0,
+        y: 0,
+        w: 1280,
+        h: 360,
+    };
+    const GROWN_IMAGE: (u32, u32) = (1300, 400);
+
+    /// The floor tinted by its faded lines, on three threads, over a box that writes depths: in a
+    /// view grown past the one its bands were made for, wider than a piece of the floor, then
+    /// drawn again and again as the camera turns and discovers more of it, nothing is allocated,
+    /// the samples of the floor kept by each band included (made when the view grew, for all
+    /// the floor that view can show).
     #[test]
     fn the_tinted_floor_is_drawn_again_with_no_allocation() {
         let per_thread = crate::settings::ViewSettings::BANDS_PER_THREAD_DEFAULT as usize;
         let mut space = Space::with_threads(240 * 140, (3, 3 * per_thread));
-        let mut image = canvas();
+        let mut image = test_canvas(GROWN_IMAGE.0, GROWN_IMAGE.1);
         // From grazing the floor, where its rows are few, then raised step by step to look down on
         // it: each image shows more of it than the first.
         let mut camera = Camera::start();
         camera.turn(0.0, GRAZING_PITCH - start_pitch());
-        let draw = |space: &mut Space, camera: &Camera, image: &mut Canvas| {
-            let scene = Scene::new(camera, VIEW, None);
+        let draw = |space: &mut Space, camera: &Camera, (image, view): (&mut Canvas, Rect)| {
+            let scene = Scene::new(camera, view, None);
             let mut grid = scene.floor_grid(2.0, theme::chart().grid_step);
             grid.tinted = true;
-            let sketch = space.bands.sketch(VIEW);
+            let sketch = space.bands.sketch(view);
             scene.cube(sketch, (start_target(), Vec3::splat(CUBE_HALF)), RED);
             sketch.floor(&grid);
             if let Err(message) = space.bands.draw(image) {
                 panic!("{message}");
             }
         };
-        draw(&mut space, &camera, &mut image);
+        // The view its bands were made for, then the view grown.
+        draw(&mut space, &camera, (&mut image, VIEW));
+        draw(&mut space, &camera, (&mut image, GROWN));
         let before = space.bands.worker_allocations;
         let counted = allocation_counter::measure(|| {
             for _ in 0..8 {
                 camera.turn(0.3, RAISE_STEP);
-                draw(&mut space, &camera, &mut image);
+                draw(&mut space, &camera, (&mut image, GROWN));
             }
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
