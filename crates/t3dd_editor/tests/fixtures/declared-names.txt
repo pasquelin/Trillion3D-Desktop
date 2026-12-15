@@ -607,6 +607,7 @@ setting editor.window.default_size_pt.width
 setting editor.window.open_maximized
 setting editor.zoom
 setting engine.conductor_stack_bytes
+setting engine.loading.warn_after_ms
 setting engine.module_prepare_warn_ms
 setting engine.post_retry_us
 setting engine.project_dir
@@ -873,6 +874,7 @@ setting module.background_per_module
 setting module.blocked_reasons_kept
 setting module.history_records
 setting module.install_budget_fraction
+setting module.loading_depot_slots
 setting module.service_min_gap_us
 setting module.start_wait_look_us
 setting module.switch_outcomes_kept

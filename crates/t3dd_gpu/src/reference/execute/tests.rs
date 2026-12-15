@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Draws, TEST_WAIT_LIMIT, until_within};
 
 use super::*;
 use crate::backend::DeviceOptions;
@@ -1744,12 +1744,10 @@ const RANGE_BUFFER_BYTES: u64 = 64;
 /// Fixed (test): one draw in this many falls near the end of the integers.
 const NEAR_OVERFLOW_ONE_IN: u64 = 6;
 
-use t3dd_base::test_support::scattered as next_drawn;
-
 /// An offset or a size drawn: mostly a byte from zero to twice the buffer, sometimes near the
 /// end of the integers, so that an end that overflows is drawn too.
-fn drawn_bound(state: &mut u64) -> u64 {
-    let value = next_drawn(state);
+fn drawn_bound(draws: &mut Draws) -> u64 {
+    let value = draws.number();
     if value.is_multiple_of(NEAR_OVERFLOW_ONE_IN) {
         u64::MAX - (value >> 8) % RANGE_BUFFER_BYTES
     } else {
@@ -1801,13 +1799,13 @@ fn out_of_bounds_ranges_are_refused() {
     run(&device, &[&seed]);
     let source_bytes = content(&device, source);
     let mut expected = content(&device, target);
-    let mut state = RANGES_SEED;
+    let mut draws = Draws::new(RANGES_SEED);
     let (mut inside, mut outside) = (0, 0);
     for at in 0..RANGES_DRAWN {
         let (offset, bytes, to_offset) = (
-            drawn_bound(&mut state),
-            drawn_bound(&mut state),
-            drawn_bound(&mut state),
+            drawn_bound(&mut draws),
+            drawn_bound(&mut draws),
+            drawn_bound(&mut draws),
         );
         let copy = tape(&device, |pass| {
             pass.copy_buffer(&BufferCopy {

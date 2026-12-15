@@ -77,7 +77,9 @@ use crate::background::{
     BackgroundJob, BackgroundTicket, BackgroundWork, OnBoard, PostRefused, names,
 };
 use crate::codes;
+use crate::depot::{LoadingDepot, LoadingDepotIntake, undeclared};
 use crate::host::{ModuleBoard, drop_caught};
+use crate::loading::{LoadingHold, LoadingWatch, hold_twice};
 
 /// What a module opens of the scheduler, under its own name. Clonable and `Send`, never
 /// `Sync`: the module keeps a clone in its prepared value, its running state or one of its
@@ -362,7 +364,7 @@ impl ModuleOpener {
         let module = self.life.module;
         if !self.lives() {
             drop_caught(&self.board.counts, module, work);
-            return Err(revoked(module));
+            return Err(revoked(module, POSTS_BACKGROUND));
         }
         let reserved = self
             .board
@@ -410,7 +412,7 @@ impl ModuleOpener {
                     module = module.0
                 ),
             )),
-            Err(PostRefused::LifeEnded) => Err(revoked(module)),
+            Err(PostRefused::LifeEnded) => Err(revoked(module, POSTS_BACKGROUND)),
         }
     }
 
@@ -424,18 +426,135 @@ impl ModuleOpener {
         self.board
             .cancel_background(self.place, ticket, self.life.instance, Some(&self.opener))
     }
+
+    /// Takes the hold of the window of loading for the life of the handle
+    /// (`docs/design/core.md` amendment 90 point 2 (b)): every window closes only once it says it
+    /// done. One per life: a second is refused while the first is kept. Out of a step.
+    ///
+    /// # Errors
+    ///
+    /// `module.loading_hold_twice` while this life keeps a hold; `task.owner_revoked` once the
+    /// life of the handle ended.
+    pub fn loading_hold(&self) -> Result<LoadingHold, EngineError> {
+        let module = self.life.module;
+        let Some(entry) = self
+            .board
+            .entries
+            .get(self.place)
+            .filter(|entry| entry.lives(self.life.instance))
+        else {
+            return Err(revoked(module, TAKES_LOADING));
+        };
+        let base = self.board.loading.draw_rank();
+        if !entry.loading.take(self.life.instance, base) {
+            return Err(hold_twice(module));
+        }
+        let hold = LoadingHold::new(Arc::clone(&self.board), self.place, self.life.instance);
+        // A life that ended meanwhile: the hold drops, and holds nothing.
+        if !self.lives() {
+            return Err(revoked(module, TAKES_LOADING));
+        }
+        self.board.loading_moved();
+        Ok(hold)
+    }
+
+    /// What the module reads of the window of loading; taking it registers its life to the wakes
+    /// of the window: at each opening and each closing, its service is asked. Out of a step.
+    pub fn loading_watch(&self) -> LoadingWatch {
+        if let Some(entry) = self.board.entries.get(self.place)
+            && self.lives()
+        {
+            entry.loading.watch(self.life.instance);
+        }
+        LoadingWatch::new(Arc::clone(&self.board))
+    }
+
+    /// The posting side of the depot of loading `name`, which the module declared it posts in
+    /// (`ModuleDeclarations::loading_depot_posts`). Out of a step.
+    ///
+    /// # Errors
+    ///
+    /// `module.loading_depot_undeclared` when the module does not declare it.
+    pub fn loading_depot(&self, name: &'static str) -> Result<LoadingDepot, EngineError> {
+        let found = self
+            .board
+            .depots
+            .iter()
+            .enumerate()
+            .filter(|(_, depot)| depot.name == name)
+            .find_map(|(at, depot)| {
+                let poster = depot
+                    .posters
+                    .iter()
+                    .position(|&place| place == self.place)?;
+                Some((at, poster))
+            });
+        let (depot, poster) =
+            found.ok_or_else(|| undeclared(self.life.module, name, "posts in"))?;
+        Ok(LoadingDepot::new(Arc::clone(&self.board), depot, poster))
+    }
+
+    /// The taking side of the depot of loading `name`, which the module declared it takes from
+    /// (`ModuleDeclarations::loading_depot_takes`), for the life of the handle: its values come
+    /// from the installation of that life. Out of a step.
+    ///
+    /// # Errors
+    ///
+    /// `module.loading_depot_undeclared` when the module does not declare it.
+    pub fn loading_depot_intake(
+        &self,
+        name: &'static str,
+    ) -> Result<LoadingDepotIntake, EngineError> {
+        let depot = self
+            .board
+            .depots
+            .iter()
+            .position(|depot| depot.name == name && depot.taker == Some(self.place))
+            .ok_or_else(|| undeclared(self.life.module, name, "takes from"))?;
+        Ok(LoadingDepotIntake::new(
+            Arc::clone(&self.board),
+            depot,
+            self.life.module,
+            self.life.instance,
+        ))
+    }
+
+    /// Opens a window of loading of `kind`, for `reason` (`docs/design/core.md` amendment 90
+    /// point 2 (a)): the module of the scenes at the loading of a level. Its number. Out of a
+    /// step.
+    ///
+    /// # Errors
+    ///
+    /// `engine.loading_already_open` while a window is open; `task.owner_revoked` once the life
+    /// of the handle ended.
+    pub fn open_loading(
+        &self,
+        reason: &'static str,
+        kind: t3dd_tasks::WindowKind,
+    ) -> Result<u64, EngineError> {
+        if !self.lives() {
+            return Err(revoked(self.life.module, TAKES_LOADING));
+        }
+        self.board.open_loading(reason, kind)
+    }
 }
 
-/// The refusal of a post by a life of `module` that ended: `task.owner_revoked`.
-fn revoked(module: ModuleName) -> EngineError {
+/// The refusal of a life of `module` that ended, used to `what`: `task.owner_revoked`.
+fn revoked(module: ModuleName, what: &str) -> EngineError {
     EngineError::new(
         TaskError::OwnerRevoked.code(),
         t3dd_base::message!(
-            "the life of the module {module} that posts the work of the background ended",
-            module = module.0
+            "the life of the module {module} ended: it {what}",
+            module = module.0,
+            what = what
         ),
     )
 }
+
+/// What a life that ended no longer posts.
+const POSTS_BACKGROUND: &str = "posts no work of the background";
+/// What a life that ended no longer takes.
+const TAKES_LOADING: &str = "takes nothing of the window of loading";
 
 /// The refusal of a post by `module`, every case of its shelf taken: `module.background_busy`.
 fn busy(module: ModuleName) -> EngineError {

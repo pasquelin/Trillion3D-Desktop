@@ -111,6 +111,52 @@ fn owned_timers_and_threads_are_closed_by_module() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Once the scheduler stopped, the opener still disarms — a round of the timers begun before
+/// the stop is not cut by it — and still closes what a module holds: a timer of the module is
+/// disarmed and counted by the close, another disarmed by its handle; a thread of the module,
+/// which the stop neither asks nor waits for, is still counted alive, asked by the close,
+/// watched, and it ends. Only a change of period is refused, by the scheduler as by the opener.
+#[test]
+fn after_the_stop_the_close_still_disarms_and_asks() {
+    within(|| -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let opener = scheduler.task_opener();
+        let alpha = life("alpha", 1);
+        let timer = arm(&scheduler, &opener, "test.alpha.after", "alpha")?;
+        arm(&scheduler, &opener, "test.alpha.closed", "alpha")?;
+        let thread = opener.spawn_dedicated_for(
+            alpha,
+            DedicatedSpec::sleeping_service("test-alpha-after"),
+            until_asked(),
+        )?;
+        let _ = scheduler.stop_here();
+
+        assert!(!scheduler.retime_timer(timer, t3dd_base::NanoDuration(FAR_AHEAD_NS)));
+        assert!(!opener.retime_timer(timer, t3dd_base::NanoDuration(FAR_AHEAD_NS)));
+        assert!(
+            opener.disarm_timer(timer),
+            "a disarm after the stop disarms"
+        );
+        assert!(!opener.disarm_timer(timer), "already disarmed");
+        assert_eq!(opener.threads_alive(ModuleName("alpha"), 2), 1);
+        let mut report = OwnedReport::default();
+        opener.close_owned(alpha, &mut report);
+        assert_eq!(
+            (
+                report.timers_disarmed,
+                report.threads_asked,
+                report.still_running.len()
+            ),
+            (1, 1, 1)
+        );
+        assert!(armed(&scheduler).is_empty(), "{:?}", armed(&scheduler));
+        assert!(ended(&thread), "the thread asked by the close ends");
+        assert_eq!(opener.threads_alive(ModuleName("alpha"), 2), 0);
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// After the stop of a module, every thread of its life still running is watched: the one its
 /// module forgot, asked and counted by the close, and the one it asked itself, not counted; the
 /// watches go into the vector the caller reserved, which does not grow, and read each thread

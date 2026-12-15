@@ -35,6 +35,7 @@ use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::births::WorldBirths;
 use super::costs::PropagationMeasure;
+use super::loading::LoadingTopics;
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
 use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
@@ -349,6 +350,15 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         },
         conductor,
     )?;
+    // The first window of loading, of the kind `LoadingScreen`: it opens once every module of the
+    // start is installed, and closes once every module that holds it said it done
+    // (`docs/design/core.md` amendment 90 point 2 (a)).
+    let modules: Vec<ModuleName> = host.declarations().map(|(module, _)| module).collect();
+    host.open_first_loading(Box::new(LoadingTopics::new(
+        Arc::clone(&commands),
+        service.registry(),
+        modules.into_iter(),
+    )));
     // The reading of the pressure: a timer of the scheduler, not the conductor's.
     let mut pressure = PressureTimer::start(
         pressure,
