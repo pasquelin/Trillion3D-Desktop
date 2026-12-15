@@ -1256,7 +1256,7 @@ fn typed_arguments_to_a_federated_command_are_refused() -> Outcome {
 
 /// The entry of `dev` in `command.provider.list`.
 fn listed(registry: &Registry) -> Outcome<Value> {
-    let list = call_as_person(registry, "command.provider.list", "{}")?;
+    let list = call_as_person(registry, crate::commands::PROVIDER_LIST, "{}")?;
     Ok(result_json(registry, &list)["providers"][0].clone())
 }
 

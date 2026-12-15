@@ -995,7 +995,7 @@ mod tests {
             let registry = registry(present, None)?;
             let catalog = leak_catalog(&registry.catalog().full);
             let tree = cli_tree(catalog);
-            let names: Vec<&str> = catalog["commands"]
+            let names: Vec<&str> = catalog[Catalog::COMMANDS_KEY]
                 .as_array()
                 .ok_or("no commands")?
                 .iter()
