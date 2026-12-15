@@ -350,9 +350,6 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         },
         conductor,
     )?;
-    // The first window of loading, of the kind `LoadingScreen`: it opens once every module of the
-    // start is installed, and closes once every module that holds it said it done
-    // (`docs/design/core.md` amendment 90 point 2 (a)).
     // The reading of the pressure: a timer of the scheduler, not the conductor's. Made before the
     // first window, which gives the window of preparation the memory it reads.
     let mut pressure = PressureTimer::start(
@@ -362,6 +359,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         conductor.wake_handle(),
         Arc::clone(&scheduler),
     );
+    // The first window of loading, of the kind `LoadingScreen`: it opens once every module of the
+    // start is installed, and closes once every module that holds it said it done
+    // (`docs/design/core.md` amendment 90 point 2 (a)).
     let modules: Vec<ModuleName> = host.declarations().map(|(module, _)| module).collect();
     host.open_first_loading(Box::new(LoadingTopics::new(
         Arc::clone(&commands),

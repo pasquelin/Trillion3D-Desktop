@@ -13,7 +13,7 @@
 //! report of a stage, no lock — a report that finds the guard borrowed passes. Without any report,
 //! `H` stays at zero.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::{NS_PER_US, NanoDuration, Nanos, PERMILLE};
@@ -39,11 +39,30 @@ struct Trend {
 struct Inner {
     trends: Vec<Option<Trend>>,
     scratch: Vec<u32>,
+    /// `H_fail`: the level the guard stays under, raised back towards the ceiling by a step per
+    /// `guard_memory_ms` of calm, never forgotten at once (amendment 76 point 8).
     fail: Option<u32>,
+    /// The level the helpers were blamed at last: a failure at it or above lowers `H_fail` by
+    /// `guard_fail_factor_permille`.
+    failed_at: Option<u32>,
     safe: u32,
     calm: u32,
     last_blame: Option<Nanos>,
+    /// When `H_fail` was raised last: the next raise waits `guard_memory_ms` more.
+    fail_raised: Option<Nanos>,
     blames: u64,
+}
+
+impl Inner {
+    /// Back to what a guard knows before its first report, its trends kept.
+    fn forget(&mut self) {
+        self.fail = None;
+        self.failed_at = None;
+        self.safe = 0;
+        self.calm = 0;
+        self.last_blame = None;
+        self.fail_raised = None;
+    }
 }
 
 /// The guard.
@@ -59,6 +78,8 @@ pub(crate) struct Guard {
     fail_factor: AtomicU32,
     climb_images: AtomicU32,
     climb: AtomicU32,
+    /// A reset asked while a report held the guard: the next report forgets first.
+    reset_asked: AtomicBool,
     inner: AtomicRefCell<Inner>,
 }
 
@@ -89,14 +110,17 @@ impl Guard {
             fail_factor: AtomicU32::new(0),
             climb_images: AtomicU32::new(1),
             climb: AtomicU32::new(0),
+            reset_asked: AtomicBool::new(false),
             inner: AtomicRefCell::new(Inner {
                 // One place per stage, empty: a trend is made at the first report of its stage.
                 trends: (0..GuardStage::COUNT).map(|_| None).collect(),
                 scratch: Vec::new(),
                 fail: None,
+                failed_at: None,
                 safe: 0,
                 calm: 0,
                 last_blame: None,
+                fail_raised: None,
                 blames: 0,
             }),
         }
@@ -111,14 +135,22 @@ impl Guard {
         self.climb_images
             .store(config.climb_images.max(1), Ordering::Relaxed);
         self.climb.store(config.climb_permille, Ordering::Relaxed);
-        let baseline = config.baseline_images.max(1);
-        if self.baseline.swap(baseline, Ordering::AcqRel) != baseline
-            && let Ok(mut inner) = self.inner.try_borrow_mut()
+        // A new length of trend: each trend is made again at its next report, at the length in
+        // use then (`judge`), whatever report holds the guard now.
+        self.baseline
+            .store(config.baseline_images.max(1), Ordering::Release);
+    }
+
+    /// Back to zero: no helper allowed, nothing learned of a level — the last value of the window
+    /// fell, or the mode of play changed (amendment 76 point 8 (b)). A report that holds the guard
+    /// meanwhile leaves the forgetting to the next one.
+    pub(crate) fn reset(&self) {
+        self.reset_asked.store(true, Ordering::Release);
+        self.allows.store(0, Ordering::Release);
+        if let Ok(mut inner) = self.inner.try_borrow_mut()
+            && self.reset_asked.swap(false, Ordering::AcqRel)
         {
-            // A new length of trend: the trends start again, off the frame.
-            for trend in &mut inner.trends {
-                *trend = None;
-            }
+            inner.forget();
         }
     }
 
@@ -138,7 +170,12 @@ impl Guard {
             ),
             ..GuardStatus::default()
         };
-        if let Ok(inner) = self.inner.try_borrow() {
+        // A report holds the guard a few comparisons: read again once before saying nothing.
+        let inner = self.inner.try_borrow().ok().or_else(|| {
+            core::hint::spin_loop();
+            self.inner.try_borrow().ok()
+        });
+        if let Some(inner) = inner {
             status.fail = inner.fail;
             status.safe = inner.safe;
             status.calm = inner.calm;
@@ -216,6 +253,9 @@ fn judge(guard: &Guard, report: Report) -> bool {
         return false;
     };
     let inner = &mut *inner;
+    if guard.reset_asked.swap(false, Ordering::AcqRel) {
+        inner.forget();
+    }
     let held = guard.allows();
     let slack = NanoDuration(guard.slack_ns.load(Ordering::Relaxed));
     let late = late_stage(report.work, report.period, slack);
@@ -225,15 +265,23 @@ fn judge(guard: &Guard, report: Report) -> bool {
     // flight — the tail of a drop never enters it.
     if held == 0 && !report.helpers_in_flight {
         let scratch = &mut inner.scratch;
-        let trend = inner.trends[report.stage.index()].get_or_insert_with(|| {
-            // The scratch of the p95 takes its room with the first trend, never at a late stage.
+        let place = &mut inner.trends[report.stage.index()];
+        // Made at the first report of its stage, and again at the length in use when it changed.
+        if place
+            .as_ref()
+            .is_none_or(|trend| trend.samples.len() != baseline)
+        {
+            // The scratch of the p95 takes its room with the trend, never at a late stage.
             scratch.reserve(baseline);
-            Trend {
+            *place = Some(Trend {
                 samples: vec![0; baseline].into_boxed_slice(),
                 next: 0,
                 filled: 0,
-            }
-        });
+            });
+        }
+        let Some(trend) = place.as_mut() else {
+            return false;
+        };
         super::memory::push_sliding(
             &mut trend.samples,
             &mut trend.next,
@@ -251,17 +299,20 @@ fn judge(guard: &Guard, report: Report) -> bool {
         });
         if blamed {
             let factor = u64::from(guard.fail_factor.load(Ordering::Relaxed));
-            inner.fail = Some(match inner.fail {
-                // A failure repeated at the level that failed or above lowers it.
-                Some(fail) if held >= fail => {
-                    t3dd_base::noise::saturated_u32_of(u64::from(fail) * factor / PERMILLE).max(1)
+            inner.fail = Some(match inner.failed_at {
+                // A failure repeated at the level that failed last or above lowers that level by
+                // the factor.
+                Some(failed) if held >= failed => {
+                    t3dd_base::noise::saturated_u32_of(u64::from(failed) * factor / PERMILLE).max(1)
                 }
                 _ => held,
             });
+            inner.failed_at = Some(held);
             let below = inner.fail.map_or(0, |fail| fail.saturating_sub(1));
             inner.safe = inner.safe.min(below);
             inner.calm = 0;
             inner.last_blame = Some(report.now);
+            inner.fail_raised = None;
             inner.blames += 1;
             guard.allows.store(0, Ordering::Release);
             return true;
@@ -274,9 +325,19 @@ fn judge(guard: &Guard, report: Report) -> bool {
     }
     inner.calm = inner.calm.saturating_add(1);
     let since_blame = inner.last_blame.map(|at| report.now.saturating_since(at));
-    if inner.fail.is_some() && since_blame.is_some_and(|since| since >= memory) {
-        // `H_fail` returns towards the ceiling after `guard_memory_ms` without a blame.
-        inner.fail = None;
+    let step = super::share_up(report.ceiling, guard.climb.load(Ordering::Relaxed)).max(1);
+    // `H_fail` returns towards the ceiling by a step per `guard_memory_ms` without a blame, so
+    // that the climb by halves under it, then the factor of a repeated failure, still apply.
+    let since_raise = inner
+        .fail_raised
+        .or(inner.last_blame)
+        .map(|at| report.now.saturating_since(at));
+    if let Some(fail) = inner.fail
+        && since_raise.is_some_and(|since| since >= memory)
+    {
+        let raised = fail.saturating_add(step);
+        inner.fail = (raised <= report.ceiling).then_some(raised);
+        inner.fail_raised = Some(report.now);
     }
     let climb_images = guard.climb_images.load(Ordering::Relaxed);
     if inner.calm < climb_images {
@@ -284,7 +345,6 @@ fn judge(guard: &Guard, report: Report) -> bool {
     }
     inner.calm = 0;
     inner.safe = inner.safe.max(held);
-    let step = super::share_up(report.ceiling, guard.climb.load(Ordering::Relaxed)).max(1);
     let limit = inner
         .fail
         .map_or(report.ceiling, |fail| fail.saturating_sub(1))
@@ -451,6 +511,80 @@ mod tests {
             at = calm(&guard, u64::from(config().climb_images), 8, at);
             assert!(guard.allows() < failed, "{} at {at} ms", guard.allows());
         }
+    }
+
+    /// Climbs `guard` until it allows `level` or more.
+    fn climb_to(guard: &Guard, level: u32, mut at: u64) -> u64 {
+        while guard.allows() < level {
+            at = calm(guard, u64::from(config().climb_images), 8, at);
+        }
+        at
+    }
+
+    /// Past its memory, the guard climbs from `H_safe` towards `H_fail − 1` by halves, never to
+    /// the level that failed; a failure repeated at that level or above lowers it by the factor
+    /// (amendment 72 point 4 bis (c) and (d); fault planted before amendment 76: `H_fail` forgotten
+    /// at the memory, the guard went straight back to the level that failed).
+    #[test]
+    fn guard_climbs_by_halves_and_lowers_by_the_factor() {
+        let guard = guard();
+        let memory_ms = config().memory.0 / MS;
+        let at = climb_to(&guard, 6, 0);
+        let failed = guard.allows();
+        let mut at = at + 16;
+        assert!(judge(&guard, report(GuardStage::Output, 40, 16, at)));
+        // Within the memory: never at the level that failed.
+        let blamed_at = at;
+        let mut most = 0;
+        while at < blamed_at + memory_ms - 1000 {
+            at = calm(&guard, u64::from(config().climb_images), 8, at);
+            most = most.max(guard.allows());
+        }
+        assert!(
+            most < failed,
+            "{most} at the level that failed, {failed}, within the memory"
+        );
+        // Past it, `H_fail` raised by one step: the climb goes by halves up to `H_fail − 1`, never
+        // past it.
+        let step = super::super::share_up(16, config().climb_permille).max(1);
+        let mut most = 0;
+        while at < blamed_at + memory_ms + memory_ms / 2 {
+            at = calm(&guard, u64::from(config().climb_images), 8, at);
+            most = most.max(guard.allows());
+        }
+        assert!(
+            most < failed + step,
+            "{most} past `H_fail − 1`, {}",
+            failed + step - 1
+        );
+        assert!(
+            most >= failed,
+            "the halves reach past the old level: {most}"
+        );
+        // The level raised back past the memory; a failure at the level that failed lowers it.
+        let at = climb_to(&guard, failed, at) + 16;
+        assert!(judge(&guard, report(GuardStage::Output, 40, 16, at)));
+        let status = guard.status();
+        let lowered = u64::from(failed) * u64::from(config().fail_factor_permille) / PERMILLE;
+        assert_eq!(
+            status.fail,
+            Some(u32::try_from(lowered).unwrap_or(0).max(1))
+        );
+    }
+
+    /// A reset forgets what was learned: nothing allowed, no level that failed (amendment 76 point
+    /// 8 (b)).
+    #[test]
+    fn guard_reset_forgets_its_levels() {
+        let guard = guard();
+        let at = climb_to(&guard, 4, 0) + 16;
+        assert!(judge(&guard, report(GuardStage::Output, 40, 16, at)));
+        assert!(guard.status().fail.is_some());
+        guard.reset();
+        let status = guard.status();
+        assert_eq!(status.allows, 0);
+        assert_eq!(status.fail, None);
+        assert_eq!(status.calm, 0);
     }
 
     /// A machine whose image misses from five helpers: the guard settles below without a miss

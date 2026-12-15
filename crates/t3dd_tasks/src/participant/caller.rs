@@ -81,11 +81,11 @@ pub fn calling_thread() -> CallingThread {
                 let at = at.try_borrow().ok()?;
                 let at = at.as_ref()?;
                 Some(match at.family {
-                    Family::Frame => CallingThread::FrameWorker,
-                    Family::Service if runs_band_of_image(&at.shared, at.place) => {
+                    Some(Family::Frame) => CallingThread::FrameWorker,
+                    Some(Family::Service) if runs_band_of_image(&at.shared, at.place) => {
                         CallingThread::FrameTask
                     }
-                    Family::Service => CallingThread::Other,
+                    Some(Family::Service) | None => CallingThread::Other,
                 })
             })
             .ok()
@@ -167,8 +167,9 @@ fn running_band(shared: &Shared, place: usize) -> Option<Band> {
 
 /// The worker a thread is, for `calling_thread`: its family, its scheduler and its place.
 struct WorkerAt {
-    /// Its family.
-    family: Family,
+    /// Its family; `None` for a helper of preparation (`ordonnanceur.md` amendment 72), which
+    /// holds no image, as a worker of service outside the bands of the image.
+    family: Option<Family>,
     /// Its scheduler.
     shared: Arc<Shared>,
     /// Its place of participant.
@@ -226,6 +227,18 @@ impl WorkerThread {
     /// `shared` is one atomic increment, at the birth of the worker, which holds its own for
     /// its life anyway.
     pub(crate) fn mark(family: Family, shared: &Arc<Shared>, place: usize) -> Self {
+        Self::mark_as(Some(family), shared, place)
+    }
+
+    /// Marks the calling thread as the helper of preparation at `place` of `shared`: a thread
+    /// that never waits nor is attached, as a worker, of no family (`ordonnanceur.md` amendment
+    /// 72 point 4).
+    pub(crate) fn mark_helper(shared: &Arc<Shared>, place: usize) -> Self {
+        Self::mark_as(None, shared, place)
+    }
+
+    /// The mark of a worker of `family`, or of a helper.
+    fn mark_as(family: Option<Family>, shared: &Arc<Shared>, place: usize) -> Self {
         WORKER.set(WorkerMark::InTasks);
         WORKER_AT.set(Some(WorkerAt {
             family,
@@ -421,7 +434,7 @@ mod tests {
         let shared = Arc::clone(&scheduler.shared);
         let readings = std::thread::spawn(move || {
             WORKER_AT.set(Some(WorkerAt {
-                family: Family::Frame,
+                family: Some(Family::Frame),
                 shared,
                 place: 0,
             }));

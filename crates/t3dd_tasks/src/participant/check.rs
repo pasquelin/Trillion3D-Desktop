@@ -880,18 +880,44 @@ fn check_preparation(config: &SchedulerConfig) -> Result<(), TaskError> {
         guard.climb_permille,
         P::GUARD_CLIMB_PERMILLE_RANGE,
     )?;
-    // Never above the class of the workers of service (amendment 72 point 4 (b)): a value
-    // higher is refused, never brought back.
-    if let (Some(asked), Some(service)) = (preparation.helper_class, config.service_class)
-        && asked.priority() > service.priority()
-    {
-        return Err(TaskError::SettingNotAChoice {
-            setting: P::HELPER_CLASS_NAME,
-            value: asked.name(),
-        });
-    }
+    combined(crate::commands::creation_floor_valid(
+        Some(preparation.creation_floor_bytes),
+        Some(preparation.creation_bytes),
+    ))?;
+    // The class of the screen of loading against that of the workers of service is judged once
+    // that class is resolved (`preparation_classes`); here the two classes asked between them.
     combined(crate::commands::in_play_class_valid(
         preparation.helper_class,
+        preparation.in_play_class,
+    ))
+}
+
+/// The classes of the helpers of preparation against `service`, the class of the workers of
+/// service resolved — the one written, or the rule of the host —: neither the class of the screen
+/// of loading nor that of play above it, the class of play not above that of the screen of loading
+/// (amendment 72 point 4 (b); amendment 76 point 10). A value higher is refused, never brought
+/// back.
+pub(super) fn preparation_classes(
+    config: &SchedulerConfig,
+    service: ThreadClass,
+) -> Result<(), TaskError> {
+    type P = TaskPreparationSettings;
+    let preparation = &config.preparation;
+    for (setting, asked) in [
+        (P::HELPER_CLASS_NAME, preparation.helper_class),
+        (P::IN_PLAY_CLASS_NAME, preparation.in_play_class),
+    ] {
+        if let Some(asked) = asked
+            && asked.priority() > service.priority()
+        {
+            return Err(TaskError::SettingNotAChoice {
+                setting,
+                value: asked.name(),
+            });
+        }
+    }
+    combined(crate::commands::in_play_class_valid(
+        preparation.helper_class.or(Some(service)),
         preparation.in_play_class,
     ))
 }

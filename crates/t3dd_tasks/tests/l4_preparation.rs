@@ -27,7 +27,7 @@ use t3dd_tasks::{
 use t3dd_topology::ThreadClass;
 
 /// Fixed (format): what the name of the thread of a helper of preparation begins with.
-const HELPER: &str = "t3dd-preparation-";
+const HELPER: &str = "t3dd-prep-";
 
 /// A job of one step that notes the thread it ran on, and lasts `lasts`.
 struct Noted {
@@ -187,7 +187,27 @@ fn helpers_never_take_a_frame_node_nor_a_blocking_step() {
                 ..preparation()
             },
         )?;
-        std::thread::sleep(Duration::from_millis(50));
+        // A task of a frame and a step of preparation posted after it: once the step ran on a
+        // helper, the helpers have looked at the shelves — a state, never a duration.
+        static FRAME_THREAD: Mutex<String> = Mutex::new(String::new());
+        fn on_frame(_ctx: &TaskContext<'_>, _payload: t3dd_tasks::TaskPayload) {
+            *FRAME_THREAD.locked() = std::thread::current().name().unwrap_or("").to_owned();
+        }
+        static ON_FRAME: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
+            name: "test.on_frame",
+            run: on_frame,
+        };
+        scheduler.spawn_fixed(&ON_FRAME, t3dd_tasks::TaskPayload::default(), Band::Frame)?;
+        let marked = Notes::new();
+        spawner.spawn_job(marked.job(Duration::ZERO), preparation())?;
+        assert!(until(
+            || marked.ran() == 1 && !FRAME_THREAD.locked().is_empty()
+        ));
+        assert!(marked.threads().iter().all(|name| name.starts_with(HELPER)));
+        assert!(
+            !FRAME_THREAD.locked().starts_with(HELPER),
+            "a helper took a task of a frame"
+        );
         assert_eq!(blocking.ran(), 0, "a helper took a blocking step");
         drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
@@ -466,4 +486,273 @@ fn helper_class_is_never_above_service() {
         Scheduler::start(&config, &one_level(4)),
         Err(TaskError::SettingNotAChoice { .. })
     ));
+}
+
+/// A job of preparation whose fall panics, once its step ended: the job ends in fault, the helper
+/// that played it goes on, and the stop finds every helper gone (amendment 76 point 1). Fault
+/// planted before it: the fall outside any catch — the helper died with its place held, the job
+/// never ended, and the stop waited for it forever.
+#[test]
+fn a_panic_in_a_helper_is_taken_up_and_the_stop_ends() {
+    struct FallsPanicking;
+    impl SteppedJob for FallsPanicking {
+        fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+            JobStep::Done
+        }
+    }
+    impl Drop for FallsPanicking {
+        fn drop(&mut self) {
+            if std::thread::current()
+                .name()
+                .is_some_and(|name| name.starts_with(HELPER))
+            {
+                panic!("the fall of a job of the test panics");
+            }
+        }
+    }
+    within(|| {
+        let scheduler = started(1, 1, 4)?;
+        let spawner = scheduler.job_spawner();
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let handle = spawner.spawn_job(Box::new(FallsPanicking), preparation())?;
+        assert!(until(|| matches!(
+            spawner.job_state(handle),
+            SteppedJobState::Finished | SteppedJobState::Failed { .. }
+        )));
+        // A helper still takes the steps of preparation.
+        let notes = Notes::new();
+        for _ in 0..4 {
+            spawner.spawn_job(notes.job(Duration::ZERO), preparation())?;
+        }
+        assert!(until(|| notes.ran() == 4));
+        assert!(notes.threads().iter().all(|name| name.starts_with(HELPER)));
+        drop(released);
+        assert!(until(|| scheduler.is_finished(busy)));
+        window.close();
+        let report = scheduler.stop_here();
+        assert_eq!(report.workers_left, 0, "{report:?}");
+        assert!(
+            scheduler
+                .thread_list()
+                .iter()
+                .all(|record| !matches!(record.kind, ThreadKind::Preparation(_)))
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A step of preparation a person waits for goes to the waited workers while no helper may take
+/// it under the rule in force — in play at `off` —, to the shelf of preparation otherwise
+/// (amendment 76 point 2). Fault planted before it: any open window sent it to the shelf of
+/// preparation, the waited workers lost.
+#[test]
+fn a_waited_step_keeps_its_waited_workers_while_no_helper_takes_it() {
+    within(|| {
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        // A class of service below the waited class: a waited worker is born beside it.
+        config.service_class = Some(ThreadClass::Economy);
+        config.waited_workers = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let waited = JobTraits {
+            priority: JobPriority::Interactive,
+            ..preparation()
+        };
+        let window = scheduler.open_preparation_window(WindowKind::InPlay);
+        // The worker of service held: only the waited worker takes the step, if it goes its way.
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let notes = Notes::new();
+        spawner.spawn_job(notes.job(Duration::ZERO), waited)?;
+        assert!(until(|| notes.ran() == 1));
+        drop(released);
+        assert!(until(|| scheduler.is_finished(busy)));
+        assert!(
+            notes.threads().iter().all(|name| name.contains("-waited-")),
+            "{:?}",
+            notes.threads()
+        );
+        window.close();
+        // At the screen of loading, helpers take it.
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let loading = Notes::new();
+        spawner.spawn_job(loading.job(Duration::ZERO), waited)?;
+        assert!(until(|| loading.ran() == 1));
+        assert!(
+            loading
+                .threads()
+                .iter()
+                .all(|name| name.starts_with(HELPER) || name.contains("-waited-")),
+            "{:?}",
+            loading.threads()
+        );
+        drop(released);
+        assert!(until(|| scheduler.is_finished(busy)));
+        window.close();
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Openings and applications at once never make two helpers in one place (amendment 76 point 4).
+/// Fault planted before it: a place read free, then taken without an exchange.
+#[test]
+fn births_at_once_never_share_a_place() {
+    within(|| {
+        let config = SchedulerConfig::for_tests(1, 1);
+        let topology = one_level(8);
+        let scheduler = Arc::new(Scheduler::start(&config, &topology)?);
+        for _ in 0..20 {
+            let applying = {
+                let scheduler = Arc::clone(&scheduler);
+                let topology = topology.clone();
+                std::thread::spawn(move || {
+                    let mut config = SchedulerConfig::for_tests(1, 1);
+                    config.preparation.helpers = Count::Set(7);
+                    scheduler.apply(&config, &topology).map(drop)
+                })
+            };
+            let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+            applying
+                .join()
+                .unwrap_or_else(|_| panic!("the application panicked"))?;
+            let listed = helpers_of(&scheduler, HelperSet::LoadingScreen);
+            let mut places: Vec<_> = listed.iter().map(|record| record.participant).collect();
+            let all = places.len();
+            places.sort_unstable_by_key(|place| place.map(|place| place.0));
+            places.dedup();
+            assert_eq!(places.len(), all, "two helpers in one place: {listed:?}");
+            window.close();
+        }
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A class of the screen of loading changed during a window: the set is born again at its new
+/// class, though its old helpers held the places (amendment 76 point 7). Fault planted before
+/// it: the new set, its places held, was never born.
+#[test]
+fn a_class_changed_in_a_window_makes_the_set_again() {
+    within(|| {
+        let config = SchedulerConfig::for_tests(1, 1);
+        let topology = one_level(4);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
+            .len()
+            == 3));
+        let mut lower = config;
+        lower.preparation.helper_class = Some(ThreadClass::Idle);
+        scheduler.apply(&lower, &topology)?;
+        assert!(until(|| {
+            let listed = helpers_of(&scheduler, HelperSet::LoadingScreen);
+            listed.len() == 3
+                && listed
+                    .iter()
+                    .all(|record| record.requested == ThreadClass::Idle)
+        }));
+        window.close();
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A class of preparation or of play above the class of the workers of service resolved — none
+/// written: the rule of the host — is refused (amendment 76 point 10).
+#[test]
+fn preparation_classes_are_judged_against_the_service_resolved() {
+    for (helper, in_play) in [
+        (Some(ThreadClass::Critical), None),
+        (None, Some(ThreadClass::Critical)),
+    ] {
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.service_class = None;
+        config.preparation.helper_class = helper;
+        config.preparation.in_play_class = in_play;
+        assert!(
+            matches!(
+                Scheduler::start(&config, &one_level(4)),
+                Err(TaskError::SettingNotAChoice { .. })
+            ),
+            "{helper:?} {in_play:?}"
+        );
+    }
+}
+
+/// The last close forgets the tracks that played: the next window takes the rule of the screen
+/// of loading (amendment 76 point 11).
+#[test]
+fn the_last_close_forgets_the_tracks() {
+    within(|| {
+        let scheduler = started(1, 1, 4)?;
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        window.set_tracks_playing(true);
+        assert_eq!(scheduler.preparation_width(), 1);
+        window.close();
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        assert!(until(|| scheduler.preparation_width() == 4));
+        window.close();
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A step of preparation that asks, from a helper, to attach its thread is refused: a helper never
+/// waits nor is attached, as a worker (amendment 76). Fault planted before it: the helper was not
+/// marked, and the attach was taken.
+#[test]
+fn a_helper_refuses_an_attach_from_its_step() {
+    struct Attaches {
+        scheduler: Arc<Scheduler>,
+        refused: Arc<AtomicU64>,
+    }
+    impl SteppedJob for Attaches {
+        fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+            if self
+                .scheduler
+                .attach_current_thread(
+                    t3dd_tasks::AttachedRole::Participant("test.helper"),
+                    CoreOccupancy::Sleeping,
+                )
+                .is_err()
+            {
+                self.refused.fetch_add(1, Ordering::AcqRel);
+            }
+            JobStep::Done
+        }
+    }
+    within(|| {
+        let scheduler = Arc::new(started(1, 1, 4)?);
+        let spawner = scheduler.job_spawner();
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let refused = Arc::new(AtomicU64::new(0));
+        let handle = spawner.spawn_job(
+            Box::new(Attaches {
+                scheduler: Arc::clone(&scheduler),
+                refused: Arc::clone(&refused),
+            }),
+            preparation(),
+        )?;
+        assert!(until(
+            || spawner.job_state(handle) == SteppedJobState::Finished
+        ));
+        assert_eq!(refused.load(Ordering::Acquire), 1, "the attach was taken");
+        drop(released);
+        assert!(until(|| scheduler.is_finished(busy)));
+        window.close();
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
 }

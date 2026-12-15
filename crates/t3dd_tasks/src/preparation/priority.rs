@@ -116,8 +116,9 @@ pub(super) fn pose(shared: &Shared, set: HelperSet, thread_place: usize) {
             state
                 .in_play_priority
                 .store(taken.byte(), Ordering::Release);
-            if taken != InPlayPriority::Class && state.tunables.cgroup_idle.load(Ordering::Relaxed)
-            {
+            // The group of `cpu.idle` goes with the lowest priority — the rule of the set, not what
+            // the system gave (amendment 76 point 13).
+            if state.class_of(set).is_none() && state.tunables.cgroup_idle.load(Ordering::Relaxed) {
                 let joined = cgroup::join();
                 state.cgroup.store(joined.byte(), Ordering::Release);
             }
@@ -239,10 +240,22 @@ mod cgroup {
         }
         for (file, value) in [("cgroup.type", "threaded"), ("cpu.idle", "1")] {
             if std::fs::write(format!("{sub}/{file}"), value).is_err() {
+                // A sub-group that cannot serve leaves no folder behind.
+                let _ = std::fs::remove_dir(&sub);
                 return Err(CgroupState::Failed);
             }
         }
         Ok(format!("{sub}/cgroup.threads"))
+    }
+
+    /// The stop, once its helpers left: the sub-group, empty, is removed — a sub-group still held
+    /// by a thread refuses, and stays.
+    pub(super) fn remove() {
+        if let Some(Ok(threads)) = THREADS_FILE.get()
+            && let Some(sub) = std::path::Path::new(threads).parent()
+        {
+            let _ = std::fs::remove_dir(sub);
+        }
     }
 
     /// Joins the sub-group, made the first time.
@@ -268,4 +281,11 @@ mod cgroup {
     pub(super) fn join() -> CgroupState {
         CgroupState::NotAsked
     }
+
+    pub(super) fn remove() {}
+}
+
+/// The stop, once the helpers left: the sub-group of `cpu.idle`, if one was made, removed.
+pub(super) fn after_stop() {
+    cgroup::remove();
 }

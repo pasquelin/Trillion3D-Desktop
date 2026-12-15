@@ -126,6 +126,15 @@ impl HelperSet {
             Self::InPlay => "in_play",
         }
     }
+
+    /// The letter its threads are named by (`t3dd-prep-l-0`, `t3dd-prep-p-0`): a name of a
+    /// thread holds 15 bytes under Linux.
+    pub(crate) const fn letter(self) -> char {
+        match self {
+            Self::LoadingScreen => 'l',
+            Self::InPlay => 'p',
+        }
+    }
 }
 
 /// A stage the guard of the image reads against its own period (amendment 72 point 4 bis (a)).
@@ -258,6 +267,12 @@ pub(crate) struct PreparationState {
     occupying: AtomicU32,
     /// `H` of each set, as the last refresh wrote it.
     allowed: [CacheAligned<AtomicU32>; HELPER_SETS],
+    /// The refreshes begun: a refresh that finds it moved after its writes computed on values
+    /// another changed meanwhile, and computes again (`refresh`).
+    refreshes: AtomicU64,
+    /// The class of the workers of service the set of the screen of loading follows, as last
+    /// applied: a change renews that set when it takes the class of the service.
+    service_class: AtomicU8,
     /// `M`: the creations the memory admits at once.
     admitted_most: CacheAligned<AtomicU32>,
     /// The creations in flight: admitted, their step not ended.
@@ -315,6 +330,8 @@ impl PreparationState {
             hardware_threads: AtomicU32::new(hardware_threads_permitted(topology)),
             occupying: AtomicU32::new(0),
             allowed: core::array::from_fn(|_| CacheAligned(AtomicU32::new(0))),
+            refreshes: AtomicU64::new(0),
+            service_class: AtomicU8::new(CLASS_RULE),
             admitted_most: CacheAligned(AtomicU32::new(u32::MAX)),
             in_flight: CacheAligned(AtomicU32::new(0)),
             helpers_in_flight: AtomicU32::new(0),
@@ -347,9 +364,14 @@ impl PreparationState {
         tunables
             .stack_bytes
             .store(config.helper_stack_bytes, Ordering::Relaxed);
-        tunables
+        if tunables
             .in_play_mode
-            .store(config.in_play_mode.byte(), Ordering::Relaxed);
+            .swap(config.in_play_mode.byte(), Ordering::AcqRel)
+            != config.in_play_mode.byte()
+        {
+            // Another mode: what the guard learned of the old one says nothing of it.
+            self.guard.reset();
+        }
         tunables
             .in_play_share
             .store(config.in_play_share_permille, Ordering::Relaxed);
@@ -414,8 +436,13 @@ impl PreparationState {
     }
 
     /// `H` of the set whose rule applies now; none while the window is closed.
-    fn helpers_allowed_now(&self) -> u32 {
+    pub(crate) fn helpers_allowed_now(&self) -> u32 {
         self.rule().map_or(0, |set| self.allowed(set))
+    }
+
+    /// The helpers of `set` born and not left.
+    fn alive(&self, set: HelperSet) -> u32 {
+        self.sets[set.rank()].alive()
     }
 
     /// `M`: the creations the memory admits at once.
@@ -568,32 +595,53 @@ impl Shared {
     }
 }
 
-/// Writes `H` of each set and `M` again, from what they read now, then wakes the helpers a raise
-/// lets take steps. Lock-free: the conductor's report of a stage calls it through the guard.
+/// Writes `H` of each set and `M` again, from what they read now. Lock-free — the conductor's report
+/// of a stage calls it through the guard —, so two refreshes may cross: each numbers itself
+/// before it reads, and one that finds a later number after its writes computes again, so that
+/// the last writes are always those of values read after the last change. Then: a raise wakes a
+/// helper or a worker of service for a step waiting; a fall, with a step waiting, a worker of
+/// service — the helpers it may have counted on can no longer take it (amendment 76 point 6).
 pub(crate) fn refresh(shared: &Shared) {
     let state = &shared.preparation;
-    let inputs = shared.preparation_inputs();
-    let pressure = state.memory.pressure();
-    let warning = state.tunables.warning_share.load(Ordering::Relaxed);
-    let rule = state.rule();
-    let places = t3dd_base::noise::saturated_u32(state.places_per_set);
-    let mut raised = false;
-    for set in HelperSet::ALL {
-        let allowed = if rule == Some(set) {
-            inputs.allowed(set, pressure, warning).min(places)
-        } else {
-            0
-        };
-        let before = state.allowed[set.rank()].swap(allowed, Ordering::AcqRel);
-        raised |= allowed > before;
+    let (mut raised, mut lowered) = (false, false);
+    loop {
+        let number = state.refreshes.fetch_add(1, Ordering::SeqCst) + 1;
+        let inputs = shared.preparation_inputs();
+        let pressure = state.memory.pressure();
+        let warning = state.tunables.warning_share.load(Ordering::Relaxed);
+        let rule = state.rule();
+        let places = t3dd_base::noise::saturated_u32(state.places_per_set);
+        for set in HelperSet::ALL {
+            let allowed = if rule == Some(set) {
+                inputs.allowed(set, pressure, warning).min(places)
+            } else {
+                0
+            };
+            let before = state.allowed[set.rank()].swap(allowed, Ordering::SeqCst);
+            raised |= allowed > before;
+            lowered |= allowed < before;
+        }
+        let share = state.tunables.memory_share.load(Ordering::Relaxed);
+        let most = state.memory.admitted_most(share);
+        let before = state.admitted_most.swap(most, Ordering::SeqCst);
+        raised |= most > before;
+        lowered |= most < before;
+        if state.refreshes.load(Ordering::SeqCst) == number {
+            break;
+        }
     }
-    let share = state.tunables.memory_share.load(Ordering::Relaxed);
-    let most = state.memory.admitted_most(share);
-    let before = state.admitted_most.swap(most, Ordering::AcqRel);
-    // A raise of `H` or of `M` may let a step waiting on the shelf start.
-    if raised || most > before {
-        fence(Ordering::SeqCst);
+    if !(raised || lowered) {
+        return;
+    }
+    fence(Ordering::SeqCst);
+    // Nothing waits: nobody woken (DEC-080).
+    if shared.globals.is_empty(Shelf::Preparation) {
+        return;
+    }
+    if raised {
         wake_for_shelf(shared);
+    } else {
+        wake_service_for_shelf(shared);
     }
 }
 
@@ -628,19 +676,32 @@ pub(crate) enum Taker {
 /// place under the bound — the step stays on the shelf, never on a lock, and the end of a
 /// creation wakes who takes it.
 #[inline]
-pub(crate) fn take(shared: &Shared, taker: Taker) -> Option<crate::queue::TaskRef> {
+pub(crate) fn take(
+    shared: &Shared,
+    taker: Taker,
+    still_allowed: &dyn Fn() -> bool,
+) -> Option<crate::queue::TaskRef> {
     if shared.globals.is_empty(Shelf::Preparation) {
         return None;
     }
     let state = &shared.preparation;
     let limit = state.admitted_most();
     // `SeqCst`: the count a sleeper of service reads in its last look (`sleeper_work`).
-    state
+    let before = state
         .in_flight
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
             admits_by(held, limit).then_some(held + 1)
         })
         .ok()?;
+    if before == 0 {
+        // A burst begins: its samples of memory with it (amendment 76 point 9 (c)).
+        memory::burst_begins(shared);
+    }
+    // Read again once the place is held: a helper whose `H` fell meanwhile gives it back.
+    if !still_allowed() {
+        give_place_back(shared);
+        return None;
+    }
     match crate::job::take_shelf(shared, Shelf::Preparation) {
         Some(task) => {
             match taker {
@@ -655,11 +716,20 @@ pub(crate) fn take(shared: &Shared, taker: Taker) -> Option<crate::queue::TaskRe
             Some(task)
         }
         None => {
-            // Taken by another meanwhile: the place given back, without a wake — the shelf it
-            // read is empty.
-            state.in_flight.fetch_sub(1, Ordering::SeqCst);
+            // Taken by another meanwhile: the place given back.
+            give_place_back(shared);
             None
         }
+    }
+}
+
+/// A place under the bound taken for no step given back: a barrier, then, a step waiting, its
+/// taker woken — a taker that read the bound full meanwhile is asleep (amendment 76 point 6).
+fn give_place_back(shared: &Shared) {
+    shared.preparation.in_flight.fetch_sub(1, Ordering::SeqCst);
+    fence(Ordering::SeqCst);
+    if !shared.globals.is_empty(Shelf::Preparation) {
+        wake_for_shelf(shared);
     }
 }
 
@@ -684,9 +754,15 @@ pub(crate) fn creation_ended(shared: &Shared, taker: Taker) {
 /// after a barrier.
 pub(crate) fn wake_for_shelf(shared: &Shared) {
     let helper = helpers::wake_one(shared);
-    if (!helper || shared.globals.len(Shelf::Preparation) > 1)
-        && crate::participant::indivisible_takeable(shared)
-    {
+    if !helper || shared.globals.len(Shelf::Preparation) > 1 {
+        wake_service_for_shelf(shared);
+    }
+}
+
+/// Wakes a sleeper of service for a step of the shelf of preparation, by the rule of the
+/// indivisible steps. Called after a barrier.
+pub(crate) fn wake_service_for_shelf(shared: &Shared) {
+    if crate::participant::indivisible_takeable(shared) {
         crate::sleep::notify(shared, Family::Service, 0);
     }
 }
@@ -723,7 +799,7 @@ pub(crate) fn open_window(shared: &Arc<Shared>, kind: WindowKind) -> Preparation
         state
             .occupying
             .store(shared.threads.occupying(), Ordering::Relaxed);
-        memory::arm_sampler(shared);
+        memory::prepare_samples(shared);
     }
     born_and_refreshed(shared);
     PreparationWindow {
@@ -734,7 +810,7 @@ pub(crate) fn open_window(shared: &Arc<Shared>, kind: WindowKind) -> Preparation
 }
 
 /// The set the rule applies to now is born if it was not, then `H` and `M` written again.
-fn born_and_refreshed(shared: &Arc<Shared>) {
+pub(super) fn born_and_refreshed(shared: &Arc<Shared>) {
     let state = &shared.preparation;
     if let Some(set) = state.rule() {
         let size = shared.preparation_inputs().born_size(set);
@@ -764,6 +840,10 @@ impl PreparationWindow {
             state.in_play_openings.fetch_sub(1, Ordering::AcqRel);
         }
         if state.openings.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // The last value: the window forgets its tracks and its guard, which a next window
+            // learns again, and the sampler stops.
+            state.tracks_playing.store(false, Ordering::Release);
+            state.guard.reset();
             memory::disarm_sampler(shared);
         }
         refresh(shared);
@@ -780,7 +860,8 @@ impl PreparationWindow {
     }
 
     /// Whether a track plays (neither paused nor asleep, `frame.md` §3.10): a window of the kind
-    /// `LoadingScreen` takes the rule of play while one does (amendment 72 point 2).
+    /// `LoadingScreen` takes the rule of play while one does (amendment 72 point 2). Off the
+    /// image: the first time the rule of play applies, its helpers are born here.
     pub fn set_tracks_playing(&self, playing: bool) {
         let state = &self.shared.preparation;
         if state.tracks_playing.swap(playing, Ordering::AcqRel) != playing {
@@ -805,9 +886,13 @@ impl Drop for PreparationWindow {
 /// whose rule applies; outside a window, `min(s, M)`.
 pub(crate) fn width(shared: &Shared) -> u32 {
     let state = &shared.preparation;
+    // `H` within the helpers alive: one not born yet, or gone, takes nothing.
+    let helpers = state
+        .rule()
+        .map_or(0, |set| state.allowed(set).min(state.alive(set)));
     shared
         .family_size(Family::Service)
-        .saturating_add(state.helpers_allowed_now())
+        .saturating_add(helpers)
         .min(state.admitted_most())
 }
 
@@ -815,7 +900,18 @@ pub(crate) fn width(shared: &Shared) -> u32 {
 /// that occupy a core read again, then the set whose rule applies born and `H` written again.
 pub(crate) fn apply(shared: &Arc<Shared>, config: &PreparationConfig, topology: &CpuTopology) {
     let state = &shared.preparation;
-    let renewed = state.configure(config);
+    let mut renewed = state.configure(config);
+    // The set of the screen of loading that follows the class of the workers of service is born
+    // again when that class changes, as for its own (amendment 76 point 7).
+    let service = shared.tunables.class_of(Family::Service).byte();
+    let before = state.service_class.swap(service, Ordering::AcqRel);
+    if before != CLASS_RULE
+        && before != service
+        && state.class_of(HelperSet::LoadingScreen).is_none()
+    {
+        state.sets[HelperSet::LoadingScreen.rank()].renew();
+        renewed[HelperSet::LoadingScreen.rank()] = true;
+    }
     state
         .hardware_threads
         .store(hardware_threads_permitted(topology), Ordering::Relaxed);
@@ -833,6 +929,12 @@ pub(crate) fn apply(shared: &Arc<Shared>, config: &PreparationConfig, topology: 
     } else {
         refresh(shared);
     }
+}
+
+/// The stop, once its workers and helpers left: what the helpers made outside the process given
+/// back (the sub-group of `cpu.idle`).
+pub(crate) fn after_stop() {
+    priority::after_stop();
 }
 
 /// The stop: every helper woken to leave, the sampler disarmed.
@@ -987,13 +1089,13 @@ mod tests {
     fn no_clear_refs_write_in_play() {
         let scheduler = started(InPlayMode::Off);
         let shared = &scheduler.shared;
-        let before = memory::RESETS.load(Ordering::Acquire);
+        let before = shared.preparation.memory.resets.load(Ordering::Acquire);
         let window = scheduler.open_preparation_window(WindowKind::InPlay);
         shared.preparation.in_flight.store(1, Ordering::SeqCst);
         memory::sample(shared);
         memory::sample(shared);
         assert_eq!(
-            memory::RESETS.load(Ordering::Acquire),
+            shared.preparation.memory.resets.load(Ordering::Acquire),
             before,
             "a reset in play"
         );
@@ -1003,7 +1105,10 @@ mod tests {
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         shared.preparation.in_flight.store(1, Ordering::SeqCst);
         memory::sample(shared);
-        assert_eq!(memory::RESETS.load(Ordering::Acquire), before + 1);
+        assert_eq!(
+            shared.preparation.memory.resets.load(Ordering::Acquire),
+            before + 1
+        );
         shared.preparation.in_flight.store(0, Ordering::SeqCst);
         memory::sample(shared);
         window.close();

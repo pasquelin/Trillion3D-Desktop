@@ -694,9 +694,12 @@ fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place
 }
 
 /// The places of the jobs of the commands: `job.max_running` plus one per participant that
-/// may play a step at once (amendment 23 point 1).
+/// may play a step at once (amendment 23 point 1) — never a helper of preparation, which takes
+/// the steps of preparation alone (`ordonnanceur.md` amendment 76 point 13).
 #[test]
 fn the_places_of_the_commands_hold_one_more_per_participant() {
+    /// The places of the helpers on the machine of the test: two sets of its four threads.
+    const HELPER_PLACES: usize = 2 * 4;
     within(|| {
         let mut config = SchedulerConfig::for_tests(1, 2);
         config.jobs.command_places = 1;
@@ -704,7 +707,7 @@ fn the_places_of_the_commands_hold_one_more_per_participant() {
         let status = scheduler.status();
         assert_eq!(
             status.jobs.command_places as usize,
-            1 + status.participant_places
+            1 + status.participant_places - HELPER_PLACES
         );
         Ok::<(), TaskError>(())
     })

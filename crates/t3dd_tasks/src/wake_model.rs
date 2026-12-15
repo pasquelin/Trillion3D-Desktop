@@ -1562,3 +1562,128 @@ fn preparation_wakes_follow_the_model() {
 fn wake_protocol_targeted_an_end_of_creation_without_its_look_is_found() {
     preparation_shelf_scenario(false);
 }
+
+/// A take of the shelf of preparation that held the one place of the bound for a step another
+/// took meanwhile gives the place back (`give_place_back`): the same order as the end of a
+/// creation — the count, a barrier, the look —, so a helper that read the bound full and sleeps is
+/// woken for the step left (amendment 76 point 6 (b)).
+#[test]
+fn preparation_wakes_after_a_take_that_fails() {
+    // The place given back by the failed take is the place of the scenario: the same protocol.
+    preparation_shelf_scenario(true);
+}
+
+/// The helpers allowed fall to zero while a step waits that a helper was woken for: a worker of
+/// service asleep must take it. `refresh` lowers `H`, passes a barrier and wakes a sleeper of
+/// service when the shelf holds a step (amendment 76 point 6 (a)); the helper woken that can no
+/// longer take passes the wake on (`pass_on`).
+struct Lowered {
+    shelf: AtomicU32,
+    allowed: AtomicU32,
+    asleep: AtomicBool,
+    stands: AtomicU32,
+    release: AtomicBool,
+    thread: OnceLock<Thread>,
+    refresh_looks: bool,
+    pass_on: bool,
+}
+
+impl Lowered {
+    /// Wakes the worker of service asleep.
+    fn wake_service(&self) {
+        if self
+            .asleep
+            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            && let Some(thread) = self.thread.get()
+        {
+            thread.unpark();
+        }
+    }
+
+    /// `refresh` lowers `H`.
+    fn lower(&self) {
+        self.allowed.store(0, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.refresh_looks && self.shelf.load(Ordering::SeqCst) > 0 {
+            self.wake_service();
+        }
+    }
+
+    /// The helper woken: it takes the step while allowed, or passes its wake on.
+    fn helper(&self) {
+        if self.allowed.load(Ordering::SeqCst) > 0 {
+            let _taken = self
+                .shelf
+                .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
+        } else if self.pass_on {
+            fence(Ordering::SeqCst);
+            if self.shelf.load(Ordering::SeqCst) > 0 {
+                self.wake_service();
+            }
+        }
+    }
+
+    /// The worker of service, asleep from the start; it takes the step once woken.
+    fn service(&self) {
+        self.stands.store(PARKED, Ordering::SeqCst);
+        while self.asleep.load(Ordering::SeqCst) && !self.release.load(Ordering::SeqCst) {
+            thread::park();
+        }
+        if !self.asleep.load(Ordering::SeqCst) {
+            let _ = self
+                .shelf
+                .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        }
+    }
+}
+
+fn lowered_scenario(refresh_looks: bool, pass_on: bool) {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
+        let world = Arc::new(Lowered {
+            shelf: AtomicU32::new(1),
+            allowed: AtomicU32::new(1),
+            asleep: AtomicBool::new(true),
+            stands: AtomicU32::new(LOOKING),
+            release: AtomicBool::new(false),
+            thread: OnceLock::new(),
+            refresh_looks,
+            pass_on,
+        });
+        let service = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.service())
+        };
+        assert!(world.thread.set(service.thread().clone()).is_ok());
+        let helper = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.helper())
+        };
+        world.lower();
+        assert!(helper.join().is_ok());
+        let lost = world.shelf.load(Ordering::SeqCst) == 1 && world.asleep.load(Ordering::SeqCst);
+        world.release.store(true, Ordering::SeqCst);
+        if let Some(thread) = world.thread.get() {
+            thread.unpark();
+        }
+        assert!(service.join().is_ok());
+        assert!(
+            !lost,
+            "a step of preparation was left to nobody once the helpers fell"
+        );
+    });
+}
+
+/// `H` falls while a step waits: a worker of service takes it.
+#[test]
+fn preparation_wakes_the_service_when_the_helpers_fall() {
+    lowered_scenario(true, true);
+}
+
+/// Fault planted: a fall of `H` that looks at nothing, and a helper that keeps its wake.
+#[test]
+#[should_panic(expected = "a step of preparation was left to nobody once the helpers fell")]
+fn wake_protocol_targeted_a_fall_of_the_helpers_without_its_look_is_found() {
+    lowered_scenario(false, false);
+}

@@ -148,7 +148,7 @@ impl<F: FnOnce()> Drop for ClosedAsItFalls<F> {
 
 /// Shows the calling worker in the profiler by its role and its place (§3.17), at its
 /// start; nothing made without instrumentation.
-fn name_for_profiler(role: &str, place: usize) {
+pub(crate) fn name_for_profiler(role: &str, place: usize) {
     if t3dd_profiling::INSTRUMENTED {
         t3dd_profiling::name_current_thread(&format!("t3dd {role} worker {place}"));
     }
@@ -546,6 +546,7 @@ pub(crate) fn spawn_worker(
         .provider
         .spawn(&name, stack, Box::new(move || worker_main(&owned, start)));
     if let Err(error) = spawned {
+        slot.state.thread_place.store(0, Ordering::Release);
         slot.state
             .occupant
             .store(Occupant::Free.byte(), Ordering::Release);

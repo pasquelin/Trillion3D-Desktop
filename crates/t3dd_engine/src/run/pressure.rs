@@ -15,7 +15,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use t3dd_alloc::{MemorySettingsValues, PressureWatcher, pressure};
 use t3dd_base::NanoDuration;
@@ -25,7 +25,8 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue};
 use t3dd_tasks::{
-    PreparationWindow, Scheduler, TaskContext, TaskKind, TaskPayload, TimerHandle, TimerSpec,
+    Band, PreparationWindow, Scheduler, TaskContext, TaskKind, TaskPayload, TimerHandle, TimerSpec,
+    WindowKind,
 };
 
 use crate::settings::FACADE_MODULE;
@@ -36,6 +37,29 @@ static PRESSURE_READING: TaskKind = TaskKind {
     name: "engine.pressure_reading",
     run: read_pressure,
 };
+
+/// The task that brings the window of preparation to what node S3 asked (`ask_preparation`).
+static SYNC_PREPARATION: TaskKind = TaskKind {
+    name: "engine.preparation_window",
+    run: sync_preparation_task,
+};
+
+/// Fixed (structure): no window of preparation asked, in the word of node S3.
+const CLOSED: u64 = 0;
+
+/// The body of `SYNC_PREPARATION`: the window of preparation brought to what node S3 asked.
+fn sync_preparation_task(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let (out, scheduler) = {
+        let cell = READER.locked();
+        let Some(reader) = cell.as_ref() else {
+            return;
+        };
+        (Arc::clone(&reader.out), reader.scheduler.upgrade())
+    };
+    if let Some(scheduler) = scheduler {
+        out.sync_preparation(&scheduler);
+    }
+}
 
 /// The reader of the pressure of the host that runs a conductor, while it runs: taken by the task
 /// of its timer and by the stop of the host only.
@@ -70,6 +94,8 @@ struct PressureReader {
     /// Its timer, and the period it was armed or retimed with, in milliseconds.
     timer: Option<(TimerHandle, u32)>,
     out: Arc<PressureOut>,
+    /// The scheduler whose window of preparation the reading opens and closes.
+    scheduler: Weak<Scheduler>,
 }
 
 /// What passes between the reading and the rest of the host, lock-free.
@@ -94,9 +120,12 @@ pub(crate) struct PressureOut {
     wake: WakeHandle,
     /// The window of preparation of the scheduler while a window of loading is open: given the
     /// memory at its opening and at each reading (`ordonnanceur.md` amendment 72 point 2). Taken
-    /// by the relay of the window of loading and by the task of the reading, never by a thread of
-    /// the frame.
+    /// only by the tasks of service of the reading and of the window (`SYNC_PREPARATION`): never
+    /// on node S3, never by a thread of the frame (amendment 76 point 3).
     preparation: Mutex<Option<PreparationWindow>>,
+    /// The window of preparation node S3 asks: `CLOSED`, or the word of its kind plus one. One
+    /// atomic word, the one thing node S3 writes; the task of service follows it.
+    preparation_wanted: AtomicU64,
 }
 
 impl PressureOut {
@@ -116,28 +145,46 @@ impl PressureOut {
         self.values_new.store(true, Ordering::Release);
     }
 
-    /// Keeps `window`, opened with a window of loading, and gives it the memory read now.
-    pub(crate) fn open_preparation(&self, window: PreparationWindow) {
-        self.give_memory(&window);
-        *self.preparation.locked() = Some(window);
+    /// Node S3 asks the window of preparation `kind` open, or closed (`None`): one atomic word,
+    /// then a task of service posted, which opens or closes it (`sync_preparation`); refused — the
+    /// reserve full —, the next reading of the pressure does it. Nothing waits here: no lock, no
+    /// reading of the system, no thread made (amendment 76 point 3).
+    pub(crate) fn ask_preparation(&self, kind: Option<WindowKind>, scheduler: &Scheduler) {
+        let wanted = kind.map_or(CLOSED, |kind| kind.word() + 1);
+        self.preparation_wanted.store(wanted, Ordering::Release);
+        let _posted =
+            scheduler.spawn_fixed(&SYNC_PREPARATION, TaskPayload::default(), Band::Service);
     }
 
-    /// Closes the window of preparation kept, with its window of loading.
-    pub(crate) fn close_preparation(&self) {
+    /// Brings the window of preparation to what node S3 asked last, on `scheduler`, and gives it
+    /// the memory: the resident memory read first, out of the lock. A task of service.
+    fn sync_preparation(&self, scheduler: &Scheduler) {
+        let resident = t3dd_alloc::resident_bytes();
+        let wanted = self.preparation_wanted.load(Ordering::Acquire);
+        let kind = wanted
+            .checked_sub(1)
+            .and_then(|word| u8::try_from(word).ok())
+            .and_then(WindowKind::from_byte);
+        let mut held = self.preparation.locked();
+        if held.as_ref().map(PreparationWindow::kind) != kind {
+            if let Some(window) = held.take() {
+                window.close();
+            }
+            *held = kind.map(|kind| scheduler.open_preparation_window(kind));
+        }
+        // A reading of the resident memory missing leaves the last one given in force.
+        if let (Some(window), Some(resident)) = (held.as_ref(), resident) {
+            window.set_memory(pressure(), self.allowed_bytes(), resident);
+        }
+    }
+
+    /// The window of preparation closed: the stop of the reading.
+    fn close_preparation(&self) {
+        self.preparation_wanted.store(CLOSED, Ordering::Release);
         let window = self.preparation.locked().take();
         if let Some(window) = window {
             window.close();
         }
-    }
-
-    /// Gives `window` the pressure in force, the allowed memory last read and the resident memory
-    /// read now.
-    fn give_memory(&self, window: &PreparationWindow) {
-        window.set_memory(
-            pressure(),
-            self.allowed_bytes(),
-            t3dd_alloc::resident_bytes().unwrap_or(0),
-        );
     }
 
     /// Whether a fact waits for node S3: one atomic word.
@@ -194,12 +241,14 @@ impl PressureTimer {
             allowed_bytes: AtomicU64::new(allowed_bytes),
             wake,
             preparation: Mutex::new(None),
+            preparation_wanted: AtomicU64::new(CLOSED),
         });
         *READER.locked() = Some(PressureReader {
             watcher,
             rest: WholeRest::new(t3dd_frame::idle::rest_turns()),
             timer: None,
             out: Arc::clone(&out),
+            scheduler: Arc::downgrade(&scheduler),
         });
         Self {
             out,
@@ -306,10 +355,10 @@ fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
         out.facts_waiting.store(true, Ordering::Release);
         out.wake.wake();
     }
-    // While a window of loading is open, its window of preparation reads the memory at each
+    // The window of preparation follows the window of loading, and reads the memory at each
     // reading: the resident memory moves with the creations, whatever the pressure does.
-    if let Some(window) = out.preparation.locked().as_ref() {
-        out.give_memory(window);
+    if let Some(scheduler) = reader.scheduler.upgrade() {
+        out.sync_preparation(&scheduler);
     }
     if let (Some(next), Some((timer, period))) = (poll.next_poll_ms, reader.timer.as_mut())
         && next != *period
@@ -322,6 +371,58 @@ fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
 #[cfg(test)]
 mod tests {
     use super::WholeRest;
+
+    /// Node S3 asks the window of preparation and waits for nothing: with the lock of the window
+    /// held elsewhere, its ask returns; the task of service then opens and closes it (amendment 76
+    /// point 3). Fault planted before it: the relay opened the window under that lock, on node S3.
+    #[test]
+    fn node_s3_asks_the_window_of_preparation_without_waiting() {
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        use std::sync::{Arc, Mutex};
+
+        use t3dd_base::sync::MutexThroughPoison;
+        use t3dd_collections::BoundedQueue;
+        use t3dd_frame::conductor::WakeHandle;
+        use t3dd_tasks::WindowKind;
+        use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+        let topology = CpuTopology::from_description(&TopologyDescription::of_levels(
+            vec![LevelDescription::cores("test", 4)],
+            0,
+            0,
+        ))
+        .unwrap_or_else(|error| panic!("{error:?}"));
+        let scheduler = Arc::new(
+            t3dd_tasks::Scheduler::start(&t3dd_tasks::SchedulerConfig::for_tests(1, 1), &topology)
+                .unwrap_or_else(|error| panic!("{error}")),
+        );
+        let out = super::PressureOut {
+            values: BoundedQueue::new(std::num::NonZeroUsize::MIN),
+            armed: BoundedQueue::new(std::num::NonZeroUsize::MIN),
+            values_new: AtomicBool::new(false),
+            interval_ms: AtomicU64::new(0),
+            facts_waiting: AtomicBool::new(false),
+            level_changed: AtomicBool::new(false),
+            allowed_changed: AtomicBool::new(false),
+            // 64 GiB allowed: room for every helper, whatever the process holds.
+            allowed_bytes: AtomicU64::new(64 << 30),
+            wake: WakeHandle::of_current_thread(),
+            preparation: Mutex::new(None),
+            preparation_wanted: AtomicU64::new(super::CLOSED),
+        };
+        let held = out.preparation.locked();
+        out.ask_preparation(Some(WindowKind::LoadingScreen), &scheduler);
+        drop(held);
+        out.sync_preparation(&scheduler);
+        assert_eq!(
+            scheduler.preparation_width(),
+            4,
+            "`s + H` once the task ran"
+        );
+        out.ask_preparation(None, &scheduler);
+        out.sync_preparation(&scheduler);
+        assert_eq!(scheduler.preparation_width(), 1, "closed");
+    }
 
     /// The reading backs off only after a whole rest: an odd count unchanged since the reading
     /// before. A loop that played between two readings — the count moved, odd again — does not

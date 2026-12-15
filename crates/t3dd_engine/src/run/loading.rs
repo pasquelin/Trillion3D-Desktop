@@ -89,8 +89,8 @@ impl LoadingRelay for LoadingTopics {
             self.warn_after = warn_after(registry);
         }
         self.kind = kind;
-        self.pressure
-            .open_preparation(self.scheduler.open_preparation_window(kind));
+        // One atomic word and a task of service posted: node S3 waits for nothing.
+        self.pressure.ask_preparation(Some(kind), &self.scheduler);
         tell(
             &self.commands,
             LOADING_OPENED.name,
@@ -134,7 +134,7 @@ impl LoadingRelay for LoadingTopics {
     }
 
     fn closed(&mut self, epoch: u64, kind: WindowKind, lasted: NanoDuration) {
-        self.pressure.close_preparation();
+        self.pressure.ask_preparation(None, &self.scheduler);
         let lasted_ms = lasted.0 / NS_PER_MS;
         t3dd_journal::journal!(
             info,

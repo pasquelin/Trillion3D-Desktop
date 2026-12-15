@@ -82,8 +82,10 @@ pub(crate) use scheduler::SERVICE_HELD_BEFORE_CLASS_AT_BIRTH;
 pub(crate) use worker::{in_task_zone, run_pooled};
 // What a helper of preparation runs and how it leaves, as a worker (`ordonnanceur.md` amendment
 // 72 point 4).
+pub(crate) use caller::WorkerThread;
+pub(crate) use scheduler::wake_waiter;
 pub(crate) use take::{Found, indivisible_takeable};
-pub(crate) use worker::{Stage, leave, run_found};
+pub(crate) use worker::{Frontier, Life, Stage, leave, name_for_profiler, run_found};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
 use crate::counters::Counters;

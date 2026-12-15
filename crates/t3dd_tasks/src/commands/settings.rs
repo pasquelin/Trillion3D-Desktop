@@ -1400,8 +1400,10 @@ pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The most places of participant the settings admit: the most participants, or the workers
 /// past them, the places of the most waited workers (`ordonnanceur.md` amendment 46 point 1),
-/// the attached threads and the two places kept (`KEPT_PLACES`): that of the conductor's player
-/// and that of the timekeeper. What names a place in a word holds it.
+/// the places of the helpers of preparation — two sets of the most of
+/// `task.preparation.max_helpers` (`ordonnanceur.md` amendment 72) —, the attached threads and
+/// the two places kept (`KEPT_PLACES`): that of the conductor's player and that of the
+/// timekeeper. What names a place in a word holds it.
 pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     let (most, frame, service) = (
         *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
@@ -1415,6 +1417,7 @@ pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     };
     workers
         + *TaskSettings::WAITED_WORKERS_RANGE.end() as u64
+        + crate::preparation::HELPER_SETS as u64 * PREPARATION_HELPERS_MOST as u64
         + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64
         + KEPT_PLACES as u64
 };
@@ -2157,7 +2160,7 @@ impl InPlayClass {
 /// default under Linux and macOS.
 pub const PREPARATION_STACK_DECLARED: u64 = 8 * MIB;
 /// Setting default (task.preparation.creation_bytes): 2 GiB, what a thread of compilation may use
-/// by the documentation of the studied engine (amendment 72 point 6 (a)).
+/// at most (amendment 72 point 6 (a)).
 pub const CREATION_BYTES_DECLARED: u64 = 2 * GIB;
 /// Setting default (task.preparation.creation_floor_bytes): 256 MiB.
 pub const CREATION_FLOOR_DECLARED: u64 = 256 * MIB;
@@ -2207,7 +2210,7 @@ pub struct TaskPreparationSettings {
     /// The prudent cost of one creation, until a measure lowers it.
     #[reflect(range(CREATION_BYTES_LEAST..=CREATION_BYTES_MOST), unit = "bytes")]
     #[setting(default = CREATION_BYTES_DECLARED, machine = none,
-              origin = "reasoning: the documentation of the precaching of pipelines of the studied engine, read on 2026-12-14: a thread of compilation can use up to 2 GB; no public source gives one per platform",
+              origin = "reasoning: a thread that compiles pipelines may hold up to 2 GB (ordonnanceur.md amendment 72 point 6 (a)); no public source gives one per platform",
               sources = "project, platform", writer = author)]
     pub creation_bytes: u64,
 
@@ -2362,7 +2365,35 @@ fn preparation_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> 
             .unwrap_or_default();
     let in_play = InPlayClass::from_value(&set.read(TaskPreparationSettings::IN_PLAY_CLASS.field))
         .unwrap_or_default();
-    in_play_class_valid(loading.class(), in_play.class())
+    in_play_class_valid(loading.class(), in_play.class())?;
+    creation_floor_valid(
+        set.read(TaskPreparationSettings::CREATION_FLOOR_BYTES.field)
+            .as_unsigned(),
+        set.read(TaskPreparationSettings::CREATION_BYTES.field)
+            .as_unsigned(),
+    )
+}
+
+/// The reason a floor of the cost of a creation past that cost is refused.
+const CREATION_FLOOR_REASON: &str =
+    "the floor of the cost of a creation never passes its prudent cost";
+
+/// `task.preparation.creation_floor_bytes` never past `task.preparation.creation_bytes`: the
+/// measure lowers the estimate between the two (amendment 76 point 13). A value absent is not judged.
+pub(crate) fn creation_floor_valid(
+    floor: Option<u64>,
+    cost: Option<u64>,
+) -> Result<(), CombinationError> {
+    match (floor, cost) {
+        (Some(floor), Some(cost)) if floor > cost => Err(CombinationError {
+            settings: &[
+                TaskPreparationSettings::CREATION_FLOOR_BYTES_NAME,
+                TaskPreparationSettings::CREATION_BYTES_NAME,
+            ],
+            reason: CREATION_FLOOR_REASON,
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// The threshold of return stays under the factor, and an interrupted loop lasts more than

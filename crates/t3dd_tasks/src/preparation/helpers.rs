@@ -21,7 +21,10 @@ use t3dd_base::sync::MutexThroughPoison;
 
 use super::{HelperSet, Taker};
 use crate::atomics::Hardware;
-use crate::participant::{Occupant, ParticipantIndex, Shared, put_cell, unpark_participant};
+use crate::participant::{
+    Family, Frontier, Occupant, ParticipantIndex, Shared, WorkerThread, put_cell,
+    unpark_participant,
+};
 use crate::queue::{Band, Shelf};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
@@ -33,6 +36,8 @@ pub(crate) struct HelperSetState {
     asleep: Box<[AtomicBool]>,
     /// The helpers born and not left.
     alive: AtomicU32,
+    /// Each place claimed by a birth or held by a helper, by its index: taken by one exchange.
+    claimed: Box<[AtomicBool]>,
 }
 
 impl HelperSetState {
@@ -41,7 +46,13 @@ impl HelperSetState {
             generation: AtomicU32::new(0),
             asleep: (0..places).map(|_| AtomicBool::new(false)).collect(),
             alive: AtomicU32::new(0),
+            claimed: (0..places).map(|_| AtomicBool::new(false)).collect(),
         }
+    }
+
+    /// The helpers born and not left.
+    pub(super) fn alive(&self) -> u32 {
+        self.alive.load(Ordering::Acquire)
     }
 
     /// The set is to be born again: its helpers leave as they wake.
@@ -128,34 +139,53 @@ pub(super) fn wake_all(shared: &Shared) {
 }
 
 /// Makes the helpers of `set` up to `size` in its free places: a set is born the first time its
-/// rule applies, and grows when its size rises. Off the frame: each birth makes a thread.
+/// rule applies, and grows when its size rises. Each place is claimed by one atomic exchange
+/// (`HelperSetState::claimed`): two births at once — an opening and an application — never make
+/// two helpers in one place. Off the frame: each birth makes a thread.
 pub(super) fn spawn_helpers_of(shared: &Arc<Shared>, set: HelperSet, size: u32) {
     let state = &shared.preparation;
     if shared.stopping.load(Ordering::Acquire) {
         return;
     }
-    let generation = state.sets[set.rank()].generation.load(Ordering::Acquire);
+    let held = &state.sets[set.rank()];
+    let generation = held.generation.load(Ordering::Acquire);
     let wanted = usize::try_from(size).unwrap_or(usize::MAX);
     for (index, place) in state.places_of(set).enumerate().take(wanted) {
-        let slot = &shared.slots[place];
-        if slot.occupant() != Occupant::Free {
+        // The claim of the place, by an exchange: a place held by a helper, or claimed by another
+        // birth, is passed over.
+        if held.claimed[index]
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
             continue;
         }
-        if let Err(error) = spawn_helper(shared, set, index, place, generation) {
-            t3dd_journal::journal!(
-                warn,
-                "task",
-                "a helper of preparation was not made ({}): the steps of preparation go to the workers of service",
-                error.to_string()
-            );
-            return;
+        let born = spawn_helper(shared, set, index, place, generation);
+        match born {
+            Ok(true) => {}
+            Ok(false) => {
+                // The stop came during the birth: nothing more is made.
+                return;
+            }
+            Err(error) => {
+                t3dd_journal::journal!(
+                    warn,
+                    "task",
+                    "a helper of preparation was not made ({}): the steps of preparation go to the workers of service",
+                    error.to_string()
+                );
+                return;
+            }
         }
     }
 }
 
-/// Fixed (structure): what the name of the thread of a helper begins with, before its set and its
-/// index (`t3dd-preparation-<set>-<index>`).
-const HELPER_THREAD_PREFIX: &str = "t3dd-preparation-";
+/// Fixed (structure): what the name of the thread of a helper begins with, before the letter of
+/// its set and its index (`t3dd-prep-l-0`): within the 15 bytes a name of a thread holds under
+/// Linux.
+pub(crate) const HELPER_THREAD_PREFIX: &str = "t3dd-prep-";
+
+/// Fixed (structure): the role of a helper, as the profiler names its thread.
+const HELPER_ROLE: &str = "preparation";
 
 /// What a helper is told when it starts.
 struct HelperStart {
@@ -167,18 +197,20 @@ struct HelperStart {
     published: u64,
 }
 
-/// Makes the helper `index` of `set` in `place`.
+/// Makes the helper `index` of `set` in `place`, its place claimed by the caller: `Ok(false)`
+/// when the stop came during the birth — the place given back, no thread made.
 fn spawn_helper(
     shared: &Arc<Shared>,
     set: HelperSet,
     index: usize,
     place: usize,
     generation: u32,
-) -> Result<(), crate::participant::TaskError> {
+) -> Result<bool, crate::participant::TaskError> {
     let state = &shared.preparation;
-    let name = format!("{HELPER_THREAD_PREFIX}{}-{index}", set.name());
+    let held = &state.sets[set.rank()];
+    let name = format!("{HELPER_THREAD_PREFIX}{}-{index}", set.letter());
     let stack = state.stack_bytes();
-    let enlisted = shared.threads.enlist(ThreadRecord {
+    let enlisted = match shared.threads.enlist(ThreadRecord {
         name: name.clone(),
         kind: ThreadKind::Preparation(set),
         requested: t3dd_topology::ThreadClass::Idle,
@@ -191,7 +223,13 @@ fn spawn_helper(
         slack_refused: false,
         refusal: None,
         fallback: None,
-    })?;
+    }) {
+        Ok(enlisted) => enlisted,
+        Err(error) => {
+            held.claimed[index].store(false, Ordering::Release);
+            return Err(error);
+        }
+    };
     let slot = &shared.slots[place];
     let published = crate::priming::take_place::<Hardware>(
         &slot.state.played,
@@ -211,7 +249,14 @@ fn spawn_helper(
         Ordering::Release,
     );
     shared.live_workers.fetch_add(1, Ordering::AcqRel);
-    state.sets[set.rank()].alive.fetch_add(1, Ordering::AcqRel);
+    held.alive.fetch_add(1, Ordering::AcqRel);
+    // After the barrier of `take_place`: a stop written before it is seen here, and its walk of
+    // the places, if it came after, sees this one taken and waits for it — which then never
+    // comes, so the birth gives the place back itself.
+    if shared.stopping.load(Ordering::SeqCst) {
+        undo_birth(shared, set, index, place, enlisted.at);
+        return Ok(false);
+    }
     let start = HelperStart {
         set,
         index,
@@ -225,15 +270,26 @@ fn spawn_helper(
         .provider
         .spawn(&name, stack, Box::new(move || helper_main(&owned, start)));
     if let Err(error) = spawned {
-        slot.state
-            .occupant
-            .store(Occupant::Free.byte(), Ordering::Release);
-        shared.threads.release(enlisted.at);
-        shared.live_workers.fetch_sub(1, Ordering::AcqRel);
-        state.sets[set.rank()].alive.fetch_sub(1, Ordering::AcqRel);
+        undo_birth(shared, set, index, place, enlisted.at);
         return Err(error);
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Gives back what a birth took, no thread made: the place, its thread, its record, its counts
+/// and its claim; the stop that waits is woken.
+fn undo_birth(shared: &Shared, set: HelperSet, index: usize, place: usize, thread_place: usize) {
+    let slot = &shared.slots[place];
+    slot.state.thread_place.store(0, Ordering::Release);
+    slot.state
+        .occupant
+        .store(Occupant::Free.byte(), Ordering::Release);
+    shared.threads.release(thread_place);
+    shared.live_workers.fetch_sub(1, Ordering::AcqRel);
+    let held = &shared.preparation.sets[set.rank()];
+    held.alive.fetch_sub(1, Ordering::AcqRel);
+    held.claimed[index].store(false, Ordering::Release);
+    crate::participant::wake_waiter(shared);
 }
 
 /// What a helper of `set` declares of the core it holds during the frame (§3.19, amendment 72
@@ -246,15 +302,28 @@ const fn helper_main_occupies(set: HelperSet) -> CoreOccupancy {
     }
 }
 
-/// The body of a helper.
+/// The body of a helper: born into a stop or into a set renewed, it leaves before it makes
+/// anything; otherwise its turns run behind a frontier, as a worker's (§3.24 « 1 bis »): a panic
+/// of the code of the application — the fall of a job ended, a cancelled step — is taken up and
+/// the turns start again; any other gives everything back, then goes on.
 fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     let place = start.place;
     let slot = &shared.slots[place];
     // Its hold of life, as a worker's: the stop waits on it until the helper left.
     let mut life = Some(slot.life.locked());
     put_cell(&slot.thread, Some(std::thread::current()));
+    // Its thread never waits nor is attached, as a worker's: a step it runs that asks a wait, an
+    // attach or a stop from here is refused.
+    let _mark = WorkerThread::mark_helper(shared, place);
+    if leaves(shared, &start) {
+        // Born into a stop or a set renewed: no ring of the journal, no arena, no priority.
+        let mut graphs = shared.graphs.new_cache();
+        gives_back(shared, &start, &mut graphs, &mut life);
+        return;
+    }
     let _ = t3dd_journal::register_current_thread();
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
+    crate::participant::name_for_profiler(HELPER_ROLE, place);
     // What it keeps is made first, at the class it was born with: posed after its priority, the
     // arena would be asked of the heap by a thread the system may keep off the cores
     // (amendment 53, as a worker of service does).
@@ -264,18 +333,71 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     // Its priority, posed by itself, once: it never raises it (amendment 72 point 4 (a)).
     super::priority::pose(shared, start.set, start.thread_place);
     crate::priming::play_born(shared, place, start.published);
-    let held = &shared.preparation.sets[start.set.rank()];
+    let mut frontier = Frontier::born();
     loop {
-        if leaves(shared, &start) {
+        let turned = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            frontier.let_go();
+            run_turns(shared, &start, &mut arena, &mut stage);
+        }));
+        let Err(payload) = turned else {
             break;
+        };
+        if let Err(payload) = frontier.caught(shared, place, Family::Service, HELPER_ROLE, payload)
+        {
+            gives_back(shared, &start, &mut stage.graphs, &mut life);
+            drop(arena);
+            drop(stage);
+            std::panic::resume_unwind(payload);
+        }
+    }
+    gives_back(shared, &start, &mut stage.graphs, &mut life);
+    drop(arena);
+    // A helper of a set renewed while its rule still applies makes the new set: its place free
+    // now, the new set born in it (amendment 76 point 7).
+    if !shared.stopping.load(Ordering::Acquire) && leaves(shared, &start) {
+        super::born_and_refreshed(shared);
+    }
+}
+
+/// What a helper gives back as it leaves: its cache said clean, its count, its place, its record
+/// and its claim.
+fn gives_back(
+    shared: &Shared,
+    start: &HelperStart,
+    graphs: &mut crate::graph::GraphCache,
+    life: &mut crate::participant::Life<'_>,
+) {
+    shared.graphs.at_rest(shared, start.place, graphs, true);
+    let held = &shared.preparation.sets[start.set.rank()];
+    held.alive.fetch_sub(1, Ordering::AcqRel);
+    crate::participant::leave(shared, start.place, start.thread_place, life);
+    held.claimed[start.index].store(false, Ordering::Release);
+}
+
+/// The turns of a helper, until it leaves.
+fn run_turns(
+    shared: &Shared,
+    start: &HelperStart,
+    arena: &mut WorkerArena,
+    stage: &mut crate::participant::Stage,
+) {
+    let place = start.place;
+    let slot = &shared.slots[place];
+    let held = &shared.preparation.sets[start.set.rank()];
+    let mut woken = false;
+    loop {
+        if leaves(shared, start) {
+            return;
         }
         let word = slot.state.departure.load(Ordering::Acquire);
         if crate::participant::priming_asked(word) {
             crate::priming::play_asked(shared, place);
         }
-        if allowed_now(shared, start.set, start.index)
-            && let Some(task) = super::take(shared, Taker::Helper)
+        let still_allowed = || allowed_now(shared, start.set, start.index);
+        if still_allowed()
+            && let Some(task) = super::take(shared, Taker::Helper, &still_allowed)
         {
+            woken = false;
             // Another step waits: the next helper is woken, as a chain.
             if has_work(shared, start.set, start.index.saturating_add(1)) {
                 fence(Ordering::SeqCst);
@@ -284,8 +406,8 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
             crate::participant::run_found(
                 shared,
                 place,
-                &mut arena,
-                &mut stage,
+                arena,
+                stage,
                 crate::participant::Found {
                     task,
                     band: Band::Deferred,
@@ -295,28 +417,32 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
             );
             continue;
         }
+        if woken {
+            // Woken for a step it can no longer take — its `H` lowered, the bound full —: the
+            // wake passes on, so that the step never waits for nobody (amendment 76 point 6).
+            woken = false;
+            fence(Ordering::SeqCst);
+            if !shared.globals.is_empty(Shelf::Preparation) {
+                super::wake_service_for_shelf(shared);
+            }
+        }
         // Its sleep: its mark, a barrier, a last look, then `park` until a wake takes its mark.
         let asleep = &held.asleep[start.index];
         asleep.store(true, Ordering::SeqCst);
         fence(Ordering::SeqCst);
-        if has_work(shared, start.set, start.index) || leaves(shared, &start) {
+        if has_work(shared, start.set, start.index) || leaves(shared, start) {
             asleep.store(false, Ordering::SeqCst);
             continue;
         }
         while asleep.load(Ordering::SeqCst)
-            && !leaves(shared, &start)
+            && !leaves(shared, start)
             && !crate::participant::priming_asked(slot.state.departure.load(Ordering::Acquire))
         {
             std::thread::park();
         }
-        asleep.store(false, Ordering::SeqCst);
+        // Its mark taken by a waker, not by itself: it was woken for a step.
+        woken = !asleep.swap(false, Ordering::SeqCst);
     }
-    shared
-        .graphs
-        .at_rest(shared, place, &mut stage.graphs, true);
-    drop(arena);
-    held.alive.fetch_sub(1, Ordering::AcqRel);
-    crate::participant::leave(shared, place, start.thread_place, &mut life);
 }
 
 /// Whether the helper of `start` leaves now: the stop, or its set to be born again.

@@ -1061,13 +1061,14 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     // workers, while one lives, until the job passes its budget on them, or its overruns send it
     // to the service (amendment 42 point 5 (e), (f), amendment 51), by the rule of the tasks posted
     // `TaskTraits::waited`.
-    // A step of preparation goes to the shelf of preparation (amendment 72): always while a
-    // window is open, where the helpers take it besides the workers of service; outside one, a
-    // step a person waits for goes to the waited workers first, as any other.
+    // A step of preparation goes to the shelf of preparation (amendment 72) — but a step a person
+    // waits for, which goes to the shelf of preparation only while helpers may take it under the
+    // rule in force (`H > 0`): otherwise — no window, play at `off`, the pressure `critical` —
+    // to the waited workers first, as any other (amendment 76 point 2).
     if !command && held.preparation.load(Ordering::Relaxed) {
         let waited = priority == JobPriority::Interactive
             && !held.demoted.load(Ordering::Relaxed)
-            && !shared.preparation.window_open()
+            && shared.preparation.helpers_allowed_now() == 0
             && shared.family_size(Family::Service) > 0;
         if waited && let Some(shelf) = waited_shelf(shared, false) {
             return shelf;
@@ -1498,8 +1499,7 @@ pub(crate) fn run_step(
                 && !held.started.load(Ordering::Relaxed)
             {
                 // Never begun: taken out without running.
-                drop(job);
-                end(shared, place, Ending::Cancelled);
+                ended_dropping(shared, place, job, Ending::Cancelled);
                 return;
             }
             held.started.store(true, Ordering::Relaxed);
@@ -1543,12 +1543,8 @@ pub(crate) fn run_step(
                     goes_on_unless_stopped(shared, held, place, generation, by, past_budget);
                 }
                 JobStep::Done => {
-                    drop(job);
-                    end(
-                        shared,
-                        place,
-                        Ending::of_cancel(cancelled::<Hardware>(&held.cancel, generation)),
-                    );
+                    let ending = Ending::of_cancel(cancelled::<Hardware>(&held.cancel, generation));
+                    ended_dropping(shared, place, job, ending);
                 }
             }
         }
@@ -1609,6 +1605,27 @@ fn stepped_step_panicked(
         );
     }
     end(shared, place, Ending::Failed);
+}
+
+/// The job of `place` ended as `ending`: dropped under the catch of a panic, as its step was —
+/// a fall that panics ends the job in fault, written to the journal, and the thread that played it
+/// goes on (amendment 76 point 1) —, then its place ended.
+fn ended_dropping(shared: &Shared, place: u32, job: Box<dyn SteppedJob>, ending: Ending) {
+    let name = job.name();
+    let ending = match std::panic::catch_unwind(AssertUnwindSafe(move || drop(job))) {
+        Ok(()) => ending,
+        Err(payload) => {
+            t3dd_journal::journal!(
+                error,
+                "task",
+                "the job in steps {} panicked as it was dropped at its end; it ends in fault, and the thread that played it goes on: {}",
+                name,
+                step_panic_message(payload.as_ref())
+            );
+            Ending::Failed
+        }
+    };
+    end(shared, place, ending);
 }
 
 /// The message of a panic of a step of a job. The stack the hook of panics kept for it is let

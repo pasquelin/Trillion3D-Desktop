@@ -49,10 +49,18 @@ impl EstimateSource {
 /// first that sees none.
 #[derive(Clone, Copy, Debug)]
 struct Burst {
-    base: u64,
-    peak: u64,
+    /// The resident memory at its start, and the most it read since.
+    resident_base: u64,
+    resident_most: u64,
+    /// The high water mark at its start and last, where the system keeps one.
+    peak_base: Option<u64>,
+    peak_last: Option<u64>,
+    /// The most creations in flight together.
     most: u32,
+    /// The creations ended before it.
     ended_before: u64,
+    /// A reading went missing: the burst gives nothing.
+    spoiled: bool,
 }
 
 /// What only the sampler writes: the burst followed, the samples per creation, and the scratch
@@ -84,6 +92,9 @@ pub(crate) struct MemoryBound {
     margin: AtomicU32,
     sample_ns: AtomicU64,
     measure: AtomicRefCell<Measure>,
+    /// Tests only: the resets of the high water mark asked, by this bound alone.
+    #[cfg(test)]
+    pub(crate) resets: AtomicU32,
 }
 
 impl MemoryBound {
@@ -107,6 +118,8 @@ impl MemoryBound {
                 next: 0,
                 filled: 0,
             }),
+            #[cfg(test)]
+            resets: AtomicU32::new(0),
         }
     }
 
@@ -182,26 +195,40 @@ static SAMPLE: TaskKind = TaskKind {
 /// not under the systems of Apple, whose compilation runs in a service of the system.
 const MEASURES_HERE: bool = !cfg!(target_vendor = "apple");
 
-/// Arms the timer of the samples at the first opening of a window, where a creation is measured
-/// here: off the frame.
-pub(super) fn arm_sampler(shared: &Shared) {
+/// Makes the places of the samples at the opening of a window, where a creation is measured here:
+/// off the frame, never per sample.
+pub(super) fn prepare_samples(shared: &Shared) {
     if !MEASURES_HERE {
         return;
     }
     let bound = &shared.preparation.memory;
-    {
-        // The places of the samples, made at the first window, off the frame: never per sample.
-        if let Ok(mut measure) = bound.measure.try_borrow_mut() {
-            let window = usize::try_from(bound.window.load(Ordering::Relaxed)).unwrap_or(0);
-            if measure.samples.len() != window {
-                measure.samples = vec![0; window];
-                measure.scratch = Vec::with_capacity(window);
-                measure.next = 0;
-                measure.filled = 0;
-            }
-            measure.burst = None;
+    if let Ok(mut measure) = bound.measure.try_borrow_mut() {
+        let window = usize::try_from(bound.window.load(Ordering::Relaxed)).unwrap_or(0);
+        if measure.samples.len() != window {
+            measure.samples = vec![0; window];
+            measure.scratch = Vec::with_capacity(window);
+            measure.next = 0;
+            measure.filled = 0;
         }
+        measure.burst = None;
     }
+}
+
+/// A burst begins — the creations in flight went from none to one —: the timer of the samples is
+/// armed, while a window is open, where a creation is measured here (D16: it runs only while a
+/// burst does). The decision is taken under the lock of the timer, the window read again there,
+/// so that a close or the end of a burst at the same moment never leaves a timer armed for
+/// nothing, nor arms a second one. Off the image: a take of the shelf of preparation.
+pub(super) fn burst_begins(shared: &Shared) {
+    if !MEASURES_HERE {
+        return;
+    }
+    let state = &shared.preparation;
+    let mut held = state.sampler.locked();
+    if held.is_some() || !state.window_open() {
+        return;
+    }
+    let bound = &state.memory;
     let period = t3dd_base::NanoDuration(bound.sample_ns.load(Ordering::Relaxed).max(1));
     let armed = crate::timer::arm_timer(
         shared,
@@ -217,7 +244,7 @@ pub(super) fn arm_sampler(shared: &Shared) {
         None,
     );
     match armed {
-        Ok(timer) => *shared.preparation.sampler.locked() = Some(timer),
+        Ok(timer) => *held = Some(timer),
         Err(refused) => t3dd_journal::journal!(
             warn,
             "task",
@@ -227,11 +254,24 @@ pub(super) fn arm_sampler(shared: &Shared) {
     }
 }
 
-/// Disarms the timer of the samples, at the close of the last opening or at the stop.
-pub(super) fn disarm_sampler(shared: &Shared) {
-    if let Some(timer) = shared.preparation.sampler.locked().take() {
+/// Disarms the timer of the samples, under its lock, when `ended` says so there: the close of the
+/// last opening, the stop, the end of a burst.
+fn disarm_when(shared: &Shared, ended: impl FnOnce() -> bool) {
+    let mut held = shared.preparation.sampler.locked();
+    if !ended() {
+        return;
+    }
+    if let Some(timer) = held.take() {
         let _ = crate::timer::disarm_timer(shared, timer, None);
     }
+}
+
+/// Disarms the timer of the samples: the close of the last opening — the window read again under
+/// its lock —, or the stop.
+pub(super) fn disarm_sampler(shared: &Shared) {
+    disarm_when(shared, || {
+        !shared.preparation.window_open() || shared.stopping.load(Ordering::Acquire)
+    });
 }
 
 /// One sample: what the resident memory says while creations are in flight.
@@ -239,8 +279,8 @@ fn sample_task(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     sample(ctx.shared);
 }
 
-/// One sample on `shared`; a burst ended gives its samples per creation, and the estimate is
-/// read again once `measure_window` were taken.
+/// One sample on `shared`; a burst ended gives its samples per creation, the estimate read again
+/// once `measure_window` were taken, and the timer disarmed until the next burst.
 pub(crate) fn sample(shared: &Shared) {
     let state = &shared.preparation;
     let bound = &state.memory;
@@ -254,47 +294,90 @@ pub(crate) fn sample(shared: &Shared) {
             // The reset of the peak takes the lock of writing of the space of addresses: at the
             // screen of loading only, never in play (amendment 72 point 6 (b)).
             if loading {
-                reset_peak();
+                reset_peak(bound);
             }
-            let resident = resident_now().unwrap_or(0);
-            measure.burst = Some(Burst {
-                base: resident,
-                peak: resident,
+            // A reading missing: no burst measured, rather than a rise of nothing counted.
+            measure.burst = read_status().map(|(resident, peak)| Burst {
+                resident_base: resident,
+                resident_most: resident,
+                peak_base: peak,
+                peak_last: peak,
                 most: in_flight,
                 ended_before: state.ended.load(Ordering::Acquire),
+                spoiled: false,
             });
         }
-        None => {}
+        None => {
+            drop(measure);
+            disarm_when(shared, || state.in_flight.load(Ordering::SeqCst) == 0);
+        }
         Some(mut burst) => {
-            burst.peak = burst.peak.max(peak_now().unwrap_or(burst.peak));
+            match read_status() {
+                Some((resident, peak)) => {
+                    burst.resident_most = burst.resident_most.max(resident);
+                    burst.peak_last = peak.or(burst.peak_last);
+                }
+                None => burst.spoiled = true,
+            }
             burst.most = burst.most.max(in_flight);
             if in_flight > 0 {
                 measure.burst = Some(burst);
                 return;
             }
             measure.burst = None;
-            let ended = state.ended.load(Ordering::Acquire) - burst.ended_before;
-            let per = burst.peak.saturating_sub(burst.base) / u64::from(burst.most.max(1));
-            let room = measure.samples.len();
-            if room == 0 {
-                return;
-            }
-            let held = &mut *measure;
-            for _ in 0..ended.min(u64::try_from(room).unwrap_or(u64::MAX)) {
-                push_sliding(&mut held.samples, &mut held.next, &mut held.filled, per);
-            }
-            if held.filled == room {
-                held.scratch.clear();
-                held.scratch.extend_from_slice(&held.samples);
-                if let Some(p95) = p95_of(&mut held.scratch) {
-                    lower_the_estimate(bound, p95);
-                }
-                drop(measure);
+            let lowered = burst_ended(
+                bound,
+                &mut measure,
+                &burst,
+                state.ended.load(Ordering::Acquire),
+            );
+            drop(measure);
+            disarm_when(shared, || state.in_flight.load(Ordering::SeqCst) == 0);
+            if lowered {
                 // `M` read again on the new estimate.
                 super::refresh(shared);
             }
         }
     }
+}
+
+/// A burst ended: its rise per creation, one sample per creation ended in it; whether the
+/// estimate was read again. A burst with a reading missing gives nothing.
+fn burst_ended(bound: &MemoryBound, measure: &mut Measure, burst: &Burst, ended_now: u64) -> bool {
+    if burst.spoiled {
+        return false;
+    }
+    let ended = ended_now - burst.ended_before;
+    // In play under Linux and Android the high water mark is not reset: its rise over the burst
+    // counts, beside the most the resident memory rose (amendment 76 point 9 (a)).
+    let peak_rise = match (burst.peak_base, burst.peak_last) {
+        (Some(base), Some(last)) => last.saturating_sub(base),
+        _ => 0,
+    };
+    let rise = peak_rise.max(burst.resident_most.saturating_sub(burst.resident_base));
+    let per = rise / u64::from(burst.most.max(1));
+    let room = measure.samples.len();
+    if room == 0 {
+        return false;
+    }
+    for _ in 0..ended.min(u64::try_from(room).unwrap_or(u64::MAX)) {
+        push_sliding(
+            &mut measure.samples,
+            &mut measure.next,
+            &mut measure.filled,
+            per,
+        );
+    }
+    if measure.filled < room {
+        return false;
+    }
+    measure.scratch.clear();
+    measure.scratch.extend_from_slice(&measure.samples);
+    let Some(p95) = p95_of(&mut measure.scratch) else {
+        return false;
+    };
+    lower_the_estimate(bound, p95);
+    true
 }
 
 /// Puts `value` in the sliding window `samples` (not empty), over its oldest once full.
@@ -333,61 +416,82 @@ fn lower_the_estimate(bound: &MemoryBound, p95: u64) {
         .store(EstimateSource::Measured.byte(), Ordering::Release);
 }
 
-/// The resident memory of the process now.
-fn resident_now() -> Option<u64> {
+/// The resident memory of the process now, and the high water mark of it the system keeps since
+/// its last reset (Linux, Android; none elsewhere): one reading.
+fn read_status() -> Option<(u64, Option<u64>)> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        status_field(STATUS_RESIDENT)
+        let (resident, peak) = read_proc_status()?;
+        Some((resident?, peak))
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
-        t3dd_alloc::resident_bytes()
-    }
-}
-
-/// The peak of the resident memory since its last reset, where the system keeps one; else the
-/// resident memory now, which the sampler keeps the most of.
-fn peak_now() -> Option<u64> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        status_field(STATUS_PEAK)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        t3dd_alloc::resident_bytes()
+        t3dd_alloc::resident_bytes().map(|resident| (resident, None))
     }
 }
 
 /// Fixed (format): the line of the high water mark of the resident memory in `/proc/self/status`.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const STATUS_PEAK: &str = "VmHWM:";
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+const STATUS_PEAK: &[u8] = b"VmHWM:";
 /// Fixed (format): the line of the resident memory in `/proc/self/status`.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const STATUS_RESIDENT: &str = "VmRSS:";
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+const STATUS_RESIDENT: &[u8] = b"VmRSS:";
 /// Fixed (format): the unit `/proc/self/status` writes its sizes in, kibibytes.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 const STATUS_UNIT_BYTES: u64 = 1024;
 /// Fixed (format): what resets the high water mark, written to `/proc/self/clear_refs`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const RESET_PEAK: &[u8] = b"5";
-
-/// A size of `/proc/self/status`, in bytes. Off the frame: a task of service.
+/// Fixed (structure): the bytes of `/proc/self/status` read, on the stack: its lines of the memory
+/// come within its first kibibytes.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn status_field(name: &str) -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = text.lines().find(|line| line.starts_with(name))?;
-    let kib: u64 = line[name.len()..].split_whitespace().next()?.parse().ok()?;
-    Some(kib * STATUS_UNIT_BYTES)
+const STATUS_BYTES: usize = 4096;
+
+/// `/proc/self/status`, read once into a buffer of fixed size: the resident memory and its high
+/// water mark, in bytes. Off the image: a task of service; nothing allocated.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn read_proc_status() -> Option<(Option<u64>, Option<u64>)> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open("/proc/self/status").ok()?;
+    let mut bytes = [0_u8; STATUS_BYTES];
+    let mut read = 0;
+    while read < bytes.len() {
+        match file.read(&mut bytes[read..]) {
+            Ok(0) => break,
+            Ok(more) => read += more,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    Some(parse_status(&bytes[..read]))
 }
 
-/// Tests only: the resets of the high water mark asked.
-#[cfg(test)]
-pub(crate) static RESETS: AtomicU32 = AtomicU32::new(0);
+/// The resident memory and its high water mark a text of `/proc/self/status` writes, in bytes.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn parse_status(text: &[u8]) -> (Option<u64>, Option<u64>) {
+    let field = |name: &[u8]| {
+        text.split(|byte| *byte == b'\n')
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|rest| {
+                let start = rest.iter().position(|byte| !byte.is_ascii_whitespace())?;
+                let digits = &rest[start..];
+                let end = digits
+                    .iter()
+                    .position(|byte| !byte.is_ascii_digit())
+                    .unwrap_or(digits.len());
+                let kib: u64 = core::str::from_utf8(&digits[..end]).ok()?.parse().ok()?;
+                kib.checked_mul(STATUS_UNIT_BYTES)
+            })
+    };
+    (field(STATUS_RESIDENT), field(STATUS_PEAK))
+}
 
 /// Resets the high water mark of the resident memory: at the screen of loading only.
-fn reset_peak() {
+fn reset_peak(bound: &MemoryBound) {
     #[cfg(test)]
-    RESETS.fetch_add(1, Ordering::AcqRel);
+    bound.resets.fetch_add(1, Ordering::AcqRel);
+    #[cfg(not(test))]
+    let _ = bound;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let _ = std::fs::write("/proc/self/clear_refs", RESET_PEAK);
@@ -435,6 +539,54 @@ mod tests {
         assert_eq!(bound.admitted_most(500), 1);
         bound.set_given(MemoryPressure::Critical, 32 * gib, 0);
         assert_eq!(bound.admitted_most(500), 1);
+    }
+
+    /// `/proc/self/status` read: the resident memory and its high water mark in bytes, a line
+    /// missing missing (amendment 76 point 9 (e)).
+    #[test]
+    fn the_status_gives_resident_and_peak() {
+        let text = b"Name:\tt3dd\nVmPeak:\t  900 kB\nVmHWM:\t     512 kB\nVmRSS:\t     256 kB\n";
+        assert_eq!(parse_status(text), (Some(256 * 1024), Some(512 * 1024)));
+        assert_eq!(parse_status(b"VmRSS:\t 1 kB\n"), (Some(1024), None));
+        assert_eq!(parse_status(b"VmRSS: x kB\n"), (None, None));
+    }
+
+    /// A burst whose high water mark was not reset counts its rise, beside the most the resident
+    /// memory rose; a burst with a reading missing gives nothing (amendment 76 point 9 (a), (b)).
+    #[test]
+    fn a_burst_counts_the_rise_of_the_peak_and_drops_a_missing_reading() {
+        let config = crate::participant::SchedulerConfig::default().preparation;
+        let bound = MemoryBound::new(&config);
+        let mut measure = Measure {
+            burst: None,
+            samples: vec![0; 1],
+            scratch: Vec::with_capacity(1),
+            next: 0,
+            filled: 0,
+        };
+        let mib = 1_u64 << 20;
+        let burst = Burst {
+            resident_base: 100 * mib,
+            resident_most: 300 * mib,
+            peak_base: Some(400 * mib),
+            peak_last: Some(1000 * mib),
+            most: 2,
+            ended_before: 0,
+            spoiled: false,
+        };
+        assert!(burst_ended(&bound, &mut measure, &burst, 1));
+        // The rise of the peak, 600 MiB over two creations, not the 200 MiB the resident rose.
+        assert_eq!(measure.samples[0], 300 * mib);
+        let spoiled = Burst {
+            spoiled: true,
+            ..burst
+        };
+        measure.samples[0] = 0;
+        assert!(!burst_ended(&bound, &mut measure, &spoiled, 2));
+        assert_eq!(
+            measure.samples[0], 0,
+            "a burst with a reading missing gave a sample"
+        );
     }
 
     #[test]

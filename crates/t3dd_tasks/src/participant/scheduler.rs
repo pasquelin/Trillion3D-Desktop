@@ -912,6 +912,7 @@ fn resolve_judged(
         topology,
         measured,
     )?;
+    super::check::preparation_classes(config, resolved.service_class)?;
     Ok((resolved, participants))
 }
 
@@ -1467,7 +1468,14 @@ impl Scheduler {
         let lanes = crate::lane::LaneTable::new(&config.lanes);
         let lane_cases = lanes.cases();
         let perf_hint_slots = perf_hint_queue_slots(config);
-        let jobs = crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases);
+        // A place of a job of a command per participant that may run one: never a helper of
+        // preparation, which takes the steps of preparation alone.
+        let jobs = crate::job::JobTable::new(
+            &config.jobs,
+            places - crate::preparation::HELPER_SETS * helpers_per_set,
+            reserved,
+            lane_cases,
+        );
         let boxed_slots = per_place(
             config.boxed_task_slots,
             reserved,
@@ -2298,6 +2306,7 @@ impl Scheduler {
             // The thread of the timekeeper too, woken by the stop: until its last act, its place
             // given back and its listing with it (amendment 38).
             wait_for_workers(shared, &mut left);
+            crate::preparation::after_stop();
             // Its wait ended, the stop frees here, on its own thread, the bodies retired the
             // task of retirement had not freed yet (amendment 36 point 1 (a)).
             shared.graphs.free_retired_at_stop(shared);
@@ -2423,9 +2432,11 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     // Without a worker of service, the indivisible steps posted during the run are an attached
     // participant's again (`core.md` amendment 88 point 1): after the same barrier, facing the
     // post of such a step (its token pushed, a barrier, the runs read), one of the two wakes it.
+    // So are the steps of preparation, within the bound of memory (amendment 76 point 6 (c)).
     if before == Ok(1)
         && shared.family_size(Family::Service) == 0
-        && !shared.globals.is_empty(Shelf::Indivisible)
+        && (!shared.globals.is_empty(Shelf::Indivisible)
+            || (!shared.globals.is_empty(Shelf::Preparation) && crate::preparation::admits(shared)))
     {
         notify(shared, Family::Service, 0);
     }
