@@ -17,7 +17,9 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use crate::space::{Draw, FAR, FloorGrid, FloorSample, Mark, ScreenPoint, Target};
+use crate::space::{
+    Draw, FAR, FloorGrid, FloorSample, Mark, ScreenPoint, Target, floor_samples_most,
+};
 use crate::theme;
 use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
@@ -62,6 +64,11 @@ impl Split {
         let bottom = self.view.bottom();
         let top = (self.view.y + (band * self.rows) as i64).min(bottom);
         (top, (top + self.rows as i64).min(bottom))
+    }
+
+    /// The most samples of the floor a band reads at the edges of its pieces.
+    fn floor_samples(&self) -> usize {
+        floor_samples_most(self.rows, usize::try_from(self.view.w).unwrap_or(0))
     }
 
     /// The pixels the buffers of a band hold: its rows, as wide as the view.
@@ -192,13 +199,14 @@ struct Band {
 }
 
 impl Band {
-    /// Buffers that hold `pixels` pixels. Off the images: it allocates.
-    fn with_capacity(pixels: usize) -> Self {
+    /// Buffers that hold `pixels` pixels and `samples` samples of the floor. Off the images: it
+    /// allocates.
+    fn with_capacity((pixels, samples): (usize, usize)) -> Self {
         Self {
             pixels: Vec::with_capacity(pixels),
             depth: Vec::with_capacity(pixels),
             depth_written: false,
-            floor_ends: Vec::new(),
+            floor_ends: Vec::with_capacity(samples),
         }
     }
 
@@ -219,6 +227,12 @@ impl Band {
         }
         if self.pixels.len() < pixels {
             self.pixels.resize(pixels, Pixel::default());
+        }
+        // Room for the samples of the floor of the view, made when the view grows, as for its
+        // pixels: never while the floor is drawn.
+        let samples = split.floor_samples();
+        if self.floor_ends.capacity() < samples {
+            self.floor_ends.reserve(samples);
         }
         self.depth.resize(pixels, FAR);
         let rows = split.band(band);
@@ -381,11 +395,13 @@ impl Bands {
         // Each band at most its share of the largest view, and a row more.
         let per_band =
             largest_pixels.div_ceil(count) + largest_pixels.isqrt() * crate::numbers::TWICE_USIZE;
+        // Its samples of the floor, for rows about as many as the side of a band taken square.
+        let samples = floor_samples_most(per_band.isqrt(), per_band.isqrt());
         Self {
             workers,
             done,
             bands: (0..count)
-                .map(|_| Some(Band::with_capacity(per_band)))
+                .map(|_| Some(Band::with_capacity((per_band, samples))))
                 .collect(),
             marks: Arc::new(Sketch::with_capacity(MARKS_RESERVED, count)),
             split: None,

@@ -1103,7 +1103,10 @@ pub(crate) struct ChartValues {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_fade_gone: f64,
     /// Faintest line of the floor laid: this opacity is taken off every line of the floor, which
-    /// fades to nothing below it without a step.
+    /// fades to nothing below it without a step, what is left stretched back to the whole share of
+    /// the line. A line whose whole share is no more than it is never laid: a setting slid across
+    /// that share (its own, or the share of ink of the floor, or a line thinned under a pixel)
+    /// makes the line come or go at once, whole.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Faintest line of the floor laid", category = "view"))]
     #[setting(default = 0.03, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10); taken off without a step (docs/references/editeur-grille-sans-bruit.md §5, step 3)",
               scope = user, sources = "user, session", writer = player)]

@@ -189,6 +189,12 @@ fn floor_axes() -> [(Vec3, Pixel); SPAN_ENDS] {
 /// it has faded) says which sizes it can show, and goes evenly from one edge to the other.
 const FLOOR_PIECE: i64 = 512;
 
+/// The most samples the floor reads at the edges of its pieces over `rows` rows `width` columns
+/// wide: each row, an edge a piece and one more, the first piece cut by the left of what is drawn.
+pub(crate) fn floor_samples_most(rows: usize, width: usize) -> usize {
+    rows * (width / FLOOR_PIECE as usize + crate::numbers::TWICE_USIZE)
+}
+
 /// Fixed (math): how much what a pixel spans on the floor may stray inside a piece from what it
 /// spans at its edges: the bounds read there are widened by it.
 const FOOT_MARGIN: f32 = 1.25;
@@ -4040,8 +4046,12 @@ mod tests {
         }
         // Spread by no softness, a line is seen through a box of a pixel: whole within half a
         // pixel less than its half width, linear to naught at half a pixel more.
-        // A wide line is whole at its core, at every softness, and lays nothing past its reach: no grain
-        // of rounding on it (16 points at two pixels a point).
+        let sharp = Cover::of(2.0, 0.0);
+        for (off, share) in [(0.25, 1.0), (1.25, 0.25), (1.75, 0.0)] {
+            assert!((sharp.share(off) - share).abs() < 1.0 / LAY_ONE, "{off}");
+        }
+        // A wide line is whole at its core, at every softness, and lays nothing past its reach:
+        // no grain of rounding on it (16 points at two pixels a point).
         for softness in [0.0, 1.0] {
             let wide = Cover::of(32.0, softness);
             let core = wide.half_width - wide.kernel;
@@ -4051,10 +4061,6 @@ mod tests {
             }
             let past = wide.share(wide.reach + 1.0e-3);
             assert!(past.abs() < HALF / LAY_ONE, "{softness}: {past}");
-        }
-        let sharp = Cover::of(2.0, 0.0);
-        for (off, share) in [(0.25, 1.0), (1.25, 0.25), (1.75, 0.0)] {
-            assert!((sharp.share(off) - share).abs() < 1.0 / LAY_ONE, "{off}");
         }
         // At half a pixel a point, a line of a point would be half a pixel: a pixel wide, paled by
         // half (the same ink).
@@ -4180,6 +4186,49 @@ mod tests {
         let counted = allocation_counter::measure(|| {
             for _ in 0..8 {
                 camera.turn(0.4, 0.05);
+                draw(&mut space, &camera, &mut image);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(
+            space.bands.worker_allocations, before,
+            "the threads of the bands allocated"
+        );
+    }
+
+    /// The pitch the camera of the test of the tinted floor starts at, in radians, and how much it
+    /// is raised a step.
+    const GRAZING_PITCH: f32 = 0.02;
+    const RAISE_STEP: f32 = 0.12;
+
+    /// The floor tinted by its faded lines, drawn again and again on three threads as the camera
+    /// turns and discovers more of it, over a box that writes depths: nothing is allocated, the
+    /// samples of the floor kept by each band included.
+    #[test]
+    fn the_tinted_floor_is_drawn_again_with_no_allocation() {
+        let per_thread = crate::settings::ViewSettings::BANDS_PER_THREAD_DEFAULT as usize;
+        let mut space = Space::with_threads(240 * 140, (3, 3 * per_thread));
+        let mut image = canvas();
+        // From grazing the floor, where its rows are few, then raised step by step to look down on
+        // it: each image shows more of it than the first.
+        let mut camera = Camera::start();
+        camera.turn(0.0, GRAZING_PITCH - start_pitch());
+        let draw = |space: &mut Space, camera: &Camera, image: &mut Canvas| {
+            let scene = Scene::new(camera, VIEW, None);
+            let mut grid = scene.floor_grid(2.0, theme::chart().grid_step);
+            grid.tinted = true;
+            let sketch = space.bands.sketch(VIEW);
+            scene.cube(sketch, (start_target(), Vec3::splat(CUBE_HALF)), RED);
+            sketch.floor(&grid);
+            if let Err(message) = space.bands.draw(image) {
+                panic!("{message}");
+            }
+        };
+        draw(&mut space, &camera, &mut image);
+        let before = space.bands.worker_allocations;
+        let counted = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                camera.turn(0.3, RAISE_STEP);
                 draw(&mut space, &camera, &mut image);
             }
         });
