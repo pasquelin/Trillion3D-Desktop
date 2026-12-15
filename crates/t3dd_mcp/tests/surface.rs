@@ -11,10 +11,11 @@
 mod common;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 #[cfg(feature = "rmcp")]
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_base::test_support::Outcome;
 
 use common::{
@@ -1103,7 +1104,7 @@ struct Jobs(Arc<(Mutex<JobsSeen>, Condvar)>);
 
 impl Jobs {
     fn seen(&self) -> MutexGuard<'_, JobsSeen> {
-        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.0.locked()
     }
 
     /// Waits, at most `bound`, until `done` holds of what the host saw; whether it does.
@@ -1116,8 +1117,7 @@ impl Jobs {
         let (seen, timed_out) = self
             .0
             .1
-            .wait_timeout_while(seen, bound, |seen| !done(seen))
-            .unwrap_or_else(PoisonError::into_inner);
+            .wait_timeout_while_locked(seen, bound, |seen| !done(seen));
         (seen, !timed_out.timed_out())
     }
 
@@ -2338,7 +2338,7 @@ struct HeldCatalogue(Arc<(Mutex<CatalogueReadings>, Condvar)>);
 #[cfg(feature = "rmcp")]
 impl HeldCatalogue {
     fn readings(&self) -> MutexGuard<'_, CatalogueReadings> {
-        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.0.locked()
     }
 
     /// A step that holds the readings of the catalogue, or lets them go.
@@ -2360,11 +2360,10 @@ impl HeldCatalogue {
         let host = self.clone();
         Step::Do(Box::new(move || {
             let readings = host.readings();
-            let (_readings, waited) = host
-                .0
-                .1
-                .wait_timeout_while(readings, FACT_WAIT, |readings| !done(readings))
-                .unwrap_or_else(PoisonError::into_inner);
+            let (_readings, waited) =
+                host.0
+                    .1
+                    .wait_timeout_while_locked(readings, FACT_WAIT, |readings| !done(readings));
             if waited.timed_out() {
                 return Err(format!("{what}: never seen"));
             }
@@ -2404,8 +2403,7 @@ impl McpHost for HeldCatalogue {
         let _let_go = self
             .0
             .1
-            .wait_timeout_while(readings, FACT_WAIT, |readings| readings.held)
-            .unwrap_or_else(PoisonError::into_inner);
+            .wait_timeout_while_locked(readings, FACT_WAIT, |readings| readings.held);
         catalogue_of(&["session.info"])
     }
 
@@ -2594,7 +2592,7 @@ impl EventHost {
             published: Arc::default(),
             waits: Waits::Held,
         };
-        *lock(&host.published.sorter) = host.inner.held().registry.event_sorter();
+        *host.published.sorter.locked() = host.inner.held().registry.event_sorter();
         Ok((
             McpServer::new(Box::new(host.clone()), settings.clone()),
             host,
@@ -2648,7 +2646,7 @@ impl EventHost {
         held.registry
             .subscribe(t3dd_command::SourceId::live(OTHER_READER), &topics)
             .ok_or("another reader of the topics")?;
-        *lock(&self.published.sorter) = held.registry.event_sorter();
+        *self.published.sorter.locked() = held.registry.event_sorter();
         Ok(())
     }
 
@@ -2679,11 +2677,11 @@ impl EventHost {
                     [word; t3dd_command::EVENT_PAYLOAD_WORDS],
                 );
             }
-            let mut sorter = lock(&self.published.sorter);
+            let mut sorter = self.published.sorter.locked();
             let sorter = sorter.as_mut().ok_or("the sorter of the registry")?;
             held.registry.sort_events(sorter);
         }
-        *lock(&self.published.count) += 1;
+        *self.published.count.locked() += 1;
         self.published.woken.notify_all();
         Ok(())
     }
@@ -2696,20 +2694,19 @@ impl EventHost {
 
     /// The reads that watched `topic` so far, or every one with `None`.
     fn reads_of(&self, topic: Option<&str>) -> usize {
-        reads_of(&lock(&self.published.watched), topic)
+        reads_of(&self.published.watched.locked(), topic)
     }
 
     /// When each read that watched came, once `count` of them read `topic` (every one with
     /// `None`): a fact, waited for at most `FACT_WAIT`.
     fn await_reads(&self, topic: Option<&str>, count: usize) -> Result<Vec<Instant>, String> {
-        let watched = lock(&self.published.watched);
-        let (watched, _timeout) = self
-            .published
-            .watched_more
-            .wait_timeout_while(watched, FACT_WAIT, |watched| {
-                reads_of(watched, topic) < count
-            })
-            .unwrap_or_else(PoisonError::into_inner);
+        let watched = self.published.watched.locked();
+        let (watched, _timeout) =
+            self.published
+                .watched_more
+                .wait_timeout_while_locked(watched, FACT_WAIT, |watched| {
+                    reads_of(watched, topic) < count
+                });
         let seen = reads_of(&watched, topic);
         if seen < count {
             return Err(format!("{seen} reads that watch {topic:?}, not {count}"));
@@ -2746,12 +2743,12 @@ impl EventHost {
         answered: Answered,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) {
-        *lock(&self.published.after_first) = Some((answered, Box::new(work)));
+        *self.published.after_first.locked() = Some((answered, Box::new(work)));
     }
 
     /// Why the work done after a first answer failed, when it did.
     fn after_first_failed(&self) -> Option<String> {
-        lock(&self.published.ran).clone().and_then(Result::err)
+        self.published.ran.locked().clone().and_then(Result::err)
     }
 
     /// A step that waits until the work done after a first answer ran: a fact, waited for at
@@ -2759,12 +2756,11 @@ impl EventHost {
     fn step_after_first(&self) -> Step {
         let host = self.clone();
         Step::Do(Box::new(move || {
-            let ran = lock(&host.published.ran);
-            let (ran, _timeout) = host
-                .published
-                .ran_now
-                .wait_timeout_while(ran, FACT_WAIT, |ran| ran.is_none())
-                .unwrap_or_else(PoisonError::into_inner);
+            let ran = host.published.ran.locked();
+            let (ran, _timeout) =
+                host.published
+                    .ran_now
+                    .wait_timeout_while_locked(ran, FACT_WAIT, |ran| ran.is_none());
             ran.clone()
                 .unwrap_or_else(|| Err("the work after a first answer".to_owned()))
         }))
@@ -2772,7 +2768,9 @@ impl EventHost {
 
     /// The reads that watched `topic` apart so far.
     fn apart_reads_of(&self, topic: &str) -> usize {
-        lock(&self.published.apart)
+        self.published
+            .apart
+            .locked()
             .iter()
             .filter(|read| *read == topic)
             .count()
@@ -2792,7 +2790,10 @@ impl EventHost {
                 .flatten()
                 .filter_map(|topic| topic.as_str().map(str::to_owned))
                 .collect();
-            lock(&self.published.watched).push((Instant::now(), topics));
+            self.published
+                .watched
+                .locked()
+                .push((Instant::now(), topics));
             self.published.watched_more.notify_all();
         }
         if wait == 0 {
@@ -2807,7 +2808,7 @@ impl EventHost {
         }
         let until = Instant::now() + Duration::from_millis(wait);
         loop {
-            let seen = *lock(&self.published.count);
+            let seen = *self.published.count.locked();
             let answer = self.inner.call(&HostCall::new(call.name, &now));
             let page: Value = serde_json::from_slice(&answer).unwrap_or_default();
             let found = |key: &str| {
@@ -2819,11 +2820,11 @@ impl EventHost {
             if found("events") || found("gaps") || left.is_zero() {
                 return answer;
             }
-            let count = lock(&self.published.count);
+            let count = self.published.count.locked();
             let _woken = self
                 .published
                 .woken
-                .wait_timeout_while(count, left, |count| *count == seen);
+                .wait_timeout_while_locked(count, left, |count| *count == seen);
         }
     }
 }
@@ -2834,11 +2835,6 @@ fn reads_of(watched: &[(Instant, Vec<String>)], topic: Option<&str>) -> usize {
         .iter()
         .filter(|(_, topics)| topic.is_none_or(|topic| topics.iter().any(|read| read == topic)))
         .count()
-}
-
-/// `mutex`, a poisoned lock taken as it is.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl McpHost for EventHost {
@@ -2867,7 +2863,9 @@ impl McpHost for EventHost {
         }
         if call.name == "event.read" && kind.is_none() {
             let topics = args["topics"].as_array().into_iter().flatten();
-            lock(&self.published.apart)
+            self.published
+                .apart
+                .locked()
                 .extend(topics.filter_map(|topic| topic.as_str().map(str::to_owned)));
         }
         let answer = self.answer(call, args, kind);
@@ -2879,7 +2877,7 @@ impl McpHost for EventHost {
             })
         };
         let work = {
-            let mut after_first = lock(&self.published.after_first);
+            let mut after_first = self.published.after_first.locked();
             match after_first.take() {
                 Some((Answered::Level, work)) if kind == Some(Answered::Level) => Some(work),
                 Some((Answered::Watch, work)) if kind == Some(Answered::Watch) && brought() => {
@@ -2892,7 +2890,7 @@ impl McpHost for EventHost {
             }
         };
         if let Some(work) = work {
-            *lock(&self.published.ran) = Some(work());
+            *self.published.ran.locked() = Some(work());
             self.published.ran_now.notify_all();
         }
         answer
@@ -3340,7 +3338,7 @@ fn busy_subject_keeps_one_pending_update() -> Outcome {
                 Step::Await(1),
                 // Told once: the topic is no longer read while its client has not read it.
                 Step::Do(Box::new(move || {
-                    *lock(&kept) = counting.reads_of(Some(FINISHED));
+                    *kept.locked() = counting.reads_of(Some(FINISHED));
                     Ok(())
                 })),
                 host.step_publish(FINISHED, busy),
@@ -3350,7 +3348,7 @@ fn busy_subject_keeps_one_pending_update() -> Outcome {
                 host.step_publish(PROGRESS, 1),
                 Step::Await(1),
                 Step::Do(Box::new(move || {
-                    let (told, now) = (*lock(&known), checking.reads_of(Some(FINISHED)));
+                    let (told, now) = (*known.locked(), checking.reads_of(Some(FINISHED)));
                     if now == told {
                         Ok(())
                     } else {
@@ -3382,7 +3380,7 @@ fn busy_subject_keeps_one_pending_update() -> Outcome {
             (2, 2),
             "{served:?}: {lines:?}"
         );
-        assert!(*lock(&told_after) > 0);
+        assert!(*told_after.locked() > 0);
     }
     Ok(())
 }
@@ -3552,12 +3550,12 @@ fn an_idle_watch_reads_once_per_period() -> Outcome {
                 Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
                 Step::Await(1),
                 Step::Do(Box::new(move || {
-                    *lock(&seen) = counted.await_reads(None, reads)?;
+                    *seen.locked() = counted.await_reads(None, reads)?;
                     Ok(())
                 })),
             ],
         )?;
-        let came = lock(&came).clone();
+        let came = came.locked().clone();
         let (Some(first), Some(last)) = (came.first(), came.last()) else {
             return Err("reads that watch".into());
         };
@@ -3942,7 +3940,7 @@ fn a_followed_subject_is_taken_again_after_a_hot_reload() -> Outcome {
                 // A new registry, read by no one: the sorter of the new one taken.
                 Step::Do(Box::new(move || {
                     reload_registry(&reloading.inner, &[])?;
-                    *lock(&reloading.published.sorter) =
+                    *reloading.published.sorter.locked() =
                         reloading.inner.held().registry.event_sorter();
                     Ok(())
                 })),
@@ -4337,7 +4335,7 @@ fn a_vanished_topic_silences_only_itself() -> Outcome {
                 Step::Await(1),
                 // The topic gone is no longer read, once found apart.
                 Step::Do(Box::new(move || {
-                    *lock(&kept) = (
+                    *kept.locked() = (
                         counting.reads_of(Some(CLOUDS)),
                         counting.apart_reads_of(CLOUDS),
                     );
@@ -4350,7 +4348,7 @@ fn a_vanished_topic_silences_only_itself() -> Outcome {
                         checking.reads_of(Some(CLOUDS)),
                         checking.apart_reads_of(CLOUDS),
                     );
-                    let then = *lock(&known);
+                    let then = *known.locked();
                     if now == then && now.1 == 1 {
                         Ok(())
                     } else {
@@ -4541,17 +4539,16 @@ struct Listing {
 impl Hold {
     /// Holds the next listings, or lets them go.
     fn set(&self, held: bool) {
-        lock(&self.state).held = held;
+        self.state.locked().held = held;
         self.changed.notify_all();
     }
 
     /// Waits until a listing came, at most `FACT_WAIT`.
     fn came(&self) -> Result<(), String> {
-        let state = lock(&self.state);
+        let state = self.state.locked();
         let (state, _timeout) = self
             .changed
-            .wait_timeout_while(state, FACT_WAIT, |state| !state.came)
-            .unwrap_or_else(PoisonError::into_inner);
+            .wait_timeout_while_locked(state, FACT_WAIT, |state| !state.came);
         state
             .came
             .then_some(())
@@ -4571,14 +4568,14 @@ impl McpHost for Dropped {
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
         if call.name == "event.list_topics" {
-            let mut state = lock(&self.hold.state);
+            let mut state = self.hold.state.locked();
             state.came = true;
             self.hold.changed.notify_all();
             // Held while the test says so, at most `FACT_WAIT`.
-            let _released = self
-                .hold
-                .changed
-                .wait_timeout_while(state, FACT_WAIT, |state| state.held);
+            let _released =
+                self.hold
+                    .changed
+                    .wait_timeout_while_locked(state, FACT_WAIT, |state| state.held);
         }
         self.host.call(call)
     }

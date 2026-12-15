@@ -5,7 +5,8 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
 use super::common::{
@@ -62,17 +63,13 @@ impl Seen {
     }
 
     fn took_back(&self) -> Vec<Option<u32>> {
-        self.took_back
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.took_back.locked().clone()
     }
 
     /// Tells the watching thread the card came.
     fn card_arrives(&self) -> Outcome {
         self.arrive
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .as_ref()
             .ok_or("no watching thread was started")?
             .send(())?;
@@ -98,18 +95,13 @@ impl ModuleDefinition for Watcher {
             .and_then(|kept| kept.downcast::<Kept>().ok());
         self.seen
             .took_back
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .push(kept.as_ref().map(|kept| kept.number));
         if kept.is_some() {
             return Ok(Box::new(Inert));
         }
         let (arrive, arrived) = channel::<()>();
-        *self
-            .seen
-            .arrive
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(arrive);
+        *self.seen.arrive.locked() = Some(arrive);
         let opener = context.opener().clone();
         let seen = self.seen;
         open_thread(

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
 use t3dd_ecs::spatial::PropagationCosts;
@@ -35,8 +36,8 @@ use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{
-    MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service, service_lots,
-    wait_for, within, within_alone,
+    MODULE, Rig, STEP_120, ServiceScript, lot, main_graph, main_service, service_lots, wait_for,
+    within, within_alone,
 };
 
 /// What the fan-out of the tests was told: the track, the version, the step.
@@ -47,7 +48,7 @@ struct Told;
 
 impl SettingsFanout for Told {
     fn deposited(&mut self, track: TrackId, version: &SettingsVersion, at: TickIndex) {
-        locked(&TOLD).push((track, version.number(), at));
+        TOLD.locked().push((track, version.number(), at));
     }
 }
 
@@ -154,7 +155,7 @@ pub(crate) fn pause(rig: &mut Rig, track: TrackId) {
 #[test]
 fn fanout_gets_the_dated_step() {
     within(|| {
-        locked(&TOLD).clear();
+        TOLD.locked().clear();
         let (mut rig, main, other) = two_tracks(
             |service| {
                 let entry =
@@ -168,7 +169,8 @@ fn fanout_gets_the_dated_step() {
         play(&mut rig, start, 0..3);
         rig.ask_service(main);
         rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
-        let told: Vec<(u64, TickIndex)> = locked(&TOLD)
+        let told: Vec<(u64, TickIndex)> = TOLD
+            .locked()
             .iter()
             .filter(|(track, ..)| *track == other)
             .map(|&(_, version, at)| (version, at))

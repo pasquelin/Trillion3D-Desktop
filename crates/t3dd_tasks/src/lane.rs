@@ -1735,8 +1735,9 @@ mod capacity_tests {
 mod panic_tests {
     use core::num::NonZeroU32;
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::CpuTopology;
 
@@ -1891,7 +1892,7 @@ mod panic_tests {
                 let started = holder
                     .run_graph(slot, Band::Frame, VersionBase(0))
                     .unwrap_or_else(|error| panic!("the run starts: {error}"));
-                *ticket.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
+                *ticket.locked() = Some(started);
                 holder.pump(NanoDuration(u64::MAX))?;
                 Ok(())
             });
@@ -1901,7 +1902,7 @@ mod panic_tests {
                 until(|| inside.load(Ordering::Acquire)),
                 "the run never began"
             );
-            let after = *ticket.lock().unwrap_or_else(PoisonError::into_inner);
+            let after = *ticket.locked();
             let pumped = (|| -> Result<bool, TaskError> {
                 let mut me = scheduler.attach_current_thread(
                     AttachedRole::Participant("test"),

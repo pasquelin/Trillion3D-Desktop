@@ -16,13 +16,14 @@ mod poll;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use t3dd_command::HostFacts;
 use t3dd_command::test_support::local_person;
 
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, held_until};
 use t3dd_base::{HasErrorCode, HostSet, KnownModule, ModuleName, NanoDuration};
 use t3dd_command::{
@@ -45,10 +46,7 @@ const COMMAND_STEPS_EACH: u64 = 20;
 /// Notes a step of the job of command `at`: its family; done after its own
 /// `COMMAND_STEPS_EACH`.
 fn command_step(at: usize) -> JobStep {
-    COMMAND_FAMILIES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(family_of_thread());
+    COMMAND_FAMILIES.locked().push(family_of_thread());
     if COMMAND_STEPS[at].fetch_add(1, Ordering::AcqRel) % COMMAND_STEPS_EACH
         == COMMAND_STEPS_EACH - 1
     {
@@ -239,10 +237,7 @@ struct Steps {
 
 impl SteppedJob for Steps {
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
-        self.families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(family_of_thread());
+        self.families.locked().push(family_of_thread());
         if !self.work.is_zero() {
             std::thread::sleep(self.work);
         }
@@ -468,10 +463,7 @@ struct BlockingSteps {
 
 impl SteppedJob for BlockingSteps {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
-        BLOCKING_FAMILIES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(family_of_thread());
+        BLOCKING_FAMILIES.locked().push(family_of_thread());
         blocking_piece();
         self.ran.fetch_add(1, Ordering::AcqRel);
         self.left = self.left.saturating_sub(1);
@@ -504,10 +496,7 @@ fn blocking_write_never_runs_on_a_frame_worker() {
                 Band::Deferred,
                 blocking,
                 Box::new(|_| {
-                    BLOCKING_FAMILIES
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(family_of_thread());
+                    BLOCKING_FAMILIES.locked().push(family_of_thread());
                     blocking_piece();
                 }),
             )?);
@@ -738,10 +727,7 @@ impl SteppedJob for GatedSteps {
             // it must.
             held_until(&self.gate);
         }
-        self.families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(family_of_thread());
+        self.families.locked().push(family_of_thread());
         self.ran.fetch_add(1, Ordering::AcqRel);
         self.left = self.left.saturating_sub(1);
         if self.left == 0 {
@@ -797,8 +783,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
         std::thread::sleep(Duration::from_millis(200));
         let on_frame = |families: &Mutex<Vec<&'static str>>| {
             families
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+                .locked()
                 .iter()
                 .filter(|family| **family == "frame")
                 .count()
@@ -1247,10 +1232,7 @@ fn indivisible(priority: JobPriority) -> JobTraits {
 
 /// The families that ran the steps of a job of the tests.
 fn families_of(families: &Mutex<Vec<&'static str>>) -> Vec<&'static str> {
-    families
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    families.locked().clone()
 }
 
 /// An indivisible job of `priority`, posted between two runs while the one worker of service is

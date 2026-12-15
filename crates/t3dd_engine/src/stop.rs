@@ -9,8 +9,9 @@
 //! of the workers, once the scheduler stopped: one read then fails the exit
 //! (`stop_on_panic_taken`).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::Registry;
 use t3dd_settings::commands::{SettingsService, UserSave};
@@ -196,11 +197,7 @@ pub fn stop(
     if let Some(signals) = &service_loop.signals {
         signals.stop_asking();
     }
-    let threads: Vec<DedicatedThread> = threads
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .drain(..)
-        .collect();
+    let threads: Vec<DedicatedThread> = threads.locked().drain(..).collect();
     for thread in &threads {
         thread.request_stop();
     }

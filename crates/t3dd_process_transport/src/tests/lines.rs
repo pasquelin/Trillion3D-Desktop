@@ -206,22 +206,23 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
     use std::process::ChildStderr;
     use std::sync::mpsc;
 
-    use crate::locked;
+    use t3dd_base::sync::MutexThroughPoison;
+
     use crate::stream::{CallStream, spawn_reader};
     use crate::transport::Stop;
 
     let stream = CallStream::shared(&["dev"]);
     {
-        let mut case = locked(&stream);
+        let mut case = stream.locked();
         case.line_bytes = 4_096;
         case.tail.reset(4_096);
     }
     let probe = std::sync::Arc::new(Probe::default());
-    locked(&stream).probe = Some(std::sync::Arc::clone(&probe));
+    stream.locked().probe = Some(std::sync::Arc::clone(&probe));
     let (stops, heard) = mpsc::channel();
     let (reader, handle) = spawn_reader(std::sync::Arc::clone(&stream), stops, 1)?;
     let (pipe, mut writer) = std::io::pipe()?;
-    locked(&stream).pipe = Some(ChildStderr::from(OwnedFd::from(pipe)));
+    stream.locked().pipe = Some(ChildStderr::from(OwnedFd::from(pipe)));
     reader.give()?;
     writer.write_all(b"dev.trial.step_done step=1 steps=1\n")?;
     drop(writer);
@@ -289,7 +290,7 @@ fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
         go: trial.dir().join("go"),
     };
     let held = held.ok_or("no error stream")?;
-    *crate::locked(&trial.probe.foreign) = Some(held);
+    *trial.probe.foreign.locked() = Some(held);
     trial.launch().settings.call_wait = std::time::Duration::from_secs(1);
     // The call ends with what was read, its reading thread left on the stream held.
     let pending = trial.call("envelope", "child")?;

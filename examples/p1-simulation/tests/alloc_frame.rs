@@ -12,10 +12,11 @@
 
 mod common;
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 use t3dd_alloc::counting::AllocationWindow;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
@@ -63,7 +64,7 @@ fn measure(commands: &Registry) {
     if service < WARM_UP {
         return;
     }
-    let mut window = WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut window = WINDOW.locked();
     if let Some((closed, opened)) = window.take() {
         let bytes = closed.allocated_bytes();
         if bytes > 0 {
@@ -77,8 +78,7 @@ fn measure(commands: &Registry) {
                 closed: t3dd_journal::shared_clock().now(),
             };
             if let Some(place) = NOTED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+                .locked()
                 .get_mut(usize::try_from(rank).unwrap_or(usize::MAX))
             {
                 *place = Some(noted);
@@ -123,8 +123,7 @@ fn an_image_in_steady_state_allocates_nothing() {
         "every image was measured"
     );
     let said: Vec<String> = NOTED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .iter()
         .flatten()
         .map(|noted| {

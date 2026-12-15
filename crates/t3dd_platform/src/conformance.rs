@@ -14,10 +14,11 @@
 use core::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::Thread;
 use std::time::Duration;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_math::PAIR_PARTS;
 
@@ -127,18 +128,12 @@ pub struct NativeLog(Arc<Mutex<Vec<(NativeOp, std::thread::ThreadId)>>>);
 impl NativeLog {
     /// Writes `op`, made on the calling thread.
     fn write(&self, op: NativeOp) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((op, std::thread::current().id()));
+        self.0.locked().push((op, std::thread::current().id()));
     }
 
     /// The operations written so far.
     pub fn ops(&self) -> Vec<(NativeOp, std::thread::ThreadId)> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.locked().clone()
     }
 }
 
@@ -508,10 +503,7 @@ pub struct CountingWriter {
 
 impl crate::pump::TurnWriter for CountingWriter {
     fn served(&mut self, _window: crate::client::WindowId, now: Nanos) -> Option<Nanos> {
-        self.came
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(now);
+        self.came.locked().push(now);
         self.remaining
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                 left.checked_sub(1)
@@ -526,8 +518,9 @@ mod tests {
     use core::num::{NonZeroU16, NonZeroUsize};
     use core::time::Duration;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{MonotonicClock, Nanos};
     use t3dd_input::settings::Background;
@@ -930,10 +923,7 @@ mod tests {
                     | WindowNotice::SurfaceRevoked { .. }
                     | WindowNotice::SurfaceRestored { .. }
             ) {
-                self.heard
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(notice);
+                self.heard.locked().push(notice);
             }
         }
         fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {}
@@ -952,7 +942,7 @@ mod tests {
 
     /// What `heard` holds, taken.
     fn heard_of(heard: &Mutex<Vec<WindowNotice>>) -> Vec<WindowNotice> {
-        core::mem::take(&mut *heard.lock().unwrap_or_else(PoisonError::into_inner))
+        core::mem::take(&mut *heard.locked())
     }
 
     /// `line` registered with the loop of `driven`, then taken by its next batch.
@@ -2240,11 +2230,11 @@ mod tests {
         assert!(client.ask_turn_for_tests(id, first).is_ok());
         assert!(
             until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
-                came.lock().unwrap_or_else(PoisonError::into_inner).len() >= 4
+                came.locked().len() >= 4
             }),
             "four passages due"
         );
-        let times = came.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let times = came.locked().clone();
         let mut asked_at = first;
         for at in &times {
             assert!(*at >= asked_at, "never before its time");
@@ -2259,7 +2249,7 @@ mod tests {
         let at_rest = passages.load(Ordering::Relaxed);
         std::thread::sleep(Duration::from_nanos(TURN_GAP.0));
         assert_eq!(passages.load(Ordering::Relaxed), at_rest);
-        assert_eq!(came.lock().unwrap_or_else(PoisonError::into_inner).len(), 4);
+        assert_eq!(came.locked().len(), 4);
         super::ask_leave(&client);
         assert!(main.join().unwrap_or(false));
     }

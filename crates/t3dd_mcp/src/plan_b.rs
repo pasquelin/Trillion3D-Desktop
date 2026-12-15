@@ -7,7 +7,9 @@
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use serde_json::{Value, json};
 
@@ -726,7 +728,7 @@ fn serve_tasks(
     busy: &AtomicUsize,
 ) {
     loop {
-        let task = tasks.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        let task = tasks.locked().recv();
         match task {
             Ok(Task::Call(call, place)) => {
                 let answered = served(host.as_ref(), &call, place);
