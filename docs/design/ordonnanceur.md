@@ -31,15 +31,18 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md) | 698 | 3. Architecture … 3.7 Le graphe d'une étape |
-| [03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md) | 692 | 3.8 Le monde pendant une étape : une seule forme pour les trois designs … 3.22 Le multijoueur par défaut : rafales, troisième graphe, pistes des canaux (DEC-136) |
+| [03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md) | 349 | 3. Architecture … 3.6 Bandes de priorité, files, ordre de prise, vol |
+| [03-01-p2-3-7-le-graphe-d-une-etape.md](ordonnanceur/03-01-p2-3-7-le-graphe-d-une-etape.md) | 355 | 3.7 Le graphe d'une étape |
+| [03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md) | 409 | 3.8 Le monde pendant une étape : une seule forme pour les trois designs … 3.14 Voies : séquenceur et limiteur, un seul mécanisme |
+| [03-02-p2-3-15-suivre-le-materiel-en-marche-de.md](ordonnanceur/03-02-p2-3-15-suivre-le-materiel-en-marche-de.md) | 289 | 3.15 Suivre le matériel en marche (DEC-105, point 3) … 3.22 Le multijoueur par défaut : rafales, troisième graphe, pistes des canaux (DEC-136) |
 | [03-03-3-23-seconde-passe-domaines-curs-inega.md](ordonnanceur/03-03-3-23-seconde-passe-domaines-curs-inega.md) | 370 | 3.23 Seconde passe : domaines, cœurs inégaux, énergie, conseils au système, fils de périphérique et du son, versions GPU … 3.24 Troisième passe : panique attrapée par système, cœur du son, écriture de fond, effets (DEC-185, DEC-202, DEC-204) |
 | [03-04-3-25-ce-que-les-mesures-de-prep-ordonn.md](ordonnanceur/03-04-3-25-ce-que-les-mesures-de-prep-ordonn.md) | 424 | 3.25 Ce que les mesures de `prep-ordonnanceur` imposent (commit mesuré `51bdf39`, résultats versés en `6312072`) |
 | [04-01-4-api-publique.md](ordonnanceur/04-01-4-api-publique.md) | 199 | 4. API publique |
 | [09-01-9-surface-de-commande.md](ordonnanceur/09-01-9-surface-de-commande.md) | 164 | 9. Surface de commande … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](ordonnanceur/12-01-12-plan-de-tests-et-de-mesures.md) | 134 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](ordonnanceur/13-01-13-ecarts-risques-questions-ouvertes.md) | 154 | 13. Écarts, risques, questions ouvertes … Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où |
-| [13-02-reponses-du-mainteneur-2026-11-17-ce-q.md](ordonnanceur/13-02-reponses-du-mainteneur-2026-11-17-ce-q.md) | 547 | Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
+| [13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md](ordonnanceur/13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md) | 434 | Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
+| [13-02-p2-suite-seconde-lecture-de-conformite.md](ordonnanceur/13-02-p2-suite-seconde-lecture-de-conformite.md) | 119 | suite : Seconde lecture de conformité (0cd5196). Les neuf écarts majeurs de la première |
 | [amendements/README.md](ordonnanceur/amendements/README.md) | 1150 | amendements 1-41, 42-75, 76-76 : un fichier par amendement, une ligne chacun dans cet index (86 fichiers) |
 
 ## 1. Objectifs et non-objectifs
@@ -150,51 +153,51 @@ limité à 2,5 processeurs, 2 et 1.
 | Exceptions de l'instrumentation (DEC-093), « Reçu de P0 » | prises comme un fait : dans un build instrumenté, le client du profileur garde ses threads hors de l'ordonnanceur, et ses verrous (marque de frame, zones GPU) restent admis ; chaque participant nomme son thread pour le profileur et ouvre une zone par tâche ; aucun chiffre publié ne vient d'un build instrumenté (§3.17) |
 
 ## 3. Architecture
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.1 Deux crates
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.3 La topologie, et la règle des nombres de workers
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.4 Les classes de threads, posées et relues
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.5 Trois formes de tâches
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.6 Bandes de priorité, files, ordre de prise, vol
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.7 Le graphe d'une étape
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.8 Le monde pendant une étape : une seule forme pour les trois designs
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.9 Sommeil, réveil, rotation : un worker qui n'a rien à faire ne coûte rien
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.10 Attendre
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.11 Threads attachés, threads dédiés
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.12 Tâches de service et minuteurs
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.13 Travaux de fond : toute la machine quand aucune étape ne tourne
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.14 Voies : séquenceur et limiteur, un seul mécanisme
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.15 Suivre le matériel en marche (DEC-105, point 3)
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.16 Le contrat de l'arène de tâche (`core.md` §6.1), honoré
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.17 Compteurs, durées, profilage, sonde
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.18 Mêmes résultats à 1, 2 ou 8 workers : le contrat de `WorkerLocal` et des sorties rangées
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.19 Les threads qui occupent un cœur sans exécuter de tâches
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.20 Le budget d'un lot : rendre la borne observable
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.21 Une topologie donnée, pour les tests et les autres machines
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.22 Le multijoueur par défaut : rafales, troisième graphe, pistes des canaux (DEC-136)
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.23 Seconde passe : domaines, cœurs inégaux, énergie, conseils au système, fils de périphérique et du son, versions GPU
 [03-03-3-23-seconde-passe-domaines-curs-inega.md](ordonnanceur/03-03-3-23-seconde-passe-domaines-curs-inega.md)
 ### 3.24 Troisième passe : panique attrapée par système, cœur du son, écriture de fond, effets (DEC-185, DEC-202, DEC-204)
@@ -592,7 +595,7 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
 [13-01-13-ecarts-risques-questions-ouvertes.md](ordonnanceur/13-01-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-02-reponses-du-mainteneur-2026-11-17-ce-q.md](ordonnanceur/13-02-reponses-du-mainteneur-2026-11-17-ce-q.md)
+[13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md](ordonnanceur/13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md)
 ## 14. Découpage en lots
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |

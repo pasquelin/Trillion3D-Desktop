@@ -19,7 +19,8 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [00-01-0-en-mots-de-tous-les-jours.md](mires/00-01-0-en-mots-de-tous-les-jours.md) | 99 | 0. En mots de tous les jours |
-| [03-01-3-architecture.md](mires/03-01-3-architecture.md) | 400 | 3. Architecture … 3.13 Table des chemins (DEC-142, DEC-148) |
+| [03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md) | 265 | 3. Architecture … 3.6 La présentation réelle (Q-4) et le plein écran |
+| [03-01-p2-3-7-les-familles-de-l-image-le-cadre.md](mires/03-01-p2-3-7-les-familles-de-l-image-le-cadre.md) | 141 | 3.7 Les familles de l'image : le cadre, le tableau complet … 3.13 Table des chemins (DEC-142, DEC-148) |
 | [09-01-9-surface-de-commande.md](mires/09-01-9-surface-de-commande.md) | 102 | 9. Surface de commande … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](mires/13-01-13-ecarts-risques-questions-ouvertes.md) | 81 | 13. Écarts, risques, questions ouvertes … 13.4 Questions pour le mainteneur |
 | [amendements/README.md](mires/amendements/README.md) | 376 | amendements 1 : un fichier par amendement, une ligne chacun dans cet index (4 fichiers) |
@@ -126,33 +127,33 @@ Ce design n'a pas de spec propre. Ses exigences sont celles de l'étude (proposi
 ---
 
 ## 3. Architecture
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.1 Les règles du design
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.2 Le contrat d'une mire
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.3 Mire, banc et scène de comparaison : qui fait quoi
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.4 Les mesures
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.5 La famille de l'optimisation, en entier
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.6 La présentation réelle (Q-4) et le plein écran
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.7 Les familles de l'image : le cadre, le tableau complet
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.8 Comment elles se lancent
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.9 Où elles vivent
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.10 Le rapport d'une partie
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.11 L'éditeur : sa mire vient avec son design
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.12 Très petite et très grosse machine (DEC-105, DEC-141)
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ### 3.13 Table des chemins (DEC-142, DEC-148)
-[03-01-3-architecture.md](mires/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](mires/03-01-p1-3-architecture.md)
 ## 4. API publique
 
 Esquisses ; noms à nous ; aucun générique entre crates.

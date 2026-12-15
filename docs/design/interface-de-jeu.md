@@ -21,14 +21,23 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 |---|---|---|
 | [02-01-2-exigences-reprises-des-specs.md](interface-de-jeu/02-01-2-exigences-reprises-des-specs.md) | 109 | 2. Exigences reprises des specs … `editeur.md` (spec) §17 : l'éditeur comme application de bureau |
 | [03-01-3-architecture.md](interface-de-jeu/03-01-3-architecture.md) | 294 | 3. Architecture … 3.6 La mise en page |
-| [03-02-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-02-3-7-les-entrees-le-focus-la-navigation.md) | 693 | 3.7 Les entrées, le focus, la navigation |
-| [03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md) | 622 | 3.8 Le texte, les polices, les glyphes, les icônes, les messages … 3.14 L'interface dans le monde et le multijoueur : les points d'accroche (P6b) |
-| [03-04-3-15-ce-qu-il-faut-aux-grands-composan.md](interface-de-jeu/03-04-3-15-ce-qu-il-faut-aux-grands-composan.md) | 667 | 3.15 Ce qu'il faut aux grands composants |
-| [03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md) | 236 | 3.16 La frontière avec `editeur.md`, et le code de l'éditeur (l'aperçu d'alors) … 3.22 Ce qui se partage entre fils, sans verrou, sans `unsafe`, sans allocation |
+| [03-02-p1-3-7-les-entrees-le-focus-la-navigati.md](interface-de-jeu/03-02-p1-3-7-les-entrees-le-focus-la-navigati.md) | 89 | 3.7 Les entrées, le focus, la navigation |
+| [03-02-p2-suite-une-entree-apres-l-autre-la-ma.md](interface-de-jeu/03-02-p2-suite-une-entree-apres-l-autre-la-ma.md) | 345 | suite : Une entrée après l'autre, la main mise à jour entre deux (DEC-279 ; spec interface-en-jeu.md |
+| [03-02-p3-suite-la-capture-du-pointeur-par-l-a.md](interface-de-jeu/03-02-p3-suite-la-capture-du-pointeur-par-l-a.md) | 268 | suite : La capture du pointeur par l'application, et la caméra lue au plus tard (C-7 de presentation.md |
+| [03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md) | 335 | suite : Ce que cette reprise a gagné sur le brouillon, sans rouvrir de reste (C) : le passage ne s'arrête |
+| [03-03-p2-3-8-le-texte-les-polices-les-glyphes.md](interface-de-jeu/03-03-p2-3-8-le-texte-les-polices-les-glyphes.md) | 293 | 3.8 Le texte, les polices, les glyphes, les icônes, les messages … 3.14 L'interface dans le monde et le multijoueur : les points d'accroche (P6b) |
+| [03-04-p1-3-15-ce-qu-il-faut-aux-grands-compos.md](interface-de-jeu/03-04-p1-3-15-ce-qu-il-faut-aux-grands-compos.md) | 242 | 3.15 Ce qu'il faut aux grands composants … 3.15.4 Le glisser-déposer : entre panneaux, entre fenêtres, depuis le système et vers lui |
+| [03-04-p2-3-15-5-ce-qui-s-ouvre-par-dessus-le.md](interface-de-jeu/03-04-p2-3-15-5-ce-qui-s-ouvre-par-dessus-le.md) | 292 | 3.15.5 Ce qui s'ouvre par-dessus le contenu : une forme, deux hôtes (DEC-275) |
+| [03-04-p3-3-15-6-le-menu-de-l-application-est.md](interface-de-jeu/03-04-p3-3-15-6-le-menu-de-l-application-est.md) | 142 | 3.15.6 Le menu de l'application est celui du système ; l'en-tête des fenêtres de l'éditeur … 3.15.7 Les boîtes de fichiers du système : ouvrir, enregistrer, choisir un dossier |
+| [03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md) | 192 | 3.16 La frontière avec editeur.md, et le code de l'éditeur (l'aperçu d'alors) … 3.21 Les contrats déclarés en bas : aucune dépendance vers le haut (D14) |
+| [03-05-p2-3-22-ce-qui-se-partage-entre-fils-sa.md](interface-de-jeu/03-05-p2-3-22-ce-qui-se-partage-entre-fils-sa.md) | 50 | 3.22 Ce qui se partage entre fils, sans verrou, sans unsafe, sans allocation |
 | [04-01-4-api-publique.md](interface-de-jeu/04-01-4-api-publique.md) | 188 | 4. API publique |
-| [09-01-9-surface-de-commande.md](interface-de-jeu/09-01-9-surface-de-commande.md) | 239 | 9. Surface de commande … Dans l'éditeur |
+| [09-01-p1-9-surface-de-commande.md](interface-de-jeu/09-01-p1-9-surface-de-commande.md) | 103 | 9. Surface de commande |
+| [09-01-p2-reglages.md](interface-de-jeu/09-01-p2-reglages.md) | 142 | Réglages … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](interface-de-jeu/13-01-13-ecarts-risques-questions-ouvertes.md) | 246 | 13. Écarts, risques, questions ouvertes … 13.4 Questions pour le mainteneur |
-| [13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md) | 673 | 13.5 Ce que ce design demande aux autres designs … 13.10 Ce que la reprise d'accord avec `presentation.md` a changé (2026-11-30) |
+| [13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md) | 376 | 13.5 Ce que ce design demande aux autres designs |
+| [13-02-p2-suite-frame-md-suite-ses-demandes-11.md](interface-de-jeu/13-02-p2-suite-frame-md-suite-ses-demandes-11.md) | 122 | suite : frame.md, suite (ses demandes 11 et suivantes sont plus haut), sur la voie tranchée par DEC-279 : |
+| [13-02-p3-13-6-ce-qu-il-faudrait-verser-a-la-s.md](interface-de-jeu/13-02-p3-13-6-ce-qu-il-faudrait-verser-a-la-s.md) | 184 | 13.6 Ce qu'il faudrait verser à la spec interface-en-jeu.md … 13.10 Ce que la reprise d'accord avec presentation.md a changé (2026-11-30) |
 | [13-03-13-11-les-reponses-du-mainteneur-dec-2.md](interface-de-jeu/13-03-13-11-les-reponses-du-mainteneur-dec-2.md) | 291 | 13.11 Les réponses du mainteneur (DEC-276, DEC-277) et la lecture d'Unreal (spec `interface-en-jeu.md` §17, `editeur.md` §18), versées le 2026-11-30 |
 
 ## Résumé pour le mainteneur (une page)
@@ -311,37 +320,37 @@ qui en est la cause n'a pas été profilé.
 ### 3.6 La mise en page
 [03-01-3-architecture.md](interface-de-jeu/03-01-3-architecture.md)
 ### 3.7 Les entrées, le focus, la navigation
-[03-02-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-02-3-7-les-entrees-le-focus-la-navigation.md)
+[03-02-p1-3-7-les-entrees-le-focus-la-navigati.md](interface-de-jeu/03-02-p1-3-7-les-entrees-le-focus-la-navigati.md)
 ### 3.8 Le texte, les polices, les glyphes, les icônes, les messages
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.9 Les styles par jetons, les thèmes, les densités
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.10 Le dessin : des instances calculées dans le shader
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.11 La couche gardée : tuiles, couche vivante, composition
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.12 Le repos et le réveil
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.13 Module au choix ou socle (DEC-101)
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.14 L'interface dans le monde et le multijoueur : les points d'accroche (P6b)
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.15 Ce qu'il faut aux grands composants
-[03-04-3-15-ce-qu-il-faut-aux-grands-composan.md](interface-de-jeu/03-04-3-15-ce-qu-il-faut-aux-grands-composan.md)
+[03-04-p1-3-15-ce-qu-il-faut-aux-grands-compos.md](interface-de-jeu/03-04-p1-3-15-ce-qu-il-faut-aux-grands-compos.md)
 ### 3.16 La frontière avec `editeur.md`, et le code de l'éditeur (l'aperçu d'alors)
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.17 L'accessibilité d'origine
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.18 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.19 Table des chemins (DEC-142, DEC-148)
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.20 Ce qui dépend de designs pas encore écrits
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.21 Les contrats déclarés en bas : aucune dépendance vers le haut (D14)
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.22 Ce qui se partage entre fils, sans verrou, sans `unsafe`, sans allocation
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ## 4. API publique
 [04-01-4-api-publique.md](interface-de-jeu/04-01-4-api-publique.md)
 ## 5. Modèle d'exécution
@@ -548,11 +557,11 @@ du chantier, par un lecteur).
 | HDR, blanc de papier | réduite | selon le navigateur ; repli SDR dit |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](interface-de-jeu/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](interface-de-jeu/09-01-p1-9-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](interface-de-jeu/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](interface-de-jeu/09-01-p1-9-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](interface-de-jeu/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](interface-de-jeu/09-01-p1-9-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 Le brief et `04-stack-imposee.md` donnent la pile (DEC-192) : Taffy, Parley et sa famille,
@@ -762,17 +771,17 @@ entièrement pilotable par `ui.*` ; `examples/p3b-editeur` (de `editeur.md`) s'a
 ### 13.4 Questions pour le mainteneur
 [13-01-13-ecarts-risques-questions-ouvertes.md](interface-de-jeu/13-01-13-ecarts-risques-questions-ouvertes.md)
 ### 13.5 Ce que ce design demande aux autres designs
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.6 Ce qu'il faudrait verser à la spec `interface-en-jeu.md`
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.7 Ce qui n'a pas pu être vérifié
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.8 Ce que la conformité du 2026-11-30 a trouvé (seconde passe, 2026-11-30)
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.9 Ce que la troisième passe a changé (2026-11-30)
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.10 Ce que la reprise d'accord avec `presentation.md` a changé (2026-11-30)
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.11 Les réponses du mainteneur (DEC-276, DEC-277) et la lecture d'Unreal (spec `interface-en-jeu.md` §17, `editeur.md` §18), versées le 2026-11-30
 [13-03-13-11-les-reponses-du-mainteneur-dec-2.md](interface-de-jeu/13-03-13-11-les-reponses-du-mainteneur-dec-2.md)
 ## 14. Découpage en lots

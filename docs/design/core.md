@@ -24,16 +24,25 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](core/03-01-3-architecture.md) | 544 | 3. Architecture … 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs |
-| [03-02-3-5-t3dd-journal-le-journal-du-moteur.md](core/03-02-3-5-t3dd-journal-le-journal-du-moteur.md) | 661 | 3.5 `t3dd_journal` : le journal du moteur, sans allocation ni dispute … 3.10 Un moteur qui aide l'auteur (décidé : DEC-108) |
-| [03-03-3-11-t3dd-math-ce-dont-le-moteur-a-bes.md](core/03-03-3-11-t3dd-math-ce-dont-le-moteur-a-bes.md) | 572 | 3.11 `t3dd_math` : ce dont le moteur a besoin, l'interface commune, ce qu'il y a dessous … 3.12 Le multijoueur par défaut : compositions, rôles d'un même programme, calcul identique (DEC-136) |
+| [03-01-p1-3-architecture.md](core/03-01-p1-3-architecture.md) | 248 | 3. Architecture … 3.2 Module au choix ou socle (DEC-101) |
+| [03-01-p2-3-3-t3dd-base-handles-identifiants-t.md](core/03-01-p2-3-3-t3dd-base-handles-identifiants-t.md) | 302 | 3.3 t3dd_base : handles, identifiants, temps, erreurs … 3.4 t3dd_collections : tables, noms, files, anneaux, petits conteneurs |
+| [03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md](core/03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md) | 325 | 3.5 t3dd_journal : le journal du moteur, sans allocation ni dispute … 3.6 Les modules d'un projet : déclaration, annuaire, assemblage |
+| [03-02-p2-3-7-demarrage-allumage-entretien-arr.md](core/03-02-p2-3-7-demarrage-allumage-entretien-arr.md) | 342 | 3.7 Démarrage, allumage, entretien, arrêt (EX-4, EX-9) … 3.10 Un moteur qui aide l'auteur (décidé : DEC-108) |
+| [03-03-p1-3-11-t3dd-math-ce-dont-le-moteur-a-b.md](core/03-03-p1-3-11-t3dd-math-ce-dont-le-moteur-a-b.md) | 356 | 3.11 t3dd_math : ce dont le moteur a besoin, l'interface commune, ce qu'il y a dessous … 3.11.3 Rapide : ce que tranche la mesure |
+| [03-03-p2-3-11-4-reversible-nos-types-la-bibli.md](core/03-03-p2-3-11-4-reversible-nos-types-la-bibli.md) | 88 | 3.11.4 Réversible : nos types, la bibliothèque à l'intérieur |
+| [03-03-p3-3-12-le-multijoueur-par-defaut-compo.md](core/03-03-p3-3-12-le-multijoueur-par-defaut-compo.md) | 137 | 3.12 Le multijoueur par défaut : compositions, rôles d'un même programme, calcul identique (DEC-136) |
 | [03-04-3-13-le-temps-du-film-et-de-la-video-l.md](core/03-04-3-13-le-temps-du-film-et-de-la-video-l.md) | 421 | 3.13 Le temps du film et de la vidéo, la couleur et la lumière, les fils de périphérique (DEC-181) … 3.16 Troisième passe : le repère de la caméra, le tirage à compteur, l'interface, les effets, le monde, le code de jeu (DEC-185 à DEC-206) |
 | [04-01-4-api-publique.md](core/04-01-4-api-publique.md) | 354 | 4. API publique |
-| [06-01-6-memoire.md](core/06-01-6-memoire.md) | 488 | 6. Mémoire … 6.7 Seconde passe : allocateur par cible, gros blocs directs, pré-chauffage, grandes pages (DEC-153, DEC-154) |
-| [09-01-9-surface-de-commande.md](core/09-01-9-surface-de-commande.md) | 235 | 9. Surface de commande … Dans l'éditeur |
+| [06-01-p1-6-memoire.md](core/06-01-p1-6-memoire.md) | 214 | 6. Mémoire … 6.3 La machine : ce qui se lit, ce qui se fixe à la compilation (DEC-105) |
+| [06-01-p2-6-4-vider-les-caches-du-moteur-sur-c.md](core/06-01-p2-6-4-vider-les-caches-du-moteur-sur-c.md) | 280 | 6.4 Vider les caches du moteur, sur commande et sur pression … 6.7 Seconde passe : allocateur par cible, gros blocs directs, pré-chauffage, grandes pages (DEC-153, DEC-154) |
+| [09-01-p1-9-surface-de-commande.md](core/09-01-p1-9-surface-de-commande.md) | 93 | 9. Surface de commande |
+| [09-01-p2-reglages.md](core/09-01-p2-reglages.md) | 148 | Réglages … Dans l'éditeur |
 | [10-01-frontieres-non-rust.md](core/10-01-frontieres-non-rust.md) | 73 | Frontières non Rust |
-| [12-01-12-plan-de-tests-et-de-mesures.md](core/12-01-12-plan-de-tests-et-de-mesures.md) | 262 | 12. Plan de tests et de mesures … Résultats de `prep-memoire` |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](core/13-01-13-ecarts-risques-questions-ouvertes.md) | 636 | 13. Écarts, risques, questions ouvertes … Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
+| [12-01-p1-12-plan-de-tests-et-de-mesures.md](core/12-01-p1-12-plan-de-tests-et-de-mesures.md) | 150 | 12. Plan de tests et de mesures |
+| [12-01-p2-resultats-de-prep-memoire.md](core/12-01-p2-resultats-de-prep-memoire.md) | 118 | Résultats de prep-memoire |
+| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](core/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 198 | 13. Écarts, risques, questions ouvertes … Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où |
+| [13-01-p2-reponses-du-mainteneur-2026-11-17-ce.md](core/13-01-p2-reponses-du-mainteneur-2026-11-17-ce.md) | 193 | Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
+| [13-01-p3-suite-questions-pour-le-mainteneur-r.md](core/13-01-p3-suite-questions-pour-le-mainteneur-r.md) | 254 | suite : Questions pour le mainteneur (recommandation en premier ; pour chacune, ce que le choix |
 | [14-01-14-decoupage-en-lots.md](core/14-01-14-decoupage-en-lots.md) | 102 | 14. Découpage en lots |
 | [amendements/README.md](core/amendements/README.md) | 2544 | amendements 2-24, 25-33, 34-41, 43-73, 74-100 : un fichier par amendement, une ligne chacun dans cet index (125 fichiers) |
 
@@ -158,31 +167,31 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 « La limite entre mémoire de frame, mémoire de pool et mémoire durable » : §6.1.
 
 ## 3. Architecture
-[03-01-3-architecture.md](core/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](core/03-01-p1-3-architecture.md)
 ### 3.1 Les crates du socle
-[03-01-3-architecture.md](core/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](core/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](core/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](core/03-01-p1-3-architecture.md)
 ### 3.3 `t3dd_base` : handles, identifiants, temps, erreurs
-[03-01-3-architecture.md](core/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](core/03-01-p1-3-architecture.md)
 ### 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs
-[03-01-3-architecture.md](core/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](core/03-01-p1-3-architecture.md)
 ### 3.5 `t3dd_journal` : le journal du moteur, sans allocation ni dispute
-[03-02-3-5-t3dd-journal-le-journal-du-moteur.md](core/03-02-3-5-t3dd-journal-le-journal-du-moteur.md)
+[03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md](core/03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md)
 ### 3.6 Les modules d'un projet : déclaration, annuaire, assemblage
-[03-02-3-5-t3dd-journal-le-journal-du-moteur.md](core/03-02-3-5-t3dd-journal-le-journal-du-moteur.md)
+[03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md](core/03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md)
 ### 3.7 Démarrage, allumage, entretien, arrêt (EX-4, EX-9)
-[03-02-3-5-t3dd-journal-le-journal-du-moteur.md](core/03-02-3-5-t3dd-journal-le-journal-du-moteur.md)
+[03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md](core/03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md)
 ### 3.8 Le socle commun : chaque besoin a une place
-[03-02-3-5-t3dd-journal-le-journal-du-moteur.md](core/03-02-3-5-t3dd-journal-le-journal-du-moteur.md)
+[03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md](core/03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md)
 ### 3.9 Ce que ce design fournit aux six autres designs de P1, et ce qu'il leur laisse
-[03-02-3-5-t3dd-journal-le-journal-du-moteur.md](core/03-02-3-5-t3dd-journal-le-journal-du-moteur.md)
+[03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md](core/03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md)
 ### 3.10 Un moteur qui aide l'auteur (décidé : DEC-108)
-[03-02-3-5-t3dd-journal-le-journal-du-moteur.md](core/03-02-3-5-t3dd-journal-le-journal-du-moteur.md)
+[03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md](core/03-02-p1-3-5-t3dd-journal-le-journal-du-moteu.md)
 ### 3.11 `t3dd_math` : ce dont le moteur a besoin, l'interface commune, ce qu'il y a dessous
-[03-03-3-11-t3dd-math-ce-dont-le-moteur-a-bes.md](core/03-03-3-11-t3dd-math-ce-dont-le-moteur-a-bes.md)
+[03-03-p1-3-11-t3dd-math-ce-dont-le-moteur-a-b.md](core/03-03-p1-3-11-t3dd-math-ce-dont-le-moteur-a-b.md)
 ### 3.12 Le multijoueur par défaut : compositions, rôles d'un même programme, calcul identique (DEC-136)
-[03-03-3-11-t3dd-math-ce-dont-le-moteur-a-bes.md](core/03-03-3-11-t3dd-math-ce-dont-le-moteur-a-bes.md)
+[03-03-p1-3-11-t3dd-math-ce-dont-le-moteur-a-b.md](core/03-03-p1-3-11-t3dd-math-ce-dont-le-moteur-a-b.md)
 ### 3.13 Le temps du film et de la vidéo, la couleur et la lumière, les fils de périphérique (DEC-181)
 [03-04-3-13-le-temps-du-film-et-de-la-video-l.md](core/03-04-3-13-le-temps-du-film-et-de-la-video-l.md)
 ### 3.14 Toutes les plateformes, tous les matériels : les chemins du socle (DEC-142, DEC-148)
@@ -220,21 +229,21 @@ données qui passent d'un étage à l'autre voyagent dans les `FrameBuffer` de l
 frame que `frame.md` fait avancer.
 
 ## 6. Mémoire
-[06-01-6-memoire.md](core/06-01-6-memoire.md)
+[06-01-p1-6-memoire.md](core/06-01-p1-6-memoire.md)
 ### 6.1 Une durée de vie, un type
-[06-01-6-memoire.md](core/06-01-6-memoire.md)
+[06-01-p1-6-memoire.md](core/06-01-p1-6-memoire.md)
 ### 6.2 Rien ne dépend de « la bonne opération »
-[06-01-6-memoire.md](core/06-01-6-memoire.md)
+[06-01-p1-6-memoire.md](core/06-01-p1-6-memoire.md)
 ### 6.3 La machine : ce qui se lit, ce qui se fixe à la compilation (DEC-105)
-[06-01-6-memoire.md](core/06-01-6-memoire.md)
+[06-01-p1-6-memoire.md](core/06-01-p1-6-memoire.md)
 ### 6.4 Vider les caches du moteur, sur commande et sur pression
-[06-01-6-memoire.md](core/06-01-6-memoire.md)
+[06-01-p1-6-memoire.md](core/06-01-p1-6-memoire.md)
 ### 6.5 Des compteurs par étiquette, livrés, sans coût sur le chemin chaud
-[06-01-6-memoire.md](core/06-01-6-memoire.md)
+[06-01-p1-6-memoire.md](core/06-01-p1-6-memoire.md)
 ### 6.6 Budget
-[06-01-6-memoire.md](core/06-01-6-memoire.md)
+[06-01-p1-6-memoire.md](core/06-01-p1-6-memoire.md)
 ### 6.7 Seconde passe : allocateur par cible, gros blocs directs, pré-chauffage, grandes pages (DEC-153, DEC-154)
-[06-01-6-memoire.md](core/06-01-6-memoire.md)
+[06-01-p1-6-memoire.md](core/06-01-p1-6-memoire.md)
 ## 7. Défauts évités
 
 | # | S'applique ? | Réponse du design | Vérification |
@@ -406,11 +415,11 @@ navigateur (`export-web-webgpu.md`).
 | Rôles, compositions, `math.deterministic` (DEC-136) | réduite | réduite | la page joue le rôle `solo` ou rejoint une partie selon ce que le moteur de la page sait faire ; le programme serveur n'est pas une sortie web ; `math.deterministic` y est prouvé à P8b (§3.12) |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](core/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](core/09-01-p1-9-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](core/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](core/09-01-p1-9-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](core/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](core/09-01-p1-9-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 Résolu le 2026-11-17 dans un projet d'essai hors du dépôt, toolchain 1.99.1, avec les
@@ -609,23 +618,23 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 | **Nos propres fonctions transcendantes sous `deterministic`** (sin, cos, exp, ln, atan, asin, acos, atan2, tan, pow, écrites par `core-L2` ; amendement 2) | aucune dépendance de plus ; écrites et à 1 à 3 ulp | moins précises que `libm` (seuil de 1 ulp retenu, §3.12) ; une surface de calcul à prouver et à tenir seuls, pour chaque domaine et chaque argument extrême ; leur origine (formes et coefficients) devrait être établie pour écarter tout emprunt à fdlibm par Trillion3D (DEC-122) ; `libm` est petite, sans dépendance, sous MIT, tenue par l'équipe de Rust, et glam sait déjà la prendre. Leur vitesse face à `libm`, sous l'option, n'est pas mesurée : `bench/maths-enveloppe` (L9) mesure `libm` face aux fonctions du système, et une forme plus rapide au-delà du bruit, à précision égale, reviendrait par amendement (DEC-130) |
 
 ## 12. Plan de tests et de mesures
-[12-01-12-plan-de-tests-et-de-mesures.md](core/12-01-12-plan-de-tests-et-de-mesures.md)
+[12-01-p1-12-plan-de-tests-et-de-mesures.md](core/12-01-p1-12-plan-de-tests-et-de-mesures.md)
 ### Résultats de `prep-memoire`
-[12-01-12-plan-de-tests-et-de-mesures.md](core/12-01-12-plan-de-tests-et-de-mesures.md)
+[12-01-p1-12-plan-de-tests-et-de-mesures.md](core/12-01-p1-12-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](core/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](core/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Préparation de la validation (DEC-223, 2026-11-19)
-[13-01-13-ecarts-risques-questions-ouvertes.md](core/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](core/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Passe de cohérence (2026-11-19) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](core/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](core/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](core/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](core/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](core/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](core/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](core/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](core/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](core/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](core/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 [14-01-14-decoupage-en-lots.md](core/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements

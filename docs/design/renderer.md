@@ -17,13 +17,16 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](renderer/03-01-3-architecture.md) | 682 | 3. Architecture … 3.12 Niveaux de détail (EX-11, Q-7, SCN-F10) |
-| [03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md) | 455 | 3.13 Les groupes de tramage et les dessins indirects (D7, EX-7, EX-9, Q-3, Q-8, SCN-F3, T-GPU-11) … 3.22 Table des chemins (DEC-142, DEC-148) |
+| [03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md) | 413 | 3. Architecture … 3.7 Les maillages : format de paquet, formes de base, enregistrement (t3dd_geometry, T-RND-2) |
+| [03-01-p2-3-8-les-vues-une-table-commune-des-p.md](renderer/03-01-p2-3-8-les-vues-une-table-commune-des-p.md) | 275 | 3.8 Les vues : une table commune, des projections, des sortes (Q-10, T-PV-1, T-FILM-12, T-XR-3) … 3.12 Niveaux de détail (EX-11, Q-7, SCN-F10) |
+| [03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md) | 423 | 3.13 Les groupes de tramage et les dessins indirects (D7, EX-7, EX-9, Q-3, Q-8, SCN-F3, T-GPU-11) … 3.21 Réserves pour la suite (DEC-065 : ce que P3 prépare) |
+| [03-02-p2-3-22-table-des-chemins-dec-142-dec-1.md](renderer/03-02-p2-3-22-table-des-chemins-dec-142-dec-1.md) | 38 | 3.22 Table des chemins (DEC-142, DEC-148) |
 | [04-01-4-api-publique.md](renderer/04-01-4-api-publique.md) | 123 | 4. API publique |
 | [09-01-9-surface-de-commande.md](renderer/09-01-9-surface-de-commande.md) | 185 | 9. Surface de commande … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](renderer/12-01-12-plan-de-tests-et-de-mesures.md) | 121 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](renderer/13-01-13-ecarts-risques-questions-ouvertes.md) | 217 | 13. Écarts, risques, questions ouvertes … 13.7 Ce qui changerait si `shaders-et-pipelines.md` changeait |
-| [14-01-14-decoupage-en-lots.md](renderer/14-01-14-decoupage-en-lots.md) | 211 | 14. Découpage en lots … 14.1 Le chemin de la première image 3D |
+| [14-01-p1-14-decoupage-en-lots.md](renderer/14-01-p1-14-decoupage-en-lots.md) | 104 | 14. Découpage en lots |
+| [14-01-p2-14-1-le-chemin-de-la-premiere-image.md](renderer/14-01-p2-14-1-le-chemin-de-la-premiere-image.md) | 113 | 14.1 Le chemin de la première image 3D |
 | [amendements/README.md](renderer/amendements/README.md) | 1453 | amendements 1-2, 3, 4 : un fichier par amendement, une ligne chacun dans cet index (8 fichiers) |
 
 ## Résumé pour le mainteneur (une page)
@@ -247,51 +250,51 @@ le dit**, jamais en silence.
 | compteur de version des ombres et interface de visibilité, réservés dès P3 | `etude-ombres.md` question 8, T-RND-29 | §3.21 (`SceneChangeLog`, vues d'ombre dans la table des vues) |
 
 ## 3. Architecture
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.3 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.4 Ce que le jeu écrit : composants, canaux de publication, et ce que le rendu lit de `frame.md` (EX-2, Q-5)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.5 La scène de la carte : places, tableaux, mises à jour (EX-3, EX-4, EX-5, EX-8, Q-4, Q-11)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.6 Les mobiles : interpolation sur la carte, par vue (`frame.md` §3.9, T-RND-43)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.7 Les maillages : format de paquet, formes de base, enregistrement (`t3dd_geometry`, T-RND-2)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.8 Les vues : une table commune, des projections, des sortes (Q-10, T-PV-1, T-FILM-12, T-XR-3)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.9 L'assemblage d'une sortie : la scène une fois, puis les sections de chaque vue (EX-1 du shading, Q-10)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.10 L'élimination : blocs, instances, paquets, deux phases (T-RND-1, EX-6, EX-10, Q-1, Q-6, SCN-F1, SCN-F4, SCN-F5)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.11 La pyramide de profondeur
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.12 Niveaux de détail (EX-11, Q-7, SCN-F10)
-[03-01-3-architecture.md](renderer/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](renderer/03-01-p1-3-architecture.md)
 ### 3.13 Les groupes de tramage et les dessins indirects (D7, EX-7, EX-9, Q-3, Q-8, SCN-F3, T-GPU-11)
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ### 3.14 Le tampon de visibilité (T-RND-3, Q-1 du shading)
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ### 3.15 La vitesse universelle et les masques (T-RND-43, `etude-image-temporelle.md` R3)
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ### 3.16 La lumière simple (`shade_plain`), du premier lot à toujours
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ### 3.17 Ce qui ne coûte rien quand rien ne change (D16, EX-1, C-5)
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ### 3.18 Les dessins d'aide, hors de la scène, et l'interface (brief de P3)
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ### 3.19 Passes d'identifiants, mode de référence, déterminisme (film, configurateurs, production virtuelle)
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ### 3.20 La vue exportée : l'éditeur et l'interface (`ViewOutputId`)
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ### 3.21 Réserves pour la suite (DEC-065 : ce que P3 prépare)
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ### 3.22 Table des chemins (DEC-142, DEC-148)
-[03-02-3-13-les-groupes-de-tramage-et-les-des.md](renderer/03-02-3-13-les-groupes-de-tramage-et-les-des.md)
+[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](renderer/03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md)
 ## 4. API publique
 [04-01-4-api-publique.md](renderer/04-01-4-api-publique.md)
 ## 5. Modèle d'exécution
@@ -636,9 +639,9 @@ tire que des nombres comparés aux nôtres.
 ### 13.7 Ce qui changerait si `shaders-et-pipelines.md` changeait
 [13-01-13-ecarts-risques-questions-ouvertes.md](renderer/13-01-13-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
-[14-01-14-decoupage-en-lots.md](renderer/14-01-14-decoupage-en-lots.md)
+[14-01-p1-14-decoupage-en-lots.md](renderer/14-01-p1-14-decoupage-en-lots.md)
 ### 14.1 Le chemin de la première image 3D
-[14-01-14-decoupage-en-lots.md](renderer/14-01-14-decoupage-en-lots.md)
+[14-01-p1-14-decoupage-en-lots.md](renderer/14-01-p1-14-decoupage-en-lots.md)
 ## 15. Amendements
 
 Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :

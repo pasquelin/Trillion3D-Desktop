@@ -17,7 +17,8 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md) | 594 | 3. Architecture … 3.10 Paquets, archives, sceau (EX-7, EX-15, Q-5, Q-6, D13) |
+| [03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md) | 325 | 3. Architecture … 3.7 Structures partagées, réflexion (EX-8, EX-12, EX-18, S1) |
+| [03-01-p2-3-8-preparer-la-porte-de-chargement.md](shaders-et-pipelines/03-01-p2-3-8-preparer-la-porte-de-chargement.md) | 275 | 3.8 Préparer : la porte de chargement, la largeur, les créations d'avance (C-3, S1, EX-1, EX-6, Q-4, Q-10) … 3.10 Paquets, archives, sceau (EX-7, EX-15, Q-5, Q-6, D13) |
 | [03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](shaders-et-pipelines/03-02-3-11-la-chaine-de-compilation-ex-4-ex.md) | 262 | 3.11 La chaîne de compilation (EX-4, EX-5, EX-16, D10, D14) … 3.17 Hors du jeu : configurateurs, film, production virtuelle |
 | [04-01-4-api-publique.md](shaders-et-pipelines/04-01-4-api-publique.md) | 102 | 4. API publique |
 | [09-01-9-surface-de-commande.md](shaders-et-pipelines/09-01-9-surface-de-commande.md) | 136 | 9. Surface de commande … Dans l'éditeur |
@@ -212,27 +213,27 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 | noyau de durée réglée, marque `development` | `mires.md` | §3.14 |
 
 ## 3. Architecture
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.2 La forme commune des deux langages (DEC-026, DEC-031, EX-11, R-20)
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.3 Table des chemins (DEC-142, DEC-148)
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.4 L'artefact, et la description qu'on remplit (types livrés par `gpu-L6`)
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.5 Recettes, axes, sortes, budgets (EX-3, EX-13, EX-19, EX-20, Q-3, Q-8, Q-12)
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.6 L'inventaire (EX-2, Q-1, SHD-F3, SHD-F8)
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.7 Structures partagées, réflexion (EX-8, EX-12, EX-18, S1)
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.8 Préparer : la porte de chargement, la largeur, les créations d'avance (C-3, S1, EX-1, EX-6, Q-4, Q-10)
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.9 Jamais d'attente : la chaîne de repli (EX-21, Q-2, Q-11, SHD-F2, SHD-F4, SHD-F21)
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.10 Paquets, archives, sceau (EX-7, EX-15, Q-5, Q-6, D13)
-[03-01-3-architecture.md](shaders-et-pipelines/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](shaders-et-pipelines/03-01-p1-3-architecture.md)
 ### 3.11 La chaîne de compilation (EX-4, EX-5, EX-16, D10, D14)
 [03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](shaders-et-pipelines/03-02-3-11-la-chaine-de-compilation-ex-4-ex.md)
 ### 3.12 Le rechargement à chaud (EX-9, EX-17, T-EDI-11, T-GPU-13, D10)

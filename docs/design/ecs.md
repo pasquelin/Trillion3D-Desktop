@@ -29,17 +29,23 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [02-01-2-exigences-reprises-des-specs.md](ecs/02-01-2-exigences-reprises-des-specs.md) | 99 | 2. Exigences reprises des specs … Ce que `commandes.md` attend de ce design |
-| [03-01-3-architecture.md](ecs/03-01-3-architecture.md) | 623 | 3. Architecture … 3.7 Les requêtes |
-| [03-02-3-8-les-changements-de-structure-diffe.md](ecs/03-02-3-8-les-changements-de-structure-diffe.md) | 658 | 3.8 Les changements de structure différés (T-CPU-8, EX-19) … 3.11 Ce que coûte chaque opération chaude |
+| [03-01-p1-3-architecture.md](ecs/03-01-p1-3-architecture.md) | 378 | 3. Architecture … 3.5 Le stockage |
+| [03-01-p2-3-6-la-detection-de-changement.md](ecs/03-01-p2-3-6-la-detection-de-changement.md) | 251 | 3.6 La détection de changement … 3.7 Les requêtes |
+| [03-02-p1-3-8-les-changements-de-structure-dif.md](ecs/03-02-p1-3-8-les-changements-de-structure-dif.md) | 294 | 3.8 Les changements de structure différés (T-CPU-8, EX-19) |
+| [03-02-p2-3-9-les-systemes-leurs-acces-et-l-ac.md](ecs/03-02-p2-3-9-les-systemes-leurs-acces-et-l-ac.md) | 370 | 3.9 Les systèmes, leurs accès, et l'accès au monde depuis les tâches … 3.11 Ce que coûte chaque opération chaude |
 | [03-03-3-12-le-placement-et-la-hierarchie-d12.md](ecs/03-03-3-12-le-placement-et-la-hierarchie-d12.md) | 413 | 3.12 Le placement et la hiérarchie (D12, EX-6, EX-10, Q-14) … 3.16 Les commandes et l'accès au monde |
-| [03-04-3-17-le-multijoueur-par-defaut-ce-que.md](ecs/03-04-3-17-le-multijoueur-par-defaut-ce-que.md) | 577 | 3.17 Le multijoueur par défaut : ce que le monde porte dès P1 (DEC-136) … 3.21 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148) |
+| [03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](ecs/03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md) | 417 | 3.17 Le multijoueur par défaut : ce que le monde porte dès P1 (DEC-136) … 3.18 Les liens entre entités (DEC-151, T-ECS-2) |
+| [03-04-p2-3-19-operations-en-masse-groupes-par.md](ecs/03-04-p2-3-19-operations-en-masse-groupes-par.md) | 166 | 3.19 Opérations en masse, groupes par clé, passage d'un monde à l'autre (DEC-151) … 3.21 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148) |
 | [03-05-3-22-troisieme-passe-grands-mondes-int.md](ecs/03-05-3-22-troisieme-passe-grands-mondes-int.md) | 250 | 3.22 Troisième passe : grands mondes, interface, effets, son et code de jeu (DEC-185 à DEC-206) |
 | [04-01-4-api-publique.md](ecs/04-01-4-api-publique.md) | 403 | 4. API publique |
 | [06-01-6-memoire.md](ecs/06-01-6-memoire.md) | 131 | 6. Mémoire … 6.6 Ce qui borne le temps de compilation (D14, C-1) |
 | [09-01-9-surface-de-commande.md](ecs/09-01-9-surface-de-commande.md) | 166 | 9. Surface de commande … Dans l'éditeur |
 | [10-01-les-trois-criteres-de-dec-102-notre-ec.md](ecs/10-01-les-trois-criteres-de-dec-102-notre-ec.md) | 320 | Les trois critères de DEC-102 : notre ECS, ou une bibliothèque … Frontières non Rust |
-| [12-01-12-plan-de-tests-et-de-mesures.md](ecs/12-01-12-plan-de-tests-et-de-mesures.md) | 279 | 12. Plan de tests et de mesures … Questions ouvertes de la fiche de `prep-monde-cle` : réponses (troisième passe) |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md) | 724 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
+| [12-01-p1-12-plan-de-tests-et-de-mesures.md](ecs/12-01-p1-12-plan-de-tests-et-de-mesures.md) | 112 | 12. Plan de tests et de mesures |
+| [12-01-p2-resultats-de-prep-ecs-et-les-decisio.md](ecs/12-01-p2-resultats-de-prep-ecs-et-les-decisio.md) | 173 | Résultats de prep-ecs, et les décisions qu'ils donnent … Questions ouvertes de la fiche de prep-monde-cle : réponses (troisième passe) |
+| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 190 | 13. Écarts, risques, questions ouvertes … Demandes nées de prep-ecs aux autres designs |
+| [13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md](ecs/13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md) | 300 | Seconde passe (2026-11-17) : ce qui a changé, et où … Ce que ce design fournit à scene.md, et ce qu'il lui laisse |
+| [13-01-p3-questions-pour-le-mainteneur.md](ecs/13-01-p3-questions-pour-le-mainteneur.md) | 243 | Questions pour le mainteneur … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](ecs/14-01-14-decoupage-en-lots.md) | 119 | 14. Découpage en lots |
 | [amendements/README.md](ecs/amendements/README.md) | 979 | amendements 1-43, 44-57, 60-72 : un fichier par amendement, une ligne chacun dans cet index (80 fichiers) |
 
@@ -125,29 +131,29 @@ l'image : C-11 est sans objet. En P1, ses gains se montrent par les mesures ci-d
 ### Ce que `commandes.md` attend de ce design
 [02-01-2-exigences-reprises-des-specs.md](ecs/02-01-2-exigences-reprises-des-specs.md)
 ## 3. Architecture
-[03-01-3-architecture.md](ecs/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ecs/03-01-p1-3-architecture.md)
 ### 3.1 Les crates et leur graphe
-[03-01-3-architecture.md](ecs/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ecs/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](ecs/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ecs/03-01-p1-3-architecture.md)
 ### 3.3 Les entités et leurs identités
-[03-01-3-architecture.md](ecs/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ecs/03-01-p1-3-architecture.md)
 ### 3.4 Le registre des types
-[03-01-3-architecture.md](ecs/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ecs/03-01-p1-3-architecture.md)
 ### 3.5 Le stockage
-[03-01-3-architecture.md](ecs/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ecs/03-01-p1-3-architecture.md)
 ### 3.6 La détection de changement
-[03-01-3-architecture.md](ecs/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ecs/03-01-p1-3-architecture.md)
 ### 3.7 Les requêtes
-[03-01-3-architecture.md](ecs/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ecs/03-01-p1-3-architecture.md)
 ### 3.8 Les changements de structure différés (T-CPU-8, EX-19)
-[03-02-3-8-les-changements-de-structure-diffe.md](ecs/03-02-3-8-les-changements-de-structure-diffe.md)
+[03-02-p1-3-8-les-changements-de-structure-dif.md](ecs/03-02-p1-3-8-les-changements-de-structure-dif.md)
 ### 3.9 Les systèmes, leurs accès, et l'accès au monde depuis les tâches
-[03-02-3-8-les-changements-de-structure-diffe.md](ecs/03-02-3-8-les-changements-de-structure-diffe.md)
+[03-02-p1-3-8-les-changements-de-structure-dif.md](ecs/03-02-p1-3-8-les-changements-de-structure-dif.md)
 ### 3.10 Les ressources et les événements
-[03-02-3-8-les-changements-de-structure-diffe.md](ecs/03-02-3-8-les-changements-de-structure-diffe.md)
+[03-02-p1-3-8-les-changements-de-structure-dif.md](ecs/03-02-p1-3-8-les-changements-de-structure-dif.md)
 ### 3.11 Ce que coûte chaque opération chaude
-[03-02-3-8-les-changements-de-structure-diffe.md](ecs/03-02-3-8-les-changements-de-structure-diffe.md)
+[03-02-p1-3-8-les-changements-de-structure-dif.md](ecs/03-02-p1-3-8-les-changements-de-structure-dif.md)
 ### 3.12 Le placement et la hiérarchie (D12, EX-6, EX-10, Q-14)
 [03-03-3-12-le-placement-et-la-hierarchie-d12.md](ecs/03-03-3-12-le-placement-et-la-hierarchie-d12.md)
 ### 3.13 La réplication, prévue dès maintenant (D12)
@@ -159,15 +165,15 @@ l'image : C-11 est sans objet. En P1, ses gains se montrent par les mesures ci-d
 ### 3.16 Les commandes et l'accès au monde
 [03-03-3-12-le-placement-et-la-hierarchie-d12.md](ecs/03-03-3-12-le-placement-et-la-hierarchie-d12.md)
 ### 3.17 Le multijoueur par défaut : ce que le monde porte dès P1 (DEC-136)
-[03-04-3-17-le-multijoueur-par-defaut-ce-que.md](ecs/03-04-3-17-le-multijoueur-par-defaut-ce-que.md)
+[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](ecs/03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md)
 ### 3.18 Les liens entre entités (DEC-151, T-ECS-2)
-[03-04-3-17-le-multijoueur-par-defaut-ce-que.md](ecs/03-04-3-17-le-multijoueur-par-defaut-ce-que.md)
+[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](ecs/03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md)
 ### 3.19 Opérations en masse, groupes par clé, passage d'un monde à l'autre (DEC-151)
-[03-04-3-17-le-multijoueur-par-defaut-ce-que.md](ecs/03-04-3-17-le-multijoueur-par-defaut-ce-que.md)
+[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](ecs/03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md)
 ### 3.20 Ce que P1 prévoit pour les autres usages, sans le coder
-[03-04-3-17-le-multijoueur-par-defaut-ce-que.md](ecs/03-04-3-17-le-multijoueur-par-defaut-ce-que.md)
+[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](ecs/03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md)
 ### 3.21 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148)
-[03-04-3-17-le-multijoueur-par-defaut-ce-que.md](ecs/03-04-3-17-le-multijoueur-par-defaut-ce-que.md)
+[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](ecs/03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md)
 ### 3.22 Troisième passe : grands mondes, interface, effets, son et code de jeu (DEC-185 à DEC-206)
 [03-05-3-22-troisieme-passe-grands-mondes-int.md](ecs/03-05-3-22-troisieme-passe-grands-mondes-int.md)
 ## 4. API publique
@@ -508,45 +514,45 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 | Prédire tous les composants d'un client, sans drapeau | rien à déclarer | une resimulation rejouerait le monde entier : 24 pas d'un monde de 2 ms coûtent 48 ms, hors d'une image ; l'étude et Unity limitent la prédiction à ce que le client touche |
 
 ## 12. Plan de tests et de mesures
-[12-01-12-plan-de-tests-et-de-mesures.md](ecs/12-01-12-plan-de-tests-et-de-mesures.md)
+[12-01-p1-12-plan-de-tests-et-de-mesures.md](ecs/12-01-p1-12-plan-de-tests-et-de-mesures.md)
 ### Résultats de `prep-ecs`, et les décisions qu'ils donnent
-[12-01-12-plan-de-tests-et-de-mesures.md](ecs/12-01-12-plan-de-tests-et-de-mesures.md)
+[12-01-p1-12-plan-de-tests-et-de-mesures.md](ecs/12-01-p1-12-plan-de-tests-et-de-mesures.md)
 ### Tests et bancs de la troisième passe
-[12-01-12-plan-de-tests-et-de-mesures.md](ecs/12-01-12-plan-de-tests-et-de-mesures.md)
+[12-01-p1-12-plan-de-tests-et-de-mesures.md](ecs/12-01-p1-12-plan-de-tests-et-de-mesures.md)
 ### Questions ouvertes des fiches de bancs : réponses (seconde passe)
-[12-01-12-plan-de-tests-et-de-mesures.md](ecs/12-01-12-plan-de-tests-et-de-mesures.md)
+[12-01-p1-12-plan-de-tests-et-de-mesures.md](ecs/12-01-p1-12-plan-de-tests-et-de-mesures.md)
 ### Questions ouvertes de la fiche de `prep-monde-cle` : réponses (troisième passe)
-[12-01-12-plan-de-tests-et-de-mesures.md](ecs/12-01-12-plan-de-tests-et-de-mesures.md)
+[12-01-p1-12-plan-de-tests-et-de-mesures.md](ecs/12-01-p1-12-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Préparation de la validation sans les mesures (DEC-223, 2026-11-19)
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Quatrième passe d'amendement (2026-11-19) : relecture de cohérence, ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Demandes nées de `prep-ecs` aux autres designs
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Écarts au brief et aux règles
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Risques
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses aux attentes des autres designs
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Ce que ce design fournit à `scene.md`, et ce qu'il lui laisse
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Questions pour le mainteneur
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Ce qui n'a pas pu être vérifié
-[13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 [14-01-14-decoupage-en-lots.md](ecs/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements

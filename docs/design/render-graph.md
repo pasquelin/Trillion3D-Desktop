@@ -17,7 +17,8 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](render-graph/03-01-3-architecture.md) | 684 | 3. Architecture … 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12) |
+| [03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md) | 411 | 3. Architecture … 3.9 Étendue, marge, variantes (EX-2, et la marge de reprojection) |
+| [03-01-p2-3-10-la-memoire-des-transitoires-pla.md](render-graph/03-01-p2-3-10-la-memoire-des-transitoires-pla.md) | 279 | 3.10 La mémoire des transitoires : placement compilé, partagé par appareil (EX-4, Q-4, Q-10, RDG-F3, RDG-F4, RDG-F5) … 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12) |
 | [03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](render-graph/03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md) | 191 | 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées (EX-2, EX-15, Q-2, RDG-F15, D16) … 3.18 Table des chemins (DEC-142, DEC-148) |
 | [04-01-4-api-publique.md](render-graph/04-01-4-api-publique.md) | 153 | 4. API publique |
 | [09-01-9-surface-de-commande.md](render-graph/09-01-9-surface-de-commande.md) | 115 | 9. Surface de commande … Dans l'éditeur |
@@ -217,31 +218,31 @@ passes ne partent pas (§3.13) ; un redimensionnement du trou reste dans la marg
 (§3.9).
 
 ## 3. Architecture
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.3 Fils, données et découplage (Q-3, EX-7)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.4 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.5 Le graphe de l'image d'une sortie
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.6 Déclarer : une passe, ses usages, ses jetons (EX-1, EX-11, EX-14, Q-6, Q-7, Q-11, Q-12)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.7 Compiler hors de l'image, garder, remplacer en place (EX-2, Q-1, RDG-F1)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.8 Les étapes de la compilation
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.9 Étendue, marge, variantes (EX-2, et la marge de reprojection)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.10 La mémoire des transitoires : placement compilé, partagé par appareil (EX-4, Q-4, Q-10, RDG-F3, RDG-F4, RDG-F5)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.11 Coupures, chaînes fusionnées, GPU à tuiles (EX-12, Q-5, RDG-F6, RDG-F14, T-GPU-8, T-GPU-9)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées (EX-2, EX-15, Q-2, RDG-F15, D16)
 [03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](render-graph/03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md)
 ### 3.14 Validation (EX-6, EX-10, EX-11, RDG-F7, RDG-F8, RDG-F13, RDG-F18)

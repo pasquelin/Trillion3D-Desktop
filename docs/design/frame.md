@@ -44,13 +44,18 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](frame/03-01-3-architecture.md) | 583 | 3. Architecture … 3.7 Le graphe d'un pas |
-| [03-02-3-8-le-point-de-service-un-lot-pas-le.md](frame/03-02-3-8-le-point-de-service-un-lot-pas-le.md) | 624 | 3.8 Le point de service : un lot, pas le conducteur … 3.14 Ce que le design ne suppose pas de la machine (DEC-105) |
-| [03-03-3-15-le-multijoueur-par-defaut-un-pas.md](frame/03-03-3-15-le-multijoueur-par-defaut-un-pas.md) | 702 | 3.15 Le multijoueur par défaut : un pas rejouable, deux pistes, la resimulation (DEC-136) … 3.17 Troisième passe : l'entrée datée d'une cellule, l'étape d'interface, l'horloge des effets, l'échange du code, la visée au dernier instant |
+| [03-01-p1-3-architecture.md](frame/03-01-p1-3-architecture.md) | 426 | 3. Architecture … 3.6 Lots, emplacements de frame, et pourquoi aucun étage n'attend |
+| [03-01-p2-3-7-le-graphe-d-un-pas.md](frame/03-01-p2-3-7-le-graphe-d-un-pas.md) | 163 | 3.7 Le graphe d'un pas |
+| [03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](frame/03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md) | 335 | 3.8 Le point de service : un lot, pas le conducteur … 3.9 Publication par pas et interpolation |
+| [03-02-p2-3-10-la-scene-immobile-la-simulation.md](frame/03-02-p2-3-10-la-scene-immobile-la-simulation.md) | 295 | 3.10 La scène immobile : la simulation s'endort et le dit … 3.14 Ce que le design ne suppose pas de la machine (DEC-105) |
+| [03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md](frame/03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md) | 347 | 3.15 Le multijoueur par défaut : un pas rejouable, deux pistes, la resimulation (DEC-136) |
+| [03-03-p2-3-16-seconde-passe-le-temps-du-film.md](frame/03-03-p2-3-16-seconde-passe-le-temps-du-film.md) | 361 | 3.16 Seconde passe : le temps du film, les horloges dirigées, plusieurs sorties, le rythme par plateforme, les familles à budget, le débogage … 3.17 Troisième passe : l'entrée datée d'une cellule, l'étape d'interface, … |
 | [04-01-4-api-publique.md](frame/04-01-4-api-publique.md) | 236 | 4. API publique |
-| [09-01-9-surface-de-commande.md](frame/09-01-9-surface-de-commande.md) | 177 | 9. Surface de commande … Dans l'éditeur |
+| [09-01-p1-9-surface-de-commande.md](frame/09-01-p1-9-surface-de-commande.md) | 59 | 9. Surface de commande |
+| [09-01-p2-reglages.md](frame/09-01-p2-reglages.md) | 124 | Réglages … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](frame/12-01-12-plan-de-tests-et-de-mesures.md) | 106 | 12. Plan de tests et de mesures |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md) | 472 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
+| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 215 | 13. Écarts, risques, questions ouvertes … Risques |
+| [13-01-p2-reponses-aux-sections-attendu-de-fra.md](frame/13-01-p2-reponses-aux-sections-attendu-de-fra.md) | 263 | Réponses aux sections « Attendu de frame.md » … Ce qui n'a pas pu être vérifié |
 | [amendements/README.md](frame/amendements/README.md) | 969 | amendements 1-38, 39-58 : un fichier par amendement, une ligne chacun dans cet index (75 fichiers) |
 
 ## 1. Objectifs et non-objectifs
@@ -158,41 +163,41 @@ chaque pas, que ce qui a changé, jamais à chaque image), et la **latence d'ent
 | Sections « Attendu de `frame.md` » de `core.md`, `commandes.md`, `ordonnanceur.md`, `ecs.md`, `reglages.md` | réponses point par point en §13 |
 
 ## 3. Architecture
-[03-01-3-architecture.md](frame/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](frame/03-01-p1-3-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-3-architecture.md](frame/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](frame/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](frame/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](frame/03-01-p1-3-architecture.md)
 ### 3.3 Le temps : réel, simulé, pas
-[03-01-3-architecture.md](frame/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](frame/03-01-p1-3-architecture.md)
 ### 3.4 Les pistes de simulation
-[03-01-3-architecture.md](frame/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](frame/03-01-p1-3-architecture.md)
 ### 3.5 Le conducteur
-[03-01-3-architecture.md](frame/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](frame/03-01-p1-3-architecture.md)
 ### 3.6 Lots, emplacements de frame, et pourquoi aucun étage n'attend
-[03-01-3-architecture.md](frame/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](frame/03-01-p1-3-architecture.md)
 ### 3.7 Le graphe d'un pas
-[03-01-3-architecture.md](frame/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](frame/03-01-p1-3-architecture.md)
 ### 3.8 Le point de service : un lot, pas le conducteur
-[03-02-3-8-le-point-de-service-un-lot-pas-le.md](frame/03-02-3-8-le-point-de-service-un-lot-pas-le.md)
+[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](frame/03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md)
 ### 3.9 Publication par pas et interpolation
-[03-02-3-8-le-point-de-service-un-lot-pas-le.md](frame/03-02-3-8-le-point-de-service-un-lot-pas-le.md)
+[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](frame/03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md)
 ### 3.10 La scène immobile : la simulation s'endort et le dit
-[03-02-3-8-le-point-de-service-un-lot-pas-le.md](frame/03-02-3-8-le-point-de-service-un-lot-pas-le.md)
+[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](frame/03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md)
 ### 3.11 Le rejeu exact
-[03-02-3-8-le-point-de-service-un-lot-pas-le.md](frame/03-02-3-8-le-point-de-service-un-lot-pas-le.md)
+[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](frame/03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md)
 ### 3.12 La latence, de l'entrée à l'image (B3)
-[03-02-3-8-le-point-de-service-un-lot-pas-le.md](frame/03-02-3-8-le-point-de-service-un-lot-pas-le.md)
+[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](frame/03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md)
 ### 3.13 Ce que P1 livre et mesure, ce qui est prévu pour P2
-[03-02-3-8-le-point-de-service-un-lot-pas-le.md](frame/03-02-3-8-le-point-de-service-un-lot-pas-le.md)
+[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](frame/03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md)
 ### 3.14 Ce que le design ne suppose pas de la machine (DEC-105)
-[03-02-3-8-le-point-de-service-un-lot-pas-le.md](frame/03-02-3-8-le-point-de-service-un-lot-pas-le.md)
+[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](frame/03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md)
 ### 3.15 Le multijoueur par défaut : un pas rejouable, deux pistes, la resimulation (DEC-136)
-[03-03-3-15-le-multijoueur-par-defaut-un-pas.md](frame/03-03-3-15-le-multijoueur-par-defaut-un-pas.md)
+[03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md](frame/03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md)
 ### 3.16 Seconde passe : le temps du film, les horloges dirigées, plusieurs sorties, le rythme par plateforme, les familles à budget, le débogage
-[03-03-3-15-le-multijoueur-par-defaut-un-pas.md](frame/03-03-3-15-le-multijoueur-par-defaut-un-pas.md)
+[03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md](frame/03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md)
 ### 3.17 Troisième passe : l'entrée datée d'une cellule, l'étape d'interface, l'horloge des effets, l'échange du code, la visée au dernier instant
-[03-03-3-15-le-multijoueur-par-defaut-un-pas.md](frame/03-03-3-15-le-multijoueur-par-defaut-un-pas.md)
+[03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md](frame/03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md)
 ## 4. API publique
 [04-01-4-api-publique.md](frame/04-01-4-api-publique.md)
 ## 5. Modèle d'exécution
@@ -400,11 +405,11 @@ Recherches du 2026-11-17.
 | historique, état lisible | perdue | gardée | chemin 2 : nos commandes |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](frame/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](frame/09-01-p1-9-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](frame/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](frame/09-01-p1-9-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](frame/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](frame/09-01-p1-9-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 **Une seule dépendance tierce, depuis la seconde passe, et seulement sous Linux et Android** :
@@ -555,31 +560,31 @@ justifie un `unsafe` qu'en dernier recours, mesure à l'appui).
 ## 12. Plan de tests et de mesures
 [12-01-12-plan-de-tests-et-de-mesures.md](frame/12-01-12-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Préparation de la validation sans les mesures (DEC-223, 2026-11-19)
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Quatrième passe d'amendement (2026-11-19) : relecture de cohérence, ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Écarts
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Risques
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses aux sections « Attendu de `frame.md` »
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Questions pour le mainteneur
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Exigence pour `export-web.md` (P8b), DEC-116
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Ce qui n'a pas pu être vérifié
-[13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 
 Identifiants des lots : ceux de la table du §1 de `docs/plan/P1-lots.md`. `frame-L0` écrit
