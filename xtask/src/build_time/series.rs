@@ -45,6 +45,7 @@ use super::{LOG_EXTENSION, Options, Progress, ProgressEvent};
 use crate::document;
 use crate::error::{Error, Result};
 use crate::process::{self, Surroundings};
+use crate::words::{PROGRESS_STREAM, action};
 
 /// The bench the series is: its folder under `bench/`, and its name in a result.
 const BENCH: &str = "temps-de-build";
@@ -236,7 +237,8 @@ pub fn run(
     announce(progress, "the machine is held; waiting for it to be quiet")?;
     let settled =
         session.settle_watched(&mut |look| (progress.events)(ProgressEvent::Waiting(look)))?;
-    fs::create_dir_all(&files.folder).map_err(Error::io("create directory", &files.folder))?;
+    fs::create_dir_all(&files.folder)
+        .map_err(Error::io(action::CREATE_DIRECTORY, &files.folder))?;
 
     // 5. The measure, in this process.
     let mut journal = Vec::new();
@@ -433,7 +435,7 @@ pub fn all_ignored(root: &Path, files: &[&PathBuf]) -> bool {
 /// Writes one line of the series on `progress`.
 fn announce(progress: &mut dyn Write, line: &str) -> Result<()> {
     writeln!(progress, "{SERIES_COMMAND}: {line}")
-        .map_err(Error::io("write", "the progress stream"))
+        .map_err(Error::io(action::WRITE, PROGRESS_STREAM))
 }
 
 /// What the measure says, shown as it comes and kept for the log of the series.
@@ -619,7 +621,7 @@ mod tests {
             .truncate(false)
             .write(true)
             .open(lock)
-            .map_err(Error::io("open", lock))?;
+            .map_err(Error::io(action::OPEN, lock))?;
         held.try_lock().map_err(|_| Error::Failed {
             message: "the lock of the test cannot be taken".to_owned(),
         })?;
@@ -630,11 +632,11 @@ mod tests {
     /// since closing it alone would leave it held while a process another test starts shares
     /// it.
     fn release(held: File, lock: &Path) -> Result<()> {
-        held.unlock().map_err(Error::io("unlock", lock))
+        held.unlock().map_err(Error::io(action::UNLOCK, lock))
     }
 
     fn json_of(file: &Path) -> Result<serde_json::Value> {
-        let text = fs::read_to_string(file).map_err(Error::io("read", file))?;
+        let text = fs::read_to_string(file).map_err(Error::io(action::READ, file))?;
         serde_json::from_str(&text).map_err(|error| Error::Failed {
             message: error.to_string(),
         })
@@ -782,7 +784,7 @@ mod tests {
 
         // Nothing of a refused series is left.
         let left: Vec<_> = fs::read_dir(results.path())
-            .map_err(Error::io("read directory", results.path()))?
+            .map_err(Error::io(action::READ_DIRECTORY, results.path()))?
             .collect();
         assert!(left.is_empty(), "{left:?}");
         Ok(())

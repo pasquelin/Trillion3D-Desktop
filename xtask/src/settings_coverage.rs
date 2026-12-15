@@ -49,6 +49,7 @@ use crate::error::{Error, Result};
 use crate::hardcoded::PATH_SEPARATOR;
 use crate::process::{capture, cargo, say, spawn_error};
 use crate::settings::SettingsCoverageSettings;
+use crate::words::{FEATURES_OPTION, action};
 
 /// The package of the test of the coverage.
 pub const TEST_PACKAGE: &str = "t3dd_settings";
@@ -79,9 +80,6 @@ const BUILD_ARGUMENTS: &[&str] = &[
     "--message-format=json",
     "--manifest-path",
 ];
-
-/// Fixed (format): the option of Cargo that turns a feature of the package on.
-const FEATURES_OPTION: &str = "--features";
 
 /// Fixed (format): the argument of the facade that names the folder of the project, for the game
 /// and the tool alike (docs/design/core.md §3.2).
@@ -356,7 +354,7 @@ fn built_program(
     // Cargo says the manifest of an artifact by its canonical path.
     let manifest = manifest
         .canonicalize()
-        .map_err(Error::io("resolve", &manifest))?;
+        .map_err(Error::io(action::RESOLVE, &manifest))?;
     say(echo, &format!("building {package}"))?;
     let mut command = cargo();
     command
@@ -401,13 +399,13 @@ impl RunFolder {
     fn new(place: usize) -> Result<Self> {
         let run = Self(run_folder(place));
         if run.0.exists() {
-            std::fs::remove_dir_all(&run.0).map_err(Error::io("remove", &run.0))?;
+            std::fs::remove_dir_all(&run.0).map_err(Error::io(action::REMOVE, &run.0))?;
         }
         let folders =
             std::iter::once(PROJECT_FOLDER).chain(USER_FOLDERS.iter().map(|(_, name)| *name));
         for name in folders {
             let folder = run.0.join(name);
-            std::fs::create_dir_all(&folder).map_err(Error::io("create", &folder))?;
+            std::fs::create_dir_all(&folder).map_err(Error::io(action::CREATE, &folder))?;
         }
         Ok(run)
     }
@@ -471,7 +469,7 @@ impl GameRun {
     /// in the folder of the launch.
     fn launch(folder: RunFolder, program: &Path) -> Result<Self> {
         let kept = folder.0.join(GAME_ERRORS_FILE);
-        let errors = std::fs::File::create(&kept).map_err(Error::io("create", &kept))?;
+        let errors = std::fs::File::create(&kept).map_err(Error::io(action::CREATE, &kept))?;
         let mut command = Command::new(program);
         command
             .args(folder.arguments())
@@ -518,7 +516,7 @@ impl GameRun {
         let ended = self
             .game
             .try_wait()
-            .map_err(Error::io("wait for", program))?;
+            .map_err(Error::io(action::WAIT_FOR, program))?;
         if ended.is_some() || Instant::now() >= deadline {
             return Err(self.silent(game, ended, held));
         }
@@ -1154,7 +1152,8 @@ mod tests {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join(CHECK_SCRIPT);
-        let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+        let text = std::fs::read_to_string(&script)
+            .map_err(Error::io(crate::words::action::READ, &script))?;
         let plain = test_selection("");
         let (workspace, target) = plain.split_at(plain.len() - 2);
         assert_eq!(target, [super::TEST_TARGET_OPTION, super::TEST_TARGET]);

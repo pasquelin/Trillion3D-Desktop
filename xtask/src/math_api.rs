@@ -43,6 +43,7 @@ use crate::crate_graph::maintainer_rules::{
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
 use crate::hardcoded::reader::test_only;
+use crate::words::action;
 
 /// The folder of the source of a crate, in its folder.
 pub const SOURCE_FOLDER: &str = "src";
@@ -178,7 +179,7 @@ pub fn check(source: &Path) -> Result<MathApiReport> {
 /// positions (a copy of the file and its starts of lines): whatever `read` keeps holds no
 /// position, and a process that reads many files holds one at a time.
 pub fn with_rust_file<T>(file: &Path, read: impl FnOnce(&syn::File) -> T) -> Result<T> {
-    let text = fs::read_to_string(file).map_err(Error::io("read", file))?;
+    let text = fs::read_to_string(file).map_err(Error::io(action::READ, file))?;
     with_rust_text(&text, read).map_err(|error| Error::Failed {
         message: format!("cannot read `{}` as Rust: {error}", file.display()),
     })
@@ -271,12 +272,14 @@ fn walk_rust_files(
     let mut files = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(&directory).map_err(Error::io("read directory", &directory))? {
-            let entry = entry.map_err(Error::io("read directory", &directory))?;
+        for entry in
+            fs::read_dir(&directory).map_err(Error::io(action::READ_DIRECTORY, &directory))?
+        {
+            let entry = entry.map_err(Error::io(action::READ_DIRECTORY, &directory))?;
             let path = entry.path();
             let kind = entry
                 .file_type()
-                .map_err(Error::io("read the kind of", &path))?;
+                .map_err(Error::io(action::READ_KIND, &path))?;
             if kind.is_symlink() {
                 link(path)?;
             } else if kind.is_dir() {

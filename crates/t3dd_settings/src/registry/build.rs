@@ -25,8 +25,8 @@ use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::{Note, Position, Refusal};
 use crate::registry::{
-    Ctx, ModuleState, Resolved, SETTING_MODULE, SetState, SettingInfo, SettingsRegistry, own_set,
-    read_at, scope_rank, write_at,
+    Ctx, ModuleState, RESOLVED_VALUE_FITS, Resolved, SETTING_MODULE, SetState, SettingInfo,
+    SettingsRegistry, own_set, read_at, scope_rank, write_at,
 };
 use crate::source::{
     EntryValue, FileError, FileLayer, ParsedSettingsFile, SourceEntry, SourceSnapshot, ValueOrigin,
@@ -1766,7 +1766,7 @@ fn fill_reference(state: &mut SetState, settings: &[SettingInfo], common: &[Reso
             info.key_slot,
             &held.value,
         );
-        debug_assert!(written.is_ok(), "a resolved value fits its field");
+        debug_assert!(written.is_ok(), "{RESOLVED_VALUE_FITS}");
     }
 }
 

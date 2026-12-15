@@ -29,6 +29,7 @@ use crate::crate_graph::test_options::TestOptionList;
 use crate::error::{Error, Result};
 use crate::process;
 use crate::settings::ShippedBuildSettings;
+use crate::words::{CARGO_MESSAGES, action};
 use crate::workspace::{BINARY_KIND, Member, PROC_MACRO_KIND, Workspace};
 
 /// The extension of the metadata a unit's analysis makes, beside which its file of dependencies
@@ -259,7 +260,8 @@ pub fn check(root: &Path, folder: &str) -> Result<ShippedReport> {
             report.programs.push(name.to_owned());
         }
         for dependencies in dependency_files(name, &units)? {
-            let text = fs::read_to_string(dependencies).map_err(Error::io("read", dependencies))?;
+            let text =
+                fs::read_to_string(dependencies).map_err(Error::io(action::READ, dependencies))?;
             report.files.extend(files_of_aids(
                 name,
                 &text,
@@ -418,7 +420,7 @@ fn check_program(root: &Path, target_directory: &Path, program: &str) -> Result<
 fn read_units(lines: impl BufRead) -> Result<Vec<Unit>> {
     let mut units = Vec::new();
     for line in lines.lines() {
-        let line = line.map_err(Error::io("read", "the messages of Cargo"))?;
+        let line = line.map_err(Error::io(action::READ, CARGO_MESSAGES))?;
         if line.trim().is_empty() {
             continue;
         }

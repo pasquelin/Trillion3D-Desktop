@@ -508,7 +508,10 @@ mod outer {
             directory.path().join("elsewhere"),
             directory.path().join("crates/owner/src/linked"),
         )
-        .map_err(crate::error::Error::io("link", directory.path()))?;
+        .map_err(crate::error::Error::io(
+            crate::words::action::LINK,
+            directory.path(),
+        ))?;
         let list = TestOptionList::parse(
             "option\t*/test-support\ta\noption\towner/probe\tb\n",
             Path::new("tools/list.tsv"),

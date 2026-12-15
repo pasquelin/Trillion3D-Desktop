@@ -264,8 +264,9 @@ mod tests {
 
     use super::*;
     use crate::crate_graph::read::tests::{LOCK, layers};
-    use crate::crate_graph::read::{LOCK_FILE, Layers, parse_lock};
+    use crate::crate_graph::read::{Layers, parse_lock};
     use crate::error::Result;
+    use crate::words::LOCK_FILE;
     use crate::workspace::{
         DEFAULT_BUILD_FOLDER, DependencyKind, MANIFEST, Member, PathDependency,
     };

@@ -216,7 +216,7 @@ fn out_of_bounds(what: Unsized) -> EngineError {
                 InputTouchSettings::MAX_POINTS_NAME,
                 " give no size to the rings of the input"
             );
-            hint = "give each setting a value within its bounds"
+            hint = t3dd_settings::codes::OUT_OF_BOUNDS_HINT
         ),
         Unsized::Slots => t3dd_base::message!(
             t3dd_base::joined_text!(
@@ -226,7 +226,7 @@ fn out_of_bounds(what: Unsized) -> EngineError {
                 InputInjectSettings::DEVICES_NAME,
                 " give no size to the slots of the devices"
             );
-            hint = "give each setting a value within its bounds"
+            hint = t3dd_settings::codes::OUT_OF_BOUNDS_HINT
         ),
     };
     EngineError::new(t3dd_settings::codes::OUT_OF_RANGE, message)

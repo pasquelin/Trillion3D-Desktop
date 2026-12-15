@@ -26,9 +26,7 @@ use crate::crate_graph::manifest::{self, KIND_SOCLE, Package};
 use crate::crate_graph::platform_features::{Features, PLATFORMS};
 use crate::error::{Error, Result};
 use crate::process as tool_process;
-
-/// The option of Cargo the list is written for.
-const FEATURES_OPTION: &str = "--features";
+use crate::words::{CARGO_MESSAGES, FEATURES_OPTION, action};
 
 /// What joins the features of the list.
 const FEATURE_SEPARATOR: &str = ",";
@@ -573,7 +571,7 @@ fn read_messages(
 ) -> Result<bool> {
     let mut refused = false;
     for line in lines.lines() {
-        let line = line.map_err(Error::io("read", "the messages of Cargo"))?;
+        let line = line.map_err(Error::io(action::READ, CARGO_MESSAGES))?;
         // A line that is not a message (none is expected) has nothing to say.
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -830,8 +828,8 @@ mod tests {
             .join("..")
             .join(WEB_ANALYSIS_CONFIGURATION)
             .join("clippy.toml");
-        let text =
-            std::fs::read_to_string(&configuration).map_err(Error::io("read", &configuration))?;
+        let text = std::fs::read_to_string(&configuration)
+            .map_err(Error::io(action::READ, &configuration))?;
         directory.write(&format!("{WEB_ANALYSIS_CONFIGURATION}/clippy.toml"), &text);
         directory.generate_lock_file()?;
         let (workspace, members) = manifest::read_workspace(directory.path())?;
@@ -947,7 +945,7 @@ mod tests {
         read.extend(crate::math_api::rust_files(&tool.join("src"))?);
         let mut found = Vec::new();
         for path in read {
-            let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;
+            let text = std::fs::read_to_string(&path).map_err(Error::io(action::READ, &path))?;
             found.extend(text.matches(WEB_ANALYSIS_CONDITION).map(|_| path.clone()));
         }
         assert!(
@@ -1190,8 +1188,8 @@ mod tests {
         let mut folders = vec![workspace.target_directory.clone()];
         let mut compiled = false;
         while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(&folder).map_err(Error::io("read", &folder))? {
-                let entry = entry.map_err(Error::io("read", &folder))?;
+            for entry in std::fs::read_dir(&folder).map_err(Error::io(action::READ, &folder))? {
+                let entry = entry.map_err(Error::io(action::READ, &folder))?;
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if path.is_dir() {
@@ -1495,7 +1493,7 @@ mod tests {
                 }
             }
             let manifest_text = std::fs::read_to_string(&member.manifest)
-                .map_err(Error::io("read", &member.manifest))?;
+                .map_err(Error::io(action::READ, &member.manifest))?;
             guard.files_read += 1;
             let manifest_bare = without_whitespace(&manifest_text).replace("\\\"", "\"");
             let relative_of = |path: &Path| {
@@ -1515,7 +1513,7 @@ mod tests {
             let sources = crate::math_api::rust_files(folder)?;
             let mut texts = Vec::new();
             for path in &sources {
-                let text = std::fs::read_to_string(path).map_err(Error::io("read", path))?;
+                let text = std::fs::read_to_string(path).map_err(Error::io(action::READ, path))?;
                 guard.files_read += 1;
                 texts.push(text);
             }

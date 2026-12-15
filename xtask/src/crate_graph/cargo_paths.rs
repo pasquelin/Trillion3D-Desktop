@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::{Error, Result};
+use crate::words::action;
 use crate::workspace::{cargo_configuration_files, cargo_home};
 
 use super::violation::Violation;
@@ -31,7 +32,7 @@ fn check_files(
     violations: &mut Vec<Violation>,
 ) -> Result<()> {
     for file in cargo_configuration_files(root, cargo_home) {
-        let text = fs::read_to_string(&file.path).map_err(Error::io("read", &file.path))?;
+        let text = fs::read_to_string(&file.path).map_err(Error::io(action::READ, &file.path))?;
         if has_paths_key(&text) {
             violations.push(Violation::CargoPathsOverride {
                 file: file.path.display().to_string(),
