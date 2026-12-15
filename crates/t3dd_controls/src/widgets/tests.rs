@@ -120,7 +120,7 @@ fn the_head_of_a_panel_lays_its_title_its_tools_its_rule_and_its_close_as_the_we
         &mut canvas,
         (&text, &look),
         rect,
-        ("Problèmes", &tools),
+        (PanelTitle::plain("Problèmes"), &tools),
         Some(tools.len()),
     );
     assert_eq!(
@@ -141,13 +141,111 @@ fn the_head_of_a_panel_lays_its_title_its_tools_its_rule_and_its_close_as_the_we
         &mut canvas,
         (&text, &look),
         rect,
-        ("Problèmes", &tools),
+        (PanelTitle::plain("Problèmes"), &tools),
         None,
     );
     assert_eq!(
         canvas.pixel(close_x + side / 2, (rect.h - side) / 2 + 1),
         Some(look.panel)
     );
+}
+
+/// The fault: the title of the view chosen not in the accent; the note that says what the panel
+/// shows lost, or drawn over the title or the tools.
+#[test]
+fn the_head_of_the_panel_chosen_has_its_title_in_the_accent_and_its_note_after_it() {
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    // The font of dots draws no ink of a style: without the font of the system, nothing to see.
+    if !text.smooth() {
+        return;
+    }
+    let rect = Rect::new(0, 0, 300, PanelHead::height(&look));
+    let tools = [Tool::new(crate::icons::Icon::Reset)];
+    let (mut places, _) = PanelHead::buttons(&look, rect, tools.len());
+    let tools_x = places.next().map_or(rect.right(), |tool| tool.x);
+    let title = PanelTitle {
+        words: "Reference",
+        chosen: true,
+        note: PanelNote::new(&text, "Not following the settings yet"),
+    };
+    let mut canvas = canvas_at(&look);
+    PanelHead::draw(&mut canvas, (&text, &look), rect, (title, &tools), None);
+    let title_end = 12 + text.width(Style::Title, title.words);
+    let inks = |columns: std::ops::Range<i64>| {
+        columns
+            .flat_map(|x| (0..rect.h).map(move |y| (x, y)))
+            .filter_map(|(x, y)| canvas.pixel(x, y))
+            .collect::<Vec<_>>()
+    };
+    let title_inks = inks(12..title_end);
+    assert!(title_inks.contains(&look.accent), "the title in the accent");
+    assert!(
+        !title_inks.contains(&look.text),
+        "no ink of text in the title"
+    );
+    let note_inks = inks(title_end..tools_x);
+    assert!(
+        note_inks.contains(&look.muted),
+        "the note after the title, muted"
+    );
+    // Narrow, a long title: the title cut at half the room, the note still seen after it.
+    let long = PanelTitle {
+        words: "Test image of the reference backend",
+        ..title
+    };
+    let narrow = Rect::new(0, 0, 220, rect.h);
+    let (mut places, _) = PanelHead::buttons(&look, narrow, tools.len());
+    let narrow_tools = places.next().map_or(narrow.right(), |tool| tool.x);
+    let mut canvas = canvas_at(&look);
+    PanelHead::draw(&mut canvas, (&text, &look), narrow, (long, &tools), None);
+    let half = 12 + (narrow_tools - look.gap - 12) / 2;
+    assert!(
+        (half..narrow_tools).any(|x| (0..rect.h).any(|y| canvas.pixel(x, y) == Some(look.muted))),
+        "the note seen in a narrow head"
+    );
+    // The least share is the look's: the whole room to the title, and the note is not seen.
+    let whole = Look {
+        panel_title_least: crate::numbers::PERMILLE,
+        ..look
+    };
+    let mut canvas = canvas_at(&look);
+    PanelHead::draw(&mut canvas, (&text, &whole), narrow, (long, &tools), None);
+    assert!(
+        !(half..narrow_tools).any(|x| (0..rect.h).any(|y| canvas.pixel(x, y) == Some(look.muted))),
+        "the title takes the share the look gives it"
+    );
+    // Not chosen, with no note: the title in the color of text, nothing after it.
+    let mut canvas = canvas_at(&look);
+    PanelHead::draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (PanelTitle::plain(title.words), &tools),
+        None,
+    );
+    let blank = (title_end + look.gap..tools_x)
+        .all(|x| (0..rect.h).all(|y| canvas.pixel(x, y) == Some(look.panel)));
+    assert!(blank, "nothing after a plain title");
+    assert!((12..title_end).any(|x| (0..rect.h).any(|y| canvas.pixel(x, y) == Some(look.text))));
+}
+
+/// The fault: drawing the head of a panel allocates at each image.
+#[test]
+fn drawing_the_head_of_a_panel_allocates_nothing() {
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, PanelHead::height(&look));
+    let tools = [Tool::new(crate::icons::Icon::Reset)];
+    let title = PanelTitle {
+        words: "Reference",
+        chosen: true,
+        note: PanelNote::new(&text, "Not following the settings yet"),
+    };
+    let mut canvas = canvas_at(&look);
+    PanelHead::draw(&mut canvas, (&text, &look), rect, (title, &tools), Some(0));
+    let counted = allocation_counter::measure(|| {
+        PanelHead::draw(&mut canvas, (&text, &look), rect, (title, &tools), Some(0));
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
 /// A canvas of a head of a panel, filled with the panel.
