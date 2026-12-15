@@ -65,7 +65,7 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
+default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph bench-locks math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
 # `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never
@@ -517,6 +517,11 @@ step() {
         crate-graph)
             description="rules of the crate graph: layers, cycles, modules, domains, platform features, dependencies, games, compiler"
             set -- cargo xtask call dev.crate_graph.check ;;
+        bench-locks)
+            # The part of `dev.bench.check` on the locks alone: nothing built, no cargo-deny, so a
+            # default step, which `bench` is not (docs/design/workspace.md, amendment 56).
+            description="the lock of each project of bench/, outside the workspace, read with --locked (offline first): a stale lock is named with the command that writes it again; a project without its link to the maths library of Trillion3D is not verified"
+            set -- cargo xtask call dev.bench.check --arg locks_only true ;;
         math-api)
             description="no public signature of the maths crate names a library it wraps (glam, wide, ultraviolet)"
             set -- cargo xtask call dev.math_api.check ;;

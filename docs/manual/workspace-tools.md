@@ -734,6 +734,7 @@ To publish a result, take it from its folder and commit it under `bench/resultat
 ```
 cargo xtask call dev.bench.check
 cargo xtask call dev.bench.check --args '{"projects": ["bench/prep-ecs"]}'
+cargo xtask call dev.bench.check --arg locks_only true
 ```
 
 The projects under `bench/` are outside the workspace: each has its own `[workspace]`, and
@@ -774,6 +775,16 @@ A project that lacks its link to the maths library of Trillion3D (the loops of
 `prep-maths`: the bench's command makes the link) has its format checked, then is reported
 **not verified**. It does not count as verified and does not fail the check. Any other
 failure to read the dependencies fails it.
+
+With `locks_only`, the check reads the lock of each project alone, and builds nothing: Cargo
+reads its dependencies with `--locked`, offline first, then once more with the network if
+that fails, since offline Cargo only knows the packages already downloaded. A lock that no
+longer matches its manifests, as when a crate of the engine a bench builds gains a
+dependency, fails its project, with the command that writes it again from the root:
+`cargo update --workspace --offline --manifest-path bench/<project>/Cargo.toml`, which adds
+only what is missing. A project without its link to the maths library of Trillion3D is
+reported not verified, as in the whole check. It needs no `cargo-deny`, and it is the
+default step `bench-locks` of `tools/check.sh` and of the CI.
 
 The result: `verified` (the projects), `unverified` and `failed` (each a `project` and a
 `reason`). Each project checked is the event `dev.bench.project_done`. The command fails
@@ -2185,6 +2196,7 @@ Without an argument, the script runs these steps in this order:
 | `conformity` | rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code | `cargo run --quiet --package conformity-check` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
+| `bench-locks` | the lock of each project under `bench/`, outside the workspace, read with `--locked`, offline first: a lock left stale by a crate of the engine that gained a dependency fails, named with the command that writes it again; nothing is built | `cargo xtask call dev.bench.check --arg locks_only true` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
 | `sealed-draw` | the sealed tests of drawing of the boundary of Metal and of its realization, each in a module `sealed_tests`, which read the package of the test shaders: for each crate, their count N, listed, then their run one at a time, under the profile `test`, which must say "N passed" and no line `skipped:`; N is never written in the script, so a lot that adds a sealed test does not touch it. Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple where the seal found no `slangc`, nothing runs: the step says "sealed-draw: not run, slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)" and passes; it never claims the tests ran. A crate the script lists in `sealed_required_crates` must have sealed tests: on a host of Apple where the seal compiled, one with none fails the step. The list is empty until the first sealed tests are written (`metal-pont-dessin` adds `t3dd_metal_bridge`, `metal-dessin` adds `t3dd_gpu_metal`); until then, N = 0 passes on such a host too | for `t3dd_metal_bridge` and `t3dd_gpu_metal`: `cargo test -p <crate> --lib -- --ignored --list sealed_tests::`, then `cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::` |
