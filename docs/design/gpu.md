@@ -39,6 +39,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [amendements-001-009.md](gpu/amendements-001-009.md) | 382 | amendements 1-9 |
 | [amendements-010-015.md](gpu/amendements-010-015.md) | 659 | amendements 10-15 |
 | [amendements-016-070.md](gpu/amendements-016-070.md) | 813 | amendements 16-39, 41-70 |
+| [amendements-071-071.md](gpu/amendements-071-071.md) | 12 | amendements 71-71 |
 
 ## 1. Objectifs et non-objectifs
 
@@ -701,6 +702,7 @@ Les amendements sont rangés par tranches (texte intact) :
 | [amendements-001-009.md](gpu/amendements-001-009.md) | 1-9 | 382 |
 | [amendements-010-015.md](gpu/amendements-010-015.md) | 10-15 | 659 |
 | [amendements-016-070.md](gpu/amendements-016-070.md) | 16-39, 41-70 | 813 |
+| [amendements-071-071.md](gpu/amendements-071-071.md) | 71-71 | 12 |
 
 ## 16. Validation
 

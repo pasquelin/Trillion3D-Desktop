@@ -479,7 +479,7 @@ mod tests {
         // program may write meanwhile: never one of this test's.
         t3dd_journal::journal!(
             warn,
-            "gpu",
+            t3dd_gpu::GPU_CHANNEL,
             "the realization {} reads its adapters",
             realization
         );

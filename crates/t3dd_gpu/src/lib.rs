@@ -147,7 +147,7 @@ pub use model::identity::{
 pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
-pub use module::{GpuModule, MODULE_NAME, RefusedWhy, say_refused_adapter};
+pub use module::{GPU_CHANNEL, GpuModule, MODULE_NAME, RefusedWhy, say_refused_adapter};
 pub use pipeline::cache::{CacheLoad, CacheRefusal};
 pub use pipeline::desc::{
     CompareOp, ConstantValue, CullMode, DepthBias, DepthState, FieldSource, FillMode, FixedState,
