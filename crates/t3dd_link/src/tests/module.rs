@@ -4,10 +4,9 @@
 //! of the user of the test's own, which goes with the test.
 
 use std::path::{Path, PathBuf};
-use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
 
-use t3dd_base::{HostSet, MonotonicClock};
+use t3dd_base::{HostSet, MonotonicClock, NO_MODULES};
 use t3dd_command::test_support::OneResource;
 use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
 use t3dd_module::{
@@ -24,6 +23,7 @@ use t3dd_settings::{
 use t3dd_tasks::test_support::test_scheduler;
 use t3dd_tasks::{DedicatedRole, Scheduler, ThreadKind};
 use t3dd_topology::CpuTopology;
+use t3dd_topology::test_support::TEST_CORES;
 
 use super::*;
 use crate::{LinkScope, MODULE, THREAD_NAME};
@@ -99,7 +99,7 @@ impl Hosted {
         world: World,
         settings: SettingsService,
     ) -> Outcome<Self> {
-        let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
+        let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
             &[&P_LINK],
