@@ -27,6 +27,7 @@ use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
 use crate::hardcoded::reader::test_only;
 use crate::math_api::{math_source, public, rust_files, with_rust_file, with_tokens};
+use crate::words::action;
 
 /// What one crate names of the maths crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +69,7 @@ pub fn measure(directory: &Path) -> Result<MathUsage> {
         }
         let mut identifiers = BTreeSet::new();
         for file in rust_files(folder)? {
-            let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
+            let text = fs::read_to_string(&file).map_err(Error::io(action::READ, &file))?;
             identifiers.extend(identifiers_of(&text).map_err(|error| Error::Failed {
                 message: format!(
                     "cannot read `{}` as tokens of Rust: {error}",

@@ -48,6 +48,7 @@ use crate::fact::FactValue;
 use crate::index::DeclIndex;
 use crate::own::RegistrySettings;
 use crate::source::{FileError, FilePosition};
+use crate::value::EXACT_FLOAT_INTEGER;
 
 #[cfg(feature = "author-files")]
 pub use author::{
@@ -104,10 +105,6 @@ pub(crate) const SELECT: &str = "select";
 /// The text an entry gives for the rule of a derived default (§3.3, `machine`): a word of the
 /// format.
 pub(crate) const AUTO: &str = "auto";
-
-/// Fixed (standard): the greatest integer a float of 64 bits holds exactly, 2⁵³ (IEEE 754
-/// binary64): an integer past it is refused where a float would hold it.
-const EXACT_FLOAT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;
 
 /// A fact written as an integer, from `--fact` as from `[match]` (amendment 15, point 6):
 /// within ±2⁵³, which a float holds exactly, so that it compares without loss; a count as

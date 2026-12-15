@@ -37,6 +37,7 @@ use conformity_check::toml_document::Document;
 
 use crate::error::{Error, Result};
 use crate::process::{self, EndOfReading, Surroundings};
+use crate::words::{PROGRESS_STREAM, action};
 use crate::workspace::MANIFEST;
 
 /// The command a bench run is: it starts each line of its progress, and names it in a refusal.
@@ -305,11 +306,11 @@ fn check_bench(root: &Path, name: &str) -> Result<()> {
                 "the repository has no {BENCH_FOLDER}/"
             )));
         }
-        Err(error) => return Err(Error::io("read directory", &benches)(error)),
+        Err(error) => return Err(Error::io(action::READ_DIRECTORY, &benches)(error)),
     };
     let mut held = false;
     for entry in entries {
-        let entry = entry.map_err(Error::io("read directory", &benches))?;
+        let entry = entry.map_err(Error::io(action::READ_DIRECTORY, &benches))?;
         if entry.file_name() == name {
             held = true;
             break;
@@ -328,7 +329,7 @@ fn check_bench(root: &Path, name: &str) -> Result<()> {
                 folder.display()
             )));
         }
-        Err(error) => return Err(Error::io("read", &manifest)(error)),
+        Err(error) => return Err(Error::io(action::READ, &manifest)(error)),
     };
     let read = Document::read(&text)
         .map_err(|error| not_a_bench(&format!("its {MANIFEST} does not read, {error}")))?;
@@ -574,13 +575,13 @@ fn pass_on(
         line.clear();
         let read = lines
             .read_until(b'\n', &mut line)
-            .map_err(Error::io("read", "the error stream of the bench"))?;
+            .map_err(Error::io(action::READ, "the error stream of the bench"))?;
         if read == 0 {
             return Ok(said);
         }
         progress
             .write_all(&line)
-            .map_err(Error::io("write", "the progress stream"))?;
+            .map_err(Error::io(action::WRITE, PROGRESS_STREAM))?;
         let whole = String::from_utf8_lossy(&line);
         // The file of a result is the line as it is, but its end: a name may end with a space.
         let ended = whole.trim_end_matches(['\n', '\r']);
@@ -1101,7 +1102,7 @@ mod shell_tests {
         let root = repository()?;
         let tools = TemporaryDirectory::create("bench-run-tools");
         let lock = crate::test_support::machine_lock(&tools);
-        let held = File::create(&lock).map_err(Error::io("create", &lock))?;
+        let held = File::create(&lock).map_err(Error::io(action::CREATE, &lock))?;
         held.try_lock().map_err(|error| Error::Failed {
             message: error.to_string(),
         })?;
@@ -1122,7 +1123,7 @@ mod shell_tests {
         // Released, the machine is free again: the lock seen free is not kept by the tool.
         // Unlocked before it is closed: a process another test starts at that moment shares the
         // open file until it runs its program, and closing alone would leave the lock held.
-        held.unlock().map_err(Error::io("unlock", &lock))?;
+        held.unlock().map_err(Error::io(action::UNLOCK, &lock))?;
         drop(held);
         for _ in 0..2 {
             run_with(&asked, &root, &tools, &cargo).0?;
@@ -1178,7 +1179,7 @@ mod shell_tests {
             run_with(&asked, &root, &tools, &cargo)
         });
         ran?;
-        let left = fs::read_to_string(&number).map_err(Error::io("read", &number))?;
+        let left = fs::read_to_string(&number).map_err(Error::io(action::READ, &number))?;
         assert!(
             process_exists(left.trim()),
             "the run waited for the end of the program its bench left running"

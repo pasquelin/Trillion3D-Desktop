@@ -546,12 +546,7 @@ pub(crate) fn spawn_worker(
         .provider
         .spawn(&name, stack, Box::new(move || worker_main(&owned, start)));
     if let Err(error) = spawned {
-        slot.state.thread_place.store(0, Ordering::Release);
-        slot.state
-            .occupant
-            .store(Occupant::Free.byte(), Ordering::Release);
-        shared.threads.release(enlisted.at);
-        shared.live_workers.fetch_sub(1, Ordering::AcqRel);
+        give_back_place(shared, place, enlisted.at);
         if waited {
             shared.waited_live.fetch_sub(1, Ordering::AcqRel);
         }
@@ -1747,6 +1742,21 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
     }
 }
 
+/// Gives back place `place` and its thread's record `thread_place`, and counts one worker less:
+/// the record out of the list before the place reads free, so that a stop that sees the place
+/// given back, and says every worker left, finds no record of it either. The one way a worker
+/// or a helper of preparation that leaves, or whose thread could not be made, gives its place
+/// back.
+pub(crate) fn give_back_place(shared: &Shared, place: usize, thread_place: usize) {
+    let state = &shared.slots[place].state;
+    state.thread_place.store(0, Ordering::Release);
+    shared.threads.release(thread_place);
+    state
+        .occupant
+        .store(Occupant::Free.byte(), Ordering::Release);
+    shared.live_workers.fetch_sub(1, Ordering::AcqRel);
+}
+
 /// The worker of place `place` leaves: its queues handed over, its place given back, then its
 /// hold of life `life` let go.
 pub(crate) fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>) {
@@ -1754,12 +1764,7 @@ pub(crate) fn leave(shared: &Shared, place: usize, thread_place: usize, life: &m
     hand_over_queues(shared, place);
     put_cell(&slot.thread, None);
     let free = || {
-        slot.state
-            .occupant
-            .store(Occupant::Free.byte(), Ordering::Release);
-        slot.state.thread_place.store(0, Ordering::Release);
-        shared.threads.release(thread_place);
-        shared.live_workers.fetch_sub(1, Ordering::AcqRel);
+        give_back_place(shared, place, thread_place);
         // Its hold of life let go just after its place is given back, never before: a stop
         // that waited on the hold wakes to a place given back, and never parks without the
         // class it was lent; and a worker born again on the place waits at most these few

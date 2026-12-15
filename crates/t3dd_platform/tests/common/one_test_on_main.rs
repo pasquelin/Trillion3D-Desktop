@@ -6,8 +6,9 @@
 
 use std::process::ExitCode;
 
-/// The runner of the test programs without the harness, which declares how a test ends.
-#[path = "main_thread_runner.rs"]
+/// The runner of the test programs without the harness, which declares how a test ends, written
+/// once in `t3dd_base`.
+#[path = "../../../t3dd_base/tests/common/main_thread_runner.rs"]
 pub(crate) mod main_thread_runner;
 
 use main_thread_runner::Test;

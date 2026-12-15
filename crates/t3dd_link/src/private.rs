@@ -22,34 +22,45 @@ const ANNOUNCEMENT_SUFFIX: &str = t3dd_base::JSON_EXTENSION;
 /// server of the tool.
 pub const TOKEN_SUFFIX: &str = ".token";
 
-/// Fixed (format): the start of the name of the fallback folder, followed by the number of the
-/// user (§3.9.1).
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "watchos"
-    ))
-))]
-const FALLBACK_PREFIX: &str = "t3dd-";
+for_systems! {
+    shared_temporary {
+        /// Fixed (format): the start of the name of the fallback folder, followed by the number
+        /// of the user (§3.9.1).
+        const FALLBACK_PREFIX: &str = "t3dd-";
 
-/// Fixed (standard): the folder of temporary files every user shares on the systems of Unix
-/// of a desktop or a server (macOS, Linux, the BSD), under which the fallback folder is made
-/// (§3.9.1). Android and the mobile systems of Apple give an application none it can write.
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "watchos"
-    ))
-))]
-const UNIX_TEMPORARY_ROOT: &str = "/tmp";
+        /// Fixed (standard): the folder of temporary files every user shares on the systems of
+        /// Unix of a desktop or a server (macOS, Linux, the BSD), under which the fallback
+        /// folder is made (§3.9.1). Android and the mobile systems of Apple give an application
+        /// none it can write.
+        const UNIX_TEMPORARY_ROOT: &str = "/tmp";
+
+        /// The root of the fallback folder: the shared folder of temporary files.
+        pub(crate) fn fallback_root() -> &'static Path {
+            Path::new(UNIX_TEMPORARY_ROOT)
+        }
+
+        /// The fallback folder: `t3dd-<uid>` under `root`, on the systems of Unix of a desktop
+        /// or a server.
+        fn fallback_dir(root: &Path) -> Option<PathBuf> {
+            let uid = crate::system::our_user();
+            Some(root.join(format!("{FALLBACK_PREFIX}{uid}")))
+        }
+    }
+    no_shared_temporary {
+        /// The root of the fallback folder: none where the system gives no shared folder of
+        /// temporary files an application can write.
+        pub(crate) fn fallback_root() -> &'static Path {
+            Path::new("")
+        }
+
+        /// The fallback folder: none on Windows, Android and the mobile systems of Apple, which
+        /// give no shared folder of temporary files an application writes (§3.9.1: the module
+        /// refuses to start, `link.no_private_dir`, until the private folder is set).
+        fn fallback_dir(_root: &Path) -> Option<PathBuf> {
+            None
+        }
+    }
+}
 
 /// Fixed (standard): the rights of the private folder, the user's alone (§9.4).
 #[cfg(unix)]
@@ -148,71 +159,6 @@ pub(crate) fn prepare(
         files.dir.to_string_lossy().as_ref()
     );
     Ok(files)
-}
-
-/// The root of the fallback folder: the shared folder of temporary files.
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "watchos"
-    ))
-))]
-pub(crate) fn fallback_root() -> &'static Path {
-    Path::new(UNIX_TEMPORARY_ROOT)
-}
-
-/// The root of the fallback folder: none where the system gives no shared folder of temporary
-/// files an application can write.
-#[cfg(not(all(
-    unix,
-    not(any(
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "watchos"
-    ))
-)))]
-pub(crate) fn fallback_root() -> &'static Path {
-    Path::new("")
-}
-
-/// The fallback folder: `t3dd-<uid>` under `root`, on the systems of Unix of a desktop or a
-/// server.
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "watchos"
-    ))
-))]
-fn fallback_dir(root: &Path) -> Option<PathBuf> {
-    let uid = crate::system::our_user();
-    Some(root.join(format!("{FALLBACK_PREFIX}{uid}")))
-}
-
-/// The fallback folder: none on Windows, Android and the mobile systems of Apple, which give
-/// no shared folder of temporary files an application writes (§3.9.1: the module refuses to
-/// start, `link.no_private_dir`, until the private folder is set).
-#[cfg(not(all(
-    unix,
-    not(any(
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "watchos"
-    ))
-)))]
-fn fallback_dir(_root: &Path) -> Option<PathBuf> {
-    None
 }
 
 /// Makes `dir` in 0700 when it is missing, then checks that it is a folder of the user alone,
@@ -397,63 +343,54 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    #[cfg(not(any(
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "watchos"
-    )))]
-    fn socket_path_too_long_falls_back() -> Outcome {
-        let scratch = crate::tests::new_folder("long");
-        let long = scratch
-            .path()
-            .join("a-folder-whose-name-is-far-too-long-for-the-address-of-a-socket");
-        let room = scratch.path().as_os_str().len() + FALLBACK_PREFIX.len() + 32;
-        let short = |path: &Path| path.as_os_str().len() <= room;
-        let files = prepare(Some(&long), scratch.path(), 7, &short)?;
-        let uid = nix::unistd::geteuid().as_raw();
-        assert_eq!(
-            files.dir,
-            scratch.path().join(format!("{FALLBACK_PREFIX}{uid}"))
-        );
-        assert!(!long.exists());
-        // The fallback too long as well: refused, naming the path set.
-        let never = |_: &Path| false;
-        match prepare(Some(&long), scratch.path(), 7, &never) {
-            Err(LinkError::SocketPathTooLong { path }) => assert!(path.starts_with(&long)),
-            other => return Err(format!("{other:?}").into()),
+    for_systems! {
+        shared_temporary {
+            #[test]
+            fn socket_path_too_long_falls_back() -> Outcome {
+                let scratch = crate::tests::new_folder("long");
+                let long = scratch
+                    .path()
+                    .join("a-folder-whose-name-is-far-too-long-for-the-address-of-a-socket");
+                let room = scratch.path().as_os_str().len() + FALLBACK_PREFIX.len() + 32;
+                let short = |path: &Path| path.as_os_str().len() <= room;
+                let files = prepare(Some(&long), scratch.path(), 7, &short)?;
+                let uid = nix::unistd::geteuid().as_raw();
+                assert_eq!(
+                    files.dir,
+                    scratch.path().join(format!("{FALLBACK_PREFIX}{uid}"))
+                );
+                assert!(!long.exists());
+                // The fallback too long as well: refused, naming the path set.
+                let never = |_: &Path| false;
+                match prepare(Some(&long), scratch.path(), 7, &never) {
+                    Err(LinkError::SocketPathTooLong { path }) => assert!(path.starts_with(&long)),
+                    other => return Err(format!("{other:?}").into()),
+                }
+                // No folder set: the fallback.
+                assert_eq!(prepare(None, scratch.path(), 7, &fits)?.dir, files.dir);
+                Ok(())
+            }
         }
-        // No folder set: the fallback.
-        assert_eq!(prepare(None, scratch.path(), 7, &fits)?.dir, files.dir);
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(any(
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "watchos"
-    ))]
-    fn no_fallback_where_no_shared_temporary_folder_is() -> Outcome {
-        let scratch = crate::tests::new_folder("mobile");
-        // No folder set, or one that cannot be made: refused, said by its code.
-        assert!(matches!(
-            prepare(None, fallback_root(), 7, &fits),
-            Err(LinkError::NoPrivateDir)
-        ));
-        let unmade = scratch
-            .path()
-            .join("missing")
-            .join(t3dd_user_folders::ENGINE_USER_FOLDER);
-        assert!(matches!(
-            prepare(Some(&unmade), fallback_root(), 7, &fits),
-            Err(LinkError::NoPrivateDir)
-        ));
-        Ok(())
+        no_shared_temporary {
+            #[test]
+            fn no_fallback_where_no_shared_temporary_folder_is() -> Outcome {
+                let scratch = crate::tests::new_folder("mobile");
+                // No folder set, or one that cannot be made: refused, said by its code.
+                assert!(matches!(
+                    prepare(None, fallback_root(), 7, &fits),
+                    Err(LinkError::NoPrivateDir)
+                ));
+                let unmade = scratch
+                    .path()
+                    .join("missing")
+                    .join(t3dd_user_folders::ENGINE_USER_FOLDER);
+                assert!(matches!(
+                    prepare(Some(&unmade), fallback_root(), 7, &fits),
+                    Err(LinkError::NoPrivateDir)
+                ));
+                Ok(())
+            }
+        }
     }
 
     #[test]

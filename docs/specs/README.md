@@ -70,7 +70,7 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`animation`](animation.md) | P6b | `ANI-F#` | 29 | 4 | 46 | 28 | 33 | 20784 |
 | [`audio`](audio.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12391 |
 | [`particules`](particules.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7876 |
-| [`terrain-et-vegetation`](terrain-et-vegetation.md) | P6c | `TVG-F#` | 18 | 5 | 26 | 15 | 12 | 8094 |
+| [`terrain-et-vegetation`](terrain-et-vegetation.md) | P6c | `TVG-F#` | 20 | 5 | 62 | 18 | 17 | 16598 |
 | [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 17 | 7 | 26 | 14 | 15 | 9805 |
 | [`jeu-livre`](jeu-livre.md) | P7 | `LVR-F#` | 13 | 3 | 12 | 10 | 15 | 6431 |
 | [`reseau`](reseau.md) | P9 | `NET-F#` | 22 | 6 | 42 | 25 | 16 | 16116 |
@@ -78,7 +78,7 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 5 | 8736 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 27 | 8 | 23 | 16 | 7 | 12227 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 16 | 3 | 14 | 14 | 2 | 9194 |
-| **Total : 31 specs** | | | **711** | **191** | | | | **433879** |
+| **Total : 31 specs** | | | **713** | **191** | | | | **442383** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -96,7 +96,7 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D4 | 60 | 23 |
 | D5 | 13 | 7 |
 | D6 | 30 | 13 |
-| D7 | 25 | 11 |
+| D7 | 26 | 11 |
 | D8 | 15 | 4 |
 | D9 | 8 | 4 |
 | D10 | 39 | 13 |
@@ -106,7 +106,7 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D14 | 9 | 4 |
 | D15 | 48 | 13 |
 | D16 | 101 | 28 |
-| hors liste | 296 | |
+| hors liste | 297 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.

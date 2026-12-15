@@ -21,9 +21,10 @@ use std::path::{Path, PathBuf};
 use super::builder::{Builder, Unit};
 use super::layout::remove_if_present;
 use super::result::{Compiled, Trial, Trials};
-use super::{Progress, TRIAL_STEP, announce, announce_trial, unexpected};
+use super::{Progress, TRIAL_STEP, announce, announce_trial, trial_name, unexpected};
 use crate::error::{Error, Result};
 use crate::provenance::without_home;
+use crate::words::action;
 
 /// The name of the seed that prepares nothing.
 const SEED_NONE: &str = "none";
@@ -174,7 +175,7 @@ pub(super) fn trials(
         let duration = builder.timed_build(index, &tree)?;
         let log = builder.trial_log(index);
         let compiled =
-            compiled_packages(&fs::read_to_string(&log).map_err(Error::io("read", &log))?);
+            compiled_packages(&fs::read_to_string(&log).map_err(Error::io(action::READ, &log))?);
         if options.seed == Seed::None {
             let missing: Vec<&str> = packages
                 .iter()
@@ -183,7 +184,7 @@ pub(super) fn trials(
                 .collect();
             if !missing.is_empty() {
                 return Err(unexpected(
-                    &format!("{TRIAL_STEP} {index}"),
+                    &trial_name(index),
                     format!(
                         "the first build of a tree with no seed compiles every package, and it \
                          did not compile {}",
@@ -242,20 +243,22 @@ fn without_colors(line: &str) -> String {
 /// exist yet, file by file: the standard library clones each file where the file system does.
 /// Gives the number of files copied.
 fn copy_directory(source: &Path, destination: &Path) -> Result<usize> {
-    fs::create_dir_all(destination).map_err(Error::io("create directory", destination))?;
+    fs::create_dir_all(destination).map_err(Error::io(action::CREATE_DIRECTORY, destination))?;
     let mut copied = 0;
     let mut pending = vec![(source.to_path_buf(), destination.to_path_buf())];
     while let Some((from, to)) = pending.pop() {
-        for entry in fs::read_dir(&from).map_err(Error::io("read directory", &from))? {
-            let entry = entry.map_err(Error::io("read directory", &from))?;
+        for entry in fs::read_dir(&from).map_err(Error::io(action::READ_DIRECTORY, &from))? {
+            let entry = entry.map_err(Error::io(action::READ_DIRECTORY, &from))?;
             let path = entry.path();
             let target = to.join(entry.file_name());
-            let kind = entry.file_type().map_err(Error::io("inspect", &path))?;
+            let kind = entry
+                .file_type()
+                .map_err(Error::io(action::INSPECT, &path))?;
             if kind.is_dir() {
-                fs::create_dir(&target).map_err(Error::io("create directory", &target))?;
+                fs::create_dir(&target).map_err(Error::io(action::CREATE_DIRECTORY, &target))?;
                 pending.push((path, target));
             } else if kind.is_file() {
-                fs::copy(&path, &target).map_err(Error::io("copy", &path))?;
+                fs::copy(&path, &target).map_err(Error::io(action::COPY, &path))?;
                 copied += 1;
             } else {
                 copy_link(&path, &target)?;
@@ -268,8 +271,8 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<usize> {
 /// Copies the link `path` as a link.
 #[cfg(unix)]
 fn copy_link(path: &Path, target: &Path) -> Result<()> {
-    let points_to = fs::read_link(path).map_err(Error::io("read link", path))?;
-    std::os::unix::fs::symlink(points_to, target).map_err(Error::io("link", target))
+    let points_to = fs::read_link(path).map_err(Error::io(action::READ_LINK, path))?;
+    std::os::unix::fs::symlink(points_to, target).map_err(Error::io(action::LINK, target))
 }
 
 /// Copies the link `path` as a link: Windows makes a link to a folder and a link to a file
@@ -277,20 +280,20 @@ fn copy_link(path: &Path, target: &Path) -> Result<()> {
 /// file). Making a link may need a right of the user there (the developer mode).
 #[cfg(windows)]
 fn copy_link(path: &Path, target: &Path) -> Result<()> {
-    let points_to = fs::read_link(path).map_err(Error::io("read link", path))?;
+    let points_to = fs::read_link(path).map_err(Error::io(action::READ_LINK, path))?;
     let to_a_folder = fs::metadata(path).is_ok_and(|metadata| metadata.is_dir());
     let made = if to_a_folder {
         std::os::windows::fs::symlink_dir(points_to, target)
     } else {
         std::os::windows::fs::symlink_file(points_to, target)
     };
-    made.map_err(Error::io("link", target))
+    made.map_err(Error::io(action::LINK, target))
 }
 
 /// A link of a build directory cannot be copied as a link here.
 #[cfg(not(any(unix, windows)))]
 fn copy_link(path: &Path, _target: &Path) -> Result<()> {
-    Err(Error::io("copy", path)(std::io::Error::from(
+    Err(Error::io(action::COPY, path)(std::io::Error::from(
         std::io::ErrorKind::Unsupported,
     )))
 }
@@ -329,7 +332,8 @@ mod tests {
         let measure = format!("{DEFAULT_BUILD_FOLDER}/build/fresh-tree");
         let trial_build = format!("{measure}/fresh/1/{TARGET_DIRECTORY}");
         directory.write(&format!("{trial_build}/x"), "");
-        let resolved = fs::canonicalize(directory.path()).map_err(Error::io("resolve", "x"))?;
+        let resolved =
+            fs::canonicalize(directory.path()).map_err(Error::io(action::RESOLVE, "x"))?;
         let measures = [
             resolved.join(&measure),
             resolved.join(format!("{measure}.deleting")),

@@ -36,6 +36,9 @@ quanta = { workspace = true }
 # encoded arguments, which must make none.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+# The reading of the arguments of the programs without the standard harness, tested here with the
+# file it reads them in (`tests/common/main_thread_arguments.rs`).
+libtest-mimic = { workspace = true }
 
 [lints]
 workspace = true

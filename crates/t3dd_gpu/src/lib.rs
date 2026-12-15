@@ -201,8 +201,8 @@ pub use tape::format::{
     AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,
     CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, FILL_ALIGN, GROUP_AXES,
     HandleKind, HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind,
-    RenderPassDesc, StoreAction, TextureCopy, TextureRegion, TimingLabel, places_overlap,
-    ranges_overlap,
+    RenderCounts, RenderPassDesc, StoreAction, TextureCopy, TextureRegion, TimingLabel,
+    places_overlap, ranges_overlap,
 };
 pub use tape::kept::KeptTape;
 pub use tape::recorder::{

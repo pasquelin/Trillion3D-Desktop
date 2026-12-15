@@ -16,6 +16,9 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::WindowId;
 
 mod no_screen;
+/// How a test ended, written once in the foundation, beside the runner of the programs without the
+/// standard harness, included by path: the option `test-support` turns nothing on.
+#[path = "../../t3dd_base/tests/common/outcome.rs"]
 pub mod outcome;
 
 use no_screen::NO_SCREEN;

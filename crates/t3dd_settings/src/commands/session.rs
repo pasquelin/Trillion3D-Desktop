@@ -16,8 +16,9 @@ use crate::address::split_address;
 use crate::codes;
 use crate::commands::admin_writes::MarkedTargets;
 use crate::commands::answer::{
-    ValueTexts, argument_failure, failure, named_keys, nothing_named, position_text, read_value,
-    refusal_error, reload_text, target_text,
+    ValueTexts, argument_failure, failure, named_keys, nothing_named, position_text,
+    push_reload_target_effect, read_value, refusal_error, reload_target_effect_len, reload_text,
+    target_text,
 };
 use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
@@ -29,7 +30,7 @@ use crate::commands::observe::{
 };
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
-use crate::decl::{DefaultRule, Source, TakesEffect};
+use crate::decl::{DefaultRule, ReloadTarget, Source, TakesEffect};
 use crate::fact::{FactSet, FactView};
 use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
@@ -208,10 +209,7 @@ pub(crate) fn write_plan(
                 .map(|rebuilt| format!("redone: {rebuilt}")),
         );
         if let TakesEffect::Reload { target, .. } = info.decl.takes_effect {
-            changes.push(format!(
-                "waits for the reload of the {}",
-                reload_text(target)
-            ));
+            changes.push(waits_for_line(target));
         }
     }
     match &outcome.masked_by {
@@ -799,8 +797,7 @@ pub(crate) fn clear_requests(
         // caller checks the others.
         let covered = |request: &ClearRequest| match &request.what {
             ClearWhat::One(SettingTarget::Name(name)) => {
-                let bare = name.split_once('@').map_or(&**name, |(bare, _)| bare);
-                bare.starts_with(prefix.as_str())
+                crate::address::bare_name(name).starts_with(prefix.as_str())
             }
             _ => false,
         };
@@ -1118,4 +1115,34 @@ pub(crate) fn internal() -> CommandError {
         t3dd_command::codes::INTERNAL,
         String::from("the registry answered another kind of entry"),
     )
+}
+
+/// The line of the plan of a session for a value that waits for `target` to reload, in the words
+/// of the answers: `waits for the reload of the delay window`, `waits for the restart of the
+/// program`. One allocation, of the final length.
+fn waits_for_line(target: ReloadTarget) -> String {
+    const WAITS_FOR_THE: &str = "waits for the ";
+    let mut line = String::with_capacity(WAITS_FOR_THE.len() + reload_target_effect_len(target));
+    line.push_str(WAITS_FOR_THE);
+    push_reload_target_effect(&mut line, target);
+    line
+}
+
+#[cfg(test)]
+mod waits_for_tests {
+    use super::waits_for_line;
+    use crate::decl::ReloadTarget;
+
+    /// The plan of a session says what reloads as the answers and the manual say it: a resource
+    /// by its name in words, the host by the restart of the program; the line is held whole in
+    /// the room it was given.
+    #[test]
+    fn the_plan_says_what_reloads_in_the_words_of_the_answers() {
+        let resource = waits_for_line(ReloadTarget::Resource("delay_window"));
+        assert_eq!(resource, "waits for the reload of the delay window");
+        assert_eq!(resource.capacity(), resource.len());
+        let host = waits_for_line(ReloadTarget::Host);
+        assert_eq!(host, "waits for the restart of the program");
+        assert_eq!(host.capacity(), host.len());
+    }
 }

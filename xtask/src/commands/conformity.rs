@@ -10,6 +10,7 @@ use conformity_check::{Finding, Report, Section};
 use t3dd_command::{command_args, command_result, command_set};
 
 use crate::error::{Error, Result};
+use crate::words::action;
 
 /// The arguments of `dev.conformity.check`.
 #[command_args]
@@ -183,8 +184,10 @@ fn write_generated(root: &Path, files: &[(&str, String)]) -> Result<GeneratedFil
         }
         let temporary = target.with_extension(TEMPORARY_EXTENSION);
         let replaced = fs::write(&temporary, text)
-            .map_err(Error::io("write", &temporary))
-            .and_then(|()| fs::rename(&temporary, &target).map_err(Error::io("rename", &target)));
+            .map_err(Error::io(action::WRITE, &temporary))
+            .and_then(|()| {
+                fs::rename(&temporary, &target).map_err(Error::io(action::RENAME, &target))
+            });
         if let Err(error) = replaced {
             // Nothing is left behind when the write or the rename fails.
             let _removed = fs::remove_file(&temporary).is_ok();
@@ -384,8 +387,9 @@ mod tests {
 
     /// Whether a temporary file of a generator is left in the folder `folder` of `directory`.
     fn temporary_left(directory: &TemporaryDirectory, folder: &str) -> Result<bool> {
-        let entries = std::fs::read_dir(directory.path().join(folder))
-            .map_err(crate::error::Error::io("read", directory.path()))?;
+        let entries = std::fs::read_dir(directory.path().join(folder)).map_err(
+            crate::error::Error::io(crate::words::action::READ, directory.path()),
+        )?;
         Ok(entries.flatten().any(|entry| {
             entry
                 .file_name()
@@ -421,8 +425,9 @@ mod tests {
         assert!(!temporary_left(&directory, "docs/specs")?);
         // A write that cannot be made (no folder), or a rename over a folder, leaves nothing.
         assert!(write_generated(directory.path(), &[("absent/a.md", "x".to_owned())]).is_err());
-        std::fs::create_dir_all(directory.path().join("docs/folder.md/inner"))
-            .map_err(crate::error::Error::io("create", directory.path()))?;
+        std::fs::create_dir_all(directory.path().join("docs/folder.md/inner")).map_err(
+            crate::error::Error::io(crate::words::action::CREATE, directory.path()),
+        )?;
         assert!(write_generated(directory.path(), &[("docs/folder.md", "x".to_owned())]).is_err());
         assert!(!temporary_left(&directory, "docs")?);
         Ok(())

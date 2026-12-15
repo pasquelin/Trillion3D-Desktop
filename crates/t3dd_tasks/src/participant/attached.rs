@@ -1151,11 +1151,15 @@ impl Drop for AttachedThread {
             slot.state.played.store(0, Ordering::Relaxed);
             let _left =
                 super::take_priming_request_in::<crate::atomics::Hardware>(&slot.state.departure);
+            // Its listing out of the list before its place reads free, as a worker that leaves:
+            // whoever sees the place free finds no record of this thread either.
+            if self.owns_listing {
+                shared.threads.release(self.thread_place);
+            }
             slot.state
                 .occupant
                 .store(Occupant::Free.byte(), Ordering::Release);
-        }
-        if self.owns_listing {
+        } else if self.owns_listing {
             shared.threads.release(self.thread_place);
         }
     }

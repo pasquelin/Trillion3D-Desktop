@@ -33,6 +33,7 @@ use crate::backend::submit::{ReadRingId, SlotRead};
 use crate::memory::heap::account_and_name;
 use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
 use crate::model::error::GpuError;
+use crate::readback::READBACK_RING;
 use crate::reference::retire::ReferenceObjects;
 use crate::retire::widen;
 
@@ -40,6 +41,10 @@ use crate::retire::widen;
 pub(super) const CHAIN_END: u64 = u64::MAX;
 /// Fixed (format): the account and the name of the native objects of the rings.
 const READBACK_ACCOUNT: &str = "gpu.readback";
+/// The refusal of a ring gone, or of a case it no longer holds.
+const STALE_RING: GpuError = GpuError::StaleHandle {
+    object: READBACK_RING,
+};
 
 /// Fixed (structure): a case nothing is asked of.
 const FREE: u32 = 0;
@@ -192,14 +197,11 @@ impl ReferenceReadback {
 
     /// The live ring `id`, or `gpu.stale_handle`.
     fn ring_of(&self, id: ReadRingId) -> Result<Arc<ReadRing>, GpuError> {
-        let stale = GpuError::StaleHandle {
-            object: "readback ring",
-        };
-        let place = self.place(id.rank()).ok_or(stale)?;
+        let place = self.place(id.rank()).ok_or(STALE_RING)?;
         if place.generation != id.generation() {
-            return Err(stale);
+            return Err(STALE_RING);
         }
-        place.ring.clone().ok_or(stale)
+        place.ring.clone().ok_or(STALE_RING)
     }
 
     /// Makes a ring of `slots` cases of `slot_bytes` bytes, its native object made by
@@ -335,9 +337,7 @@ impl ReferenceReadback {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            return Err(GpuError::StaleHandle {
-                object: "readback ring",
-            });
+            return Err(STALE_RING);
         }
         for case in &ring.cases {
             self.free_dropped(objects, &ring, case);
@@ -350,9 +350,7 @@ impl ReferenceReadback {
             ring.closing.store(false, Ordering::SeqCst);
             return Err(GpuError::ReadbackInUse);
         }
-        let mut place = self.place(id.rank()).ok_or(GpuError::StaleHandle {
-            object: "readback ring",
-        })?;
+        let mut place = self.place(id.rank()).ok_or(STALE_RING)?;
         place.ring = None;
         place.generation = place.generation.wrapping_add(1);
         objects.retire(ring.native)?;
@@ -399,9 +397,7 @@ impl ReferenceReadback {
         if ring.closing.load(Ordering::SeqCst) {
             // Back as it was, its mark of a case never written kept for its ticket.
             case.state.store(taken, Ordering::SeqCst);
-            return Err(GpuError::StaleHandle {
-                object: "readback ring",
-            });
+            return Err(STALE_RING);
         }
         Ok(ring)
     }

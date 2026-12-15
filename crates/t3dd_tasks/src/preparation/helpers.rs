@@ -295,13 +295,7 @@ fn spawn_helper(
 /// Gives back what a birth took, no thread made: the place, its thread, its record, its counts
 /// and its claim; the stop that waits is woken.
 fn undo_birth(shared: &Shared, set: HelperSet, index: usize, place: usize, thread_place: usize) {
-    let slot = &shared.slots[place];
-    slot.state.thread_place.store(0, Ordering::Release);
-    slot.state
-        .occupant
-        .store(Occupant::Free.byte(), Ordering::Release);
-    shared.threads.release(thread_place);
-    shared.live_workers.fetch_sub(1, Ordering::AcqRel);
+    crate::participant::give_back_place(shared, place, thread_place);
     let held = &shared.preparation.sets[set.rank()];
     held.alive.fetch_sub(1, Ordering::AcqRel);
     held.claimed[index].store(false, Ordering::Release);
